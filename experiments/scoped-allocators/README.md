@@ -94,6 +94,9 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   recovers the length after a counted loop. Compare
   `long_range.arena` with the two filters in `filtered.arena`. Change
   `i == 22` to `i == 21` and the last position moves from 40 to 41.
+  In `capped.arena` one list limits the growth of another. Replacing
+  `break` with `continue` keeps the same trace. Changing `i > 50` to
+  `i > 20` moves the last position from 24 to 19.
 - `tables.rs` distinguishes stored keys, values and membership. See
   `key_transfer.arena`, `borrowed_rows.arena` and `set_transfer.arena`.
   In `padded_key.arena` a successful lookup releases the stored key.

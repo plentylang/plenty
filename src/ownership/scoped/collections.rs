@@ -376,7 +376,8 @@ impl Frame<'_, '_> {
                 }
                 let length = match (op, args.first().map(|arg| &arg.value.shape)) {
                     (C::Len(_) | C::ListLenRef(_) | C::ViewLen(_), Some(Shape::List(items))) => {
-                        items.len()
+                        s.push(Fact::new(items.length_shape()));
+                        return Ok(vec![s]);
                     }
                     (C::Len(_) | C::HashLenRef(_), Some(Shape::Table(items))) => items.len(),
                     (C::Len(_) | C::QueryRef(Query::TextLen), Some(Shape::Text(_, n))) => Some(*n),

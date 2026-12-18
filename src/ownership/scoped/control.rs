@@ -362,11 +362,11 @@ impl Frame<'_, '_> {
                         let yes = test.boolean();
                         if yes != Some(false) {
                             let mut passed = branch.clone();
-                            passed.assume_index(&test, true);
+                            passed.assume_range(&test, true);
                             out.extend(self.sequence(body, vec![passed])?);
                         }
                         if yes != Some(true) {
-                            branch.assume_index(&test, false);
+                            branch.assume_range(&test, false);
                             failed.push(branch);
                         }
                     }
@@ -449,9 +449,7 @@ impl Frame<'_, '_> {
             }
             self.loops.push(Loop::default());
             let mut back = self.sequence(body, entering)?;
-            let scope = self.loops.pop().unwrap();
-            exits.extend(scope.breaks);
-            exits = self.coalesce(exits)?;
+            let mut scope = self.loops.pop().unwrap();
             back.extend(scope.continues);
             // A known countdown or cursor distinguishes successive
             // iterations. Join their back edges with one another, without
@@ -471,11 +469,14 @@ impl Frame<'_, '_> {
                 if let Some(range) = &range
                     && !back.is_empty()
                 {
-                    range.finish(&mut entry, step, &back);
                     exits.push(entry);
+                    range.finish(step, &back, &mut scope.breaks, &mut exits);
                 }
+                exits.extend(scope.breaks);
                 return self.coalesce(exits);
             }
+            exits.extend(scope.breaks);
+            exits = self.coalesce(exits)?;
             entry = next;
         }
         Err(self.unknown("a loop whose allocator effects did not converge"))

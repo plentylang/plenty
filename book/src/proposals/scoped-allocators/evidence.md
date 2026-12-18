@@ -97,14 +97,19 @@ that each path back to the condition decrements the countdown once.
 It can recover the final length when every such path adds the same
 number of items to the original list.
 
-When growth varies, the checker can count which iterations take each path.
-It tracks up to four comparisons per path between an `i64` index and fixed
-integers. It verifies the index advance and splits the range at the comparison
-boundaries. All possible paths in each part must agree on growth. For
-example, skipping 22 in `range(80, 0, -2)` leaves 39 appends. Skipping 21
-leaves 40. Only normal exhaustion gets the computed length. Early exits
-keep their own facts. In the position tests below, increasing the count
-from nine to one million required no extra visits to typed operations.
+When growth varies, the checker tracks up to four comparisons per path
+against fixed integers. The quantity tested can be the `i64` range index
+or the length of a local list. It records the length when read, including
+any writes earlier in that iteration. A test on one list can control
+writes to another. If a length becomes uncertain its tests allow both
+outcomes on later iterations.
+
+The checker verifies the index advance and visits comparison boundaries
+in execution order. It skips ahead only while every possible path agrees
+on growth. A `break` counts its own final writes once. If some paths can
+break while others continue, the checker gives up the count. It checks
+ownership on every path throughout. Increasing the count from nine to one
+million required no extra visits to typed operations in the position tests.
 
 A dictionary tracks up to eight entries by integer, Boolean or short text
 key. Each entry separates the key's backing, the value and whether the
@@ -132,7 +137,7 @@ If the checker loses track of the frame or the caller accesses the
 destination, it keeps the possible writes. Dropping the frame can never
 undo a later edit by the caller.
 
-The independent comparisons below cover 97,874 cases.
+The independent comparisons below cover 113,665 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
@@ -144,8 +149,8 @@ The independent comparisons below cover 97,874 cases.
 | Dictionary values | 512 | Compare two inserts and a pop with a concrete ordered map. Retain the table or the popped item. Known keys must be exact. For unknown keys the proof must cover every possible equality pattern. |
 | Stored keys and values | 24,576 | Compare storage retained by a concrete map and returned by a lookup or pop after a branch, insert or bulk update. Include unknown equalities and missing entries. |
 | Range count | 3,468 | Compare direct iteration with the inferred count, using both directions, empty and non-divisible ranges. Separate tests cover integer extremes. |
-| Final list position | 1,260 | Compare the inferred last position with ordinary list arithmetic for seven loop bodies, four initial lengths, nine counts and five indices. |
-| Filtered growth | 8,448 | Compare the result of 16 loop bodies with direct iteration. Include descending ranges, thresholds in either operand order, multiple tests, skipped values and both `i64` extremes. |
+| Final list position | 1,980 | Compare the inferred last position with ordinary list arithmetic for 11 loop bodies, four initial lengths, nine counts and five indices. |
+| Filtered growth | 23,519 | Compare 29 loop bodies with direct iteration. Include descending ranges, tests before and after a write, skipped values, multiple exits and both `i64` extremes. |
 | Yielded lists | 33 | Resume through a helper at 11 positions, with an extra step always taken, never taken or uncertain. Check the possible origins of the returned list. |
 | Borrowed writes | 39 | Check the original list, ten suspensions, completion and repeated calls after completion, with the same three choices of extra step. |
 
@@ -154,17 +159,18 @@ ordinary checking and the experiment. They cover recursion, a function
 value, a callback, a closure, a generator, a joined worker, safe field
 order, relocation, a final insertion after a loop and a dead conditional.
 
-Nine more controls pass. They cover removing the first of nine items, a
+Ten more controls pass. They cover removing the first of nine items, a
 dead branch tested against an empty list's length, `xs.pop(len(""))` and
-three positions after a loop and a final append. These include `xs.pop(39)`
-after skipping 22 in `range(40)`. Dictionary cases remove the only entry
+four positions after a loop and a final append. Skipping 22 in `range(40)`
+permits `xs.pop(39)`. Stopping at `len(xs) == 22` permits `xs.pop(22)`,
+with either `break` or `continue`. Dictionary cases remove the only entry
 with `table.pop(7)` or find `"item7"` with `f"item{7}"` and `f"item{7:01d}"`.
 These controls say little about rejection rates in applications. Two
 small variations show where the checker loses precision.
 
 | Rejected edit | What remains unknown | Accepted equivalent in this example |
 | --- | --- | --- |
-| `xs.pop(22)` after skipping each append once `len(xs) == 22` in a 40-iteration loop and appending once more | Growth depends on the evolving list length | `xs.pop()` |
+| `xs.pop(35)` after skipping five separate indices in `range(40)` and appending once more | The fifth comparison exceeds the bound for a single path | `xs.pop()` |
 | Removing `"item7"` with `table.pop(f"item{7!r}"?)` | The effect of the representation conversion | `table.pop("item7")`, which also avoids allocating the query |
 
 The proof rejects a merge that would erase a destruction right. It also
@@ -226,14 +232,14 @@ checked interface for separate compilation.
 
 ## Native results
 
-All 107 runnable cases passed `--check` and produced identical output in
+All 108 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 64 edits that request premature release,
+tries `escapes.arena` and 65 edits that request premature release,
 including edits in four package applications and four changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 390 attempts produced a binary.
+combinations. None of the 396 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-214 default and fast-compile runs. These checks cover
+216 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -298,6 +304,11 @@ even for a provider with no successful requests.
   Removing one space from the query kept the stored key live. The diagnostic
   named that key. Keeping the returned list instead blocked release of
   the list's provider.
+- In `capped.arena`, a descending loop paused at eight rows, resumed
+  at index 50 and stopped after keeping 22 inputs. An initial row and
+  a second write on one iteration brought the length to 24. Removing
+  the last, separately allocated row with `xs.pop(24)` allowed immediate
+  destruction. Resuming at index 20 instead left that row at `xs[19]`.
 - In `boxed.arena` an ordinary generic helper returns the same
   `Result[Box[T], AllocError]` inside and outside selection. On refusal
   the document releases its list and destroys its arena before the caller

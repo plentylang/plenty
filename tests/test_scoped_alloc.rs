@@ -2206,14 +2206,28 @@ fn list_positions_after_long_ranges() {
     });
     reject(&many, &["allocator `a`", "xs"]);
     assert!(native(&many.replace("pop(35)", "pop()")).ends_with("destroy A\nbaseline\n35 [39]\n"));
-    let varying = skip.replace("i == 22", "len(xs) == 22");
-    reject(
-        &varying.replace("pop(39)", "pop(22)"),
-        &["allocator `a`", "xs"],
-    );
+    let varying = skip
+        .replace("i == 22", "len(xs) == 22")
+        .replace("pop(39)", "pop(22)");
+    let capped = native(&varying);
+    assert!(capped.ends_with("destroy A\nbaseline\n22 [21]\n"));
+    assert_eq!(native(&varying.replace("pop(22)", "pop()")), capped);
+    check(&varying.replace("range(40)", "range(1000000)")).unwrap();
+    let stop = varying.replace("continue", "break");
+    assert_eq!(native(&stop), capped);
+    assert_eq!(native(&stop.replace("len(xs) == 22", "i == 22")), capped);
+    let final_write = stop.replace("break", "append(&mut xs, 100)?\n            break");
+    reject(&final_write, &["xs[22]", "depends on it"]);
     assert!(
-        native(&varying.replace("pop(39)", "pop()")).ends_with("destroy A\nbaseline\n22 [21]\n")
+        native(&final_write.replace("pop(22)", "pop(23)"))
+            .ends_with("destroy A\nbaseline\n23 [100]\n")
     );
+    for (index, live) in [(21, 21), (23, 22)] {
+        reject(
+            &varying.replace("pop(22)", &format!("pop({index})")),
+            &["allocator `a`", &format!("xs[{live}]"), "depends on it"],
+        );
+    }
     for (index, live) in [(39, 39), (41, 40)] {
         reject(
             &source.replace("pop(40)", &format!("pop({index})")),
@@ -2231,6 +2245,28 @@ fn list_positions_after_long_ranges() {
         let changed = source.replace(operation, &format!("{early}\n        {operation}"));
         reject(&changed, &["allocator `a`", "xs"]);
         check(&changed.replace("pop(40)", "pop()")).unwrap();
+    }
+}
+
+#[test]
+fn growth_can_pause_and_resume_in_descending_iteration_order() {
+    let source = case("capped");
+    let output = native(&source);
+    assert!(output.ends_with("destroy A\nbaseline\n22 24 [68] [50] [0] [22]\n"));
+    assert_eq!(native(&source.replace("pop(24)", "pop()")), output);
+    assert_eq!(native(&source.replace("break", "continue")), output);
+    for (before, after, kept, last) in [
+        ("i > 50", "i > 20", 17, 19),
+        ("len(kept) == 22", "len(kept) == 21", 21, 23),
+        ("len(xs) == 12", "len(xs) == 30", 22, 23),
+        ("len(kept) == 22", "len(kept) == 23", 23, 25),
+    ] {
+        let changed = source.replace(before, after);
+        let live = last.min(24);
+        reject(&changed, &["allocator `a`", &format!("xs[{live}]")]);
+        let fixed = changed.replace("pop(24)", &format!("pop({last})"));
+        let out = native(&fixed);
+        assert!(out.contains(&format!("destroy A\nbaseline\n{kept} {last} ")));
     }
 }
 

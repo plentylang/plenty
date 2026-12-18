@@ -1,9 +1,10 @@
 //! Final lengths for counted ranges. The ownership check always explores
 //! both arms of an uncertain comparison. Known iteration counts help
-//! recover a length on normal exhaustion only after checking every edge.
+//! recover a common exit length only after checking every edge.
 use super::*;
 use crate::op::IntegerOp;
 use crate::value::Value;
+use std::collections::BTreeMap;
 
 // Limit the number of paths separated only for counting. Additional
 // conditions must agree on growth, just like unknown tests.
@@ -49,13 +50,35 @@ pub(super) fn short_step(condition: &[Op], entry: &State, back: &[State]) -> boo
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Counter {
     pub step: usize,
-    guards: Vec<(Partition, bool)>,
+    guards: Vec<Guard>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Metric {
+    Index(i64),
+    // Length at the point of observation, relative to the original
+    // slot at the start of this step. A later write cannot change it.
+    Length { slot: usize, added: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Guard {
+    metric: Metric,
+    test: Partition,
+    positive: bool,
+}
+
+impl Guard {
+    pub fn negated(mut self) -> Self {
+        self.positive = !self.positive;
+        self
+    }
 }
 
 // Count a single threshold in either direction. A complementary test,
 // such as i >= k, swaps the two groups without moving the boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Partition {
+enum Partition {
     At(i64),
     Below(i64),
     Through(i64),
@@ -80,9 +103,9 @@ pub(super) fn compare(op: &Op, a: &Fact, b: &Fact) -> Shape {
     {
         return Shape::Bool((left == right) == matches!(op, Op::Eq));
     }
-    let (index, key, reversed) = match (&a.shape, &b.shape) {
-        (index, Shape::Int(key)) => (index, *key, false),
-        (Shape::Int(key), index) => (index, *key, true),
+    let (value, key, reversed) = match (&a.shape, &b.shape) {
+        (value, Shape::Int(key)) => (value, *key, false),
+        (Shape::Int(key), value) => (value, *key, true),
         _ => return Shape::Opaque,
     };
     let (test, positive) = match (op, reversed) {
@@ -94,19 +117,22 @@ pub(super) fn compare(op: &Op, a: &Fact, b: &Fact) -> Shape {
         (Op::Gt, false) | (Op::Lt, true) => (Partition::Through(key), false),
         _ => return Shape::Opaque,
     };
-    match *index {
+    match *value {
         Shape::Int(n) => Shape::Bool(test.contains(n) == positive),
-        Shape::Index { step, .. } => Shape::IndexTest {
+        Shape::Measure { step, metric } => Shape::RangeTest {
             step,
-            test,
-            positive,
+            guard: Guard {
+                metric,
+                test,
+                positive,
+            },
         },
         _ => Shape::Opaque,
     }
 }
 
 impl Fact {
-    pub fn guards(&self) -> &[(Partition, bool)] {
+    pub fn guards(&self) -> &[Guard] {
         match &self.shape {
             Shape::Counting(c) | Shape::Counted(c) => &c.guards,
             _ => &[],
@@ -118,13 +144,8 @@ impl State {
     // Record a condition on the loop's own hidden counter. The test can
     // have travelled through another function or outlived its iteration.
     // Only the unique stamp of the current iteration can identify it.
-    pub fn assume_index(&mut self, test: &Fact, taken: bool) {
-        let Shape::IndexTest {
-            step,
-            test,
-            positive,
-        } = test.shape
-        else {
+    pub fn assume_range(&mut self, test: &Fact, taken: bool) {
+        let Shape::RangeTest { step, guard } = test.shape else {
             return;
         };
         for local in &mut self.locals {
@@ -132,7 +153,9 @@ impl State {
                 && counter.step == step
             {
                 if counter.guards.len() < MAX_GUARDS {
-                    counter.guards.push((test, positive == taken));
+                    counter
+                        .guards
+                        .push(if taken { guard } else { guard.negated() });
                 }
                 break;
             }
@@ -177,19 +200,113 @@ impl Index {
             stride,
         })
     }
+}
 
-    // In ascending order, each test is true in one half-open interval of
-    // positions. Widen before subtracting so i64::MIN - 1 also fits.
-    fn positions(&self, test: Partition, count: usize) -> std::ops::Range<usize> {
-        let through = |bound: i128| {
-            ((bound - self.low).div_euclid(i128::from(self.stride).abs()) + 1)
-                .clamp(0, count as i128) as usize
-        };
-        match test {
-            Partition::At(n) => through(i128::from(n) - 1)..through(i128::from(n)),
-            Partition::Below(n) => 0..through(i128::from(n) - 1),
-            Partition::Through(n) => 0..through(i128::from(n)),
+// Between adjacent thresholds each possible path adds a constant number
+// of items. A length that cannot be determined drops out of this map.
+// Its tests then admit either path for the rest of the loop.
+struct Growth {
+    len: usize,
+    added: usize,
+    next: usize,
+}
+
+impl Growth {
+    fn new(len: usize) -> Self {
+        Self {
+            len,
+            added: 0,
+            next: usize::MAX,
         }
+    }
+
+    fn agree(&mut self, step: usize, slot: usize, paths: &[&State]) -> Option<usize> {
+        let mut growth = paths.iter().map(|path| {
+            let Shape::List(xs) = &path.locals[slot].value.shape else {
+                return None;
+            };
+            xs.growth(step, slot)
+        });
+        let added = growth.next()??;
+        if !growth.all(|n| n == Some(added)) {
+            return None;
+        }
+        let span = if added > 0 && self.next < usize::MAX {
+            (self.next - self.len).div_ceil(added)
+        } else {
+            usize::MAX
+        };
+        self.added = added;
+        self.next = usize::MAX;
+        Some(span)
+    }
+
+    fn advance(&mut self, span: usize) -> Option<()> {
+        self.len = self.len.checked_add(self.added.checked_mul(span)?)?;
+        i64::try_from(self.len).ok()?;
+        Some(())
+    }
+}
+
+impl Partition {
+    // In ascending order, each test is true in one half-open interval.
+    // Widen before subtracting so i64::MIN - 1 also fits. Convert back
+    // to execution order before combining index tests with length tests.
+    fn positions(self, low: i128, stride: i64, count: usize) -> std::ops::Range<usize> {
+        let through = |bound: i128| {
+            ((bound - low).div_euclid(i128::from(stride).abs()) + 1).clamp(0, count as i128)
+                as usize
+        };
+        let interval = match self {
+            Self::At(n) => through(i128::from(n) - 1)..through(i128::from(n)),
+            Self::Below(n) => 0..through(i128::from(n) - 1),
+            Self::Through(n) => 0..through(i128::from(n)),
+        };
+        if stride < 0 {
+            count - interval.end..count - interval.start
+        } else {
+            interval
+        }
+    }
+}
+
+impl Guard {
+    // Record the next point where this test can change. List thresholds
+    // become iteration counts once the matching paths agree on growth.
+    fn allows(
+        self,
+        index: Option<&Index>,
+        count: usize,
+        at: usize,
+        stop: &mut usize,
+        lengths: &mut BTreeMap<usize, Growth>,
+    ) -> bool {
+        let (positions, value, next) = match self.metric {
+            Metric::Index(_) => {
+                let Some(index) = index else { return true };
+                (
+                    self.test.positions(index.low, index.stride, count),
+                    at,
+                    stop,
+                )
+            }
+            Metric::Length { slot, added } => {
+                let Some(list) = lengths.get_mut(&slot) else {
+                    return true;
+                };
+                (
+                    self.test.positions(added as i128, 1, usize::MAX),
+                    list.len,
+                    &mut list.next,
+                )
+            }
+        };
+        for cut in [positions.start, positions.end] {
+            if cut > value {
+                *next = (*next).min(cut);
+            }
+        }
+        positions.contains(&value) == self.positive
     }
 }
 
@@ -241,9 +358,9 @@ impl Range {
             guards: Vec::new(),
         });
         if let Some(index) = &self.index {
-            head.locals[index.slot].value.shape = Shape::Index {
+            head.locals[index.slot].value.shape = Shape::Measure {
                 step,
-                stride: index.stride,
+                metric: Metric::Index(index.stride),
             };
         }
         for &(i, _) in &self.initial {
@@ -253,68 +370,78 @@ impl Range {
         }
     }
 
-    fn growth(&self, step: usize, back: &[State], slot: usize) -> Option<usize> {
-        let growth = |path: &State| {
-            let Shape::List(xs) = &path.locals[slot].value.shape else {
-                return None;
-            };
-            xs.growth(step, slot)
-        };
-        let first = growth(back.first()?)?;
-        if back.iter().all(|path| growth(path) == Some(first)) {
-            return self.count.checked_mul(first);
-        }
-        // Split only at observed test boundaries. Every path consistent
-        // with a segment has to give the same growth, even if a different
-        // condition (e.g. the list's length) was also tested.
-        let index = self.index.as_ref()?;
-        let mut cuts = vec![0, self.count];
-        let mut paths = Vec::new();
-        for path in back {
-            if path.locals[index.slot].value.shape != Shape::Advanced(step) {
-                return None;
-            }
-            let mut guards = Vec::new();
-            for &(test, positive) in path.locals[self.counter].value.guards() {
-                let positions = index.positions(test, self.count);
-                cuts.extend([positions.start, positions.end]);
-                guards.push((positions, positive));
-            }
-            paths.push((guards, growth(path)?));
-        }
-        cuts.sort_unstable();
-        cuts.dedup();
-        let mut total = 0usize;
-        for pair in cuts.windows(2) {
-            let mut delta = None;
-            for (guards, added) in &paths {
-                if guards
-                    .iter()
-                    .all(|(positions, positive)| positions.contains(&pair[0]) == *positive)
-                    && *delta.get_or_insert(*added) != *added
-                {
-                    return None;
-                }
-            }
-            total = total.checked_add((pair[1] - pair[0]).checked_mul(delta?)?)?;
-        }
-        Some(total)
-    }
-
-    pub fn finish(&self, head: &mut State, step: usize, back: &[State]) {
+    // Only the stable head covers all iterations. Its back edges and
+    // breaks must agree on when execution leaves the loop. Never discard
+    // a path or a dependency, including earlier partial approximations.
+    pub fn finish(&self, step: usize, back: &[State], breaks: &mut [State], exits: &mut [State]) {
         if !back.iter().all(|path| {
             matches!(&path.locals[self.counter].value.shape, Shape::Counted(c) if c.step == step)
+        }) || !breaks.iter().all(|path| {
+            matches!(&path.locals[self.counter].value.shape, Shape::Counting(c) if c.step == step)
         }) {
             return;
         }
-        for &(i, initial) in &self.initial {
-            if let Some(n) = self
-                .growth(step, back, i)
-                .and_then(|n| initial.checked_add(n))
-                && i64::try_from(n).is_ok()
-                && let Shape::List(xs) = &mut head.locals[i].value.shape
+        let index = self.index.as_ref().filter(|index| {
+            back.iter()
+                .all(|path| path.locals[index.slot].value.shape == Shape::Advanced(step))
+        });
+        let mut lengths: BTreeMap<_, _> = self
+            .initial
+            .iter()
+            .map(|&(slot, len)| (slot, Growth::new(len)))
+            .collect();
+
+        // Each pass finishes, crosses a threshold or loses a length.
+        // Zero growth can last until the next index cut.
+        let mut at = 0;
+        while at < self.count && !lengths.is_empty() {
+            let mut stop = self.count;
+            let mut possible = |path: &&State| {
+                path.locals[self.counter]
+                    .value
+                    .guards()
+                    .iter()
+                    .all(|guard| guard.allows(index, self.count, at, &mut stop, &mut lengths))
+            };
+            let mut paths: Vec<_> = back.iter().filter(&mut possible).collect();
+            let continuing = paths.len();
+            paths.extend(breaks.iter().filter(possible));
+            if paths.is_empty() || (continuing != 0 && paths.len() > continuing) {
+                // In particular, an unknown condition might end the loop
+                // now or let a later iteration change the length.
+                return;
+            }
+            let mut span = stop - at;
+            let known = lengths.len();
+            lengths.retain(|&slot, list| {
+                let Some(until) = list.agree(step, slot, &paths) else {
+                    return false;
+                };
+                span = span.min(until);
+                true
+            });
+            // A guard may have excluded a path using a length we just
+            // lost. It can only justify the current iteration. A break
+            // contributes its own final writes exactly once.
+            if lengths.len() < known || continuing == 0 {
+                span = 1;
+            }
+            if !lengths
+                .values_mut()
+                .all(|list| list.advance(span).is_some())
             {
-                xs.complete(n);
+                return;
+            }
+            if continuing == 0 {
+                break;
+            }
+            at += span;
+        }
+        for state in exits.iter_mut().chain(breaks) {
+            for (&slot, list) in &lengths {
+                if let Shape::List(xs) = &mut state.locals[slot].value.shape {
+                    xs.complete(list.len);
+                }
             }
         }
     }

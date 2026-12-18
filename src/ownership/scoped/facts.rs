@@ -63,17 +63,16 @@ pub(super) enum Shape {
     // single decrement of this particular count proves a completed step.
     Counting(ranges::Counter),
     Counted(ranges::Counter),
-    // The corresponding user index, one advance and a test of the
-    // index against a fixed value. The comparison never selects a path.
-    Index {
+    // A range index or a length measured during one step. A symbolic
+    // comparison can help count growth, but never selects a control path.
+    Measure {
         step: usize,
-        stride: i64,
+        metric: ranges::Metric,
     },
     Advanced(usize),
-    IndexTest {
+    RangeTest {
         step: usize,
-        test: ranges::Partition,
-        positive: bool,
+        guard: ranges::Guard,
     },
     Bool(bool),
     Text(std::sync::Arc<str>, usize),

@@ -141,14 +141,9 @@ impl Frame<'_, '_> {
             Op::Not => {
                 let shape = match observed(s.pop()?)?.shape {
                     Shape::Bool(v) => Shape::Bool(!v),
-                    Shape::IndexTest {
+                    Shape::RangeTest { step, guard } => Shape::RangeTest {
                         step,
-                        test,
-                        positive,
-                    } => Shape::IndexTest {
-                        step,
-                        test,
-                        positive: !positive,
+                        guard: guard.negated(),
                     },
                     _ => Shape::Opaque,
                 };
@@ -175,11 +170,14 @@ impl Frame<'_, '_> {
                     (IntegerOp::WrappingSub, Shape::Int(n), Some(by)) if wide => {
                         Shape::Int(n.wrapping_sub(by))
                     }
-                    (IntegerOp::WrappingAdd, Shape::Index { step, stride }, Some(by))
-                        if by == stride =>
-                    {
-                        Shape::Advanced(step)
-                    }
+                    (
+                        IntegerOp::WrappingAdd,
+                        Shape::Measure {
+                            step,
+                            metric: ranges::Metric::Index(stride),
+                        },
+                        Some(by),
+                    ) if by == stride => Shape::Advanced(step),
                     (IntegerOp::WrappingSub, Shape::Remaining(n), Some(1)) if n > 0 => {
                         Shape::Remaining(n - 1)
                     }

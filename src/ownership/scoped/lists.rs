@@ -69,6 +69,17 @@ impl List {
         }
     }
 
+    pub fn length_shape(&self) -> Shape {
+        match self.length {
+            Length::Exact(n) => i64::try_from(n).map_or(Shape::Opaque, Shape::Int),
+            Length::From { step, slot, added } => Shape::Measure {
+                step,
+                metric: ranges::Metric::Length { slot, added },
+            },
+            Length::Unknown => Shape::Opaque,
+        }
+    }
+
     fn prefix_len(&self) -> Option<usize> {
         self.len()?.checked_sub(self.tail.len())
     }

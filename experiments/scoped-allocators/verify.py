@@ -33,6 +33,7 @@ PREMATURE = {
     "branch_owner": [("    drop(nodes)\n", "")],
     "byte_slice": [("    drop(second)\n    drop(b)", "    drop(b)\n    drop(second)")],
     "cancellation": [("    xs.clear()\n", "")],
+    "capped": [("i > 50", "i > 20")],
     "capture_pair": [("    xs.clear()\n", "")],
     "closure_owner": [("def [a, xs]", "def [xs, a]")],
     "consume": [("forward(second)?", "drop(forward(second))")],
