@@ -6,11 +6,31 @@ pub enum ShlexError:
     Nul(i64)
     Allocation(AllocError)
 
+# Ordinary calls stay available in actor programs without importing std.alloc.
+class Ordinary:
+    def empty_list[T](self) -> Result[list[T], AllocError]:
+        list[T]()
+
+    def join_text(self, separator: &strview, parts: &[str]) -> Result[str, AllocError]:
+        separator.join(parts)
+
+    def slice_text(self, source: &strview) -> Result[str, AllocError]:
+        source[:]
+
+    def replace_text(self, source: &strview, old: &strview, new: &strview) -> Result[str, AllocError]:
+        source.replace(old, new)
+
+    def concat_text(self, left: &str, right: &str) -> Result[str, AllocError]:
+        left + right
+
 # Whitespace follows Python shlex's useful command-line convention: CR and LF
 # delimit words; other Unicode whitespace is ordinary data.
 pub def split(text: &strview, comments: bool = False) -> Result[list[str], ShlexError]:
-    mut words = list[str]().map_error(ShlexError.Allocation)?
-    mut pieces = list[str]().map_error(ShlexError.Allocation)?
+    split_in(&Ordinary(), text, comments)
+
+pub def split_in[A](storage: &A, text: &strview, comments: bool = False) -> Result[list[str], ShlexError]:
+    mut words = storage.empty_list[str]().map_error(ShlexError.Allocation)?
+    mut pieces = storage.empty_list[str]().map_error(ShlexError.Allocation)?
     mut started = False
     mut quoting = ""
     mut quote_at = 0
@@ -51,7 +71,8 @@ pub def split(text: &strview, comments: bool = False) -> Result[list[str], Shlex
             started = True
         elif scalar == " " or scalar == "\t" or scalar == "\r" or scalar == "\n":
             if started:
-                words.append(("".join(&pieces)).map_error(ShlexError.Allocation)?).map_error(ShlexError.Allocation)?
+                word = storage.join_text("", &pieces).map_error(ShlexError.Allocation)?
+                words.append(word).map_error(ShlexError.Allocation)?
                 while len(pieces) > 0:
                     drop(pieces.pop())
                 started = False
@@ -65,12 +86,24 @@ pub def split(text: &strview, comments: bool = False) -> Result[list[str], Shlex
     if quoting != "":
         return Err(ShlexError.UnclosedQuote(quote_at))
     if started:
-        words.append(("".join(&pieces)).map_error(ShlexError.Allocation)?).map_error(ShlexError.Allocation)?
+        word = storage.join_text("", &pieces).map_error(ShlexError.Allocation)?
+        words.append(word).map_error(ShlexError.Allocation)?
     Ok(words)
 
 # One argument for a noninteractive POSIX shell. Controls stay literal; this
 # is not an interactive terminal escaping function.
 pub def quote(text: &strview) -> Result[str, ShlexError]:
+    quote_in(&Ordinary(), text)
+
+pub def quote_in[A](storage: &A, text: &strview) -> Result[str, ShlexError]:
+    if safe_word(text)?:
+        return storage.slice_text(text).map_error(ShlexError.Allocation)
+    escaped = storage.replace_text(text, "'", "'\"'\"'").map_error(ShlexError.Allocation)?
+    opened = storage.concat_text("'", &escaped).map_error(ShlexError.Allocation)?
+    drop(escaped)
+    storage.concat_text(&opened, "'").map_error(ShlexError.Allocation)
+
+def safe_word(text: &strview) -> Result[bool, ShlexError]:
     mut safe = text != ""
     for at, scalar in enumerate(text):
         if scalar == "\0":
@@ -78,7 +111,4 @@ pub def quote(text: &strview) -> Result[str, ShlexError]:
         code = ord(scalar).unwrap()
         if not ((code >= 65u32 and code <= 90u32) or (code >= 97u32 and code <= 122u32) or (code >= 48u32 and code <= 57u32) or scalar in "_@%+=:,./-"):
             safe = False
-    if safe:
-        return text[:].map_error(ShlexError.Allocation)
-    escaped = text.replace("'", "'\"'\"'").map_error(ShlexError.Allocation)?
-    (("'" + escaped).map_error(ShlexError.Allocation)? + "'").map_error(ShlexError.Allocation)
+    Ok(safe)

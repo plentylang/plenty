@@ -205,3 +205,147 @@ print(std.shlex.split(&plain[1:1])? == list[str]().unwrap())?
         "True\nTrue\nTrue\nTrue"
     );
 }
+
+#[test]
+fn selected_storage_preserves_errors_and_releases_partial_words_and_quotes() {
+    let source = r#"
+from std.shlex import ShlexError, split_in, quote_in
+
+def main() -> Result[(), IoError | ShlexError]:
+    for n in range(24):
+        out = budget("split", n, AllocError.CapacityOverflow)
+        match split_in(&out, "firstword 'second very long argument' third"):
+            case Err(ShlexError.Allocation(AllocError.CapacityOverflow)):
+                pass
+            case Ok(words):
+                print(words)?
+                break
+            case _:
+                print("wrong error")?
+    for n in range(6):
+        out = budget("quote", n)
+        match quote_in(&out, "long 'argument'"):
+            case Err(ShlexError.Allocation(AllocError.OutOfMemory)):
+                pass
+            case Ok(word):
+                print(word)?
+                break
+            case _:
+                print("wrong error")?
+    none = budget("none", 0)
+    match quote_in(&none, "é\0"):
+        case Err(ShlexError.Nul(at)):
+            print(at)?
+        case _:
+            print("expected Nul")?
+    print(quote_in(&none, "plain")?, quote_in(&none, "longplain").is_err())?
+    drop(none)
+    late = budget("late", 32)
+    source = "!longfirst é 'unfinished!"
+    match split_in(&late, &source[1:-1]):
+        case Err(ShlexError.UnclosedQuote(at)):
+            print(at)?
+        case _:
+            print("expected UnclosedQuote")?
+    drop(late)
+    Ok(())
+"#;
+    let mut expected = String::new();
+    for n in 0..11 {
+        expected.push_str(&format!("refused split\nsplit 0 {n}\n"));
+    }
+    expected.push_str("[\"firstword\", \"second very long argument\", \"third\"]\nsplit 0 11\n");
+    for n in 0..3 {
+        expected.push_str(&format!("refused quote\nquote 0 {n}\n"));
+    }
+    expected.push_str(
+        r#"'long '"'"'argument'"'"''
+quote 0 3
+1
+refused none
+plain True
+none 0 0
+12
+late 23 9
+"#,
+    );
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        &expected,
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn selected_words_quotes_and_growth_need_no_ordinary_storage() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.shlex as shlex
+
+pub class Pool:
+    blocks: list[alloc.ByteBlock]
+    pub def allocate(self: &mut Pool, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Pool, block: alloc.ByteBlock) -> ():
+        self.blocks.append(block).unwrap()
+
+def main() -> Result[(), IoError | AllocError | shlex.ShlexError]:
+    root = alloc.system()
+    layout = alloc.layout(2048, 64).unwrap()
+    mut blocks = list[alloc.ByteBlock]()?
+    for _ in range(24):
+        blocks.append(root.block(&layout)?)?
+    out = alloc.allocator(&root, Pool(blocks)).unwrap()
+    line = "!one 'café 🙂' '' # skip\nlast\\ word!"
+    arg = "!O'Brien 🙂!"
+    safe = "!simple-file.txt!"
+    print("__test_fail_allocations_after_0__")?
+    print("__test_begin_no_allocations__")?
+    mut words = shlex.split_in(&out, &line[1:-1], comments=True)?
+    quoted = shlex.quote_in(&out, &arg[1:-1])?
+    parsed = shlex.split_in(&out, &quoted)?
+    plain = shlex.quote_in(&out, &safe[1:-1])?
+    drop(out)
+    words.reserve(32)?
+    print("__test_end_no_allocations__")?
+    print("__test_restore_allocations__")?
+    print(words, parsed, plain)?
+    Ok(())
+"#,
+        concat!(
+            "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
+            "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "[\"one\", \"café 🙂\", \"\", \"last word\"] [\"O'Brien 🙂\"] simple-file.txt\n"
+        ),
+    );
+}
+
+#[test]
+fn ordinary_calls_allow_actors_and_selected_calls_observe_provider_locks() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.actor as actors
+import std.shlex as shlex
+def main() -> Result[(), IoError | shlex.ShlexError]:
+    quoted = shlex.quote("two words")?
+    print(actors.heaps_live(), shlex.split(&quoted)?)?
+    Ok(())
+"#,
+        "0 [\"two words\"]\n",
+    );
+    for call in [
+        r#"shlex.split_in(out, "two words")"#,
+        r#"shlex.quote_in(out, "two words")"#,
+    ] {
+        super::test_std_alloc_slice_clist::check_provider_join(
+            &format!(
+                r#"import std.shlex as shlex
+def work(out: &alloc.Allocator) -> ():
+    drop({call})"#
+            ),
+            "with spawn(work, &out).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
+            "\"ordinary\"",
+            true,
+            Some("worker can lock a `Mutex[i64]`"),
+        );
+    }
+}

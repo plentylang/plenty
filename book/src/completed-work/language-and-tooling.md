@@ -190,6 +190,9 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
 
 ### Selected text, bytes and formatting
 
+- **[Shell words](../design/stdlib/shlex.md#choose-storage)** use the selected
+  allocator for the list, word assembly and owned strings in `split_in`, and
+  for escaping and the result in `quote_in`.
 - **Text operations:** `slice_text`, `concat_text`, `join_text`,
   `join_text_stream`, `repeat_text`, `replace_text`, `strip_text`/`lstrip_text`/
   `rstrip_text`, `removeprefix_text`/`removesuffix_text`, `lower_text`/

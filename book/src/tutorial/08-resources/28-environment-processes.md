@@ -59,8 +59,14 @@ $HOME
 ```
 
 `split` removes word quoting without expanding `$HOME` or interpreting pipes.
-[`std.shlex`](../../design/stdlib/shlex.md) also provides `quote` for the cases
-where one argument must be written into a POSIX shell command string.
+To budget argument parsing with an allocator `out`, use
+`std.shlex.split_in(&out, &line)?`. Allow room for the current word’s
+pieces as well as the completed arguments.
+
+When writing one argument into a POSIX shell command string, use
+[`std.shlex.quote`](../../design/stdlib/shlex.md). Its
+`std.shlex.quote_in(&out, &argument)?` form uses `out` for both escaping
+and the result.
 
 To find where to keep settings or caches, ask
 [`std.fs.dirs`](../../design/stdlib/fs/dirs.md) rather than reading `HOME`

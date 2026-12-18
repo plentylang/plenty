@@ -32,6 +32,21 @@ def main() -> Result[(), ShlexError | AllocError | IoError]:
 'two words'
 ```
 
+## Choose storage
+
+`split` and `quote` use ordinary storage. To choose an
+[allocator](alloc.md), pass it first. Both forms borrow the input range.
+
+| Call | What uses `out` |
+|---|---|
+| `split_in(&out, text, comments=False)` | The returned list, its later growth, the reusable list of scalar pieces and each word that needs string storage |
+| `quote_in(&out, text)` | The owned copy of a plain word, or the escaped text, intermediate prefix and final quoted string, whenever they need storage |
+
+Short strings can fit inline. Splitting creates both lists before scanning
+the input, so allocation can fail even on empty or malformed text. Quoting
+checks for NUL before requesting storage. Neither operation retries a
+refused allocation with another allocator.
+
 ## Splitting rules
 
 - Space, tab, carriage return and line feed separate unquoted words. Other
@@ -74,7 +89,7 @@ variables also avoids building scripts from data.
 `ShlexError` has `UnclosedQuote(position)`, `TrailingEscape(position)`,
 `Nul(position)` and `Allocation(AllocError)`. Positions are zero-based Unicode scalar indices, matching
 Plenty string indexing. The quote/escape position points to its opening
-character. Both functions reject NUL, including in a comment, because POSIX
+character. All four functions reject NUL, including in a comment, because POSIX
 process arguments cannot contain it. Allocation failures return
 `Allocation(cause)`; no partial result is exposed and intermediate storage is released.
 
