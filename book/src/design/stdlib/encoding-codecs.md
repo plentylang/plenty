@@ -68,6 +68,8 @@ produces `InvalidPadding(index)` when the preceding length checks pass.
 
 `base64mime_encode`, `base64mime_decode`, `base64mime_text` and
 `base64mime_from_text` have the corresponding base64 signatures.
+To choose storage, pass the allocator first in `base64mime_encode_in`,
+`base64mime_decode_in`, `base64mime_text_in` or `base64mime_from_text_in`.
 
 The encoder produces padded standard base64 with CRLF **between** lines of at
 most 76 symbols, following the line width of
@@ -202,11 +204,13 @@ Construction releases partial tables on failure. Construction and all codec
 operations report allocation failures as `EncodingError.Allocation`.
 The source and existing encoding remain unchanged on failure.
 
-MIME encoding holds ordinary base64 plus its wrapped result; MIME decoding
-holds a whitespace-free copy plus its decoded result. These are whole-buffer
-copies, not zero-copy adapters. `_text` additionally copies output into a `str`;
-`_from_text` borrows the input’s UTF-8 bytes; the decoding working buffers
-listed here are still required.
+MIME encoding holds padded Base64 bytes while building the wrapped buffer.
+Text output then copies the wrapped bytes into a string. MIME decoding
+borrows the input bytes and allocates a compact copy before checking the
+Base64 length, so allocation can fail even for malformed input. The compact
+copy stays live while decoding the result. The MIME `_in` forms use the
+same allocator for every buffer and any string allocation.
+
 PEM encoding holds ordinary base64 plus the framed result; PEM decoding holds
 the base64 body without line terminators plus its decoded result. A decoded
 private key is therefore left in freed buffers that are not zeroed; see

@@ -1470,7 +1470,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     root = alloc.system()
     layout = alloc.layout(1024, 64).unwrap()
     mut blocks = list[alloc.ByteBlock]()?
-    for _ in range(56):
+    for _ in range(64):
         blocks.append(root.block(&layout)?)?
     out = alloc.allocator(&root, Pool(blocks)).unwrap()
     data = b"\xfb\xff\xfehello"
@@ -1504,7 +1504,14 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     lower = codec.text_in(&out, data)?
     mut original = codec.from_text_in(&out, &lower)?
     drop(codec)
+    message = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+    wrapped = enc.base64mime_encode_in(&out, message)?
+    mail = enc.base64mime_text_in(&out, message)?
+    body = enc.base64mime_decode_in(&out, &wrapped)?
+    mut payload = enc.base64mime_from_text_in(&out, &mail)?
     drop(out)
+    mime_ok = body == payload and body.matches(0, message) and wrapped.matches(76, b"\r\n")
+    payload.resize(128, 0u8)?
     custom_ok = original == a and unpacked == a
     original.resize(64, 0u8)?
     radix_ok = plain == a and alt == a and decoded == a and restored == a
@@ -1515,6 +1522,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     d.resize(64, 0u8)?
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
+    print(mime_ok, wrapped.capacity(), body.capacity(), payload.len())?
     print(lower, custom_ok, packed.capacity(), unpacked.capacity(), original.len())?
     print(standard, sortable, radix_ok, upper.capacity(), alt.capacity(), restored.len())?
     print(label, hex_ok, digits.capacity(), binary.capacity(), parsed.len())?
@@ -1524,6 +1532,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
         concat!(
             "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
             "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "True 82 58 128\n",
             "7p7742dfnrwg6 True 13 8 64\n",
             "7P7742DFNRWG6=== VFVVSQ35DHM6U=== True 16 8 64\n",
             "fbfffe68656c6c6f True 16 8 64\n",
@@ -1539,17 +1548,20 @@ fn ordinary_codecs_allow_actors_and_selected_calls_observe_provider_locks() {
 import std.encoding as enc
 def main() -> Result[(), IoError | enc.EncodingError]:
     codec = enc.custom("0123456789ABCDEF")?
+    print(enc.base64mime_text(b"hello")?)?
     print(codec.text(b"f")?, enc.base32_text(b"f")?, enc.base32hex_text(b"f")?)?
     print(actors.heaps_live(), enc.base64_text(b"hello")?, enc.hex_text(b"hello")?)?
     Ok(())
 "#,
-        "66 MY====== CO======\n0 aGVsbG8= 68656c6c6f\n",
+        "aGVsbG8=\n66 MY====== CO======\n0 aGVsbG8= 68656c6c6f\n",
     );
     for operation in [
         r#"enc.hex_text_in(out, b"hello")"#,
         r#"enc.base64_text_in(out, b"hello")"#,
         r#"enc.base32_text_in(out, b"hello")"#,
         r#"enc.base32hex_text_in(out, b"hello")"#,
+        r#"enc.base64mime_text_in(out, b"hello")"#,
+        r#"enc.base64mime_from_text_in(out, "Z g==")"#,
         r#"enc.custom_in(out, "01")"#,
         r#"enc.custom("01").unwrap().text_in(out, b"hello")"#,
     ] {
@@ -1753,5 +1765,69 @@ def main() -> Result[(), IoError | EncodingError]:
             "refused partial\npartial 0 2\nrefused partial\npartial 0 3\n",
             "True\nTrue\nTrue\nTrue\ninvalid 0 12\n"
         ),
+    );
+}
+
+#[test]
+fn selected_mime_releases_staging_and_reports_original_offsets() {
+    let source = r#"
+import std.encoding as enc
+from std.encoding import EncodingError
+
+def main() -> Result[(), IoError | EncodingError]:
+    for n in range(5):
+        out = budget("encode", n, AllocError.CapacityOverflow)
+        match enc.base64mime_text_in(&out, b"hello"):
+            case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
+                pass
+            case _:
+                print("expected encoding refusal")?
+    for n in range(4):
+        out = budget("decode", n)
+        match enc.base64mime_decode_in(&out, b"Z g=="):
+            case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+                pass
+            case _:
+                print("expected decoding refusal")?
+    empty = budget("empty", 2)
+    print(enc.base64mime_from_text_in(&empty, " \t\r\n")?.len())?
+    drop(empty)
+    short = budget("short", 2)
+    match enc.base64mime_from_text_in(&short, "Z g"):
+        case Err(EncodingError.InvalidLength):
+            pass
+        case _:
+            print("expected bad length")?
+    drop(short)
+    late = budget("late", 12)
+    framed = "! Z !g= !"
+    match enc.base64mime_from_text_in(&late, &framed[1:-1]):
+        case Err(EncodingError.InvalidByte(index)):
+            print(index)?
+        case _:
+            print("expected bad symbol")?
+    match enc.base64mime_decode_in(&late, b"Z\tg= =A==="):
+        case Err(EncodingError.InvalidPadding(index)):
+            print(index)?
+        case _:
+            print("expected bad padding")?
+    match enc.base64mime_from_text_in(&late, " \tZ h==\r\n"):
+        case Err(EncodingError.NonCanonical(index)):
+            print(index)?
+        case _:
+            print("expected unused bits")?
+    drop(late)
+    Ok(())
+"#;
+    let mut expected = String::new();
+    for (name, requests) in [("encode", 5), ("decode", 4)] {
+        for n in 0..requests {
+            expected.push_str(&format!("refused {name}\n{name} 0 {n}\n"));
+        }
+    }
+    expected.push_str("0\nempty 0 2\nshort 0 2\n3\n3\n4\nlate 0 12\n");
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        &expected,
     );
 }
