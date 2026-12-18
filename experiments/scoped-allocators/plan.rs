@@ -59,6 +59,9 @@ pub(super) fn forwards_policy(name: &str) -> bool {
                 | "std.url.text_of"
                 | "std.url.decoded_part"
                 | "std.json.decoder"
+                | "std.json.parse_text"
+                | "std.json.parse"
+                | "std.json.builder"
                 | "std.json.write_value"
                 | "std.json.write_value_in"
                 | "std.json.write_encoded"
@@ -87,6 +90,7 @@ pub(super) fn forwards_method(owner: &str, name: &str) -> bool {
                 | ("std.db.sqlite.Statement", "blob_in" | "optional_blob_in")
                 | ("std.db.sqlite.rows.Reader", "collect_in")
                 | ("std.url.Url", "to_string_in")
+                | ("std.json.Builder", "accept")
                 | (
                     "std.json.Decoder",
                     "next" | "advance" | "at_end" | "string" | "number" | "end_number"

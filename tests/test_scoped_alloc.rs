@@ -1935,7 +1935,7 @@ def main() -> ():
 }
 
 #[test]
-fn unsupported_selected_library_factories_cannot_silently_use_system_storage() {
+fn an_empty_json_array_keeps_its_growth_policy_and_unknown_calls_need_a_contract() {
     let source = r#"import std.json as json
 
 def main() -> Result[(), AllocError]:
@@ -1947,8 +1947,21 @@ def main() -> Result[(), AllocError]:
     drop(a)
     Ok(())
 "#;
-    reject(source, &["std.json.parse_text", "unrouted factory"]);
+    check(source).unwrap();
+    reject(
+        &source.replace("    drop(x)\n", ""),
+        &[
+            "allocator `a`",
+            "`x.Ok` may depend",
+            "`Text`, `Array`, `Object`",
+            "`std.json.parse_text` returned",
+        ],
+    );
     check(&source.replace("with use(&a)", "with system()")).unwrap();
+    reject(
+        &source.replace(r#"parse_text("[]""#, r#"parse_decimal("123".as_bytes()"#),
+        &["library call `std.json.parse_decimal`"],
+    );
     reject(
         &program("a = budget(4096)?\nxs = (&a).list_with_capacity[i64](8)?\ndrop(xs)\ndrop(a)"),
         &["materialized borrow"],
@@ -3822,6 +3835,123 @@ fn storage_methods_choose_their_own_buffers_and_inherit_the_callers_default() {
             "`render` returned",
         ],
     );
+}
+
+#[test]
+fn json_roundtrip_releases_the_tree_before_printing_output_or_an_error() {
+    let source = case("json_roundtrip");
+    let out = native(&source);
+    let bytes = source
+        .replace("json.parse_text(text,", "json.parse(text.as_bytes(),")
+        .replace(
+            "    json.encode_text(&tree,",
+            "    out = current()\n    json.encode_text_in(&out, &tree,",
+        );
+    assert_eq!(native(&bytes), out);
+    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
+    assert_eq!(attempts.len(), 38);
+    for (i, attempt) in attempts[..37].iter().enumerate() {
+        let (provider, at) = if i < 29 {
+            ("scratch", i + 1)
+        } else {
+            ("output", i - 28)
+        };
+        assert_eq!(attempt.matches("refuse ").count(), 1);
+        assert!(attempt.contains(&format!("refuse {provider} {at}\n")));
+        assert_eq!(
+            attempt.matches(&format!("grant {provider} ")).count(),
+            at - 1
+        );
+        if provider == "scratch" {
+            assert!(!attempt.contains("grant output "));
+        }
+        assert!(attempt.contains(
+            "destroy scratch\ndestroy output\nstd.json.JsonError(fault=std.json.JsonFault.Allocation(AllocError.OutOfMemory)"
+        ));
+    }
+    let success = attempts[37];
+    assert_eq!(success.matches("grant scratch ").count(), 29);
+    assert_eq!(success.matches("grant output ").count(), 8);
+    assert!(success.contains(
+        "destroy scratch\n{\"chosen long key\":[123,true,\"retained label sample\"]}\nfree output "
+    ));
+    reject(
+        &source.replace("            drop(text)\n", ""),
+        &[
+            "allocator `output`",
+            "`text` depends",
+            "`normalize` returned",
+        ],
+    );
+}
+
+#[test]
+fn recursive_json_fields_keep_tree_storage_until_their_last_copy_is_gone() {
+    let source = case("json_extract");
+    let (start, rest) = source
+        .split_once("                    match member.value:")
+        .unwrap();
+    let (_, end) = rest.split_once("\n                case Nothing:").unwrap();
+    let key =
+        format!("{start}                    return member.key\n                case Nothing:{end}");
+    for (program, text) in [
+        (&source, "retained label sample"),
+        (&key, "chosen long key"),
+    ] {
+        let out = native(program);
+        assert_eq!(out.matches("grant input ").count(), 1);
+        assert_eq!(out.matches("grant output ").count(), 1);
+        assert!(out.contains("destroy input\n"));
+        assert!(out.contains(&format!("destroy scratch\n{text}\nfree output ")));
+        for edit in [
+            program.replace("saved[:]?", "saved"),
+            program.replace("    drop(saved)\n", ""),
+        ] {
+            reject(
+                &edit,
+                &[
+                    "allocator `scratch`",
+                    "may depend",
+                    "`last_text` returned this backing",
+                ],
+            );
+        }
+        reject(
+            &program.replace("    drop(label)\n", ""),
+            &["allocator `output`", "`label` depends"],
+        );
+    }
+}
+
+#[test]
+fn scalar_json_arms_and_positioned_errors_outlive_the_parser() {
+    let source = case("json_scalars");
+    let out = native(&source);
+    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
+    assert_eq!(attempts.len(), 7);
+    for (attempt, expected) in attempts.iter().zip([
+        "123456789123456789",
+        "-25.125",
+        "True",
+        "null",
+        "std.json.JsonError(fault=std.json.JsonFault.NumberOutOfRange, offset=0,",
+        "std.json.JsonError(fault=std.json.JsonFault.DuplicateKey, offset=9,",
+        "std.json.JsonError(fault=std.json.JsonFault.UnexpectedByte, offset=37,",
+    ]) {
+        assert!(attempt.contains(&format!("destroy scratch\n{expected}")));
+    }
+    for owner in ["Text", "Array", "Object"] {
+        reject(
+            &source
+                .replace("Json.Int(value)", &format!("Json.{owner}(value)"))
+                .replacen("print(value)?", "print(len(value))?", 1),
+            &[
+                "allocator `scratch`",
+                "`value` may depend",
+                "`std.json.parse_text` returned",
+            ],
+        );
+    }
 }
 
 #[test]

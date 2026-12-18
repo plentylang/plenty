@@ -59,7 +59,10 @@ fn byte_factory(name: &str) -> bool {
 // particular, one provider argument can use distinct fields for a byte
 // buffer and for the string decoded from it.
 fn inferred(name: &str) -> bool {
-    if name.starts_with("std.json.Decoder.") || name.starts_with("$const.std.json.") {
+    if name.starts_with("std.json.Decoder.")
+        || name.starts_with("std.json.Builder.")
+        || name.starts_with("$const.std.json.")
+    {
         return true;
     }
     matches!(
@@ -245,6 +248,15 @@ fn inferred(name: &str) -> bool {
             | "std.url.lifted"
             | "std.json.limits"
             | "std.json.decoder"
+            | "std.json.parse"
+            | "std.json.parse_text"
+            | "std.json.builder"
+            | "std.json.is_end"
+            | "std.json.rooted"
+            | "std.json.number_value"
+            | "std.json.Member.new"
+            | "std.json.Member.__init__"
+            | "std.json.find"
             | "std.json.JsonError.source_offset"
             | "std.json.advanced_position"
             | "std.json.push_byte"
@@ -367,6 +379,9 @@ impl Frame<'_, '_> {
                 || matches!(
                     name.as_str(),
                     "std.json.parse_text"
+                        | "std.json.parse"
+                        | "std.json.builder"
+                        | "std.json.Builder.accept"
                         | "std.json.decoder"
                         | "std.json.Decoder.next"
                         | "std.fmt.string_formatter"
@@ -610,7 +625,6 @@ impl Frame<'_, '_> {
                 }
                 empty().fallible()
             }
-            "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
             // SQLite copies bindings. Only a selected text result can
             // retain the caller's provider at this boundary. A blob
             // asks the actual storage callback for its destination.

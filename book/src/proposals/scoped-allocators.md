@@ -315,6 +315,12 @@ key or text event gets a new string from the choice active when
 of an event retains the same string. Matching a Boolean event proves
 that neither it nor its surviving copies hold a string.
 
+When parsing a whole document, the tree can outlive the input. Matching
+a number, Boolean or `null` lets the caller release the tree's provider.
+Moving a key or string out of the tree preserves its backing. An owning
+slice under the output provider makes an independent copy. Encoding the
+tree under that provider also produces independent output.
+
 A SQLite statement can read a fresh blob using the caller's choice.
 Appending that column to an existing buffer uses the buffer's provider.
 For a derived row decoded directly into a reserved list slot, text and

@@ -477,7 +477,6 @@ impl Rewrite<'_> {
                                     | "Box"
                                     | "Shared"
                                     | "std.collections.Counter"
-                                    | "std.json.parse_text"
                             )
                     }
                     E::Constructor(ty, _) => {

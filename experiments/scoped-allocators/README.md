@@ -117,6 +117,11 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck --jobs 4
   retryable buffer refusal with failure while publishing a number.
   In `event_copies.arena` remove `second = first` after the call to
   `put` to keep a possible string in the second event.
+- `json_roundtrip.arena` refuses all 29 parser and eight encoder
+  requests in turn. `json_extract.arena` moves a string out of an
+  array in an object. Replace `saved[:]?` with `saved` to see the
+  shared backing prevent release. In `json_scalars.arena` replace
+  `Json.Int(value)` with `Json.Text(value)` to keep a string alive.
 - `json_storage.arena` puts encoder buffers and text in separate
   providers. Change `self.strings.decode_text` to `self.buffers.decode_text`
   to make the workspace escape. Remove `drop(first)` or `drop(last)`

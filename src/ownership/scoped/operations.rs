@@ -116,20 +116,25 @@ impl Frame<'_, '_> {
             },
             Op::SplitClass(t) => {
                 let item = s.pop()?;
-                for i in 0..t.get().fields.len() {
-                    s.push(item.value.field(i));
+                for (i, (_, ty)) in t.get().fields.iter().enumerate() {
+                    let mut field = item.value.field(i);
+                    field.extracted(ty);
+                    s.push(field);
                 }
             }
             Op::Split(t, tag) => {
-                let Some(fields) = s.pop()?.value.payload(*tag) else {
+                let Some(mut fields) = s.pop()?.value.payload(*tag) else {
                     return Ok(Vec::new());
                 };
-                let count = t.get().variants[*tag].fields.len();
-                if count == 1 {
+                let types = &t.get().variants[*tag].fields;
+                if let [ty] = types.as_slice() {
+                    fields.extracted(ty);
                     s.expose(fields)?;
                 } else {
-                    for i in 0..count {
-                        s.push(fields.field(i));
+                    for (i, ty) in types.iter().enumerate() {
+                        let mut field = fields.field(i);
+                        field.extracted(ty);
+                        s.push(field);
                     }
                 }
             }
@@ -349,6 +354,9 @@ impl Frame<'_, '_> {
                         return Err(self.unknown("partial destruction of a temporary enum owner"));
                     }
                     value = value.project(Part::Field(*i), value.value.field(*i));
+                }
+                if !matches!(op, EnumOp::FieldRef(..)) {
+                    value.value.extracted(&t.get().variants[*tag].fields[*i]);
                 }
                 s.stack.push(value);
             }

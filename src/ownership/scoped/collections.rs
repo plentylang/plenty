@@ -18,15 +18,27 @@ impl Fact {
         Self { own, shape }
     }
 
-    // Taking an owner from a summarized prefix gives us its type again.
-    // We cannot tell which dependencies belong to the outer buffer, so
-    // keep them there even after clear. Managed elements can also carry
-    // them out of the collection on a subsequent removal.
-    fn extracted(&mut self, ty: &Ty) {
+    // A projection recovers a type after a collection or loop join has
+    // erased the layout. Expand just one level to bound recursive types.
+    // Each possible owner can retain any of the summarized dependencies.
+    pub(super) fn extracted(&mut self, ty: &Ty) {
         if !matches!(self.shape, Shape::Opaque) {
             return;
         }
+        let scalar = |ty: &Ty| ty.is_numeric() || matches!(ty, Ty::Bool | Ty::Unit);
+        if scalar(ty) {
+            self.own.clear();
+            return;
+        }
+        let field = |ty: &Ty| {
+            if scalar(ty) {
+                Fact::unknown()
+            } else {
+                Fact::opaque(self.own.clone())
+            }
+        };
         self.shape = match ty {
+            // Even after clear the outer buffer keeps its storage policy.
             Ty::List(element) => {
                 let items = if element.managed() {
                     self.own.clone()
@@ -36,6 +48,48 @@ impl Fact {
                 Shape::List(List::many(items))
             }
             Ty::Dict(..) | Ty::Set(_) => Shape::Table(Table::many(self.own.clone())),
+            // Moving a field needs a place for its replacement.
+            Ty::Class(c) if !c.get().storage && c.get().destructor.is_none() => Shape::Fields(
+                c.get()
+                    .fields
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), field(ty)))
+                    .collect(),
+            ),
+            // Inline sums retain storage only through the selected arm.
+            // A payload-free arm also discharges the match temporary.
+            Ty::Enum(t) if !self.own.is_empty() => {
+                let variants = t
+                    .get()
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .map(|(i, arm)| {
+                        let payload = match arm.fields.as_slice() {
+                            [ty] => field(ty),
+                            fields => Fact::fields(
+                                fields
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(j, ty)| (j.to_string(), field(ty))),
+                            ),
+                        };
+                        (
+                            i,
+                            (
+                                if t.tuple() {
+                                    String::new()
+                                } else {
+                                    arm.name.clone()
+                                },
+                                payload,
+                            ),
+                        )
+                    })
+                    .collect();
+                self.own.clear();
+                Shape::Variants(variants)
+            }
             _ => return,
         };
     }
@@ -403,9 +457,11 @@ impl Frame<'_, '_> {
                     .fallible()
             }
             _ if independent => Fact::unknown().fallible(),
-            // A single Unicode scalar fits inline. Neither spec validation
-            // step retains the source text or its view.
-            _ if matches!(operation, C::TextOrd | C::TextChr) => Fact::unknown().fallible(),
+            // A single Unicode scalar fits inline. Numeric results and
+            // either ParseError carry no storage from the source view.
+            _ if matches!(operation, C::TextOrd | C::TextChr | C::ParseNumber(_)) => {
+                Fact::unknown().fallible()
+            }
             C::TryPrint(_)
             | C::TryPrintMany(_)
             | C::FormatScalar(_)
@@ -423,7 +479,7 @@ impl Frame<'_, '_> {
             | C::ListRFind(_)
             | C::TextByteLen
             | C::TextIndex
-            | C::TextView(TextViewOp::Len | TextViewOp::Compare(..))
+            | C::TextView(TextViewOp::Len | TextViewOp::Compare(..) | TextViewOp::Search { .. })
             | C::Bytes(BytesOp::Item | BytesOp::Len | BytesOp::Capacity | BytesOp::Find) => {
                 for arg in args.iter().rev() {
                     if arg.place.is_none() {

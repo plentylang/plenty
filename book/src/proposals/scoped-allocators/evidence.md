@@ -288,15 +288,15 @@ view, so a negative start still traps instead of clamping.
 
 ## Native results
 
-All 144 runnable cases passed `--check` and produced identical output in
+All 147 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 99 edits that request premature release.
+tries `escapes.arena` and 102 edits that request premature release.
 These include moving the reading list pipeline, a decoder helper, a writer
 and two storage callbacks across packages before making the edits.
 Each diagnostic agreed across the six check and build combinations.
-None of the 600 attempts produced a binary.
+None of the 618 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-288 default and fast-compile runs. These checks cover
+294 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -479,7 +479,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 426 attempts
+The sweeps below refuse each successive request. All 463 attempts
 reported the error. A caller can retain earlier published writes.
 Unpublished storage was released. Explicit selection matched the
 traces for byte conversion, URL, Counter ranking, JSON, SQLite and formatting.
@@ -489,6 +489,7 @@ traces for byte conversion, URL, Counter ranking, JSON, SQLite and formatting.
 | Child registration and list construction through the same parent | 2 + 3 |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
 | JSON decoder workspace, key, text and number events | 8 + 1 + 1 + 1 |
+| Parsing a nested object and encoding the resulting tree | 29 + 8 |
 | URL bytes, text, query pairs and final string | 29 |
 | Query pairs with separate buffers, list and string providers | 6 + 3 + 4 |
 | Counter construction and the first insertion | 2 + 3 |
@@ -602,6 +603,22 @@ Retry consumed 30 bytes and returned `Pending` without publishing a
 number. After `finish` the provider refused the number's string.
 Both later `next` and `feed` calls reported `InvalidState` at byte 30.
 All four errors outlived the decoder's provider.
+
+In `json_roundtrip.arena` a helper selected scratch for parsing and
+inherited the caller's provider for encoding. The caller released
+scratch before inspecting the result and both providers before printing
+a failure. Using `parse` on a byte view and `encode_text_in` with the
+captured caller choice reproduced all 1,671 lines.
+
+The checker follows the parser's stack of partly built arrays and
+objects. When a loop join has discarded their layout, a move recovers
+one level from the field type. Each possible owner retains the whole
+set of providers. A scalar or empty variant retains none. In
+`json_scalars.arena` four scalar results and three errors outlived
+scratch, including a duplicate key at byte nine. In `json_extract.arena`
+the input provider went away before the caller popped an object member.
+Moving its key or the last string of its array kept scratch live.
+An owning slice released that dependency once the original was dropped.
 
 In `event_copies.arena` a helper overwrote one copy of a Boolean event
 with a string. Copying the Boolean back released the string. Matching
