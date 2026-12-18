@@ -396,6 +396,36 @@ reads per batch inside the helper. At 16 lists per scope, 250 releases
 gave 73.02 ms and 3.10 MiB peak RSS. The small differences between
 batches give little reason to prefer a particular batch size.
 
+### Reusing one reservation
+
+The same 4,000-list job runs in batches. The fresh version opens
+`scratch(bytes)` per batch. The reusable version puts `scratch_space(bytes)`
+around the loop and opens `scratch()` per batch. Total time includes
+reservation and final release. Both use bulk cleanup. In this run ordinary
+Plenty took 103.78 ms and one 140.63 MiB scratch scope took 143.75 ms.
+
+| Lists per batch | Capacity KiB | Fresh grants | Fresh ms | Reused ms | Reused peak RSS MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 36 | 4,000 | 73.70 | 72.97 | 2.57 |
+| 16 | 576 | 250 | 73.32 | 72.84 | 2.89 |
+| 100 | 3,600 | 40 | 76.14 | 75.01 | 5.89 |
+| 1,000 | 36,000 | 4 | 144.85 | 94.16 | 37.52 |
+| 16 | 3,600 | 250 | 82.47 | 73.91 | 5.89 |
+
+Reuse takes one parent grant in every row. At 16 lists with a tight
+budget the middle halves of the timing samples overlap. At 1,000 lists
+reuse cut total time by 35%. The last row reserves room for a burst
+of 100 lists and uses 16. Reuse saved 10% there. Clearing the used
+portion on reentry preserves zeroed grants. Its cost depends on how
+much the previous batch used, even though rewinding the cursor takes
+one store.
+
+An independent trace uses a parent that refuses a second grant.
+It completes 32 batches, runs custom destructors on `continue` and
+`break`, promotes a list under a different selection and reads it after
+the next batch overwrites scratch. Separate early-return and exhaustion
+cases run the local destructor before the parent receives its block.
+
 ### Keeping the result
 
 Each of 50,000 iterations creates a fresh 4 KiB arena, a long string

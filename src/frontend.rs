@@ -2134,7 +2134,10 @@ impl Lower<'_> {
             }
             Expression::GenericCall(name, types, args) => {
                 #[cfg(feature = "scoped-alloc-spike")]
-                if matches!(name.as_str(), "$scoped.rebuild" | "$scoped.region") {
+                if matches!(
+                    name.as_str(),
+                    "$scoped.rebuild" | "$scoped.region" | "$scoped.restart"
+                ) {
                     return self.retained_allocator(name, types, args, &e.at, ops);
                 }
                 if matches!(

@@ -207,6 +207,33 @@ growth and discarded temporaries consume capacity until the end of the
 block. A promotion needs room for its output while the arena is live.
 The parent may cache returned storage, so process memory need not fall.
 
+### Reusing storage across batches
+
+When the same job repeats, reserve enough room for one batch. The outer
+context gets one block from the current allocator. It leaves the default
+allocator alone. Each size-less `scratch()` starts with the full capacity.
+
+```text
+with scratch_space(8192)?:
+    for batch in range(32):
+        count = with scratch()?:
+            rows = build(48)?
+            len(rows)
+        print(batch, count)?
+```
+
+Each inner scope has the same capture, cleanup and exit rules as a
+fresh scratch scope. Custom destructors finish before the next batch
+can reuse the bytes. The runtime clears the used portion on reentry.
+The outer context returns the block once, including on early return
+or error. An exhausted batch reports allocation failure.
+
+The prototype accepts one workspace at a time in a lexical block.
+Open each batch directly within that workspace or its loops and
+branches. A helper called inside a batch inherits the selection.
+Promotion targets the allocator selected just before the batch began,
+which can differ from the allocator that provided the workspace.
+
 ### When can cleanup skip the elements?
 
 ```text

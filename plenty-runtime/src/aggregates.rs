@@ -4545,7 +4545,7 @@ pub(crate) unsafe fn collection_at(
         }
         #[cfg(feature = "scoped-alloc-spike")]
         if op == ALLOCATOR_SCRATCH {
-            return crate::allocator::bindings::scratch(a, b as i64, value != 0);
+            return crate::allocator::bindings::scratch(a, b as i64, value);
         }
         if matches!(
             op,

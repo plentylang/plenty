@@ -52,7 +52,7 @@ pub(super) fn needs_support(f: &mut Function, imported: impl Fn(&str) -> bool) -
                 && (arena_arity(name).is_some()
                     || matches!(
                         name.as_str(),
-                        "current" | "use" | "system" | "scratch" | "promote"
+                        "current" | "use" | "system" | "scratch" | "scratch_space" | "promote"
                     ))
                 && !imported(name)
         })

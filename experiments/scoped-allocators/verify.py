@@ -25,6 +25,14 @@ PIPELINES = {Path("packages/app/pipeline.arena"), Path("packages/app/diagnostic.
 
 # Each edit starts from an input that must also compile and run.
 EDITS = {
+    "scratch_reuse": [
+        ("with scratch_space(4096)?:", "with system():", b"requires an idle enclosing"),
+        ("with scratch_space(8192)?:", "with scratch_space()?:", b"expects one size"),
+        ("with scratch_space(8192)?:", "with scratch_space(8192)? as s:", b"no allocator binding"),
+        ("overwrite = build(48)?", "with scratch()?:\n                        overwrite = build(48)?",
+         b"requires an idle enclosing"),
+        ("promote(rows)?", "rows", b"scratch result"),
+    ],
     "scratch_exits": [
         ("doc.size()", "(&doc).size()", b"materialized class borrow"),
     ],
@@ -211,6 +219,18 @@ def verify_case(source, memcheck):
         # Compare byte for byte, including refusals and destructor order.
         scratch = "scratch(" in original
         expected = compare(source, workspace, memcheck, modes=CLEANUP_MODES if scratch else MODES)
+        if source.stem == "scratch_reuse":
+            # Inspect the order independently of agreement between modes.
+            events = [line.split()[0] if line.startswith((b"grant ", b"free ", b"refuse "))
+                      else line for line in expected.splitlines()]
+            if events != [
+                b"create workspace", b"grant", b"cleanup 2", b"cleanup 2",
+                b"saved [10, 20, 30]", b"finished", b"free", b"outside", b"destroy workspace",
+                b"create exits", b"grant", b"cleanup 3", b"free", b"early 2",
+                b"grant", b"cleanup 3", b"free", b"failed True", b"refuse", b"refused True",
+                b"destroy exits", b"baseline",
+            ]:
+                raise SystemExit(f"unexpected scratch reuse trace: {expected!r}")
         edited = workspace / relative
         for before, after, reason in edits:
             edited.write_text(changed(original, before, after), encoding="utf-8")

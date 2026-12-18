@@ -2160,6 +2160,40 @@ fn nested_destructors_captured_text_and_other_providers_keep_their_cleanup() {
 }
 
 #[test]
+fn scratch_space_returns_one_grant_after_all_batches_and_on_early_exits() {
+    let source = case("scratch_reuse");
+    let out = native(&source);
+    assert_eq!(out, native_with_cleanup(&source, false));
+    assert_eq!(balanced(&out).peak_blocks, 1);
+    assert_eq!(out.matches("grant workspace ").count(), 1);
+    assert!(out.contains("cleanup 2\ncleanup 2\nsaved [10, 20, 30]\nfinished\nfree workspace "));
+    assert!(out.contains("outside\ndestroy workspace"));
+    assert_eq!(out.matches("cleanup 3\nfree exits ").count(), 2);
+    assert!(out.contains("early 2\ngrant exits 2 "));
+    assert!(out.contains("failed True\nrefuse exits 3\nrefused True"));
+}
+
+#[test]
+fn scratch_space_separates_batch_lifetimes_from_surrounding_code() {
+    let source = program(
+        "with scratch_space(4096)?:\n    mut xs = [1]?\n    with scratch()?:\n        rows = [2]?\n    xs.append(3)?",
+    );
+    check(&source).unwrap();
+    reject(
+        &source.replace("rows = [2]?", "xs.append(2)?"),
+        &["scratch cannot modify"],
+    );
+    reject(
+        &source.replace("rows = [2]?", "with scratch()?:\n                pass"),
+        &["idle enclosing scratch_space"],
+    );
+    reject(
+        &program("with scratch()?:\n    pass"),
+        &["idle enclosing scratch_space"],
+    );
+}
+
+#[test]
 fn scratch_cleans_locals_before_the_region_on_every_control_flow_exit() {
     let out = native(&case("scratch_exits"));
     assert_eq!(out.matches("local 3\nfree parent ").count(), 3);
@@ -2534,7 +2568,12 @@ fn promotion_belongs_to_one_exit() {
         ),
         ("promote(data)?", "promote(data)", "only at a scratch exit"),
         ("scratch(4096)?", "scratch(4096)", "with scratch(size)?:"),
-        ("scratch(4096)?", "scratch()?", "single size"),
+        (
+            "scratch(4096)?",
+            "scratch()?",
+            "idle enclosing scratch_space",
+        ),
+        ("scratch(4096)?", "scratch(1, 2)?", "single size"),
         (
             "scratch(4096)?",
             "scratch(4096)? as s",

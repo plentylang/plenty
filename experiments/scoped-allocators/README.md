@@ -27,6 +27,8 @@ inputs=experiments/scoped-allocators/cases
 "$out/selection"
 "$driver" "$inputs/scratch_promote.arena" -o "$out/promote"
 "$out/promote"
+"$driver" "$inputs/scratch_reuse.arena" -o "$out/reuse"
+"$out/reuse"
 "$driver" --package-graph "$inputs/packages/graph.toml" \
     "$inputs/packages/app/pipeline.arena" -o "$out/pipeline"
 "$out/pipeline"
@@ -189,6 +191,10 @@ but the provider gets no requests and the refusal check fails.
   reachable helpers for effects that could publish data. See
   `scratch_exits.arena` for cleanup order, `partial.arena` for repeated
   refusals and `scratch_nested.arena` for the parent of a promotion.
+  `scratch_reuse.arena` uses `with scratch_space(bytes)?:` to reserve
+  once and `with scratch()?:` to start each isolated batch. The trace
+  parent refuses a second grant. The test switches cleanup modes,
+  promotes under a different selection and overwrites the scratch data.
   `scratch_budget.arena` keeps eight titles under a single byte limit.
   `scratch_growth.arena` retries the first append to an empty promoted list.
 - `bulk.rs` checks whether a scope and its helpers can build only local
@@ -221,6 +227,7 @@ bench=experiments/scoped-allocators/bench.py
 python3 -B "$bench" --cleanup --cpu 4 --iterations 4000 --rounds 24
 python3 -B experiments/scoped-allocators/one_region.py --cpu 4 --rounds 24
 python3 -B experiments/scoped-allocators/one_region.py --profile
+python3 -B experiments/scoped-allocators/one_region.py --reuse --cpu 4 --rounds 24
 python3 -B "$bench" --scratch --cpu 4 --iterations 50000 --rounds 24 --trace-slabs
 python3 -B "$bench" --cpu 4 --iterations 500000 --rounds 24 --trace-slabs
 python3 -B "$bench" --report --cpu 4 --iterations 20000 --rounds 24 --trace-slabs
@@ -240,6 +247,9 @@ python3 -B "$bench" --check-helpers --rounds 24
   capacity and `fixed` reserves the full 4,000-list bulk capacity.
   [Release profiles](measurements/one_region_calls.jsonl) use separate
   Memcheck and Callgrind runs with symbols.
+- [Reusable scratch](measurements/reuse.jsonl) compares 4,000 lists in
+  equal batches with fresh and reused capacity. The `-spare` cases
+  reserve for 100 lists and use 16. Every timing includes setup and exit.
 - [Scratch](measurements/scratch.jsonl) counts four rows, then compares
   retaining the list, rebuilding it by hand and promoting it. The rows
   share one non-inline string.

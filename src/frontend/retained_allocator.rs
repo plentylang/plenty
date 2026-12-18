@@ -17,9 +17,13 @@ impl Lower<'_> {
         let exclusive = Ty::Ref(Arc::new(storage.clone()), true);
         let (opcode, mut inputs, output, descriptor) = match name {
             #[cfg(feature = "scoped-alloc-spike")]
-            "$scoped.region" => (
+            "$scoped.region" | "$scoped.restart" => (
                 code::ALLOCATOR_SCRATCH,
-                vec![handle.clone(), Ty::I64],
+                if name == "$scoped.restart" {
+                    vec![handle.clone()]
+                } else {
+                    vec![handle.clone(), Ty::I64]
+                },
                 Some(crate::sum::result(handle, crate::sum::alloc_error())),
                 None,
             ),

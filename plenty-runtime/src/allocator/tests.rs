@@ -87,6 +87,36 @@ fn scratch_reserves_once_and_retained_ranges_keep_the_grant_alive() {
 
 #[cfg(feature = "scoped-alloc-spike")]
 #[test]
+fn scratch_restart_reuses_one_grant_and_clears_the_used_suffix() {
+    let counts = Arc::new(Counts::default());
+    let root = Allocator::system();
+    let parent = create(&root, policy(root.clone(), &counts));
+    // SAFETY: only the workspace survives each iteration. All ranges
+    // hold plain bytes and expire before the next restart.
+    let space = unsafe { Allocator::scratch(&parent, 128, false) }.unwrap();
+    let mut previous = None;
+    for (bulk, size) in [(true, 128), (false, 13), (true, 128), (false, 128)] {
+        let batch = unsafe { space.restart(bulk) };
+        assert_eq!(batch.bulk(), bulk);
+        let mut block = batch.allocate(bytes(size)).unwrap();
+        assert!(block.bytes().iter().all(|&b| b == 0));
+        if size == 128 {
+            assert_eq!(*previous.get_or_insert(block.data), block.data);
+            assert!(matches!(
+                batch.allocate(bytes(1)),
+                Err(AllocError::OutOfMemory)
+            ));
+        }
+        block.bytes_mut().fill(42);
+    }
+    assert_eq!(counts.allocations.load(Ordering::Relaxed), 1);
+    assert_eq!(counts.releases.load(Ordering::Relaxed), 0);
+    drop(space);
+    assert_eq!(counts.releases.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+#[test]
 fn bulk_scratch_needs_only_the_scope_owner_even_for_split_ranges() {
     let counts = Arc::new(Counts::default());
     let root = Allocator::system();

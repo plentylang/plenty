@@ -14,6 +14,32 @@ struct Region {
 const _: () = assert!(size_of::<Region>() <= ALIGN);
 
 impl Allocator {
+    /// Only the hidden workspace may survive between batches. All ranges,
+    /// including retained splits, must be dead. A bulk batch has the same
+    /// obligations as a fresh bulk scratch scope.
+    pub(super) unsafe fn restart(&self, bulk: bool) -> Self {
+        let header = self.0.expect("private scratch space");
+        // SAFETY: user code cannot select or borrow the workspace itself.
+        // The preceding batch has finished all lexical cleanup.
+        unsafe {
+            assert!(matches!(header.as_ref().policy, Policy::Scratch { .. }));
+            assert_eq!(header.as_ref().refs.load(Ordering::Acquire), 1);
+            let region = &mut *header.cast::<Region>().as_ptr();
+            let end = region.end.get_mut();
+            let total = region.storage.len;
+            // Grants must be zeroed. The unused prefix already is.
+            region
+                .storage
+                .data
+                .as_ptr()
+                .add(*end)
+                .write_bytes(0, total - *end);
+            *end = total;
+            region.header.policy = Policy::Scratch { bulk };
+        }
+        self.clone()
+    }
+
     pub(crate) fn bulk(&self) -> bool {
         self.0.is_some_and(|header| {
             // SAFETY: live handles retain the immutable policy.
@@ -74,8 +100,8 @@ pub(super) unsafe fn carve(
         .try_update(Ordering::Relaxed, Ordering::Relaxed, start)
         .map_err(|_| AllocError::OutOfMemory)?;
     let offset = start(end).unwrap();
-    // SAFETY: a successful reservation partitions the never-reused suffix
-    // of the original zeroed block. No access goes through a shared byte slice.
+    // SAFETY: reservations partition the zeroed suffix within each batch.
+    // No access goes through a shared byte slice.
     unsafe {
         let backing = if bulk {
             // The private owner outlives all of these disjoint ranges. They

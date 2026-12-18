@@ -7,6 +7,7 @@ use Statement as S;
 use plan::{Plan, Routes};
 
 const PREFIX: &str = "$scoped.";
+const SPACE: &str = "$scoped.workspace";
 
 fn binding(level: usize) -> String {
     format!("{PREFIX}{level:04}")
@@ -33,6 +34,8 @@ pub(super) fn routes(
         level: 0,
         selected: false,
         owned_policy: None,
+        workspace: false,
+        inside_scratch: false,
         parent: None,
     }
     .definition(f);
@@ -220,6 +223,8 @@ fn function(f: &mut Function, plan: &Plan, selected: bool, index: usize) {
         level,
         selected,
         owned_policy: frame_policy.then_some(level),
+        workspace: false,
+        inside_scratch: false,
         parent: None,
     }
     .definition(f);
@@ -259,6 +264,8 @@ struct Rewrite<'a> {
     level: usize,
     selected: bool,
     owned_policy: Option<usize>,
+    workspace: bool,
+    inside_scratch: bool,
     // Frozen at scratch entry. Nested selections cannot redirect promotion.
     parent: Option<Expr>,
 }
@@ -342,12 +349,13 @@ impl Rewrite<'_> {
                     let override_root =
                         matches!(&manager.kind, E::Call(f, _) if special(f, "system"));
                     let selection = matches!(&manager.kind, E::Call(f, _) if special(f, "use"));
-                    let scratch = match &manager.kind {
+                    let (space, scratch) = match &manager.kind {
                         E::Try(inner) if !self.locals.contains(&inner.at) => match &inner.kind {
-                            E::Call(f, args) if special(f, "scratch") => Some(args),
-                            _ => None,
+                            E::Call(f, args) if special(f, "scratch_space") => (true, Some(args)),
+                            E::Call(f, args) if special(f, "scratch") => (false, Some(args)),
+                            _ => (false, None),
                         },
-                        _ => None,
+                        _ => (false, None),
                     };
                     if self.locals.contains(at)
                         || !(override_root || selection || scratch.is_some())
@@ -363,7 +371,15 @@ impl Rewrite<'_> {
                             routes.fresh = true;
                         }
                         if let Some(args) = scratch {
-                            if args.len() != 1 {
+                            if space && (self.workspace || self.inside_scratch || args.len() != 1) {
+                                routes.error = Some(at.error(
+                                    "scratch_space expects one size outside any scratch scope",
+                                ));
+                            } else if args.is_empty() && (!self.workspace || self.inside_scratch) {
+                                routes.error = Some(
+                                    at.error("scratch() requires an idle enclosing scratch_space"),
+                                );
+                            } else if args.len() > 1 {
                                 routes.error =
                                     Some(at.error("scratch expects a single size in bytes"));
                             } else if name.is_some() {
@@ -371,11 +387,21 @@ impl Rewrite<'_> {
                                     Some(at.error("a scratch scope has no allocator binding"));
                             }
                         }
+                        let entering = scratch.is_some();
                         self.expression(manager);
+                        if space {
+                            self.workspace = true;
+                            self.block(body);
+                            self.workspace = false;
+                            continue;
+                        }
+                        let inside = self.inside_scratch;
+                        self.inside_scratch |= entering;
                         self.level += 1;
                         let outer = self.selected;
                         self.selected = !override_root;
                         self.block(body);
+                        self.inside_scratch = inside;
                         self.selected = outer;
                         self.level -= 1;
                         continue;
@@ -383,12 +409,16 @@ impl Rewrite<'_> {
                     let mut previous = None;
                     let is_scratch = scratch.is_some();
                     let selected = if let Some(args) = scratch {
-                        // Bind the root before opening the region. Promotion
-                        // borrows the same parent that supplied the storage.
+                        // Promotion always targets the selection at batch
+                        // entry, even if a different parent supplied storage.
                         let parent = if self.selected {
                             self.policy(at)
                         } else {
-                            let root = format!("$scratch.parent.{}", self.level);
+                            let root = if space {
+                                "$scoped.space_parent".into()
+                            } else {
+                                format!("$scratch.parent.{}", self.level)
+                            };
                             owners.push(Stmt {
                                 at: at.clone(),
                                 kind: S::Assign {
@@ -400,16 +430,26 @@ impl Rewrite<'_> {
                             });
                             lend(expr(at, E::Name(root)))
                         };
-                        let mut inputs = vec![parent.clone()];
+                        let (constructor, mut inputs) = if args.is_empty() {
+                            (
+                                "$scoped.restart",
+                                vec![lend(expr(at, E::Name(SPACE.into())))],
+                            )
+                        } else {
+                            ("$scoped.region", vec![parent.clone()])
+                        };
                         for mut arg in args.iter().cloned() {
                             self.expression(&mut arg);
                             inputs.push(arg);
                         }
-                        let owner = format!("$scratch.owner.{}", self.level);
+                        let owner = if space {
+                            SPACE.into()
+                        } else {
+                            format!("$scratch.owner.{}", self.level)
+                        };
                         // Only the private owner below gets a scratch region.
                         // An explicit bump() has ordinary retained semantics.
-                        let create =
-                            expr(at, E::GenericCall("$scoped.region".into(), vec![], inputs));
+                        let create = expr(at, E::GenericCall(constructor.into(), vec![], inputs));
                         owners.push(Stmt {
                             at: at.clone(),
                             kind: S::Assign {
@@ -419,6 +459,14 @@ impl Rewrite<'_> {
                                 value: expr(at, E::Try(Box::new(create))),
                             },
                         });
+                        if space {
+                            // Holding storage changes neither the selected
+                            // provider nor the escape rules between batches.
+                            manager.kind = E::Call("SpikeSelection".into(), vec![]);
+                            self.block(body);
+                            body.splice(..0, owners);
+                            continue;
+                        }
                         previous = self.parent.replace(parent);
                         if let Some(Stmt {
                             kind: S::Expr(value),
@@ -709,7 +757,7 @@ impl Rewrite<'_> {
                     .into();
                 } else if f != "$scoped.promote" && special(f, "promote") {
                     *f = "$scoped.bad_promotion".into();
-                } else if special(f, "scratch") {
+                } else if special(f, "scratch") || special(f, "scratch_space") {
                     *f = "$scoped.bad_scratch".into();
                 } else if special(f, "current") {
                     e.kind = if !self.selected {

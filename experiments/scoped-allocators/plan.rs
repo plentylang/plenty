@@ -80,9 +80,16 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
         };
         if include {
             if arena_arity(&f.name).is_some()
-                || ["current", "use", "system", "scratch", "promote"]
-                    .iter()
-                    .any(|name| special(&f.name, name))
+                || [
+                    "current",
+                    "use",
+                    "system",
+                    "scratch",
+                    "scratch_space",
+                    "promote",
+                ]
+                .iter()
+                .any(|name| special(&f.name, name))
             {
                 return Err(f
                     .at

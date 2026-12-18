@@ -30,6 +30,18 @@ pub(super) fn canonical_bool(
 }
 
 impl Lowerer<'_, '_> {
+    #[cfg(feature = "scoped-alloc-spike")]
+    fn scratch_args(&mut self, args: &mut Vec<cranelift_codegen::ir::Value>, bulk: bool) {
+        // Only the size-less form takes a private workspace. Keep this
+        // bit separate from user-supplied sizes, including negative ones.
+        let restart = args.len() == 1;
+        if restart {
+            args.push(self.bcx.ins().iconst(types::I64, 0));
+        }
+        let flags = i64::from(bulk) | (i64::from(restart) << 1);
+        args.push(self.bcx.ins().iconst(types::I64, flags));
+    }
+
     fn lower_c_intrinsic(
         &mut self,
         intrinsic: &crate::foreign::Intrinsic,
@@ -46,7 +58,7 @@ impl Lowerer<'_, '_> {
             #[cfg(feature = "scoped-alloc-spike")]
             Intrinsic::Scratch { bulk, .. } => {
                 let approved = bulk.get().copied().unwrap_or(false);
-                args.push(self.bcx.ins().iconst(types::I64, i64::from(approved)));
+                self.scratch_args(&mut args, approved);
                 let packed = self.collection_call(
                     crate::collection_opcodes::ALLOCATOR_SCRATCH,
                     &args,
@@ -81,6 +93,10 @@ impl Lowerer<'_, '_> {
                     // Native results write into this frame, never a shared runtime
                     // temporary. Relocate the result below using normal inline moves.
                     args.push(self.inline_storage(sig.outputs[0].inline_bytes()));
+                }
+                #[cfg(feature = "scoped-alloc-spike")]
+                if *opcode == crate::collection_opcodes::ALLOCATOR_SCRATCH {
+                    self.scratch_args(&mut args, false);
                 }
                 let packed = self.collection_call(*opcode, &args, descriptor.as_ref())?;
                 sig.outputs.first().map(|ty| {

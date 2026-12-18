@@ -61,6 +61,28 @@ def main() -> Result[(), AllocError]:
 }
 
 #[test]
+fn reusable_space_decides_cleanup_per_batch() {
+    let source = r#"
+class Observed:
+    rows: list[i64]
+    def __del__(self) -> ():
+        pass
+
+def main() -> Result[(), AllocError]:
+    with scratch_space(4096)?:
+        with scratch()?:
+            local = Observed([1]?)
+        with scratch()?:
+            rows = [Box(1)?]?
+    Ok(())
+"#;
+    for specialize in [true, false] {
+        assert_eq!(decisions(source, specialize, true), [false, false, true]);
+        assert_eq!(decisions(source, specialize, false), [false, false, false]);
+    }
+}
+
+#[test]
 fn reading_the_monotonic_clock_keeps_the_bulk_path() {
     let source = r#"
 import std.time

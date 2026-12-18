@@ -13,9 +13,20 @@ KIB = {"ordinary": 0, "bump": 76, "retained": 52, "bulk": 36, "equal": 52, "fixe
 
 
 def source(case, count):
-    batch = int(case.split("-")[1]) if case.startswith("batch-") else count
+    batched = case.startswith(("batch-", "reuse-"))
+    batch = int(case.split("-")[1]) if batched else count
     size = 1024 * KIB.get(case, KIB["bulk"]) * (4000 if case == "fixed" else batch)
-    if batch != count:
+    if case.endswith("-spare"):
+        # Reserve for a burst of 100 lists, with only 16 in each actual batch.
+        size = 1024 * KIB["bulk"] * 100
+    if case.startswith("reuse-"):
+        assert count % batch == 0
+        scope = f"""    with scratch_space({size})?:
+        for batch in range({count // batch}):
+            with scratch()?:
+                work()?
+    marks = (std.time.monotonic_now(), std.time.monotonic_now())"""
+    elif batched:
         assert count % batch == 0
         # There is no single inner interval across scopes. Keep the same
         # output shape for sampling and publish only total time and RSS.
@@ -82,9 +93,14 @@ def sample(exe, cpu):
     return total, setup, body, finish, int(result.stderr)
 
 
-def measure(count, cpu, rounds):
+def measure(count, cpu, rounds, reuse=False):
     cases = list(KIB)
-    if count == 4000:
+    if reuse:
+        cases = ["ordinary", "bulk"]
+        for batch in (1, 16, 100, 1000):
+            cases.extend((f"batch-{batch}", f"reuse-{batch}"))
+        cases.extend(("batch-16-spare", "reuse-16-spare"))
+    elif count == 4000:
         cases.remove("fixed")  # Same reservation as bulk at this count.
         cases.extend(("batch-1", "batch-2", "batch-4", "batch-16", "batch-100"))
     programs = {case: compile_case(case, count) for case in cases}
@@ -97,7 +113,7 @@ def measure(count, cpu, rounds):
         cases = cases[1:] + cases[:1]
     for case, rows in samples.items():
         fields = ("total_ns", "setup_ns", "loop_ns", "exit_ns", "peak_kib")
-        if case.startswith("batch-"):
+        if case.startswith(("batch-", "reuse-")):
             fields = ("total_ns", None, None, None, "peak_kib")
         record = {"case": case, "lists": count, "cpu": cpu}
         for index, name in enumerate(fields):
@@ -122,7 +138,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=24)
     parser.add_argument("--cpu", type=int, default=4)
-    parser.add_argument("--profile", action="store_true", help="count release calls with Callgrind")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--profile", action="store_true", help="count release calls with Callgrind")
+    mode.add_argument("--reuse", action="store_true", help="compare fresh and reusable batches")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("rounds must be positive")
@@ -130,6 +148,8 @@ if __name__ == "__main__":
     WORK.mkdir(exist_ok=True, parents=True)
     if args.profile:
         profile()
+    elif args.reuse:
+        measure(4000, args.cpu, args.rounds, reuse=True)
     else:
         for count in (1, 100, 1000, 4000):
             measure(count, args.cpu, args.rounds)

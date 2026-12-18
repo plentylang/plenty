@@ -66,9 +66,16 @@ pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u1
 }
 
 #[cfg(feature = "scoped-alloc-spike")]
-pub(crate) unsafe fn scratch(parent: u128, size: i64, bulk: bool) -> u128 {
+pub(crate) unsafe fn scratch(parent: u128, size: i64, flags: u128) -> u128 {
     // SAFETY: the compiler limits bulk to a closed, isolated scratch body.
     let parent = unsafe { borrow_handle(parent) };
+    let bulk = flags & 1 != 0;
+    if flags & 2 != 0 {
+        // SAFETY: only lexical workspace lowering emits this flag,
+        // after the preceding isolated batch has finished dropping.
+        let arena = unsafe { parent.restart(bulk) };
+        return ManuallyDrop::new(arena).0.unwrap().as_ptr() as u128;
+    }
     match unsafe { Allocator::scratch(&parent, size, bulk) } {
         Ok(arena) => ManuallyDrop::new(arena).0.unwrap().as_ptr() as u128,
         Err(error) => (1 + 2 * error as u128) << 64,
