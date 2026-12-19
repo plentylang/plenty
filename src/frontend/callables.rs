@@ -618,10 +618,6 @@ impl Lower<'_> {
                 .at
                 .error(format!("value of type {ty} is not callable")));
         };
-        #[cfg(feature = "scoped-alloc-spike")]
-        let scoped = self.scoped_indirect(&callee.at, &sig, args);
-        #[cfg(feature = "scoped-alloc-spike")]
-        let args = scoped.as_deref().unwrap_or(args);
         if args.len() != sig.inputs.len() {
             return Err(callee.at.error(format!(
                 "callable expects {} arguments, got {}",

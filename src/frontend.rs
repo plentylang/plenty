@@ -2136,7 +2136,12 @@ impl Lower<'_> {
                 #[cfg(feature = "scoped-alloc-spike")]
                 if matches!(
                     name.as_str(),
-                    "$scoped.rebuild" | "$scoped.region" | "$scoped.restart"
+                    "$scoped.rebuild"
+                        | "$scoped.region"
+                        | "$scoped.restart"
+                        | "$scoped.read"
+                        | "$scoped.enter"
+                        | "$scoped.restore"
                 ) {
                     return self.retained_allocator(name, types, args, &e.at, ops);
                 }

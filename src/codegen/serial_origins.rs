@@ -30,7 +30,7 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
                 // stack, even via a quantity retag (a scalar-only conversion).
                 Some(ALLOCATOR_LIST)
                     if matches!(crate::foreign::allocator_descriptor(op),
-                        Some(Ty::List(t)) if row_element(t)) =>
+                        Some(Ty::List(t)) if bounded_list_element(t)) =>
                 {
                     return;
                 }
@@ -44,6 +44,10 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
                     | ALLOCATOR_BLOCK_RELEASE
                     | ALLOCATOR_SQLITE_TEXT,
                 ) => return,
+                // Changing the active handle cannot supply spare blocks.
+                // Calls that construct storage are checked separately.
+                #[cfg(feature = "scoped-alloc-spike")]
+                Some(ALLOCATOR_READ | ALLOCATOR_ENTER | ALLOCATOR_RESTORE) => return,
                 // Neither a native database handle nor a copied error
                 // message can be the provider's spare block or spare list.
                 #[cfg(feature = "scoped-alloc-spike")]
@@ -105,8 +109,8 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
     required != 0 && required == proven
 }
 
-/// Bounded owners in simple reads/replacements. The factory check excludes
-/// selected backing for lists of these primitive elements.
+/// Bounded owners in simple reads/replacements. The stack walk includes
+/// releases of selected list backing as well as the contained values.
 pub(super) fn bounded_owner_tree(ty: &Ty) -> bool {
     let mut todo = vec![ty.clone()];
     let mut sums = HashSet::default();
@@ -125,7 +129,13 @@ pub(super) fn bounded_owner_tree(ty: &Ty) -> bool {
     true
 }
 
-pub(super) fn row_element(ty: &Ty) -> bool {
+/// Both row and scalar lists can grow or release selected backing. Use
+/// the same rule for factory admission and for both callback edges. A
+/// quantity retag preserves the scalar layout and the original provider.
+pub(super) fn bounded_list_element(ty: &Ty) -> bool {
+    if leaf_calls::scalar(ty) {
+        return true;
+    }
     let Ty::Class(c) = ty else { return false };
     let Some(d) = c.try_get() else { return false };
     d.quantity.is_none()

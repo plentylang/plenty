@@ -88,10 +88,6 @@ impl Lower<'_> {
         // A closure literal is lowered into a hidden local first, so it
         // passes the same way as a stored closure.
         let mut args = args.to_vec();
-        #[cfg(feature = "scoped-alloc-spike")]
-        if let Some(key) = self.scoped_sort_key(&args[0], ops)? {
-            args[0] = key;
-        }
         if let Expression::Anonymous(function) = &ungroup(&args[0]).kind {
             let ty = self.closure_value(function, &args[0].at, ops)?;
             let slot = self.slot(ty.clone(), &args[0].at)?;

@@ -52,9 +52,11 @@ compiler control.
 In `queued.arena`, one worker waits while the caller submits two jobs
 under different providers. Both selections end before the jobs run.
 The first provider refuses the list and the second allows it. A full
-queue returns a third job to the caller, which runs it after leaving
-the selection. A second pass cancels both queued jobs. The trace checks
-when each provider is released.
+queue returns a third job. Look for `destroy retry` **before** `queued`.
+Running that job outside the selection uses the system and prints
+`retry False`. A second pass cancels both queued jobs. Compare
+`callback.arena` and `closure.arena`. Invoking either callable under
+B uses B even if the callable was created under A.
 
 In `packages/app/policies.arena`, swap the catalog budget and reporting
 pool in the same way. The output changes from `growth False True` to
@@ -111,6 +113,7 @@ live block extent. It checks bytes, refusal order, destructor events and
 points at which the caller must be back at baseline. The generated cases
 in `tests/type_laws/scratch.rs` apply the same table of field types to
 normal results, direct returns, propagated errors and promoted exits.
+Each case runs once with a direct call and once through a function value.
 
 `verify.py` checks, builds and compares programs in optimized,
 `--fast-compile` and `--shared` modes. The last mode shares a function
@@ -284,11 +287,18 @@ python3 -B experiments/scoped-allocators/removal.py --time-report 4 --regular
 - `loader.rs` loads `support.inc` in a private module when the application
   or a package needs the experiment. `plan.rs` finds calls that need the
   current default. `rewrite.rs` threads a borrowed provider through these
-  calls, including a direct `spawn` of a named worker. Named submissions
-  to a pool retain the provider with the job. The planner includes just
-  the example providers the program uses. Ordinary callers that need
-  no prelude skip the plan and rewrite. Compare `basic.arena`,
+  direct calls, including a direct `spawn` of a named worker. The planner
+  includes just the example providers the program uses. Ordinary callers
+  that need no prelude skip the plan and rewrite. Compare `basic.arena`,
   `methods.arena`, `packages/app/defaults.arena` and `protocol.arena`.
+- When a callback or implicit hook needs the default, a private context
+  manager saves and restores the active handle on that thread. The call
+  borrows a read-only view. Follow `ALLOCATOR_READ`, `ALLOCATOR_ENTER` and
+  `ALLOCATOR_RESTORE` through `src/frontend/retained_allocator.rs`,
+  `src/codegen/foreign.rs` and `plenty-runtime/src/allocator/bindings.rs`.
+  Native workers and accepted pool jobs take a handle into the worker.
+  A generator swaps its saved handle with the consumer's choice during
+  each resume. The callable's type does not change.
 - `libraries.arena` selects separate providers around ordinary `std.text`
   and `std.diff` calls. The planner follows the Plenty implementations.
   `native.rs` associates a checked operation with its selected entry.
@@ -329,6 +339,41 @@ python3 -B experiments/scoped-allocators/removal.py --time-report 4 --regular
   set members and immutable strings nested inside otherwise shareable
   records must be rebuilt. `scratch_shapes.arena` compares 20 nested
   variants with fresh controls and refuses every request for each one.
+
+## Check callback compatibility
+
+From the repository root, use the `driver` built above. To compare a
+prior version, add `--previous /path/to/old/scoped_alloc`. The comparison
+selects complete programs accepted by that executable and reruns the same
+sources on both drivers. Without `--previous` it uses the current driver
+for both the control and the two edits.
+
+```sh
+python3 -B experiments/scoped-allocators/compare_callbacks.py --driver "$driver" --build
+```
+
+Repeat with `--shared` or `--fast-compile` to check each mode. Omit
+`--build` for type checking alone. The program fails on a new rejection
+after adding the unrelated callback. When wrapping all of `main` it also
+allows the documented exclusion for borrowed or hidden task and channel
+ownership. It never runs the extracted test programs.
+
+After `removal.py --build-only trimmed`, repeat with
+`--driver "${CARGO_TARGET_DIR:-target}/scoped-alloc-removal/trimmed"`
+to check the smaller compiler and library. To reproduce the separate
+`system()` trial, select `trace("outer", 0).unwrap()` around `main`
+and put each affected list, shared handle or `Completions` construction
+in its own `with system()` block.
+
+For an execution check, add a silent allocating callback to each runnable
+example under `cases/`. The following command compares the original
+output with each of the three edited builds. Scratch examples also run
+with individual cleanup. Memcheck covers optimized and fast builds.
+
+```sh
+python3 -B experiments/scoped-allocators/compare_callbacks.py \
+    --driver "$driver" --run-examples --memcheck
+```
 
 ## Reproduce the measurements
 
@@ -460,6 +505,27 @@ files beside the binaries contain counts by address. The JSON groups
 them by function and divides by the number of boxes. This excludes
 infrequent work such as setting up the arena.
 
+### Compare callback costs
+
+Set `previous` to the path of a saved release example from
+`2f5e6c885` and `spike` to the release example with call-time
+selection. Supply each path twice to check repeatability.
+
+```sh
+python3 -B experiments/scoped-allocators/callback_cost.py \
+    --spike "$previous" --spike "$spike" --spike "$spike" --spike "$previous" \
+    --cpu 4 --rounds 12 --count 120000
+```
+
+Before timing each case the script runs three calls under a tracing
+provider and checks for three grants and three releases on each driver.
+Each timed call constructs a box and checks its contents.
+`direct`, `named`, `closure` and `generator` select once per batch.
+`each` enters a scope for every call to an existing function value.
+`recreate` also constructs a capturing closure inside each scope.
+The order rotates after each round, including the warmup. Pool the
+samples for builds 0 and 3, then for 1 and 2, to compare medians.
+
 ### Measure touching spare capacity
 
 `--resident` runs a new process per sample. GNU time reports peak
@@ -502,6 +568,7 @@ The `*-times.jsonl` and `*-profiles.jsonl` files in
 | `input` | `f5aa35b35` → `646509cbe` | `f5aa35b35` → `280bdcb4d` |
 | `block` | | `f5aa35b35` → `280bdcb4d` |
 | `short` | `646509cbe` → `193af7aae` | `280bdcb4d` → `193af7aae` |
+| [callback](measurements/callback-times.jsonl) | | `2f5e6c885` → call-time selection, then in reverse |
 | [nested](measurements/nested-times.jsonl) | | SQLite handles → constant range products |
 | [take](measurements/take-times.jsonl) and [profiles](measurements/take-profiles.jsonl) | | Constant range products → direct box cleanup |
 | `application-control` (46 cases) | `193af7aae` | `193af7aae` |

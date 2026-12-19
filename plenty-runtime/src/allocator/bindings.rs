@@ -19,6 +19,40 @@ pub(crate) unsafe fn borrow_handle(a: u128) -> ManuallyDrop<Allocator> {
     ManuallyDrop::new(Allocator(NonNull::new(a as *mut ProviderHeader)))
 }
 
+#[cfg(feature = "scoped-alloc-spike")]
+thread_local! {
+    // Every installation has a paired restore, including worker entry.
+    // Avoid registering a thread destructor just to release the system root.
+    static SELECTION: std::cell::RefCell<ManuallyDrop<Allocator>> = const {
+        std::cell::RefCell::new(ManuallyDrop::new(Allocator::system()))
+    };
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+pub(crate) fn selection() -> Allocator {
+    SELECTION.with_borrow(|a| Allocator::clone(a))
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+fn swap_selection(other: &mut Allocator) {
+    SELECTION.with_borrow_mut(|current| std::mem::swap(other, current));
+}
+
+// A suspended generator can lend its retained selection for a resume.
+// Never borrow the thread-local slot across a callback or a destructor.
+#[cfg(feature = "scoped-alloc-spike")]
+pub(crate) fn under_selection<R>(selected: &mut Allocator, work: impl FnOnce() -> R) -> R {
+    struct Restore<'a>(&'a mut Allocator);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            swap_selection(self.0);
+        }
+    }
+    swap_selection(selected);
+    let _guard = Restore(selected);
+    work()
+}
+
 #[inline(always)]
 pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u128 {
     let into_handle = |allocator: Allocator| {
@@ -30,6 +64,25 @@ pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u1
     // temporary only borrows that reference except for the explicit release.
     let handle = unsafe { borrow_handle(a) };
     match op {
+        #[cfg(feature = "scoped-alloc-spike")]
+        // A nested selection moves the previous owner into its guard.
+        // The entire call therefore fits inside the lifetime of this handle.
+        ALLOCATOR_READ => SELECTION.with_borrow(|a| a.0.map_or(0, |p| p.as_ptr() as u128)),
+        #[cfg(feature = "scoped-alloc-spike")]
+        ALLOCATOR_ENTER => {
+            let mut active = Allocator::clone(&handle);
+            swap_selection(&mut active);
+            into_handle(active)
+        }
+        #[cfg(feature = "scoped-alloc-spike")]
+        ALLOCATOR_RESTORE => {
+            // The private guard gives back exactly the handle taken on
+            // entry. Restore first in case the last release runs user code.
+            let mut previous = ManuallyDrop::into_inner(handle);
+            swap_selection(&mut previous);
+            drop(previous);
+            0
+        }
         ALLOCATOR_SYSTEM => into_handle(Allocator::system()),
         ALLOCATOR_SHARE => into_handle(Allocator::clone(&handle)),
         ALLOCATOR_RELEASE => {
@@ -229,6 +282,76 @@ mod tests {
     }
     fn storage(words: &mut [u64; 4]) -> u128 {
         words.as_mut_ptr() as u128
+    }
+
+    #[cfg(feature = "scoped-alloc-spike")]
+    #[test]
+    fn readonly_calls_borrow_one_selection_across_nested_scopes() {
+        let counts = Arc::new(Counts::default());
+        let outer = provider(&counts, None);
+        let mut inner = provider(&counts, None);
+        let nested = handle(&inner);
+        // SAFETY: the two owners stay live, the runtime receives only
+        // their borrowed bits, and each save is consumed once in order.
+        unsafe {
+            let op = |code, arg| operation(code, arg, 0, std::ptr::null());
+            let read = || op(ALLOCATOR_READ, 0);
+            let refs = || outer.0.unwrap().as_ref().refs.load(Ordering::Relaxed);
+            let root = op(ALLOCATOR_ENTER, handle(&outer));
+            assert_eq!(root, 0);
+            assert_eq!(refs(), 2);
+            for _ in 0..4 {
+                assert_eq!(read(), handle(&outer));
+                assert_eq!(under_selection(&mut inner, read), nested);
+                assert_eq!(read(), handle(&outer));
+            }
+            let saved = op(ALLOCATOR_ENTER, 0);
+            assert_eq!(read(), 0);
+            assert_eq!(saved, handle(&outer));
+            op(ALLOCATOR_RESTORE, saved);
+            assert_eq!(read(), handle(&outer));
+            assert_eq!(refs(), 2);
+            op(ALLOCATOR_RESTORE, root);
+            assert_eq!(read(), 0);
+            assert_eq!(refs(), 1);
+        }
+    }
+
+    #[cfg(all(feature = "scoped-alloc-spike", any(unix, windows)))]
+    #[test]
+    fn scoped_thread_handoff_releases_the_handle_on_start_failure_and_join() {
+        use crate::threads::{fail_after, plenty_scoped_start, plenty_thread_join};
+        use std::ffi::c_void;
+        unsafe extern "C" fn report(storage: *mut c_void) -> *mut c_void {
+            // SAFETY: the worker owns the result slot until join.
+            unsafe { storage.cast::<u128>().add(1).write(handle(&selection())) };
+            std::ptr::null_mut()
+        }
+
+        let counts = Arc::new(Counts::default());
+        let mut owner = provider(&counts, None);
+        let expected = handle(&owner);
+        let mut task = [0u128, 0, 42];
+        let storage = task.as_mut_ptr().cast();
+        under_selection(&mut owner, || {
+            // SAFETY: the two runtime words precede the reserved result
+            // slot. The task stays pinned until its only join.
+            unsafe {
+                fail_after(Some(0));
+                let status = plenty_scoped_start(storage, report);
+                fail_after(None);
+                assert_ne!(status, 0);
+                assert_eq!(plenty_scoped_start(storage, report), 0);
+                plenty_thread_join(storage);
+            }
+        });
+        assert_eq!(task[1], expected);
+        assert_eq!(task[2], 42);
+        drop(owner);
+        assert_eq!(
+            *counts.dropped_on.lock().unwrap(),
+            Some(thread::current().id())
+        );
     }
 
     #[test]

@@ -92,12 +92,28 @@ def main() -> ():
     drop(run())
 "#
             );
-            match check(&source) {
-                Ok(()) if accepted => {}
-                Err(why) if !accepted && why.contains(&format!("scratch {case}")) => {}
-                actual => panic!(
-                    "{ty} {case}, expected acceptance = {accepted}, got {actual:?}\n{source}"
+            // Going through a local function value cannot change the exit
+            // rule, including when a failed call propagates its payload.
+            let target = if case.starts_with("error") {
+                "fail"
+            } else {
+                "produce"
+            };
+            let indirect = source.replace(
+                &format!("        {body}"),
+                &format!(
+                    "        f = {target}\n        {}",
+                    body.replace(target, "f")
                 ),
+            );
+            for program in [&source, &indirect] {
+                match check(program) {
+                    Ok(()) if accepted => {}
+                    Err(why) if !accepted && why.contains(&format!("scratch {case}")) => {}
+                    actual => panic!(
+                        "{ty} {case}, expected acceptance = {accepted}, got {actual:?}\n{program}"
+                    ),
+                }
             }
         }
     }

@@ -32,15 +32,17 @@ pub(super) fn load(
     Ok(program)
 }
 
+pub(super) const DISPATCH: &str = "$scoped.dispatch";
+
 pub(super) fn reserved(name: &str) -> bool {
-    matches!(name, "spike_current" | "spike_promote" | "SpikeSelection")
-        || example_provider(name).is_some()
+    matches!(
+        name,
+        "spike_current" | "spike_promote" | "SpikeSelection" | DISPATCH
+    ) || example_provider(name).is_some()
 }
 
 pub(super) fn source_name(name: &str) -> &str {
     name.trim_end_matches("$selected")
-        .trim_end_matches("$dispatch")
-        .trim_end_matches("$job")
 }
 
 pub(super) const PRIMITIVES: &str = "$allocator";

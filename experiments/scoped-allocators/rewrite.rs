@@ -16,12 +16,8 @@ fn binding(level: usize) -> String {
     format!("{PREFIX}{level:04}")
 }
 
-fn selected_name(name: &str, plan: &Plan) -> String {
-    if plan.dispatch && plan.addresses.contains(name) {
-        format!("{name}$dispatch")
-    } else {
-        format!("{name}$selected")
-    }
+fn callback_name(at: &Token) -> String {
+    format!("$callback.{:?}.{}.{}", at.file, at.line, at.column)
 }
 
 pub(super) fn routes(
@@ -71,25 +67,19 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
             continue;
         }
         let selected = plan.selected.contains(&f.name);
-        let mut add_variant = |name| {
-            let mut clone = f.clone();
-            clone.name = name;
-            function(&mut clone, plan, true, 0);
-            if let Some(target) = plan::byte_factory(&f.name) {
-                byte_factory(&mut clone, target);
-            }
-            additional.push(clone);
-        };
-        // A named executor job can run after selection ends. Its input
-        // must own the policy, just like a suspended generator's frame.
-        if selected && plan.jobs.contains(&f.name) {
-            add_variant(format!("{}$job", f.name));
-        }
         let separate = selected && plan.separate_body(&f.name);
         if separate {
-            add_variant(selected_name(&f.name, plan));
+            let mut clone = f.clone();
+            clone.name.push_str("$selected");
+            function(&mut clone, plan, true, 0);
+            if let Some(target) = plan::byte_factory(&f.name) {
+                byte_factory(&mut clone, target, 1);
+            }
+            additional.push(clone);
         }
-        if !standard {
+        if plan.addresses.contains(&f.name) {
+            callback(f, plan);
+        } else if !standard {
             function(f, plan, selected && !separate, 0);
         }
     }
@@ -111,7 +101,9 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
         let mut additional = Vec::new();
         for f in methods.iter_mut() {
             let symbol = crate::record::method(owner, &f.name);
-            if plan.methods.contains(&symbol) {
+            if plan.addresses.contains(&symbol) {
+                callback(f, plan);
+            } else if plan.methods.contains(&symbol) {
                 let index = usize::from(!classes::type_function(f));
                 let selected = plan.selected.contains(&symbol);
                 let separate = selected
@@ -136,10 +128,10 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
 // Keep the declaration and redirect only its body. In particular a
 // caller of from_bytes cannot supply extra slice bounds, and from_list
 // still accepts its original named argument. Empty requests capacity 0.
-fn byte_factory(f: &mut Function, target: &str) {
+fn byte_factory(f: &mut Function, target: &str, index: usize) {
     let at = &f.at;
-    let policy = expr(at, E::Name(f.inputs[0].0.clone()));
-    let value = match f.inputs.get(1) {
+    let policy = expr(at, E::Name(binding(1)));
+    let value = match f.inputs.get(index) {
         Some((name, _)) => E::Name(name.clone()),
         None => E::Number("0".into()),
     };
@@ -186,8 +178,7 @@ fn policy_type(at: &Token, owned: bool) -> TypeRef {
         concrete: None,
         metadata: None,
     };
-    // A generator or queued job must own its policy because it can
-    // outlive the scope that created it.
+    // A generator can outlive the scope that created it.
     if owned {
         ty
     } else {
@@ -199,31 +190,44 @@ fn policy_type(at: &Token, owned: bool) -> TypeRef {
     }
 }
 
-fn widen_callable(ty: &mut TypeRef) {
-    for arg in &mut ty.args {
-        widen_callable(arg);
+fn callback(f: &mut Function, plan: &Plan) {
+    // Only direct calls may omit arguments. Their wrappers run before
+    // entry. Selected direct calls already have a separate declaration.
+    let mut rewrite = Rewrite {
+        locals: &plan.locals,
+        plan,
+        scan: None,
+        level: 0,
+        selected: false,
+        owned_policy: None,
+        workspace: false,
+        inside_scratch: false,
+        parent: None,
+    };
+    rewrite.defaults(f);
+    rewrite.level = 1;
+    rewrite.selected = true;
+    rewrite.block(&mut f.body);
+    if let Some(target) = plan::byte_factory(&f.name) {
+        byte_factory(f, target, 0);
     }
-    if matches!(ty.name.as_deref(), Some("Callable" | "OnceCallable")) {
-        ty.metadata.get_or_insert_default().scoped_dispatch = true;
-        ty.args.insert(0, policy_type(&ty.at, false));
-    }
+    f.body.insert(
+        0,
+        Stmt {
+            at: f.at.clone(),
+            kind: S::Assign {
+                name: binding(1),
+                mutable: false,
+                annotation: None,
+                value: expr(&f.at, E::GenericCall("$scoped.read".into(), vec![], vec![])),
+            },
+        },
+    );
 }
 
 fn function(f: &mut Function, plan: &Plan, selected: bool, index: usize) {
-    if plan.dispatch {
-        for (_, ty) in &mut f.inputs {
-            widen_callable(ty);
-        }
-        for (_, ty) in &mut f.type_params {
-            if let Some(ty) = ty {
-                widen_callable(ty);
-            }
-        }
-        widen_callable(&mut f.output);
-    }
     let level = usize::from(selected);
-    let frame_policy =
-        selected && (f.output.name.as_deref() == Some("Generator") || f.name.ends_with("$job"));
+    let frame_policy = selected && f.output.name.as_deref() == Some("Generator");
     if selected {
         let at = &f.at;
         let input = policy_type(at, frame_policy);
@@ -291,13 +295,17 @@ struct Rewrite<'a> {
 
 impl Rewrite<'_> {
     fn definition(&mut self, f: &mut Function) {
+        self.defaults(f);
+        self.block(&mut f.body);
+    }
+
+    fn defaults(&mut self, f: &mut Function) {
         // The ordinary call wrapper evaluates omitted defaults in the
         // callee's error context. Its supplied arguments include the
         // hidden policy, so a default can inherit just like the body.
         for value in f.defaults.iter_mut().flatten() {
             self.expression(value);
         }
-        self.block(&mut f.body);
     }
 
     fn policy(&self, at: &Token) -> Expr {
@@ -328,7 +336,7 @@ impl Rewrite<'_> {
             if !self.selected {
                 return None;
             }
-            *f = selected_name(f, self.plan);
+            f.push_str("$selected");
         }
         let policy = self.policy(at);
         Some(if generator {
@@ -545,13 +553,26 @@ impl Rewrite<'_> {
                     owners.push(Stmt {
                         at: at.clone(),
                         kind: S::Assign {
-                            name: local,
+                            name: local.clone(),
                             mutable: false,
                             annotation: None,
                             value: selected,
                         },
                     });
                     self.block(body);
+                    if !self.plan.addresses.is_empty() {
+                        let manager =
+                            expr(at, E::Call(DISPATCH.into(), vec![expr(at, E::Name(local))]));
+                        let inner = std::mem::take(body);
+                        body.push(Stmt {
+                            at: at.clone(),
+                            kind: S::With {
+                                manager,
+                                name: None,
+                                body: inner,
+                            },
+                        });
+                    }
                     if is_scratch {
                         self.parent = previous;
                     }
@@ -559,16 +580,7 @@ impl Rewrite<'_> {
                     self.level -= 1;
                     self.selected = outer;
                 }
-                S::Assign {
-                    annotation, value, ..
-                } => {
-                    if self.plan.dispatch
-                        && let Some(ty) = annotation
-                    {
-                        widen_callable(ty);
-                    }
-                    self.expression(value);
-                }
+                S::Assign { value, .. } => self.expression(value),
                 S::Return(Some(e)) => {
                     self.exit(e);
                     self.expression(e);
@@ -614,35 +626,19 @@ impl Rewrite<'_> {
     }
 
     fn anonymous(&mut self, f: &mut Function) {
-        if self.scan.is_some() || !self.selected {
-            self.block(&mut f.body);
-            return;
+        let name = callback_name(&f.at);
+        if let Some((enclosing, addresses)) = &mut self.scan {
+            let mut body = routes(f, addresses, self.locals);
+            enclosing.anonymous.append(&mut body.anonymous);
+            if body.error.is_some() {
+                enclosing.error = body.error.take();
+            }
+            enclosing.anonymous.push((name, body));
+        } else if self.plan.addresses.contains(&name) {
+            callback(f, self.plan);
+        } else {
+            function(f, self.plan, false, 0);
         }
-        let demand = routes(f, &mut HashSet::default(), self.locals);
-        if !demand.fresh
-            && !(self.plan.dispatch && demand.indirect)
-            && !demand
-                .calls
-                .iter()
-                .any(|(target, mode)| mode.is_none() && self.plan.selected.contains(target))
-        {
-            self.block(&mut f.body);
-            return;
-        }
-        // A closure can escape its construction scope. Give it a
-        // retained handle in its environment.
-        self.level += 1;
-        let name = binding(self.level);
-        let outer = self.owned_policy;
-        self.owned_policy = f.once.then_some(self.level);
-        self.block(&mut f.body);
-        self.owned_policy = outer;
-        self.level -= 1;
-        f.captures.push(Capture {
-            name,
-            borrowed: false,
-            mutable: false,
-        });
     }
 
     fn range_inputs(&mut self, base: &mut Expr, bounds: &mut SliceBounds) {
@@ -660,9 +656,6 @@ impl Rewrite<'_> {
             match &mut e.kind {
                 E::Name(_) => return,
                 E::Call(_, args) => {
-                    if let Some((routes, _)) = &mut self.scan {
-                        routes.call_value(self.level, self.selected);
-                    }
                     for arg in args {
                         self.expression(arg);
                     }
@@ -672,9 +665,6 @@ impl Rewrite<'_> {
             }
         }
         if let Some((routes, addresses)) = &mut self.scan {
-            if matches!(&e.kind, E::Invoke(..)) {
-                routes.call_value(self.level, self.selected);
-            }
             if self.level == 0 {
                 routes.fresh |= match &e.kind {
                     E::Call(f, _) | E::GenericCall(f, _, _) => {
@@ -734,17 +724,6 @@ impl Rewrite<'_> {
                     _ => false,
                 };
             }
-            if let E::Method(_, name, args, _) = &e.kind
-                && matches!(name.as_str(), "submit" | "submit_nowait")
-                && let Some(worker) = args.first()
-                && let E::Name(target) = &ungroup(worker).kind
-                && !self.locals.contains(&ungroup(worker).at)
-            {
-                routes.jobs.push(target.clone());
-                routes
-                    .calls
-                    .push((target.clone(), (self.level > 0).then_some(self.selected)));
-            }
             let mut method = |name: &str| {
                 routes.calls.push((
                     plan::method_group(name),
@@ -762,13 +741,6 @@ impl Rewrite<'_> {
             }
         }
         match &mut e.kind {
-            E::Name(name) | E::GenericValue(name, _)
-                if self.scan.is_none()
-                    && self.plan.dispatch
-                    && self.plan.addresses.contains(name) =>
-            {
-                *name = selected_name(name, self.plan);
-            }
             E::Call(f, args) | E::GenericCall(f, _, args) => {
                 if f == "spawn"
                     && let Some((worker, inputs)) = args.split_first_mut()
@@ -944,151 +916,6 @@ impl Lower<'_> {
             expr(at, E::Call("$scoped.current".into(), vec![policy]))
         } else {
             policy
-        };
-        Some(
-            std::iter::once(policy)
-                .chain(args.iter().cloned())
-                .collect(),
-        )
-    }
-
-    // Materialize the hidden capture at closure construction. A synthetic
-    // outer block would make unrelated borrowed captures escape that block.
-    pub(in crate::frontend) fn scoped_capture(&self, name: &str, at: &Token) -> Option<Expr> {
-        if !name.starts_with(PREFIX) {
-            return None;
-        }
-        let policy = self.scoped_policy(at)?;
-        Some(expr(at, E::Call("$scoped.current".into(), vec![policy])))
-    }
-
-    // The sort adapter takes a one-argument key, even when a thin
-    // function has a hidden policy input. Capture the function once and
-    // let the normal indirect-call path supply the sort caller's policy.
-    pub(in crate::frontend) fn scoped_sort_key(
-        &mut self,
-        key: &Expr,
-        ops: &mut Vec<Op>,
-    ) -> Result<Option<Expr>> {
-        if !self.sigs.scoped_dispatch() || matches!(key.kind, E::Anonymous(_)) {
-            return Ok(None);
-        }
-        let Some(mut ty) = self
-            .expression_type_hint(key)
-            .or_else(|| self.place_type(key))
-        else {
-            return Ok(None);
-        };
-        while let Ty::Ref(inner, _) = ty {
-            ty = (*inner).clone();
-        }
-        let Ty::Callable(sig) = &ty else {
-            return Ok(None);
-        };
-        let ([Ty::Ref(policy, false), row], Some(output)) = (&*sig.inputs, &sig.output) else {
-            return Ok(None);
-        };
-        if !matches!(policy.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.alloc.Allocator") {
-            return Ok(None);
-        }
-        let at = &key.at;
-        let selected = self.scoped_policy(at).is_some();
-        let mut stored = self.value(key, ops)?;
-        while let Ty::Ref(inner, _) = stored {
-            stored = (*inner).clone();
-            ops.push(Op::ReadRef(stored.clone()));
-        }
-        if stored != ty {
-            return Err(at.error("scoped sort key changed type during evaluation"));
-        }
-        let slot = self.slot(stored.clone(), at)?;
-        ops.push(Op::StoreLocal(slot));
-        let name = format!("<sort function {slot}>");
-        self.bind(
-            name.clone(),
-            Local {
-                slot,
-                ty: stored,
-                mutable: false,
-            },
-        );
-        let captures = std::iter::once(name.clone())
-            .chain(selected.then(|| binding(1)))
-            .map(|name| Capture {
-                name,
-                borrowed: false,
-                mutable: false,
-            })
-            .collect();
-        let row_name = "$row".to_owned();
-        let invocation = E::Call(name, vec![expr(at, E::Name(row_name.clone()))]);
-        let function = Function {
-            once: false,
-            captures,
-            foreign: None,
-            export: None,
-            export_thread_safe: false,
-            export_exact: false,
-            name: String::new(),
-            type_params: vec![],
-            at: at.clone(),
-            inputs: vec![(row_name, generics::type_ref(row, at))],
-            defaults: vec![],
-            input_at: vec![],
-            output: generics::type_ref(output, at),
-            doc: String::new(),
-            doc_at: None,
-            body: vec![Stmt {
-                at: at.clone(),
-                kind: S::Expr(expr(at, invocation)),
-            }],
-        };
-        Ok(Some(expr(at, E::Anonymous(Box::new(function)))))
-    }
-
-    pub(in crate::frontend) fn scoped_job(
-        &self,
-        function: &str,
-        args: &[Expr],
-        at: &Token,
-    ) -> Option<(String, Vec<Expr>)> {
-        let policy = self.scoped_policy(at)?;
-        let job = format!("{function}$job");
-        if !self.sigs.contains_key(&job) && !self.generics.templates.contains_key(&job) {
-            return None;
-        }
-        let owner = expr(at, E::Call("$scoped.current".into(), vec![policy]));
-        Some((
-            job,
-            std::iter::once(owner).chain(args.iter().cloned()).collect(),
-        ))
-    }
-
-    // Thin function pointers borrow the caller's policy at invocation.
-    // A closure has a distinct representation and captures at construction.
-    pub(in crate::frontend) fn scoped_indirect(
-        &self,
-        at: &Token,
-        sig: &crate::op::CallableSig,
-        args: &[Expr],
-    ) -> Option<Vec<Expr>> {
-        if !self.sigs.scoped_dispatch() {
-            return None;
-        }
-        let first = sig.inputs.first()?;
-        let ty = if let Ty::Ref(inner, _) = first {
-            inner.as_ref()
-        } else {
-            first
-        };
-        if !matches!(ty, Ty::Class(c) if c.name.as_ref() == "std.alloc.Allocator") {
-            return None;
-        }
-        let policy = self.scoped_policy(at).unwrap_or_else(|| lend(system(at)));
-        let policy = if matches!(first, Ty::Ref(..)) {
-            policy
-        } else {
-            expr(at, E::Call("$scoped.current".into(), vec![policy]))
         };
         Some(
             std::iter::once(policy)

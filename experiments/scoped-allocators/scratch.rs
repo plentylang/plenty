@@ -153,7 +153,18 @@ impl Lower<'_> {
         result: &BlockResult,
     ) -> Result<()> {
         if let BlockResult::Continues(Some(ty)) = result {
-            let tail = body.last().unwrap();
+            // Only the generated selection guard is transparent here.
+            // A user's nested block has its own exit and cannot authorize
+            // promotion across the enclosing scratch boundary.
+            let tail = match body.last().unwrap() {
+                Stmt {
+                    kind: Statement::With { manager, body, .. },
+                    ..
+                } if matches!(&manager.kind, Expression::Call(name, _) if name == DISPATCH) => {
+                    body.last().unwrap()
+                }
+                tail => tail,
+            };
             if matches!(&tail.kind, Statement::Expr(e) if promoted(e)) {
                 promotable(ty, &tail.at)?;
             } else {

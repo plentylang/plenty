@@ -47,6 +47,31 @@ unsafe extern "C" fn run(storage: *mut c_void) -> *mut c_void {
     crate::stack_overflow::guarded(|| unsafe { entry(storage) })
 }
 
+/// Scoped language tasks reserve at least a word pair for the result.
+/// The worker takes its context from there before writing any result.
+#[cfg(feature = "scoped-alloc-spike")]
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_scoped_start(storage: *mut usize, entry: Entry) -> i32 {
+    type Start = (Entry, crate::allocator::Allocator);
+    const _: () = assert!(size_of::<Start>() <= 16);
+    unsafe extern "C" fn selected(data: *mut c_void) -> *mut c_void {
+        // SAFETY: the parent wrote this pair before starting the worker.
+        let (entry, mut policy) = unsafe { data.byte_add(16).cast::<Start>().read() };
+        crate::allocator::bindings::under_selection(&mut policy, || unsafe { entry(data) })
+    }
+    // SAFETY: the task frame reserves the result slot at byte 16 until
+    // the adapter writes the result. Only a failed launch leaves it here.
+    unsafe {
+        let start = storage.byte_add(16).cast::<Start>();
+        start.write((entry, crate::allocator::bindings::selection()));
+        let status = plenty_thread_start(storage, selected);
+        if status != 0 {
+            std::ptr::drop_in_place(start)
+        }
+        status
+    }
+}
+
 /// Start `entry(storage)` on a new thread. `storage` begins with two words
 /// owned by the runtime: the thread id, then the entry for [`run`].
 #[unsafe(no_mangle)]

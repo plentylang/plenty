@@ -86,11 +86,38 @@ pub(in crate::frontend) fn load(
         .flat_map(Module::names)
         .cloned()
         .collect();
-    let (prelude, _) = parse(
+    let (mut prelude, _) = parse(
         include_str!("support.inc"),
         Some(Path::new("<scoped prelude>")),
         String::new(),
     )?;
+    // A program cannot construct a guard or invoke its exit hook.
+    let guard = prelude
+        .classes
+        .iter_mut()
+        .find(|c| c.name == "SpikeDispatch")
+        .unwrap();
+    prelude.exports.remove(&guard.name);
+    guard.name = scoped_alloc::DISPATCH.into();
+    prelude.exports.insert(guard.name.clone());
+    // The guard carries one retained handle privately between the two
+    // calls. Give it the same opaque type as std.alloc's private field.
+    guard.fields[0].1 = generics::type_ref(&crate::collection::allocator_handle(), &guard.at);
+    for method in &mut guard.methods {
+        method.inputs[0].1.args[0].name = Some(guard.name.clone());
+        let Some(stmt) = method.body.first_mut() else {
+            continue;
+        };
+        let (call, intrinsic) = match &mut stmt.kind {
+            Statement::SetIndex { value, .. } => (value, "$scoped.enter"),
+            Statement::Expr(value) if method.name == "__exit__" => (value, "$scoped.restore"),
+            _ => continue,
+        };
+        let Expression::Call(_, args) = &mut call.kind else {
+            unreachable!("selection guard in the experiment prelude")
+        };
+        call.kind = Expression::GenericCall(intrinsic.into(), vec![], std::mem::take(args));
+    }
     let deps = loader.standard_imports(&prelude)?;
     loader.modules.push(prelude);
     loader.dependencies.push(deps);

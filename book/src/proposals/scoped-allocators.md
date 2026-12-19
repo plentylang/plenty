@@ -86,19 +86,20 @@ and asks the lists to grow by 1,024 entries. Only the second list can
 grow. Swapping the two `use` clauses reverses all three outcomes for
 each worker.
 
-A direct `spawn` of a named function borrows the provider until the
-worker joins. A named job submitted with `submit` or `submit_nowait`
-can run later, so the job retains the provider selected at submission.
+A worker started with `spawn` uses the selection active at launch. A
+pool job can start after its caller leaves the scope. When `submit` or
+`submit_nowait` accepts a job, it retains the provider until the work
+runs or the pending job is discarded.
 
 ```text
 future = with use(&reports):
     pool.submit(build, 3)?
 ```
 
-The worker can start after this scope ends. Cancelling a pending job
-releases its handle. If a full queue returns the job to the caller, the
-job keeps its choice. The [callback comparison](scoped-allocators/evidence.md#when-does-work-choose-its-allocator)
-covers other kinds of deferred work.
+A full queue returns the callable in `SubmitError.Full(job)`. Calling
+`job()` uses the selection at that call. Resubmitting it uses the
+selection where the pool accepts it. This applies to named functions
+and closures alike.
 
 ## Choose a default
 
@@ -108,6 +109,14 @@ the initial default. `current()` takes a handle to the current choice.
 `with system()` explicitly selects the system. A selection ends on normal
 completion, `return`, `?`, `break` and `continue`. No reset happens at a
 selection boundary.
+
+Calling a closure uses the caller's selection, just like calling a
+named function. Captured values keep their own storage. To choose a
+specific provider for the closure's fresh allocations, capture its
+handle and use `with use(&handle)` inside the closure. A generator
+resumes with the selection it had at creation. Its consumer can collect
+the results under another provider. See the
+[callback comparison](scoped-allocators/evidence.md#when-does-work-choose-its-allocator).
 
 Use `with use(&provider)` to borrow a handle that should stay available.
 If the scope owns the handle, construct it in the selection.
@@ -278,12 +287,11 @@ also covers a list containing a string shared with its caller. The
 destructors run while their fields are live and the parent gets the
 scratch block back after cleanup. The same rule applies to early exits.
 
-An object created under one selection can be destroyed under another.
-The prototype gives `__del__` no implicit choice between them. A
-destructor that needs fresh storage can select it explicitly, for
-example with `with use(&self.owner)` if the object holds a provider,
-or `with system()`. The provider field stays alive until the destructor
-returns.
+An object can be created under one selection and destroyed under
+another. Fresh allocations in `__del__` use the selection active when
+the destructor runs. Its fields keep their original storage and stay
+live until it returns. A destructor can select a stored provider with
+`with use(&self.owner)` or choose `with system()` explicitly.
 
 ### Let values in through shared access
 

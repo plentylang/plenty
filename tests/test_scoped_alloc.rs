@@ -804,23 +804,90 @@ fn a_local_callable_can_share_a_name_with_its_selected_target() {
 }
 
 #[test]
-fn closures_retain_the_creation_policy_but_function_values_use_the_callers() {
+fn synchronous_callbacks_choose_storage_when_called() {
     let source = case("closure");
     let out = native(&source);
-    assert!(out.contains("destroy B\n[1]\nfree A "));
-    assert!(!out.contains("grant B"));
-    // Both definitions are evaluated under A. The original handles can
-    // go away before we invoke the callback and before we use its result.
+    // Both definitions are evaluated under A. No selection is captured,
+    // and the result can outlive the caller's handle to B.
     let named = source
         .replace(
             "def [i]() -> Result[list[i64], AllocError]:\n            make(i)",
             "make",
         )
         .replace("f()?", "f(i)?");
-    let out = native(&named);
+    assert_eq!(native(&named), out);
     assert!(out.contains("destroy A\ngrant B "));
     assert!(out.contains("[1]\nfree B "));
     assert!(!out.contains("grant A"));
+
+    let explicit = source
+        .replace("with use(&a)", "with use(&b)")
+        .replace("def [i]", "def [i, a]")
+        .replace(
+            "            make(i)",
+            "            with use(&a):\n                make(i)",
+        )
+        .replace("    drop(a)\n", "");
+    let out = native(&explicit);
+    assert!(out.contains("destroy B\n[1]\nfree A "));
+    assert!(!out.contains("grant B"));
+    let refuse = explicit
+        .replace("trace(\"A\", 0)", "trace(\"A\", 1)")
+        .replace("f()?", "f().is_err()");
+    assert_eq!(
+        native(&refuse),
+        "create A\ncreate B\nrefuse A 1\ndestroy A\ndestroy B\nTrue\nbaseline\n"
+    );
+}
+
+#[test]
+fn nested_callbacks_forward_through_generic_helpers_and_option_methods() {
+    let source = r#"def run[F: Callable[[i64], i64]](action: F) -> i64:
+    callback = def [action](j: i64) -> i64:
+        action(j)
+    Some(1).map_or(0, callback)
+
+def main() -> ():
+    n = 5
+    action = with use(trace("make", 1).unwrap()):
+        def [n](i: i64) -> i64:
+            xs = [n, i].unwrap()
+            len(xs)
+    with use(trace("run", 0).unwrap()):
+        print(run(action)).unwrap()
+    print("baseline").unwrap()"#;
+    let out = native(source);
+    assert!(out.starts_with("create make\ndestroy make\ncreate run\ngrant run "));
+    assert!(out.ends_with("2\ndestroy run\nbaseline\n"));
+}
+
+#[test]
+fn custom_context_hooks_inherit_the_outer_choice_even_on_error() {
+    let source = r#"class Widget:
+    n: i64
+    def __enter__(self: &mut Widget) -> ():
+        print("enter", [self.n].is_ok()).unwrap()
+    def __exit__(self: &mut Widget) -> ():
+        print("exit", [self.n].is_ok()).unwrap()
+
+def run() -> Result[(), AllocError]:
+    with Widget(1):
+        with use(trace("inner", 1).unwrap()):
+            xs = [1]?
+            print(xs).unwrap()
+    Ok(())
+
+def main() -> ():
+    with use(trace("outer", 0).unwrap()):
+        print(run().is_err()).unwrap()
+    print("baseline").unwrap()"#;
+    let out = native(source);
+    assert_eq!(out.matches("grant outer ").count(), 6);
+    assert!(out.contains("enter True\ncreate inner\nrefuse inner 1\ndestroy inner\ngrant outer "));
+    assert!(out.contains("exit True\nTrue\ndestroy outer\nbaseline\n"));
+    let out = native(&source.replace("trace(\"outer\", 0)", "trace(\"outer\", 1)"));
+    assert!(out.contains("refuse outer 1\nenter False"));
+    assert!(out.contains("exit True\nTrue\ndestroy outer"));
 }
 
 #[test]
@@ -829,6 +896,42 @@ fn suspended_frames_and_yielded_values_have_separate_dependencies() {
     let out = native(&source);
     assert!(out.contains("destroy B\n[1]\nfree A "));
     assert!(!out.contains("grant B"));
+}
+
+#[test]
+fn each_generator_resume_restores_the_consumer_after_calling_a_function_value() {
+    let source = r#"def build(n: i64) -> list[i64]:
+    [n].unwrap()
+
+def produce() -> Generator[list[i64]]:
+    f = build
+    yield f(1)
+    yield [2].unwrap()
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    mut it = with use(&a):
+        produce()
+    drop(a)
+    with use(&b):
+        f = build
+        print(next(it).unwrap())?
+        print(f(3))?
+        print(next(it).unwrap())?
+    drop(it)
+    drop(b)
+    print("baseline")?
+    Ok(())"#;
+    let out = native(source);
+    let (first, rest) = out.split_once("[1]\n").unwrap();
+    let (consumer, second) = rest.split_once("[3]\n").unwrap();
+    assert_eq!(first.matches("grant A ").count(), 3);
+    assert_eq!(consumer.matches("grant B ").count(), 3);
+    assert_eq!(second.matches("grant A ").count(), 3);
+    assert!(out.ends_with("destroy A\ndestroy B\nbaseline\n"));
+    let exhausted = source.replace("    drop(it)", "        drop(next(it))\n    drop(it)");
+    assert_eq!(native(&exhausted), out);
 }
 
 #[test]
@@ -1780,7 +1883,7 @@ fn initialized_fields_and_armed_destructors_follow_the_actual_exit() {
 }
 
 #[test]
-fn destructor_chooses_storage_independently_of_construction_and_drop() {
+fn destructor_inherits_at_cleanup_unless_it_selects_its_own_provider() {
     let source = r#"import std.alloc as alloc
 class Ticket:
     owner: alloc.Allocator
@@ -1803,14 +1906,44 @@ def main() -> ():
         native(&source.replace(choice, "with system()")),
         expected.replace("refuse owner 1\ncleanup True", "cleanup False")
     );
-    reject(
-        &source.replace(&format!("        {choice}:\n    "), ""),
-        &[
-            "`__del__` cannot inherit",
-            "with use(&provider)",
-            "with system()",
-        ],
+    let implicit = source.replace(&format!("        {choice}:\n    "), "");
+    let inherited = expected.replace("refuse owner 1", "refuse drop 1");
+    assert_eq!(native(&implicit), inherited);
+    let callback = implicit.replace(
+        "        print(\"cleanup\", list[i64].with_capacity(32).is_err()).unwrap()",
+        "        f = def () -> bool:\n            list[i64].with_capacity(32).is_err()\n        print(\"cleanup\", f()).unwrap()",
     );
+    assert_eq!(native(&callback), inherited);
+}
+
+#[test]
+fn scratch_destructors_run_before_reset_and_see_the_remaining_capacity() {
+    let source = r#"def allocates() -> bool:
+    [7].is_ok()
+
+class Item:
+    n: i64
+    def __del__(self) -> ():
+        print("cleanup", allocates()).unwrap()
+
+def main() -> Result[(), AllocError]:
+    with use(trace("outer", 0)?):
+        with scratch_space(32)?:
+            for i in range(3):
+                with scratch()?:
+                    local = Item(i)
+        print("done").unwrap()
+    print("baseline").unwrap()
+    Ok(())"#;
+    for (size, result) in [("32", "False"), ("4096", "True")] {
+        let program = source.replace("space(32)", &format!("space({size})"));
+        let out = native(&program);
+        assert_eq!(native_with_cleanup(&program, false), out);
+        assert_eq!(out.matches("grant outer ").count(), 1);
+        assert_eq!(out.matches(&format!("cleanup {result}\n")).count(), 3);
+        assert!(out.contains(&format!("cleanup {result}\nfree outer ")));
+        assert!(out.ends_with("done\ndestroy outer\nbaseline\n"));
+    }
 }
 
 #[test]
@@ -1945,7 +2078,7 @@ def main() -> ():
 }
 
 #[test]
-fn queued_jobs_retain_the_selection_through_run_retry_and_cancellation() {
+fn only_accepted_jobs_retain_the_submission_policy() {
     let source = case("queued");
     let out = native(&source);
     let events: Vec<_> = out
@@ -1956,10 +2089,9 @@ fn queued_jobs_retain_the_selection_through_run_retry_and_cancellation() {
         "create left",
         "create right",
         "create retry",
-        "queued",
-        "refuse retry 1",
-        "retry True",
         "destroy retry",
+        "queued",
+        "retry False",
     ];
     assert_eq!(
         events,
@@ -1977,6 +2109,38 @@ fn queued_jobs_retain_the_selection_through_run_retry_and_cancellation() {
         .concat()
     );
     assert!(out.contains("grant right 1 "));
+
+    // Both closures exist before any job is offered to the queue.
+    // A Full response returns a callable that the caller can run anywhere.
+    let closures = source
+        .replace(
+            "        left =",
+            r#"        n = 3
+        first = def once [n]() -> Result[list[i64], AllocError]:
+            build(n)
+        second = def [n]() -> Result[list[i64], AllocError]:
+            build(n)
+        last = def once [n]() -> ():
+            report(n)
+        left ="#,
+        )
+        .replace("submit(build, 3)", "submit(first)")
+        .replace("submit_nowait(build, 3)", "submit_nowait(second)")
+        .replace("submit_nowait(report, 9)", "submit_nowait(last)");
+    assert_eq!(native(&closures), out);
+    for offered in [&source, &closures] {
+        let retry = offered.replace(
+            "                job()",
+            "                with use(trace(\"again\", 1).unwrap()):\n                    job()",
+        );
+        let out = native(&retry);
+        assert_eq!(
+            out.matches("refuse again 1\nretry True\ndestroy again")
+                .count(),
+            2
+        );
+        assert!(!out.contains("refuse retry"));
+    }
 }
 
 #[test]
@@ -1994,8 +2158,7 @@ def main() -> ():
     print("baseline").unwrap()"#;
     let expected = "create A\nrefuse A 1\nFalse\ndestroy A\nTrue\nbaseline\n";
     assert_eq!(native(source), expected);
-    // Taking the address in a submission alone does not require the
-    // synchronous callback convention.
+    // The same body can also be called directly.
     let direct = source
         .replace("    f = build\n", "")
         .replace("f(1)", "build(1)");
@@ -2169,6 +2332,25 @@ fn two_live_workers_can_run_the_same_code_with_different_custom_allocators() {
     assert_eq!(native(&system), ordinary);
     assert_eq!(native(&source), expected(refuses, accepts));
     assert_eq!(native(&swapped), expected(accepts, refuses));
+    // Both workers invoke callbacks before and after the rendezvous.
+    // They must see separate selections even in the same function body.
+    let indirect = source
+        .replace("before = fits(", "lookup = fits\n    before = lookup(")
+        .replace("after = fits(", "after = lookup(");
+    let closure = indirect.replace(
+        "    lookup = fits",
+        r#"    word = "oak"
+    lookup = def [word](n: i64) -> Result[bool, AllocError]:
+        sample = word.repeat(n)?
+        Ok(encoding.hex_text(sample.as_bytes()).is_ok())"#,
+    );
+    for program in [&indirect, &closure] {
+        assert_eq!(native(program), expected(refuses, accepts));
+        assert_eq!(
+            native(&swapped_and_system(program).0),
+            expected(accepts, refuses)
+        );
+    }
     // Distinct instances of the same provider type must stay independent too.
     let limits = source.replace(
         "small = supply(&root)?",
@@ -2176,6 +2358,30 @@ fn two_live_workers_can_run_the_same_code_with_different_custom_allocators() {
     );
     assert_ne!(limits, source);
     assert_eq!(native(&limits), expected(refuses, accepts));
+}
+
+#[test]
+fn generic_map_and_tree_reduction_use_the_submission_provider() {
+    let program = r#"def keep[T](item: T) -> T:
+    probe = [7].unwrap()
+    item
+
+def left(a: i64, b: i64) -> i64:
+    pair = [a, b].unwrap()
+    pair[0]
+
+def main() -> ():
+    with ThreadPoolExecutor(1, 2).unwrap() as pool:
+        with use(trace("map", 0).unwrap()):
+            print(pool.map(keep, range(3)).unwrap()).unwrap()
+        with use(trace("reduce", 0).unwrap()):
+            print(pool.reduce_tree(left, range(3)).unwrap()).unwrap()
+    print("baseline").unwrap()"#;
+    let out = native(program);
+    assert_eq!(out.matches("grant map ").count(), 9);
+    assert_eq!(out.matches("grant reduce ").count(), 6);
+    assert!(out.contains("[0, 1, 2]\ndestroy map\ncreate reduce\n"));
+    assert!(out.ends_with("Option[i64].Some(0)\ndestroy reduce\nbaseline\n"));
 }
 
 #[test]
@@ -2210,6 +2416,10 @@ def main() -> Result[(), IoError | AllocError | SpawnError[()]]:
 fn omitted_defaults_inherit_the_policy_and_fail_at_the_call_boundary() {
     let source = case("defaults");
     let out = native(&source);
+    // Taking the function's address must leave its direct calls and
+    // the separate wrapper that evaluates defaults well formed.
+    let callback = source.replace("    root =", "    f = make\n    drop(f)\n    root =");
+    assert_eq!(native(&callback), out);
     assert!(out.starts_with("default entry 42\n[7]\ncreate A\n"));
     let requests = out.matches("grant A ").count();
     assert_eq!(requests, 10);
@@ -2588,6 +2798,23 @@ fn sqlite_row_storage_follows_the_factory_and_the_field_that_leaves_the_row() {
 
 @serial"#;
     assert_eq!(out, native(&source.replace("@serial", other)));
+}
+
+#[test]
+fn callback_scalar_lists_do_not_change_sqlite_row_storage() {
+    let probe = r#"def probe(i: i64) -> Result[list[i64], AllocError]:
+    [i]
+
+"#;
+    for name in ["sqlite", "sqlite_rows", "mixed"] {
+        let source = case(name);
+        let (head, body) = source.split_once("def main()").unwrap();
+        let (signature, body) = body.split_once('\n').unwrap();
+        let added = format!(
+            "{head}{probe}def main(){signature}\n    with system():\n        f = probe\n        drop(f(1)?)\n{body}"
+        );
+        assert_eq!(native(&added), native(&source), "{name}");
+    }
 }
 
 #[test]
@@ -3376,6 +3603,78 @@ def main() -> Result[(), AllocError]:
         "event = with scratch(65536)?:\n        promote(first(&mut source, &mut reader))?",
     );
     reject(&reader, &["scratch cannot modify or move outer binding"]);
+}
+
+#[test]
+fn callback_allocations_share_each_scratch_batch_and_restore_the_parent() {
+    let source = r#"def build(n: i64) -> Result[list[i64], AllocError]:
+    [n]
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    with use(&a):
+        with scratch_space(4096)?:
+            for i in range(3):
+                ok = with scratch()?:
+                    f = build
+                    f(i).is_ok()
+                print(ok)?
+        print(build(4).is_ok())?
+    drop(a)
+    print("baseline")?
+    Ok(())"#;
+    let closure = source.replace(
+        "f = build",
+        "f = def (n: i64) -> Result[list[i64], AllocError]:\n                        [n]",
+    );
+    for (capacity, result) in [("4096", "True"), ("32", "False")] {
+        let out = native(&source.replace("4096", capacity));
+        assert_eq!(native(&closure.replace("4096", capacity)), out);
+        assert!(out.contains(&format!("\n{result}\n{result}\n{result}\nfree A ")));
+        assert_eq!(out.matches("grant A ").count(), 4);
+        assert!(out.ends_with("True\ndestroy A\nbaseline\n"));
+    }
+}
+
+#[test]
+fn callback_results_need_promotion_and_survive_the_next_batch() {
+    let source = r#"def build(n: i64) -> Result[list[i64], AllocError]:
+    [n]
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    rows = with use(&a):
+        with scratch_space(4096)?:
+            first = with scratch()?:
+                f = build
+                promote(f(7)?)?
+            with scratch()?:
+                drop(build(9)?)
+            first
+    drop(a)
+    print(rows)?
+    drop(rows)
+    print("baseline")?
+    Ok(())"#;
+    let out = native(source);
+    assert_eq!(native_with_cleanup(source, false), out);
+    assert_eq!(
+        out,
+        native(&source.replace("f = build\n                promote(f", "promote(build"))
+    );
+    assert!(out.contains("\n[7]\n"));
+    assert!(out.ends_with("destroy A\nbaseline\n"));
+    reject(
+        &source.replace("promote(f(7)?)?", "f(7)?"),
+        &["scratch result", "list[i64]"],
+    );
+    reject(
+        &source.replace(
+            "promote(f(7)?)?",
+            "with system():\n                    promote(f(7)?)?",
+        ),
+        &["only at a scratch exit"],
+    );
 }
 
 #[test]

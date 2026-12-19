@@ -28,28 +28,128 @@ implementations. Scratch rejects spawning work.
 
 ### When does work choose its allocator?
 
-The prototype distinguishes a function value from a computation that
-already has its own state.
+A named function and a closure follow the same rule. Creating a callable
+doesn't choose storage for future calls. Starting work does.
 
-| Case | Choose A, then call under B | Who supplies fresh storage? |
+| Case | Choose A, then run under B | Who supplies fresh storage? |
 | --- | --- | --- |
-| `callback` | Take a named function as a value, then call it through a generic helper | B, the caller's current default |
-| `closure` | Create a closure with a captured input, then call it | A, retained by the closure |
-| `queued` | Submit a named job under A and run it after the selection ends | A, retained by the job |
-| `generator_list` | Create a generator of lists, then collect it with `list(it)?` | A for the yielded lists, B for the outer list |
+| `callback` | Take a named function as a value and invoke it through a generic helper | B |
+| `closure` | Capture an input and invoke the closure later | B, unless the body selects a captured provider |
+| `queued` | Submit a job under A and let the pool start it later | A, retained on acceptance |
+| `queued` | Receive the job back from a full queue and invoke it under B | B |
+| `generator_list` | Create a generator of lists and collect it with `list(it)?` | A for each yielded list, B for the outer list |
+| Cleanup | Construct an object under A and run `__del__` under B | B for new allocations, each field's original provider for its release |
 
 In `queued.arena` a busy worker holds two jobs in the queue until both
 selections end. One provider refuses the list request and one accepts it.
 Cancelling pending work releases both handles without running either job.
-A third job returned on `SubmitError.Full` keeps its provider when the
-caller runs it. These tests cover named submissions through a pool and a
-submitter. Other parallel operations need separate checks.
+A third job returns in `SubmitError.Full`. Its caller can release the
+provider immediately and choose a different one for the retry. Named
+jobs, reusable closures and consuming closures gave the same decisions.
 
-Choosing storage when work is created is useful for suspended producers. It also makes replacing a named
-callback with a closure observable. A library that takes either kind of
-callback cannot promise to redirect every fresh allocation inside it.
-Whether all synchronous callbacks should instead inherit at invocation
-is an open design question.
+Two workers also called the same helper through function values before
+and after exchanging messages. Both refusals followed the smaller
+provider. Replacing the helper with a capturing closure gave the same
+result. A suspended producer called a function value on its first resume
+and constructed a list directly on its second. Both lists used A, while
+the consumer's intervening call used B.
+
+### Can adding a selection change a callback's type?
+
+The earlier prototype added a hidden input to callable signatures. A
+single allocating callback could change the expected types of unrelated
+functions. The driver now leaves those signatures alone. Direct calls
+can pass a borrowed provider. When a callback needs a default, it borrows
+the active selection on its thread for the call. Nested selections save
+and restore the previous handle, including on an error exit. A pool worker
+restores its previous selection before reporting the job complete.
+
+`experiments/scoped-allocators/compare_callbacks.py` extracted
+253 distinct complete programs from 25 test modules. The 215 accepted
+without changes form the control group. Each row makes one independent
+edit to each control program.
+
+| Edit | Earlier driver (`2f5e6c885`) | Call-time selection | Also retire 54 APIs |
+| --- | ---: | ---: | ---: |
+| Add one unrelated allocating function value and call it in a selection | 139 | 215 | 215 |
+| Wrap the entire `main` body in a selection | 183 | 202 | 202 |
+
+The last column uses the [smaller compiler and library](migration.md#what-disappears-from-the-compiler).
+The first edit uses a tracing provider and the second uses `current()`.
+One program defines its own `use` function, so both edits use `system()`
+there. The 13 remaining rejections involve types excluded from selected
+storage. Six programs put channel endpoints in collection elements,
+four store futures directly or through `Completions`, two store boxed
+callables and one shares a `Submitter`.
+
+With a tracing provider around `main` and explicit system storage for
+the affected operations, all 13 built in three modes on both versions
+with call-time selection. For example, a completion collector reserves
+a list of optional futures.
+
+```text
+mut done = with system():
+    Completions[Outcome](capacity)?
+```
+
+Ten programs needed one exception, one needed two and two needed three.
+These are compilation checks. The exceptions leave those operations
+outside the chosen provider's budget.
+
+A separate run adds a silent allocating callback inside `with system()`
+to each of 88 runnable examples. All outputs, including grant and
+release traces, match the originals in three compiler modes. The 19
+scratch examples also match with individual cleanup. The 214 Memcheck
+runs cover the optimized and fast builds.
+
+The scratch checks apply 16 values to seven exit forms, both directly
+and through a local function value. All 224 decisions agree with the
+structural rules. In one execution, `promote(f(7)?)?` saves `[7]`
+before a second batch constructs `[9]` in the same workspace. Removing
+`promote` is rejected. The compiler looks through its own guard to see
+the exit expression. A user-written nested block has a separate exit.
+Refusing the workspace or any of the three output allocations releases
+all earlier grants. The direct and indirect calls give identical traces.
+
+### What does selection at the call cost?
+
+Each program makes 120,000 calls. Each call creates one box, checks
+its value and releases it. A short tracing run checks for one grant and
+one release per call before timing. The first four cases select once
+for the whole batch. The last two select inside the loop.
+
+The table compares `2f5e6c885` with call-time selection. Each cell gives
+median elapsed milliseconds including process startup. Each driver
+built the program twice. The four executables ran in rotating order on
+CPU 4, with one warmup and 12 measured runs per executable.
+
+| Call | System, earlier | System, call time | Budget, earlier | Budget, call time |
+| --- | ---: | ---: | ---: | ---: |
+| Direct call | 5.06 | 5.03 | 32.57 | 32.10 |
+| Named function value | 5.42 | 6.08 | 32.49 | 34.00 |
+| Closure capturing an integer | 5.02 | 5.87 | 33.24 | 33.40 |
+| Generator calling a function value | 6.88 | 7.81 | 34.06 | 35.89 |
+| Select for each call to a function value | 5.79 | 7.45 | 34.25 | 33.72 |
+| Select and create a closure for each call | 14.57 | 7.82 | 46.03 | 36.75 |
+
+Direct calls used the same number of instructions per iteration to
+the nearest instruction. The executable calls the box constructor
+directly. A named function value added about 38 instructions per call.
+Its body reads the thread's selection before constructing the box.
+Moving the selection inside the loop added a further 86 instructions
+on the system and 96 on the budget. Prefer one selection around a
+group of calls that should share a provider.
+
+When the program recreated the closure on each iteration, the new
+driver saved over 700 instructions per iteration. The earlier executable
+shared a handle at each construction. The new one reads the selection
+when called. Inlining also changed, so the difference includes more
+than the cost of sharing a handle.
+
+Treat small time differences cautiously. For example, the new system
+builds that recreate the closure had separate medians of 8.99 and
+7.17 ms. These tiny jobs give callback overhead more weight than a
+larger workload would.
 
 ## What changes in the library and compiler
 
@@ -130,6 +230,13 @@ the original error message through cleanup. If the provider refuses
 the message itself, the wrapper returns the code with an empty string.
 This measures Plenty's storage. SQLite manages its own internal C
 allocations.
+
+An unrelated callback that constructs `list[i64]` can coexist with
+the row reader and a provider that stores spare blocks. A scalar list
+cannot supply those blocks. The compiler counts calls to the provider
+when selected list storage grows or is released. Reordering scalar
+elements needs no growth. In the three row examples, refusing each
+of the callback's requests in turn left the later row traces intact.
 
 Of 96 pairs, 93 agree on the route and the ordered request sizes.
 The three different pairs illustrate the cost of the algorithm.
@@ -293,6 +400,14 @@ provider or an unsupported operation keeps the first path for that
 scope. An inner scope can qualify independently while its parent keeps
 ordinary cleanup. No per-element allocator identifier or insertion check
 is needed.
+
+An unrelated callback can require a guard around a scope. Saving and
+restoring the default there does not add owners to the batch. A call
+through a function value inside the batch keeps ordinary cleanup.
+In a two-batch check, adding an unrelated callback preserved the first
+fitting capacity for all five application jobs and all four collection
+jobs. The list of 512 boxes needed 24,824 bytes with bulk cleanup and
+41,240 with individual cleanup.
 
 The experiment removes the recursive release walk for eligible trees.
 It can still issue a release for a top-level value, run the parent

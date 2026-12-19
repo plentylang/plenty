@@ -91,7 +91,8 @@ fn closed(op: &Op) -> bool {
         Op::Box(BoxOp::Selected(original)) => matches!(&**original, BoxOp::New(t) if data(t)),
         Op::Box(BoxOp::Ref(..) | BoxOp::Take(_)) => true,
         Op::Class(ClassOp::New(c) | ClassOp::ArmDrop(c)) => {
-            c.name.as_ref() == "std.alloc.Allocator" || data(&Ty::Class(c.clone()))
+            matches!(c.name.as_ref(), "std.alloc.Allocator" | DISPATCH)
+                || data(&Ty::Class(c.clone()))
         }
         Op::Class(
             ClassOp::Field(..)
@@ -109,6 +110,10 @@ fn closed(op: &Op) -> bool {
             };
             match *opcode {
                 ALLOCATOR_LIST | ALLOCATOR_DICT_SET => descriptor.as_ref().is_some_and(data),
+                // Only the private guard can save and restore the active
+                // handle. It cannot supply any value to the user's code.
+                // A callback that reads it still needs ordinary cleanup.
+                ALLOCATOR_ENTER | ALLOCATOR_RESTORE => true,
                 // Only the final expression or a direct return can promote.
                 // Its independent copy never feeds a store back into the body.
                 ALLOCATOR_PROMOTE | ALLOCATOR_RELEASE | ALLOCATOR_TEXT_CONCAT => true,

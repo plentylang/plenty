@@ -70,6 +70,8 @@ impl SelectedLists {
             #[cfg(feature = "scoped-alloc-spike")]
             (code, _) if allocator_sqlite_handle(code) => {}
             #[cfg(feature = "scoped-alloc-spike")]
+            (ALLOCATOR_READ | ALLOCATOR_ENTER | ALLOCATOR_RESTORE, _) => {}
+            #[cfg(feature = "scoped-alloc-spike")]
             (ALLOCATOR_LIST_RANGE, Some(list @ Ty::List(_))) => {
                 self.types.insert(list.clone());
             }

@@ -597,7 +597,7 @@ impl<'a> Graph<'a> {
                         && destination.is_some_and(|d| {
                             d.action == crate::list_destination::Action::Grow && d.may_be_selected
                         })
-                        && matches!(inputs.first(), Some(Ty::List(t)) if super::serial_origins::row_element(t))
+                        && matches!(inputs.first(), Some(Ty::List(t)) if super::serial_origins::bounded_list_element(t))
                     {
                         self.provider_cleanup(true, true);
                     }
@@ -676,7 +676,7 @@ impl<'a> Graph<'a> {
             }
             Ty::List(t)
                 if self.lists.contains(ty)
-                    && super::serial_origins::row_element(t)
+                    && super::serial_origins::bounded_list_element(t)
                     && self.bounded_blocks.is_some() =>
             {
                 self.provider_cleanup(false, true);

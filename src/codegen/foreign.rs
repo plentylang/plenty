@@ -100,6 +100,30 @@ impl Lowerer<'_, '_> {
                 }
                 let packed = self.collection_call(*opcode, &args, descriptor.as_ref())?;
                 sig.outputs.first().map(|ty| {
+                    #[cfg(feature = "scoped-alloc-spike")]
+                    if *opcode == crate::collection_opcodes::ALLOCATOR_READ {
+                        // A read-only view lasts for this call. Store a normal
+                        // reference target but never arm an owning destructor.
+                        let Ty::Ref(owner, false) = ty else {
+                            unreachable!()
+                        };
+                        let Ty::Class(class) = owner.as_ref() else {
+                            unreachable!()
+                        };
+                        let slot = self.record_storage(owner.slot_bytes());
+                        let record = self.referenced_record(slot);
+                        let pointer = self.bcx.ins().uextend(types::I128, record);
+                        self.bcx
+                            .ins()
+                            .store(MemFlagsData::trusted(), pointer, slot, 0);
+                        self.bcx.ins().store(
+                            MemFlagsData::trusted(),
+                            packed,
+                            record,
+                            class.get().field_offset(0) as i32,
+                        );
+                        return self.bcx.ins().uextend(types::I128, slot);
+                    }
                     let value = self.unpack(packed, ty);
                     if allocator_copy(*opcode) {
                         value

@@ -197,6 +197,30 @@ def main() -> Result[(), IoError | AllocError]:
 }
 
 #[test]
+fn an_unrelated_callback_preserves_bulk_cleanup_and_promotion() {
+    let source = r#"
+def make() -> Result[list[i64], AllocError]:
+    [42]
+
+def main() -> Result[(), AllocError]:
+    f = make
+    with system():
+        drop(f()?)
+    rows = with scratch(4096)?:
+        promote([Box(7)?]?)?
+    Ok(())
+"#;
+    for specialize in [false, true] {
+        assert_eq!(decisions(source, specialize, true), [true]);
+        let called = source.replace(
+            "promote([Box(7)?]?)?",
+            "local = make\n        promote(local()?)?",
+        );
+        assert_eq!(decisions(&called, specialize, true), [false]);
+    }
+}
+
+#[test]
 fn separate_scopes_decide_independently_and_unknown_sources_keep_drops() {
     let mixed = include_str!("cases/scratch_cleanup.arena");
     assert_eq!(decisions(mixed, true, true), [false; 4]);

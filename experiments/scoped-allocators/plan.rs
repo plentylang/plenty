@@ -10,10 +10,8 @@ pub(super) struct Plan {
     pub ordinary: HashSet<String>,
     pub addresses: HashSet<String>,
     pub generators: HashSet<String>,
-    pub jobs: HashSet<String>,
     pub methods: HashSet<String>,
     pub constructors: HashSet<String>,
-    pub dispatch: bool,
 }
 
 impl Plan {
@@ -65,18 +63,9 @@ pub(super) fn projection(owner: &str, name: &str) -> Option<Projection> {
 #[derive(Default)]
 pub(super) struct Routes {
     pub fresh: bool,
-    pub jobs: Vec<String>,
     pub calls: Vec<(String, Option<bool>)>,
     pub error: Option<Box<dyn Error>>,
-    pub selected_indirect: bool,
-    pub indirect: bool,
-}
-
-impl Routes {
-    pub fn call_value(&mut self, level: usize, selected: bool) {
-        self.indirect |= level == 0;
-        self.selected_indirect |= level > 0 && selected;
-    }
+    pub anonymous: Vec<(String, Routes)>,
 }
 
 pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Result<Plan> {
@@ -129,7 +118,6 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
         .enums
         .iter_mut()
         .map(|e| (&e.at, &e.name, &mut e.methods, false));
-    let mut destructors = Vec::new();
     for (at, owner, methods, storage) in classes.chain(enums) {
         let library = !user(at);
         if reserved(owner) {
@@ -171,8 +159,10 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                     .calls
                     .push((symbol.clone(), None));
                 plan.constructors.insert(owner.clone());
-            } else if f.name == "__del__" {
-                destructors.push((symbol.clone(), f.at.clone()));
+            } else if matches!(f.name.as_str(), "__enter__" | "__exit__" | "__del__") {
+                // Implicit calls have fixed signatures. As with callbacks,
+                // fresh storage follows the selection when the hook runs.
+                plan.addresses.insert(symbol.clone());
             } else {
                 if f.name.starts_with("__") || matches!(f.name.as_str(), "display" | "debug") {
                     return Err(f
@@ -194,16 +184,20 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                     return Err(f.at.error("expected a range check before Bytes.slice"));
                 }
             }
-            // The allocator's sort intrinsics call the user's key indirectly.
-            if sort {
-                routes.indirect = true;
-            }
             if let Some(error) = routes.error.take() {
                 return Err(error);
             }
             graph.insert(symbol.clone(), routes);
             plan.methods.insert(symbol);
         }
+    }
+    let closures: Vec<_> = graph
+        .values_mut()
+        .flat_map(|r| r.anonymous.drain(..))
+        .collect();
+    for (name, body) in closures {
+        plan.addresses.insert(name.clone());
+        graph.insert(name, body);
     }
     // Even an unused provider registers callbacks. Include the examples
     // requested by this program before checking worker and cleanup effects.
@@ -221,7 +215,6 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     let mut callers: HashMap<&str, Vec<&str>> = HashMap::default();
     let mut stack = Vec::new();
     for (name, routes) in &graph {
-        plan.jobs.extend(routes.jobs.iter().cloned());
         if routes.fresh {
             stack.push(name.as_str());
         }
@@ -242,39 +235,6 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     };
     propagate(&mut needed, &mut stack);
 
-    // Thin function values must all agree on a calling convention, including
-    // a non-allocating target of the same type. Only widen that convention
-    // for a graph in which a selected call can reach an allocating target.
-    if plan.addresses.iter().any(|n| needed.contains(n.as_str())) {
-        let mut indirect = HashSet::default();
-        for (name, routes) in &graph {
-            if routes.indirect {
-                stack.push(name);
-            }
-        }
-        propagate(&mut indirect, &mut stack);
-        plan.dispatch = graph.values().any(|r| {
-            r.selected_indirect
-                || r.calls
-                    .iter()
-                    .any(|(target, mode)| *mode == Some(true) && indirect.contains(target.as_str()))
-        });
-        if plan.dispatch {
-            needed.extend(indirect);
-            stack.extend(plan.addresses.iter().map(String::as_str));
-            propagate(&mut needed, &mut stack);
-        }
-    }
-
-    for (symbol, at) in destructors {
-        if needed.contains(symbol.as_str()) {
-            // Drop glue has no implicit policy argument. An owner can outlive
-            // its creation scope and be released under a different selection.
-            return Err(at.error(
-                "`__del__` cannot inherit a scoped allocator. Use `with use(&provider)` or `with system()` inside the destructor",
-            ));
-        }
-    }
     if let Some(name) = plan
         .constructors
         .intersection(&plan.addresses)
@@ -287,9 +247,11 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     }
     let mut pending = vec![("main", false)];
     pending.extend(plan.methods.iter().map(|name| (name.as_str(), false)));
-    pending.extend(plan.addresses.iter().map(|name| (name.as_str(), false)));
-    if plan.dispatch {
-        pending.extend(plan.addresses.iter().map(|name| (name.as_str(), true)));
+    // Even callbacks that need no incoming policy can select one
+    // for their own callees. Visit their bodies before pruning.
+    for name in &plan.addresses {
+        pending.push((name.as_str(), false));
+        pending.push((name.as_str(), true));
     }
     while let Some((name, inherits)) = pending.pop() {
         let Some(routes) = graph.get(name) else {
@@ -309,6 +271,10 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                     .map(|(target, mode)| (target.as_str(), mode.unwrap_or(inherits))),
             );
         }
+    }
+    plan.addresses.retain(|name| needed.contains(name.as_str()));
+    if plan.addresses.is_empty() {
+        program.classes.retain(|c| c.name != DISPATCH);
     }
     Ok(plan)
 }

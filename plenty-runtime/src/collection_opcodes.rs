@@ -111,6 +111,12 @@ pub const ALLOCATOR_SQLITE_OPEN: i64 = 2715;
 pub const ALLOCATOR_SQLITE_BEGIN: i64 = 2716;
 #[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_SQLITE_MESSAGE: i64 = 2717;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_READ: i64 = 2718;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_ENTER: i64 = 2719;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_RESTORE: i64 = 2720;
 
 #[cfg(feature = "scoped-alloc-spike")]
 pub const fn allocator_sqlite_handle(code: i64) -> bool {
@@ -292,7 +298,9 @@ pub const fn fixed_operand_count(op: i64) -> usize {
         119 | 120 | 137 | ADAPTED_BOX_TAKE | ALLOCATOR_SHARE | ALLOCATOR_RELEASE => 1,
         128 | ALLOCATOR_LIST | ALLOCATOR_BOX | ALLOCATOR_DICT_SET => 2,
         #[cfg(feature = "scoped-alloc-spike")]
-        ALLOCATOR_SQLITE_MESSAGE => 1,
+        ALLOCATOR_READ => 0,
+        #[cfg(feature = "scoped-alloc-spike")]
+        ALLOCATOR_SQLITE_MESSAGE | ALLOCATOR_ENTER | ALLOCATOR_RESTORE => 1,
         #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_BYTE_VIEW_TEXT => 2,
         _ => 3,

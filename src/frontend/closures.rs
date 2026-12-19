@@ -125,8 +125,6 @@ impl Lower<'_> {
                 at: at.clone(),
                 kind: Expression::Name(capture.name.clone()),
             };
-            #[cfg(feature = "scoped-alloc-spike")]
-            let source = self.scoped_capture(&capture.name, at).unwrap_or(source);
             if self
                 .place_type(&source)
                 .as_ref()

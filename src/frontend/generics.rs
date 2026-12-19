@@ -77,19 +77,6 @@ pub(super) fn callable_pattern(bound: &TypeRef) -> TypeRef {
     pattern
 }
 
-// A concrete closure carries the selected policy in its captures. Only
-// thin function values receive the additional invocation parameter.
-fn bound_pattern(bound: &TypeRef, ty: &Ty) -> TypeRef {
-    #[cfg(feature = "scoped-alloc-spike")]
-    if matches!(ty, Ty::Closure(_)) && bound.metadata.as_ref().is_some_and(|m| m.scoped_dispatch) {
-        let mut pattern = callable_pattern(bound);
-        pattern.args.remove(0);
-        return pattern;
-    }
-    let _ = ty;
-    callable_pattern(bound)
-}
-
 pub(super) fn check_callable_bound(
     bound: &TypeRef,
     ty: &Ty,
@@ -97,7 +84,7 @@ pub(super) fn check_callable_bound(
     aliases: &TypeAliases,
     at: &Token,
 ) -> Result<()> {
-    let mut pattern = bound_pattern(bound, ty);
+    let mut pattern = callable_pattern(bound);
     substitute(&mut pattern, replacements)?;
     let Some(Ty::Callable(expected)) = pattern.resolve(aliases)? else {
         unreachable!("Callable constraint resolves to a callable signature")
@@ -1480,7 +1467,7 @@ fn infer_callable_bounds(
                 continue;
             };
             infer(
-                &bound_pattern(bound, ty),
+                &callable_pattern(bound),
                 &Ty::Callable(Arc::new(signature)),
                 template,
                 inferred,

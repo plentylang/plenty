@@ -17,6 +17,25 @@ impl Lower<'_> {
         let exclusive = Ty::Ref(Arc::new(storage.clone()), true);
         let (opcode, mut inputs, output, descriptor) = match name {
             #[cfg(feature = "scoped-alloc-spike")]
+            "$scoped.read" => {
+                let owner = self.sigs["$scoped.current"].outputs[0].clone();
+                (
+                    code::ALLOCATOR_READ,
+                    vec![],
+                    Some(Ty::Ref(Arc::new(owner), false)),
+                    None,
+                )
+            }
+            #[cfg(feature = "scoped-alloc-spike")]
+            "$scoped.restore" => (code::ALLOCATOR_RESTORE, vec![handle], None, None),
+            #[cfg(feature = "scoped-alloc-spike")]
+            "$scoped.enter" => (
+                code::ALLOCATOR_ENTER,
+                vec![handle.clone()],
+                Some(handle),
+                None,
+            ),
+            #[cfg(feature = "scoped-alloc-spike")]
             "$scoped.restart" => (code::ALLOCATOR_SCRATCH, vec![handle], None, None),
             #[cfg(feature = "scoped-alloc-spike")]
             "$scoped.region" => (
@@ -403,7 +422,7 @@ impl Lower<'_> {
         }
         for (index, (arg, expected)) in args.iter().zip(&mut inputs).enumerate() {
             #[cfg(feature = "scoped-alloc-spike")]
-            if opcode == code::ALLOCATOR_SCRATCH && index == 0 {
+            if matches!(opcode, code::ALLOCATOR_SCRATCH | code::ALLOCATOR_ENTER) && index == 0 {
                 // The enclosing selection can own or borrow its handle.
                 // Both lend the parent for the duration of this call.
                 let (ty, loan) = self.call_borrow(arg, false, None, ops)?;
@@ -449,6 +468,16 @@ impl Lower<'_> {
                 outputs: output.iter().cloned().collect(),
             }),
         });
+        #[cfg(feature = "scoped-alloc-spike")]
+        if opcode == code::ALLOCATOR_READ {
+            // The read produces a local reference target. Its loan is
+            // rooted in this frame, never in the callback's arguments.
+            let slot = self.slot(output.clone().unwrap(), at)?;
+            ops.push(Op::StoreLocal(slot));
+            self.new_loan(slot, false, None, ops);
+            ops.push(Op::LoadLocal(slot));
+            return Ok(output);
+        }
         #[cfg(feature = "scoped-alloc-spike")]
         if name == "$scoped.region" {
             let Ty::Class(class) = &self

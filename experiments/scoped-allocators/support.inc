@@ -19,6 +19,20 @@ pub class SpikeSelection:
     pub def __exit__(self: &mut SpikeSelection) -> ():
         pass
 
+# The driver makes the class and the two operations private. The handle
+# moves from the running thread to this guard and back exactly once.
+pub class SpikeDispatch:
+    previous: spike_alloc.Handle
+
+    pub def __init__(self: &mut SpikeDispatch, provider: &spike_alloc.Allocator) -> ():
+        self.previous = spike_enter(provider)
+
+    pub def __enter__(self: &mut SpikeDispatch) -> ():
+        pass
+
+    pub def __exit__(self: &mut SpikeDispatch) -> ():
+        spike_restore(self.previous)
+
 pub class SpikeBump:
     region: spike_alloc.ByteBlock
 

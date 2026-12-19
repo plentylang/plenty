@@ -13,13 +13,13 @@ trial tests all 37 methods on their own.
 
 | Trial | Public entries retired | Net library lines removed | Calls changed in 85 B13 programs | Examples that run unchanged |
 | --- | ---: | ---: | ---: | ---: |
-| `first` | 37 | 236 | 199 | 87 of 87 |
-| `simple` | 54 | 263 | 225 | 87 of 87 |
-| `focused` | 61 | 302 | 248 | 87 of 87 |
-| `recent` | 72 | 352 | 308 | 87 of 87 |
-| `broad` | 101 | 456 | 309 | 79 of 87 |
+| `first` | 37 | 236 | 199 | 88 of 88 |
+| `simple` | 54 | 263 | 225 | 88 of 88 |
+| `focused` | 61 | 302 | 248 | 88 of 88 |
+| `recent` | 72 | 352 | 308 | 88 of 88 |
+| `broad` | 101 | 456 | 309 | 80 of 88 |
 
-The 87 examples use ordinary operations extensively. The 85 programs
+The 88 examples use ordinary operations extensively. The 85 programs
 exercise explicit calls and show the cost of migrating callers. Neither
 group covers every way an application can use several providers.
 The line counts exclude caller edits and the implementation of selection.
@@ -199,7 +199,7 @@ parameters available.
 | Text | `lower_text`, `upper_text`, `strip_text`, `lstrip_text`, `rstrip_text`, `repeat_text`, `removeprefix_text`, `removesuffix_text`, `split_text`, `splitlines_text` |
 | Bytes | `lower_bytes`, `upper_bytes`, `strip_bytes`, `lstrip_bytes`, `rstrip_bytes`, `replace_bytes`, `split_bytes`, `split_whitespace_bytes`, `join_bytes` |
 
-All 87 example programs run without edits in this build. A separate
+All 88 example programs run without edits in this build. A separate
 client for **each** removed method compiles against the control and
 fails against this build. Removal would break callers using those names.
 Offer replacements and migrate callers before retiring any declaration.
@@ -319,7 +319,7 @@ duplicating part of the encoding algorithm.
 The next trial also removes `custom_in`, four `base64mime_` overloads,
 `shlex.quote_in` and `shlex.split_in`. That frees `join_text`,
 `replace_text`, `slice_text` and `concat_text` on `Allocator`.
-All 87 examples work with these 72 declarations removed. They miss a
+All 88 examples work with these 72 declarations removed. They miss a
 case where **a single call needs
 different providers for different stages**.
 
@@ -352,7 +352,7 @@ splitter adds a type, a constructor and a method of its own.
 
 | Programs | Result after retiring 101 public entry points |
 | ---: | --- |
-| 79 | Same source, answers and observed provider events. |
+| 80 | Same source, answers and observed provider events. |
 | 4 | Same events after editing the caller. Collect SQLite rows directly, separate a JSON encoder from its writer, encode bytes before converting them to text, or supply a formatter buffer. The byte conversion also needs to rebuild a JSON error with the correct offset. |
 | 3 | The URL, ranking and key-value examples lose independent choices for different parts of a single call. |
 | 1 | The caller that retries a refused box with the original input no longer type-checks. |
@@ -455,7 +455,7 @@ grouped edits in extracted Plenty programs. Substitute `focused` to
 inspect the larger group. Use `--build-only trimmed` to build just the
 smaller driver for a program that uses selection.
 
-Four builds of the regular compiler ran all 235 ordinary
+Four builds of the regular compiler ran all 237 ordinary
 expressions. Both `simple` and `trimmed` rejected exactly the 63 original
 programs that called a retired name. The `focused` build rejected 68.
 
@@ -477,15 +477,15 @@ simultaneous workers and workers that reuse scratch. Refusals during
 execution and growth after the handles are gone follow each provider.
 The data is identical in both orders.
 
-Of 188 ordinary expressions, 100 have explicit controls. In the control
+Of 190 ordinary expressions, 100 have explicit controls. In the control
 build, 96 pairs agree on results, ordered grants, releases and errors.
 The differences are the three algorithms in the audit and the error
-returned by `box`. All 188 ordinary traces match in the five trials
+returned by `box`. All 190 ordinary traces match in the five trials
 that retire up to 72 declarations.
 
 In the broad trial `fmt.ascii_string` adopts the explicit reservation
-and matches its control. The other 187 preserve the ordinary traces.
-The broad trial checks 1,180 individual refusals. A further 47 pairs
+and matches its control. The other 189 preserve the ordinary traces.
+The broad trial checks 1,186 individual refusals. A further 47 pairs
 cover all 41 candidate methods on `Allocator` with short results,
 Unicode, empty inputs, equal sets and tiny capacities. They matched
 through 107 refusals. The codec comparison also checks 42 round trips
