@@ -4768,10 +4768,6 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        #[cfg(feature = "scoped-alloc-spike")]
-        if let Some((target, args)) = self.scoped_method(base, name, args) {
-            return self.method(base, target, &args, ops);
-        }
         if let Some((base, args)) = self.forwarded_method(base, name, args) {
             return self.method(&base, name, &args, ops);
         }

@@ -110,8 +110,8 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
                     let mut clone = f.clone();
                     clone.name.push_str("$selected");
                     function(&mut clone, plan, true, index);
-                    if let Some(target) = plan::byte_projection(owner, &f.name) {
-                        byte_projection(&mut clone, target);
+                    if let Some(target) = plan::projection(owner, &f.name) {
+                        projection(&mut clone, target);
                     }
                     additional.push(clone);
                 }
@@ -139,21 +139,28 @@ fn byte_factory(f: &mut Function, target: &str) {
     }];
 }
 
-// Bytes.slice checks both endpoints before creating its native owner.
-// Retain that check before taking a view, whose bounds would clamp.
-// Bytes.to_list uses the whole view and needs no range check.
-fn byte_projection(f: &mut Function, target: &str) {
+fn projection(f: &mut Function, target: plan::Projection) {
     let at = &f.at;
     let input = |i: usize| expr(at, E::Name(f.inputs[i].0.clone()));
-    let range = target == "slice_bytes";
-    f.body.truncate(usize::from(range));
-    let bounds = SliceBounds {
-        start: range.then(|| input(2)),
-        stop: range.then(|| input(3)),
-        step: None,
+    let call = match target {
+        plan::Projection::Statement(adapter) => {
+            f.body.clear();
+            method(input(0), adapter, vec![input(2), input(1)])
+        }
+        plan::Projection::Bytes(adapter) => {
+            // Keep the range check before taking a view, whose bounds
+            // would clamp. Bytes.to_list uses the whole view.
+            let range = adapter == "slice_bytes";
+            f.body.truncate(usize::from(range));
+            let bounds = SliceBounds {
+                start: range.then(|| input(2)),
+                stop: range.then(|| input(3)),
+                step: None,
+            };
+            let view = lend(expr(at, E::Slice(Box::new(input(0)), Box::new(bounds))));
+            method(input(1), adapter, vec![view])
+        }
     };
-    let view = lend(expr(at, E::Slice(Box::new(input(0)), Box::new(bounds))));
-    let call = method(input(1), target, vec![view]);
     f.body.push(Stmt {
         at: at.clone(),
         kind: S::Expr(expr(at, call)),
@@ -683,9 +690,8 @@ impl Rewrite<'_> {
                     E::Constructor(ty, _) => {
                         matches!(ty.name.as_deref(), Some("list" | "clist" | "dict" | "set"))
                     }
-                    E::Method(_, name, args, _) => {
-                        sqlite_read(name, args.len()).is_some()
-                            || text_methods::factory_result(name).is_some()
+                    E::Method(_, name, ..) => {
+                        text_methods::factory_result(name).is_some()
                             || matches!(
                                 name.as_str(),
                                 "repr"
@@ -1046,33 +1052,6 @@ impl Lower<'_> {
                 .chain(args.iter().cloned())
                 .collect(),
         )
-    }
-
-    // Only the native statement needs an adapter. An ordinary Plenty
-    // class can also define text() or blob() with the same arity.
-    pub(in crate::frontend) fn scoped_method(
-        &self,
-        base: &Expr,
-        name: &str,
-        args: &[Expr],
-    ) -> Option<(&'static str, Vec<Expr>)> {
-        let target = sqlite_read(name, args.len())?;
-        let policy = self.scoped_policy(&base.at)?;
-        let ty = self
-            .place_type(base)
-            .or_else(|| self.expression_type_hint(base))?;
-        let mut ty = &ty;
-        while let Ty::Ref(inner, _) = ty {
-            ty = inner;
-        }
-        let Ty::Class(class) = ty else { return None };
-        let receiver = class.name.split('[').next()?;
-        if receiver != "std.db.sqlite.Statement" {
-            return None;
-        }
-        let mut args = args.to_vec();
-        args.push(policy);
-        Some((target, args))
     }
 
     pub(in crate::frontend) fn scoped_join(

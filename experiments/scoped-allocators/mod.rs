@@ -95,17 +95,6 @@ fn arena_arity(name: &str) -> Option<usize> {
     }
 }
 
-// These three reads create an owner in native code. Their explicit
-// adapters let the selected provider supply the destination.
-fn sqlite_read(name: &str, arity: usize) -> Option<&'static str> {
-    Some(match (name, arity) {
-        ("column_name", 1) => "column_name_in",
-        ("text", 1) => "text_in",
-        ("blob", 1) => "blob_in",
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

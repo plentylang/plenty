@@ -43,10 +43,21 @@ pub(super) fn byte_factory(name: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn byte_projection(owner: &str, name: &str) -> Option<&'static str> {
+// Native reads construct their result outside Plenty. Select the adapter
+// at the defining method so callers see only its ordinary signature.
+pub(super) enum Projection {
+    Bytes(&'static str),
+    Statement(&'static str),
+}
+
+pub(super) fn projection(owner: &str, name: &str) -> Option<Projection> {
+    use Projection::*;
     match (owner, name) {
-        ("std.bytes.Bytes", "slice") => Some("slice_bytes"),
-        ("std.bytes.Bytes", "to_list") => Some("slice"),
+        ("std.bytes.Bytes", "slice") => Some(Bytes("slice_bytes")),
+        ("std.bytes.Bytes", "to_list") => Some(Bytes("slice")),
+        ("std.db.sqlite.Statement", "column_name") => Some(Statement("column_name_in")),
+        ("std.db.sqlite.Statement", "text") => Some(Statement("text_in")),
+        ("std.db.sqlite.Statement", "blob") => Some(Statement("blob_in")),
         _ => None,
     }
 }
@@ -183,7 +194,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                     .push((symbol.clone(), None));
             }
             let mut routes = rewrite::routes(f, &mut plan.addresses, &plan.locals);
-            if byte_projection(owner, &f.name).is_some() {
+            if projection(owner, &f.name).is_some() {
                 routes.fresh = true;
                 if f.name == "slice"
                     && !matches!(f.body.first().map(|s| &s.kind), Some(Statement::If { .. }))

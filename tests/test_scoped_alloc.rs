@@ -1862,6 +1862,41 @@ def main() -> Result[(), IoError | AllocError | url.UrlError]:
 }
 
 #[test]
+fn selected_native_reads_preserve_named_arguments_and_methods_on_other_receivers() {
+    let source = r#"
+import std.db.sqlite as sql
+
+class Label:
+    prefix: str
+
+    def text(self, column: i64) -> Result[str, AllocError]:
+        self.prefix + " on the shelf"
+
+def first[R](row: &R) -> str:
+    row.text(column=0).unwrap()
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    mut row = db.prepare("SELECT 'A large maple tree'")?
+    drop(row.step()?)
+    data = trace("data", 0)?
+    tag = trace("tag", 0)?
+    a = with use(&data):
+        first(&row)
+    b = with use(&tag):
+        first(&Label("A book"))
+    drop(data)
+    drop(tag)
+    print(a, b)?
+    Ok(())
+"#;
+    let out = native(source);
+    assert_eq!(out.matches("grant data ").count(), 1);
+    assert_eq!(out.matches("grant tag ").count(), 1);
+    assert!(out.contains("A large maple tree A book on the shelf\n"));
+}
+
+#[test]
 fn sqlite_statement_readers_inherit_output_storage_and_append_to_the_existing_buffer() {
     let source = case("sqlite_values");
     let out = native(&source);

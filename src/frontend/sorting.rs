@@ -207,7 +207,11 @@ impl Lower<'_> {
                     ty = (*inner).clone();
                 }
                 types.push(Argument::Type(ty));
-                (", W", ", workspace: &W", "workspace.empty_list[(K, i64)]()")
+                (
+                    ", W",
+                    ", workspace: &W",
+                    "workspace.list_with_capacity[(K, i64)](0)",
+                )
             } else {
                 ("", "", "[]")
             };
