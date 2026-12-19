@@ -9,6 +9,7 @@ mod bulk;
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
     Capture,
+    BulkCapture,
     Exit,
     Promote,
 }
@@ -26,8 +27,8 @@ fn unsupported(ty: &Ty, usage: Use) -> Option<Ty> {
         if !seen.insert(t.clone()) {
             continue;
         }
-        let capture = usage == Use::Capture;
-        let storage = usage != Use::Exit;
+        let capture = matches!(usage, Use::Capture | Use::BulkCapture);
+        let storage = matches!(usage, Use::Capture | Use::Promote);
         match &t {
             Ty::Bool | Ty::Unit | Ty::ByteStr => {}
             _ if t.is_numeric() => {}
@@ -49,7 +50,7 @@ fn unsupported(ty: &Ty, usage: Use) -> Option<Ty> {
             Ty::Ref(element, false) | Ty::View(element, false) if capture => {
                 pending.push((**element).clone())
             }
-            Ty::Text if capture => {}
+            Ty::Text if usage == Use::Capture => {}
             Ty::Str if storage => {}
             Ty::Box(element) | Ty::List(element) | Ty::Set(element) if storage => {
                 pending.push((**element).clone())
@@ -225,7 +226,9 @@ impl Lower<'_> {
                     "scratch cannot capture `{name}`: `{field}` is not read-only data"
                 )));
             }
-            plain_inputs &= unsupported(ty, Use::Exit).is_none();
+            // A shared view of plain samples cannot supply an owner to a
+            // local collection. A view of strings or handles can.
+            plain_inputs &= unsupported(ty, Use::BulkCapture).is_none();
         });
         if let Some(e) = failure {
             return Err(e);

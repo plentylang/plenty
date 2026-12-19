@@ -43,6 +43,78 @@ fn decisions(source: &str, specialize: bool, bulk: bool) -> Vec<bool> {
 }
 
 #[test]
+fn local_grouping_and_row_iteration_qualify_for_bulk_cleanup() {
+    for (job, bulk) in [
+        (include_str!("jobs/group.plenty"), true),
+        (include_str!("jobs/rows.plenty"), true),
+        (include_str!("jobs/words.plenty"), true),
+        // B13: the JSON codec also builds a closure, outside the local proof.
+        (include_str!("jobs/parse.plenty"), false),
+    ] {
+        let source = format!(
+            r#"{job}
+def main() -> Result[(), AllocError | OverflowError[i64]]:
+    with scratch_space(65536)?:
+        with scratch()?:
+            drop(job()?)
+    Ok(())
+"#
+        );
+        for specialize in [true, false] {
+            assert_eq!(decisions(&source, specialize, true), [false, bulk], "{job}");
+        }
+    }
+}
+
+#[test]
+fn shared_inputs_must_have_plain_contents_for_bulk_cleanup() {
+    let source = format!(
+        r#"{}
+def main() -> Result[(), AllocError | OverflowError[i64]]:
+    readings = [sample for sample in range(512)]?
+    samples = &readings[:]
+    with scratch(32768)?:
+        drop(job(samples)?)
+    Ok(())
+"#,
+        include_str!("jobs/readings.plenty")
+    );
+    let external = r#"
+def main() -> Result[(), AllocError]:
+    words = [("a long " + "external name")?]?
+    samples = &words[:]
+    with scratch(32768)?:
+        rows = [samples[0]]?
+    Ok(())
+"#;
+    for specialize in [true, false] {
+        assert_eq!(decisions(&source, specialize, true), [true]);
+        assert_eq!(decisions(external, specialize, true), [false]);
+    }
+}
+
+#[test]
+fn local_iteration_keeps_observable_cleanup() {
+    let source = r#"
+class Observed:
+    number: i64
+    def __del__(self) -> ():
+        pass
+
+def main() -> Result[(), AllocError]:
+    with scratch(4096)?:
+        mut results: dict[i64, Observed] = {}?
+        rows = [1, 2, 1]?
+        for n in rows:
+            first = results.get_or_insert(n, Observed(n))?
+    Ok(())
+"#;
+    assert_eq!(decisions(source, true, true), [false]);
+    let plain = source.replace("    def __del__(self) -> ():\n        pass", "");
+    assert_eq!(decisions(&plain, true, true), [true]);
+}
+
+#[test]
 fn helpers_growth_records_and_loop_exits_are_bulk_candidates() {
     let source = include_str!("cases/scratch_bulk.arena");
     for specialize in [true, false] {

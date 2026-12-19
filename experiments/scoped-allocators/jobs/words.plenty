@@ -1,0 +1,7 @@
+def job() -> Result[bool, AllocError | OverflowError[i64]]:
+    fields = "Bluebird thrush kestrel WOODPECKER bluebird Thrush woodpecker\nLong-tailed-tit kingfisher Long-tailed-tit great-blue-heron\nKingfisher sparrow jackdaw Great-Blue-Heron long-tailed-tit\nSparrow kingfisher woodpecker jackdaw thrush kingfisher jackdaw".split()?
+    mut totals: dict[str, i64] = {}?
+    for field in fields:
+        name = field.lower()?
+        *totals.get_or_insert(name, 0)? += 1
+    Ok(len(totals) == 9 and totals["bluebird"] == 2 and totals["long-tailed-tit"] == 3 and totals["kingfisher"] == 4)

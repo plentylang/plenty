@@ -269,6 +269,10 @@ def atomic_counts(exe):
 def profile(case, n, generate):
     exe, command = build(case, n, generate, symbols=True)
     run(*command)
+    return heap_profile(exe)
+
+
+def heap_profile(exe):
     stats = run("valgrind", "--error-exitcode=2", "--leak-check=full", exe, stderr=subprocess.PIPE)
     allocations, allocated = re.search(
         r"total heap usage: ([\d,]+) allocs, [\d,]+ frees, ([\d,]+) bytes",

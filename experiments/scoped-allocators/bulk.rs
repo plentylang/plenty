@@ -43,6 +43,9 @@ fn local_collection(op: &CollectionOp) -> bool {
         | ListGetRef(..)
         | DictGet(_)
         | DictGetRef(..)
+        // The eager form moves an already checked key and default into
+        // the local table. A factory callback needs a separate proof.
+        | DictGetOrInsert(_)
         | ListPop(_)
         | SetPop(_)
         | DictPop(_)
@@ -50,6 +53,14 @@ fn local_collection(op: &CollectionOp) -> bool {
         | Len(_)
         | ListCapacity(_)
         | ListLenRef(_)
+        // Borrowed iteration caches the row pointer and stride under
+        // the list loan. A read cannot introduce an external owner.
+        | ListRowsRef(_)
+        | ListRowBytesRef(_)
+        | ListRowRef(_, false)
+        | ViewLen(_)
+        | ViewRow(_, false)
+        | ViewItem(_, false)
         | HashLenRef(_)
         | ListScalarGetRef(_)
         | ElementRef(..)
