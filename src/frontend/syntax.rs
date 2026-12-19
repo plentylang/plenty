@@ -120,6 +120,9 @@ pub(super) struct Stmt {
 }
 #[derive(Clone)]
 pub(super) enum Statement {
+    /// Indices in the module's block imports, consumed during name resolution.
+    Import(std::ops::Range<usize>),
+    Alias(String, Box<TypeRef>),
     Unpack {
         /// Leaf bindings, also used by scope and capture visitors.
         names: Vec<String>,

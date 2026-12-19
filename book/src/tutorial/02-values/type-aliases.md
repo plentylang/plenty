@@ -44,6 +44,10 @@ def main() -> Result[(), IoError | OverflowError[u32]]:
 `Count`, `ItemCount`, and `u32` are interchangeable. An alias does not create
 a distinct type or enforce units of measurement.
 
-Declare aliases at module scope; they are visible throughout the file. Alias
-chains must reach a concrete type: cycles and unknown targets are errors.
+Keep an alias at module scope when you need it in a function signature or
+across functions. For a name you only need during one calculation, write
+`type ItemCount = Count` inside the function before its first use. The name
+lasts to the end of that block.
+
+Alias chains must reach a concrete type. Cycles and unknown targets are errors.
 An alias cannot redefine a built-in name, another alias, or a function name.

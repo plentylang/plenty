@@ -48,6 +48,21 @@ imports, `const` values, and compile-time `assert` checks. `main` returns `()`, 
 use `?`, `match`, or `drop(result)`. See [entrypoint](../language/02-source/entrypoint.md),
 [source files](../language/02-source/index.md), and [branches](../language/04-expressions/branches.md).
 
+Imports and type aliases can also appear inside functions. Both names below
+are visible from their declaration to the end of the block.
+
+```plenty
+def main() -> Result[(), IoError]:
+    import std.math as math
+    type Count = i64
+    count: Count = math.max(3, 9)
+    print(count)?
+    Ok(())
+```
+```output
+9
+```
+
 ## Bindings and numbers
 
 ```plenty

@@ -42,6 +42,27 @@ You can also write `import geometry as geo`, then use `geo.Point`. Aliases refer
 to the same declaration. Two modules may each define `Point`; those are distinct
 types.
 
+When trying out a calculation, you can import a helper right where you need it.
+Here both names are available only inside the branch.
+
+```plenty
+def main() -> Result[(), IoError]:
+    count = 12
+    if count > 0:
+        from std.math import min as smaller
+        type Count = i64
+        shown: Count = smaller(count, 10)
+        print(shown)?
+    Ok(())
+```
+
+```output
+10
+```
+
+Move the import to module scope if several functions need it. Either way,
+Plenty checks the imported module at compile time.
+
 Imports are absolute. `import tools.geometry` reads `tools/geometry.plenty`
 under the source root. Directories provide namespaces and need no `__init__`
 file. The root defaults to the entry file's directory. If the entry file is

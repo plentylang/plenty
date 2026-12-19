@@ -58,6 +58,8 @@ pub(super) struct Parser {
     /// Whether the module has the word `FormatError`, the prelude name that
     /// `std.fmt` declares.
     pub(super) mentions_format_error: bool,
+    /// Collect dependencies for the loader while leaving binding sites in the AST.
+    pub(super) block_imports: Vec<modules::Import>,
     /// Elements of the lists being parsed; see [`Parser::exact_list`].
     pub(super) scratch_stmts: Vec<Stmt>,
     pub(super) scratch_exprs: Vec<Expr>,
@@ -95,6 +97,7 @@ impl Parser {
             parallel_merge: false,
             mentions_bytes: false,
             mentions_format_error: false,
+            block_imports: Vec::new(),
             scratch_stmts: Vec::new(),
             scratch_exprs: Vec::new(),
             scratch_inputs: Vec::new(),
@@ -1252,9 +1255,21 @@ impl Parser {
             });
         }
         if self.peek().is("type") {
-            return Err(self
-                .peek()
-                .error("type aliases must be declared at module scope"));
+            let alias = self.alias()?;
+            return Ok(Stmt {
+                at: alias.at,
+                kind: Statement::Alias(alias.name, Box::new(alias.target)),
+            });
+        }
+        if self.peek().is("import") || self.peek().is("from") {
+            let at = self.peek().clone();
+            let start = self.block_imports.len();
+            let imports = self.imports()?;
+            self.block_imports.extend(imports);
+            return Ok(Stmt {
+                at,
+                kind: Statement::Import(start..self.block_imports.len()),
+            });
         }
         if self.peek().is("if") {
             return self.conditional_statement();

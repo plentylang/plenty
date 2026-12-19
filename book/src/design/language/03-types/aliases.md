@@ -7,11 +7,28 @@ def increment(value: Count) -> Count:
     value + Count(1)
 ```
 
-`type Name = Type` declares a transparent, non-generic module-level alias to a
-supported type or another alias. Aliases are visible throughout the module and
-may refer forward. Unknown targets, cycles, duplicate aliases, and declaration
-or built-in name collisions are rejected even when the alias is unused.
-Local aliases are unsupported.
+`type Name = Type` gives a supported type or another alias a transparent name.
+Module aliases are visible throughout the module and may refer forward.
+Inside a function, an alias is visible after its declaration until the end of
+its block, including nested blocks. Its target may use earlier local aliases,
+[imports](../02-source/modules.md) and enclosing type parameters.
+
+```plenty
+def identity[T](value: T) -> T:
+    type Item = T
+    result: Item = value
+    result
+
+def main() -> Result[(), IoError]:
+    print(identity(42))?
+    Ok(())
+```
+```output
+42
+```
+
+Aliases take no type parameters of their own. Unknown targets, cycles,
+duplicates and conflicts with visible declarations or built-ins are errors.
 
 An alias adds no nominal identity, validation, or runtime wrapper. Two aliases
 for `i32` are interchangeable with each other and `i32`. Existing storage and

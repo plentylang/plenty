@@ -411,7 +411,8 @@ fn facility_exports(module: &str) -> &'static [&'static str] {
     }
 }
 
-struct Import {
+#[derive(Clone)]
+pub(super) struct Import {
     at: Token,
     /// The bound name as written: the alias, or else the item or module path.
     binding_at: Token,
@@ -434,6 +435,8 @@ struct Module {
     classes: Vec<classes::ClassDecl>,
     protocols: Vec<protocols::Protocol>,
     imports: Vec<Import>,
+    /// The last entries are dependencies whose bindings are installed by a statement.
+    block_import_count: usize,
     exports: HashSet<String>,
     /// `include_str`/`include_bytes` constants whose file the loader has not
     /// read yet.
@@ -644,7 +647,7 @@ impl Parser {
         Ok(path)
     }
 
-    fn imports(&mut self) -> Result<Vec<Import>> {
+    pub(super) fn imports(&mut self) -> Result<Vec<Import>> {
         let at = self.peek().clone();
         let from = if self.eat("from") {
             let module = self.module_path()?;
@@ -670,6 +673,9 @@ impl Parser {
             } else {
                 default
             };
+            if binding.split('.').next() == Some("std") && module.split('.').next() != Some("std") {
+                return Err(at.error("`std` is reserved for the toolchain standard library"));
+            }
             imports.push(Import {
                 at: at.clone(),
                 binding_at,
@@ -792,6 +798,8 @@ fn parse_items(
             binding: fstrings::FMT_BINDING.into(),
         });
     }
+    module.block_import_count = parser.block_imports.len();
+    module.imports.append(&mut parser.block_imports);
     module.decimal_literals = parser.decimal_literals;
     module.slices = parser.slices;
     module.parallel_merge = parser.parallel_merge;
@@ -1113,15 +1121,6 @@ impl Items<'_, '_> {
             name
         } else if !public && (self.parser.peek().is("import") || self.parser.peek().is("from")) {
             let imports = self.parser.imports()?;
-            for import in &imports {
-                if import.binding.split('.').next() == Some("std")
-                    && import.module.split('.').next() != Some("std")
-                {
-                    return Err(import
-                        .at
-                        .error("`std` is reserved for the toolchain standard library"));
-                }
-            }
             module.imports.extend(imports);
             return Ok(());
         } else if let Kind::Word(word) = &at.kind
@@ -1177,7 +1176,9 @@ impl Items<'_, '_> {
                 } else if selected {
                     self.item(module, declared)?;
                 } else {
+                    let start = self.parser.block_imports.len();
                     self.item(&mut discarded, &mut discarded_names)?;
+                    self.parser.block_imports.truncate(start);
                 }
             }
             self.parser
@@ -2152,8 +2153,30 @@ fn bind(locals: &mut Locals, names: &[String], at: &Token) {
     }
 }
 
+type Usage = Arc<std::sync::atomic::AtomicBool>;
+
+struct BlockImport {
+    binding: String,
+    target: ImportTarget,
+    used: Usage,
+}
+
+enum ImportTarget {
+    Symbol(String),
+    Module(Arc<ModuleBinding>),
+}
+
+struct ModuleBinding {
+    import: Import,
+    exports: Arc<HashMap<String, String>>,
+    // Private members also prevent a nested module from taking their name.
+    members: Option<Arc<HashSet<String>>>,
+}
+
 #[derive(Clone)]
 struct Scope {
+    block_imports: Arc<Vec<BlockImport>>,
+    aliases: Arc<HashMap<String, (Pos, TypeRef)>>,
     captures: HashSet<String>,
     uncaptured: HashSet<String>,
     module: String,
@@ -2165,8 +2188,8 @@ struct Scope {
     /// Names bound by `from module import name`, and their symbols.
     imported: Arc<HashMap<String, String>>,
     /// Binding usage is shared by parallel resolution and nested scopes.
-    import_uses: Arc<HashMap<String, std::sync::atomic::AtomicBool>>,
-    namespaces: Arc<HashMap<String, Arc<HashMap<String, String>>>>,
+    import_uses: Arc<HashMap<String, Usage>>,
+    namespaces: Arc<HashMap<String, Arc<ModuleBinding>>>,
     constants: Arc<HashMap<String, String>>,
     /// Type parameters in scope: a declaration has few, so a scan beats
     /// building a hash set per function (issue #436).
@@ -2227,8 +2250,9 @@ impl Scope {
             return Ok(Some(symbol.clone()));
         }
         if let Some((prefix, member)) = path.rsplit_once('.')
-            && let Some(exports) = self.namespaces.get(prefix)
+            && let Some(namespace) = self.namespaces.get(prefix)
         {
+            let exports = &namespace.exports;
             self.use_import(prefix);
             return exports.get(member).cloned().map(Some).ok_or_else(|| {
                 let bytes = exports.get("Bytes").is_some_and(|s| s == "std.bytes.Bytes");
@@ -2248,6 +2272,7 @@ impl Scope {
     fn module_path(&self, path: &str) -> Option<String> {
         let example = |module: &str| {
             self.namespaces[module]
+                .exports
                 .keys()
                 .min()
                 .map(|name| format!(", such as `{module}.{name}`"))
@@ -2275,8 +2300,42 @@ impl Scope {
             .any(|p| p.split('.').next() == Some(name))
     }
     fn ty(&self, ty: &mut TypeRef) -> Result<()> {
+        let mut left = crate::op::MAX_IDENTITY_NAME_LEN;
+        self.resolve_ty(ty, 1, &mut left)
+    }
+    fn resolve_ty(&self, ty: &mut TypeRef, depth: usize, left: &mut usize) -> Result<()> {
         self.dimension_shadow(&ty.at);
         if ty.concrete.is_some() || ty.value_expression().is_some() {
+            return Ok(());
+        }
+        if let Some(name) = &ty.name
+            && let Some((pos, target)) = self.aliases.get(name)
+        {
+            if !ty.args.is_empty() {
+                return Err(ty.at.error("a type alias cannot take type arguments"));
+            }
+            ide::refer_local(&ty.at, *pos, name);
+            // Bound expansion before cloning. A tiny chain of pair aliases can
+            // otherwise double the syntax tree at every declaration, before
+            // concrete type checking has a chance to enforce its own limits.
+            fn charge(t: &TypeRef, depth: usize, left: &mut usize) -> Result<()> {
+                if depth > 64 {
+                    return Err(t
+                        .at
+                        .error("type nesting exceeds the implementation limit of 64"));
+                }
+                *left = left.checked_sub(1).ok_or_else(|| {
+                    t.at.error("local type alias expansion exceeds the implementation limit")
+                })?;
+                for arg in &t.args {
+                    charge(arg, depth + 1, left)?;
+                }
+                Ok(())
+            }
+            charge(target, depth, left)?;
+            let at = ty.at.clone();
+            *ty = target.clone();
+            ty.at = at;
             return Ok(());
         }
         if let Some(name) = &ty.name
@@ -2290,7 +2349,7 @@ impl Scope {
         }
         for (i, arg) in ty.args.iter_mut().enumerate() {
             if i != 1 || !matches!(ty.name.as_deref(), Some("$Pow" | "$Root")) {
-                self.ty(arg)?;
+                self.resolve_ty(arg, depth + 1, left)?;
             }
         }
         let associated_binding = ty.associated_binding().is_some();
@@ -2459,24 +2518,87 @@ impl Scope {
         scope.block(&mut f.body, &mut locals)
     }
     fn block(&self, body: &mut [Stmt], locals: &mut Locals) -> Result<()> {
+        // A block without declarations borrows the enclosing tables. On the first
+        // declaration, fork just this block and share the untouched tables.
+        let mut scope = std::borrow::Cow::Borrowed(self);
         for stmt in body {
-            self.dimension_shadow(&stmt.at);
+            scope.dimension_shadow(&stmt.at);
             match &mut stmt.kind {
+                Statement::Import(range) => {
+                    let scope = scope.to_mut();
+                    for index in range.clone() {
+                        let import = &scope.block_imports[index];
+                        let binding = &import.binding;
+                        let root = binding.split('.').next().unwrap();
+                        if locals.contains_key(root)
+                            || scope.type_param(root)
+                            || scope.aliases.contains_key(root)
+                            || scope.imported.contains_key(root)
+                            || scope.namespaces.contains_key(binding)
+                            || (matches!(import.target, ImportTarget::Symbol(_))
+                                && scope.namespace_root(root))
+                        {
+                            return Err(stmt.at.error(format!(
+                                "import binding `{binding}` conflicts with an existing name"
+                            )));
+                        }
+                        match &import.target {
+                            ImportTarget::Symbol(symbol) => {
+                                Arc::make_mut(&mut scope.imported)
+                                    .insert(binding.clone(), symbol.clone());
+                            }
+                            ImportTarget::Module(namespace) => {
+                                bind_namespace(&mut scope.namespaces, namespace.clone())?;
+                            }
+                        }
+                        Arc::make_mut(&mut scope.import_uses)
+                            .insert(binding.clone(), import.used.clone());
+                    }
+                }
+                Statement::Alias(name, target) => {
+                    if builtin(name)
+                        || name == "std"
+                        || scope.type_param(name)
+                        || scope.declared.contains(name)
+                        || scope.imported.contains_key(name)
+                        || scope.namespace_root(name)
+                        || scope.aliases.contains_key(name)
+                    {
+                        return Err(stmt.at.error(format!(
+                            "type alias `{name}` conflicts with an existing name"
+                        )));
+                    }
+                    scope.ty(target)?;
+                    let pos = Pos::of(&stmt.at);
+                    if ide::active() {
+                        ide::declare(
+                            ide::local_key(&stmt.at, pos, name),
+                            ide::SymbolKind::Local,
+                            name,
+                            &stmt.at,
+                            Find::After(name.clone()),
+                            ide::Shape::Line,
+                            "",
+                        );
+                    }
+                    Arc::make_mut(&mut scope.to_mut().aliases)
+                        .insert(name.clone(), (pos, (**target).clone()));
+                }
                 Statement::With {
                     manager,
                     name,
                     body,
                 } => {
-                    self.expr(manager, locals)?;
-                    self.fresh_capture_binding(name.iter(), &stmt.at)?;
+                    scope.expr(manager, locals)?;
+                    scope.fresh_capture_binding(name.iter(), &stmt.at)?;
                     let mut inner = locals.clone();
                     bind(&mut inner, name.as_slice(), &stmt.at);
-                    self.block(body, &mut inner)?;
+                    scope.block(body, &mut inner)?;
                 }
-                Statement::Expr(e) | Statement::Yield(e) => self.expr(e, locals)?,
+                Statement::Expr(e) | Statement::Yield(e) => scope.expr(e, locals)?,
                 Statement::Return(e) => {
                     if let Some(e) = e {
-                        self.expr(e, locals)?;
+                        scope.expr(e, locals)?;
                     }
                 }
                 Statement::Assign {
@@ -2485,13 +2607,13 @@ impl Scope {
                     value,
                     mutable,
                 } => {
-                    if self.captures.contains(name) && (*mutable || annotation.is_some()) {
+                    if scope.captures.contains(name) && (*mutable || annotation.is_some()) {
                         return Err(stmt.at.error("cannot redeclare a closure capture"));
                     }
                     if let Some(ty) = annotation {
-                        self.ty(ty)?;
+                        scope.ty(ty)?;
                     }
-                    self.expr(value, locals)?;
+                    scope.expr(value, locals)?;
                     match locals.get(name) {
                         Some(&pos) => super::ide::refer(
                             &stmt.at,
@@ -2502,17 +2624,17 @@ impl Scope {
                     }
                 }
                 Statement::Unpack { names, value, .. } => {
-                    self.fresh_capture_binding(names.iter(), &stmt.at)?;
-                    self.expr(value, locals)?;
+                    scope.fresh_capture_binding(names.iter(), &stmt.at)?;
+                    scope.expr(value, locals)?;
                     bind(locals, names, &stmt.at);
                 }
                 Statement::Augment { target, value, .. } => {
-                    self.expr(target, locals)?;
-                    self.expr(value, locals)?;
+                    scope.expr(target, locals)?;
+                    scope.expr(value, locals)?;
                 }
                 Statement::SetIndex { target, value } => match &mut ungroup_mut(target).kind {
                     Expression::Tuple(targets) => {
-                        self.expr(value, locals)?;
+                        scope.expr(value, locals)?;
                         let mut pending = targets.iter_mut().collect::<Vec<_>>();
                         pending.reverse();
                         while let Some(target) = pending.pop() {
@@ -2527,19 +2649,19 @@ impl Scope {
                             // A name target binds as unpacking does, so it must
                             // not resolve to a declaration of the same name.
                             if let Expression::Name(name) = &target.kind {
-                                self.fresh_capture_binding([name], &target.at)?;
+                                scope.fresh_capture_binding([name], &target.at)?;
                                 match locals.get(name) {
                                     Some(&pos) => super::ide::refer_local(&target.at, pos, name),
                                     None => bind(locals, std::slice::from_ref(name), &target.at),
                                 }
                             } else {
-                                self.expr(target, locals)?;
+                                scope.expr(target, locals)?;
                             }
                         }
                     }
                     _ => {
-                        self.expr(target, locals)?;
-                        self.expr(value, locals)?;
+                        scope.expr(target, locals)?;
+                        scope.expr(value, locals)?;
                     }
                 },
                 Statement::If {
@@ -2548,31 +2670,31 @@ impl Scope {
                     elifs,
                     no,
                 } => {
-                    self.expr(condition, locals)?;
-                    self.block(yes, &mut locals.clone())?;
+                    scope.expr(condition, locals)?;
+                    scope.block(yes, &mut locals.clone())?;
                     for elif in elifs {
-                        self.expr(&mut elif.condition, locals)?;
-                        self.block(&mut elif.body, &mut locals.clone())?;
+                        scope.expr(&mut elif.condition, locals)?;
+                        scope.block(&mut elif.body, &mut locals.clone())?;
                     }
-                    self.block(no, &mut locals.clone())?;
+                    scope.block(no, &mut locals.clone())?;
                 }
                 Statement::While { condition, body } => {
-                    self.expr(condition, locals)?;
-                    self.block(body, &mut locals.clone())?;
+                    scope.expr(condition, locals)?;
+                    scope.block(body, &mut locals.clone())?;
                 }
                 Statement::For {
                     name,
                     iterable,
                     body,
                 } => {
-                    self.expr(iterable, locals)?;
-                    self.fresh_capture_binding(name.iter(), &stmt.at)?;
+                    scope.expr(iterable, locals)?;
+                    scope.fresh_capture_binding(name.iter(), &stmt.at)?;
                     let mut inner = locals.clone();
                     bind(&mut inner, name, &stmt.at);
-                    self.block(body, &mut inner)?;
+                    scope.block(body, &mut inner)?;
                 }
                 Statement::Match { value, cases } => {
-                    self.match_block(value, cases, &stmt.at, locals)?
+                    scope.match_block(value, cases, &stmt.at, locals)?
                 }
                 Statement::MutableTarget(_)
                 | Statement::Pass
@@ -2763,6 +2885,23 @@ impl Scope {
                 }
             }
             canonical_facility_expression(e);
+            return Ok(());
+        }
+        if let Expression::Name(name) | Expression::Call(name, _) = &e.kind
+            && !locals.contains_key(name)
+            && let Some((pos, target)) = self.aliases.get(name)
+        {
+            ide::refer_local(&e.at, *pos, name);
+            let mut ty = Box::new(target.clone());
+            ty.at = e.at.clone();
+            e.kind = if let Expression::Call(_, args) = &mut e.kind {
+                for arg in args.iter_mut() {
+                    self.expr(arg, locals)?;
+                }
+                Expression::Constructor(ty, std::mem::take(args))
+            } else {
+                Expression::Type(ty)
+            };
             return Ok(());
         }
         let builtin_call = matches!(&e.kind, Expression::Call(name, _) | Expression::GenericCall(name, _, _) if SHADOWABLE_BUILTINS.contains(&name.as_str()));
@@ -3105,6 +3244,55 @@ fn prelude_format_error(
     }
 }
 
+/// Apply namespace collision rules only to imports visible together.
+fn bind_namespace(
+    namespaces: &mut Arc<HashMap<String, Arc<ModuleBinding>>>,
+    new: Arc<ModuleBinding>,
+) -> Result<()> {
+    let import = &new.import;
+    for prior in namespaces.values() {
+        let other = &prior.import;
+        let (outer, inner, module, member) =
+            if let Some(member) = nested_member(&other.binding, &import.binding) {
+                (other, import, prior, member)
+            } else if let Some(member) = nested_member(&import.binding, &other.binding) {
+                (import, other, &new, member)
+            } else {
+                continue;
+            };
+        let tail = inner.binding.rsplit('.').next().unwrap();
+        let hint = format!(
+            "bind the nested module under another name, such as `import {} as {tail}`",
+            inner.module
+        );
+        // A binding path names its own module path; an alias
+        // would make `p` and `p.other` unrelated modules.
+        if outer.binding != outer.module {
+            return Err(import.at.error(format!(
+                "`{}` conflicts with `{}`: the alias `{}` cannot enclose a module path; {hint}",
+                import_text(import),
+                import_text(other),
+                outer.binding,
+            )));
+        }
+        if module
+            .members
+            .as_ref()
+            .is_some_and(|members| members.contains(member))
+        {
+            return Err(import.at.error(format!(
+                "`{}` conflicts with `{}`: module `{}` declares `{member}`, so `{}.{member}` would name both; {hint}",
+                import_text(import),
+                import_text(other),
+                outer.module,
+                outer.binding,
+            )));
+        }
+    }
+    Arc::make_mut(namespaces).insert(import.binding.clone(), new);
+    Ok(())
+}
+
 fn import_text(import: &Import) -> String {
     let (text, default) = match &import.item {
         Some(item) => (format!("from {} import {item}", import.module), item),
@@ -3269,7 +3457,7 @@ fn resolve(
     // names only for modules bound by such an enclosing import. Dependencies
     // precede their importers and are qualified when resolved, so names are
     // read before that.
-    let mut members: HashMap<usize, HashSet<String>> = HashMap::default();
+    let mut members: HashMap<usize, Arc<HashSet<String>>> = HashMap::default();
     for (m, deps) in modules.iter().zip(&dependencies) {
         let namespaces = || {
             m.imports
@@ -3290,7 +3478,7 @@ fn resolve(
                     .chain(exports[d].keys())
                     .cloned()
                     .collect();
-                members.insert(d, names);
+                members.insert(d, Arc::new(names));
             }
         }
     }
@@ -3318,7 +3506,12 @@ fn resolve(
                     visible.push((a.at.line, 0, a.name.clone(), qualified(&m.name, &a.name)));
                 }
             }
-            for (import, &dependency) in m.imports.iter().zip(deps) {
+            for (import, &dependency) in m
+                .imports
+                .iter()
+                .take(m.imports.len() - m.block_import_count)
+                .zip(deps)
+            {
                 for (order, (name, symbol)) in derived[dependency].iter().enumerate() {
                     if exports[dependency].get(name) != Some(symbol) {
                         continue;
@@ -3379,7 +3572,10 @@ fn resolve(
         // in `earlier`, already resolved.
         let (earlier, rest) = modules.split_at_mut(i);
         let m = &mut rest[0];
+        let module_count = m.imports.len() - m.block_import_count;
         let mut scope = Scope {
+            block_imports: Arc::default(),
+            aliases: Arc::default(),
             captures: HashSet::default(),
             uncaptured: HashSet::default(),
             type_params: Vec::new(),
@@ -3392,7 +3588,8 @@ fn resolve(
             import_uses: Arc::new(
                 m.imports
                     .iter()
-                    .map(|i| (i.binding.clone(), std::sync::atomic::AtomicBool::new(false)))
+                    .take(module_count)
+                    .map(|i| (i.binding.clone(), Usage::default()))
                     .collect(),
             ),
             namespaces: Arc::default(),
@@ -3405,8 +3602,7 @@ fn resolve(
             // type or worker operation is added to an application's namespace.
             result.access.http_worker_consumer = m.http_worker_consumer;
         }
-        // Namespace imports so far, to check enclosing and nested bindings.
-        let mut bound: Vec<(&Import, usize)> = Vec::new();
+        let mut block_imports = Vec::with_capacity(m.block_import_count);
         for (index, (import, dependency)) in m.imports.iter().zip(deps).enumerate() {
             let root = import.binding.split('.').next().unwrap();
             let export = import
@@ -3414,6 +3610,7 @@ fn resolve(
                 .as_ref()
                 .and_then(|item| exports[*dependency].get(item));
             let identical_builtin = export.is_some_and(|symbol| symbol == root);
+            let local = index >= module_count;
             if (builtin(root) && !identical_builtin)
                 || scope.declared.contains(root)
                 || scope.imported.contains_key(root)
@@ -3435,44 +3632,6 @@ fn resolve(
                     )
                 });
                 return Err(import.binding_at.error(message));
-            }
-            if import.item.is_none() {
-                for &(other, other_dependency) in &bound {
-                    let (outer, inner, module, member) = if let Some(member) =
-                        nested_member(&other.binding, &import.binding)
-                    {
-                        (other, import, other_dependency, member)
-                    } else if let Some(member) = nested_member(&import.binding, &other.binding) {
-                        (import, other, *dependency, member)
-                    } else {
-                        continue;
-                    };
-                    let tail = inner.binding.rsplit('.').next().unwrap();
-                    let hint = format!(
-                        "bind the nested module under another name, such as `import {} as {tail}`",
-                        inner.module
-                    );
-                    // A binding path names its own module path; an alias
-                    // would make `p` and `p.other` unrelated modules.
-                    if outer.binding != outer.module {
-                        return Err(import.at.error(format!(
-                            "`{}` conflicts with `{}`: the alias `{}` cannot enclose a module path; {hint}",
-                            import_text(import),
-                            import_text(other),
-                            outer.binding,
-                        )));
-                    }
-                    if members[&module].contains(member) {
-                        return Err(import.at.error(format!(
-                            "`{}` conflicts with `{}`: module `{}` declares `{member}`, so `{}.{member}` would name both; {hint}",
-                            import_text(import),
-                            import_text(other),
-                            outer.module,
-                            outer.binding,
-                        )));
-                    }
-                }
-                bound.push((import, *dependency));
             }
             if let Some(item) = &import.item {
                 let name = exports[*dependency].get(item).ok_or_else(|| {
@@ -3507,7 +3666,15 @@ fn resolve(
                         super::ide::global(symbol),
                     );
                 }
-                Arc::make_mut(&mut scope.imported).insert(import.binding.clone(), name.clone());
+                if local {
+                    block_imports.push(BlockImport {
+                        binding: import.binding.clone(),
+                        target: ImportTarget::Symbol(name.clone()),
+                        used: Usage::default(),
+                    });
+                } else {
+                    Arc::make_mut(&mut scope.imported).insert(import.binding.clone(), name.clone());
+                }
             } else {
                 let mut visible = exports[*dependency].clone();
                 if m.actor_blocking_consumer && import.module == "std.actor.blocking" {
@@ -3536,9 +3703,23 @@ fn resolve(
                             .insert(helper.into(), qualified("std.actor", helper));
                     }
                 }
-                Arc::make_mut(&mut scope.namespaces).insert(import.binding.clone(), visible);
+                let namespace = Arc::new(ModuleBinding {
+                    import: import.clone(),
+                    exports: visible,
+                    members: members.get(dependency).cloned(),
+                });
+                if local {
+                    block_imports.push(BlockImport {
+                        binding: import.binding.clone(),
+                        target: ImportTarget::Module(namespace),
+                        used: Usage::default(),
+                    });
+                } else {
+                    bind_namespace(&mut scope.namespaces, namespace)?;
+                }
             }
         }
+        scope.block_imports = Arc::new(block_imports);
         prelude_format_error(m, deps, &exports, &mut scope);
         // Derive after imports are resolved so constructor eligibility uses
         // expanded semantic aliases, including unit and Result error aliases.
@@ -3836,11 +4017,15 @@ fn resolve(
             }
         }
         if !m.name.starts_with("std.") {
-            for import in &m.imports {
+            for (index, import) in m.imports.iter().enumerate() {
+                let used = if index < module_count {
+                    &scope.import_uses[&import.binding]
+                } else {
+                    &scope.block_imports[index - module_count].used
+                };
                 if import.binding != fstrings::FMT_BINDING
                     && import.binding != serial_derive::BINDING
-                    && !scope.import_uses[&import.binding]
-                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && !used.load(std::sync::atomic::Ordering::Relaxed)
                 {
                     result.warnings.push(crate::diagnostic::Warning::new(
                         crate::diagnostic::Lint::UnusedImport,

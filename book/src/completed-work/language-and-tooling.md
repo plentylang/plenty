@@ -5,6 +5,13 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Imports and type aliases in blocks
+
+[Imports](../design/language/02-source/modules.md) and
+[type aliases](../design/language/03-types/aliases.md) can be declared at
+their point of use in a function or nested block. Dependencies are resolved
+at compile time. Local aliases can refer to enclosing type parameters.
+
 ## Mutable loop bindings
 
 A [`for` target](../design/language/09-iteration/01-iterables.md#mutable-loop-bindings)

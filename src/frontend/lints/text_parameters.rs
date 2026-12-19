@@ -289,6 +289,8 @@ fn block(body: &[Stmt], visit: &mut impl FnMut(Node<'_>)) {
             Statement::Match { value, cases } => matching(value, cases, visit),
             Statement::Return(None)
             | Statement::MutableTarget(_)
+            | Statement::Import(_)
+            | Statement::Alias(..)
             | Statement::Pass
             | Statement::Break
             | Statement::Continue => {}

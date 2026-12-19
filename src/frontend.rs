@@ -2259,7 +2259,9 @@ impl Lower<'_> {
                 if ty.name.as_deref() == Some("channel") {
                     return self.channel_new(ty, args, ops);
                 }
-                let ty = ty.resolve(self.aliases)?.unwrap();
+                let ty = ty
+                    .resolve(self.aliases)?
+                    .ok_or_else(|| e.at.error("only numeric types support cast syntax"))?;
                 Some(self.construct(ty, args, &e.at, ops)?)
             }
             Expression::Decimal(value) => {
@@ -4475,7 +4477,10 @@ impl Lower<'_> {
                 &Tail::Discard
             };
             let last = matches!(tail, Tail::Function);
-            if !matches!(stmt.kind, Statement::Pass) {
+            if !matches!(
+                stmt.kind,
+                Statement::Pass | Statement::Alias(..) | Statement::Import(_)
+            ) {
                 self.mark(&stmt.at, ops);
             }
             result = match &stmt.kind {
@@ -4657,7 +4662,11 @@ impl Lower<'_> {
                     self.mutable_target(name, &stmt.at, ops)?;
                     None
                 }
-                Statement::Pass => None,
+                Statement::Alias(_, target) => {
+                    target.resolve(self.aliases)?;
+                    None
+                }
+                Statement::Import(_) | Statement::Pass => None,
                 Statement::Break | Statement::Continue => {
                     let is_continue = matches!(stmt.kind, Statement::Continue);
                     let step = self.loop_steps.last().ok_or_else(|| {

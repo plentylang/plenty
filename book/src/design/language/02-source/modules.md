@@ -14,8 +14,14 @@ import package.module as module_alias
 from package.module import Name as Alias
 ```
 
-Comma-separated imports are supported. Imports occur only at module scope and
-execute no initializers. Relative imports, wildcards, re-exports, and implicit
+Imports accept comma-separated names and execute no initializers.
+A module-level import is visible throughout the file. Inside a function,
+an import binds names from that statement to the end of the enclosing block,
+including nested blocks. Separate branches can bind the same name independently.
+Even inside a loop or a runtime conditional, the compiler loads and checks the
+dependency at compile time. Only selected `if const` arms contribute imports.
+
+Relative imports, wildcards, re-exports, and implicit
 transitive imports are unsupported. Directories are namespaces, without
 `__init__` execution.
 

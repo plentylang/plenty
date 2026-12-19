@@ -2981,3 +2981,29 @@ fn named_operator_arguments_reference_the_selected_overload_parameter() {
     }
     client.exit();
 }
+
+#[test]
+fn block_declarations_have_local_definitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.plenty");
+    write(
+        &main,
+        "def first() -> i64:\n    from std.math import max\n    type Number = i64\n    x: Number = max(1, 2)\n    x\n\ndef main() -> ():\n    drop(first())\n",
+    );
+    let mut client = Client::start(&dir.path().join("cache"));
+    assert_eq!(client.open(&main), json!([]));
+    assert_eq!(client.definition(&main, 3, 8), (file_of(&main), 2, 9));
+    assert!(client.hover(&main, 3, 8).contains("type Number = i64"));
+    assert!(
+        client
+            .definition(&main, 3, 17)
+            .0
+            .ends_with("/std/math.plenty")
+    );
+    assert!(
+        !client
+            .completion(&main, 7, 4)
+            .contains(&"Number".to_owned())
+    );
+    client.exit();
+}

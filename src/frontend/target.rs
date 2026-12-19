@@ -163,9 +163,12 @@ impl Parser {
         let mut first = true;
         loop {
             let (holds, else_arm) = self.const_arm(first)?;
+            let start = self.block_imports.len();
             let body = self.suite()?;
             if holds && chosen.is_none() {
                 chosen = Some(body);
+            } else {
+                self.block_imports.truncate(start);
             }
             first = false;
             if else_arm || !(self.peek().is("elif") || self.peek().is("else")) {

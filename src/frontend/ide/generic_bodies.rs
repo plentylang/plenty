@@ -324,6 +324,8 @@ impl Walk<'_> {
             }
             Statement::Return(None)
             | Statement::MutableTarget(_)
+            | Statement::Import(_)
+            | Statement::Alias(..)
             | Statement::Pass
             | Statement::Break
             | Statement::Continue => {}

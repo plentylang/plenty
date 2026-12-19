@@ -1949,3 +1949,56 @@ def main() -> Result[(), IoError]:
         "3\n4\n1\n1\n",
     );
 }
+
+#[test]
+fn block_imports_resolve_project_types_and_check_visible_namespaces() {
+    let x = (
+        "x.plenty",
+        "pub type Word = u8\ndef hidden() -> ():\n    pass\n",
+    );
+    let b = ("p/b.plenty", "pub def f() -> i64:\n    2\n");
+    run(
+        &[
+            x,
+            b,
+            (
+                "main.plenty",
+                r#"
+def main() -> Result[(), IoError]:
+    match 1:
+        case 1:
+            import x as p
+            type Byte = p.Word
+            print(Byte.wrapping_from(257))?
+        case _:
+            import p.b
+            print(p.b.f())?
+    Ok(())
+"#,
+            ),
+        ],
+        "main.plenty",
+        "1\n",
+    );
+    reject(
+        &[
+            x,
+            b,
+            (
+                "main.plenty",
+                "def main() -> ():\n    import x as p\n    if True:\n        import p.b\n",
+            ),
+        ],
+        "cannot enclose a module path",
+    );
+    reject(
+        &[
+            x,
+            (
+                "main.plenty",
+                "def main() -> ():\n    if False:\n        from x import hidden\n",
+            ),
+        ],
+        "private or is not a declared export",
+    );
+}

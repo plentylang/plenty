@@ -91,8 +91,34 @@ fn aliases_are_transparent(#[case] source: &str, #[case] ty: &str, #[case] expec
     "def X() -> i32:\n    0i32\ntype X = i32",
     "conflicts with a type alias"
 )]
-#[case("def f() -> ():\n    type Local = i32", "module scope")]
-#[case("if True:\n    type Local = i32", "module scope")]
+#[case(
+    "def main() -> ():\n    x: Local = 1\n    type Local = i64",
+    "unknown type `Local`"
+)]
+#[case(
+    "def main() -> ():\n    if True:\n        type Local = i32\n    x: Local = 1",
+    "unknown type `Local`"
+)]
+#[case("def main() -> ():\n    type A = Missing", "unknown type `Missing`")]
+#[case("def main() -> ():\n    type A = i64\n    type A = u8", "conflicts")]
+#[case("def main() -> ():\n    type i64 = i32", "conflicts")]
+#[case("def main() -> ():\n    type A = List[Missing]", "unknown type")]
+#[case(
+    "def main() -> ():\n    import std.math as m\n    import std.math as m",
+    "conflicts"
+)]
+#[case(
+    "def main() -> ():\n    if True:\n        from std.math import max as bigger\n    drop(bigger(1, 2))",
+    "unknown function"
+)]
+#[case(
+    "def main() -> ():\n    drop(bigger(1, 2))\n    from std.math import max as bigger",
+    "unknown function"
+)]
+#[case(
+    "def main() -> ():\n    type UnitAlias = ()\n    UnitAlias()",
+    "only numeric types support cast syntax"
+)]
 #[case("type A i32", "expected `=`")]
 #[case("type A = 32", "expected a type")]
 #[case("type A = i32 + i64", "end of the type alias declaration")]
@@ -152,4 +178,51 @@ fn native_aliases_have_the_same_abi_and_cast_behavior_as_their_targets() {
     assert!(native.status.success());
     assert_eq!(run_output.stdout, b"42\n1\nhello\nTrue\n");
     assert_eq!(native.stdout, run_output.stdout);
+}
+
+#[test]
+fn block_declarations_follow_source_order_and_specialize() {
+    support::assert_stdout(
+        r#"
+def identity[T](value: T) -> T:
+    type Local = T
+    result: Local = value
+    result
+
+def main() -> Result[(), IoError]:
+    x = 1
+    import std.math as math
+    if x == 1:
+        type Word = u8
+        from std.math import max as pick
+        value: Word = Word(42)
+        print(identity(value), pick(x, 2))?
+    else:
+        type Word = i32
+        from std.math import min as pick
+        print(Word(0), pick(x, 2))?
+    for i in range(2):
+        import std.math
+        type Number = i64
+        n: Number = std.math.max(i, x)
+        print(math.min(identity(n), 1))?
+    Ok(())
+"#,
+        "42 2\n1\n1\n",
+    );
+}
+
+#[test]
+fn discarded_scopes_do_not_add_dependencies() {
+    check_source("if const target.pointer_width == 32:\n    def unused() -> ():\n        import missing\ndef main() -> ():\n    if const target.pointer_width == 32:\n        import missing\n    else:\n        import std.math as m\n    drop(m.min(1, 2))").unwrap();
+}
+
+#[test]
+fn local_alias_expansion_is_bounded() {
+    let mut source = String::from("def main() -> ():\n    type T0 = i64\n");
+    for i in 1..30 {
+        source.push_str(&format!("    type T{i} = (T{0}, T{0})\n", i - 1));
+    }
+    let error = check_source(&source).unwrap_err().to_string();
+    assert!(error.contains("implementation limit"), "{error}");
 }

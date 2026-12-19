@@ -803,3 +803,13 @@ def main() -> ():
 "#;
     assert!(messages(source).is_empty());
 }
+
+#[test]
+fn sibling_imports_have_independent_usage() {
+    assert_eq!(
+        messages(
+            "def main() -> ():\n    if True:\n        import std.math as m\n        drop(m.min(1, 2))\n    else:\n        import std.math as m\n"
+        ),
+        [unused_import("m")]
+    );
+}
