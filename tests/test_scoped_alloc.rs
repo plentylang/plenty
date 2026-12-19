@@ -1723,15 +1723,42 @@ def main() -> Result[(), IoError | AllocError]:
     }
 }
 
-#[test]
-fn two_live_workers_can_run_the_same_code_with_different_custom_allocators() {
-    let source = case("workers");
+fn swapped_and_system(source: &str) -> (String, String) {
     let swapped = source
         .replace("with use(&large)", "with use(&small)")
         .replacen("with use(&small)", "with use(&large)", 1);
     let system = source
         .replace("with use(&small)", "with system()")
         .replace("with use(&large)", "with system()");
+    (swapped, system)
+}
+
+#[test]
+fn live_workspaces_preserve_each_workers_selection_and_promoted_result() {
+    let dir = package_workspace();
+    let source = case("packages/app/batches");
+    let (swapped, system) = swapped_and_system(&source);
+    // Both workers can reserve once the workspace is gone. Only the larger
+    // budget can also reserve while it is idle, then grow the promoted list.
+    let small = "False True False";
+    let large = "True True True";
+    let names = r#"["Monthly reading list", "Introduction to plants", "A garden in spring"]"#;
+    for (app, left, right) in [
+        (&source, small, large),
+        (&swapped, large, small),
+        (&system, large, large),
+    ] {
+        assert_eq!(
+            run_package(dir.path(), app),
+            format!("first {left}\nsecond {right}\n{names} {names}\n")
+        );
+    }
+}
+
+#[test]
+fn two_live_workers_can_run_the_same_code_with_different_custom_allocators() {
+    let source = case("workers");
+    let (swapped, system) = swapped_and_system(&source);
     let accepts = "True True True";
     let refuses = "False False False";
     let names = r#"["A walk in the garden", "A day by the river"]"#;
@@ -2344,6 +2371,44 @@ fn nested_destructors_captured_text_and_other_providers_keep_their_cleanup() {
 }
 
 #[test]
+fn idle_workspace_does_not_override_the_selected_allocator() {
+    // Direct constructors consult the active scope during type checking.
+    // The helper receives its selection from the earlier call rewrite.
+    let source = r#"import std.alloc as alloc
+
+def test_count(n: i64) -> bool:
+    list[i64].with_capacity(n).is_ok()
+
+def work(zero: &alloc.Allocator) -> Result[(), IoError | AllocError]:
+    with scratch_space(4096)?:
+        print("before", list[i64].with_capacity(512).is_ok(), test_count(512))?
+        taken = with scratch()?:
+            len([1, 2, 3]?)
+        print("between", taken, list[i64].with_capacity(512).is_ok(), test_count(512))?
+        with use(zero):
+            print("inner", list[i64]().is_ok(), test_count(0))?
+            with system():
+                print("root", list[i64].with_capacity(512).is_ok(), test_count(512))?
+        with scratch()?:
+            n = len([7, 8]?)
+        print("restored", list[i64].with_capacity(512).is_ok(), test_count(512))?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    root = alloc.system()
+    zero = alloc.budget(&root, 0)?
+    active = alloc.budget(&root, 32768)?
+    work(&zero)?
+    with use(&active):
+        work(&zero)?
+    Ok(())
+"#;
+    let expected = "before True True\nbetween 3 True True\ninner False False\nroot True True\nrestored True True\n".repeat(2);
+    assert_eq!(native(source), expected);
+    assert_eq!(native_with_cleanup(source, false), expected);
+}
+
+#[test]
 fn scratch_space_returns_one_grant_after_all_batches_and_on_early_exits() {
     let source = case("scratch_reuse");
     let out = native(&source);
@@ -2360,9 +2425,10 @@ fn scratch_space_returns_one_grant_after_all_batches_and_on_early_exits() {
 #[test]
 fn scratch_space_separates_batch_lifetimes_from_surrounding_code() {
     let source = program(
-        "with scratch_space(4096)?:\n    mut xs = [1]?\n    with scratch()?:\n        rows = [2]?\n    xs.append(3)?",
+        "saved = with scratch_space(4096)?:\n    mut xs = [1]?\n    with scratch()?:\n        rows = [2]?\n    xs.append(3)?\n    xs\nprint(saved)?",
     );
-    check(&source).unwrap();
+    assert_eq!(native(&source), "[1, 3]\n");
+    assert_eq!(native_with_cleanup(&source, false), "[1, 3]\n");
     reject(
         &source.replace("rows = [2]?", "xs.append(2)?"),
         &["scratch cannot modify"],

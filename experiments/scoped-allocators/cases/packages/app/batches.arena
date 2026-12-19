@@ -1,0 +1,39 @@
+import helper
+import std.alloc as alloc
+
+def prepare(lines: &list[str], ready: Sender[i64], other: Receiver[i64]) -> Result[(list[str], bool, bool), AllocError | SendError[i64] | RecvError]:
+    kept = with scratch_space(4096)?:
+        names = with scratch()?:
+            promote(helper.parse(lines)?)?
+        # Both workspaces must be live before either worker starts over.
+        ready.send(512)?
+        n = other.recv()?
+        valid = with scratch()?:
+            more = ["# A deliberately different title", "- A different first entry"]?
+            parsed = helper.parse(&more)?
+            len(helper.index(&parsed)?) == 1
+        if not valid:
+            return Err(AllocError.CapacityOverflow)
+        (names, list[i64].with_capacity(n).is_ok())
+    names, during = kept
+    Ok((names, during, list[i64].with_capacity(512).is_ok()))
+
+def main() -> Result[(), IoError | AllocError | SpawnError[()] | SendError[i64] | RecvError]:
+    root = alloc.system()
+    small = alloc.budget(&root, 8192)?
+    large = alloc.budget(&root, 131072)?
+    lines = ["# Monthly reading list", "- Introduction to plants", "- A garden in spring"]?
+    a, first = channel[i64](1)?
+    b, second = channel[i64](1)?
+    completed = with use(&small), spawn(prepare, &lines, a, second).drop_job()? as x:
+        with use(&large), spawn(prepare, &lines, b, first).drop_job()? as y:
+            (x.join()?, y.join()?)
+    drop(small)
+    drop(large)
+    left, right = completed
+    mut xs, x_during, x_after = left
+    mut ys, y_during, y_after = right
+    print("first", x_during, x_after, xs.reserve(1024).is_ok())?
+    print("second", y_during, y_after, ys.reserve(1024).is_ok())?
+    print(xs, ys)?
+    Ok(())

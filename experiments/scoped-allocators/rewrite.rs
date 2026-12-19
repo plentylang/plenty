@@ -6,7 +6,10 @@ use Expression as E;
 use Statement as S;
 use plan::{Plan, Routes};
 
-const PREFIX: &str = "$scoped.";
+// Only numbered policy bindings participate in selection. An idle
+// workspace and its parent also live in the enclosing frame, but neither
+// should override the surrounding policy between batches.
+const PREFIX: &str = "$scoped.policy.";
 const SPACE: &str = "$scoped.workspace";
 
 fn binding(level: usize) -> String {
