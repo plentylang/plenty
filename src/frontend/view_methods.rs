@@ -293,7 +293,7 @@ impl Lower<'_> {
             )));
         }
         #[cfg(feature = "scoped-alloc-spike")]
-        if let Some(selected) = self.scoped_view_copy(view, element, at) {
+        if let Some(selected) = self.scoped_view_copy(view, at) {
             return self.value(&selected, ops);
         }
         let copied = match element {

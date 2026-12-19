@@ -254,6 +254,8 @@ impl Lower<'_> {
                 reads.extend(self.operand(arg, expected, ops)?);
             }
         }
+        #[cfg(feature = "scoped-alloc-spike")]
+        let operation = self.scoped_operation(operation, &output, at, ops)?;
         Self::push_query(operation, ops);
         for loan in loans.into_iter().rev() {
             ops.push(Op::UseLoan(loan));

@@ -1,0 +1,46 @@
+def wait(ready: Sender[i64], gate: Receiver[i64]) -> i64:
+    ready.send(1).unwrap()
+    gate.recv().unwrap()
+
+def build(n: i64) -> Result[list[i64], AllocError]:
+    [n, n]
+
+def report(n: i64) -> ():
+    print("retry", build(n).is_err()).unwrap()
+
+def run(cancel: bool) -> ():
+    ready, started = channel[i64](1).unwrap()
+    signal, gate = channel[i64](1).unwrap()
+    with ThreadPoolExecutor(1, 2).unwrap() as pool:
+        # Fill the queue before either selection's job can start.
+        running = pool.submit(wait, ready, gate).unwrap()
+        started.recv().unwrap()
+        drop(started)
+        left = with use(trace("left", 1).unwrap()):
+            pool.submit(build, 3).unwrap()
+        right = with use(trace("right", 0).unwrap()):
+            pool.submit_nowait(build, 3).unwrap()
+        submitter = pool.submitter()
+        retry = with use(trace("retry", 1).unwrap()):
+            submitter.submit_nowait(report, 9)
+        print("queued").unwrap()
+        match retry:
+            case Err(SubmitError.Full(job)):
+                job()
+            case _:
+                print("unexpected submission").unwrap()
+        if cancel:
+            pool.cancel_pending()
+        signal.send(1).unwrap()
+        drop(running.result().unwrap())
+        if cancel:
+            print(left.result().is_err(), right.result().is_err()).unwrap()
+            return
+        failed = left.result().unwrap().is_err()
+        result = right.result().unwrap().unwrap()
+        print(failed, result).unwrap()
+
+def main() -> ():
+    run(False)
+    run(True)
+    print("baseline").unwrap()

@@ -1889,6 +1889,86 @@ def main() -> ():
 }
 
 #[test]
+fn library_byte_views_use_the_selected_provider_for_text() {
+    // The parser converts views directly, without calling a Bytes method.
+    let output = native(
+        r#"import std.markdown as md
+
+def main() -> ():
+    bounds = md.limits()
+    arena = bump(65536).unwrap()
+    print("__test_fail_allocations_after_0__").unwrap()
+    html = with use(&arena):
+        md.to_html("Four ordinary words here", &bounds)
+    print("__test_restore_allocations__").unwrap()
+    drop(arena)
+    print(html.unwrap()).unwrap()"#,
+    );
+    assert_eq!(
+        output,
+        "__test_fail_allocations_after_0__\n__test_restore_allocations__\n<p>Four ordinary words here</p>\n\n"
+    );
+}
+
+#[test]
+fn queued_jobs_retain_the_selection_through_run_retry_and_cancellation() {
+    let source = case("queued");
+    let out = native(&source);
+    let events: Vec<_> = out
+        .lines()
+        .filter(|s| !s.starts_with("grant ") && !s.starts_with("free "))
+        .collect();
+    let before = [
+        "create left",
+        "create right",
+        "create retry",
+        "queued",
+        "refuse retry 1",
+        "retry True",
+        "destroy retry",
+    ];
+    assert_eq!(
+        events,
+        [
+            &before[..],
+            &[
+                "refuse left 1",
+                "destroy left",
+                "True [3, 3]",
+                "destroy right"
+            ],
+            &before,
+            &["destroy left", "destroy right", "True True", "baseline"],
+        ]
+        .concat()
+    );
+    assert!(out.contains("grant right 1 "));
+}
+
+#[test]
+fn a_named_job_can_also_be_a_synchronous_callback() {
+    let source = r#"def build(n: i64) -> bool:
+    [n].is_ok()
+
+def main() -> ():
+    f = build
+    with use(trace("A", 1).unwrap()):
+        print(f(1)).unwrap()
+    with ThreadPoolExecutor(1, 1).unwrap() as pool:
+        result = pool.submit(build, 3).unwrap()
+        print(result.result().unwrap()).unwrap()
+    print("baseline").unwrap()"#;
+    let expected = "create A\nrefuse A 1\nFalse\ndestroy A\nTrue\nbaseline\n";
+    assert_eq!(native(source), expected);
+    // Taking the address in a submission alone does not require the
+    // synchronous callback convention.
+    let direct = source
+        .replace("    f = build\n", "")
+        .replace("f(1)", "build(1)");
+    assert_eq!(native(&direct), expected);
+}
+
+#[test]
 fn a_scope_used_only_in_an_imported_package_loads_its_provider() {
     let dir = package_workspace();
     let helper = dir.path().join("helper/lib.plenty");

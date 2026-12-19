@@ -67,10 +67,18 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
         let standard =
             f.at.source()
                 .is_some_and(|s| program.standard_sources.contains(&s));
-        if support_function(&f.name) {
+        if reserved(&f.name) {
             continue;
         }
         let selected = plan.selected.contains(&f.name);
+        // A named executor job can run after selection ends. Its input
+        // must own the policy, just like a suspended generator's frame.
+        if selected && plan.jobs.contains(&f.name) {
+            let mut job = f.clone();
+            job.name.push_str("$job");
+            function(&mut job, plan, true, 0);
+            additional.push(job);
+        }
         let separate = selected && plan.separate_body(&f.name);
         if separate {
             let mut clone = f.clone();
@@ -214,7 +222,8 @@ fn function(f: &mut Function, plan: &Plan, selected: bool, index: usize) {
         widen_callable(&mut f.output);
     }
     let level = usize::from(selected);
-    let frame_policy = selected && f.output.name.as_deref() == Some("Generator");
+    let frame_policy =
+        selected && (f.output.name.as_deref() == Some("Generator") || f.name.ends_with("$job"));
     if selected {
         let at = &f.at;
         let input = policy_type(at, frame_policy);
@@ -375,7 +384,6 @@ impl Rewrite<'_> {
                         continue;
                     }
                     if let Some((routes, _)) = &mut self.scan {
-                        routes.selects |= !override_root;
                         if scratch.is_some() && self.level == 0 {
                             // The region is allocated by the caller's provider.
                             routes.fresh = true;
@@ -652,10 +660,8 @@ impl Rewrite<'_> {
             match &mut e.kind {
                 E::Name(_) => return,
                 E::Call(_, args) => {
-                    if self.level == 0
-                        && let Some((routes, _)) = &mut self.scan
-                    {
-                        routes.indirect = true;
+                    if let Some((routes, _)) = &mut self.scan {
+                        routes.call_value(self.level, self.selected);
                     }
                     for arg in args {
                         self.expression(arg);
@@ -666,8 +672,10 @@ impl Rewrite<'_> {
             }
         }
         if let Some((routes, addresses)) = &mut self.scan {
+            if matches!(&e.kind, E::Invoke(..)) {
+                routes.call_value(self.level, self.selected);
+            }
             if self.level == 0 {
-                routes.indirect |= matches!(&e.kind, E::Invoke(..));
                 routes.fresh |= match &e.kind {
                     E::Call(f, _) | E::GenericCall(f, _, _) => {
                         special(f, "current")
@@ -687,6 +695,7 @@ impl Rewrite<'_> {
                                     | "sorted"
                                     | "Box"
                                     | "Shared"
+                                    | "__bytes_to_text"
                                     | "__regex_text_slice"
                             )
                     }
@@ -720,6 +729,17 @@ impl Rewrite<'_> {
                     E::Binary(op, ..) => op == "+",
                     _ => false,
                 };
+            }
+            if let E::Method(_, name, args, _) = &e.kind
+                && matches!(name.as_str(), "submit" | "submit_nowait")
+                && let Some(worker) = args.first()
+                && let E::Name(target) = &ungroup(worker).kind
+                && !self.locals.contains(&ungroup(worker).at)
+            {
+                routes.jobs.push(target.clone());
+                routes
+                    .calls
+                    .push((target.clone(), (self.level > 0).then_some(self.selected)));
             }
             let mut method = |name: &str| {
                 routes.calls.push((
@@ -1024,6 +1044,24 @@ impl Lower<'_> {
 
     // Thin function pointers borrow the caller's policy at invocation.
     // A closure has a distinct representation and captures at construction.
+    pub(in crate::frontend) fn scoped_job(
+        &self,
+        function: &str,
+        args: &[Expr],
+        at: &Token,
+    ) -> Option<(String, Vec<Expr>)> {
+        let policy = self.scoped_policy(at)?;
+        let job = format!("{function}$job");
+        if !self.sigs.contains_key(&job) && !self.generics.templates.contains_key(&job) {
+            return None;
+        }
+        let owner = expr(at, E::Call("$scoped.current".into(), vec![policy]));
+        Some((
+            job,
+            std::iter::once(owner).chain(args.iter().cloned()).collect(),
+        ))
+    }
+
     pub(in crate::frontend) fn scoped_indirect(
         &self,
         at: &Token,
@@ -1105,20 +1143,10 @@ impl Lower<'_> {
         outcome
     }
 
-    pub(in crate::frontend) fn scoped_view_copy(
-        &self,
-        view: &Expr,
-        element: &Ty,
-        at: &Token,
-    ) -> Option<Expr> {
-        let target = if matches!(element, Ty::Shared(_)) {
-            "share_view"
-        } else {
-            "copy_view"
-        };
+    pub(in crate::frontend) fn scoped_view_copy(&self, view: &Expr, at: &Token) -> Option<Expr> {
         Some(expr(
             at,
-            method(self.scoped_policy(at)?, target, vec![view.clone()]),
+            method(self.scoped_policy(at)?, "slice", vec![view.clone()]),
         ))
     }
 

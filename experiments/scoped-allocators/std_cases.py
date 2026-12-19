@@ -67,6 +67,10 @@ drop(reader.read(&mut record).unwrap())"""
 
 
 CASES = {
+    "markdown": ("import std.markdown as md", [
+        Probe("to_html", 'md.to_html("Four ordinary words here", &bounds)',
+              'v == "<p>Four ordinary words here</p>\\n"', setup="bounds = md.limits()"),
+    ]),
     "maps": ("", [
         pair("into_values", "table.into_values()", "table", "v[0] == 11 and v[2] == 33", TABLE),
         Probe("into_keys", "table.into_keys()", "v[0] == 1 and v[2] == 3", setup=TABLE),

@@ -226,6 +226,10 @@ mod tests {
         let text = (false, false, true, false);
         assert_eq!(check(TextSlice, ALLOCATOR_STRING_SLICE), text);
         assert_eq!(check(TextTryConcat, ALLOCATOR_STRING_PAIR), text);
+        assert_eq!(
+            check(Bytes(BytesOp::ToText), ALLOCATOR_BYTE_VIEW_TEXT),
+            text
+        );
         let bytes = check(Bytes(BytesOp::SliceLiteral), ALLOCATOR_BUFFER_SLICE);
         assert_eq!(bytes, (false, false, false, true));
     }

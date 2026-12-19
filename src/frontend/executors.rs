@@ -241,6 +241,18 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
+        // A submission binds a named job directly, even when a synchronous
+        // callback elsewhere takes that same function as a value.
+        #[cfg(feature = "scoped-alloc-spike")]
+        let function = scoped_alloc::source_name(function);
+        #[cfg(feature = "scoped-alloc-spike")]
+        let selected = self.scoped_job(function, args, at);
+        #[cfg(feature = "scoped-alloc-spike")]
+        let (function, args) = selected
+            .as_ref()
+            .map_or((function, args), |(name, inputs)| {
+                (name.as_str(), inputs.as_slice())
+            });
         let begin = ops.len();
         let output = self.call_named(function, args, at, ops)?;
         let (_, worker) = take_call(ops, begin)

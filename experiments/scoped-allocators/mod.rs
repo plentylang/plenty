@@ -33,12 +33,14 @@ pub(super) fn load(
 }
 
 pub(super) fn reserved(name: &str) -> bool {
-    support_function(name) || support_class(name)
+    matches!(name, "spike_current" | "spike_promote" | "SpikeSelection")
+        || example_provider(name).is_some()
 }
 
 pub(super) fn source_name(name: &str) -> &str {
     name.trim_end_matches("$selected")
         .trim_end_matches("$dispatch")
+        .trim_end_matches("$job")
 }
 
 pub(super) const PRIMITIVES: &str = "$allocator";
@@ -67,24 +69,13 @@ pub(super) fn needs_support(f: &mut Function, bound: impl Fn(&str) -> bool) -> b
         .any(|(name, _)| primitive(name) && !bound(name))
 }
 
-fn support_function(name: &str) -> bool {
-    matches!(
-        name,
-        "spike_bump"
-            | "spike_current"
-            | "spike_promote"
-            | "spike_trace"
-            | "spike_spare"
-            | "spike_spare_block"
-            | "spike_register"
-    )
-}
-
-fn support_class(name: &str) -> bool {
-    matches!(
-        name,
-        "SpikeSelection" | "SpikeBump" | "SpikeTrace" | "SpikeSpare"
-    )
+fn example_provider(name: &str) -> Option<&'static str> {
+    match name {
+        "SpikeBump" | "spike_bump" => Some("bump"),
+        "SpikeTrace" | "spike_trace" => Some("trace"),
+        "SpikeSpare" | "spike_spare" | "spike_spare_block" | "spike_register" => Some("spare"),
+        _ => None,
+    }
 }
 
 fn special(name: &str, primitive: &str) -> bool {
@@ -131,8 +122,39 @@ def main() -> Result[(), AllocError]:
             )
             .unwrap();
             let program = load(&path, None, true).unwrap();
-            assert!(!program.functions.iter().any(|f| support_function(&f.name)));
-            assert!(!program.classes.iter().any(|c| support_class(&c.name)));
+            assert!(!program.functions.iter().any(|f| reserved(&f.name)));
+            assert!(!program.classes.iter().any(|c| reserved(&c.name)));
+        }
+    }
+
+    #[test]
+    fn using_one_provider_does_not_register_the_other_examples() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.plenty");
+        for (factory, expected) in [
+            ("alloc.system()", None),
+            ("trace(\"test\", 0)?", Some("trace")),
+            ("bump(4096)?", Some("bump")),
+            ("spare(1, 0)?", Some("spare")),
+        ] {
+            std::fs::write(
+                &path,
+                format!("import std.alloc as alloc\ndef main() -> Result[(), AllocError]:\n    with use({factory}):\n        drop([1]?)\n    Ok(())\n"),
+            ).unwrap();
+            let program = load(&path, None, true).unwrap();
+            let examples: Vec<_> = program
+                .classes
+                .iter()
+                .filter_map(|c| example_provider(&c.name))
+                .collect();
+            assert_eq!(examples, expected.as_slice());
+            assert!(
+                program
+                    .functions
+                    .iter()
+                    .filter_map(|f| example_provider(&f.name))
+                    .all(|name| Some(name) == expected)
+            );
         }
     }
 

@@ -100,6 +100,9 @@ pub const ALLOCATOR_LIST_RANGE: i64 = 2710;
 pub const ALLOCATOR_STRING_SLICE: i64 = 2711;
 #[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_BUFFER_SLICE: i64 = 2712;
+/// Result[Option[str], AllocError] from a borrowed packed byte view.
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_BYTE_VIEW_TEXT: i64 = 2713;
 
 pub const fn allocator_bytes_slice(op: i64) -> bool {
     #[cfg(feature = "scoped-alloc-spike")]
@@ -272,6 +275,8 @@ pub const fn fixed_operand_count(op: i64) -> usize {
         121 | ALLOCATOR_SYSTEM => 0,
         119 | 120 | 137 | ADAPTED_BOX_TAKE | ALLOCATOR_SHARE | ALLOCATOR_RELEASE => 1,
         128 | ALLOCATOR_LIST | ALLOCATOR_BOX | ALLOCATOR_DICT_SET => 2,
+        #[cfg(feature = "scoped-alloc-spike")]
+        ALLOCATOR_BYTE_VIEW_TEXT => 2,
         _ => 3,
     }
 }

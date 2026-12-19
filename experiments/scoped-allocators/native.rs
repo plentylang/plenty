@@ -59,6 +59,7 @@ impl Selected {
             Clist(crate::clist::ClistOp::Slice(_)) => transfer(code::ALLOCATOR_CLIST_SLICE),
             ListTrySlice(_) => transfer(code::ALLOCATOR_LIST_RANGE),
             TextTryConcat => Some((code::ALLOCATOR_STRING_PAIR, None)),
+            Bytes(crate::bytes::BytesOp::ToText) => Some((code::ALLOCATOR_BYTE_VIEW_TEXT, None)),
             EncodeUtf8 => transfer(code::ALLOCATOR_ENCODE_UTF8),
             DecodeUtf8 => transfer(code::ALLOCATOR_DECODE_UTF8),
             Filesystem(op) => transfer(path_result(*op)?),

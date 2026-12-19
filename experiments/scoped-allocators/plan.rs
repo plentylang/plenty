@@ -10,6 +10,7 @@ pub(super) struct Plan {
     pub ordinary: HashSet<String>,
     pub addresses: HashSet<String>,
     pub generators: HashSet<String>,
+    pub jobs: HashSet<String>,
     pub methods: HashSet<String>,
     pub constructors: HashSet<String>,
     pub dispatch: bool,
@@ -37,7 +38,6 @@ pub(super) fn byte_factory(name: &str) -> Option<&'static str> {
     Some(match name {
         "std.bytes.empty" | "std.bytes.with_capacity" => "bytes_with_capacity",
         "std.bytes.from_list" | "std.bytes.from_bytes" => "slice_bytes",
-        "std.bytes.text_in" => "decode_text",
         "std.bytes.lossy_in" => "decode_text_lossy",
         _ => return None,
     })
@@ -65,10 +65,18 @@ pub(super) fn projection(owner: &str, name: &str) -> Option<Projection> {
 #[derive(Default)]
 pub(super) struct Routes {
     pub fresh: bool,
+    pub jobs: Vec<String>,
     pub calls: Vec<(String, Option<bool>)>,
     pub error: Option<Box<dyn Error>>,
-    pub selects: bool,
+    pub selected_indirect: bool,
     pub indirect: bool,
+}
+
+impl Routes {
+    pub fn call_value(&mut self, level: usize, selected: bool) {
+        self.indirect |= level == 0;
+        self.selected_indirect |= level > 0 && selected;
+    }
 }
 
 pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Result<Plan> {
@@ -85,7 +93,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
         // Ordinary Plenty bodies use the same call graph in a package and
         // in std. Interface modules include the allocation machinery itself.
         let include = if user(&f.at) {
-            !support_function(&f.name)
+            !reserved(&f.name)
         } else {
             f.at.source().is_some_and(|s| s.ends_with(".plenty"))
         };
@@ -124,7 +132,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     let mut destructors = Vec::new();
     for (at, owner, methods, storage) in classes.chain(enums) {
         let library = !user(at);
-        if support_class(owner) {
+        if reserved(owner) {
             continue;
         }
         for f in methods {
@@ -197,11 +205,23 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
             plan.methods.insert(symbol);
         }
     }
+    // Even an unused provider registers callbacks. Include the examples
+    // requested by this program before checking worker and cleanup effects.
+    let used = |name: &str| {
+        example_provider(name).is_none_or(|example| {
+            graph
+                .values()
+                .any(|r| r.calls.iter().any(|(callee, _)| special(callee, example)))
+        })
+    };
+    program.functions.retain(|f| used(&f.name));
+    program.classes.retain(|c| used(&c.name));
     plan.addresses.retain(|name| graph.contains_key(name));
     let mut needed = HashSet::default();
     let mut callers: HashMap<&str, Vec<&str>> = HashMap::default();
     let mut stack = Vec::new();
     for (name, routes) in &graph {
+        plan.jobs.extend(routes.jobs.iter().cloned());
         if routes.fresh {
             stack.push(name.as_str());
         }
@@ -225,15 +245,25 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     // Thin function values must all agree on a calling convention, including
     // a non-allocating target of the same type. Only widen that convention
     // for a graph in which a selected call can reach an allocating target.
-    plan.dispatch = graph.values().any(|r| r.selects)
-        && plan.addresses.iter().any(|n| needed.contains(n.as_str()));
-    if plan.dispatch {
+    if plan.addresses.iter().any(|n| needed.contains(n.as_str())) {
+        let mut indirect = HashSet::default();
         for (name, routes) in &graph {
-            if routes.indirect || plan.addresses.contains(name) {
+            if routes.indirect {
                 stack.push(name);
             }
         }
-        propagate(&mut needed, &mut stack);
+        propagate(&mut indirect, &mut stack);
+        plan.dispatch = graph.values().any(|r| {
+            r.selected_indirect
+                || r.calls
+                    .iter()
+                    .any(|(target, mode)| *mode == Some(true) && indirect.contains(target.as_str()))
+        });
+        if plan.dispatch {
+            needed.extend(indirect);
+            stack.extend(plan.addresses.iter().map(String::as_str));
+            propagate(&mut needed, &mut stack);
+        }
     }
 
     for (symbol, at) in destructors {
