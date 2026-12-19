@@ -739,7 +739,7 @@ fn ordinary_standard_library_bodies_inherit_two_independent_providers() {
     assert!(released.ends_with("destroy history\n"));
 
     let mut runs = attempts.iter();
-    for (provider, count) in [("page", 47), ("history", 67)] {
+    for (provider, count) in [("page", 47), ("history", 63)] {
         let grants = format!("grant {provider} ");
         assert_eq!(built.matches(&grants).count(), count);
         for at in 1..=count {
@@ -2196,6 +2196,58 @@ fn scratch_space_separates_batch_lifetimes_from_surrounding_code() {
         &program("with scratch()?:\n    pass"),
         &["idle enclosing scratch_space"],
     );
+}
+
+#[test]
+fn selected_comprehensions_reserve_the_exact_length_only_when_known() {
+    let source = r#"
+def collect(n: i64) -> Result[i64, AllocError]:
+    rows = [i for i in range(n)]?
+    Ok(len(rows))
+
+def main() -> Result[(), IoError | AllocError]:
+    provider = trace("rows", 0)?
+    with use(&provider):
+        size = collect(512)?
+        print(size)?
+    drop(provider)
+    filtered = with scratch(4096)?:
+        rows = [i for i in range(10000) if i < 2]?
+        len(rows)
+    print(filtered)?
+    Ok(())
+"#;
+    for (display, constructor, insert) in [
+        ("[i for i in range(n)]", "list[i64]", "rows.append(i)?"),
+        ("{i for i in range(n)}", "set[i64]", "drop(rows.insert(i)?)"),
+        (
+            "{i: i for i in range(n)}",
+            "dict[i64, i64]",
+            "rows.insert(i, i)?",
+        ),
+    ] {
+        let automatic = source.replace("[i for i in range(n)]", display);
+        let reserved = automatic.replace(
+            &format!("rows = {display}?"),
+            &format!("mut rows = {constructor}.with_capacity(n)?\n    for i in range(n):\n        {insert}"),
+        );
+        let out = native(&automatic);
+        assert!(out.contains("512\n") && out.ends_with("destroy rows\n2\n"));
+        assert!(out.contains("grant rows "));
+        assert_eq!(out, native(&reserved));
+    }
+}
+
+#[test]
+fn comprehension_errors_drop_partial_rows_before_the_scratch_block() {
+    let source = case("scratch_comprehension");
+    let out = native(&source);
+    assert!(out.contains("drop 0\ndrop 1\ndrop 2\nfree parent "));
+    assert!(out.contains("drop 0\ndrop 2\nfree parent "));
+    assert!(out.contains("item True\n") && out.contains("filter True\n"));
+    assert!(out.ends_with("done 8\ndestroy parent\nbaseline\n"));
+    assert_eq!(out.matches("drop ").count(), 13);
+    assert_eq!(out, native_with_cleanup(&source, false));
 }
 
 #[test]

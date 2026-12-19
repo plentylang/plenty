@@ -2587,8 +2587,14 @@ impl Lower<'_> {
             _ => target.element(),
         };
         self.same(Some(item), expected_item, &base.at)?;
-        let result =
-            self.collect_iteration(plan.iteration.clone(), target, item_error, &base.at, ops)?;
+        let result = self.collect_iteration(
+            plan.iteration.clone(),
+            target,
+            item_error,
+            None,
+            &base.at,
+            ops,
+        )?;
         self.finish_pipeline(&plan, ops);
         self.cleanup(start, ops);
         Ok(result)

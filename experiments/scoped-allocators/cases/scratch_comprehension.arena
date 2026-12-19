@@ -1,0 +1,37 @@
+class Observed:
+    index: i64
+
+    def __del__(self) -> ():
+        print("drop", self.index).unwrap()
+
+def item(i: i64, stop: i64) -> Result[Box[Observed], AllocError]:
+    if i == stop:
+        return Err(AllocError.CapacityOverflow)
+    Box(Observed(i))
+
+def collect(stop: i64) -> Result[i64, AllocError]:
+    with scratch_space(4096)?:
+        with scratch()?:
+            rows = [item(i, stop)? for i in range(8)]?
+            return Ok(len(rows))
+
+def guarded(stop: i64) -> Result[bool, AllocError]:
+    if stop == 3:
+        return Err(AllocError.CapacityOverflow)
+    Ok(stop != 1)
+
+def filter_rows() -> Result[i64, AllocError]:
+    count = with scratch(4096)?:
+        rows = [Observed(i) for i in range(8) if guarded(i)?]?
+        len(rows)
+    Ok(count)
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    with use(&parent):
+        print("item", collect(3).is_err())?
+        print("filter", filter_rows().is_err())?
+        print("done", collect(8)?)?
+    drop(parent)
+    print("baseline")?
+    Ok(())

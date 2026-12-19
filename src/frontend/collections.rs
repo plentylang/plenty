@@ -2090,6 +2090,20 @@ impl Lower<'_> {
         self.lower_display(e, expected, ops)
     }
 
+    /// An element or filter containing '?' builds its context cleanup before
+    /// the element type is known. Reserve the managed owner and result now so
+    /// both are released before leaving the allocation scope on a partial build.
+    fn early_display_slots(&mut self, _at: &Token) -> Result<Option<(u8, u8)>> {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if !self.contexts.is_empty() && self.sigs.contains_key("$scoped.current") {
+            let placeholder = Ty::List(Arc::new(Ty::I64));
+            let owner = self.slot(placeholder.clone(), _at)?;
+            let result = crate::sum::result(placeholder, crate::sum::alloc_error());
+            return Ok(Some((owner, self.slot(result, _at)?)));
+        }
+        Ok(None)
+    }
+
     fn lower_display(&mut self, e: &Expr, expected: Type, ops: &mut Vec<Op>) -> Result<Ty> {
         use crate::sum::EnumOp;
         let Expression::Collection {
@@ -2136,23 +2150,12 @@ impl Lower<'_> {
             return Ok(output);
         }
         let start = self.locals.len();
-        let owner = self.slot(Ty::I64, &e.at)?;
-        let pending = self.slot(crate::sum::allocation_result(), &e.at)?;
-        // A '?' in an element builds its context cleanup now, before the
-        // element type is known. Reserve both managed display handles so
-        // that cleanup releases them before leaving the selection.
-        #[cfg(feature = "scoped-alloc-spike")]
-        let early_result = if !self.contexts.is_empty() && self.sigs.contains_key("$scoped.current")
-        {
-            let placeholder = Ty::List(Arc::new(Ty::I64));
-            self.locals[owner as usize - self.parameters] = placeholder.clone();
-            let result = crate::sum::result(placeholder, crate::sum::alloc_error());
-            Some(self.slot(result, &e.at)?)
-        } else {
-            None
+        let early = self.early_display_slots(&e.at)?;
+        let owner = match early {
+            Some((owner, _)) => owner,
+            None => self.slot(Ty::I64, &e.at)?,
         };
-        #[cfg(not(feature = "scoped-alloc-spike"))]
-        let early_result = None::<u8>;
+        let pending = self.slot(crate::sum::allocation_result(), &e.at)?;
         let mut ty = expected;
         let mut body = Vec::new();
         let saved = self.names.clone();
@@ -2181,7 +2184,7 @@ impl Lower<'_> {
         let Ty::Enum(mutation) = crate::sum::allocation_result() else {
             unreachable!()
         };
-        let result = if let Some(slot) = early_result {
+        let result = if let Some((_, slot)) = early {
             self.locals[slot as usize - self.parameters] = output.clone();
             slot
         } else {
@@ -2395,12 +2398,6 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Option<Ty>> {
-        // The fused collector builds ordinary storage. Use the display's
-        // selected factory and its normal per-element cleanup instead.
-        #[cfg(feature = "scoped-alloc-spike")]
-        if self.scoped_policy(at).is_some() {
-            return Ok(None);
-        }
         let ([Clause::For(names, iterable), filters @ ..], [(key, value)]) = (clauses, entries)
         else {
             return Ok(None);
@@ -2413,6 +2410,7 @@ impl Lower<'_> {
         }
         let start = self.locals.len();
         let saved = self.names.clone();
+        let early = self.early_display_slots(at)?;
         let hint = comprehension_hint(names, entries, expected.as_ref());
         let mut iteration = self.iteration(names, iterable, hint, ops)?;
         for filter in filters {
@@ -2460,7 +2458,7 @@ impl Lower<'_> {
             iteration.step.push(Op::DropLocal(slot));
         }
         iteration.target = slot;
-        let output = self.collect_iteration(iteration, target, None, at, ops)?;
+        let output = self.collect_iteration(iteration, target, None, early, at, ops)?;
         self.cleanup(start, ops);
         Ok(Some(output))
     }
@@ -7321,7 +7319,7 @@ impl Lower<'_> {
         // Preserve the existing collection-constructor allocation schedule.
         // Pipelines opt into their known-length reservation at their consumer.
         iteration.exact_len = None;
-        let result = self.collect_iteration(iteration, target_ty, None, at, ops)?;
+        let result = self.collect_iteration(iteration, target_ty, None, None, at, ops)?;
         self.cleanup(start, ops);
         Ok(result)
     }
@@ -7331,6 +7329,7 @@ impl Lower<'_> {
         iteration: Iteration,
         target_ty: Ty,
         item_error: Type,
+        early: Option<(u8, u8)>,
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
@@ -7359,9 +7358,18 @@ impl Lower<'_> {
         let Ty::Enum(mutation_type) = &mutation else {
             unreachable!()
         };
-        let result = self.slot(output.clone(), at)?;
+        let result = if let Some((owner, result)) = early {
+            self.locals[owner as usize - self.parameters] = target_ty.clone();
+            self.locals[result as usize - self.parameters] = output.clone();
+            result
+        } else {
+            self.slot(output.clone(), at)?
+        };
         let pending = self.slot(mutation.clone(), at)?;
-        let owner = self.slot(target_ty.clone(), at)?;
+        let owner = match early {
+            Some((owner, _)) => owner,
+            None => self.slot(target_ty.clone(), at)?,
+        };
         ops.extend(exact_len.unwrap_or_else(|| vec![Op::PushInt(Value::I64(0))]));
         self.new_collection(target_ty.clone(), at, ops)?;
         if allocation_output != output {
