@@ -1,0 +1,10 @@
+{"case": "reuse-list", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 99, "push_clears": 0}
+{"case": "reuse-list", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0}
+{"case": "reuse-boxes", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 4195, "push_clears": 0}
+{"case": "reuse-boxes", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0}
+{"case": "reuse-dict", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 220, "push_clears": 0}
+{"case": "reuse-dict", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 4, "push_clears": 0}
+{"case": "reuse-set", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 220, "push_clears": 0}
+{"case": "reuse-set", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 4, "push_clears": 0}
+{"case": "reuse-box", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 0, "locked": 4115, "push_clears": 0}
+{"case": "reuse-box", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 0, "locked": 3, "push_clears": 0}

@@ -17,7 +17,7 @@ impl Allocator {
     /// Only the hidden workspace may survive between batches. All ranges,
     /// including retained splits, must be dead. A bulk batch has the same
     /// obligations as a fresh bulk scratch scope.
-    pub(super) unsafe fn restart(&self, bulk: bool) -> Self {
+    pub(super) unsafe fn restart(&self, bulk: bool) {
         let header = self.0.expect("private scratch space");
         // SAFETY: user code cannot select or borrow the workspace itself.
         // The preceding batch has finished all lexical cleanup.
@@ -30,7 +30,6 @@ impl Allocator {
             *region.end.get_mut() = region.storage.len;
             region.header.policy = Policy::Scratch { bulk, reused: true };
         }
-        self.clone()
     }
 
     pub(crate) fn bulk(&self) -> bool {
@@ -45,7 +44,8 @@ impl Allocator {
 
     /// With bulk cleanup the caller must keep the original handle alive until
     /// all uses of the region end. Only self-contained data with no required
-    /// destruction may be placed in its borrowed ranges.
+    /// destruction may be placed in its borrowed ranges. The compiler must
+    /// also exclude concurrent use of this private cursor for the whole batch.
     pub(super) unsafe fn scratch(parent: &Self, size: i64, bulk: bool) -> Result<Self, AllocError> {
         assert!(!parent.bulk(), "nested scratch requires a retained parent");
         let size = usize::try_from(size).map_err(|_| AllocError::CapacityOverflow)?;
@@ -92,11 +92,19 @@ pub(super) unsafe fn carve(
         let next = end.checked_sub(layout.size())? & !(layout.align() - 1);
         (next >= ALIGN).then_some(next)
     };
-    let end = region
-        .end
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, start)
-        .map_err(|_| AllocError::OutOfMemory)?;
-    let offset = start(end).unwrap();
+    let offset = if bulk {
+        // The compiler certifies a closed synchronous call tree. No thread,
+        // task or callback can reserve another range between these operations.
+        let next = start(region.end.load(Ordering::Relaxed)).ok_or(AllocError::OutOfMemory)?;
+        region.end.store(next, Ordering::Relaxed);
+        next
+    } else {
+        let end = region
+            .end
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, start)
+            .map_err(|_| AllocError::OutOfMemory)?;
+        start(end).unwrap()
+    };
     // SAFETY: reservations partition the suffix within each batch.
     // No access goes through a shared byte slice.
     unsafe {

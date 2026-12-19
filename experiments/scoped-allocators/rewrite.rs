@@ -430,33 +430,33 @@ impl Rewrite<'_> {
                             });
                             lend(expr(at, E::Name(root)))
                         };
-                        let (constructor, mut inputs) = if args.is_empty() {
-                            (
-                                "$scoped.restart",
-                                vec![lend(expr(at, E::Name(SPACE.into())))],
-                            )
-                        } else {
-                            ("$scoped.region", vec![parent.clone()])
-                        };
-                        for mut arg in args.iter().cloned() {
-                            self.expression(&mut arg);
-                            inputs.push(arg);
-                        }
                         let owner = if space {
                             SPACE.into()
                         } else {
                             format!("$scratch.owner.{}", self.level)
                         };
-                        // Only the private owner below gets a scratch region.
-                        // An explicit bump() has ordinary retained semantics.
-                        let create = expr(at, E::GenericCall(constructor.into(), vec![], inputs));
+                        // Keep the lexical boundary marker for both forms.
+                        // A batch only borrows its already reserved workspace.
+                        let restart = args.is_empty();
+                        let value = if restart {
+                            lend(expr(at, E::Name(SPACE.into())))
+                        } else {
+                            let mut inputs = vec![parent.clone()];
+                            for mut arg in args.iter().cloned() {
+                                self.expression(&mut arg);
+                                inputs.push(arg);
+                            }
+                            let create =
+                                expr(at, E::GenericCall("$scoped.region".into(), vec![], inputs));
+                            expr(at, E::Try(Box::new(create)))
+                        };
                         owners.push(Stmt {
                             at: at.clone(),
                             kind: S::Assign {
                                 name: owner.clone(),
                                 mutable: false,
                                 annotation: None,
-                                value: expr(at, E::Try(Box::new(create))),
+                                value,
                             },
                         });
                         if space {
@@ -475,7 +475,23 @@ impl Rewrite<'_> {
                         {
                             self.exit(value);
                         }
-                        lend(expr(at, E::Name(owner)))
+                        let handle = expr(at, E::Name(owner));
+                        if restart {
+                            owners.push(Stmt {
+                                at: at.clone(),
+                                kind: S::Expr(expr(
+                                    at,
+                                    E::GenericCall(
+                                        "$scoped.restart".into(),
+                                        vec![],
+                                        vec![handle.clone()],
+                                    ),
+                                )),
+                            });
+                            handle
+                        } else {
+                            lend(handle)
+                        }
                     } else if override_root {
                         let root = format!("$root.{}", self.level);
                         owners.push(Stmt {

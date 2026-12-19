@@ -64,7 +64,7 @@ impl Lowerer<'_, '_> {
                     &args,
                     None,
                 )?;
-                Some(self.unpack(packed, &sig.outputs[0]))
+                sig.outputs.first().map(|ty| self.unpack(packed, ty))
             }
             Intrinsic::Allocator { opcode, descriptor } => {
                 use crate::collection_opcodes::{

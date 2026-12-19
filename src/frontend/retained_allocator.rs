@@ -17,13 +17,11 @@ impl Lower<'_> {
         let exclusive = Ty::Ref(Arc::new(storage.clone()), true);
         let (opcode, mut inputs, output, descriptor) = match name {
             #[cfg(feature = "scoped-alloc-spike")]
-            "$scoped.region" | "$scoped.restart" => (
+            "$scoped.restart" => (code::ALLOCATOR_SCRATCH, vec![handle], None, None),
+            #[cfg(feature = "scoped-alloc-spike")]
+            "$scoped.region" => (
                 code::ALLOCATOR_SCRATCH,
-                if name == "$scoped.restart" {
-                    vec![handle.clone()]
-                } else {
-                    vec![handle.clone(), Ty::I64]
-                },
+                vec![handle.clone(), Ty::I64],
                 Some(crate::sum::result(handle, crate::sum::alloc_error())),
                 None,
             ),
@@ -452,7 +450,7 @@ impl Lower<'_> {
             }),
         });
         #[cfg(feature = "scoped-alloc-spike")]
-        if opcode == code::ALLOCATOR_SCRATCH {
+        if name == "$scoped.region" {
             let Ty::Class(class) = &self
                 .sigs
                 .get("$scoped.current")

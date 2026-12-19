@@ -17,11 +17,17 @@ fn decisions(source: &str, specialize: bool, bulk: bool) -> Vec<bool> {
     sources.check_program(&program).unwrap();
     let mut decisions = Vec::new();
     threading::walk(&program.ops, &mut |op| {
-        if let Op::ForeignCall { declaration, .. } = op
+        if let Op::ForeignCall { declaration, sig } = op
             && let Target::Intrinsic(intrinsic) = &declaration.target
         {
             match &**intrinsic {
                 Intrinsic::Scratch { bulk, .. } => {
+                    // A restart takes the workspace by reference and returns
+                    // nothing. Only a fresh region needs another owner.
+                    assert!(matches!(
+                        (sig.inputs.len(), sig.outputs.len()),
+                        (1, 0) | (2, 1)
+                    ));
                     decisions.push(bulk.get().copied().unwrap_or(false))
                 }
                 Intrinsic::Allocator {

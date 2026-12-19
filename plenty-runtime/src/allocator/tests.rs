@@ -96,7 +96,15 @@ fn scratch_restart_reuses_one_grant_and_zeroes_byte_requests() {
     let space = unsafe { Allocator::scratch(&parent, 128, false) }.unwrap();
     let mut previous = None;
     for (bulk, size) in [(true, 128), (false, 13), (true, 128), (false, 128)] {
-        let batch = unsafe { space.restart(bulk) };
+        unsafe { space.restart(bulk) };
+        let batch = &space;
+        // A restart borrows the workspace without taking another count.
+        assert_eq!(
+            unsafe { space.0.unwrap().as_ref() }
+                .refs
+                .load(Ordering::Relaxed),
+            1
+        );
         assert_eq!(batch.bulk(), bulk);
         let mut block = batch.allocate(bytes(size)).unwrap();
         assert!(block.bytes().iter().all(|&b| b == 0));
@@ -117,15 +125,50 @@ fn scratch_restart_reuses_one_grant_and_zeroes_byte_requests() {
 
 #[cfg(feature = "scoped-alloc-spike")]
 #[test]
+fn scratch_reservations_preserve_alignment_and_capacity_on_refusal() {
+    // SAFETY: all allocations are plain local bytes, with no concurrent use.
+    // Each batch ends before the workspace is restarted.
+    let space = unsafe { Allocator::scratch(&Allocator::system(), 127, false) }.unwrap();
+    for bulk in [true, false, true] {
+        unsafe { space.restart(bulk) };
+        let mut tail = space
+            .allocate(Layout::from_size_align(1, 1).unwrap())
+            .unwrap();
+        tail.bytes_mut().fill(42);
+        for (size, align) in [(1, 128), (127, 1), (129, 64)] {
+            assert!(matches!(
+                space.allocate(Layout::from_size_align(size, align).unwrap()),
+                Err(AllocError::OutOfMemory)
+            ));
+        }
+        let mut middle = space
+            .allocate(Layout::from_size_align(31, 64).unwrap())
+            .unwrap();
+        assert!(middle.alignment() >= 64);
+        middle.bytes_mut().fill(19);
+        let head = space.allocate(bytes(64)).unwrap();
+        assert_eq!(head.bytes(), &[0; 64]);
+        assert_eq!(middle.bytes(), &[19; 31]);
+        assert_eq!(tail.bytes(), &[42; 1]);
+        assert!(matches!(
+            space.allocate(bytes(1)),
+            Err(AllocError::OutOfMemory)
+        ));
+    }
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+#[test]
 fn scratch_restart_preserves_overwrite_storage_but_clears_adjacent_bytes() {
     // SAFETY: all batch handles and ranges die before each restart.
     let space = unsafe { Allocator::scratch(&Allocator::system(), 64, false) }.unwrap();
     {
-        let batch = unsafe { space.restart(true) };
-        batch.allocate(bytes(64)).unwrap().bytes_mut().fill(97);
+        unsafe { space.restart(true) };
+        space.allocate(bytes(64)).unwrap().bytes_mut().fill(97);
     }
     for bulk in [false, true] {
-        let batch = unsafe { space.restart(bulk) };
+        unsafe { space.restart(bulk) };
+        let batch = &space;
         assert_eq!(batch.allocate(bytes(16)).unwrap().bytes(), &[0; 16]);
         // SAFETY: the first batch initialized all 64 bytes. Inspect the
         // middle via raw reads to detect clearing at reset or allocation.
@@ -135,8 +178,8 @@ fn scratch_restart_preserves_overwrite_storage_but_clears_adjacent_bytes() {
         }
         assert_eq!(batch.allocate(bytes(16)).unwrap().bytes(), &[0; 16]);
     }
-    let batch = unsafe { space.restart(true) };
-    assert_eq!(batch.allocate(bytes(64)).unwrap().bytes(), &[0; 64]);
+    unsafe { space.restart(true) };
+    assert_eq!(space.allocate(bytes(64)).unwrap().bytes(), &[0; 64]);
 }
 
 #[cfg(feature = "scoped-alloc-spike")]

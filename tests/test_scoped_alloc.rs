@@ -1720,6 +1720,11 @@ def main() -> Result[(), IoError | AllocError | SpawnError[()]]:
         source,
         &["scratch cannot isolate shared state or escaping work"],
     );
+    let reused = source.replace("scratch(4096)?", "scratch_space(4096)?, scratch()?");
+    reject(
+        &reused,
+        &["scratch cannot isolate shared state or escaping work"],
+    );
 }
 
 #[test]
@@ -2191,6 +2196,27 @@ fn scratch_space_separates_batch_lifetimes_from_surrounding_code() {
         &program("with scratch()?:\n    pass"),
         &["idle enclosing scratch_space"],
     );
+}
+
+#[test]
+fn borrowed_batch_keeps_return_checks_under_a_selected_parent() {
+    let source = r#"
+def collect() -> Result[list[i64], AllocError]:
+    parent = budget(8192)?
+    with use(&parent):
+        with scratch_space(4096)?:
+            with scratch()?:
+                rows = [1, 2, 3]?
+                return Ok(rows)
+
+def main() -> Result[(), IoError | AllocError]:
+    print(collect()?)?
+    Ok(())
+"#;
+    reject(source, &["scratch return"]);
+    let valid = source.replace("return Ok(rows)", "return promote(Ok(rows))?");
+    assert_eq!(native(&valid), "[1, 2, 3]\n");
+    assert_eq!(native_with_cleanup(&valid, false), "[1, 2, 3]\n");
 }
 
 #[test]

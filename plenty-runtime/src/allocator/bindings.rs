@@ -73,8 +73,8 @@ pub(crate) unsafe fn scratch(parent: u128, size: i64, flags: u128) -> u128 {
     if flags & 2 != 0 {
         // SAFETY: only lexical workspace lowering emits this flag,
         // after the preceding isolated batch has finished dropping.
-        let arena = unsafe { parent.restart(bulk) };
-        return ManuallyDrop::new(arena).0.unwrap().as_ptr() as u128;
+        unsafe { parent.restart(bulk) };
+        return 0;
     }
     match unsafe { Allocator::scratch(&parent, size, bulk) } {
         Ok(arena) => ManuallyDrop::new(arena).0.unwrap().as_ptr() as u128,
