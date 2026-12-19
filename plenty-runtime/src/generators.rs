@@ -11,7 +11,6 @@ pub(crate) struct Generator {
     running: u64,
     count: u64,
     managed: *const *const Type,
-    #[cfg(feature = "scoped-alloc-spike")]
     selection: crate::allocator::Allocator,
     slots: [u128; 0],
 }
@@ -40,7 +39,6 @@ pub(crate) unsafe extern "C" fn plenty_generator_init(
             running: 0,
             count,
             managed,
-            #[cfg(feature = "scoped-alloc-spike")]
             selection: crate::allocator::bindings::selection(),
             slots: [],
         });
@@ -120,7 +118,6 @@ pub(crate) unsafe extern "C" fn plenty_generator_finish(g: *mut Generator) {
             release(value, ty);
         }
         (*g).state = u64::MAX;
-        #[cfg(feature = "scoped-alloc-spike")]
         drop(std::mem::replace(
             &mut (*g).selection,
             crate::allocator::Allocator::system(),
@@ -162,7 +159,6 @@ pub(crate) unsafe fn try_new(
             running: 0,
             count,
             managed,
-            #[cfg(feature = "scoped-alloc-spike")]
             selection: crate::allocator::bindings::selection(),
             slots: [],
         });
@@ -180,7 +176,6 @@ pub(crate) unsafe fn plenty_generator_resume(g: *mut Generator, out: *mut u128) 
         (*g).running = 1;
         let result = {
             let _caller = crate::CallerScope::save();
-            #[cfg(feature = "scoped-alloc-spike")]
             {
                 // A resume can finish its frame. Keep the handle outside the
                 // frame until we know whether the generator suspended again.
@@ -194,8 +189,6 @@ pub(crate) unsafe fn plenty_generator_resume(g: *mut Generator, out: *mut u128) 
                 }
                 value
             }
-            #[cfg(not(feature = "scoped-alloc-spike"))]
-            ((*g).resume)(g, out)
         };
         (*g).running = 0;
         result

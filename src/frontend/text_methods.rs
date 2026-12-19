@@ -48,7 +48,6 @@ impl Lower<'_> {
         let needs_range = receiver_view
             || args.iter().any(|arg| self.is_text_view(arg))
             || name == "join" && args.first().is_some_and(|arg| self.is_view(arg));
-        #[cfg(feature = "scoped-alloc-spike")]
         let needs_range =
             needs_range || factory_result(name).is_some() && self.scoped_policy(&base.at).is_some();
         if !needs_range {
@@ -117,7 +116,6 @@ impl Lower<'_> {
         let [source] = args else {
             return Err(base.at.error("join requires one argument"));
         };
-        #[cfg(feature = "scoped-alloc-spike")]
         if self.scoped_policy(&base.at).is_some() {
             return self.scoped_join(base, source, ops);
         }

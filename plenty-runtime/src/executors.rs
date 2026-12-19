@@ -70,7 +70,6 @@ pub(crate) struct Job {
     shared: *const u128,
     data: *mut u128,
     words: usize,
-    #[cfg(feature = "scoped-alloc-spike")]
     selection: crate::allocator::Allocator,
     phase: Mutex<Phase>,
     completed: Condvar,
@@ -204,18 +203,14 @@ unsafe extern "C" fn run_worker(argument: *mut c_void) -> *mut c_void {
                 let data = (*job).data;
                 // Separate output storage keeps input environments alive until
                 // the adapter finishes, including reusable-closure cleanup.
-                #[cfg(feature = "scoped-alloc-spike")]
                 let mut owner =
                     std::mem::replace(&mut (*job).selection, crate::allocator::Allocator::system());
                 let execute =
                     || ((*job).entry)(data, data.add((*job).input.slot_words()), (*job).shared);
-                #[cfg(feature = "scoped-alloc-spike")]
                 {
                     crate::allocator::bindings::under_selection(&mut owner, execute);
                     drop(owner);
                 }
-                #[cfg(not(feature = "scoped-alloc-spike"))]
-                execute();
                 *lock(&(*job).phase) = Phase::Ready;
                 (*job).completed.notify_all();
             }
@@ -481,7 +476,6 @@ unsafe fn submit_initialized(
             shared,
             data: job.add(1).cast(),
             words,
-            #[cfg(feature = "scoped-alloc-spike")]
             selection: crate::allocator::bindings::selection(),
             phase: Mutex::new(Phase::Pending),
             completed: Condvar::new(),

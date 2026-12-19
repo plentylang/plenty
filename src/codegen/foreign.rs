@@ -100,7 +100,6 @@ impl Lowerer<'_, '_> {
                 }
                 let packed = self.collection_call(*opcode, &args, descriptor.as_ref())?;
                 sig.outputs.first().map(|ty| {
-                    #[cfg(feature = "scoped-alloc-spike")]
                     if *opcode == crate::collection_opcodes::ALLOCATOR_READ {
                         // A read-only view lasts for this call. Store a normal
                         // reference target but never arm an owning destructor.

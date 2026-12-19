@@ -82,15 +82,13 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
         // Ordinary Plenty bodies use the same call graph in a package and
         // in std. Interface modules include the allocation machinery itself.
         let include = if user(&f.at) {
-            !reserved(&f.name)
+            !reserved(&f.name, plan.locals.experimental)
         } else {
             f.at.source().is_some_and(|s| s.ends_with(".plenty"))
         };
         if include {
             if f.foreign.is_some() || f.export.is_some() {
-                return Err(f
-                    .at
-                    .error("scoped allocator experiment requires closed functions"));
+                return Err(f.at.error("allocator selection requires closed functions"));
             }
             if f.output.name.as_deref() == Some("Generator") {
                 plan.generators.insert(f.name.clone());
@@ -107,7 +105,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
         if user(&c.at) && (c.storage.is_some() || c.newtype.is_some()) {
             return Err(c
                 .at
-                .error("scoped allocator experiment excludes custom storage"));
+                .error("allocator selection does not support custom storage"));
         }
     }
     let classes = program
@@ -120,7 +118,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
         .map(|e| (&e.at, &e.name, &mut e.methods, false));
     for (at, owner, methods, storage) in classes.chain(enums) {
         let library = !user(at);
-        if reserved(owner) {
+        if reserved(owner, plan.locals.experimental) {
             continue;
         }
         for f in methods {
@@ -140,14 +138,10 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                 continue;
             }
             if !library && f.inputs.first().is_none_or(|(name, _)| name != "self") {
-                return Err(f
-                    .at
-                    .error("scoped allocator experiment requires a method receiver"));
+                return Err(f.at.error("allocator selection requires a method receiver"));
             }
             if f.foreign.is_some() || f.export.is_some() {
-                return Err(f
-                    .at
-                    .error("scoped allocator experiment requires closed methods"));
+                return Err(f.at.error("allocator selection requires closed methods"));
             }
             let symbol = crate::record::method(owner, &f.name);
             if f.name == "__init__" {
@@ -167,7 +161,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                 if f.name.starts_with("__") || matches!(f.name.as_str(), "display" | "debug") {
                     return Err(f
                         .at
-                        .error("scoped allocator experiment excludes implicit method hooks"));
+                        .error("allocator selection does not support implicit method hooks"));
                 }
                 graph
                     .entry(method_group(&f.name))
@@ -202,11 +196,12 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     // Even an unused provider registers callbacks. Include the examples
     // requested by this program before checking worker and cleanup effects.
     let used = |name: &str| {
-        example_provider(name).is_none_or(|example| {
-            graph
-                .values()
-                .any(|r| r.calls.iter().any(|(callee, _)| special(callee, example)))
-        })
+        !plan.locals.experimental
+            || example_provider(name).is_none_or(|example| {
+                graph
+                    .values()
+                    .any(|r| r.calls.iter().any(|(callee, _)| special(callee, example)))
+            })
     };
     program.functions.retain(|f| used(&f.name));
     program.classes.retain(|c| used(&c.name));
@@ -240,10 +235,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
         .intersection(&plan.addresses)
         .find(|name| needed.contains(name.as_str()))
     {
-        return Err(format!(
-            "scoped allocator experiment requires direct construction of `{name}`"
-        )
-        .into());
+        return Err(format!("allocator selection requires direct construction of `{name}`").into());
     }
     let mut pending = vec![("main", false)];
     pending.extend(plan.methods.iter().map(|name| (name.as_str(), false)));

@@ -10,6 +10,21 @@ use plan::{Plan, Routes};
 // workspace and its parent also live in the enclosing frame, but neither
 // should override the surrounding policy between batches.
 const PREFIX: &str = "$scoped.policy.";
+
+// Check even an empty scope. No allocation inside it would otherwise
+// require the operand to be an allocator.
+pub(in crate::frontend) fn check_binding(name: &str, ty: &Ty, at: &Token) -> Result<()> {
+    if name.starts_with(PREFIX) {
+        let owner = match ty {
+            Ty::Ref(inner, false) => inner.as_ref(),
+            _ => ty,
+        };
+        if !matches!(owner, Ty::Class(class) if class.name.as_ref() == "std.alloc.Allocator") {
+            return Err(at.error("use expects a std.alloc.Allocator or a shared reference to one"));
+        }
+    }
+    Ok(())
+}
 const SPACE: &str = "$scoped.workspace";
 
 fn binding(level: usize) -> String {
@@ -44,7 +59,7 @@ pub(super) fn routes(
 pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
     let mut additional = Vec::new();
     for f in &mut program.functions {
-        if f.name == "spike_promote" {
+        if plan.locals.experimental && f.name == "spike_promote" {
             f.name = "$scoped.promote".into();
             let S::Expr(Expr {
                 kind: E::GenericCall(name, ..),
@@ -56,14 +71,10 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
             *name = "$scoped.rebuild".into();
             continue;
         }
-        if f.name == "spike_current" {
-            f.name = "$scoped.current".into();
-            continue;
-        }
         let standard =
             f.at.source()
                 .is_some_and(|s| program.standard_sources.contains(&s));
-        if reserved(&f.name) {
+        if reserved(&f.name, plan.locals.experimental) {
             continue;
         }
         let selected = plan.selected.contains(&f.name);
@@ -414,7 +425,21 @@ impl Rewrite<'_> {
                             }
                         }
                         let entering = scratch.is_some();
-                        self.expression(manager);
+                        if let E::Call(_, args) = &mut manager.kind {
+                            if name.is_some() {
+                                routes.error =
+                                    Some(at.error("allocator selection has no as binding"));
+                            } else if selection && args.len() != 1 {
+                                routes.error = Some(at.error("use expects one allocator"));
+                            } else if override_root && !args.is_empty() {
+                                routes.error = Some(at.error("system expects no arguments"));
+                            }
+                            for arg in args {
+                                self.expression(arg);
+                            }
+                        } else {
+                            self.expression(manager);
+                        }
                         if space {
                             self.workspace = true;
                             self.block(body);
@@ -488,7 +513,7 @@ impl Rewrite<'_> {
                         if space {
                             // Holding storage changes neither the selected
                             // provider nor the escape rules between batches.
-                            manager.kind = E::Call("SpikeSelection".into(), vec![]);
+                            manager.kind = E::Call("$scoped.selection".into(), vec![]);
                             self.block(body);
                             body.splice(..0, owners);
                             continue;
@@ -542,7 +567,7 @@ impl Rewrite<'_> {
                     } else {
                         continue;
                     };
-                    manager.kind = E::Call("SpikeSelection".into(), vec![]);
+                    manager.kind = E::Call("$scoped.selection".into(), vec![]);
                     self.level += 1;
                     let outer = self.selected;
                     self.selected = !override_root;
@@ -665,6 +690,15 @@ impl Rewrite<'_> {
             }
         }
         if let Some((routes, addresses)) = &mut self.scan {
+            if let E::Call(f, args) = &e.kind {
+                if special(f, "current") && !args.is_empty() {
+                    routes.error = Some(at.error("current expects no arguments"));
+                } else if special(f, "use") || special(f, "system") {
+                    routes.error = Some(at.error(
+                        "select an allocator with `with use(&provider):` or `with system():`",
+                    ));
+                }
+            }
             if self.level == 0 {
                 routes.fresh |= match &e.kind {
                     E::Call(f, _) | E::GenericCall(f, _, _) => {

@@ -1225,13 +1225,6 @@ fn formatter(ty: &Ty) -> Option<bool> {
 }
 
 impl Lower<'_> {
-    fn format_policy(&self, _at: &Token) -> Option<Expr> {
-        #[cfg(feature = "scoped-alloc-spike")]
-        return self.scoped_policy(_at);
-        #[cfg(not(feature = "scoped-alloc-spike"))]
-        None
-    }
-
     pub(super) fn format(
         &mut self,
         format: &Format,
@@ -1269,7 +1262,7 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let start = self.locals.len();
         let call_start = ops.len();
-        let policy = self.format_policy(at);
+        let policy = self.scoped_policy(at);
         let site = policy.as_ref().map_or(Site::Ordinary, Site::Selected);
         let built = self.format_literal(template, values, None, site, at, ops)?;
         let callee = ops[call_start..]
@@ -1348,7 +1341,7 @@ impl Lower<'_> {
         let reference = formatter(self.expression_type_hint(base).as_ref()?)?;
         // The destination owns its buffers. Only a field's temporary
         // spelling can inherit the caller's choice of workspace.
-        let policy = self.format_policy(at);
+        let policy = self.scoped_policy(at);
         let (literal, site) = match (method, args) {
             ("format", [literal]) => (
                 Some(literal),
@@ -1407,7 +1400,6 @@ impl Lower<'_> {
         Some(self.format_literal(template, values, Some(target), site, literal_at, ops))
     }
 
-    #[cfg(feature = "scoped-alloc-spike")]
     pub(super) fn scoped_string(
         &mut self,
         value: &Expr,

@@ -513,7 +513,6 @@ impl Entries {
         self.stride
     }
     /// A shared borrow of the initialized dense rows of a list[u8].
-    #[cfg(feature = "scoped-alloc-spike")]
     pub(crate) fn byte_rows(&self) -> &[u8] {
         debug_assert!(self.order.is_none() && self.row_bytes() == 1);
         // A popped row can remain just past the live prefix.

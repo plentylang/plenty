@@ -141,7 +141,6 @@ impl Lower<'_> {
 
     fn emit_owner(&mut self, operation: BoxOp, _at: &Token, ops: &mut Vec<Op>) -> Result<Ty> {
         let output = operation.signature().1;
-        #[cfg(feature = "scoped-alloc-spike")]
         let operation = self.scoped_owner(operation, _at, ops)?;
         ops.push(Op::Box(operation));
         Ok(output)

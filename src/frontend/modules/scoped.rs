@@ -1,4 +1,4 @@
-//! Resolve the experiment's prelude in its own module. Adding unused
+//! Load allocator support only where selection is used. Adding unused
 //! definitions can renumber generic instances in ordinary executables.
 use super::*;
 use crate::frontend::scoped_alloc;
@@ -6,11 +6,14 @@ use crate::frontend::scoped_alloc;
 // Keep source positions rather than another copy of each identifier.
 // The position survives specialization and cloning of the selected body.
 #[derive(Default)]
-pub(in crate::frontend) struct LocalUses(HashSet<(Option<FileId>, u32, u32)>);
+pub(in crate::frontend) struct LocalUses {
+    positions: HashSet<(Option<FileId>, u32, u32)>,
+    pub(in crate::frontend) experimental: bool,
+}
 
 impl LocalUses {
     pub(in crate::frontend) fn contains(&self, at: &Token) -> bool {
-        self.0.contains(&(at.file, at.line, at.column))
+        self.positions.contains(&(at.file, at.line, at.column))
     }
 }
 
@@ -19,6 +22,7 @@ impl LocalUses {
 // modules' declaration names are already qualified.
 #[derive(Default)]
 pub(super) struct CollectLocals {
+    pub(super) experimental: bool,
     names: HashSet<String>,
     uses: std::sync::Mutex<LocalUses>,
 }
@@ -32,23 +36,27 @@ impl CollectLocals {
         }
         let at = &e.at;
         let mut uses = self.uses.lock().unwrap();
-        uses.0.insert((at.file, at.line, at.column));
+        uses.positions.insert((at.file, at.line, at.column));
     }
 }
 
-pub(in crate::frontend) fn load(
-    path: &Path,
-    graph: &crate::project::SourceGraph,
-) -> Result<(Resolved, Option<LocalUses>)> {
-    let (mut loader, at) = read_graph(path, graph, None, false)?;
+pub(in crate::frontend) fn resolve(
+    mut loader: Loader,
+    at: Token,
+    require_main: bool,
+    experimental: bool,
+    specialize: bool,
+) -> Result<Resolved> {
     let mut support = false;
-    for (source, &index) in &loader.loaded {
-        if !matches!(source, ModuleSource::File(_)) {
+    for module in &mut loader.modules {
+        if module.name.starts_with("std.") || (!experimental && !module.mentions_selection) {
             continue;
         }
-        let module = &mut loader.modules[index];
-        if module.name.is_empty()
-            && let Some(name) = module.names().find(|name| scoped_alloc::reserved(name))
+        if experimental
+            && module.name.is_empty()
+            && let Some(name) = module
+                .names()
+                .find(|name| scoped_alloc::reserved(name, true))
         {
             let (_, declaration) = module.declaration(name).unwrap();
             return Err(declaration.error(format!(
@@ -58,7 +66,7 @@ pub(in crate::frontend) fn load(
         support = support || {
             let declared: Vec<_> = module
                 .names()
-                .filter(|name| scoped_alloc::primitive(name))
+                .filter(|name| scoped_alloc::primitive(name, experimental))
                 .cloned()
                 .collect();
             let methods = module.classes.iter_mut().flat_map(|c| &mut c.methods);
@@ -69,7 +77,7 @@ pub(in crate::frontend) fn load(
                 .chain(methods)
                 .chain(enum_methods);
             functions.any(|f| {
-                scoped_alloc::needs_support(f, |name| {
+                scoped_alloc::needs_support(f, experimental, |name| {
                     declared.iter().any(|n| n == name)
                         || module.imports.iter().any(|i| i.binding == name)
                 })
@@ -77,7 +85,7 @@ pub(in crate::frontend) fn load(
         };
     }
     if !support {
-        return Ok((resolve_graph(loader, at, Resolution::normal(true))?, None));
+        return resolve_graph(loader, at, Resolution::normal(require_main));
     }
     let names = loader
         .modules
@@ -86,16 +94,39 @@ pub(in crate::frontend) fn load(
         .flat_map(Module::names)
         .cloned()
         .collect();
-    let (mut prelude, _) = parse(
-        include_str!("support.inc"),
-        Some(Path::new("<scoped prelude>")),
-        String::new(),
-    )?;
+    let source = include_str!("../scoped_alloc/selection.inc");
+    #[cfg(feature = "scoped-alloc-spike")]
+    let source = if experimental {
+        concat!(
+            include_str!("../scoped_alloc/selection.inc"),
+            include_str!("../../../experiments/scoped-allocators/support.inc")
+        )
+    } else {
+        source
+    };
+    let (mut prelude, _) = parse(source, Some(Path::new("<scoped prelude>")), String::new())?;
+    prelude
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "selected_handle")
+        .unwrap()
+        .name = "$scoped.current".into();
+    let selection = prelude
+        .classes
+        .iter_mut()
+        .find(|c| c.name == "Selection")
+        .unwrap();
+    prelude.exports.remove(&selection.name);
+    selection.name = "$scoped.selection".into();
+    prelude.exports.insert(selection.name.clone());
+    for method in &mut selection.methods {
+        method.inputs[0].1.args[0].name = Some(selection.name.clone());
+    }
     // A program cannot construct a guard or invoke its exit hook.
     let guard = prelude
         .classes
         .iter_mut()
-        .find(|c| c.name == "SpikeDispatch")
+        .find(|c| c.name == "Dispatch")
         .unwrap();
     prelude.exports.remove(&guard.name);
     guard.name = scoped_alloc::DISPATCH.into();
@@ -114,7 +145,7 @@ pub(in crate::frontend) fn load(
             _ => continue,
         };
         let Expression::Call(_, args) = &mut call.kind else {
-            unreachable!("selection guard in the experiment prelude")
+            unreachable!("selection guard in the allocator prelude")
         };
         call.kind = Expression::GenericCall(intrinsic.into(), vec![], std::mem::take(args));
     }
@@ -124,13 +155,15 @@ pub(in crate::frontend) fn load(
     loader.owners.push(0);
     let collector = Arc::new(CollectLocals {
         names,
+        experimental,
         ..CollectLocals::default()
     });
     let options = Resolution {
-        require_main: true,
+        require_main,
         local_uses: Some(Arc::clone(&collector)),
     };
     let program = resolve_graph(loader, at, options)?;
-    let locals = std::mem::take(&mut *collector.uses.lock().unwrap());
-    Ok((program, Some(locals)))
+    let mut locals = std::mem::take(&mut *collector.uses.lock().unwrap());
+    locals.experimental = experimental;
+    scoped_alloc::select(program, locals, specialize)
 }

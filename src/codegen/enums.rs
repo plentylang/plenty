@@ -1023,7 +1023,6 @@ impl Lowerer<'_, '_> {
         use crate::boxed::BoxOp;
         let (inputs, output) = op.signature();
         let result = match op {
-            #[cfg(feature = "scoped-alloc-spike")]
             BoxOp::Selected(_) => {
                 // Box and Shared have the same object layout. The allocator
                 // entry relocates the input only on success. A constructor

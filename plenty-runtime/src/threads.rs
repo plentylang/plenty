@@ -49,7 +49,6 @@ unsafe extern "C" fn run(storage: *mut c_void) -> *mut c_void {
 
 /// Scoped language tasks reserve at least a word pair for the result.
 /// The worker takes its context from there before writing any result.
-#[cfg(feature = "scoped-alloc-spike")]
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn plenty_scoped_start(storage: *mut usize, entry: Entry) -> i32 {
     type Start = (Entry, crate::allocator::Allocator);

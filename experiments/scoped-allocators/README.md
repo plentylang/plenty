@@ -4,9 +4,9 @@ Can two parts of one program use different custom allocators while
 sharing ordinary Plenty code? The [proposal](../../book/src/proposals/scoped-allocators.md)
 separates choosing a default from reclaiming a scratch arena. The
 [evidence](../../book/src/proposals/scoped-allocators/evidence.md) records
-the supported cases, conservative rejections and measured costs. Only the
-developer driver enables these rules. The public B13 API keeps its
-retained handles and explicit storage choices.
+the supported cases, conservative rejections and measured costs. The regular compiler supports
+`use`, `system` and `current`. The developer driver adds scratch,
+promotion and example providers.
 
 ## Try both guarantees
 
@@ -284,8 +284,8 @@ python3 -B experiments/scoped-allocators/removal.py --time-report 4 --regular
 
 ## Follow the implementation
 
-- `loader.rs` loads `support.inc` in a private module when the application
-  or a package needs the experiment. `plan.rs` finds calls that need the
+- `src/frontend/modules/scoped.rs` loads `src/frontend/scoped_alloc/selection.inc`
+  on demand. The experimental driver also loads `support.inc`. `plan.rs` finds calls that need the
   current default. `rewrite.rs` threads a borrowed provider through these
   direct calls, including a direct `spawn` of a named worker. The planner
   includes just the example providers the program uses. Ordinary callers

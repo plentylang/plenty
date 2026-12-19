@@ -19,7 +19,6 @@ pub(crate) unsafe fn borrow_handle(a: u128) -> ManuallyDrop<Allocator> {
     ManuallyDrop::new(Allocator(NonNull::new(a as *mut ProviderHeader)))
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 thread_local! {
     // Every installation has a paired restore, including worker entry.
     // Avoid registering a thread destructor just to release the system root.
@@ -28,19 +27,16 @@ thread_local! {
     };
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 pub(crate) fn selection() -> Allocator {
     SELECTION.with_borrow(|a| Allocator::clone(a))
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 fn swap_selection(other: &mut Allocator) {
     SELECTION.with_borrow_mut(|current| std::mem::swap(other, current));
 }
 
 // A suspended generator can lend its retained selection for a resume.
 // Never borrow the thread-local slot across a callback or a destructor.
-#[cfg(feature = "scoped-alloc-spike")]
 pub(crate) fn under_selection<R>(selected: &mut Allocator, work: impl FnOnce() -> R) -> R {
     struct Restore<'a>(&'a mut Allocator);
     impl Drop for Restore<'_> {
@@ -64,17 +60,14 @@ pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u1
     // temporary only borrows that reference except for the explicit release.
     let handle = unsafe { borrow_handle(a) };
     match op {
-        #[cfg(feature = "scoped-alloc-spike")]
         // A nested selection moves the previous owner into its guard.
         // The entire call therefore fits inside the lifetime of this handle.
         ALLOCATOR_READ => SELECTION.with_borrow(|a| a.0.map_or(0, |p| p.as_ptr() as u128)),
-        #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_ENTER => {
             let mut active = Allocator::clone(&handle);
             swap_selection(&mut active);
             into_handle(active)
         }
-        #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_RESTORE => {
             // The private guard gives back exactly the handle taken on
             // entry. Restore first in case the last release runs user code.
@@ -284,7 +277,6 @@ mod tests {
         words.as_mut_ptr() as u128
     }
 
-    #[cfg(feature = "scoped-alloc-spike")]
     #[test]
     fn readonly_calls_borrow_one_selection_across_nested_scopes() {
         let counts = Arc::new(Counts::default());
@@ -317,7 +309,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "scoped-alloc-spike", any(unix, windows)))]
     #[test]
     fn scoped_thread_handoff_releases_the_handle_on_start_failure_and_join() {
         use crate::threads::{fail_after, plenty_scoped_start, plenty_thread_join};

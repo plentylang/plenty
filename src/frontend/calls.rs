@@ -36,7 +36,6 @@ pub(super) fn arity_error<T>(
     at_most: bool,
 ) -> Box<dyn Error> {
     let (expected, supplied) = (inputs.len(), args.len());
-    #[cfg(feature = "scoped-alloc-spike")]
     let (name, expected, supplied) = {
         let hidden = usize::from(
             inputs
@@ -66,7 +65,6 @@ pub(super) fn bind_arguments<'a>(
     at: &Token,
     method: bool,
 ) -> Result<BoundArguments<'a>> {
-    #[cfg(feature = "scoped-alloc-spike")]
     let name = scoped_alloc::source_name(name);
     let mut supplied = vec![false; inputs.len()];
     let mut bindings = Vec::with_capacity(args.len());
@@ -292,7 +290,6 @@ impl Lower<'_> {
             // The experiment's omitted-argument wrapper receives the
             // selected policy. Its standalone type check needs that same
             // binding even when every reachable call supplies a value.
-            #[cfg(feature = "scoped-alloc-spike")]
             let validator = if let Some(policy) = function
                 .inputs
                 .iter()

@@ -104,7 +104,6 @@ pub(super) fn expand(
 ) -> Result<Option<Arc<Function>>> {
     // Method demand can specialize a wrapper even when its destination
     // already supplies the allocator. Preserve compiler-generated bodies.
-    #[cfg(feature = "scoped-alloc-spike")]
     let name = scoped_alloc::source_name(name);
     if matches!(
         name,

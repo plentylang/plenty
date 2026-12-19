@@ -1651,11 +1651,7 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
         },
         thread_start: two_args_one_return(
             module,
-            if cfg!(feature = "scoped-alloc-spike") {
-                "plenty_scoped_start"
-            } else {
-                "plenty_thread_start"
-            },
+            "plenty_scoped_start",
             PTR_TY,
             PTR_TY,
             types::I32,

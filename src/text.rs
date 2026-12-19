@@ -240,7 +240,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "scoped-alloc-spike")]
     fn selected_text_factory_results_follow_the_native_signature() {
         use crate::collection::CollectionOp::*;
         use crate::foreign::{SelectedTextResult, allocator_opcode, selected_text_result};

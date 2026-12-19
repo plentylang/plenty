@@ -19,7 +19,6 @@ pub(super) fn identify(
     aliases: &TypeAliases,
 ) -> Result<Option<Guard>> {
     let name = template.name.as_str();
-    #[cfg(feature = "scoped-alloc-spike")]
     let name = scoped_alloc::source_name(name);
     if matches!(name, "std.serial.read_field" | "std.serial.require_field")
         || name.starts_with("std.serial.decode_stack_error")

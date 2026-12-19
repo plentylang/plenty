@@ -46,11 +46,9 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
                 ) => return,
                 // Changing the active handle cannot supply spare blocks.
                 // Calls that construct storage are checked separately.
-                #[cfg(feature = "scoped-alloc-spike")]
                 Some(ALLOCATOR_READ | ALLOCATOR_ENTER | ALLOCATOR_RESTORE) => return,
                 // Neither a native database handle nor a copied error
                 // message can be the provider's spare block or spare list.
-                #[cfg(feature = "scoped-alloc-spike")]
                 Some(code) if allocator_sqlite_handle(code) || code == ALLOCATOR_SQLITE_MESSAGE => {
                     return;
                 }

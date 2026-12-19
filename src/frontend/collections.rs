@@ -1614,7 +1614,6 @@ impl Lower<'_> {
         _at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<()> {
-        #[cfg(feature = "scoped-alloc-spike")]
         let operation = self.scoped_operation(operation, _output, _at, ops)?;
         ops.push(Op::Collection(operation));
         Ok(())
@@ -5044,7 +5043,6 @@ impl Lower<'_> {
                         .is_some_and(|s| s.inputs.first().is_none_or(|(n, _)| n != "self"))
                 {
                     modules::check_member(self.access, &class.name, name, &base.at)?;
-                    #[cfg(feature = "scoped-alloc-spike")]
                     {
                         let mut target = symbol.clone();
                         if let Some(selected) = self.scoped_method_args(&mut target, &base.at, args)
@@ -5078,7 +5076,6 @@ impl Lower<'_> {
                 if args.len() != 1 {
                     return Err(base.at.error("str.repr takes one value"));
                 }
-                #[cfg(feature = "scoped-alloc-spike")]
                 if self.scoped_policy(&base.at).is_some() {
                     return self.scoped_string(&args[0], true, &base.at, ops).map(Some);
                 }
@@ -5119,7 +5116,6 @@ impl Lower<'_> {
                         .at
                         .error("str.from requires a numeric or bool value"));
                 }
-                #[cfg(feature = "scoped-alloc-spike")]
                 if self.scoped_policy(&base.at).is_some() {
                     let name = self.hide(source, &base.at, ops)?;
                     let value = Expr {
@@ -5405,7 +5401,6 @@ impl Lower<'_> {
         loans: Vec<usize>,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        #[cfg(feature = "scoped-alloc-spike")]
         if ty == Ty::Str
             && let Some(result) = self.scoped_temporary_text(base, name, args, ops)
         {

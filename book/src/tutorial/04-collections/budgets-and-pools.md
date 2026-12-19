@@ -13,46 +13,44 @@ Both return an ordinary `Allocator`, so the
 
 ## Limit the bytes one task holds
 
-A server can give each request a budget. Everything built from it counts
-against the limit; dropping an owner gives its bytes back:
+A server can give each request a budget. Put `with use(&request):` around
+the calls that should share it. The helper uses ordinary list syntax and
+needs no allocator parameter.
 
 ```plenty
 import std.alloc as alloc
 
-def load(out: &alloc.Allocator, count: i64) -> Result[list[i64], AllocError]:
-    mut rows = out.empty_list[i64]()?
+def load(count: i64) -> Result[list[i64], AllocError]:
+    mut rows = list[i64].with_capacity(count)?
     for i in range(count):
         rows.append(i)?
     Ok(rows)
 
 def main() -> Result[(), AllocError | IoError]:
-    server = alloc.system()
-    request = alloc.budget(&server, 8192)?
-    first = load(&request, 200)?
-    match load(&request, 500):
-        case Ok(rows):
-            print("loaded", len(rows))?
-        case Err(error):
-            print("refused:", error)?
-    drop(first)
-    second = load(&request, 500)?
-    print("loaded", len(second))?
+    request = alloc.budget(&alloc.system(), 8192)?
+    first = with use(&request):
+        load(600)?
+    with use(&request):
+        print(load(600).is_err())?
+        drop(first)
+        second = load(600)?
+        print(len(second))?
     Ok(())
 ```
 
 ```output
-refused: AllocError.OutOfMemory
-loaded 500
+True
+600
 ```
 
-The second `load` fails when growing its list would pass 8,192 bytes, and
-`?` drops the partial list. A refusal never reaches the parent. A list
-whose growth is refused keeps its elements, as with any allocator.
+The first list outlives its block. Its 600 integers need 4,800 bytes plus
+metadata, so two such lists cannot fit at once. Dropping `first` returns
+its storage to the budget and the retry succeeds.
 
-The budget counts what its parent is asked for, including each block's
-private metadata, so 8,192 bytes hold fewer than 1,024 `i64` values. It
-counts only storage built from it: an element constructed the ordinary way,
-such as a string inside the list, uses system storage.
+Leaving the block restores the previous default, even on an early return.
+Growing `first` outside the block would charge the same budget. Moving
+an element into a list leaves the element's own storage where it was.
+See [scoped selection](../../design/stdlib/alloc.md#scoped-selection) for limits.
 
 Call `request.share()` to give the same budget to several collections. A
 budget whose parent is another budget enforces both limits, for example one

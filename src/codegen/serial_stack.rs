@@ -547,7 +547,6 @@ impl<'a> Graph<'a> {
                         );
                     }
                 }
-                #[cfg(feature = "scoped-alloc-spike")]
                 Op::Collection(CollectionOp::Selected(selected))
                     if self.bounded_blocks.is_some()
                         && selected.opcode
@@ -555,7 +554,6 @@ impl<'a> Graph<'a> {
                 {
                     self.provider_cleanup(true, true)
                 }
-                #[cfg(feature = "scoped-alloc-spike")]
                 Op::Box(crate::boxed::BoxOp::Selected(_))
                 | Op::Collection(CollectionOp::Selected(_))
                     if !self.system_provider_only =>

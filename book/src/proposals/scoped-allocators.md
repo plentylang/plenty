@@ -12,10 +12,9 @@ identify 54 public entry points whose main job is to pick storage.
 Keep an explicit choice when one call needs several destinations or
 the caller needs to retry with the original input.
 
-The examples use the experimental driver in `experiments/scoped-allocators/`.
-The regular compiler supports [explicit storage selection](../design/stdlib/alloc.md).
-Use scratch when temporary storage must return to the parent by a
-specific point.
+The regular compiler supports [scoped selection](../design/stdlib/alloc.md#scoped-selection).
+Scratch, promotion and example providers require the experimental driver
+in `experiments/scoped-allocators/`.
 
 | | `with use(&provider)` | `with scratch(size)?` |
 | --- | --- | --- |

@@ -1647,9 +1647,7 @@ impl Lower<'_> {
             }
         }
         modules::check_member(self.access, owner, name, &base.at)?;
-        #[cfg(feature = "scoped-alloc-spike")]
         let scoped = self.scoped_method_args(&mut callee, &base.at, args);
-        #[cfg(feature = "scoped-alloc-spike")]
         let args = scoped.as_deref().unwrap_or(args);
         let receiverless = |inputs: Option<&str>| inputs != Some("self");
         if !name.starts_with("__")
@@ -1746,7 +1744,6 @@ impl Lower<'_> {
         }
         if sig.inputs.len() != args.len() + 1 {
             let expected = sig.inputs.len() - 1;
-            #[cfg(feature = "scoped-alloc-spike")]
             let expected = expected - usize::from(scoped.is_some());
             return Err(base
                 .at

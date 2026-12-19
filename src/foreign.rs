@@ -139,13 +139,11 @@ pub(crate) enum SelectedTextResult {
 pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
     use crate::collection_opcodes::*;
     match opcode {
-        #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_DECODE_UTF8
         | ALLOCATOR_PATH_DISPLAY
         | ALLOCATOR_STRING_PAIR
         | ALLOCATOR_BYTE_VIEW_TEXT
         | ALLOCATOR_SQLITE_MESSAGE => Some(SelectedTextResult::Text),
-        #[cfg(feature = "scoped-alloc-spike")]
         code if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&code) => {
             Some(match code - SCOPED_TEXT_BASE {
                 36 | 107 | 129 => SelectedTextResult::ListOfText,
@@ -183,7 +181,6 @@ pub(crate) fn may_select_text(opcode: i64) -> bool {
 /// Result metadata for a generated operation or its explicit library equivalent.
 pub(crate) fn allocator_descriptor(op: &crate::op::Op) -> Option<&crate::op::Ty> {
     use crate::op::Op;
-    #[cfg(feature = "scoped-alloc-spike")]
     if let Op::Collection(crate::collection::CollectionOp::Selected(selected)) = op {
         return selected.descriptor.as_ref();
     }
@@ -206,7 +203,6 @@ pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
     {
         return Some(crate::collection_opcodes::ALLOCATOR_SCRATCH);
     }
-    #[cfg(feature = "scoped-alloc-spike")]
     if matches!(op, crate::op::Op::Box(crate::boxed::BoxOp::Selected(_))) {
         return Some(crate::collection_opcodes::ALLOCATOR_BOX);
     }
@@ -218,7 +214,6 @@ pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
         if matches!(op, CollectionOp::FieldRepr(_)) {
             return Some(crate::collection_opcodes::ALLOCATOR_FIELD_REPR);
         }
-        #[cfg(feature = "scoped-alloc-spike")]
         if matches!(op, CollectionOp::Selected(_)) {
             return Some(op.opcode());
         }

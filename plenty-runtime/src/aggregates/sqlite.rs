@@ -211,21 +211,9 @@ struct Transaction {
 // The standard handle layout and its finalizer stay on the ordinary path.
 // Selected objects own a grant immediately before the same header.
 type Finalizer = unsafe extern "C" fn(*mut Header);
-const CONNECTION: &[Finalizer] = &[
-    destroy_connection::<false>,
-    #[cfg(feature = "scoped-alloc-spike")]
-    destroy_connection::<true>,
-];
-const STATEMENT: &[Finalizer] = &[
-    destroy_statement::<false>,
-    #[cfg(feature = "scoped-alloc-spike")]
-    destroy_statement::<true>,
-];
-const TRANSACTION: &[Finalizer] = &[
-    destroy_transaction::<false>,
-    #[cfg(feature = "scoped-alloc-spike")]
-    destroy_transaction::<true>,
-];
+const CONNECTION: &[Finalizer] = &[destroy_connection::<false>, destroy_connection::<true>];
+const STATEMENT: &[Finalizer] = &[destroy_statement::<false>, destroy_statement::<true>];
+const TRANSACTION: &[Finalizer] = &[destroy_transaction::<false>, destroy_transaction::<true>];
 
 struct Slot<T> {
     owner: *mut T,
@@ -236,9 +224,9 @@ impl<T> Slot<T> {
     // Reserve before locking the database. A compiled provider can run
     // Plenty code both when granting the block and when taking it back.
     fn reserve(pool: Option<&Allocator>) -> Result<Self, i64> {
-        #[cfg(feature = "scoped-alloc-spike")]
         if let Some(pool) = pool {
             // Each handle must close or finalize native resources on drop.
+            #[cfg(feature = "scoped-alloc-spike")]
             assert!(!pool.bulk());
             let (owner, grant) =
                 memory::selected_object::<T, u8, Block>(pool, 0).map_err(selected_allocation)?;
@@ -405,7 +393,6 @@ unsafe fn open(path: u128, flags: i64, limit: i64) -> Result<u128, i64> {
     unsafe { connect(path.as_ptr(), flags, limit, None) }
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 unsafe fn selected_open(path: u128, flags: i64, limit: i64, pool: &Allocator) -> Result<u128, i64> {
     // SAFETY: open receives a live text view and SQLite only borrows the
     // terminated path for the duration of the call.
@@ -934,7 +921,6 @@ unsafe fn column(stmt: *mut Stmt, value: u128) -> c_int {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
-    #[cfg(feature = "scoped-alloc-spike")]
     use crate::collection_opcodes::*;
     let [a, b, c, d] = operands;
     // SAFETY: see above; each handle is validated before use.
@@ -942,7 +928,6 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
         match op {
             crate::collection_opcodes::SQLITE_ROW_TEXT => row_payload::field(a, b, c, false),
             crate::collection_opcodes::SQLITE_ROW_BYTES => row_payload::field(a, b, c, true),
-            #[cfg(feature = "scoped-alloc-spike")]
             code if allocator_sqlite_handle(code) => {
                 let pool = crate::allocator::bindings::borrow_handle(a);
                 opened(match code {
@@ -952,7 +937,6 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
                     _ => unreachable!(),
                 })
             }
-            #[cfg(feature = "scoped-alloc-spike")]
             ALLOCATOR_SQLITE_MESSAGE => {
                 let pool = crate::allocator::bindings::borrow_handle(a);
                 // A provider can run another query. Take a copy and release

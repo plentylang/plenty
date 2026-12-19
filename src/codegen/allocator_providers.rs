@@ -34,7 +34,6 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
     use crate::collection_opcodes::{allocator_bytes_slice, allocator_clist};
     let mut effects = ProviderEffects::default();
     crate::threading::walk(ops, &mut |op| {
-        #[cfg(feature = "scoped-alloc-spike")]
         if matches!(op, Op::Box(crate::boxed::BoxOp::Selected(_))) {
             effects.boxes = true;
         }
@@ -47,7 +46,6 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
             }
         }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
-            #[cfg(feature = "scoped-alloc-spike")]
             if crate::collection_opcodes::allocator_sqlite_handle(opcode) {
                 effects.sqlite = true;
             }
@@ -198,7 +196,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "scoped-alloc-spike")]
     fn checked_slices_select_only_the_storage_they_build() {
         use crate::bytes::BytesOp;
         use crate::collection::{CollectionOp, Selected};

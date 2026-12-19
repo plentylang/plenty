@@ -21,7 +21,6 @@ pub struct KeySetOperation {
 
 /// Preserve source operands and cleanup while selecting the native entry
 /// and descriptor. Codegen adapts the operands to that entry's ABI.
-#[cfg(feature = "scoped-alloc-spike")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selected {
     pub original: CollectionOp,
@@ -229,7 +228,6 @@ impl Query {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CollectionOp {
-    #[cfg(feature = "scoped-alloc-spike")]
     Selected(Arc<Selected>),
     /// Zeroed owner-local array storage; frontend construction fills every element.
     ArrayNew(Ty),
@@ -757,7 +755,6 @@ impl CollectionOp {
     pub fn signature(&self) -> (Vec<Ty>, Ty) {
         use CollectionOp::*;
         match self {
-            #[cfg(feature = "scoped-alloc-spike")]
             Selected(selected) => {
                 let (mut inputs, output) = selected.original.signature();
                 if matches!(selected.original, TextTryJoin(_)) {
@@ -1518,7 +1515,6 @@ impl CollectionOp {
     /// source position to report. Iteration reads stay in bounds by
     /// construction.
     pub fn traps(&self) -> bool {
-        #[cfg(feature = "scoped-alloc-spike")]
         if let Self::Selected(selected) = self {
             return selected.original.traps();
         }
@@ -1544,7 +1540,6 @@ impl CollectionOp {
 
     pub fn opcode(&self) -> i64 {
         match self {
-            #[cfg(feature = "scoped-alloc-spike")]
             Self::Selected(selected) => selected.opcode,
             Self::ArrayNew(_) => unreachable!("array construction is lowered inline"),
             Self::Clist(op) => op.opcode(),

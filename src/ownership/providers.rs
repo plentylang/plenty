@@ -17,7 +17,6 @@ enum Owner {
     Clist,
     Destination,
     Bytes,
-    #[cfg(feature = "scoped-alloc-spike")]
     Sqlite,
     Text,
 }
@@ -42,7 +41,6 @@ impl Owner {
         match crate::foreign::allocator_opcode(op)? {
             code if crate::foreign::may_select_text(code) => Some(Self::Text),
             code if allocator_bytes_slice(code) => Some(Self::Bytes),
-            #[cfg(feature = "scoped-alloc-spike")]
             code if crate::collection_opcodes::allocator_sqlite_handle(code) => Some(Self::Sqlite),
             code if allocator_clist(code) => Some(Self::Clist),
             _ => None,
@@ -53,7 +51,6 @@ impl Owner {
         match ty {
             Ty::List(_) if lists.contains(ty) => Some(Self::Destination),
             Ty::ByteStorage => Some(Self::Bytes),
-            #[cfg(feature = "scoped-alloc-spike")]
             Ty::SqliteHandle => Some(Self::Sqlite),
             Ty::Str => Some(Self::Text),
             Ty::Clist(_) => Some(Self::Clist),

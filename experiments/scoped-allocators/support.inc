@@ -1,42 +1,12 @@
-
-# Only the experimental driver loads this module. Registration
-# and all metadata have an explicit parent, independent of any selection.
-import std.alloc as spike_alloc
-
-def spike_current(provider: &spike_alloc.Allocator) -> spike_alloc.Allocator:
-    provider.share()
-
 # Keep the operand alive through a refused copy and drop it on either exit.
 # The driver resolves this private operation only in the generated helper.
-def spike_promote[T](parent: &spike_alloc.Allocator, value: T) -> Result[T, AllocError]:
+def spike_promote[T](parent: &storage_api.Allocator, value: T) -> Result[T, AllocError]:
     spike_rebuild[T](parent, &value)
 
-# A scope in any package expands to this manager.
-pub class SpikeSelection:
-    pub def __enter__(self: &mut SpikeSelection) -> ():
-        pass
-
-    pub def __exit__(self: &mut SpikeSelection) -> ():
-        pass
-
-# The driver makes the class and the two operations private. The handle
-# moves from the running thread to this guard and back exactly once.
-pub class SpikeDispatch:
-    previous: spike_alloc.Handle
-
-    pub def __init__(self: &mut SpikeDispatch, provider: &spike_alloc.Allocator) -> ():
-        self.previous = spike_enter(provider)
-
-    pub def __enter__(self: &mut SpikeDispatch) -> ():
-        pass
-
-    pub def __exit__(self: &mut SpikeDispatch) -> ():
-        spike_restore(self.previous)
-
 pub class SpikeBump:
-    region: spike_alloc.ByteBlock
+    region: storage_api.ByteBlock
 
-    pub def allocate(self: &mut SpikeBump, request: &spike_alloc.Layout) -> Result[spike_alloc.ByteBlock, AllocError]:
+    pub def allocate(self: &mut SpikeBump, request: &storage_api.Layout) -> Result[storage_api.ByteBlock, AllocError]:
         size = request.size()
         alignment = request.alignment()
         length = self.region.len()
@@ -47,35 +17,35 @@ pub class SpikeBump:
             (length - size) // alignment * alignment
         Ok(self.region.split_off(start))
 
-    pub def release(self: &mut SpikeBump, block: spike_alloc.ByteBlock) -> ():
+    pub def release(self: &mut SpikeBump, block: storage_api.ByteBlock) -> ():
         drop(block)
 
-def spike_bump(parent: &spike_alloc.Allocator, size: i64) -> Result[spike_alloc.Allocator, AllocError]:
-    request = match spike_alloc.layout(size, 64):
+def spike_bump(parent: &storage_api.Allocator, size: i64) -> Result[storage_api.Allocator, AllocError]:
+    request = match storage_api.layout(size, 64):
         case Ok(layout):
             layout
         case Err(_):
             return Err(AllocError.CapacityOverflow)
     region = parent.block(&request)?
-    match spike_alloc.allocator(parent, SpikeBump(region)):
+    match storage_api.allocator(parent, SpikeBump(region)):
         case Ok(arena):
             Ok(arena)
-        case Err(spike_alloc.RegistrationError.Allocation(original, error)):
+        case Err(storage_api.RegistrationError.Allocation(original, error)):
             drop(original)
             Err(error)
-        case Err(spike_alloc.RegistrationError.UnsupportedContext(original)):
+        case Err(storage_api.RegistrationError.UnsupportedContext(original)):
             drop(original)
             Err(AllocError.OutOfMemory)
 
 # Give concurrent grants distinguishable extents. The runner checks uniqueness
 # while live, before counting a release. No address or header is exposed.
 pub class SpikeTrace:
-    parent: spike_alloc.Allocator
+    parent: storage_api.Allocator
     label: str
     fail_at: i64
     calls: i64
 
-    pub def allocate(self: &mut SpikeTrace, request: &spike_alloc.Layout) -> Result[spike_alloc.ByteBlock, AllocError]:
+    pub def allocate(self: &mut SpikeTrace, request: &storage_api.Layout) -> Result[storage_api.ByteBlock, AllocError]:
         if self.calls == i64.MAX or request.size() > i64.MAX - 128:
             return Err(AllocError.CapacityOverflow)
         unchecked:
@@ -85,12 +55,12 @@ pub class SpikeTrace:
             return Err(AllocError.OutOfMemory)
         size = unchecked:
             (request.size() // 64 + 1) * 64 + self.calls % 64
-        layout = spike_alloc.layout(size, request.alignment()).unwrap()
+        layout = storage_api.layout(size, request.alignment()).unwrap()
         block = self.parent.block(&layout)?
         print("grant", self.label, self.calls, request.size(), block.len()).unwrap()
         Ok(block)
 
-    pub def release(self: &mut SpikeTrace, block: spike_alloc.ByteBlock) -> ():
+    pub def release(self: &mut SpikeTrace, block: storage_api.ByteBlock) -> ():
         print("free", self.label, block.len()).unwrap()
         drop(block)
 
@@ -99,29 +69,29 @@ pub class SpikeTrace:
             case _:
                 pass
 
-def spike_trace(parent: &spike_alloc.Allocator, label: str, fail_at: i64) -> Result[spike_alloc.Allocator, AllocError]:
+def spike_trace(parent: &storage_api.Allocator, label: str, fail_at: i64) -> Result[storage_api.Allocator, AllocError]:
     # Registration failure also drops the trace state. Give the harness
     # an opening event even if this provider never makes its first grant.
     print("create", label).unwrap()
-    match spike_alloc.allocator(parent, SpikeTrace(parent.share(), label, fail_at, 0)):
+    match storage_api.allocator(parent, SpikeTrace(parent.share(), label, fail_at, 0)):
         case Ok(arena):
             Ok(arena)
-        case Err(spike_alloc.RegistrationError.Allocation(original, error)):
+        case Err(storage_api.RegistrationError.Allocation(original, error)):
             drop(original)
             Err(error)
-        case Err(spike_alloc.RegistrationError.UnsupportedContext(original)):
+        case Err(storage_api.RegistrationError.UnsupportedContext(original)):
             drop(original)
             Err(AllocError.OutOfMemory)
 
 # Serialization stack certification requires a direct system bootstrap, a
 # finite callback and plain provider fields. No parent handle or custom drop.
 pub class SpikeSpare:
-    blocks: list[spike_alloc.ByteBlock]
+    blocks: list[storage_api.ByteBlock]
     label: i64
     fail_at: i64
     calls: i64
 
-    pub def allocate(self: &mut SpikeSpare, request: &spike_alloc.Layout) -> Result[spike_alloc.ByteBlock, AllocError]:
+    pub def allocate(self: &mut SpikeSpare, request: &storage_api.Layout) -> Result[storage_api.ByteBlock, AllocError]:
         if self.calls == i64.MAX:
             return Err(AllocError.CapacityOverflow)
         unchecked:
@@ -132,29 +102,29 @@ pub class SpikeSpare:
         print(self.label).unwrap()
         self.blocks.pop().ok_or(AllocError.OutOfMemory)
 
-    pub def release(self: &mut SpikeSpare, block: spike_alloc.ByteBlock) -> ():
+    pub def release(self: &mut SpikeSpare, block: storage_api.ByteBlock) -> ():
         unchecked:
             print(-self.label).unwrap()
         drop(block)
 
-def spike_spare_block(layout: &spike_alloc.Layout) -> Result[spike_alloc.ByteBlock, AllocError]:
-    spike_alloc.system().block(layout)
+def spike_spare_block(layout: &storage_api.Layout) -> Result[storage_api.ByteBlock, AllocError]:
+    storage_api.system().block(layout)
 
-def spike_register(state: SpikeSpare) -> Result[spike_alloc.Allocator, spike_alloc.RegistrationError[SpikeSpare]]:
-    spike_alloc.allocator(&spike_alloc.system(), state)
+def spike_register(state: SpikeSpare) -> Result[storage_api.Allocator, storage_api.RegistrationError[SpikeSpare]]:
+    storage_api.allocator(&storage_api.system(), state)
 
-def spike_spare(label: i64, fail_at: i64) -> Result[spike_alloc.Allocator, AllocError]:
-    mut blocks = list[spike_alloc.ByteBlock].with_capacity(32)?
+def spike_spare(label: i64, fail_at: i64) -> Result[storage_api.Allocator, AllocError]:
+    mut blocks = list[storage_api.ByteBlock].with_capacity(32)?
     for i in range(32):
         size = unchecked:
             4096 + i
-        blocks.append(spike_spare_block(&spike_alloc.layout(size, 64).unwrap())?)?
+        blocks.append(spike_spare_block(&storage_api.layout(size, 64).unwrap())?)?
     match spike_register(SpikeSpare(blocks, label, fail_at, 0)):
         case Ok(arena):
             Ok(arena)
-        case Err(spike_alloc.RegistrationError.Allocation(original, error)):
+        case Err(storage_api.RegistrationError.Allocation(original, error)):
             drop(original)
             Err(error)
-        case Err(spike_alloc.RegistrationError.UnsupportedContext(original)):
+        case Err(storage_api.RegistrationError.UnsupportedContext(original)):
             drop(original)
             Err(AllocError.OutOfMemory)

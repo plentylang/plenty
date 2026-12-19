@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 
 pub(super) mod harness;
 pub(crate) mod inputs;
-#[cfg(feature = "scoped-alloc-spike")]
-#[path = "../../experiments/scoped-allocators/loader.rs"]
 pub(super) mod scoped;
 
 /// Toolchain sources have stable identities and never participate in filesystem
@@ -444,6 +442,8 @@ struct Module {
     /// `include_str`/`include_bytes` constants whose file the loader has not
     /// read yet.
     embeds: Vec<Embed>,
+    /// Skip the call graph scan for ordinary modules with no selection names.
+    mentions_selection: bool,
     /// Whether the module has slice syntax.
     slices: bool,
     /// See `Parser::byte_methods`.
@@ -756,7 +756,13 @@ fn parse_buffered(
         // syntax error, as it is when all the tokens are lexed first.
         lexer.rest().map_err(located)?;
     }
-    parsed.map(Some)
+    parsed.map(|(mut module, at)| {
+        module.mentions_selection = !module.name.starts_with("std.")
+            && ["use", "system", "current"]
+                .iter()
+                .any(|name| source.contains(name));
+        Some((module, at))
+    })
 }
 
 fn parse_items(
@@ -1264,31 +1270,10 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
         namespaces: Default::default(),
     };
     let entry = loader.standard_imports(&module)?;
-    loader
-        .decimal_literals(Some(&module))
-        .map_err(|e| at.error(e))?;
-    loader
-        .merge_support(Some(&module))
-        .map_err(|e| at.error(e))?;
-    loader.slice_bytes(Some(&module)).map_err(|e| at.error(e))?;
-    let standard_sources: Vec<Arc<str>> = loader
-        .loaded
-        .keys()
-        .map(|source| source.path().to_string_lossy().into_owned().into())
-        .collect();
-    let mut modules = std::mem::take(&mut loader.modules);
-    let mut dependencies = std::mem::take(&mut loader.dependencies);
-    modules.push(module);
-    dependencies.push(entry);
-    let mut result = resolve(
-        modules,
-        dependencies,
-        at,
-        Resolution::normal(true),
-        &|_, import| loader.module_import_error(import, 0),
-    )?;
-    result.standard_sources.extend(standard_sources);
-    Ok(result)
+    loader.modules.push(module);
+    loader.dependencies.push(entry);
+    loader.owners.push(0);
+    scoped::resolve(loader, at, true, false, true)
 }
 
 pub(super) fn generated_interface(source: &str) -> Result<Resolved> {
@@ -1468,7 +1453,7 @@ fn namespace(root: &Path, directory: &Path) -> Namespace {
     Namespace::Absent
 }
 
-struct Loader {
+pub(super) struct Loader {
     packages: Vec<crate::project::SourcePackage>,
     active: Vec<ModuleSource>,
     loaded: HashMap<ModuleSource, usize>,
@@ -1908,10 +1893,10 @@ pub(super) fn load_graph_with(
     script: bool,
 ) -> Result<Resolved> {
     let (loader, at) = read_graph(path, graph, appendix, script)?;
-    resolve_graph(loader, at, Resolution::normal(require_main))
+    scoped::resolve(loader, at, require_main, false, true)
 }
 
-fn read_graph(
+pub(super) fn read_graph(
     path: &Path,
     graph: &crate::project::SourceGraph,
     appendix: Option<&str>,
@@ -1948,7 +1933,6 @@ fn read_graph(
 
 struct Resolution {
     require_main: bool,
-    #[cfg(feature = "scoped-alloc-spike")]
     local_uses: Option<Arc<scoped::CollectLocals>>,
 }
 
@@ -1956,7 +1940,6 @@ impl Resolution {
     fn normal(require_main: bool) -> Self {
         Self {
             require_main,
-            #[cfg(feature = "scoped-alloc-spike")]
             local_uses: None,
         }
     }
@@ -1988,7 +1971,7 @@ fn resolve_graph(mut loader: Loader, at: Token, options: Resolution) -> Result<R
         })
         .collect();
     result.source_paths.sort();
-    result.source_root = Some(loader.packages[0].root.clone());
+    result.source_root = loader.packages.first().map(|p| p.root.clone());
     Ok(result)
 }
 
@@ -2227,7 +2210,6 @@ struct Scope {
     aliases: Arc<HashMap<String, (Pos, TypeRef)>>,
     captures: HashSet<String>,
     uncaptured: HashSet<String>,
-    #[cfg(feature = "scoped-alloc-spike")]
     local_uses: Option<Arc<scoped::CollectLocals>>,
     module: String,
     // Module-wide tables are shared: every function, class, and closure gets
@@ -2955,17 +2937,15 @@ impl Scope {
             return Ok(());
         }
         let builtin_call = matches!(&e.kind, Expression::Call(name, _) | Expression::GenericCall(name, _, _) if SHADOWABLE_BUILTINS.contains(&name.as_str()));
-        // The scoped experiment rewrites function values and direct
+        // Allocator selection rewrites function values and direct
         // calls before lowering. Retain the binding decision made here.
-        #[cfg(feature = "scoped-alloc-spike")]
         if let Some(uses) = &self.local_uses
             && let Expression::Name(name) | Expression::Call(name, _) = &e.kind
             && locals.contains_key(name)
         {
             uses.record(e);
         }
-        #[cfg(feature = "scoped-alloc-spike")]
-        let scoped_call = self.local_uses.is_some() && matches!(e.kind, Expression::Call(..));
+        let scoped_call = matches!(e.kind, Expression::Call(..));
         match &mut e.kind {
             Expression::Name(n)
             | Expression::Call(n, _)
@@ -2986,8 +2966,10 @@ impl Scope {
                         return Err(e.at.error(message));
                     }
                     let module = self.module.as_str();
-                    #[cfg(feature = "scoped-alloc-spike")]
-                    let module = if scoped_call && super::scoped_alloc::primitive(n) {
+                    let module = if scoped_call
+                        && self.local_uses.as_ref().is_some_and(|uses| {
+                            super::scoped_alloc::primitive(n, uses.experimental)
+                        }) {
                         super::scoped_alloc::PRIMITIVES
                     } else {
                         module
@@ -3646,7 +3628,6 @@ fn resolve(
             aliases: Arc::default(),
             captures: HashSet::default(),
             uncaptured: HashSet::default(),
-            #[cfg(feature = "scoped-alloc-spike")]
             local_uses: options.local_uses.clone(),
             type_params: Vec::new(),
             associated_parameters: Vec::new(),

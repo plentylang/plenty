@@ -19,7 +19,7 @@ resolver = "2"
 runtime-checks = []
 # Developer-only checked-IR Rust emitter; not part of the normal compiler CLI.
 rust-source-spike = []
-# Developer-only scoped allocator investigation. No change to the Plenty CLI.
+# Experimental scratch scopes, promotion and example providers.
 scoped-alloc-spike = []
 # Opt-in compiler phase profile (issue #150); see book/src/development/profiling.md.
 profile = ["dep:hotpath", "hotpath/hotpath"]

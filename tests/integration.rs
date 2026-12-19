@@ -21,6 +21,7 @@ mod test_actor_effects;
 
 #[path = "test_alloc_pool_budget.rs"]
 mod test_alloc_pool_budget;
+mod test_allocator_selection;
 #[cfg(feature = "scoped-alloc-spike")]
 mod test_scoped_alloc;
 

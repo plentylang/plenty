@@ -335,6 +335,11 @@ unscheduled under B22's investigation gates.
 
 ## B13 — explicit allocator implementation sequence
 
+Extend [scoped selection](design/stdlib/alloc.md#scoped-selection) to
+the remaining unsupported calls. Verify futures, channels and boxed
+callbacks before migrating clients and retiring redundant constructors.
+Review scratch reclamation separately.
+
 Public [`std.alloc`](design/stdlib/alloc.md) delivers system and compiled
 custom-provider handles, safe byte blocks, selected builtin owners (boxes,
 lists, dicts, sets), slices, copies and selected text/byte/formatting helpers

@@ -260,7 +260,6 @@ fn cell_moves_inline_result_before_releasing_storage() {
             output: &RANGE,
             entry: square,
             shared: std::ptr::null(),
-            #[cfg(feature = "scoped-alloc-spike")]
             selection: crate::allocator::Allocator::system(),
             data: job.add(1).cast(),
             words,
@@ -292,7 +291,6 @@ fn timed_wait_preserves_pending_cancelled_and_completed_futures() {
             output: &NUMBER,
             entry: square,
             shared: std::ptr::null(),
-            #[cfg(feature = "scoped-alloc-spike")]
             selection: crate::allocator::Allocator::system(),
             data: job.add(1).cast(),
             words,
@@ -318,7 +316,6 @@ fn timed_wait_preserves_pending_cancelled_and_completed_futures() {
             output: &NUMBER,
             entry: square,
             shared: std::ptr::null(),
-            #[cfg(feature = "scoped-alloc-spike")]
             selection: crate::allocator::Allocator::system(),
             data: job.add(1).cast(),
             words,

@@ -16,7 +16,6 @@ impl Lower<'_> {
         let shared = Ty::Ref(Arc::new(storage.clone()), false);
         let exclusive = Ty::Ref(Arc::new(storage.clone()), true);
         let (opcode, mut inputs, output, descriptor) = match name {
-            #[cfg(feature = "scoped-alloc-spike")]
             "$scoped.read" => {
                 let owner = self.sigs["$scoped.current"].outputs[0].clone();
                 (
@@ -26,9 +25,7 @@ impl Lower<'_> {
                     None,
                 )
             }
-            #[cfg(feature = "scoped-alloc-spike")]
             "$scoped.restore" => (code::ALLOCATOR_RESTORE, vec![handle], None, None),
-            #[cfg(feature = "scoped-alloc-spike")]
             "$scoped.enter" => (
                 code::ALLOCATOR_ENTER,
                 vec![handle.clone()],
@@ -421,8 +418,10 @@ impl Lower<'_> {
             return Err(at.error(format!("`{name}` requires {} arguments", inputs.len())));
         }
         for (index, (arg, expected)) in args.iter().zip(&mut inputs).enumerate() {
+            let lend_parent = opcode == code::ALLOCATOR_ENTER;
             #[cfg(feature = "scoped-alloc-spike")]
-            if matches!(opcode, code::ALLOCATOR_SCRATCH | code::ALLOCATOR_ENTER) && index == 0 {
+            let lend_parent = lend_parent || opcode == code::ALLOCATOR_SCRATCH;
+            if lend_parent && index == 0 {
                 // The enclosing selection can own or borrow its handle.
                 // Both lend the parent for the duration of this call.
                 let (ty, loan) = self.call_borrow(arg, false, None, ops)?;
@@ -468,7 +467,6 @@ impl Lower<'_> {
                 outputs: output.iter().cloned().collect(),
             }),
         });
-        #[cfg(feature = "scoped-alloc-spike")]
         if opcode == code::ALLOCATOR_READ {
             // The read produces a local reference target. Its loan is
             // rooted in this frame, never in the callback's arguments.

@@ -58,20 +58,17 @@ impl SelectedLists {
         let descriptor = crate::foreign::allocator_descriptor(op);
         match (opcode, descriptor) {
             #[cfg(feature = "scoped-alloc-spike")]
+            (ALLOCATOR_PROMOTE, Some(ty)) => self.copied(ty),
             (
-                ALLOCATOR_PROMOTE
-                | ALLOCATOR_ENCODE_UTF8
+                ALLOCATOR_ENCODE_UTF8
                 | ALLOCATOR_PATH_JOIN
                 | ALLOCATOR_PATH_LEXICAL
                 | ALLOCATOR_PATH_COMPONENTS,
                 Some(ty),
             ) => self.copied(ty),
             (code, _) if allocator_bytes_slice(code) => {}
-            #[cfg(feature = "scoped-alloc-spike")]
             (code, _) if allocator_sqlite_handle(code) => {}
-            #[cfg(feature = "scoped-alloc-spike")]
             (ALLOCATOR_READ | ALLOCATOR_ENTER | ALLOCATOR_RESTORE, _) => {}
-            #[cfg(feature = "scoped-alloc-spike")]
             (ALLOCATOR_LIST_RANGE, Some(list @ Ty::List(_))) => {
                 self.types.insert(list.clone());
             }

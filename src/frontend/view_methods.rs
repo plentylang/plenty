@@ -292,7 +292,6 @@ impl Lower<'_> {
                 "copying a view of {element} copies each element, and {reason}; borrow the elements instead, or build a list from explicit copies"
             )));
         }
-        #[cfg(feature = "scoped-alloc-spike")]
         if let Some(selected) = self.scoped_view_copy(view, at) {
             return self.value(&selected, ops);
         }

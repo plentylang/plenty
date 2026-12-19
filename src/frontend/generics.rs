@@ -1626,7 +1626,6 @@ impl Lower<'_> {
         const SORT: &str = "__plenty_class_std.alloc.Allocator.sort_stable_by_key";
         const CACHED: &str = "__plenty_class_std.alloc.Allocator.sort_by_cached_key";
         let is_sort = |method: &str| {
-            #[cfg(feature = "scoped-alloc-spike")]
             let method = method.trim_end_matches("$selected");
             matches!(method, SORT | CACHED)
         };

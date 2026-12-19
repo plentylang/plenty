@@ -120,6 +120,11 @@ and generators that borrow through a scope.
 
 ## B13 — explicit allocator experiments
 
+[Scoped selection](../design/stdlib/alloc.md#scoped-selection) lets callers
+choose a provider for ordinary helpers and workers. A collection retains
+its storage when it leaves the block. The [budget lesson](../tutorial/04-collections/budgets-and-pools.md)
+shows how to reuse the same helper across calls.
+
 Read-only sequence inputs across 25 standard modules accept `&[T]`, including
 [`Allocator.slice`](../design/stdlib/alloc.md), statistics and dataframe
 constructors. This lets callers borrow subranges and fixed-capacity storage.

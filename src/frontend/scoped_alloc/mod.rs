@@ -1,4 +1,4 @@
-//! Opt-in scoped defaults and isolated scratch blocks for issue #1109.
+//! Resolve allocator selection before generic specialization.
 use super::*;
 
 use modules::scoped::LocalUses;
@@ -6,8 +6,12 @@ use modules::scoped::LocalUses;
 mod native;
 mod plan;
 mod rewrite;
+pub(super) use rewrite::check_binding;
+#[cfg(feature = "scoped-alloc-spike")]
+#[path = "../../../experiments/scoped-allocators/scratch.rs"]
 pub(super) mod scratch;
 
+#[cfg(feature = "scoped-alloc-spike")]
 pub(super) fn load(
     path: &std::path::Path,
     graph: Option<&crate::project::SourceGraph>,
@@ -20,10 +24,15 @@ pub(super) fn load(
         single = modules::file_graph(path, None)?.1;
         &single
     };
-    let (mut program, locals) = modules::scoped::load(path, graph)?;
-    let Some(locals) = locals else {
-        return Ok(program);
-    };
+    let (loader, at) = modules::read_graph(path, graph, None, false)?;
+    modules::scoped::resolve(loader, at, true, true, specialize)
+}
+
+pub(super) fn select(
+    mut program: modules::Resolved,
+    locals: LocalUses,
+    specialize: bool,
+) -> Result<modules::Resolved> {
     let mut plan = plan::analyze(&mut program, locals)?;
     if !specialize {
         plan.ordinary.retain(|name| plan.addresses.contains(name));
@@ -34,11 +43,9 @@ pub(super) fn load(
 
 pub(super) const DISPATCH: &str = "$scoped.dispatch";
 
-pub(super) fn reserved(name: &str) -> bool {
-    matches!(
-        name,
-        "spike_current" | "spike_promote" | "SpikeSelection" | DISPATCH
-    ) || example_provider(name).is_some()
+pub(super) fn reserved(name: &str, experimental: bool) -> bool {
+    matches!(name, "$scoped.current" | "$scoped.selection" | DISPATCH)
+        || experimental && (name == "spike_promote" || example_provider(name).is_some())
 }
 
 pub(super) fn source_name(name: &str) -> &str {
@@ -47,7 +54,10 @@ pub(super) fn source_name(name: &str) -> &str {
 
 pub(super) const PRIMITIVES: &str = "$allocator";
 
-pub(super) fn primitive(name: &str) -> bool {
+pub(super) fn primitive(name: &str, experimental: bool) -> bool {
+    if !experimental {
+        return matches!(name, "use" | "system" | "current");
+    }
     matches!(
         name,
         "bump"
@@ -64,11 +74,16 @@ pub(super) fn primitive(name: &str) -> bool {
 
 // Before resolution, look for potential uses to decide whether to load
 // the prelude. Only the resolver can identify an unbound call.
-pub(super) fn needs_support(f: &mut Function, bound: impl Fn(&str) -> bool) -> bool {
-    rewrite::routes(f, &mut HashSet::default(), &LocalUses::default())
-        .calls
-        .iter()
-        .any(|(name, _)| primitive(name) && !bound(name))
+pub(super) fn needs_support(
+    f: &mut Function,
+    experimental: bool,
+    bound: impl Fn(&str) -> bool,
+) -> bool {
+    let routes = rewrite::routes(f, &mut HashSet::default(), &LocalUses::default());
+    std::iter::once(&routes)
+        .chain(routes.anonymous.iter().map(|(_, r)| r))
+        .flat_map(|r| &r.calls)
+        .any(|(name, _)| primitive(name, experimental) && !bound(name))
 }
 
 fn example_provider(name: &str) -> Option<&'static str> {
@@ -94,7 +109,7 @@ fn arena_arity(name: &str) -> Option<usize> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "scoped-alloc-spike"))]
 mod tests {
     use super::*;
 
@@ -124,8 +139,8 @@ def main() -> Result[(), AllocError]:
             )
             .unwrap();
             let program = load(&path, None, true).unwrap();
-            assert!(!program.functions.iter().any(|f| reserved(&f.name)));
-            assert!(!program.classes.iter().any(|c| reserved(&c.name)));
+            assert!(!program.functions.iter().any(|f| reserved(&f.name, true)));
+            assert!(!program.classes.iter().any(|c| reserved(&c.name, true)));
         }
     }
 
@@ -216,18 +231,7 @@ def main() -> Result[(), AllocError]:
         let path = dir.path().join("main.arena");
         std::fs::write(&path, source).unwrap();
         let (_, graph) = modules::file_graph(&path, None).unwrap();
-        let (mut program, locals) = modules::scoped::load(&path, &graph).unwrap();
-        let plan = plan::analyze(&mut program, locals.unwrap()).unwrap();
-        assert_eq!(
-            plan.selected,
-            HashSet::from_iter([
-                "build".into(),
-                "middle".into(),
-                "alternate".into(),
-                "temporary".into()
-            ])
-        );
-        rewrite::program(&mut program, &plan);
+        let program = load(&path, Some(&graph), true).unwrap();
         for (name, count) in [
             ("main", 0),
             ("local", 0),

@@ -75,8 +75,6 @@ mod quantities;
 mod references;
 mod retained_allocator;
 mod retention;
-#[cfg(feature = "scoped-alloc-spike")]
-#[path = "../experiments/scoped-allocators/mod.rs"]
 mod scoped_alloc;
 mod serial;
 mod serial_derive;
@@ -2133,7 +2131,6 @@ impl Lower<'_> {
                 Some(self.function_value(&symbol, &e.at, ops)?)
             }
             Expression::GenericCall(name, types, args) => {
-                #[cfg(feature = "scoped-alloc-spike")]
                 if matches!(
                     name.as_str(),
                     "$scoped.rebuild"
@@ -4837,6 +4834,7 @@ impl Lower<'_> {
                             return Err(error);
                         }
                     };
+                    scoped_alloc::check_binding(name, &ty, &stmt.at)?;
                     let diagnostic_origin = annotation
                         .as_ref()
                         .map(provenance::Origin::written)

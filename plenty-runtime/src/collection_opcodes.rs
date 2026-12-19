@@ -70,55 +70,34 @@ pub const ALLOCATOR_TEXT_QUOTE: i64 = 680;
 /// Consume dictionary values into a selected list; descriptor is list[V].
 pub const ALLOCATOR_INTO_VALUES: i64 = 681;
 /// Same reservation and transfer as ALLOCATOR_INTO_VALUES for the key column.
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_INTO_KEYS: i64 = 2700;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_ENCODE_UTF8: i64 = 2701;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_DECODE_UTF8: i64 = 2702;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_PATH_JOIN: i64 = 2703;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_PATH_LEXICAL: i64 = 2704;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_PATH_COMPONENTS: i64 = 2705;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_PATH_DISPLAY: i64 = 2706;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_CLIST_NEW: i64 = 2707;
 /// Private scratch owner. Only the isolated block lowering emits this.
 #[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_SCRATCH: i64 = 2708;
 /// Two string words, as distinct from the ranges in ALLOCATOR_TEXT_CONCAT.
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_STRING_PAIR: i64 = 2709;
 /// Allocator, source list, start and stop. An owned temporary transfers affine elements.
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_LIST_RANGE: i64 = 2710;
 /// Selected bracket bounds with a string or byte-storage word instead of a view.
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_STRING_SLICE: i64 = 2711;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_BUFFER_SLICE: i64 = 2712;
 /// Result[Option[str], AllocError] from a borrowed packed byte view.
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_BYTE_VIEW_TEXT: i64 = 2713;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_SQLITE_PREPARE: i64 = 2714;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_SQLITE_OPEN: i64 = 2715;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_SQLITE_BEGIN: i64 = 2716;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_SQLITE_MESSAGE: i64 = 2717;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_READ: i64 = 2718;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_ENTER: i64 = 2719;
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_RESTORE: i64 = 2720;
 
-#[cfg(feature = "scoped-alloc-spike")]
 pub const fn allocator_sqlite_handle(code: i64) -> bool {
     matches!(
         code,
@@ -127,7 +106,6 @@ pub const fn allocator_sqlite_handle(code: i64) -> bool {
 }
 
 pub const fn allocator_bytes_slice(op: i64) -> bool {
-    #[cfg(feature = "scoped-alloc-spike")]
     if op == ALLOCATOR_BUFFER_SLICE {
         return true;
     }
@@ -135,7 +113,6 @@ pub const fn allocator_bytes_slice(op: i64) -> bool {
 }
 
 pub const fn allocator_text_slice(op: i64) -> bool {
-    #[cfg(feature = "scoped-alloc-spike")]
     if op == ALLOCATOR_STRING_SLICE {
         return true;
     }
@@ -150,7 +127,6 @@ pub const fn allocator_slice(op: i64) -> bool {
 }
 
 pub const fn allocator_clist(op: i64) -> bool {
-    #[cfg(feature = "scoped-alloc-spike")]
     if op == ALLOCATOR_CLIST_NEW {
         return true;
     }
@@ -158,7 +134,6 @@ pub const fn allocator_clist(op: i64) -> bool {
 }
 
 pub const fn allocator_snapshot(op: i64) -> bool {
-    #[cfg(feature = "scoped-alloc-spike")]
     if op == ALLOCATOR_INTO_KEYS {
         return true;
     }
@@ -285,7 +260,6 @@ pub const LIST_GET_REF: i64 = 606;
 /// original opcode still defines its result metadata, errors and native arity.
 pub const TEXT_RANGE_BASE: i64 = 1000;
 /// A checked text range operation with a leading allocator handle.
-#[cfg(feature = "scoped-alloc-spike")]
 pub const SCOPED_TEXT_BASE: i64 = 2000;
 
 /// Initialized prefix of the three input slots preceding the result.
@@ -297,11 +271,8 @@ pub const fn fixed_operand_count(op: i64) -> usize {
         121 | ALLOCATOR_SYSTEM => 0,
         119 | 120 | 137 | ADAPTED_BOX_TAKE | ALLOCATOR_SHARE | ALLOCATOR_RELEASE => 1,
         128 | ALLOCATOR_LIST | ALLOCATOR_BOX | ALLOCATOR_DICT_SET => 2,
-        #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_READ => 0,
-        #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_SQLITE_MESSAGE | ALLOCATOR_ENTER | ALLOCATOR_RESTORE => 1,
-        #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_BYTE_VIEW_TEXT => 2,
         _ => 3,
     }
@@ -320,10 +291,8 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         return scratch_operand_count(op - TEXT_RANGE_BASE);
     }
     match op {
-        #[cfg(feature = "scoped-alloc-spike")]
         // slice, replace and UTF-8 byte ranges take three ordinary inputs.
         n if n >= SCOPED_TEXT_BASE && matches!(n - SCOPED_TEXT_BASE, 46 | 47 | 363) => 1,
-        #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_LIST_RANGE | ALLOCATOR_SQLITE_OPEN => 1,
         // Float formatting; datagram receive.
         281 | 417 => 2,

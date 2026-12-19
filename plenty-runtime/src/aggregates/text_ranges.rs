@@ -214,9 +214,7 @@ pub(super) unsafe fn call(
             135 | 136 => {
                 fallible(strings::try_case_range(source, op == 136, allocator).map(|t| t as u128))
             }
-            #[cfg(feature = "scoped-alloc-spike")]
             363 => fallible(copy(crate::regex::text_range(source, b, c)).map(|t| t as u128)),
-            #[cfg(feature = "scoped-alloc-spike")]
             crate::collection_opcodes::TEXT_VIEW_COPY => fallible(copy(source).map(|t| t as u128)),
             TEXT_SLICE => {
                 let positions = super::slice_positions(

@@ -1045,7 +1045,6 @@ impl Lower<'_> {
             }
         };
         let symbol = crate::record::method(&class.name, "_copy");
-        #[cfg(feature = "scoped-alloc-spike")]
         {
             let mut target = symbol.clone();
             if let Some(mut args) = self.scoped_method_args(&mut target, at, &[]) {

@@ -6,6 +6,52 @@ Each retains the selected allocator for its own storage, so growth and cleanup
 do not require the caller to keep the allocator handle. This is not comprehensive allocation control; see the
 [remaining B13 scope](../../backlog.md#b13-explicit-allocator-implementation-sequence).
 
+## Scoped selection
+
+Use `with use(&provider):` to choose a default for fresh storage in a block
+and its helpers. The initial default is the system allocator. Nested blocks
+restore the previous choice on fallthrough, `return`, `?`, `break` and
+`continue`. Neither manager accepts an `as` binding.
+
+```plenty
+import std.alloc as alloc
+
+def build() -> Result[list[i64], AllocError]:
+    [1, 2, 3]
+
+def main() -> Result[(), AllocError | IoError]:
+    with use(alloc.budget(&alloc.system(), 0)?):
+        print(build().is_err())?
+        with system():
+            print(build().is_ok())?
+        print(build().is_err())?
+    Ok(())
+```
+
+```output
+True
+True
+True
+```
+
+`with system():` temporarily selects system storage. `alloc.system()`
+returns a system handle and `current()` shares the active handle.
+Passing a newly created provider to `use` releases the scope's handle
+at exit. A returned list keeps its own handle for growth and cleanup.
+Its elements may each own storage from other providers. Ordinary drops
+and custom destructors run as usual.
+
+Synchronous calls, including callbacks, use the selection at the call.
+A generator keeps the selection from creation. A spawned worker or
+accepted pool job takes the selection at launch or submission.
+
+Selection covers ordinary operations such as list literals, comprehensions
+and text repetition. Explicit destination choices take precedence.
+A budget limits requests made through that provider. It cannot cap all
+memory used by a program. Some native operations and combinations with
+custom storage, implicit method hooks or foreign declarations are
+unsupported. See the [coverage notes](../../proposals/scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider).
+
 ## Choose storage for a task
 
 Start with the ordinary operation. You don't need an allocator argument to

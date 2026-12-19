@@ -309,6 +309,12 @@ single-place assignment, or a `return`. With `text = with open(path)? as file:`,
 the body can end in `file.read()?` and the owned text is available after the
 file closes. See [conditional values](../language/04-expressions/branches.md#an-if-as-a-statements-value)
 and [resource scopes](../language/08-errors/03-resource-scopes.md).
+
+Use `with use(&provider):` to select a default allocator for a block and
+its helpers. `with system():` selects system storage and `current()` shares
+the active handle. [Scoped selection](../stdlib/alloc.md#scoped-selection)
+ends when the block exits. Returned collections keep their storage.
+
 A suite's final expression is its value, so `return` is only needed for early
 exits. An ordinary condition requires `bool`. A loop written
 `while pattern = expression:` tests the pattern on each evaluation and ends

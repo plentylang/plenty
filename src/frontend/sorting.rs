@@ -169,7 +169,6 @@ impl Lower<'_> {
             }
         };
         let mut operands = vec![receiver, args[0].clone(), descending];
-        #[cfg(feature = "scoped-alloc-spike")]
         if stable
             && workspace.is_none()
             && let Some(policy) = self.scoped_policy(at)
@@ -355,7 +354,6 @@ impl Lower<'_> {
                         ))
                     })
             };
-        #[cfg(feature = "scoped-alloc-spike")]
         if let Some(policy) = self.scoped_policy(at) {
             return call(
                 self,

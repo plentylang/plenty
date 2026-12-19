@@ -95,10 +95,8 @@ impl Callbacks {
                         .any(|&code| crate::foreign::may_select_text(code))
             }
             Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || self.row_bytes,
-            #[cfg(feature = "scoped-alloc-spike")]
             Ty::SqliteHandle => self.producers.iter().copied().any(allocator_sqlite_handle),
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),
-            #[cfg(feature = "scoped-alloc-spike")]
             Ty::Shared(_) => has(ALLOCATOR_BOX),
             Ty::List(_) => self.lists.contains(ty),
             Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
@@ -134,7 +132,6 @@ impl Callbacks {
                 pending.extend(names.iter().cloned());
             }
             if let Some(code) = crate::foreign::allocator_opcode(op) {
-                #[cfg(feature = "scoped-alloc-spike")]
                 if matches!(op, Op::Collection(C::Selected(_))) {
                     alloc = true;
                     release = true;

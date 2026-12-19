@@ -884,7 +884,6 @@ impl Lowerer<'_, '_> {
 
     /// Adapt the ordinary inputs after type checking. Keep the originals in
     /// source order for cleanup, including any owner behind a temporary view.
-    #[cfg(feature = "scoped-alloc-spike")]
     fn selected_arguments(
         &mut self,
         selected: &crate::collection::Selected,
@@ -1594,13 +1593,10 @@ impl Lowerer<'_, '_> {
             self.stack.push((result, output));
             return Ok(());
         }
-        #[cfg(feature = "scoped-alloc-spike")]
         let native = match operation {
             CollectionOp::Selected(selected) => &selected.original,
             other => other,
         };
-        #[cfg(not(feature = "scoped-alloc-spike"))]
-        let native = operation;
         let key_set = match native {
             CollectionOp::KeySetAlgebra(op) => Some(Ty::Set(Arc::new(op.left.element().unwrap()))),
             CollectionOp::KeyViewToSet(t) => Some(Ty::Set(Arc::new(t.element().unwrap()))),
@@ -1680,7 +1676,6 @@ impl Lowerer<'_, '_> {
                 arguments[i] = self.read_reference(values[i]);
             }
         }
-        #[cfg(feature = "scoped-alloc-spike")]
         let descriptor = if let CollectionOp::Selected(selected) = operation {
             self.selected_arguments(selected, &mut arguments);
             selected.descriptor.as_ref().or(descriptor)
