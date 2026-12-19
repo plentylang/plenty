@@ -43,6 +43,11 @@ def main() -> Result[(), IoError | AllocError | OverflowError[i64]]:
 # larger layout with individual cleanup, including in the shared driver.
 SIZES = {"parse": 8192, "words": 8192, "group": 16384, "rows": 65536, "readings": 32768}
 CASES = ("ordinary", "budget", "pool", "fresh", "reuse", "retained")
+# The public JSON parser has no explicit counterpart.
+PAIRED = ("words", "group", "rows", "readings")
+# These two ordinary jobs also rewrite the explicit loops as comprehensions.
+# Measure switching allocator syntax alone before changing iteration.
+LOOPS = ("rows", "readings")
 
 
 def inputs_for(job):
@@ -51,8 +56,38 @@ def inputs_for(job):
     return "", ""
 
 
+def kernel(job, explicit=False):
+    root = JOBS / "explicit" if explicit else JOBS
+    body = (root / (job + ".plenty")).read_text()
+    # Keep the controls usable as modules. Both generated programs
+    # and the refusal observer supply this import at the top level.
+    return body.removeprefix("import std.alloc as alloc\n\n") if explicit else body
+
+
+def loop_kernel(job):
+    source = kernel(job, explicit=True)
+    if job == "rows":
+        source = verify.changed(source, "direct(storage: &alloc.Allocator)", "job()")
+        source = verify.changed(source, "storage.list_with_capacity[(i64, i64)]",
+                                "list[(i64, i64)].with_capacity")
+        return verify.changed(source, "storage.empty_list[i64]()", "list[i64]()")
+    if job == "readings":
+        source = verify.changed(source, "direct(storage: &alloc.Allocator, ", "job(")
+        return verify.changed(source, "storage.empty_list[(i64, i64)]()", "list[(i64, i64)]()")
+    raise ValueError(job)
+
+
+def call(argument, provider=None):
+    if provider:
+        args = ", ".join(t for t in (provider, argument) if t)
+        return f"direct({args})"
+    return f"job({argument})"
+
+
 def program(job, case, count):
-    body = (JOBS / (job + ".plenty")).read_text()
+    explicit = case.startswith("explicit-")
+    body = loop_kernel(job) if case.startswith("loop-") else kernel(job, explicit)
+    case = case.removeprefix("explicit-").removeprefix("loop-")
     inputs, argument = inputs_for(job)
     imports = setup = scope = ""
     if case in ("budget", "pool"):
@@ -60,7 +95,8 @@ def program(job, case, count):
         provider = ("alloc.budget(&root, 131072)" if case == "budget"
                     else "alloc.pool(&root, 131072, 128)")
         setup = f"    root = alloc.system()\n    storage = {provider}?\n"
-        scope = "use(&storage)"
+        if not explicit:
+            scope = "use(&storage)"
     elif case == "fresh":
         scope = f"scratch({SIZES[job]})?"
     elif case in ("reuse", "retained"):
@@ -68,7 +104,7 @@ def program(job, case, count):
         setup = f"    with scratch_space({SIZES[job]})?:\n"
     elif case != "ordinary":
         raise ValueError(case)
-    invoke = f"job({argument})?"
+    invoke = call(argument, "&storage" if explicit else None) + "?"
     if scope:
         invoke = f"with {scope}:\n        {invoke}"
     loop = f"""for i in range({count}):
@@ -87,7 +123,7 @@ def fit(job, args, *, collection=False):
         code = FIT.format(inputs="", argument=batch_cost.WIDTH)
         limit = 131072
     else:
-        body = (JOBS / (job + ".plenty")).read_text()
+        body = kernel(job)
         inputs, argument = inputs_for(job)
         code, limit = FIT.format(inputs=inputs, argument=argument), SIZES[job]
     source.write_text(body + code)
@@ -107,13 +143,19 @@ def fit(job, args, *, collection=False):
 
 def build(job, args, count):
     commands = {}
-    for case in CASES:
+    cases = CASES
+    if args.explicit and job in PAIRED:
+        cases += ("explicit-budget", "explicit-pool")
+        if job in LOOPS:
+            cases += ("loop-ordinary", "loop-budget", "loop-pool", "loop-reuse")
+    for case in cases:
         path = WORK / f"{job}-{case}.plenty"
         path.write_text(program(job, case, count))
-        driver = [args.regular] if case == "ordinary" else [args.spike]
+        regular = case in ("ordinary", "loop-ordinary") or case.startswith("explicit-")
+        driver = [args.regular] if regular else [args.spike]
         if args.profile:
             driver.append("--no-strip")
-        if case == "ordinary":
+        if regular:
             driver.append("--compile")
         if case == "retained":
             driver.append("--retain-scratch")
@@ -166,6 +208,7 @@ def main():
     mode.add_argument("--collections", action="store_true",
                       help="find the first fitting capacity for batch_cost.py collections")
     parser.add_argument("--memcheck", action="store_true")
+    parser.add_argument("--explicit", action="store_true", help="compare selected jobs with the direct B13 APIs")
     parser.add_argument("--trace-slabs", action="store_true", help="also trace small-pool mappings with strace")
     args = parser.parse_args()
     if args.trace_slabs and not args.profile:
