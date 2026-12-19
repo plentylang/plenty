@@ -9,6 +9,7 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
     print(squares)?
     print({n: n * n for n in [2, 3]?}?)?
     print(len({n // 2 for n in range(8)}?))?
+    print([(x, y) for x in range(2) for y in range(2)]?)?
     print([x * 10 + y for x in range(3) for y in range(x)]?)?
     Ok(())
 ```
@@ -17,6 +18,7 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 [0, 4, 16, 36]
 {2: 4, 3: 9}
 4
+[(0, 0), (0, 1), (1, 0), (1, 1)]
 [10, 20, 21]
 ```
 
@@ -40,10 +42,15 @@ def main() -> Result[(), AllocError | IoError]:
 expected list[i64]
 ```
 
-A comprehension over a range or list with no `if` clause reserves its full
-length once; with a filter or another source it grows the output in place. The
-`?` handles allocation failure. A comprehension with one `for` clause compiles
-to the same loop as the equivalent [pipeline](../10-functions/pipelines.md).
+Plenty can reserve all four slots for the pairs above before the first
+iteration. Each of the two `range(2)` loops contributes a factor of two.
+In the last example `range(x)` depends on the outer loop, so the list
+grows as it goes. Filters can also change the result length.
+
+An unfiltered list comprehension over one range or list reserves its
+full length once. The `?` handles allocation failure. A comprehension with
+one `for` clause compiles to the same loop as the equivalent
+[pipeline](../10-functions/pipelines.md).
 
 ## Collect a snapshot with unpacking
 

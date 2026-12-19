@@ -2376,6 +2376,149 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
 }
 
 #[test]
+fn sqlite_handles_outlive_selection_and_finalize_before_returning_the_grant() {
+    let source = case("sqlite_handles");
+    let out = native(&source);
+    assert_eq!(native_with_cleanup(&source, false), out);
+    assert_eq!(out.matches("grant connect ").count(), 2);
+    assert_eq!(out.matches("grant failed ").count(), 2);
+    assert_eq!(out.matches("\nTrue\n").count(), 2);
+    assert!(out.contains("destroy failed\nfree begin "));
+    assert!(out.contains("destroy begin\ncreate prepare\n"));
+    assert!(out.contains("0 True\nfree prepare "));
+    assert!(out.contains("destroy prepare\nfree connect "));
+    assert!(out.contains("destroy connect\nA large maple tree\nfree text "));
+    assert!(out.ends_with("destroy text\n0\n"));
+}
+
+#[test]
+fn sqlite_callbacks_cannot_replace_the_callers_error_message() {
+    // Both provider callbacks run nested queries that fail on different
+    // tables. Refusing the error string itself preserves the code.
+    let out = native(
+        r#"
+import std.db.sqlite as sql
+import std.alloc as alloc
+
+pub class Nested:
+    root: alloc.Allocator
+    pub def allocate(self: &mut Nested, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        mut db = sql.memory(4096).unwrap()
+        drop(db.prepare("SELECT * FROM branches"))
+        self.root.block(request)
+    pub def release(self: &mut Nested, block: alloc.ByteBlock) -> ():
+        drop(block)
+        mut db = sql.memory(4096).unwrap()
+        drop(db.prepare("SELECT * FROM leaves"))
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    pool = alloc.allocator(&root, Nested(root.share())).unwrap()
+    mut db = sql.memory(4096)?
+    result = with use(&pool):
+        db.prepare("SELECT * FROM fruit")
+    match result:
+        case Err(sql.DbError.Sqlite(e)):
+            print(e.code, e.message)?
+        case _:
+            print("unexpected")?
+    for at in range(1, 3):
+        refusal = with use(trace("outer", at)?):
+            db.prepare("SELECT * FROM fruit")
+        match refusal:
+            case Err(sql.DbError.Sqlite(error)):
+                print(error.code, len(error.message))?
+            case Err(sql.DbError.Allocation(_)):
+                print("refused")?
+            case _:
+                print("unexpected")?
+    Ok(())
+"#,
+    );
+    assert!(out.starts_with("1 no such table: fruit\ncreate outer\n"));
+    assert!(out.contains("refuse outer 1\ndestroy outer\nrefused\n"));
+    assert!(out.ends_with("refuse outer 2\ndestroy outer\n1 0\n"));
+}
+
+#[test]
+fn a_worker_can_release_a_statement_or_the_connection_it_keeps_alive() {
+    let (definition, _) = include_str!("fixtures/sqlite_row_worker.plenty")
+        .split_once("@serial")
+        .unwrap();
+    let source = format!(
+        r#"{definition}
+def finish(stmt: sql.Statement) -> ():
+    print(stmt.column_count()).unwrap()
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    guard = Shared(Mutex(0)).unwrap()
+    pool = alloc.allocator(&root, Other(root.share(), guard.share())).unwrap()
+    mut db = sql.memory(4096)?
+    stmt = with use(&pool):
+        db.prepare("SELECT 1")?
+    drop(db)
+    drop(pool)
+    with spawn(finish, stmt).drop_job().unwrap() as task:
+        with guard.lock():
+            task.join()
+    Ok(())
+"#
+    );
+    let ordinary = source.replace("with use(&pool):\n        ", "");
+    assert_eq!(native(&ordinary), "1\n");
+    let connection = ordinary.replace("= sql.memory", "= with use(&pool):\n        sql.memory");
+    for selected in [source, connection] {
+        reject(&selected, &["worker can lock a `Mutex[i64]`"]);
+        let unlocked = selected.replace("        with guard.lock():\n    ", "");
+        assert_eq!(native(&unlocked), "1\n");
+    }
+}
+
+#[test]
+fn kv_get_in_can_refuse_statement_and_result_allocations_independently() {
+    let out = native(
+        r#"
+import std.db.kv as kv
+
+def lookup(missing: bool, want: i64, storage: i64) -> Result[(), IoError | AllocError | kv.KvError]:
+    mut store = kv.memory()?
+    store.put("plants", b"name", b"maple")?
+    dest = trace("result", storage)?
+    found = with use(trace("work", want)?):
+        if missing:
+            store.get_in("plants", b"missing", &dest)
+        else:
+            store.get_in("plants", b"name", &dest)
+    drop(dest)
+    match found:
+        case Ok(Some(data)):
+            print("found", data.matches(0, b"maple"))?
+        case Ok(Nothing):
+            print("miss")?
+        case Err(_):
+            print("refused")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | kv.KvError]:
+    lookup(True, 0, 1)?
+    lookup(False, 0, 0)?
+    lookup(False, 1, 0)?
+    lookup(False, 0, 1)?
+    lookup(False, 0, 2)?
+    Ok(())
+"#,
+    );
+    assert_eq!(out.matches("refused\n").count(), 3);
+    assert_eq!(out.matches("refuse result ").count(), 2);
+    assert!(out.contains("refuse work 1\ndestroy work\ndestroy result\nrefused\n"));
+    assert_eq!(out.matches("grant work ").count(), 4);
+    assert_eq!(out.matches("grant result ").count(), 3);
+    assert!(out.contains("destroy work\ndestroy result\nmiss\n"));
+    assert!(out.contains("destroy work\nfound True\nfree result "));
+}
+
+#[test]
 fn sqlite_statement_readers_inherit_output_storage_and_append_to_the_existing_buffer() {
     let source = case("sqlite_values");
     let out = native(&source);
@@ -2455,7 +2598,18 @@ fn sqlite_retry_publishes_whole_rows_to_the_destination() {
     let source = case("sqlite");
     let out = native(&source);
     let lines: Vec<_> = out.lines().collect();
-    for (grant, release, count) in [("1", "-1", 9), ("2", "-2", 11), ("3", "-3", 0)] {
+    // Preparing the first reader and closing its connection return to
+    // different providers. The copied row outlives the statement.
+    assert!(out.starts_with("4\n4\n-4\n5\n"));
+    assert!(out.contains("-5\n2 long text 1 255\n"));
+    assert!(out.ends_with("-4\n"));
+    for (grant, release, count) in [
+        ("1", "-1", 9),
+        ("2", "-2", 11),
+        ("3", "-3", 0),
+        ("4", "-4", 2),
+        ("5", "-5", 1),
+    ] {
         assert_eq!(lines.iter().filter(|&&s| s == grant).count(), count);
         assert_eq!(lines.iter().filter(|&&s| s == release).count(), count);
     }
@@ -2484,13 +2638,14 @@ fn kv_storage_can_charge_key_and_value_to_different_providers() {
     let out = native(&source);
     assert_eq!(out.matches("refuse fail ").count(), 2);
     assert_eq!(out.matches("grant keys ").count(), 8);
-    assert_eq!(out.matches("grant values ").count(), 8);
+    assert_eq!(out.matches("grant values ").count(), 12);
     assert_eq!(
         out.matches("free keys 193\nTrue\ndestroy fail\n").count(),
         2
     );
     assert_eq!(out.matches("97 65 2\n").count(), 2);
-    assert_eq!(out.matches("True\nTrue\ngrant values 3 ").count(), 2);
+    assert_eq!(out.matches("True\ngrant values 3 ").count(), 2);
+    assert_eq!(out.matches("True\ngrant values 4 ").count(), 2);
     assert_eq!(out.matches("66 3\n").count(), 2);
     assert_eq!(
         out.matches("destroy keys\ndestroy values\nbaseline\n")
@@ -2508,10 +2663,12 @@ fn kv_partial_copy_releases_before_retry_and_scan_does_not_retain_policy() {
     assert_eq!(out.matches("grant B ").count(), 4);
     assert!(out.contains("True\ndestroy A\ncreate B\ngrant B 1 "));
     assert!(out.contains("97 65\n"));
-    assert_eq!(out.matches("grant read ").count(), 2);
+    assert_eq!(out.matches("grant read ").count(), 3);
     assert!(out.contains("destroy B\ncreate read\ngrant read 1 "));
     assert!(out.contains("66\nfree read "));
-    assert!(out.ends_with("destroy read\ncreate C\nTrue True\ndestroy C\n"));
+    assert!(out.contains("destroy read\ncreate C\nrefuse C 1\nTrue\ngrant C 2 "));
+    assert_eq!(out.matches("grant C ").count(), 1);
+    assert!(out.ends_with("True True\ndestroy C\n"));
 }
 
 #[test]
@@ -2879,6 +3036,44 @@ def main() -> Result[(), IoError | AllocError]:
         assert!(out.contains("512\n") && out.ends_with("destroy rows\n2\n"));
         assert!(out.contains("grant rows "));
         assert_eq!(out, native(&reserved));
+    }
+}
+
+#[test]
+fn nested_ranges_reserve_only_the_exact_number_of_list_entries() {
+    let source = r#"
+def collect() -> Result[i64, AllocError]:
+    rows = [i+j for i in range(12, 0, -3) for j in range(1, 25, 2)]?
+    Ok(len(rows))
+
+def main() -> Result[(), IoError | AllocError]:
+    provider = trace("rows", 0)?
+    with use(&provider):
+        match collect():
+            case Ok(size):
+                print(size)?
+            case Err(cause):
+                print(cause)?
+    drop(provider)
+    size = with scratch(4096)?:
+        rows = [j for i in range(2) for j in range(10000) if j < 3]?
+        len(rows)
+    print(size)?
+    Ok(())
+"#;
+    let reserved = source.replace(
+        "rows = [i+j for i in range(12, 0, -3) for j in range(1, 25, 2)]?",
+        "mut rows = list[i64].with_capacity(48)?\n    for i in range(12, 0, -3):\n        for j in range(1, 25, 2):\n            rows.append(i+j)?",
+    );
+    let run =
+        |program: &str, fail| native(&program.replace("\"rows\", 0", &format!("\"rows\", {fail}")));
+    let out = run(source, 0);
+    assert!(out.ends_with("48\ndestroy rows\n6\n"));
+    assert_eq!(out, run(&reserved, 0));
+    for fail in 1..=out.matches("grant rows ").count() {
+        let refused = run(source, fail);
+        assert!(refused.contains("AllocError.OutOfMemory"));
+        assert_eq!(refused, run(&reserved, fail));
     }
 }
 

@@ -47,6 +47,10 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
             }
         }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
+            #[cfg(feature = "scoped-alloc-spike")]
+            if crate::collection_opcodes::allocator_sqlite_handle(opcode) {
+                effects.sqlite = true;
+            }
             effects.bytes |= allocator_bytes_slice(opcode);
             effects.clists |= allocator_clist(opcode);
             effects.text |= crate::foreign::may_select_text(opcode);

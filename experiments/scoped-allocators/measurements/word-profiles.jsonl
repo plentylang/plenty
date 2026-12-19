@@ -1,0 +1,12 @@
+{"case": "ordinary-box", "build": "0", "release_collection_content": 0, "release_next": 4096, "plenty_release": 0, "locked": 1, "push_clears": 0, "reservations": 0}
+{"case": "ordinary-box", "build": "1", "release_collection_content": 0, "release_next": 4096, "plenty_release": 0, "locked": 1, "push_clears": 0, "reservations": 0}
+{"case": "ordinary-boxes", "build": "0", "release_collection_content": 4096, "release_next": 12272, "plenty_release": 16, "locked": 17, "push_clears": 0, "reservations": 8}
+{"case": "ordinary-boxes", "build": "1", "release_collection_content": 4096, "release_next": 12272, "plenty_release": 16, "locked": 17, "push_clears": 0, "reservations": 8}
+{"case": "ordinary-list", "build": "0", "release_collection_content": 8, "release_next": 0, "plenty_release": 16, "locked": 17, "push_clears": 0, "reservations": 8}
+{"case": "ordinary-list", "build": "1", "release_collection_content": 8, "release_next": 0, "plenty_release": 16, "locked": 17, "push_clears": 0, "reservations": 8}
+{"case": "reuse-box", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 0, "hot_instructions_per_box": {"__plenty_fn_main": 33.0, "plenty_runtime::aggregates::box_take": 7.0, "plenty_runtime::aggregates::allocator_owners::try_box_new_in": 82.0, "plenty_op_120": 15.0, "plenty_op_658": 32.0}, "locked": 3, "push_clears": 0, "reservations": 0}
+{"case": "reuse-box", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 0, "hot_instructions_per_box": {"__plenty_fn_main": 33.0, "plenty_runtime::aggregates::box_take": 7.0, "plenty_op_120": 15.0, "plenty_op_658": 63.0}, "locked": 3, "push_clears": 0, "reservations": 0}
+{"case": "reuse-boxes", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0, "reservations": 8}
+{"case": "reuse-boxes", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0, "reservations": 8}
+{"case": "reuse-list", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0, "reservations": 8}
+{"case": "reuse-list", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0, "reservations": 8}

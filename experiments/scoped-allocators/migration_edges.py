@@ -5,6 +5,8 @@ from std_cases import pair
 # short text is inline. Compare against both ordinary and explicit controls.
 CASES = {
     "storage": [
+        pair("dict_with_capacity[str, str]", "dict[str, str].with_capacity(0)", "0", "len(v) == 0"),
+        pair("set_with_capacity[str]", "set[str].with_capacity(1)", "1", "len(v) == 0"),
         pair("empty_dict[str, str]", "dict[str, str]()", "", "len(v) == 0"),
         pair("empty_set[str]", "set[str]()", "", "len(v) == 0"),
         *[pair(f"fixed_{kind}{args}", f"alloc.Fixed{kind.title()}{args}.with_capacity({n})",
@@ -26,9 +28,18 @@ CASES = {
                                    ("difference", False), ("symmetric_difference", False))],
     ],
     "iterables": [
+        pair("copy_view", "list(&data[1:])", "&data[1:]", "v[0] == 98u8 and len(v) == 2",
+             'data = b"abc"'),
+        pair("share_view", "list(&items[:0])", "&items[:0]", "len(v) == 0",
+             "items = [Shared(Atomic[u64](10))?]?"),
+        pair("slice_clist", "rows[::-1]", "&rows, step=-1", "v.len() == 2 and v[1].count == 4",
+             "mut rows = clist[Row]()\nrows.append(Row(4)).unwrap()\nrows.append(Row(6)).unwrap()"),
         pair("list", "list(stream)", "stream", 'len(v) == 2 and v[1] == "tree"', "stream = words()"),
     ],
     "strings": [
+        pair("concat_text", '("blue" + "bell")', '"blue", "bell"', 'v == "bluebell"'),
+        pair("slice_text", "word[-2::-1]", "word, -2, step=-1", 'v == "Ω ainedrag"',
+             'word = "gardenia Ωx"'),
         pair("lower_text", "view.lower()", "view", 'v == "i̇bcdefgh"',
              'label = "xİBCDEFGHy"\nview = &label[1:-1]'),
         pair("upper_text", '"Hauptstraße".upper()', '"Hauptstraße"', 'v == "HAUPTSTRASSE"'),

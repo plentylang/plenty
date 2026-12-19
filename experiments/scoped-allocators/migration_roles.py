@@ -183,7 +183,7 @@ def check_releases(trace):
 
 
 def check(drivers, memcheck):
-    control, first, focused, recent, broad = drivers
+    control, *_, focused, _recent, broad = drivers
 
     def execute(driver, name, program):
         with tempfile.TemporaryDirectory(dir=control.parent) as tmp:
@@ -197,7 +197,7 @@ def check(drivers, memcheck):
     check_arguments(execute, control, focused)
     check_limit(execute, control, focused)
     check_report(execute, drivers)
-    check_stages(execute, control, first, focused, recent)
+    check_stages(execute, drivers)
     check_formatter(execute, control, broad)
     check_splitter(execute, drivers)
     check_codecs(execute, drivers)
@@ -281,10 +281,11 @@ def check_limit(execute, control, focused):
     print("Both argument providers and all 12 label limits matched with explicit checks.", flush=True)
 
 
-def check_stages(execute, control, first, focused, recent):
+def check_stages(execute, drivers):
+    control, *preserved, recent, _ = drivers
     stages = (WORKLOADS / "stages.arena").read_text()
     reference = execute(control, "stages.arena", stages)
-    for driver in (first, focused):
+    for driver in preserved:
         if execute(driver, "stages.arena", stages) != reference:
             raise ValueError(f"{driver.name} changed a multi-stage policy")
     direct = stages[:stages.index("pub class Stages:")] + stages[stages.index("def exercise("):]
@@ -326,7 +327,7 @@ def check_formatter(execute, control, broad):
 
 
 def check_splitter(execute, drivers):
-    control, first, focused, recent, broad = drivers
+    control, *preserved, recent, broad = drivers
     split = (WORKLOADS / "split.arena").read_text()
     imports, body = split.split("def split(", 1)
     signature = "def split(" + body.splitlines(keepends=True)[0]
@@ -341,7 +342,8 @@ def check_splitter(execute, drivers):
     if (reference.count(b"baseline\n") != 12 or reference.count(b"refuse rows ") != 10
             or reference.count(b"refuse words ") != 1):
         raise ValueError("incomplete splitter exercise")
-    for driver, source in ((first, policy), (focused, policy), (broad, split)):
+    for driver in (*preserved, broad):
+        source = split if driver == broad else policy
         if execute(driver, "split.arena", source) != reference:
             raise ValueError(f"{driver.name} lost the independent row and word policies")
     single = execute(recent, "split.arena", direct)
@@ -359,13 +361,14 @@ def check_splitter(execute, drivers):
 
 
 def check_codecs(execute, drivers):
-    control, first, *translated = drivers
+    control, *trials = drivers
     reference = execute(control, "text.arena", mixed_text(True))
     events = (b"baseline\n", b"refuse stage ", b"refuse final ", b"ok ")
     if tuple(reference.count(event) for event in events) != (82, 40, 13, 29):
         raise ValueError("incomplete codec text exercise")
-    for driver in (first, *translated):
-        if execute(driver, "text.arena", mixed_text(driver == first)) != reference:
+    for driver in trials:
+        explicit = ("encoding", "hex_text_in") not in drivers[driver]
+        if execute(driver, "text.arena", mixed_text(explicit)) != reference:
             raise ValueError(f"{driver.name} changed a codec's staging or result policy")
     print("Independent codec byte and text providers matched 82 attempts, including 53 refusals.",
           flush=True)

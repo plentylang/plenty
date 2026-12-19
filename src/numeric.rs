@@ -2,6 +2,18 @@
 //! The rules are in `book/src/design/facilities/01-builtins/numbers.md`.
 use crate::op::Ty;
 
+/// Number of elements in a constant range, if its step and count are valid.
+/// Both the distance between the endpoints and |i64::MIN| fit in a u64.
+pub(crate) fn range_length(start: i64, stop: i64, step: i64) -> Option<i64> {
+    if step == 0 {
+        return None;
+    }
+    if (step > 0) != (start < stop) {
+        return Some(0);
+    }
+    i64::try_from(start.abs_diff(stop).div_ceil(step.unsigned_abs())).ok()
+}
+
 /// A float function. The discriminants are the `kind` argument of
 /// `plenty_f64_math` and `plenty_f32_math`, which evaluate those that native
 /// lowering does not expand inline (`fabs`, `copysign` and rounding are inline).
@@ -274,8 +286,18 @@ impl Checked {
 
 #[cfg(test)]
 mod tests {
-    use super::{FloatBits, NumericOp};
+    use super::{FloatBits, NumericOp, range_length};
     use crate::op::Ty;
+
+    #[test]
+    fn constant_range_counts_use_the_full_endpoint_distance() {
+        assert_eq!(range_length(i64::MAX, i64::MIN, i64::MIN), Some(2));
+        assert_eq!(range_length(i64::MIN, i64::MAX, i64::MAX), Some(3));
+        assert_eq!(range_length(i64::MIN, i64::MAX, 1), None);
+        assert_eq!(range_length(3, 5, -1), Some(0));
+        assert_eq!(range_length(3, 3, 1), Some(0));
+        assert_eq!(range_length(3, 5, 0), None);
+    }
 
     #[test]
     fn representation_operations_accept_only_their_same_width_input() {

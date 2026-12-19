@@ -744,6 +744,7 @@
     - [Package-declared allocators](proposals/package-allocators.md)
     - [Scoped defaults and isolated scratch blocks](proposals/scoped-allocators.md)
         - [Scoped allocator evidence](proposals/scoped-allocators/evidence.md)
+        - [Which allocator APIs can a scope replace?](proposals/scoped-allocators/migration.md)
     - [Portable SIMD without everyday bookkeeping](proposals/std-simd.md)
         - [A small portable API](proposals/std-simd/api.md)
         - [Initial explicit SIMD implementation](proposals/std-simd/implementation.md)

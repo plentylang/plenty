@@ -86,12 +86,40 @@ def migrated(name, text):
     raise ValueError(name)
 
 
+def check_swap(source, drivers, work, memcheck, expected):
+    """Keep the operations fixed. Only the two allocator choices change."""
+    if source.name in ("workers.arena", "batches.arena"):
+        choices = ("small", "large")
+        small = b"False True False" if source.name == "batches.arena" else b"False False False"
+        before = b"first " + small + b"\nsecond True True True\n"
+        after = b"first True True True\nsecond " + small + b"\n"
+    elif source.name == "policies.arena":
+        choices = ("catalog", "reports")
+        before = b"growth False True\n"
+        after = b"growth True False\n"
+    else:
+        return
+    if source.parent.name == "app":
+        shutil.copytree(verify.CASES / "packages", work / "packages")
+    if not expected.startswith(before) or not expected[len(before):]:
+        raise ValueError(f"{source.name} lost its initial allocation choices")
+    left, right = (f"with use(&{item})" for item in choices)
+    text = verify.changed(source.read_text(), left, "<first>")
+    swapped = verify.changed(verify.changed(text, right, left), "<first>", right)
+    path = work / source.relative_to(verify.CASES)
+    path.write_text(swapped)
+    for driver in drivers:
+        if verify.compare(path, work, memcheck, compiler=driver) != after + expected[len(before):]:
+            raise ValueError(f"{source.name} did not reverse just the allocation decisions in {driver.name}")
+
+
 def check_program(source, drivers, memcheck):
     before, *preserved, broad = drivers
     name = source.stem
     with tempfile.TemporaryDirectory(dir=before.parent) as tmp:
         work = Path(tmp)
         expected = verify.compare(source, work, memcheck, compiler=before)
+        check_swap(source, drivers, work, memcheck, expected)
         for driver in preserved:
             if verify.compare(source, work, memcheck, compiler=driver) != expected:
                 raise ValueError(f"{name} changed in {driver.name}")
@@ -122,15 +150,15 @@ def check_program(source, drivers, memcheck):
         return "translated" if name in EQUIVALENT else "unchanged"
 
 
-def observe(group, probes, driver, work, memcheck, allow_inline):
+def observe(group, probes, driver, work, memcheck, allow_inline, *, prelude=None):
     source = work / f"{group}.arena"
-    source.write_text(audit_std.program(group, probes))
+    source.write_text(audit_std.program(group, probes, prelude=prelude))
     output = verify.compare(source, work, memcheck, compiler=driver)
     # parse() validates every grant, refusal prefix, release and result.
     # Also compare the order of events and the complete printed errors.
     events = iter(re.split(rb"(?m)^case .+\n", output)[1:])
     for label, plain, trials in audit_std.parse(group, probes, output):
-        kind = "none" if plain and allow_inline else audit_std.LIMITED.get(label, "selected")
+        kind = "none" if plain and allow_inline else "selected"
         if (plain and not allow_inline) or any(actual != kind for actual, _ in trials):
             raise ValueError(f"{label} changed its allocation policy: plain={plain}, {trials}")
         # Only the ordinary lane starts with two unselected controls
@@ -140,6 +168,69 @@ def observe(group, probes, driver, work, memcheck, allow_inline):
         yield label, ordinary, explicit
     if next(events, None) is not None:
         raise ValueError(f"{group} has extra traces")
+
+
+def check_block_moves(control, candidate, memcheck):
+    """The pool benchmark constructs a fixed list on each iteration."""
+    original = (Path(__file__).resolve().parents[1] / "kernels/block-moves/blocks.plenty").read_text()
+    scoped = verify.changed(original, """    for i in range(n):
+        mut xs = provider.fixed_list[i64](64)?
+        xs.append(i).unwrap()
+        last = xs[0]""", """    with use(provider):
+        for i in range(n):
+            mut xs = alloc.FixedList[i64].with_capacity(64)?
+            xs.append(i).unwrap()
+            last = xs[0]""")
+    with tempfile.TemporaryDirectory(dir=control.parent) as tmp:
+        work = Path(tmp)
+        source = work / "blocks.plenty"
+        exe = work / "blocks"
+        for driver, body in ((control, original), (candidate, scoped)):
+            source.write_text(body)
+            for flags in verify.MODES:
+                verify.run((driver, *flags, source, "-o", exe), work)
+                for policy in ("move", "system", "pool", "budget"):
+                    cmd = (exe, policy, "32")
+                    expected = b"64\n" if policy == "move" else b"31\n"
+                    if verify.run(cmd, work) != expected or (
+                            memcheck and verify.run((*verify.MEMCHECK, *cmd), work) != expected):
+                        raise ValueError(f"{driver.name} changed the {policy} benchmark result")
+
+
+def check_jobs(control, candidate, memcheck):
+    """Compare B13 and selected jobs, including the identity of each released block."""
+    from textwrap import dedent
+
+    import applications
+    from std_cases import Probe
+
+    with tempfile.TemporaryDirectory(dir=control.parent) as tmp:
+        work = Path(tmp)
+        # One list needs 24,624 bytes. Give the observer enough space
+        # without changing any of the application's requests.
+        source = Path(__file__).with_name("observer.plenty").read_text()
+        (work / "observer.plenty").write_text(verify.changed(source, "4096", "32768"))
+        for job in applications.PAIRED:
+            setup, argument = applications.inputs_for(job)
+            ordinary = applications.kernel(job)
+            direct = applications.kernel(job, explicit=True)
+            probes = [Probe(job, applications.call(argument), "v", applications.call(argument, "&out"),
+                            dedent(setup))]
+            if job in applications.LOOPS:
+                ordinary += "\n" + verify.changed(applications.loop_kernel(job), "def job(", "def loop(")
+                probes.append(Probe("loop", f"loop({argument})", "v", setup=dedent(setup)))
+            before = list(observe("jobs", probes, control, work, memcheck, False,
+                                  prelude="import std.alloc as alloc\n" + ordinary + "\n" + direct))
+            after = list(observe("jobs", [p._replace(explicit="") for p in probes], candidate,
+                                 work, memcheck, False, prelude=ordinary))
+            if after != [(key, trace, None) for key, trace, _ in before]:
+                raise ValueError(f"{job} changed after retiring the explicit methods")
+            _, selected, explicit = before[0]
+            if selected != explicit:
+                raise ValueError(f"{job} changed when replacing the explicit requests")
+            if job in applications.LOOPS and before[1][1] != explicit:
+                raise ValueError(f"{job} changed when selecting around the original loop")
+            print(f"{job} matched through {selected.splitlines().count(b'-2')} refusals", flush=True)
 
 
 def declaration(group, probe):
@@ -197,16 +288,16 @@ def selected_calls(text, retired):
 
 
 def library_clients(snapshot):
-    policy = snapshot("tests/test_std_alloc_set_algebra.rs").split('const POLICY: &str = r#"', 1)[1].split('"#;', 1)[0]
+    policy = migration_methods.policy(snapshot)
     for module, names in [
         ("encoding", ("base64_refusal", "hex_checks", "base32_checks", "custom_tables",
-                      "custom_releases", "mime_releases")),
+                      "custom_releases", "mime_releases", "codecs_use_only_preallocated")),
         ("shlex", ("storage_preserves", "words_quotes")),
     ]:
         tests = snapshot(f"tests/test_std_{module}.rs")
         for name in names:
             body = tests.split(f"fn selected_{name}", 1)[1].split('r#"', 1)[1].split('"#', 1)[0]
-            if name != "words_quotes":
+            if name not in ("words_quotes", "codecs_use_only_preallocated"):
                 body = policy + body
             uses = re.findall(r"\b(\w+_in)\(", body)
             if not uses:
@@ -229,9 +320,37 @@ def translate(module, body, uses, removed):
     return scoped
 
 
+DIRECT = "list(source(Child(99)))"
+ORDERED = "[child for child in source(Child(99))]"
+
+
+def edits(client, removed):
+    module, name, body, uses = client
+    scoped = translate(module, body, uses, removed)
+    if ("alloc", "list") in removed:
+        scoped = scoped.replace(DIRECT, ORDERED)
+    if scoped == body:
+        return body, body
+    return scoped, migration_methods.grouped(name, scoped)
+
+
+def generator_consumers(scoped):
+    yield verify.changed(scoped, ORDERED, DIRECT)
+    for consume in ("collect()", "map(accept).try_collect()"):
+        result = f"result: Result[list[Child], AllocError] = source(Child(99)).{consume}"
+        program = verify.changed(scoped, f"print({ORDERED}.is_err())?",
+                                 result + "\n            print(result.is_err())?")
+        if "try_collect" in consume:
+            program = verify.changed(program, "def main()", """def accept(g: Child) -> Result[Child, AllocError]:
+    Ok(g)
+
+def main()""")
+        yield program
+
+
 def check_generator(expected, direct):
-    # When growth fails, list(generator) drops the partial result
-    # before the frame. The explicit for-loop does the reverse.
+    # A consuming constructor or pipeline drops the partial result
+    # before the frame. A comprehension matches the explicit for-loop.
     runs = expected.split(b"budget ")
     for i in (3, 4):
         events = runs[i].splitlines(keepends=True)
@@ -249,10 +368,72 @@ def expect_missing(driver, source, names):
     for line in error.splitlines():
         if not (line.startswith("error: ") or ": note: " in line):
             continue
-        if any(name in line for name in names) and any(msg in line for msg in (
+        if any(re.search(rf"\b{re.escape(name)}\b", line) for name in names) and any(msg in line for msg in (
                 "unknown method", "not a generic method", "is private")):
             return
     raise ValueError(f"expected a missing declaration from {names}: {error}")
+
+
+def check_frontend(drivers):
+    """Retiring the privileged std methods must preserve ordinary view and split diagnostics."""
+    cases = [
+        ("def identity[T](x: T) -> T:\n    x\n", "drop(identity(data.keys()))", b"local-only"),
+        ("def consume(keys: KeyView[i64]) -> ():\n    pass\n", "consume(data.keys())", b"local-only"),
+        ("def escape(data: &dict[i64, i64]) -> KeyView[i64]:\n    data.keys()\n", "drop(data)", b"local-only"),
+        ("", "view = data.keys()\n        data.clear()\n        drop(view.to_set())", b"conflicting borrow"),
+        ("""class Guard:
+    def __del__(self) -> ():
+        pass
+def bad(out: &alloc.Allocator, view: &[Guard]) -> ():
+    with use(out):
+        drop(list(view))
+""", "drop(data)", b"Guard cannot be copied"),
+        ("""class Window:
+    data: &[i64]
+def bad(out: &alloc.Allocator, view: &[Window]) -> ():
+    with use(out):
+        drop(list(view))
+""", "drop(data)", b"Window cannot be stored in a list"),
+        ("def read(view: &[i64]) -> Result[list[i64], AllocError]:\n    list(view)\n",
+         """mut xs = [1].unwrap()
+        with spawn(read, &xs[:]).drop_job().unwrap() as task:
+            xs.append(2).unwrap()
+            drop(task.join())""", b"cannot modify or exclusively borrow"),
+        ("", 'drop("oak".split(""))', b"split requires a nonempty separator"),
+    ]
+    with tempfile.TemporaryDirectory(dir=next(iter(drivers)).parent) as tmp:
+        work = Path(tmp)
+        source = work / "client.plenty"
+        for definition, body, error in cases:
+            source.write_text(f"""import std.alloc as alloc
+{definition}
+def main() -> ():
+    out = alloc.system()
+    mut data = {{1: 2}}.unwrap()
+    with use(&out):
+        {body}
+""")
+            messages = {verify.run((driver, *flags, "--check", source), work, error=error)
+                        for driver in drivers for flags in verify.MODES}
+            if len(messages) != 1:
+                raise ValueError(f"{body} has different diagnostics across the trials")
+
+
+def check_trap(case, drivers, memcheck):
+    name, body, message = case
+    with tempfile.TemporaryDirectory(dir=next(iter(drivers)).parent) as tmp:
+        work = Path(tmp)
+        source = work / f"{name}.plenty"
+        exe = work / "trap"
+        for driver, removed in drivers.items():
+            source.write_text(translate("alloc", body, [name], removed))
+            for flags in verify.MODES:
+                verify.run((driver, *flags, source, "-o", exe), work)
+                # The location can move into the caller. The error must
+                # precede any provider event, so stdout must be empty.
+                verify.run((exe,), work, error=message)
+                if memcheck and "--shared" not in flags:
+                    verify.run((*verify.MEMCHECK, exe), work, error=message)
 
 
 def check_client(client, drivers, regular, memcheck):
@@ -276,13 +457,16 @@ def check_client(client, drivers, regular, memcheck):
                     memcheck and verify.run((*verify.MEMCHECK, exe), work) != expected):
                 raise ValueError(f"{name} changed with {driver.name}")
         for driver in trials:
-            scoped = translate(module, body, uses, drivers[driver])
-            if "list(source(Child(99)))" in scoped:
-                if driver == trials[-1]:
-                    source.write_text(scoped)
+            scoped, grouped = edits(client, drivers[driver])
+            if driver == trials[-1] and ORDERED in scoped:
+                for program in generator_consumers(scoped):
+                    source.write_text(program)
                     check_generator(expected, verify.compare(source, work, memcheck, compiler=driver))
-                scoped = scoped.replace("list(source(Child(99)))", "[child for child in source(Child(99))]")
             source.write_text(scoped)
             if verify.compare(source, work, memcheck, compiler=driver) != expected:
                 raise ValueError(f"{name} changed with selection in {driver.name}")
+            if grouped != scoped:
+                source.write_text(grouped)
+                if verify.compare(source, work, memcheck, compiler=driver) != expected:
+                    raise ValueError(f"{name} changed with grouped selections in {driver.name}")
     return [(module, method) for method in uses]

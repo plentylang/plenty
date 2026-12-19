@@ -1,4 +1,4 @@
-"""Test progressively smaller standard libraries with the same scoped compiler."""
+"""Test progressively smaller standard libraries and a matching reduction in compiler rules."""
 import argparse
 import difflib
 import os
@@ -15,6 +15,7 @@ import audit_std
 import compare_codecs
 import migration_clients
 import migration_edges
+import migration_frontend
 import migration_methods
 import migration_roles
 import verify
@@ -36,7 +37,7 @@ def prepare(fixture):
         shutil.copyfile(ROOT / name, fixture / name)
     for name in ("src", "stdlib"):
         shutil.copytree(ROOT / name, fixture / name)
-    for name in (".cargo", "examples", "experiments", "plenty-runtime", "tests"):
+    for name in (".cargo", "benchmarks", "examples", "experiments", "plenty-runtime", "tests"):
         (fixture / name).symlink_to(ROOT / name, target_is_directory=True)
     for name in ("alloc.plentyi", "encoding.plenty", "shlex.plenty"):
         path = f"stdlib/std/{name}"
@@ -66,21 +67,20 @@ HOOKS = {
     "fmt": {"string_formatter", "finish"},
     "encoding": {"base64_encode", "base64_decode"},
 }
-# Constructors, slices, view materialization, text concatenation and the
-# byte adapters used by the compiler, including two transitive callees.
+# Implementation dependencies of the driver, including sorting and
+# the adapters that still call these methods from ordinary library code.
 FACTORIES = {
-    "copy", "slice", "slice_clist", "list_with_capacity", "dict_with_capacity",
-    "set_with_capacity", "copy_view", "share_view", "slice_text", "concat_text",
+    "copy", "slice", "list_with_capacity",
     "slice_bytes", "bytes_with_capacity", "decode_text", "decode_text_lossy",
     "sort_stable_by_key", "sort_by_cached_key",
 }
-# Keep the generic storage adapters in both smaller trials. Removing
-# shlex's explicit calls in the recent trial frees two more methods. The final
+# Keep the generic storage adapters in the smaller trials. Removing
+# shlex's explicit calls in the recent trial frees four more methods. The final
 # trial also drops the methods with different cost or failure behavior.
 KEEP = {"empty_list", "box", "quote_text", "join_text_stream"}
-SHLEX = {"join_text", "replace_text"}
+SHLEX = {"join_text", "replace_text", "slice_text", "concat_text"}
 RECENT = {"encoding", "shlex"}
-TRIALS = ("first", "focused", "recent", "broad")
+TRIALS = ("first", "simple", "trimmed", "focused", "recent", "broad")
 
 
 def catalogue():
@@ -122,8 +122,8 @@ def omit(text, names):
                   remove, text)
 
 
-def simplify(group, text, names):
-    hooks = HOOKS.get(group, set())
+def simplify(group, text, names, private):
+    hooks = HOOKS.get(group, set()) | private
     for name in hooks:
         text = text.replace(f"pub def {name}_in[", f"def {name}_in[")
     if group in {"encoding", "url", "shlex"}:
@@ -160,18 +160,36 @@ def simplify(group, text, names):
 def reduce_library(std, trial):
     if trial == "control":
         return set()
+    if trial == "trimmed":
+        # Compare the same API changes with and without their compiler rules.
+        src = std.parents[1] / "src"
+        for name in migration_frontend.FILES:
+            path = src / name
+            result = migration_frontend.reduced(name, path.read_text())
+            if result:
+                path.write_text(result)
+            else:
+                path.unlink()
+        trial = "simple"
     targets = catalogue()
-    groups = {"first": (), "focused": ("encoding",), "recent": RECENT, "broad": targets.keys()}[trial]
+    groups = {"first": (), "simple": ("encoding",), "focused": ("encoding",),
+              "recent": RECENT, "broad": targets.keys()}[trial]
     removed = set()
     for group in sorted(groups):
         names = targets[group]
-        if trial == "focused":
+        private = set()
+        if trial in ("simple", "focused"):
             # One alphabet and its reverse table can have separate homes,
             # as can the wrapped and unwrapped bytes of a MIME conversion.
             names = {n for n in names if n != "custom" and not n.startswith("base64mime_")}
+            if trial == "simple":
+                # The text overloads can select the temporary and result
+                # separately. They need the byte encoders inside this module.
+                names = {n for n in names if n.endswith(("encode", "decode", "from_text"))}
+                private = {n for n in names if n.endswith("encode")}
         path = (std / group.replace(".", "/")).with_suffix(".plenty")
         old = path.read_text()
-        new = simplify(group, old, names)
+        new = simplify(group, old, names, private)
         if trial == "broad" and group == "shlex":
             new = migration_roles.splitter(new)
         if group == "fmt":
@@ -189,6 +207,9 @@ def reduce_library(std, trial):
     if not FACTORIES <= operations:
         raise ValueError(f"missing factories {FACTORIES - operations}")
     omit_methods = operations - FACTORIES
+    if trial == "simple":
+        # A generator can observe destructor order on a refused append.
+        omit_methods.discard("list")
     if trial != "broad":
         omit_methods -= KEEP
     if "shlex" not in groups:
@@ -228,6 +249,8 @@ def removed_clients(removed):
 
     for name in sorted(catalogue()["encoding"]):
         method = name + "_in"
+        if ("encoding", method) not in removed:
+            continue
         on_custom = name in ("encode", "decode", "text", "from_text")
         owner = "custom" if on_custom else "encoding"
         setup = '    custom = encoding.custom("ABCDEFGHIJKLMNOP").unwrap()\n' if on_custom else ""
@@ -262,26 +285,58 @@ def preview(trial):
         std = prepare(root)
         paths = [std / "alloc.plentyi"]
         paths.extend((std / name.replace(".", "/")).with_suffix(".plenty") for name in catalogue())
+        if trial == "trimmed":
+            paths.extend(root / "src" / name for name in migration_frontend.FILES)
         before = {p: p.read_text().splitlines(True) for p in paths}
         reduce_library(std, trial)
         for path, original in before.items():
             name = path.relative_to(root)
+            after = path.read_text().splitlines(True) if path.exists() else []
             sys.stdout.writelines(difflib.unified_diff(
-                original, path.read_text().splitlines(True), f"a/{name}", f"b/{name}"))
+                original, after, f"a/{name}", f"b/{name}" if after else "/dev/null"))
 
 
-def build(include_regular):
+def b13_programs(methods):
+    return [*migration_clients.library_clients(snapshot), *migration_methods.clients(snapshot, methods),
+            *migration_methods.book_clients(snapshot)]
+
+
+def caller_edits(fixtures, removed, *, preview=False):
+    """Compare local and grouped edits to the same pinned Plenty programs."""
+    counts = Counter()
+    for client in fixtures:
+        _, name, body, _ = client
+        local, grouped = migration_clients.edits(client, removed)
+        if body == local:
+            continue
+        counts["programs"] += 1
+        counts["grouped"] += local != grouped
+        delta = len(grouped.splitlines()) - len(body.splitlines())
+        counts["shorter" if delta < 0 else "longer" if delta > 0 else "same_length"] += 1
+        counts["extra_chars"] += sum(len(line.lstrip()) for line in grouped.splitlines()) - sum(
+            len(line.lstrip()) for line in body.splitlines())
+        counts["implicit_drops"] += local.count("drop(") - grouped.count("drop(")
+        for label, src in (("local", local), ("outer", grouped)):
+            counts[label] += src.count("with use(") - body.count("with use(")
+            counts[label + "_lines"] += len(src.splitlines()) - len(body.splitlines())
+        if preview:
+            sys.stdout.writelines(difflib.unified_diff(
+                body.splitlines(True), grouped.splitlines(True), f"before/{name}.plenty", f"after/{name}.plenty"))
+    return dict(counts)
+
+
+def build(include_regular, *, only=None):
     # Keep temporary copies and Cargo artifacts separate from normal builds.
     BUILD.mkdir(parents=True, exist_ok=True)
     drivers = {}
     regular = {}
-    for trial in ("control", *TRIALS):
+    for trial in ((only,) if only else ("control", *TRIALS)):
         with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
             fixture = Path(tmp)
             removed = reduce_library(prepare(fixture), trial)
             print(f"Building {trial} with {len(removed)} fewer public declarations", flush=True)
             drivers[compile_driver(fixture, trial)] = removed
-            if include_regular and trial in ("control", "focused"):
+            if include_regular and (only or trial in ("control", "simple", "trimmed", "focused")):
                 regular[compile_driver(fixture, trial, regular=True)] = removed
     return drivers, regular
 
@@ -297,9 +352,11 @@ def ordinary_calls(group, probes, regular, memcheck):
 
 
 def check(drivers, regular, jobs, memcheck):
-    control, first, focused, recent, broad = drivers
-    if not drivers[control] < drivers[first] < drivers[focused] < drivers[recent] < drivers[broad]:
-        raise ValueError("reductions must be cumulative")
+    control, first, simple, trimmed, focused, recent, broad = drivers
+    if not (drivers[control] < drivers[simple] < drivers[focused] < drivers[recent] < drivers[broad]
+            and drivers[simple] == drivers[trimmed]
+            and drivers[first] < drivers[focused] and drivers[first] - drivers[simple] == {("alloc", "list")}):
+        raise ValueError("unexpected difference between the trial libraries")
     clients = list(removed_clients(drivers[broad]))
     if {(g, name) for g, name, _ in clients} != drivers[broad]:
         raise ValueError("missing migration clients")
@@ -323,38 +380,46 @@ def check(drivers, regular, jobs, memcheck):
             raise ValueError("unmatched migration edge case")
         print(f"{calls} additional pairs and {refusals} refusals matched across all builds", flush=True)
         methods = {name for _, name in expected}
-        fixtures = [*migration_clients.library_clients(snapshot), *migration_methods.clients(snapshot, methods)]
+        fixtures = b13_programs(methods)
+        migration_clients.check_frontend(drivers)
+        for case in migration_methods.traps(snapshot):
+            migration_clients.check_trap(case, drivers, memcheck)
+        print("View and split diagnostics matched. Both empty separators trapped before requesting storage", flush=True)
         if regular:
             groups = [(g, probes_for(g)) for g in audit_std.CASES] + list(migration_edges.CASES.items())
             total = sum(workers.map(lambda g: ordinary_calls(*g, regular, memcheck), groups))
-            print(f"{total} ordinary calls matched with both regular compilers", flush=True)
+            print(f"{total} ordinary calls matched with {len(regular)} regular compilers", flush=True)
         compared = workers.map(lambda c: migration_clients.check_client(c, drivers, regular, memcheck), fixtures)
-        uses = [decl for calls in compared for decl in calls]
-        if {d for d in uses if d[0] == "alloc"} != expected:
-            raise ValueError("allocator methods missing from the B13 fixtures")
-        for driver in (first, focused, recent, broad):
+        uses = [decl for calls in compared for decl in calls if decl in drivers[broad]]
+        if not drivers[recent] <= set(uses):
+            raise ValueError(f"methods missing from the migration clients: {drivers[recent] - set(uses)}")
+        for driver in (first, simple, focused, recent, broad):
             edits = [decl for decl in uses if decl in drivers[driver]]
             print(f"{driver.name}: {len(edits)}/{len(uses)} calls to {len(set(edits))} declarations "
-                  f"migrated in {len(fixtures)} B13 tests", flush=True)
+                  f"in {len(fixtures)} B13 programs, {caller_edits(fixtures, drivers[driver])}", flush=True)
         sources = sorted(set(verify.CASES.rglob("*.arena")) - {verify.CASES / "escapes.arena"})
         outcomes = Counter(workers.map(lambda s: migration_clients.check_program(s, drivers, memcheck), sources))
         print(f"{len(sources)} programs matched up to the recent trial. Broad trial {dict(outcomes)}", flush=True)
+    migration_clients.check_block_moves(control, trimmed, memcheck)
+    migration_clients.check_jobs(control, trimmed, memcheck)
     migration_roles.check(drivers, memcheck)
     # The codec client also exercises mixed calls and an outer provider
     # that refuses every request.
-    for ordinary, explicit in [(broad, control), (broad, first), (recent, control), (focused, control)]:
+    for ordinary, explicit in [(broad, control), (broad, first), (recent, control),
+                               (focused, control), (trimmed, control), (simple, control)]:
         subprocess.run([sys.executable, "-B", Path(__file__).with_name("compare_codecs.py"),
                         "--ordinary-driver", ordinary, "--explicit-driver", explicit,
                         *(["--memcheck"] if memcheck else [])], check=True)
 
 
 def time_report(cpu, include_regular):
-    """Compare the two spellings, then change only the library."""
+    """Compare the two spellings, library variants and removal of front-end rules."""
     import batch_cost
 
     original, scoped = migration_roles.reports()
-    control, focused = BUILD / "control", BUILD / "focused"
-    if not control.is_file() or not focused.is_file():
+    control = BUILD / "control"
+    trials = {"selected": [control], **{name: [BUILD / name] for name in ("simple", "trimmed", "focused")}}
+    if not all(path.is_file() for path, in trials.values()):
         raise SystemExit("Run removal.py without --time-report to build the trial drivers first.")
     baseline = {"explicit": [control]}
     if include_regular:
@@ -367,7 +432,7 @@ def time_report(cpu, include_regular):
     count = 4000
     for name, source, drivers in (
         ("explicit", original, baseline),
-        ("selected", scoped, {"selected": [control], "focused": [focused]}),
+        ("selected", scoped, trials),
     ):
         path = batch_cost.WORK / f"report-{name}.plenty"
         path.write_text(source[:source.index("def attempt(")] + f"""def main() -> Result[i32, AllocError | shlex.ShlexError | encoding.EncodingError]:
@@ -387,7 +452,10 @@ def time_report(cpu, include_regular):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
-    action.add_argument("--diff", choices=TRIALS, help="print the library edits and skip compilation")
+    action.add_argument("--diff", choices=TRIALS, help="print the trial edits and skip compilation")
+    action.add_argument("--build-only", choices=("control", *TRIALS),
+                        help="build a single trial for interactive use and print the driver path")
+    action.add_argument("--client-diff", choices=TRIALS, help="show the grouped edits in B13 tests and book examples")
     action.add_argument("--time-report", metavar="CPU", type=int, help="benchmark with saved trial drivers")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--memcheck", action="store_true")
@@ -400,8 +468,23 @@ def main():
     if args.diff:
         preview(args.diff)
         return
+    if args.client_diff:
+        with tempfile.TemporaryDirectory() as tmp:
+            removed = reduce_library(prepare(Path(tmp)), args.client_diff)
+        # Always include the same programs, including clients that
+        # combine surviving and retired names in one expression.
+        with tempfile.TemporaryDirectory() as tmp:
+            recent = reduce_library(prepare(Path(tmp)), "recent")
+        methods = {name for group, name in recent if group == "alloc"}
+        caller_edits(b13_programs(methods), removed, preview=True)
+        return
     if args.time_report is not None:
         time_report(args.time_report, args.regular)
+        return
+    if args.build_only:
+        drivers, regular = build(args.regular, only=args.build_only)
+        for driver in (*drivers, *regular):
+            print(driver)
         return
     drivers, regular = build(args.regular)
     check(drivers, regular, args.jobs, args.memcheck)

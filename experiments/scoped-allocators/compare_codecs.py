@@ -2,11 +2,10 @@
 import argparse
 import base64
 import json
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 import verify
-
 
 # A 57-byte input fills one 76-character MIME line. One extra byte needs a break.
 SAMPLES = (

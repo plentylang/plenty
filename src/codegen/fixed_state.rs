@@ -773,20 +773,7 @@ impl<'a> Eval<'a> {
                 let step = self.pop()?.int()?;
                 let stop = self.pop()?.int()?;
                 let start = self.pop()?.int()?;
-                if step == 0 {
-                    return None;
-                }
-                let distance = if step > 0 {
-                    stop as i128 - start as i128
-                } else {
-                    start as i128 - stop as i128
-                };
-                let width = (step as i128).abs();
-                let n = if distance <= 0 {
-                    0
-                } else {
-                    i64::try_from((distance + width - 1) / width).ok()?
-                };
+                let n = crate::numeric::range_length(start, stop, step)?;
                 self.stack.push(Val::Int(n));
             }
             Op::Loop { condition, body } if self.strict => {

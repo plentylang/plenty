@@ -218,8 +218,8 @@ def check_helpers(rounds, previous):
         }), flush=True)
 
 
-def atomic_counts(exe):
-    """Match executed atomic instructions with their sites, excluding call costs."""
+def atomic_counts(exe, *, threshold=None):
+    """Match executed instructions with their sites, excluding call costs."""
     log = exe.with_suffix(".cg")
     run("valgrind", "-q", "--tool=callgrind", "--dump-instr=yes",
         "--compress-pos=no", "--compress-strings=no", f"--callgrind-out-file={log}", exe)
@@ -243,14 +243,22 @@ def atomic_counts(exe):
     exe.with_suffix(".loops").write_text(loops.stdout)
     totals = Counter()
     sites = []
+    hot = []
     function = ""
     for line in assembly.splitlines():
         if line.endswith(">:"):
             function = line.split(" ", 1)[1]
-        if "lock " not in line:
+        if threshold is None and "lock " not in line:
             continue
-        address, insn = line.strip().split(":", 1)
+        match = re.match(r"\s*([0-9a-f]+):\s+(.*)", line)
+        if not match:
+            continue
+        address, insn = match.groups()
         if count := insns[int(address, 16)]:
+            if threshold is not None and count >= threshold:
+                hot.append(f"{count} {function} {line.strip()}")
+            if "lock " not in insn:
+                continue
             # The counter is the first field in the provider and off +32 in
             # Backing. Exclude once-per-thread and other global (%rip) sites.
             sites.append(f"{count} {function} {line.strip()}")
@@ -263,6 +271,10 @@ def atomic_counts(exe):
             if "allocator::access" in function and "lock cmpxchg" in insn:
                 totals["locks"] += count
     exe.with_suffix(".sites").write_text("\n".join(sites) + "\n")
+    if threshold is not None:
+        if not hot:
+            raise RuntimeError(f"no sites executed {threshold} times in {exe}")
+        exe.with_suffix(".hot").write_text("\n".join(hot) + "\n")
     return totals
 
 
@@ -367,9 +379,9 @@ def cleanup_profile(name, driver, kind, width):
     return counts
 
 
-def release_counts(exe):
+def release_counts(exe, *, threshold=None):
     run("valgrind", "-q", "--error-exitcode=2", "--leak-check=full", exe)
-    atomic_counts(exe)
+    atomic_counts(exe, threshold=threshold)
     releases = Counter()
     callee = ""
     for line in exe.with_suffix(".cg").read_text().splitlines():

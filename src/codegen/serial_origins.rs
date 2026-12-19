@@ -44,6 +44,12 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
                     | ALLOCATOR_BLOCK_RELEASE
                     | ALLOCATOR_SQLITE_TEXT,
                 ) => return,
+                // Neither a native database handle nor a copied error
+                // message can be the provider's spare block or spare list.
+                #[cfg(feature = "scoped-alloc-spike")]
+                Some(code) if allocator_sqlite_handle(code) || code == ALLOCATOR_SQLITE_MESSAGE => {
+                    return;
+                }
                 // Even a list of system blocks can itself have selected backing.
                 Some(_) => {
                     valid = false;
@@ -101,12 +107,12 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
 
 /// Bounded owners in simple reads/replacements. The factory check excludes
 /// selected backing for lists of these primitive elements.
-pub(super) fn text_tree(ty: &Ty) -> bool {
+pub(super) fn bounded_owner_tree(ty: &Ty) -> bool {
     let mut todo = vec![ty.clone()];
     let mut sums = HashSet::default();
     while let Some(t) = todo.pop() {
         match t {
-            Ty::Str | Ty::ByteStorage | Ty::I64 | Ty::Bool => {}
+            Ty::Str | Ty::ByteStorage | Ty::SqliteHandle | Ty::I64 | Ty::Bool => {}
             Ty::List(child) => todo.push((*child).clone()),
             Ty::Enum(e) if sums.insert(e.name.clone()) => {
                 let Some(def) = e.try_get() else { return false };

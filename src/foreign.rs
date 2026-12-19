@@ -143,7 +143,8 @@ pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
         ALLOCATOR_DECODE_UTF8
         | ALLOCATOR_PATH_DISPLAY
         | ALLOCATOR_STRING_PAIR
-        | ALLOCATOR_BYTE_VIEW_TEXT => Some(SelectedTextResult::Text),
+        | ALLOCATOR_BYTE_VIEW_TEXT
+        | ALLOCATOR_SQLITE_MESSAGE => Some(SelectedTextResult::Text),
         #[cfg(feature = "scoped-alloc-spike")]
         code if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&code) => {
             Some(match code - SCOPED_TEXT_BASE {

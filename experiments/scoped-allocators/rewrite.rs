@@ -696,6 +696,10 @@ impl Rewrite<'_> {
                                     | "Box"
                                     | "Shared"
                                     | "__bytes_to_text"
+                                    | "__sqlite_message"
+                                    | "__sqlite_open"
+                                    | "__sqlite_begin"
+                                    | "__sqlite_prepare"
                                     | "__regex_text_slice"
                             )
                     }

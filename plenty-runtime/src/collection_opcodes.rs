@@ -103,6 +103,22 @@ pub const ALLOCATOR_BUFFER_SLICE: i64 = 2712;
 /// Result[Option[str], AllocError] from a borrowed packed byte view.
 #[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_BYTE_VIEW_TEXT: i64 = 2713;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_SQLITE_PREPARE: i64 = 2714;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_SQLITE_OPEN: i64 = 2715;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_SQLITE_BEGIN: i64 = 2716;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_SQLITE_MESSAGE: i64 = 2717;
+
+#[cfg(feature = "scoped-alloc-spike")]
+pub const fn allocator_sqlite_handle(code: i64) -> bool {
+    matches!(
+        code,
+        ALLOCATOR_SQLITE_PREPARE | ALLOCATOR_SQLITE_OPEN | ALLOCATOR_SQLITE_BEGIN
+    )
+}
 
 pub const fn allocator_bytes_slice(op: i64) -> bool {
     #[cfg(feature = "scoped-alloc-spike")]
@@ -276,6 +292,8 @@ pub const fn fixed_operand_count(op: i64) -> usize {
         119 | 120 | 137 | ADAPTED_BOX_TAKE | ALLOCATOR_SHARE | ALLOCATOR_RELEASE => 1,
         128 | ALLOCATOR_LIST | ALLOCATOR_BOX | ALLOCATOR_DICT_SET => 2,
         #[cfg(feature = "scoped-alloc-spike")]
+        ALLOCATOR_SQLITE_MESSAGE => 1,
+        #[cfg(feature = "scoped-alloc-spike")]
         ALLOCATOR_BYTE_VIEW_TEXT => 2,
         _ => 3,
     }
@@ -298,7 +316,7 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         // slice, replace and UTF-8 byte ranges take three ordinary inputs.
         n if n >= SCOPED_TEXT_BASE && matches!(n - SCOPED_TEXT_BASE, 46 | 47 | 363) => 1,
         #[cfg(feature = "scoped-alloc-spike")]
-        ALLOCATOR_LIST_RANGE => 1,
+        ALLOCATOR_LIST_RANGE | ALLOCATOR_SQLITE_OPEN => 1,
         // Float formatting; datagram receive.
         281 | 417 => 2,
         DICT_LAZY_FINISH | ALLOCATOR_BLOCK | ALLOCATOR_REGISTER | ALLOCATOR_TEXT_REPLACE | ALLOCATOR_FIELD_REPR => 1,

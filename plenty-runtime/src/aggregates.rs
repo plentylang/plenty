@@ -815,6 +815,7 @@ unsafe fn adapted_box_take(boxed: *mut AdaptedBox) {
 }
 /// Free a plain box of box type `ty` whose content the caller has already
 /// moved out.
+#[inline(always)]
 unsafe fn box_take(boxed: *mut Boxed, ty: &Type) {
     unsafe {
         // A bulk box has no destroy callback to visit the moved slot.
@@ -3962,7 +3963,7 @@ operation_entries! {
 }
 #[cfg(feature = "scoped-alloc-spike")]
 operation_entries! {
-    699 2700 2701 2702 2703 2704 2705 2706 2707 2708 2709 2710 2711 2712 2713
+    699 2700 2701 2702 2703 2704 2705 2706 2707 2708 2709 2710 2711 2712 2713 2714 2715 2716 2717
     // Fallible text range methods, UTF-8 byte range and view copy.
     2034 2035 2036 2046 2047 2053 2054 2055 2056 2071 2072 2107 2129 2135 2136 2363 2599
 }
@@ -4043,6 +4044,14 @@ operation_entries! {
     460 461 462 463 464 465 466 467 468 469 683 684 685 686 687 688 698
 }
 
+fn allocator_sqlite(code: i64) -> bool {
+    #[cfg(feature = "scoped-alloc-spike")]
+    if allocator_sqlite_handle(code) || code == ALLOCATOR_SQLITE_MESSAGE {
+        return true;
+    }
+    code == ALLOCATOR_SQLITE_TEXT
+}
+
 /// Read only the words the compiler initializes for this opcode. Unused
 /// slots before or after the result may contain uninitialized bytes.
 #[inline(always)]
@@ -4082,6 +4091,7 @@ pub(crate) unsafe fn operation(
         if allocator_copy(op)
             || allocator_snapshot(op)
             || allocator_clist(op)
+            || allocator_sqlite(op)
             || allocator_slice(op)
             || matches!(
                 op,
@@ -4095,7 +4105,6 @@ pub(crate) unsafe fn operation(
                     | ALLOCATOR_TEXT_CASE
                     | ALLOCATOR_TEXT_QUOTE
                     | ALLOCATOR_FIELD_REPR
-                    | ALLOCATOR_SQLITE_TEXT
                     | ALLOCATOR_TEXT_SPLIT
                     | ALLOCATOR_TEXT_SPLIT_WHITESPACE
                     | ALLOCATOR_TEXT_SPLITLINES
@@ -4190,7 +4199,8 @@ pub(crate) unsafe fn operation(
             }
             return;
         }
-        if matches!(op, 300..350 | 440..500 | 683..=685 | 698 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES)
+        if matches!(op, 300..350 | 440..500 | 683..=684 | 698 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES)
+            || allocator_sqlite(op)
         {
             let operands = read_operands::<4>(op, args);
             out.write(match op {
@@ -4199,7 +4209,9 @@ pub(crate) unsafe fn operation(
                 320..340 => compress::call(op, operands),
                 340..350 => crypto_keys::call(op, operands),
                 #[cfg(plenty_runtime_sqlite)]
-                440..470 | 683..=685 | 698 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES => {
+                _ if allocator_sqlite(op) => sqlite::call(op, operands),
+                #[cfg(plenty_runtime_sqlite)]
+                440..470 | 683..=684 | 698 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES => {
                     sqlite::call(op, operands)
                 }
                 470..500 => tls::call(op, operands),
@@ -4455,9 +4467,9 @@ pub(crate) unsafe fn collection_at(
             crate::allocator::bindings::require_supported_context();
             crate::fail("selected slice requires five operands");
         }
-        if op == ALLOCATOR_SQLITE_TEXT {
+        if allocator_sqlite(op) {
             crate::allocator::bindings::require_supported_context();
-            crate::fail("selected SQLite text requires the SQLite operation entry");
+            crate::fail("selected SQLite operation requires the SQLite runtime entry");
         }
         if matches!(op, ALLOCATOR_TEXT_REPLACE | ALLOCATOR_FIELD_REPR) {
             crate::allocator::bindings::require_supported_context();
@@ -4607,6 +4619,12 @@ pub(crate) unsafe fn collection_at(
             ALLOCATOR_SYSTEM..=ALLOCATOR_LIST | ALLOCATOR_BOX | ALLOCATOR_DICT_SET
         ) {
             return crate::allocator::bindings::operation(op, a, b, descriptor);
+        }
+        // A box descriptor is never a range or a string. A bulk box
+        // needs no inspection of the descriptor at all.
+        if op == 120 {
+            box_take(a as *mut Boxed, &*descriptor);
+            return 0;
         }
         if !descriptor.is_null() && (*descriptor).kind == b'R' {
             let signed = (*descriptor).key().kind <= b'4';
@@ -5489,10 +5507,6 @@ pub(crate) unsafe fn collection_at(
                     wrap(wrap(0, error as u64), 1)
                 }
             },
-            120 => {
-                box_take(a as *mut Boxed, &*descriptor);
-                0
-            }
             crate::collection_opcodes::ADAPTED_BOX_TAKE => {
                 adapted_box_take(a as *mut AdaptedBox);
                 0

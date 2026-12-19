@@ -6,12 +6,16 @@ manager around a group of calls. A library should be free to add a helper,
 write a comprehension or format a string without threading an allocator
 parameter through its API.
 
-[Explicit storage selection](../design/stdlib/alloc.md) already gives
-callers control. Use it as a comparison. The experiment asks how often one
-ordinary API can serve callers with different allocation policies. A second
-question arises when a caller needs all the temporary storage back by a
-specific point. The examples use the experimental driver in
-`experiments/scoped-allocators/`.
+**Pursue scoped selection independently of scratch.** Two workers can
+use the same library under different providers. The [migration trials](scoped-allocators/migration.md)
+identify 54 public entry points whose main job is to pick storage.
+Keep an explicit choice when one call needs several destinations or
+the caller needs to retry with the original input.
+
+The examples use the experimental driver in `experiments/scoped-allocators/`.
+The regular compiler supports [explicit storage selection](../design/stdlib/alloc.md).
+Use scratch when temporary storage must return to the parent by a
+specific point.
 
 | | `with use(&provider)` | `with scratch(size)?` |
 | --- | --- | --- |
@@ -54,10 +58,10 @@ two live providers and only one default for each fresh allocation.
 
 ### Run the same code in two workers
 
-`cases/workers.arena` defines a custom provider in Plenty. It forwards
-requests up to a per-block limit to its parent. The application makes two
-instances with limits of 4 KiB and 128 KiB. Add the choice to the
-same `with` statement that starts the worker.
+`cases/workers.arena` defines two custom providers in Plenty.
+`Supply` recycles six preallocated 4 KiB blocks. `Limit` forwards
+requests up to 128 KiB to its parent. Each worker uses the same
+function. Choose its provider when starting the worker.
 
 ```text
 completed = with use(&small), spawn(prepare, &lines, a, second).drop_job()? as x:
@@ -82,11 +86,19 @@ and asks the lists to grow by 1,024 entries. Only the second list can
 grow. Swapping the two `use` clauses reverses all three outcomes for
 each worker.
 
-The driver passes the selected provider at a direct `spawn` of a named
-function. The enclosing tasks join while their providers are borrowed.
-The experiment covers this form of structured work. A separate
-[callback comparison](scoped-allocators/evidence.md#when-does-work-choose-its-allocator)
-shows why the choice for deferred calls needs care.
+A direct `spawn` of a named function borrows the provider until the
+worker joins. A named job submitted with `submit` or `submit_nowait`
+can run later, so the job retains the provider selected at submission.
+
+```text
+future = with use(&reports):
+    pool.submit(build, 3)?
+```
+
+The worker can start after this scope ends. Cancelling a pending job
+releases its handle. If a full queue returns the job to the caller, the
+job keeps its choice. The [callback comparison](scoped-allocators/evidence.md#when-does-work-choose-its-allocator)
+covers other kinds of deferred work.
 
 ## Choose a default
 
@@ -167,7 +179,9 @@ For example, the same test of 29 codec operations works with the ordinary
 library both before and after the addition of explicit storage parameters.
 The [standard library audit](scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider)
 also shows where the runtime needs system storage and when the costs
-of an ordinary and an explicit call differ.
+of an ordinary and an explicit call differ. The
+[library migration trials](scoped-allocators/migration.md) test which
+public entry points can go away while preserving those choices.
 
 This experiment tests a different default from the two related proposals.
 [Package-declared allocators](package-allocators.md) would choose at the
@@ -225,8 +239,8 @@ with scratch_space(8192)?:
 Each inner scope has the same capture, cleanup and exit rules as a
 fresh scratch scope. Custom destructors finish before the next batch
 can reuse the bytes. Reentry rewinds the cursor in constant time.
-Boxes, collection headers, dense list rows and text initialize their
-own storage. Requests for zeroed bytes clear just the range they receive.
+Boxes, collection headers, list rows, byte buffers and text initialize
+the storage they use. A request for a public byte block clears its range.
 The outer context returns the block once, including on early return
 or error. An exhausted batch reports allocation failure.
 
@@ -235,6 +249,12 @@ Open each batch directly within that workspace or its loops and
 branches. A helper called inside a batch inherits the selection.
 Promotion targets the allocator selected just before the batch began,
 which can differ from the allocator that provided the workspace.
+
+Between batches the reservation still counts against its provider's
+budget. A list created there uses the surrounding selection, just like
+a list built by an imported helper. It can outlive the workspace without
+promotion. `cases/packages/app/batches.arena` exercises both rules in
+two workers with different budgets.
 
 ### When can cleanup skip the elements?
 
@@ -251,11 +271,19 @@ inside the region. A final `promote(value)?` can rebuild the part that
 must survive before the region goes away.
 
 The compiler makes one decision for the block, including its helpers.
+It can skip element cleanup when reading a shared slice of integers.
 When a value has a custom `__del__`, holds another resource, or could
-refer to storage from outside, the driver keeps ordinary cleanup. This
+retain storage from outside, the driver keeps ordinary cleanup. This
 also covers a list containing a string shared with its caller. The
 destructors run while their fields are live and the parent gets the
 scratch block back after cleanup. The same rule applies to early exits.
+
+An object created under one selection can be destroyed under another.
+The prototype gives `__del__` no implicit choice between them. A
+destructor that needs fresh storage can select it explicitly, for
+example with `with use(&self.owner)` if the object holds a provider,
+or `with system()`. The provider field stays alive until the destructor
+returns.
 
 ### Let values in through shared access
 

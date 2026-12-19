@@ -537,13 +537,23 @@ impl<'a> Graph<'a> {
                 Op::ReadRef(ty) | Op::WriteRef(ty) | Op::ReplaceRef(ty)
                     if may_own_selected_storage(ty, self.providers) =>
                 {
-                    if self.bounded_blocks.is_some() && super::serial_origins::text_tree(ty) {
+                    if self.bounded_blocks.is_some()
+                        && super::serial_origins::bounded_owner_tree(ty)
+                    {
                         self.release(ty);
                     } else {
                         self.cannot_bound(
                             "unknown callback releasing selected storage through a reference",
                         );
                     }
+                }
+                #[cfg(feature = "scoped-alloc-spike")]
+                Op::Collection(CollectionOp::Selected(selected))
+                    if self.bounded_blocks.is_some()
+                        && selected.opcode
+                            == crate::collection_opcodes::ALLOCATOR_SQLITE_MESSAGE =>
+                {
+                    self.provider_cleanup(true, true)
                 }
                 #[cfg(feature = "scoped-alloc-spike")]
                 Op::Box(crate::boxed::BoxOp::Selected(_))
@@ -656,6 +666,11 @@ impl<'a> Graph<'a> {
     fn release(&mut self, ty: &Ty) {
         match ty {
             Ty::Ref(..) | Ty::View(..) => {}
+            Ty::SqliteHandle if self.providers.sqlite && self.bounded_blocks.is_some() => {
+                // A statement or transaction can return its grant, then
+                // release the connection. Those callbacks run in sequence.
+                self.provider_cleanup(false, true)
+            }
             Ty::ByteStorage if self.providers.bytes && self.bounded_blocks.is_some() => {
                 self.provider_cleanup(false, true)
             }
@@ -742,8 +757,7 @@ impl<'a> Graph<'a> {
     reason = "type identity excludes definition cells"
 )]
 fn may_own_selected_storage(ty: &Ty, providers: ProviderEffects) -> bool {
-    if !(providers.bytes || providers.clists || providers.text || providers.boxes) || !ty.managed()
-    {
+    if !providers.any() || !ty.managed() {
         return false;
     }
     let mut pending = vec![ty.clone()];
@@ -752,6 +766,7 @@ fn may_own_selected_storage(ty: &Ty, providers: ProviderEffects) -> bool {
         match &ty {
             // An erased owning payload can hide the buffer from a type walk.
             Ty::ByteStorage if providers.bytes => return true,
+            Ty::SqliteHandle if providers.sqlite => return true,
             Ty::Str if providers.text => return true,
             Ty::Clist(_) if providers.clists => return true,
             Ty::Box(_) | Ty::Shared(_) if providers.boxes => return true,

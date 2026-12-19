@@ -10,8 +10,9 @@ fresh results. This works independently of the stricter scratch rules.
 | Case | What the caller chooses | What the test observes |
 | --- | --- | --- |
 | `packages/app/policies` | A budget for parsing and a pool for indexing and publishing | Both lists outlive their handles. Swapping the two `with` lines swaps the growth refusal. The unmodified package produces the same data with the ordinary compiler. |
-| `workers` | Two instances of a custom Plenty provider, each limiting the size of one request | Both workers hold their lists at a rendezvous. Encoding a 3 KiB sample as hex fails on the 4 KiB side and succeeds on the 128 KiB side, before and after the exchange. Growth after joining follows each list. |
-| `libraries` | One provider for `text.fill` and another for `diff.lines` and `edits.unified` | Refusing any of 47 page or 67 revision requests reports an allocation error. On success each provider lives until its own string is dropped. Moving the revision helper to a package preserves the trace. |
+| `workers` | A provider recycling six 4 KiB blocks and another forwarding requests up to 128 KiB | Both workers hold their lists at a rendezvous. Encoding a 3 KiB sample as hex fails on the 4 KiB side and succeeds on the 128 KiB side, before and after the exchange. Growth after joining follows each list. |
+| `packages/app/batches` | An 8 KiB budget and a 128 KiB budget, each backing a 4 KiB workspace | Both workers promote a list from the first batch and reuse the storage. The small budget can reserve 512 integers only after releasing the workspace. Swapping the budgets swaps the refusal and the later growth result. |
+| `libraries` | One provider for `text.fill` and another for `diff.lines` and `edits.unified` | Refusing any of 47 page or 63 revision requests reports an allocation error. On success each provider lives until its own string is dropped. Moving the revision helper to a package preserves the trace. |
 | `native_text` | One provider around a function that builds headings | Fourteen results match the ordinary compiler. All 48 individual refusals release the partial results. The borrowed lines and author remain readable. |
 | `native_owners` | One provider for values and columns, another for a key union and a shared counter | After both handles are gone the list and columns grow through the first provider. The last share and the last column owner release their providers independently. Swapping the two scopes swaps the traces. |
 
@@ -19,7 +20,11 @@ The workers test a direct `spawn` with a named function, with both tasks
 joined inside their selections. Each receives the caller's choice as a
 hidden input. There is no process-wide default to race over. Moving the
 worker and its helper to a package preserves all six allocation decisions.
-Scratch rejects spawning work.
+The small provider gives a block back to its supply each time the
+worker releases one. Discarding returned blocks instead exhausts the
+supply before the worker finishes. Two instances of the forwarding
+provider with different limits gave the same decisions as two different
+implementations. Scratch rejects spawning work.
 
 ### When does work choose its allocator?
 
@@ -30,9 +35,17 @@ already has its own state.
 | --- | --- | --- |
 | `callback` | Take a named function as a value, then call it through a generic helper | B, the caller's current default |
 | `closure` | Create a closure with a captured input, then call it | A, retained by the closure |
+| `queued` | Submit a named job under A and run it after the selection ends | A, retained by the job |
 | `generator_list` | Create a generator of lists, then collect it with `list(it)?` | A for the yielded lists, B for the outer list |
 
-This is useful for suspended producers. It also makes replacing a named
+In `queued.arena` a busy worker holds two jobs in the queue until both
+selections end. One provider refuses the list request and one accepts it.
+Cancelling pending work releases both handles without running either job.
+A third job returned on `SubmitError.Full` keeps its provider when the
+caller runs it. These tests cover named submissions through a pool and a
+submitter. Other parallel operations need separate checks.
+
+Choosing storage when work is created is useful for suspended producers. It also makes replacing a named
 callback with a closure observable. A library that takes either kind of
 callback cannot promise to redirect every fresh allocation inside it.
 Whether all synchronous callbacks should instead inherit at invocation
@@ -51,27 +64,36 @@ may itself share code with those entry points.
 The compiler must recognize where storage is actually created. Selected
 text operations use the ordinary argument checks, loans and cleanup. For
 example, `join` measures a list, set, dictionary's keys or text before
-allocating one result. A generator runs once and also needs a growable
-buffer. Both the buffer and the result use the selected provider.
-Native byte constructors and SQLite column reads use specific adapters.
+allocating one result. A list and a view of strings share the same
+two-pass join. It borrows the live rows, excluding a popped row even
+when the list retains its storage. A generator runs once and also needs
+a growable buffer. Both the buffer and the result use the selected provider.
+The conversion of a byte view to text selects storage in the native
+operation. That covers `std.markdown` as well as `std.bytes`. An invalid
+sequence needs no text allocation. Byte constructors and SQLite column
+reads use specific adapters.
 A native interface that allocates internally needs its own support.
 
 ### Which calls actually use the selected provider?
 
-On Linux x86-64, `audit_std.py` runs **185 ordinary expressions** in 26
+On Linux x86-64, `audit_std.py` runs **188 ordinary expressions** in 27
 groups. These are allocating examples chosen to exercise different routes
 through the compiler. They include controls for 54 `Allocator` methods
 and 25 explicit library overloads on this branch. The counts describe
 these inputs. They give no coverage percentage for the standard library.
 
-| Where a call needs storage | At `228b25f40` | With the native operations below |
+The first 186 inputs also ran against the earlier prototype.
+
+| Where a call needs storage | At `228b25f40` | Current prototype, same inputs |
 | --- | ---: | ---: |
-| Selected provider alone | 115 | 182 |
-| System alone | 63 | 2 |
-| Both | 2 | 1 |
+| Selected provider alone | 115 | 186 |
+| System alone | 63 | 0 |
+| Both | 3 | 0 |
 | Rejected by the experimental compiler | 5 | 0 |
 
-All 185 expressions pass with the ordinary compiler. To isolate one call,
+The two additional cases open a database and start a transaction. All
+188 expressions work with the ordinary compiler and use the selected
+provider alone in the experiment. To isolate one call,
 the test prepares its inputs, gives the provider preallocated blocks and
 disables system allocation around the call. A second run counts successful
 system allocations, including temporary runtime buffers. The same call
@@ -79,8 +101,7 @@ without selection must fail when the system refuses. The test also refuses
 each selected request in turn, checks the error and counts releases. It
 drops the allocator handle before checking a successful result.
 
-Of the 182 calls served entirely by the provider, 61 previously used
-only the system and one used both.
+The Markdown example puts all 54 requests through the selected provider.
 For example, `regex.compile("tree")` sent 122 requests to the provider
 but needed the system to create a `Shared` owner. All 123 requests now
 go to the selected provider. The change works for other users of `Shared`
@@ -93,13 +114,22 @@ a column slice account for the five earlier rejections.
 | Native result construction | Apply the choice after checking the ordinary operands. Reuse the selected copy, set algebra and box operations. Supply storage for dictionary transfers, column construction, UTF-8 conversion and lexical path operations. |
 | Later growth and cleanup | Record the provider on the new owner. An empty `clist[Row]()` is a null word with no owner. The driver rejects it under selection and suggests `clist[Row].with_capacity(0)?`. |
 
-**The three exceptions all prepare a SQLite statement.** One system
-allocation suffices for the runtime's statement owner. A missing key
-requires it too. On a hit, both `get` and `get_in` use the chosen
-provider for two requests for the returned bytes. Five column reads
-on an already prepared statement, a scan step and row collection
-succeed with system allocation disabled. The test does not measure
-SQLite's internal C allocations.
+**Database handles and results can have different owners.** A key
+lookup needs a temporary SQLite statement even on a miss. In this
+sample a miss requested 120 bytes, then returned them. A hit requested
+144 and 48 more bytes for the result. With `store.get_in` the enclosing
+selection supplies the statement and the argument supplies the result.
+A test refuses each request independently. An exhausted scan with a
+prepared statement needs no new storage.
+
+Connections, transactions and statements keep their grants until
+their last owner goes away. A statement can keep a connection alive.
+A dropped transaction rolls back before returning its grant.
+A provider can itself query a database, so failed requests preserve
+the original error message through cleanup. If the provider refuses
+the message itself, the wrapper returns the code with an empty string.
+This measures Plenty's storage. SQLite manages its own internal C
+allocations.
 
 Of 96 pairs, 93 agree on the route and the ordered request sizes.
 The three different pairs illustrate the cost of the algorithm.
@@ -112,11 +142,16 @@ from the chosen provider. Released storage counts towards that sum.
 | Quote `"Maple Tree"` | 16 / 1,080 B | 1 / 112 B | `str.repr` uses a formatter. `quote_text` sizes the result before filling it. |
 | Escape `"Café au lait"` as ASCII | 19 / 1,280 B | 5 / 544 B | `ascii_string_in` reserves room for the escaped spelling. |
 
-The audit checks 1,178 individual refusals for ordinary calls and 308 for
-explicit calls. An enclosing provider refuses any incidental request
-during each explicit control. The caller can often pick one default for
+The audit checks 1,187 individual refusals for ordinary calls and 309 for
+explicit calls. The `get_in` comparison funds the statement and the
+result from one provider so both spellings perform the same work.
+Other explicit controls run under a provider that refuses any incidental
+request. The caller can often pick one default for
 a library. Matching a tuned implementation's allocation cost can also
 require changing how the ordinary library builds its result.
+
+The [removal trials](migration.md) compile five smaller libraries. They
+also compare full error values and the order in which storage is returned.
 
 ### Would the ordinary library have been enough?
 
@@ -241,14 +276,18 @@ end. Growth can leave earlier ranges unused until the scope ends.
 2. **Bulk cleanup** lets the region own all ranges. Boxes, text and
    collections can omit the prefix used for individual release. An inert
    header keeps a drop from scheduling work for children. Growing a list
-   borrows its allocator from the region. Once all local uses finish,
-   releasing the scope's handle returns the whole block.
+   borrows its allocator from the region. The compiler excludes concurrent
+   use, so allocation can advance the cursor with a load and a store.
+   A fresh scope releases the block on exit. A reusable batch borrows
+   its workspace and leaves the block available for the next batch.
 
 The second path needs more than a common allocator. A list can hold
 objects with observable cleanup even if every byte came from one region.
-The compiler requires allocation-independent inputs, checks the structural
-types of new owners and follows direct calls through their specialized
-bodies. It accepts known local storage operations and a dedicated
+Inputs can include shared borrows and slices of plain data. A slice of
+integers supplies no managed owners. A slice of strings can supply a
+reference to outside storage. The compiler checks the structural types
+of new owners and follows direct calls through their specialized bodies.
+It accepts known local storage operations and a dedicated
 promotion at the exit. A custom destructor, a captured string, another
 provider or an unsupported operation keeps the first path for that
 scope. An inner scope can qualify independently while its parent keeps
@@ -278,7 +317,9 @@ scratch can run if the driver can check its effects. Shared mutable
 handles, opaque dispatch, foreign calls, suspended generators and worker
 operations are outside this model. The driver also rejects materializing a
 borrowed managed class inside scratch because that lowering can omit the
-receiver's cleanup. Calling a method directly on its owner works.
+receiver's cleanup. Calling a method directly on its owner works. With
+the receiver changes from `ba18fdb44`, `(&doc).size()` borrows in place
+and matches `doc.size()` on every tested exit.
 
 These choices require a closed program. The checker relies on ordinary
 ownership and borrowing, the coverage of the effect checks, correct
@@ -300,6 +341,7 @@ destruction, including providers with no grants.
 | --- | --- |
 | `reclaim` and `partial` | 1,000 normal exits and 4,000 attempts spanning setup refusal, early return, normal completion and exhaustion inside the body reach the expected baseline. |
 | `scratch_bulk` | Nested boxes, a growing list, a dictionary and a set use one parent block. Normal completion, early return, exhaustion, `break` and `continue` give identical traces with either cleanup path. |
+| `scratch_comprehension` | A failed element or filter drops every completed row with a destructor. A filter with few survivors can fit despite a long input. |
 | `scratch_cleanup` and `scratch_exits` | Destructors can read their fields before the grant returns on every exit. Captured text and text from another provider retain ordinary cleanup. |
 | `mixed_owners` | A list grows under one provider and shares a string from another. A dictionary releases a value while a set retains the key. A third test refuses a copy of a boxed list, then moves the box into a spare slot without a request. |
 | `scratch_native` | A report keeps values, a key union, decoded text and integers read from columns and a shared owner. The parent recovers the region before the report is read, on all 10 parent refusals and on exhaustion inside the body. The shared handle itself cannot be promoted. |
@@ -384,8 +426,8 @@ calls. A provider can ignore individual frees while Plenty still walks
 every element. Skipping that walk requires proof that destruction has
 no other effects.
 
-The system parent supplies one zeroed block and takes it back in one
-call. The cost depends on the size of the block. With a fixed 140.63 MiB
+In this version the system supplied one zeroed block and took it back
+in one call. The time depended on the size of the block. With a fixed 140.63 MiB
 reservation, exit took 8.30, 8.41, 8.86 and 9.40 ms for 1, 100, 1,000
 and 4,000 lists. Reserving 36 KiB per list instead gave 0.004, 0.19,
 2.25 and 9.40 ms respectively.
@@ -428,14 +470,17 @@ cases run the local destructor before the parent receives its block.
 
 Rewinding the cursor leaves old contents in place. A byte request
 clears its own range, even if a shorter intervening batch left those
-bytes untouched. Hash buffers also keep zeroed grants. Private box,
-collection, dense row and text constructors can write directly before
-publishing their results. The parent can still clear the block on return.
+bytes untouched. Private box, collection, row and text constructors
+write directly before publishing their results. Hash buffers copy
+live entries into uninitialized storage. A new bucket table clears its
+index once, and insertion writes each new link. The parent can still
+clear the block on return.
 
 Dense list append has a separate initialization step. A packed scalar
 or a single 16-byte value word fills its slot. Larger rows keep their
-initial clear so padding stays initialized. This applies to ordinary
-lists built with the experimental runtime too.
+initial clear so padding stays initialized. A dictionary or set row
+that fits exactly two words writes both, including the unused zero
+word for a set. These rules also apply without allocator selection.
 
 The same job ran in three versions, rotating their order and the batch
 sizes for 24 measured rounds on CPU 4 after warmup. Each column gives
@@ -452,9 +497,329 @@ Ordinary Plenty took 102.60 ms in this run.
 
 Most of the gain came from skipping row clears. In Callgrind, eight
 lists of 512 boxes triggered 4,096 `memset` calls from append before
-that change and none after. The initial allocation still cleared the
-backing block once. Reset time is independent of the previous batch's
-size, but construction and required destructors still scale with work.
+that change and none after. That version cleared the whole backing
+block once on acquisition. Reset time is independent of the previous
+batch's size. Construction and required destructors scale with work.
+
+### What matters inside a batch?
+
+`batch_cost.py` builds 4,000 collections of 512 elements and checks
+the length and a payload in each. The reusable case borrows a 128 KiB
+workspace for one collection at a time. Each pair below gives median
+elapsed milliseconds before and after the change, over 20 rounds
+on the same logical CPU. Compare within each pair.
+
+| Collection | Ordinary, skip redundant clears | Reuse, skip redundant clears | Reuse, borrow workspace and advance cursor directly |
+| --- | ---: | ---: | ---: |
+| List of integers | 44.57 → 44.24 | 41.31 → 41.47 | 41.30 → 41.46 |
+| List of boxes | 106.60 → 106.19 | 70.39 → 70.43 | 71.38 → 70.11 |
+| Dictionary | 98.88 → 90.46 | 81.67 → 69.94 | 70.11 → 68.96 |
+| Set | 86.31 → 79.71 | 79.21 → 71.23 | 71.01 → 70.10 |
+
+The dictionary and set benefit most from writing rows once. List
+timings overlap. The scoped driver already skipped the dense row clear.
+Over eight lists of boxes, borrowing and the direct cursor update
+removed 4,176 locked cursor updates and eight handle increments and
+decrements. One handle release and one backing release remained at
+workspace exit. The small timing difference shows why counting those
+instructions alone is a poor predictor of total time.
+
+A larger cost was testing for growth on each insertion. A dense append
+can use the next row if it fits. A hash insertion also needs room for
+the link and enough buckets. On a miss, the normal reservation path
+can grow the buffers or report failure. This change brings full list
+reservations down from 4,104 to eight over eight ordinary integer lists.
+
+| Collection | Ordinary, check spare capacity first | Reuse, same change | First fitting reusable space before → after reserving the comprehension once |
+| --- | ---: | ---: | ---: |
+| List of integers | 43.83 → 18.87 ms | 41.89 → 18.88 ms | 8,400 → 4,344 B |
+| List of boxes | 107.73 → 82.63 ms | 70.14 → 42.76 ms | 32,944 → 24,824 B |
+| Dictionary | 93.06 → 80.34 ms | 69.98 → 61.50 ms | 65,936 → 33,080 B |
+| Set | 80.91 → 67.93 ms | 70.48 → 60.98 ms | 65,936 → 33,080 B |
+
+The last column measures a separate compiler change. An unfiltered
+comprehension with one known-length input can reserve its output once.
+That matters for a bump allocator because old buffers occupy space
+until reset. The selected path dropped from 72 full reservations to
+eight for eight integer lists. A filter keeps incremental growth.
+The capacity test runs two batches and checks that one byte less fails.
+
+To isolate the bump itself, a loop creates a box, checks its payload
+and consumes it, 512 times per batch. Returning an aligned range directly
+to the constructor avoids building and dropping a general allocation
+handle for each box. The median for 4,000 batches fell from 33.55 to
+18.35 ms over 24 rounds. The corresponding list of boxes fell from
+42.85 to 30.93 ms. A hand-written C loop took 3.27 ms. It performs
+the alignment, bounds check, header and payload writes and readback
+for one fixed layout. Plenty also dispatches the operation, handles
+dynamic layouts and implements ownership transfer.
+
+For a box that holds one word, the constructor can write the word
+directly. A flat record of width zero has no word to write. A field
+with inline data can need relocation. Both use the general path.
+
+Callgrind recorded 169 instructions per box before this change and
+118 after it at sites executed at least 4,096 times over 4,096 boxes.
+The constructor fell from 114 instructions to 63. Of those 63, just
+15 adjust and check the cursor and write the header and value. The
+rest handle entry and operands (18), check the storage policy (6)
+and layout (16), and return the result (8). Consuming the box takes
+22 instructions and the generated loop takes 33. The C loop takes
+15 instructions for the whole iteration with a fixed layout.
+
+In another 24-round comparison, the one-word path reduced the reusable
+box loop from 18.09 to 14.05 ms and the reusable list of boxes from
+29.01 to 25.18 ms. The C loop took 3.00 ms. The ordinary box loop
+(44.23 and 44.43 ms) and list of boxes (81.05 and 80.89 ms) had
+overlapping middle halves of the samples. The reusable box executable
+grew by 212 bytes of code and read-only data.
+
+Retained providers follow a different path. In 32 rounds of 1,000
+batches, a budget went from 99.13 to 103.69 ms. Reversing the builds
+in a second run gave 104.68 to 98.86 ms. The pool went from 116.21
+to 115.83 ms and then from 113.06 to 119.77 ms. Both providers
+executed about four more instructions per box. These measurements
+give no reliable timing advantage for retained providers.
+
+### Does reserving a large workspace touch every page?
+
+The private arena now requests space for overwrite. It writes the
+header and cursor on acquisition. Fresh and reused ranges follow
+one rule. Public byte blocks get zeros and typed writers initialize
+the values they publish. A custom provider may initialize its own
+block. The runtime clears the full grant before returning it to a
+provider callback.
+
+One job creating and consuming 512 boxes fits in 16,384 bytes.
+Both fresh and reusable scratch report `OutOfMemory` at 16,383.
+With a system parent, reserving extra space for this same job changed
+peak resident memory as follows. Each cell gives the median of nine
+separate Linux processes, in MiB.
+
+| Reserved | Fresh, clear on entry | Fresh, write on demand | Reuse, clear on entry | Reuse, write on demand |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 KiB | 2.5 | 2.5 | 2.4 | 2.4 |
+| 8 MiB | 10.2 | 2.5 | 10.3 | 2.5 |
+| 64 MiB | 66.1 | 2.5 | 66.2 | 2.4 |
+
+At 64 MiB the median number of minor page faults fell from 16,486
+to 106 for both policies. This change saves touching unused pages.
+The address space reservation and the capacity limit are the same.
+
+For 4,000 batches of 512 boxes, the median elapsed milliseconds were
+nearly independent of capacity once fresh scratch stopped clearing
+the whole reservation. Reuse already avoided most of that work.
+
+| Reserved per batch | Fresh, clear on entry | Fresh, write on demand | Reuse, clear on entry | Reuse, write on demand |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 KiB | 14.43 | 14.11 | 13.75 | 13.86 |
+| 128 KiB | 17.94 | 14.18 | 13.93 | 14.02 |
+| 1 MiB | 51.56 | 14.28 | 14.85 | 14.43 |
+
+Batch size matters even with this change. Repeating the 4,000-list
+experiment with all the construction improvements gave 77.97 ms for
+ordinary Plenty and 66.89 ms for one 140.63 MiB scratch region.
+Setup took under 0.01 ms, the loop took 59.78 ms and the single
+release took 6.91 ms. Peak RSS reached 97 MiB. Reusing 576 KiB for
+16 lists at a time took 23.66 ms total and peaked at 2.76 MiB.
+The same batch size with a fresh grant each time took 24.87 ms.
+
+Reserving almost the entire arena for one container revealed a second
+cost. A byte buffer and a columnar list each cleared their full capacity
+even when the caller used only five bytes or one row. The buffer now
+exposes just its initialized prefix and fills new bytes before extending
+it. A columnar list writes all fields before publishing the new length.
+Growth copies only live cells. Stable sorting also uses uninitialized
+workspace for rows that it writes before reading.
+
+With 64 MiB reserved **inside** a reusable arena, peak resident memory
+fell from 66.2 to 2.4 MiB for the five-byte buffer and from 66.1 to
+2.5 MiB for the one-row list. Actual use of that space incurs the
+cost of bringing the pages into memory.
+
+In a separate profile of 4,096 boxes, both a budget and a pool
+avoided 4,096 redundant clears of private storage. Both retained
+all 4,096 clears before returning grants. The budget also used its
+parent's initialized byte blocks. A selected system allocator used
+`malloc` in place of `calloc` for those 4,096 requests.
+
+### Which bookkeeping can the compiler and runtime skip?
+
+For an ordinary block, the backing knows how many ranges are live.
+Only a live range can split. A final range can therefore release the
+backing after observing that it owns the only reference. Two or more
+ranges use the shared decrement. This does not change how a provider
+handle is retained or how often a provider receives a release.
+
+The block profiles in `experiments/scoped-allocators/measurements/`
+compare eight batches of 512 boxes before and after that change and
+a reduction in the number of operands read at each allocation. The
+table counts executed x86 locked instructions on data, excluding
+instruction-pointer-relative sites. It includes setup and teardown.
+
+| 4,096 boxes | Before | After |
+| --- | ---: | ---: |
+| Selected system | 4,097 | 1 |
+| Selected budget | 24,580 | 16,386 |
+| Selected pool | 20,493 | 16,388 |
+| One fresh scratch per batch | 17 | 9 |
+| One reusable workspace | 3 | 2 |
+
+A budget and a pool also track usage and shared storage. Both continue
+to clear all 4,096 returned grants. A cursor reset cannot take the place
+of those actions. The reusable case already has only one backing block.
+
+The ordinary box constructor can write a complete payload once. A
+selected allocation also reads just the operands the caller supplied.
+Counting instruction sites executed at least 4,096 times as in the
+one-word experiment, the ordinary loop went from 458 to 442 instructions
+per box and reuse from 118 to 112.
+
+The block timing run used 1,000 batches of 512 boxes. The two builds
+ran in both orders on one logical CPU. Each pair below gives the
+median elapsed milliseconds over 64 samples per build. Fewer locked
+instructions did not predict the size or direction of the time change.
+
+| Storage | Before | After |
+| --- | ---: | ---: |
+| Selected system | 15.59 | 14.37 |
+| Selected budget | 99.73 | 100.07 |
+| Selected pool | 111.20 | 114.15 |
+| Fresh scratch | 4.21 | 3.92 |
+| Reusable workspace | 4.14 | 3.85 |
+
+In a second run with 4,000 batches, ordinary boxes went from 44.70 to
+43.21 ms and boxes in reusable scratch from 13.44 to 12.32 ms. Keeping
+all 512 boxes in a list until the end of each batch gave 79.91 to
+78.18 ms for ordinary allocation and 24.75 to 24.46 ms for reuse.
+The small C loop with a bump cursor took 2.78 ms for the one-at-a-time
+case.
+
+Moving a value out of a box now goes straight to its cleanup routine.
+This skips the range and string tests that other operations need. For
+reusable scratch the hot loop went from 112 to 103 instructions per
+box. The 4,000-batch median fell from 12.36 to 11.47 ms. A list
+holding all the boxes until batch end took 24.24 and 24.33 ms.
+
+A separate operation for constructing one-word boxes got the loop
+down to 89 instructions and 11.19 ms in combination with the cleanup
+change. The prototype keeps the general constructor. The extra
+operation saved 0.28 ms across two million boxes and the selected
+system case got slightly slower. These timings combine both run
+orders in the same setup as the block timings.
+
+A separate change gives list and dictionary expressions one owner
+from construction through insertion. The compiler moves the finished
+result to its destination. On failure it releases the current item,
+iterator and partial collection in the same order as an explicit loop.
+This also avoids retaining and releasing the collection at handoff.
+Over eight jobs the ordinary empty list and dictionary went from
+33 locked instructions to one. Two small literals went from 34 to
+two, and a four-element comprehension went from 17 to one. With one
+reusable arena those counts were already low. The comprehension went
+from 16 calls to the generic release function to eight.
+
+For short jobs the timing run used 200,000 repetitions and 48 samples
+per build, again in both orders. Each cell gives the median milliseconds
+before and after the changes to construction and cleanup.
+
+| Job | Ordinary | Reusable scratch | Selected budget |
+| --- | ---: | ---: | ---: |
+| Empty list and dict | 17.03 → 13.35 | 30.48 → 28.68 | 165.23 → 162.52 |
+| Two small literals | 50.75 → 47.44 | 60.28 → 58.60 | 356.23 → 337.23 |
+| Four elements, one loop | 17.87 → 16.46 | 35.18 → 33.08 | 126.55 → 125.52 |
+| Four elements, two loops | 18.17 → 17.16 | 29.89 → 39.35 | 130.08 → 132.45 |
+
+The nested comprehension in reusable scratch got 32% slower, despite
+executing fewer instructions. Its outer and inner loops are both
+`range(2)`. A hand-written loop with space reserved for four elements
+took 26.77 ms in a separate run. A list pushing into initially empty
+storage took 29.26 ms in the same run.
+
+An unfiltered list comprehension can reserve the product of constant
+range lengths. This avoids growing the result while building it. The
+compiler uses checked multiplication and falls back to growth when a
+bound is dynamic or the product exceeds `i64`. It never evaluates an
+inner bound before its loop. For two stepped ranges producing 48
+entries, the selected provider saw three requests instead of seven,
+matching `list[i64].with_capacity(48)`.
+
+In the 200,000-job comparison with two copies of each build, that
+reservation reduced the reusable two-loop median from 39.20 to
+30.32 ms and the instruction count from 2,079 to 1,906 per job.
+The faster copies had separate medians of 26.68 and 31.48 ms even
+though the executables were byte-for-byte identical. The selected
+budget went from 128.09 to 126.36 ms, within the variation between runs.
+The single-loop control already reserved its result.
+
+### Complete jobs
+
+`applications.py` runs the same ordinary job with six storage policies.
+Each cell is median elapsed milliseconds for 4,000 jobs, with a warmup
+and 24 measured rounds on one logical CPU. The first column uses the
+regular compiler. The budget and pool each live across the loop.
+Fresh scratch gets one parent block per job. Both reusable columns
+share a single block across the loop. The last forces ordinary drops.
+
+| Job | Ordinary | Budget | Pool | Fresh scratch | Reuse | Reuse with individual drops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Round-trip four JSON records | 47.07 | 102.45 | 108.38 | 51.39 | 51.13 | 51.61 |
+| Split, normalize and count 22 words | 15.98 | 48.62 | 57.33 | 16.49 | 15.65 | 18.40 |
+| Sum 512 inputs into 64 groups | 47.06 | 57.62 | 60.22 | 44.99 | 44.45 | 46.91 |
+| Build 512 rows and transform half | 99.64 | 110.55 | 112.51 | 57.49 | 57.18 | 99.47 |
+| Filter a borrowed slice of 512 readings | 25.59 | 40.65 | 42.40 | 23.69 | 23.43 | 34.71 |
+
+On the row job, keeping the arena and changing only cleanup reduced
+total time by **43%**. The reading filter saved 33% on the same
+comparison, but only 8% against ordinary allocation. JSON uses a
+closure outside the bulk check, so the two reuse modes do the same
+cleanup. These times cover complete jobs on fixed inputs, including
+building and checking each result.
+
+Over eight row jobs, ordinary cleanup in the reusable arena executed
+16 locked compare-and-exchange instructions at the profiled sites and
+113 locked decrements. Bulk cleanup executed zero and one. The JSON
+jobs executed 104 and 441 in either mode. These instruction counts
+indicate the cost of shared ownership. They do not measure how many
+objects the program allocated or destroyed.
+
+The first fitting reusable capacities were 4,224, 4,056, 8,400,
+29,128 and 12,336 bytes respectively. Timings use 8, 8, 16, 64 and
+32 KiB. Heap profiles alone miss the ordinary allocator's mapped
+slabs. For example, eight ordinary row jobs mapped 320 KiB of slabs
+and peaked at 26,656 heap bytes. Reuse mapped no slabs and peaked at
+65,664 heap bytes. Slab mappings measure reserved address space,
+which can differ from resident memory.
+
+#### How much does the syntax cost?
+
+Four jobs also pass storage explicitly. This second run uses the
+prototype compiler for both spellings and holds the inputs, loops
+and allocator policies fixed. Rows and readings use loops for both
+versions because the explicit calls need them. Times are medians in
+milliseconds for 4,000 jobs, with the same warmup and 24 rounds.
+
+| Job | Explicit budget | Scoped budget | Explicit pool | Scoped pool |
+| --- | ---: | ---: | ---: | ---: |
+| Words | 50.52 | 48.77 | 55.51 | 56.60 |
+| Groups | 57.52 | 57.40 | 61.56 | 60.02 |
+| Rows | 110.68 | 110.56 | 113.25 | 113.40 |
+| Readings | 40.73 | 40.87 | 42.53 | 41.03 |
+
+The two spellings made the same requests, refused the same 77 requests
+in separate failure runs and returned the same blocks. All eight pairs
+matched on measured memory use, locks, retains and releases. Scoped
+times ranged from 3.5% lower to 2.0% higher. GNU `size` reported 301
+to 576 extra text bytes for the scoped versions. In the first run,
+compiling the explicit calls with the regular compiler widened the
+range to 1.3% lower through 7.4% higher. That comparison includes
+differences between compiler builds.
+
+The allocator choice had a larger effect here. For example, on the
+word job even the faster spelling with a budget took about three times
+as long as ordinary allocation. A budget can be useful for limiting
+memory even when it costs time. These comparisons do not predict
+the cost of an arbitrary custom provider.
 
 ### Keeping the result
 

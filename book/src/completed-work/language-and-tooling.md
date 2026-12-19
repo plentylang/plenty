@@ -134,12 +134,15 @@ and the [allocation-site inventory](../design/toolchain/02-architecture/allocati
 remaining migration and audit scope stays in
 [B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
 
+[List comprehensions](../design/language/09-iteration/02-comprehensions.md)
+over several constant ranges can reserve the full result in advance.
 The [scoped allocator investigation](../proposals/scoped-allocators.md)
-uses a separate driver to test two guarantees. A selected default follows
-synchronous calls and leaves existing owners in charge of their storage.
-An isolated scratch block restricts captures and results so the parent can
-recover its arena at exit. The [measurements and remaining limits](../proposals/scoped-allocators/evidence.md)
-support keeping explicit control in the public API.
+uses a separate driver. The selected default follows calls and named
+worker jobs. Existing owners retain their storage policy. Isolated
+scratch restricts captures and results so the parent can recover its
+arena at exit. The [migration trials](../proposals/scoped-allocators/migration.md)
+identify 54 candidates for retirement if selection is adopted. Retain
+explicit control when callers need independent destinations or a retry.
 
 ### Fixed table operations
 

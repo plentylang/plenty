@@ -8,9 +8,11 @@ class Picture:
     photo: Bytes
 
 def main() -> Result[(), IoError | AllocError | sql.DbError]:
-    mut db = sql.memory(65536)?
+    mut db = with use(spare(4, 0)?):
+        sql.memory(65536)?
     query = "SELECT 'long text 1' AS name, x'ff' AS photo UNION ALL SELECT 'long text 2', x'80'"
-    reader = rows.reader[Picture](db.prepare(query)?)
+    reader = with use(spare(5, 0)?):
+        rows.reader[Picture](db.prepare(query)?)
     a = spare(1, 0)?
     batch = with use(&a):
         reader.collect().unwrap()

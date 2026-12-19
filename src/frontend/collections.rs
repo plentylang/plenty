@@ -2157,7 +2157,8 @@ impl Lower<'_> {
         let mut ty = expected;
         let mut body = Vec::new();
         let saved = self.names.clone();
-        self.comprehension(clauses, entries, kind, owner, &mut ty, pending, &mut body)?;
+        let count =
+            self.comprehension(clauses, entries, kind, owner, &mut ty, pending, &mut body)?;
         self.names = saved;
         let ty = ty.ok_or_else(|| {
             let (annotation, display) = if kind == "list" {
@@ -2176,10 +2177,10 @@ impl Lower<'_> {
         }
         self.locals[owner as usize - self.parameters] = ty.clone();
         let output = crate::sum::result(ty.clone(), crate::sum::alloc_error());
-        // A display has a known final size; a comprehension may be filtered or
-        // unbounded. Reserve before evaluating elements, as with with_capacity.
-        let capacity = if kind == "list" && clauses.is_empty() {
-            entries.len() as i64
+        // Only a list retains one slot per insert. A set or dict can have
+        // repeated keys even when we know how many entries will be produced.
+        let capacity = if kind == "list" {
+            count.unwrap_or(0)
         } else {
             0
         };
@@ -2197,6 +2198,8 @@ impl Lower<'_> {
         Ok(output)
     }
 
+    /// Return a count only if every loop has a constant trip count and
+    /// every iteration inserts all entries. Never hoist an inner expression.
     #[allow(clippy::too_many_arguments)]
     fn comprehension(
         &mut self,
@@ -2207,9 +2210,10 @@ impl Lower<'_> {
         ty: &mut Type,
         pending: u8,
         ops: &mut Vec<Op>,
-    ) -> Result<()> {
+    ) -> Result<Option<i64>> {
         match clauses.split_first() {
             Some((Clause::For(name, iterable), rest)) => {
+                let count = self.constant_range_len(iterable);
                 let saved = self.names.clone();
                 let start = self.locals.len();
                 let Iteration {
@@ -2225,7 +2229,8 @@ impl Lower<'_> {
                     ops,
                 )?;
                 let temporary_start = self.expression_temps.len();
-                self.comprehension(rest, entries, kind, result, ty, pending, &mut body)?;
+                let inner =
+                    self.comprehension(rest, entries, kind, result, ty, pending, &mut body)?;
                 self.finish_temporaries(temporary_start, &mut body);
                 body.extend(allocation_succeeded(pending));
                 body.push(branch(vec![], vec![Op::Break]));
@@ -2237,10 +2242,11 @@ impl Lower<'_> {
                 ops.extend(cleanup);
                 self.cleanup(start, ops);
                 self.names = saved;
+                Ok(count.zip(inner).and_then(|(a, b)| a.checked_mul(b)))
             }
             Some((Clause::Unpack(names, targets, value), rest)) => {
                 self.unpack_iteration_bindings(names, Some(targets), value, ops)?;
-                self.comprehension(rest, entries, kind, result, ty, pending, ops)?;
+                self.comprehension(rest, entries, kind, result, ty, pending, ops)
             }
             Some((Clause::If(condition), rest)) => {
                 let temporary_start = self.expression_temps.len();
@@ -2250,6 +2256,7 @@ impl Lower<'_> {
                 let mut body = Vec::new();
                 self.comprehension(rest, entries, kind, result, ty, pending, &mut body)?;
                 ops.push(branch(body, Vec::new()));
+                Ok(None)
             }
             None => {
                 // Each operand moves from a hidden local into the insert, which
@@ -2290,9 +2297,9 @@ impl Lower<'_> {
                 if let Some((_, slots)) = operands {
                     self.spare_operands.extend(slots);
                 }
+                Ok(i64::try_from(entries.len()).ok())
             }
         }
-        Ok(())
     }
 
     /// Push one entry's key, then its value for a dict, and refine the
@@ -2812,14 +2819,7 @@ impl Lower<'_> {
             }
             _ => iterable,
         };
-        let range_args = match &range_expr.kind {
-            Expression::Call(function, args)
-                if function == "range" && !self.names.contains_key(function) =>
-            {
-                Some(args)
-            }
-            _ => None,
-        };
+        let range_args = self.range_args(range_expr);
         let range_element =
             range_args.map(|args| hint.unwrap_or_else(|| self.range_element_type(args)));
         // A direct `range(...)` call needs no range value.
@@ -6605,6 +6605,28 @@ impl Lower<'_> {
         ops.push(Op::Collection(operation));
         ops.push(Op::UseLoan(loan));
         Ok(Some(result))
+    }
+
+    fn range_args<'a>(&self, e: &'a Expr) -> Option<&'a [Expr]> {
+        match &e.kind {
+            Expression::Call(function, args)
+                if function == "range" && !self.names.contains_key(function) =>
+            {
+                Some(args)
+            }
+            _ => None,
+        }
+    }
+
+    fn constant_range_len(&self, iterable: &Expr) -> Option<i64> {
+        let n = |e| i64::try_from(self.known_integer(e)?).ok();
+        let (start, stop, step) = match self.range_args(ungroup(iterable))? {
+            [stop] => (0, n(stop)?, 1),
+            [start, stop] => (n(start)?, n(stop)?, 1),
+            [start, stop, step] => (n(start)?, n(stop)?, n(step)?),
+            _ => return None,
+        };
+        crate::numeric::range_length(start, stop, step)
     }
 
     pub(super) fn range_element_type(&self, args: &[Expr]) -> Ty {

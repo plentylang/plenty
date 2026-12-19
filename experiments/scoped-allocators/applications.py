@@ -145,12 +145,14 @@ def build(job, args, count):
     commands = {}
     cases = CASES
     if args.explicit and job in PAIRED:
-        cases += ("explicit-budget", "explicit-pool")
+        # Use the identical source on both compilers. This separates
+        # switching compiler builds from switching the caller to use().
+        cases += ("explicit-budget", "explicit-pool", "spike-explicit-budget", "spike-explicit-pool")
         if job in LOOPS:
             cases += ("loop-ordinary", "loop-budget", "loop-pool", "loop-reuse")
     for case in cases:
         path = WORK / f"{job}-{case}.plenty"
-        path.write_text(program(job, case, count))
+        path.write_text(program(job, case.removeprefix("spike-"), count))
         regular = case in ("ordinary", "loop-ordinary") or case.startswith("explicit-")
         driver = [args.regular] if regular else [args.spike]
         if args.profile:

@@ -166,12 +166,17 @@ print(str.repr(result).unwrap()).unwrap()
 
 #[cfg(feature = "runtime-checks")]
 #[test]
-fn failure_at_each_literal_allocation_is_recoverable() {
+fn failure_at_each_display_allocation_is_recoverable() {
     for (literal, allocations, value) in [
         (
             "[1, 2, 3, 4, 5, 6, 7, 8, 9]",
             2,
             "Result[list[i64], AllocError].Ok([1, 2, 3, 4, 5, 6, 7, 8, 9])",
+        ),
+        (
+            "[i+j for i in range(7, 0, -3) for j in range(0, 5, 2)]",
+            2,
+            "Result[list[i64], AllocError].Ok([7, 9, 11, 4, 6, 8, 1, 3, 5])",
         ),
         ("{1, 2}", 4, "Result[set[i64], AllocError].Ok({1, 2})"),
         (
@@ -198,6 +203,40 @@ fn failure_at_each_literal_allocation_is_recoverable() {
             );
         }
     }
+}
+
+#[test]
+fn nested_comprehension_keeps_inner_evaluation_inside_the_loop() {
+    native(
+        r#"
+def bound(i: i64) -> i64:
+    print("bound", i).unwrap()
+    i
+
+print([j for i in range(4) if i != 2 for j in range(bound(i))].unwrap()).unwrap()
+print([j for i in range(0) for j in range(-9223372036854775808, 1)].unwrap()).unwrap()
+"#,
+        "bound 0\nbound 1\nbound 3\n[0, 0, 1, 2]\n[]",
+    );
+}
+
+#[test]
+fn nested_count_overflow_falls_back_to_growth() {
+    // The full product exceeds i64. The first entry can fail long before
+    // the list needs more than a handful of slots.
+    native(
+        r#"
+def first() -> Result[i64, AllocError]:
+    print("first").unwrap()
+    Err(AllocError.CapacityOverflow)
+
+def collect() -> Result[list[i64], AllocError]:
+    [first()? for i in range(3) for j in range(9223372036854775807)]
+
+print(collect().is_err()).unwrap()
+"#,
+        "first\nTrue",
+    );
 }
 
 #[cfg(feature = "runtime-checks")]

@@ -22,6 +22,9 @@ inputs=experiments/scoped-allocators/cases
 "$driver" --package-graph "$inputs/packages/graph.toml" \
     "$inputs/packages/app/policies.arena" -o "$out/policies"
 "$out/policies"
+"$driver" --package-graph "$inputs/packages/graph.toml" \
+    "$inputs/packages/app/batches.arena" -o "$out/batches"
+"$out/batches"
 "$driver" --check "$inputs/selection.arena"
 "$driver" "$inputs/selection.arena" -o "$out/selection"
 "$out/selection"
@@ -35,7 +38,9 @@ inputs=experiments/scoped-allocators/cases
 ```
 
 Start with `workers.arena`. Two live workers run the same `prepare`
-function. The output begins with `first False False False` and
+function. One borrows a provider that recycles six 4 KiB blocks. The
+other uses a provider that forwards requests of at most 128 KiB to its
+parent. The output begins with `first False False False` and
 `second True True True`. Each row shows two attempts to encode a 3 KiB
 sample as 6 KiB of hex text, one on each side of a message exchange,
 then growth of the returned list after the original handles are gone.
@@ -44,10 +49,25 @@ should flip. The data and the caller's final `True` should stay the
 same. Removing `use(&small),` and `use(&large),` gives the ordinary
 compiler control.
 
+In `queued.arena`, one worker waits while the caller submits two jobs
+under different providers. Both selections end before the jobs run.
+The first provider refuses the list and the second allows it. A full
+queue returns a third job to the caller, which runs it after leaving
+the selection. A second pass cancels both queued jobs. The trace checks
+when each provider is released.
+
 In `packages/app/policies.arena`, swap the catalog budget and reporting
 pool in the same way. The output changes from `growth False True` to
 `growth True False`. The dependency in `packages/helper/lib.plenty` uses
 ordinary expressions and has no allocator parameters.
+
+`packages/app/batches.arena` combines both cases with scratch reuse.
+The workers promote two lists, meet at a rendezvous and overwrite their
+workspaces. In `first False True False`, the smaller budget refuses a
+reservation while the workspace is idle, accepts it after release, then
+refuses growth of the promoted list. The larger budget gives
+`second True True True`. Swapping the two `use` clauses swaps those
+outcomes. Both lists must contain the first batch's names.
 
 In `selection.arena`, look for a grant **after** `outside`. The list
 continues to use its original provider after the explicit handle is gone.
@@ -130,19 +150,25 @@ and `share`, which operate directly on an allocator. It also checks
 public `_in` overloads in `collections`, `fmt`, `json`, `url`, `db.kv`,
 `db.sqlite` and `db.sqlite.rows` on this branch.
 
-`observer.plenty` prepares 128 blocks of 4 KiB before the call. The
-driver first checks that the runtime can refuse a system request. It
+`observer.plenty` prepares 128 blocks with room for a 4 KiB request.
+Each has a distinct length, so the observer can identify a released
+block even if several requests had the same size. Older compilers can
+reject this length check in the SQLite row provider. The driver
+first checks that the runtime can refuse a system request. It
 runs each ordinary call without selection, under system refusal and
 under selection with system refusal. A separate counter checks for
 successful temporary system allocations. Finally the observer refuses
-each selected request in turn. The explicit control uses the same
-observer inside a different selection that refuses every request.
+each selected request in turn. Explicit controls use the same observer
+inside a selection that refuses every request. For `store.get_in`, the
+observer pays for both the temporary statement and the result. The
+`kv_get_in_can_refuse_statement_and_result_allocations_independently`
+test checks each role separately.
 
 Each output row gives the source of storage, the number of selected
 requests and their cumulative bytes. The explicit control follows
 `/` when available. `mixed` means at least one request reached the
 provider and the call also needed the system. The [measured cases](../../book/src/proposals/scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider)
-explain the SQLite allowance and three different request sequences.
+explain how the SQLite owners work and why three request sequences differ.
 
 ### Compare library versions
 
@@ -165,13 +191,103 @@ To reproduce the earlier failure, point `--ordinary-driver` at the
 `scoped_alloc` executable from `f25851304`. Every answer is correct,
 but the provider gets no requests and the refusal check fails.
 
+### Test a smaller public API
+
+Run the [migration trials](../../book/src/proposals/scoped-allocators/migration.md)
+from a checkout containing commit `ba18fdb44`. Allow space for a separate
+release build under `$CARGO_TARGET_DIR/scoped-alloc-removal`.
+
+```sh
+python3 -B experiments/scoped-allocators/removal.py --diff simple
+python3 -B experiments/scoped-allocators/removal.py --diff trimmed
+python3 -B experiments/scoped-allocators/removal.py --client-diff simple
+python3 -B experiments/scoped-allocators/removal.py --jobs 4 --memcheck --regular
+```
+
+The first three commands skip compilation. Compare the library diff,
+the combined library and compiler diff, and the grouped edits in the
+extracted Plenty programs. Paths in the client diff name the extracted
+programs. Use it as a guide to editing the Rust tests and examples.
+
+To try the smaller interface in a program, build just the `trimmed`
+driver. This skips the comparison suite. The example uses two providers
+and checks allocation failures in each one.
+
+```sh
+python3 -B experiments/scoped-allocators/removal.py --build-only trimmed
+out=${CARGO_TARGET_DIR:-target}
+"$out/scoped-alloc-removal/trimmed" experiments/scoped-allocators/migration/report.arena -o "$out/report"
+"$out/report"
+```
+
+The script copies sources into temporary directories, using `git show`
+to supply `std.alloc`, `std.encoding`, `std.shlex`, tests and book
+examples from that revision. All seven builds use one runtime. Only
+`trimmed` changes the compiler. The optional `--regular` flag repeats
+`control`, `simple`, `trimmed` and `focused` with the regular driver.
+This checks ordinary expressions and identifies clients that need edits.
+The experiment leaves the shipping APIs in place.
+
+1. `control` keeps every explicit operation. `first` drops 37 allocator
+   methods. `simple` keeps `list`, drops the other 36 and retires 18
+   byte-producing codec overloads. `trimmed` uses that library and
+   `migration_frontend.py` to remove the front-end rules specific to
+   those methods. `focused` drops all 37 methods and
+   24 codec overloads. `recent` drops 11 more entries for codecs, shell
+   words and the text methods that support them. `broad` attempts all
+   101 removals.
+2. One caller per declaration must compile exactly when that name is
+   public. `migration_clients.py` compares each ordinary call with the
+   control, including full error values and the order of releases.
+   `migration_edges.py` adds short and empty outputs, Unicode, custom
+   byte sets, equal sets and zero-capacity containers.
+3. Replay nine B13 library programs and the independent codec comparison.
+   `migration_methods.py` translates 74 allocator test programs and
+   two runnable examples from the book. Check empty separators and
+   the restrictions on borrowing dictionary keys separately.
+   In each build, edit only calls to declarations that went away. These
+   replacements only cover the source shapes in the tests. Compare
+   putting a selection around each statement with grouping adjacent
+   calls, moving selection out of helpers and putting temporary handles
+   directly in `use` in place of an explicit `drop`. Check both versions
+   against the original program, including logged cleanup.
+   Run every positive example with all seven builds. Swap just the
+   choices in the worker, package and batch examples. Growth and refusal must
+   follow the provider while the data stays the same. The broad trial
+   checks the cases that need editing or lose a behavior.
+4. `migration_roles.py` checks one selection around six calls in
+   `migration/collections.arena` and separate providers for a report,
+   encoding, formatting and splitting. Try `migration/report.arena` and
+   `migration/arguments.arena` with the normal experiment driver. In
+   `migration/limit.arena` the caller takes over an adapter's length
+   check. Compare the independent requests in
+   `migration/stages.arena` using `focused`. The formatter and splitter
+   programs need the workspace interfaces in `broad`.
+
+After the checks, run the splitter or time the report with the saved
+drivers. Replace `4` with an allowed CPU. The timing command checks the
+title and export on every iteration. It rotates the explicit control
+and the scoped spelling with `control`, `simple`, `trimmed` and `focused`.
+Pass `--regular` to both commands to include the explicit program built
+without the experimental feature.
+
+```sh
+out=${CARGO_TARGET_DIR:-target}
+inputs=experiments/scoped-allocators/migration
+"$out/scoped-alloc-removal/broad" "$inputs/reuse.arena" -o "$out/reuse"
+"$out/reuse"
+python3 -B experiments/scoped-allocators/removal.py --time-report 4 --regular
+```
+
 ## Follow the implementation
 
 - `loader.rs` loads `support.inc` in a private module when the application
   or a package needs the experiment. `plan.rs` finds calls that need the
   current default. `rewrite.rs` threads a borrowed provider through these
-  calls, including a direct `spawn` of a named worker. Ordinary callers
-  that need no prelude skip the plan and rewrite. Compare `basic.arena`,
+  calls, including a direct `spawn` of a named worker. Named submissions
+  to a pool retain the provider with the job. The planner includes just
+  the example providers the program uses. Ordinary callers that need
+  no prelude skip the plan and rewrite. Compare `basic.arena`,
   `methods.arena`, `packages/app/defaults.arena` and `protocol.arena`.
 - `libraries.arena` selects separate providers around ordinary `std.text`
   and `std.diff` calls. The planner follows the Plenty implementations.
@@ -198,7 +314,10 @@ but the provider gets no requests and the refusal check fails.
   `scratch_budget.arena` keeps eight titles under a single byte limit.
   `scratch_growth.arena` retries the first append to an empty promoted list.
 - `bulk.rs` checks whether a scope and its helpers can build only local
-  data without observable destruction. The private region lives in
+  data without observable destruction. A shared slice of plain values
+  can supply inputs. Compare `jobs/readings.plenty` with the closure
+  reached by `jobs/parse.plenty`, which keeps ordinary drops.
+  The private region lives in
   `plenty-runtime/src/allocator/scratch.rs`. Compare `scratch_bulk.arena`
   with `scratch_cleanup.arena`. Pass `--retain-scratch` to the driver to
   keep ordinary destruction in the same one-block region. This control
@@ -277,6 +396,139 @@ the difference between runs of 200 and 100 iterations divided by 100.
 Massif measures requested heap separately from mapped slabs. Recheck
 the instruction patterns and `.maps` traces after changes to the platform,
 provider layout or small-pool implementation.
+
+### Compare collections and complete jobs
+
+Use the ordinary compiler without the experiment feature for this
+comparison. Save it before building the scoped driver. The fixed-layout
+box comparison also uses GCC. Pick an allowed CPU for both scripts.
+
+```sh
+out=${CARGO_TARGET_DIR:-target}/release
+cargo build --locked --release --bin plenty
+cp "$out/plenty" "$out/plenty-ordinary"
+cargo build --locked --release --features scoped-alloc-spike --example scoped_alloc
+regular="$out/plenty-ordinary"
+spike="$out/examples/scoped_alloc"
+scripts=experiments/scoped-allocators
+python3 -B "$scripts/batch_cost.py" --regular "$regular" --spike "$spike" --profile
+python3 -B "$scripts/batch_cost.py" --regular "$regular" --spike "$spike" --cpu 4 --rounds 20
+python3 -B "$scripts/batch_cost.py" --spike "$spike" --policies system budget pool --kernels box --count 1000
+python3 -B "$scripts/batch_cost.py" --regular "$regular" --spike "$spike" \
+    --kernels empty literal single multi --policies reuse budget --count 200000 --rounds 24
+python3 -B "$scripts/applications.py" --regular "$regular" --spike "$spike" --explicit --check --memcheck
+python3 -B "$scripts/applications.py" --spike "$spike" --collections
+python3 -B "$scripts/applications.py" --regular "$regular" --spike "$spike" --explicit --profile --trace-slabs
+python3 -B "$scripts/applications.py" --regular "$regular" --spike "$spike" --explicit --cpu 4 --rounds 24
+```
+
+`applications.py --explicit` compiles each B13 budget and pool control
+twice. The `explicit-` cases use the regular compiler. The
+`spike-explicit-` cases run the same source through the experimental
+driver. Compare those with the scoped calls to hold the compiler fixed.
+For rows and readings use the `loop-` cases to preserve the original
+loops. Compare these with the comprehensions separately. The migration
+suite also compares the release order at every refusal in all four
+jobs. For these larger requests the observer accepts up to 32 KiB.
+
+`batch_cost.py` takes repeated `--regular` and `--spike` paths in
+comparison order. Each group numbers builds starting at zero. Use
+`--kernels box boxes list` to select inputs or `--compile-rounds 5` for
+compiler timings. By default the scoped driver uses reusable scratch.
+`--policies system budget pool` tests selection of retained providers.
+Use `--policies fresh reuse --space 16384` to compare fresh and reusable
+scratch with 16 KiB reserved. `--width` sets the number of items in
+variable-size jobs. The C control runs only at 4,000 × 512 boxes.
+
+The four short jobs isolate construction and disposal. `empty` creates
+an empty list and dictionary. `literal` puts two entries in each.
+`single` and `multi` each build a four-item list, using one loop and
+two nested loops respectively. `--profile` runs eight jobs for each
+case and counts locked instructions on object data and release calls.
+Compare two builds with the same script and inputs.
+
+In application profiles, `retains` counts locked compare-and-exchange
+instructions at register-indirect sites and `releases` counts locked
+64-bit decrements. These are patterns in the emitted code. They can
+include shared references unrelated to allocator handles. `locks` counts
+locked compare-and-exchange inside the allocator's access routine.
+Inspect the `.sites` files to see the addresses, instructions and counts.
+
+For each `box` case, `--profile` also lists instructions executed at least
+4,096 times in the executable over eight jobs of 512 boxes. The `.hot`
+files beside the binaries contain counts by address. The JSON groups
+them by function and divides by the number of boxes. This excludes
+infrequent work such as setting up the arena.
+
+### Measure touching spare capacity
+
+`--resident` runs a new process per sample. GNU time reports peak
+resident KiB and minor page faults. Supply two driver paths in
+comparison order. For the box run, repeat with `--space 16384` and
+`--space 8388608` to vary headroom without changing the amount of work.
+
+```sh
+python3 -B "$scripts/batch_cost.py" --spike "$before" --spike "$after" \
+    --resident --rounds 9 --count 1 --policies fresh reuse --space 67108864 --kernels box
+```
+
+For the [payload probes](measurements/reserved-payload.jsonl), set
+`--space 67109888`. This leaves 1 KiB for bookkeeping after reserving
+64 MiB inside the arena. Use `--kernels bytes --width 67108864` for
+a buffer holding five bytes, or `--kernels columns --width 8388608`
+for one row with a single `i64` field.
+
+### Recorded builds
+
+The `*-times.jsonl` and `*-profiles.jsonl` files in
+`measurements/` use these release builds.
+
+| Prefix | Ordinary | Scoped |
+| --- | --- | --- |
+| `row` | `6553f2c94` → `a6681176d` | `6553f2c94` → `a6681176d` |
+| `cursor` | | `a6681176d` → `5d05bae7b` |
+| `reserve` | `a6681176d` → `72588f2d5` | `5d05bae7b` → `72588f2d5` |
+| `object` (timings) | | `72588f2d5` → `ff500f32b` |
+| `collector` | | `ff500f32b` → `74c4c4913` |
+| `application` | `72588f2d5` | `42468f6f6` |
+| `word` | `203d4e0b6` → `457f827e9` | `7f1acda10` → `457f827e9` |
+| `retained` (timings) | | `7f1acda10` → `457f827e9` |
+| `retained-repeat` (timings) | | `457f827e9` → `7f1acda10` |
+| `overwrite` (profiles), [resident](measurements/resident.jsonl) | | `0370b7581` → `5aaad0529` |
+| `fresh` (timings) | | `0370b7581` → `999d10c2b` → `5aaad0529` |
+| `retained-control` (timings) | | `7f1acda10` → `0370b7581` → `5aaad0529`, then in reverse |
+| [reserved-payload](measurements/reserved-payload.jsonl) | | `5aaad0529` → `f5aa35b35` |
+| [region-final](measurements/region-final.jsonl) | `0370b7581` | `5aaad0529` |
+| `input` | `f5aa35b35` → `646509cbe` | `f5aa35b35` → `280bdcb4d` |
+| `block` | | `f5aa35b35` → `280bdcb4d` |
+| `short` | `646509cbe` → `193af7aae` | `280bdcb4d` → `193af7aae` |
+| [nested](measurements/nested-times.jsonl) | | SQLite handles → constant range products |
+| [take](measurements/take-times.jsonl) and [profiles](measurements/take-profiles.jsonl) | | Constant range products → direct box cleanup |
+| `application-control` (46 cases) | `193af7aae` | `193af7aae` |
+| `application-pairs` (also compiles explicit calls with the prototype, 54 cases) | `193af7aae` | `193af7aae` |
+| `report` (timings) | `347602823` with `control` | `347602823` with `control`, `simple`, `trimmed` and `focused` |
+
+For `input`, `block` and `short`, profiles compare two builds. Timing
+runs repeat them in reverse order, so builds 0 and 3 use the earlier
+revision and builds 1 and 2 use the later one. For `report`, all six
+builds use `runtime-checks` and the pinned B13 library sources from
+the migration trials.
+
+`nested` starts with `347602823` plus selected SQLite handles.
+Builds 1 and 2 also reserve the product of constant range lengths.
+Builds 0 and 3 use the first version. Run `--policies reuse budget
+--kernels multi single --count 200000 --rounds 24`.
+
+`take` starts from that reservation change. Four builds compare
+the base, a separate one-word box constructor, both constructor and
+cleanup changes, and just the cleanup change. Profiles label them
+0 to 3. Timings repeat the builds in reverse order as 4 to 7, with
+`C` and `C-repeat` for the C control. Compare 0 and 7 with 3 and 4 for
+the retained change. Only the two intermediate variants need the
+discarded constructor experiment. Run `--policies reuse --kernels
+box boxes --count 4000 --rounds 32` and `--policies system budget
+pool fresh --kernels box --count 1000 --rounds 20`. For profiles use
+`--policies reuse budget --kernels box boxes --profile`.
 
 The recorded runs used Linux 7.3.8 on an AMD Ryzen 7 7840HS, Rust
 1.100.1, Python 3.15.3, perf 7.3.9, Valgrind 3.28.1, GNU binutils 2.47

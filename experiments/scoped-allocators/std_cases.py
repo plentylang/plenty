@@ -205,6 +205,9 @@ def words() -> Generator[str]:
                  STORE + '\nmut scan = store.scan_all("plants", 1).unwrap()'),
     ]),
     "db.sqlite": ("import std.db.sqlite as sql", [
+        Probe("memory", "sql.memory(65536)", "v.changes() == 0"),
+        Probe("begin", "db.begin(sql.Begin.Deferred)", "db.close().is_err()",
+              setup="mut db = sql.memory(65536).unwrap()"),
         Probe("prepare", 'db.prepare("SELECT 1")', "v.column_count() == 1",
               setup="mut db = sql.memory(65536).unwrap()"),
         overload("stmt.column_name(0)", 'v == "species_name"', DATABASE, last=True),

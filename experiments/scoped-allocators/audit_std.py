@@ -16,11 +16,15 @@ from std_cases import CASES
 # Prepare inputs before the measurement, then drop the provider handle
 # before observing results. Mode 0 is plain, 1 plain with system refusal,
 # 2 selected with refusal at a given grant, 3 selected with system refusal,
-# 4 selected with normal system allocation and a zero-allocation check,
-# and 5 selected with a single system allocation allowed.
+# 4 selected with normal system allocation and a zero-allocation check.
 def trial(index, probe, explicit):
     setup = indent(probe.setup, "    ")
-    if explicit:
+    if explicit and probe.explicit.startswith("store.get_in("):
+        # get_in selects only the result. Fund its temporary statement with
+        # the same provider here. A separate test refuses each role in turn.
+        action = f"""with use(&out):
+        {probe.explicit}"""
+    elif explicit:
         setup += "\n    other = observer(-1)?"
         action = f"""with use(&other):
         {probe.explicit}"""
@@ -36,14 +40,12 @@ def trial{index}(mode: i64, at: i64) -> Result[bool, IoError | AllocError]:
     out = observer(at)?
     if mode == 1 or mode == 3:
         print("__test_fail_allocations_after_0__")?
-    if mode == 5:
-        print("__test_fail_allocations_after_1__")?
     if mode == 4:
         print("__test_begin_no_allocations__")?
     result = {action}
     if mode == 4:
         print("__test_end_no_allocations__")?
-    if mode == 1 or mode == 3 or mode == 5:
+    if mode == 1 or mode == 3:
         print("__test_restore_allocations__")?
     drop(out)
     match result:
@@ -68,8 +70,6 @@ def program(group, probes, *, prelude=None):
     drop(trial{index}(1, 0)?)""")
             runs.append(f"""    if trial{index}(3, 0)?:
         drop(trial{index}(4, 0)?)""")
-            if f"{group}.{probe.name}" in LIMITED:
-                runs.append(f"""    drop(trial{index}(5, 0)?)""")
             runs.append(f"""    for at in range(1, 130):
         done = trial{index}(2, at)?
         print("baseline")?
@@ -84,8 +84,6 @@ def main() -> Result[(), IoError | AllocError]:
     print("enabled", control.is_err())?""", *runs, "    Ok(())\n"])
 
 
-# These operations prepare a statement even when no payload is returned.
-LIMITED = {"db.kv.miss": "system", "db.kv.get": "mixed", "db.sqlite.prepare": "system"}
 # A stream join, rendering through a formatter and pre-reserving the
 # spelling in ascii_string_in use different algorithms in this revision.
 DIFFERENT = {"iterables.join_text_stream", "strings.quote_text", "fmt.ascii_string"}
@@ -96,7 +94,7 @@ def inventory():
     labels = Counter(f"{group}.{p.name}" for group, (_, probes) in CASES.items() for p in probes)
     if duplicates := sorted(label for label, count in labels.items() if count > 1):
         raise SystemExit(f"duplicate probes: {duplicates}")
-    if stale := (LIMITED.keys() | DIFFERENT) - labels.keys():
+    if stale := DIFFERENT - labels.keys():
         raise SystemExit(f"missing probes for documented differences: {sorted(stale)}")
     root = Path(__file__).resolve().parents[2] / "stdlib/std"
     interface = (root / "alloc.plentyi").read_text(encoding="utf-8")
@@ -192,8 +190,6 @@ def parse(group, probes, output):
             independent = guarded()
             if independent:
                 expect(*COUNTED, "ok True")
-            if label in LIMITED:
-                expect("__test_fail_allocations_after_1__", BLOCKED[1], "ok True")
             sizes = trace()
             if independent:
                 kind = "selected" if sizes else "none"
@@ -317,7 +313,7 @@ def main():
                         if label not in DIFFERENT:
                             unexpected.append(label)
                 print(f"{label:<42} {describe(kind, requests)}{extra}")
-                if plain_ok or any(k != LIMITED.get(label, "selected") for k, _ in trials):
+                if plain_ok or any(k != "selected" for k, _ in trials):
                     unexpected.append(label)
     print(f"{sum(totals.values())} ordinary calls {dict(totals)}, {ordinary} ordinary and {explicit} explicit refusals")
     print(f"{matches}/{pairs} pairs matched routing and request sizes")
