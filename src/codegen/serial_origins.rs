@@ -36,6 +36,9 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
                     return;
                 }
                 Some(ALLOCATOR_BLOCK) => name == "__plenty_class_std.alloc.Allocator.block",
+                // Reading an extent or alignment cannot create a block or
+                // change which provider will be called on its release.
+                Some(ALLOCATOR_BLOCK_LEN | ALLOCATOR_BLOCK_ALIGNMENT) => return,
                 Some(
                     ALLOCATOR_SYSTEM
                     | ALLOCATOR_RELEASE

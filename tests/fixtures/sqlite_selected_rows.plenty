@@ -21,6 +21,8 @@ pub class Spare:
             return Err(AllocError.CapacityOverflow)
         self.blocks.pop().ok_or(AllocError.OutOfMemory)
     pub def release(self: &mut Spare, storage: alloc.ByteBlock) -> ():
+        if storage.len() != 4096 or storage.alignment() < 64:
+            print(-3).unwrap()
         print(-1).unwrap()
         drop(storage)
 

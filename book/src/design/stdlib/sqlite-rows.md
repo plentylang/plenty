@@ -68,7 +68,8 @@ retains these values with their original backing.
 Checked decoding requires bounded allocator callbacks and cleanup. For
 example, a budget can back a list of numeric rows. For direct text and byte
 fields, use a system handle or a provider with provably system-backed spare
-blocks. The compiler can reject a budget or another nested provider here.
+blocks. The provider can read each block's length and alignment during
+release. The compiler can reject a budget or another nested provider here.
 Use [individual column reads](sqlite.md#choose-result-storage) to budget
 these copies independently.
 

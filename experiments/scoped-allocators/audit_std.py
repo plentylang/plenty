@@ -56,7 +56,7 @@ def trial{index}(mode: i64, at: i64) -> Result[bool, IoError | AllocError]:
 """
 
 
-def program(group, probes):
+def program(group, probes, *, prelude=None):
     declarations, runs = [], []
     for probe in probes:
         for explicit in [False, True] if probe.explicit else [False]:
@@ -75,7 +75,8 @@ def program(group, probes):
         print("baseline")?
         if done:
             break""")
-    return "\n".join(["from observer import observer", CASES[group][0], *declarations, """
+    definitions = CASES[group][0] if prelude is None else prelude
+    return "\n".join(["from observer import observer", definitions, *declarations, """
 def main() -> Result[(), IoError | AllocError]:
     print("__test_fail_allocations_after_0__")?
     control = list[i64].with_capacity(64)
@@ -151,17 +152,20 @@ def parse(group, probes, output):
         prefixes = []
         while True:
             requests = []
-            live = 0
+            live = set()
             refused = False
             ok = None
             while (line := take()) != "baseline":
                 if line == "-2" and not refused and ok is None:
                     refused = True
-                elif line == "-1" and live:
-                    live -= 1
+                elif line.startswith("-1 ") and line[3:].isdecimal():
+                    index = int(line[3:])
+                    if index not in live:
+                        raise SystemExit(f"{label}: release of inactive grant {index}")
+                    live.remove(index)
                 elif line.isdecimal() and not refused and ok is None:
                     requests.append(int(line))
-                    live += 1
+                    live.add(len(requests))
                 elif ok is None:
                     ok = result(line)
                 else:

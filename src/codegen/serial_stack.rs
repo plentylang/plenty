@@ -475,7 +475,11 @@ impl<'a> Graph<'a> {
                 Op::ForeignCall { declaration, .. } if self.bounded_blocks.is_some() => {
                     use crate::collection_opcodes::*;
                     match crate::foreign::allocator_opcode(op) {
-                        Some(ALLOCATOR_BLOCK_RELEASE) => {}
+                        Some(
+                            ALLOCATOR_BLOCK_LEN
+                            | ALLOCATOR_BLOCK_ALIGNMENT
+                            | ALLOCATOR_BLOCK_RELEASE,
+                        ) => {}
                         Some(ALLOCATOR_RELEASE) => self.provider_cleanup(false, false),
                         Some(ALLOCATOR_SQLITE_TEXT) => self.provider_cleanup(true, true),
                         _ if matches!(&declaration.target, crate::foreign::Target::Intrinsic(i) if matches!(&**i, crate::foreign::Intrinsic::AllocatorBlockTake)) =>
