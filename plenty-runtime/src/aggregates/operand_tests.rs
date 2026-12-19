@@ -13,12 +13,13 @@ fn buffer(bytes: &[u8]) -> Storage {
     Storage::ordinary(unused_destroy, bytes.to_vec())
 }
 
-/// Models codegen: three initialized fixed operands, an uninitialized result,
-/// and only the supplied scratch operands. No reference covers uninit words.
+/// Models codegen with uninitialized spare words on either side of the
+/// result. No reference covers the uninitialized words.
 unsafe fn invoke(op: i64, operands: &[u128]) -> u128 {
     assert!(operands.len() <= 5);
     let mut frame = [MaybeUninit::<u128>::uninit(); 6];
-    for (index, slot) in frame[..3].iter_mut().enumerate() {
+    let fixed = crate::collection_opcodes::fixed_operand_count(op);
+    for (index, slot) in frame[..fixed].iter_mut().enumerate() {
         slot.write(operands.get(index).copied().unwrap_or(0));
     }
     for (index, value) in operands.iter().enumerate().skip(3) {
@@ -29,6 +30,48 @@ unsafe fn invoke(op: i64, operands: &[u128]) -> u128 {
     unsafe {
         operation(op, frame.as_mut_ptr().cast(), ptr::null(), ptr::null());
         frame[3].assume_init()
+    }
+}
+
+#[test]
+fn allocator_and_box_entries_leave_unused_input_slots_unread() {
+    use crate::collection_opcodes::*;
+
+    // SAFETY: the system handle has no provider state and needs no descriptor.
+    unsafe {
+        let system = invoke(ALLOCATOR_SYSTEM, &[]);
+        let other = invoke(ALLOCATOR_SHARE, &[system]);
+        assert_eq!((system, other), (0, 0));
+        assert_eq!(invoke(ALLOCATOR_RELEASE, &[other]), 0);
+        assert_eq!(invoke(ALLOCATOR_RELEASE, &[system]), 0);
+    }
+
+    for (count, opcodes) in [
+        (0, &[121, ALLOCATOR_SYSTEM][..]),
+        (
+            1,
+            &[
+                119,
+                120,
+                137,
+                ADAPTED_BOX_TAKE,
+                ALLOCATOR_SHARE,
+                ALLOCATOR_RELEASE,
+            ],
+        ),
+        (2, &[128, ALLOCATOR_LIST, ALLOCATOR_BOX, ALLOCATOR_DICT_SET]),
+    ] {
+        let mut frame = [MaybeUninit::<u128>::uninit(); 6];
+        let mut expected = [0; 3];
+        for i in 0..count {
+            expected[i] = 11 + i as u128;
+            frame[i].write(expected[i]);
+        }
+        for &op in opcodes {
+            // SAFETY: only the inputs consumed by the operation are initialized.
+            let actual = unsafe { read_operands::<3>(op, frame.as_ptr().cast()) };
+            assert_eq!(actual, expected, "opcode {op}");
+        }
     }
 }
 

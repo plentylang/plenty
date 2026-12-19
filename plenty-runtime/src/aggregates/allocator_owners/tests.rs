@@ -194,6 +194,35 @@ fn counts() -> Arc<Counts> {
 }
 
 #[test]
+fn ordinary_boxes_initialize_empty_slots_and_relocate_owned_records() {
+    unsafe extern "C" fn destroy(header: *mut Header) {
+        unsafe { plenty_box_destroy(header, &PLAIN) }
+    }
+    static PLAIN: Type = Type {
+        destroy: Some(destroy),
+        ..RECORD_BOX
+    };
+
+    DROPS.with(|drops| drops.borrow_mut().clear());
+    // SAFETY: the empty box is dropped before filling (as on an export
+    // error). Each later move transfers the record, including its child.
+    unsafe {
+        let empty = try_box_new(&PLAIN, 0).unwrap();
+        plenty_release(empty.cast());
+        let mut source = [0; 6];
+        record(7, &mut source);
+        let plain = try_box_new(&PLAIN, source.as_ptr() as u128).unwrap();
+        source.fill(0);
+        plenty_release(plain.cast());
+        record(11, &mut source);
+        let adapted = try_box_with(&PLAIN, source.as_ptr() as u128, 0).unwrap();
+        source.fill(0);
+        plenty_release(adapted.cast());
+    }
+    DROPS.with(|drops| assert_eq!(&*drops.borrow(), &[7, 11]));
+}
+
+#[test]
 fn box_uses_selected_storage_and_drops_nested_owned_record_once() {
     DROPS.with(|drops| drops.borrow_mut().clear());
     let counts = counts();

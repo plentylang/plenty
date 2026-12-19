@@ -229,6 +229,19 @@ pub const TEXT_RANGE_BASE: i64 = 1000;
 #[cfg(feature = "scoped-alloc-spike")]
 pub const SCOPED_TEXT_BASE: i64 = 2000;
 
+/// Initialized prefix of the three input slots preceding the result.
+/// Box and allocator calls can omit trailing stores to unused slots.
+/// Other entries keep all three words, padding absent arguments with zero.
+#[inline(always)]
+pub const fn fixed_operand_count(op: i64) -> usize {
+    match op {
+        121 | ALLOCATOR_SYSTEM => 0,
+        119 | 120 | 137 | ADAPTED_BOX_TAKE | ALLOCATOR_SHARE | ALLOCATOR_RELEASE => 1,
+        128 | ALLOCATOR_LIST | ALLOCATOR_BOX | ALLOCATOR_DICT_SET => 2,
+        _ => 3,
+    }
+}
+
 /// Operands after the three fixed input words of `plenty_op_<N>` calls.
 /// The result occupies word 3; only actual fourth/fifth inputs initialize
 /// words 4/5. Keep this contract shared: codegen checks its emitted arity,

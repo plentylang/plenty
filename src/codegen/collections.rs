@@ -2,6 +2,19 @@ use super::*;
 use crate::collection::{CollectionOp, Query};
 use cranelift_codegen::ir::Value as NativeValue;
 
+/// Check both ends of a native call frame before emitting any stores.
+/// An arity disagreement can lose an input or leave a word unreadable.
+pub(super) fn fixed_operands(opcode: i64, supplied: usize) -> usize {
+    use crate::collection_opcodes::{fixed_operand_count, scratch_operand_count};
+    let fixed = fixed_operand_count(opcode);
+    assert!(
+        (fixed == 3 || fixed == supplied)
+            && supplied.saturating_sub(3) == scratch_operand_count(opcode),
+        "runtime opcode {opcode} disagrees with codegen on {supplied} operands",
+    );
+    fixed
+}
+
 /// The trailing site argument a narrow runtime helper takes.
 #[derive(Clone, Copy)]
 enum Site {
@@ -804,13 +817,7 @@ impl Lowerer<'_, '_> {
         ty: Option<&Ty>,
         site: Option<cranelift_codegen::ir::Value>,
     ) -> Result<cranelift_codegen::ir::Value> {
-        // Reject an ABI disagreement while compiling, before a runtime entry
-        // could read an uninitialized scratch word or lose an extra operand.
-        assert_eq!(
-            values.len().saturating_sub(3),
-            crate::collection_opcodes::scratch_operand_count(opcode),
-            "runtime opcode {opcode} scratch-operand count disagrees with codegen",
-        );
+        let fixed = fixed_operands(opcode, values.len());
         let zero = self.bcx.ins().iconst(types::I64, 0);
         let descriptor = if let Some(ty) = ty {
             let id = self.module.metadata(ty);
@@ -828,7 +835,7 @@ impl Lowerer<'_, '_> {
         };
         let slot = self.scratch_slot(u32::try_from(bytes.max(96))?);
         let args = self.bcx.ins().stack_addr(PTR_TY, slot, 0);
-        for i in 0..3 {
+        for i in 0..fixed {
             let value = values.get(i).copied().unwrap_or(zero);
             self.store_scratch_operand(value, args, (i * 16) as i32, zero);
         }

@@ -713,7 +713,9 @@ impl Type {
 /// Move `value` into a new box. On failure the caller still owns `value`.
 unsafe fn try_box_new(ty: &Type, value: u128) -> Result<*mut Boxed, AllocError> {
     let content = ty.key();
-    let boxed = memory::try_allocate::<Boxed, u128>(content.field_words())?;
+    // As in try_box_for, readers need only the initialized fields. Even
+    // the empty box for a later store goes through Boxed::initialize.
+    let boxed = memory::try_allocate_uninit::<Boxed, u128>(content.field_words())?;
     unsafe { Boxed::initialize(boxed, Header::new(ty.box_destroy()), content, value) };
     Ok(boxed)
 }
@@ -725,7 +727,8 @@ unsafe fn try_box_with(
     adapter: u64,
 ) -> Result<*mut AdaptedBox, AllocError> {
     let content = ty.key();
-    let boxed = memory::try_allocate::<AdaptedBox, u128>(content.slot_words())?;
+    // The store writes the value word and relocates its live payload.
+    let boxed = memory::try_allocate_uninit::<AdaptedBox, u128>(content.slot_words())?;
     unsafe {
         boxed.write(AdaptedBox {
             header: Header::new(adapted_box_destroy),
@@ -4039,9 +4042,8 @@ operation_entries! {
     460 461 462 463 464 465 466 467 468 469 683 684 685 686 687 688 698
 }
 
-/// Read only the words the compiler initializes for this opcode. The fixed
-/// inputs are always initialized (unused ones are zero); scratch operands
-/// after the result are initialized only when the shared ABI declares them.
+/// Read only the words the compiler initializes for this opcode. Unused
+/// slots before or after the result may contain uninitialized bytes.
 #[inline(always)]
 unsafe fn read_operands<const N: usize>(op: i64, args: *const u128) -> [u128; N] {
     let extra = scratch_operand_count(op);
@@ -4050,10 +4052,10 @@ unsafe fn read_operands<const N: usize>(op: i64, args: *const u128) -> [u128; N]
         "runtime operand array is too small"
     );
     let mut operands = [0; N];
-    // SAFETY: the caller supplies the three fixed words and every declared
-    // scratch input. Never form a reference to any uninitialized spare word.
+    // SAFETY: the caller supplies the declared prefix and scratch inputs.
+    // Never form a reference to any uninitialized spare word.
     unsafe {
-        for (index, operand) in operands[..3].iter_mut().enumerate() {
+        for (index, operand) in operands[..fixed_operand_count(op)].iter_mut().enumerate() {
             *operand = *args.add(index);
         }
         for index in 0..extra {
@@ -4072,7 +4074,7 @@ pub(crate) unsafe fn operation(
     descriptor: *const Type,
     site: *const crate::Site,
 ) {
-    // SAFETY: generated code supplies three aligned inputs and an output slot
+    // SAFETY: generated code supplies the declared inputs and an output slot
     // followed by 32 bytes of scratch range storage. `site` is null for
     // operations that cannot trap.
     unsafe {
@@ -4355,14 +4357,8 @@ pub(crate) unsafe fn operation(
             out.write(wrap(out.read(), ready as u64));
             return;
         }
-        out.write(collection_at(
-            op,
-            *args,
-            *args.add(1),
-            *args.add(2),
-            descriptor,
-            site,
-        ));
+        let [a, b, value] = read_operands::<3>(op, args);
+        out.write(collection_at(op, a, b, value, descriptor, site));
     }
 }
 
