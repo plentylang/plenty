@@ -51,29 +51,36 @@ unsafe fn try_box_new_in(
 ) -> Result<*mut Boxed, AllocError> {
     let content = ty.key();
     let boxed = allocate::<Boxed, u128>(allocator, ty, content.field_words())?;
-    // SAFETY: layout and type match; the caller transfers one initialized value.
-    unsafe {
-        boxed.write(Boxed {
-            header: Header::selected(allocator, box_destroy),
-            slot: [],
-        });
-        let field = Boxed::content(boxed, content);
-        if !field.flat {
-            ranges::store(field.at, value, content);
-        } else if value as u64 == 0 {
-            field.clear(content);
-        } else {
-            ranges::copy_payload(value, content, field.at.cast());
-        }
-    }
+    let header = Header::selected(allocator, box_destroy);
+    // SAFETY: layout and type match. The caller transfers one initialized value.
+    unsafe { Boxed::initialize(boxed, header, content, value) };
     Ok(boxed)
 }
 /// Transactional compiler callers keep the original value live until commit.
+#[cfg_attr(feature = "scoped-alloc-spike", inline(always))]
 pub(crate) unsafe fn box_new_in(
     allocator: &Allocator,
     ty: &'static Type,
     value: u128,
 ) -> Result<*mut Header, AllocError> {
+    // A word with no payload never needs relocation. A zero-width
+    // flat field has no payload either, but it doesn't have a word.
+    #[cfg(feature = "scoped-alloc-spike")]
+    if allocator.bulk() {
+        let content = ty.key();
+        if !content.flat_field() && content.payload_bytes() == 0 {
+            let layout = memory::object_layout::<Boxed, u128>(1)?;
+            let boxed = allocator
+                .bulk_object(layout)
+                .expect("bulk cursor")?
+                .cast::<Boxed>()
+                .as_ptr();
+            let header = Header::selected(allocator, box_destroy);
+            // SAFETY: this range has space for the header and the sole word.
+            unsafe { Boxed::begin(boxed, header, content).at.write(value) };
+            return Ok(boxed.cast());
+        }
+    }
     unsafe { try_box_new_in(allocator, ty, value).map(|boxed| boxed.cast()) }
 }
 

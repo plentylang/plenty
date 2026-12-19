@@ -2209,6 +2209,56 @@ def main() -> Result[(), IoError]:
 }
 
 #[test]
+fn reusable_boxes_distinguish_one_word_from_empty_and_relocated_fields() {
+    // All four boxes share the cursor. A zero-length flat array has no slot,
+    // a range must relocate its payload and the record holds two fields.
+    let source = r#"
+class Pair:
+    a: i64
+    b: i64
+
+def batch(size: i64, n: i64) -> Result[bool, AllocError]:
+    empty = array[i64, 0].filled(8)
+    with scratch_space(size)?:
+        for i in range(3):
+            fits = with scratch()?:
+                one = Box(i)?
+                extra = Box(empty)?
+                span = Box(range(n))?
+                pair = Box(Pair(i, n))?
+                *one == i and len(*extra) == 0 and len(*span) == n and (*pair).a == i and (*pair).b == n
+            if not fits:
+                return Ok(False)
+    Ok(True)
+
+def main() -> Result[(), IoError]:
+    for size in range(512):
+        match batch(size, 10):
+            case Ok(ok):
+                print(size, ok)?
+                break
+            case Err(_):
+                pass
+    Ok(())
+"#;
+    let first_fit = |source: &str, bulk| {
+        native_with_cleanup(source, bulk)
+            .trim()
+            .strip_suffix(" True")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+    };
+    let word = source
+        .replace("Box(empty)", "Box(i)")
+        .replace("len(*extra) == 0", "*extra == i");
+    let empty = first_fit(source, true);
+    let extra_word = first_fit(&word, true);
+    assert!(empty < extra_word);
+    assert!(extra_word < first_fit(source, false));
+}
+
+#[test]
 fn nested_destructors_captured_text_and_other_providers_keep_their_cleanup() {
     let source = case("scratch_cleanup");
     let out = native(&source);

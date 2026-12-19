@@ -643,6 +643,30 @@ struct Boxed {
     slot: [u128; 0],
 }
 impl Boxed {
+    /// The caller provides a fresh box with space for all fields of `content`.
+    #[inline]
+    unsafe fn begin(boxed: *mut Self, header: Header, content: &Type) -> Field {
+        unsafe {
+            boxed.write(Self { header, slot: [] });
+            Self::content(boxed, content)
+        }
+    }
+
+    /// The caller transfers the value to the fresh box, relocating its payload.
+    #[inline(always)]
+    unsafe fn initialize(boxed: *mut Self, header: Header, content: &Type, value: u128) {
+        unsafe {
+            let field = Self::begin(boxed, header, content);
+            if !field.flat {
+                ranges::store(field.at, value, content);
+            } else if value as u64 == 0 {
+                field.clear(content);
+            } else {
+                ranges::copy_payload(value, content, field.at.cast());
+            }
+        }
+    }
+
     /// Where the content lives. A class with a record is stored flat at
     /// `slot`, without the value word that would only hold its address, so a
     /// reference to it names the header (issue #814); compiled code mirrors
@@ -690,20 +714,7 @@ impl Type {
 unsafe fn try_box_new(ty: &Type, value: u128) -> Result<*mut Boxed, AllocError> {
     let content = ty.key();
     let boxed = memory::try_allocate::<Boxed, u128>(content.field_words())?;
-    unsafe {
-        boxed.write(Boxed {
-            header: Header::new(ty.box_destroy()),
-            slot: [],
-        });
-        let field = Boxed::content(boxed, content);
-        if !field.flat {
-            ranges::store(field.at, value, content);
-        } else if value as u64 == 0 {
-            field.clear(content);
-        } else {
-            ranges::copy_payload(value, content, field.at.cast());
-        }
-    }
+    unsafe { Boxed::initialize(boxed, Header::new(ty.box_destroy()), content, value) };
     Ok(boxed)
 }
 /// Move `value` into a new callable or protocol box with `adapter`. On
