@@ -267,9 +267,9 @@ impl Allocator {
     }
 
     /// # Safety
-    /// Keep the block private to typed storage. Its bytes can be uninitialized
-    /// or left over from an earlier use of the same block. Use raw writes,
-    /// never byte views, and publish only initialized values.
+    /// Keep the block private to its writer. Bytes can be uninitialized or
+    /// left over from an earlier use. Never call Block::bytes or bytes_mut.
+    /// Use raw writes or MaybeUninit, then expose only initialized values.
     pub(crate) unsafe fn for_overwrite(&self, layout: Layout) -> Result<Block, AllocError> {
         self.reserve::<false>(layout)
     }
@@ -384,8 +384,9 @@ impl Lease {
     }
 }
 
-/// Affine initialized bytes. Splitting creates disjoint ranges that retain a
-/// common backing owner. No public constructor or cloning can create overlap.
+/// Affine storage. Public blocks contain initialized bytes and split into
+/// disjoint ranges with a common owner. A private block from for_overwrite
+/// must follow its initialization contract until it is released.
 pub(crate) struct Block {
     backing: Lease,
     data: NonNull<u8>,
@@ -403,12 +404,6 @@ impl Block {
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: exclusive borrow of an affine, disjoint range.
         unsafe { std::slice::from_raw_parts_mut(self.data.as_ptr(), self.len) }
-    }
-    /// Base address without deriving the pointer through a shared byte slice.
-    /// The owning ABI client bounds and loans access to the initialized extent;
-    /// writing through the returned address requires an exclusive payload loan.
-    pub(crate) fn as_ptr(&self) -> *const u8 {
-        self.data.as_ptr()
     }
     pub(crate) fn alignment(&self) -> usize {
         1usize << self.data.as_ptr().addr().trailing_zeros()

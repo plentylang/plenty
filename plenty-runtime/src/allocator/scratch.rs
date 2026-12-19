@@ -70,7 +70,7 @@ impl Allocator {
         let layout =
             Layout::from_size_align(total, ALIGN).map_err(|_| AllocError::CapacityOverflow)?;
         // SAFETY: the prefix is initialized below. Fresh and reused ranges
-        // follow the same rule. Carve clears byte grants and private typed
+        // follow the same rule. Carve clears public blocks and private
         // writers initialize their own values before exposing them.
         let mut storage = unsafe { parent.for_overwrite(layout)? };
         // SAFETY: the aligned prefix is reserved even for a zero-byte arena.

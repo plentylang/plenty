@@ -68,14 +68,17 @@ unsafe fn allocate(
     allocator: Option<&Allocator>,
 ) -> Result<*mut Columns, AllocError> {
     let Some(allocator) = allocator else {
-        return memory::try_allocate::<Columns, u8>(bytes);
+        // reserve writes the header and every live column before publication.
+        return memory::try_allocate_uninit::<Columns, u8>(bytes);
     };
     let columns = memory::object_layout::<Columns, u8>(bytes)?;
     let (whole, offset) = Layout::new::<Selected>()
         .extend(columns)
         .map_err(|_| AllocError::CapacityOverflow)?;
     debug_assert_eq!(offset, size_of::<Selected>());
-    let mut block = allocator.allocate(whole.pad_to_align())?;
+    // SAFETY: the prefix is written here. As above, reserve initializes
+    // every live cell and each append writes all fields before raising len.
+    let mut block = unsafe { allocator.for_overwrite(whole.pad_to_align())? };
     // SAFETY: one validated aligned block contains the prefix and columns.
     unsafe {
         let prefix = block.as_mut_ptr().cast::<Selected>();

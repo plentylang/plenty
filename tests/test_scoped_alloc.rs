@@ -2234,6 +2234,47 @@ def main() -> Result[(), IoError]:
 }
 
 #[test]
+fn reused_buffers_and_columns_publish_only_the_initialized_prefix() {
+    let source = r#"
+import std.bytes as binary
+
+class Row:
+    present: bool
+    code: u8
+    value: i64
+
+def batch(n: i64) -> Result[bool, AllocError]:
+    mut buf = binary.with_capacity(128)?
+    buf.extend(b"oak")?
+    buf.resize(n, 77u8)?
+    buf.resize(3, 0u8)?
+    buf.reserve(140)?
+    buf.resize(37, 5u8)?
+    if buf.reserve(65536).is_ok() or buf[2] != 107 or buf[3] != 5 or buf[36] != 5:
+        return Ok(False)
+    mut rows = clist[Row].with_capacity(8)?
+    for i in range(n):
+        rows.append(Row(i == 0, buf[3], i)).unwrap()
+    rows.clear()
+    rows.append(Row(True, 19u8, n)).unwrap()
+    rows.reserve(144)?
+    copy = rows[::-1]?
+    Ok(len(copy) == 1 and copy[0].present and copy[0].code == 19 and copy[0].value == n)
+
+def main() -> Result[(), IoError | AllocError]:
+    with scratch_space(8192)?:
+        for i in range(3):
+            success = with scratch()?:
+                batch(4 if i == 1 else 120)?
+            print(success)?
+    Ok(())
+"#;
+    for bulk in [false, true] {
+        assert_eq!(native_with_cleanup(source, bulk), "True\nTrue\nTrue\n");
+    }
+}
+
+#[test]
 fn reusable_boxes_distinguish_one_word_from_empty_and_relocated_fields() {
     // All four boxes share the cursor. A zero-length flat array has no slot,
     // a range must relocate its payload and the record holds two fields.

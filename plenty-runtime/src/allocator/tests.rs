@@ -84,6 +84,44 @@ fn private_grants_preserve_provider_bytes_but_public_grants_and_releases_are_zer
     }
 }
 
+#[test]
+fn selected_bytes_initialize_only_their_visible_prefix() {
+    let counts = Arc::new(Counts::default());
+    let root = Allocator::system();
+    let parent = create(&root, policy(root.clone(), &counts));
+    let mut buffer = super::bytes::SelectedBytes::new(&parent);
+    buffer.extend_reserved(&[]);
+    buffer.resize_reserved(0, 0);
+    assert!(buffer.as_slice().is_empty());
+
+    buffer.reserve(32, false).unwrap();
+    buffer.extend_reserved(b"maple");
+    buffer.gather_reserved(b" ab".iter().copied());
+    assert_eq!(buffer.as_slice(), b"maple ab");
+    buffer.resize_reserved(3, 0);
+    buffer.resize_reserved(6, b'.');
+    buffer.as_mut_slice()[0] = b'M';
+    assert_eq!(buffer.as_slice(), b"Map...");
+    let (ptr, len) = buffer.view_parts();
+    assert_eq!(len, 6);
+    // SAFETY: this test provider initialized every granted byte with 97.
+    // The reserved tail is outside the visible slice.
+    assert_eq!(unsafe { *ptr.add(31) }, 97);
+
+    buffer.reserve(50, true).unwrap();
+    assert_eq!(counts.clean.load(Ordering::Relaxed), 1);
+    assert_eq!(buffer.capacity(), 64);
+    assert!(matches!(
+        buffer.reserve(usize::MAX, false),
+        Err(AllocError::CapacityOverflow)
+    ));
+    assert_eq!(buffer.as_slice(), b"Map...");
+    // SAFETY: the provider also initialized the new grant.
+    assert_eq!(unsafe { *buffer.view_parts().0.add(6) }, 97);
+    drop(buffer);
+    assert_eq!(counts.clean.load(Ordering::Relaxed), 2);
+}
+
 #[cfg(feature = "scoped-alloc-spike")]
 #[test]
 fn scratch_reserves_once_and_retained_ranges_keep_the_grant_alive() {
