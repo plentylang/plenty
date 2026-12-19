@@ -882,6 +882,52 @@ impl Lowerer<'_, '_> {
         ))
     }
 
+    /// Adapt the ordinary inputs after type checking. Keep the originals in
+    /// source order for cleanup, including any owner behind a temporary view.
+    #[cfg(feature = "scoped-alloc-spike")]
+    fn selected_arguments(
+        &mut self,
+        selected: &crate::collection::Selected,
+        args: &mut Vec<NativeValue>,
+    ) {
+        use crate::collection_opcodes as code;
+
+        // The dense join and stepped list slice take the live rows of a list.
+        let rows = match &selected.original {
+            CollectionOp::TextTryJoin(Ty::List(element))
+                if selected.opcode == code::ALLOCATOR_TEXT_JOIN =>
+            {
+                Some((1, element))
+            }
+            CollectionOp::ListSlice(Ty::List(element)) => Some((0, element)),
+            _ => None,
+        };
+        if let Some((i, element)) = rows {
+            let owner = self.bcx.ins().ireduce(PTR_TY, args[i]);
+            let (rows, length) = self.dense_list_rows(owner, element);
+            args[i] = self.bcx.ins().iconcat(rows, length);
+        }
+        if code::allocator_slice(selected.opcode) {
+            if selected.opcode == code::ALLOCATOR_CLIST_SLICE {
+                args[0] = self.reference_word(args[0]);
+            }
+            // Fold the presence flags into the two Option[i64] bounds.
+            // This leaves room for the allocator in the five input words.
+            let flags = self.bcx.ins().ireduce(PTR_TY, args.remove(4));
+            for (i, flag) in [(1, code::SLICE_START), (2, code::SLICE_STOP)] {
+                let bound = self.bcx.ins().ireduce(PTR_TY, args[i]);
+                let present = self.bcx.ins().band_imm_u(flags, flag);
+                let tag = self
+                    .bcx
+                    .ins()
+                    .ushr_imm_u(present, i64::from(flag.trailing_zeros()));
+                args[i] = self.bcx.ins().iconcat(bound, tag);
+            }
+        }
+        // The checker evaluated the handle last. The runtime takes it first.
+        args.rotate_right(1);
+    }
+
     pub(super) fn lower_collection(&mut self, operation: &CollectionOp) -> Result<()> {
         if let CollectionOp::Time(crate::time::TimeOp::Monotonic) = operation {
             let helper = self
@@ -1636,19 +1682,7 @@ impl Lowerer<'_, '_> {
         }
         #[cfg(feature = "scoped-alloc-spike")]
         let descriptor = if let CollectionOp::Selected(selected) = operation {
-            // A whole list is observed as an owner word. Borrow its live
-            // rows for the dense join, keeping the original for cleanup.
-            if selected.opcode == crate::collection_opcodes::ALLOCATOR_TEXT_JOIN
-                && let CollectionOp::TextTryJoin(Ty::List(element)) = native
-            {
-                let owner = self.bcx.ins().ireduce(PTR_TY, values[1]);
-                let (rows, length) = self.dense_list_rows(owner, element);
-                arguments[1] = self.bcx.ins().iconcat(rows, length);
-            }
-            // The checker appends the handle after observing all arguments.
-            // Only the runtime ABI puts it first. Keep values and held in
-            // source order for the ordinary release loop below.
-            arguments.rotate_right(1);
+            self.selected_arguments(selected, &mut arguments);
             selected.descriptor.as_ref().or(descriptor)
         } else {
             descriptor

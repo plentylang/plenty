@@ -46,6 +46,19 @@ impl Selected {
                 .then(|| (code::SCOPED_TEXT_BASE + base.opcode(), None))
         };
         match op {
+            TryNew(Ty::List(_)) => transfer(code::ALLOCATOR_LIST),
+            TryNew(Ty::Dict(..) | Ty::Set(_)) => transfer(code::ALLOCATOR_DICT_SET),
+            ListSlice(_) => transfer(code::ALLOCATOR_LIST_SLICE),
+            TextSlice => Some((code::ALLOCATOR_STRING_SLICE, None)),
+            TextView(TextViewOp::Apply(inner)) if matches!(**inner, TextSlice) => {
+                Some((code::ALLOCATOR_TEXT_SLICE, None))
+            }
+            Bytes(crate::bytes::BytesOp::Slice | crate::bytes::BytesOp::SliceLiteral) => {
+                Some((code::ALLOCATOR_BUFFER_SLICE, None))
+            }
+            Clist(crate::clist::ClistOp::Slice(_)) => transfer(code::ALLOCATOR_CLIST_SLICE),
+            ListTrySlice(_) => transfer(code::ALLOCATOR_LIST_RANGE),
+            TextTryConcat => Some((code::ALLOCATOR_STRING_PAIR, None)),
             EncodeUtf8 => transfer(code::ALLOCATOR_ENCODE_UTF8),
             DecodeUtf8 => transfer(code::ALLOCATOR_DECODE_UTF8),
             Filesystem(op) => transfer(path_result(*op)?),

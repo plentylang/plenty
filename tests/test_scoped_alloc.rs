@@ -319,6 +319,150 @@ fn nested_integer_copies_and_slices_rebuild_each_row_in_the_destination() {
 }
 
 #[test]
+fn tuple_and_sequence_slices_use_the_checked_receiver_and_evaluate_bounds_once() {
+    let source = r#"import std.bytes as binary
+
+class Row:
+    count: i64
+
+def once() -> (i64, i64, i64):
+    print("called").unwrap()
+    (5, 6, 7)
+
+def step() -> NonZero[i64]:
+    print("step").unwrap()
+    NonZero.try_from(-2).unwrap()
+
+def main() -> Result[(), IoError | AllocError]:
+    rows = (1, 2, 3)
+    data = [1, 2, 3, 4]?
+    text = "gardenia butterfly ΩΔ"
+    buf = binary.from_text(&text)?
+    mut table = clist[Row].with_capacity(2)?
+    table.append(Row(11)).unwrap()
+    table.append(Row(22)).unwrap()
+    out = trace("out", 0)?
+    with use(&out):
+        print(rows[1:3], once()[::-1], (8, 9)[0:0])?
+        print(data.slice(1, 3)?, data[::-1]?)?
+        print(text[::-1]?, (&text[1:])[-2::-1]?)?
+        print(buf[2:6]?, b"abcdef"[::step()]?)?
+        back = table[::-1]?
+        print(back[0].count, back[1].count)?
+    drop(out)
+    print("baseline")?
+    with use(trace("out", 1)?):
+        print(data.slice(1, 3).is_err())?
+    with use(trace("out", 1)?):
+        print(data[::-1].is_err())?
+    with use(trace("out", 1)?):
+        print(text[::-1].is_err())?
+    with use(trace("out", 1)?):
+        print((&text[1:])[-2::-1].is_err())?
+    with use(trace("out", 1)?):
+        print(buf[2:6].is_err())?
+    with use(trace("out", 1)?):
+        print(b"abcdef"[::2].is_err())?
+    with use(trace("out", 1)?):
+        print(table[::-1].is_err())?
+    Ok(())
+"#;
+    let out = native(source);
+    let (out, refused) = out.split_once("baseline\n").unwrap();
+    assert!(out.starts_with("create out\ncalled\n(2, 3) (7, 6, 5) ()\ngrant out 1 "));
+    assert_eq!(out.matches("step\n").count(), 1);
+    assert!(out.contains("[2, 3] [4, 3, 2, 1]\n"));
+    assert!(out.contains("ΔΩ ylfrettub ainedrag Ω ylfrettub ainedra\n"));
+    assert!(out.contains("b\"rden\" b\"fdb\"\n"));
+    assert!(out.contains("22 11\n"));
+    // Refuse the first request separately for each representation. A
+    // successful slice here would silently allocate outside the selection.
+    assert_eq!(
+        refused,
+        "create out\nrefuse out 1\nTrue\ndestroy out\n".repeat(7)
+    );
+}
+
+#[test]
+fn list_slice_reserves_the_destination_before_transferring_any_element() {
+    let out = native(
+        r#"class Guard:
+    id: i64
+    def __del__(self) -> ():
+        print("drop", self.id).unwrap()
+
+def consume(items: list[Guard]) -> list[Guard]:
+    items
+
+def trial(at: i64) -> Result[(), AllocError | IoError]:
+    a = trace("A", 0)?
+    data = with use(&a):
+        [Guard(10), Guard(20), Guard(30)]?
+    drop(a)
+    out = trace("B", at)?
+    result = with use(&out):
+        consume(data).slice(1, 2)
+    print("returned", result.is_err())?
+    drop(out)
+    drop(result)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    for at in range(4):
+        trial(at)?
+    Ok(())
+"#,
+    );
+    let mut runs = out.split_terminator("baseline\n");
+    for at in 0..=3 {
+        let run = runs.next().unwrap();
+        let events: Vec<_> = run
+            .lines()
+            .filter(|line| {
+                line.starts_with("drop ")
+                    || line.starts_with("returned ")
+                    || line.starts_with("destroy ")
+            })
+            .collect();
+        if at == 0 {
+            assert_eq!(run.matches("grant B ").count(), 3);
+            assert_eq!(
+                events,
+                [
+                    "drop 10",
+                    "drop 30",
+                    "destroy A",
+                    "returned False",
+                    "drop 20",
+                    "destroy B"
+                ]
+            );
+        } else {
+            assert!(run.contains(&format!("refuse B {at}\n")));
+            assert_eq!(
+                events,
+                [
+                    "drop 10",
+                    "drop 20",
+                    "drop 30",
+                    "destroy A",
+                    "returned True",
+                    "destroy B"
+                ]
+            );
+        }
+    }
+    assert!(runs.next().is_none());
+    reject(
+        &program(
+            "items = [[1]?]?\nout = trace(\"out\", 0)?\nwith use(&out):\n    drop(items.slice(0, 1))",
+        ),
+        &["slice with owned elements requires an owned temporary"],
+    );
+}
+
+#[test]
 fn byte_construction_and_decoding_follow_the_selected_provider_through_each_failure() {
     let source = case("byte_converter");
     let out = native(&source);

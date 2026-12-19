@@ -31,7 +31,7 @@ use crate::selected_lists::SelectedLists;
 /// Search all emitted functions: selected owners can reach other callees long
 /// after their factory returns. Only needed when a compiled provider exists.
 pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffects {
-    use crate::collection_opcodes::{ALLOCATOR_BYTES_SLICE, allocator_clist};
+    use crate::collection_opcodes::{allocator_bytes_slice, allocator_clist};
     let mut effects = ProviderEffects::default();
     crate::threading::walk(ops, &mut |op| {
         #[cfg(feature = "scoped-alloc-spike")]
@@ -47,7 +47,7 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
             }
         }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
-            effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;
+            effects.bytes |= allocator_bytes_slice(opcode);
             effects.clists |= allocator_clist(opcode);
             effects.text |= crate::foreign::may_select_text(opcode);
         }
@@ -191,6 +191,43 @@ mod tests {
                 (!closed, !closed, !closed)
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "scoped-alloc-spike")]
+    fn checked_slices_select_only_the_storage_they_build() {
+        use crate::bytes::BytesOp;
+        use crate::collection::{CollectionOp, Selected};
+        let inner = Ty::List(Ty::I64.into());
+        let outer = Ty::List(inner.clone().into());
+        let check = |original: CollectionOp, opcode| {
+            let (actual, descriptor) =
+                Selected::for_result(&original, &original.signature().1).unwrap();
+            assert_eq!(actual, opcode);
+            let ops = [Op::Collection(CollectionOp::Selected(Arc::new(Selected {
+                original,
+                opcode,
+                descriptor,
+            })))];
+            let lists = SelectedLists::analyze(&ops, true);
+            let effects = selected_owners(&ops, &lists);
+            (
+                lists.contains(&outer),
+                lists.contains(&inner),
+                effects.text,
+                effects.bytes,
+            )
+        };
+        use CollectionOp::*;
+        let moved = check(ListTrySlice(outer.clone()), ALLOCATOR_LIST_RANGE);
+        let copied = check(ListSlice(outer.clone()), ALLOCATOR_LIST_SLICE);
+        assert_eq!(moved, (true, false, false, false));
+        assert_eq!(copied, (true, true, false, false));
+        let text = (false, false, true, false);
+        assert_eq!(check(TextSlice, ALLOCATOR_STRING_SLICE), text);
+        assert_eq!(check(TextTryConcat, ALLOCATOR_STRING_PAIR), text);
+        let bytes = check(Bytes(BytesOp::SliceLiteral), ALLOCATOR_BUFFER_SLICE);
+        assert_eq!(bytes, (false, false, false, true));
     }
 
     #[test]

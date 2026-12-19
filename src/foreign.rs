@@ -140,7 +140,9 @@ pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
     use crate::collection_opcodes::*;
     match opcode {
         #[cfg(feature = "scoped-alloc-spike")]
-        ALLOCATOR_DECODE_UTF8 | ALLOCATOR_PATH_DISPLAY => Some(SelectedTextResult::Text),
+        ALLOCATOR_DECODE_UTF8 | ALLOCATOR_PATH_DISPLAY | ALLOCATOR_STRING_PAIR => {
+            Some(SelectedTextResult::Text)
+        }
         #[cfg(feature = "scoped-alloc-spike")]
         code if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&code) => {
             Some(match code - SCOPED_TEXT_BASE {
@@ -148,8 +150,8 @@ pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
                 _ => SelectedTextResult::Text,
             })
         }
-        ALLOCATOR_TEXT_SLICE
-        | ALLOCATOR_TEXT_CONCAT
+        code if allocator_text_slice(code) => Some(SelectedTextResult::Text),
+        ALLOCATOR_TEXT_CONCAT
         | ALLOCATOR_TEXT_JOIN
         | ALLOCATOR_TEXT_FINISH
         | ALLOCATOR_TEXT_REPEAT
@@ -176,7 +178,23 @@ pub(crate) fn may_select_text(opcode: i64) -> bool {
     selected_text_result(opcode).is_some()
 }
 
-/// The emitted std allocator primitive (not a function name or a source import).
+/// Result metadata for a generated operation or its explicit library equivalent.
+pub(crate) fn allocator_descriptor(op: &crate::op::Op) -> Option<&crate::op::Ty> {
+    use crate::op::Op;
+    #[cfg(feature = "scoped-alloc-spike")]
+    if let Op::Collection(crate::collection::CollectionOp::Selected(selected)) = op {
+        return selected.descriptor.as_ref();
+    }
+    if let Op::ForeignCall { declaration, .. } = op
+        && let Target::Intrinsic(i) = &declaration.target
+        && let Intrinsic::Allocator { descriptor, .. } = &**i
+    {
+        return descriptor.as_ref();
+    }
+    None
+}
+
+/// The emitted std allocator primitive, independent of how it was called.
 pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
     use crate::collection::CollectionOp;
     #[cfg(feature = "scoped-alloc-spike")]

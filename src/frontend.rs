@@ -2464,12 +2464,6 @@ impl Lower<'_> {
         let Expression::Binary(op, left, right) = &e.kind else {
             unreachable!("binary_expression lowers its own expression kind")
         };
-        #[cfg(feature = "scoped-alloc-spike")]
-        if op == "+"
-            && let Some(result) = self.scoped_concat(left, right, ops)?
-        {
-            return Ok(Some(result));
-        }
         if self.is_text_view(left) || self.is_text_view(right) {
             if op == "+" {
                 return self.system_call(

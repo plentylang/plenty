@@ -2184,7 +2184,7 @@ impl Lower<'_> {
             0
         };
         ops.push(Op::PushInt(Value::I64(capacity)));
-        self.new_collection(ty, &e.at, ops)?;
+        self.emit_factory(CollectionOp::TryNew(ty), &output, &e.at, ops)?;
         finish_collection(
             &output,
             &crate::sum::allocation_result(),
@@ -5714,7 +5714,7 @@ impl Lower<'_> {
                 argument_loans.extend(reads);
             }
             let (_, result) = operation.signature();
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(argument_loans, ops);
             Self::end_reads(loans, ops);
             return Ok(Some(result));
@@ -6419,17 +6419,6 @@ impl Lower<'_> {
         Ok(None)
     }
 
-    // Displays, constructors and collectors must agree even at zero
-    // capacity. The first growth can occur long after selection ends.
-    fn new_collection(&mut self, ty: Ty, _at: &Token, ops: &mut Vec<Op>) -> Result<()> {
-        #[cfg(feature = "scoped-alloc-spike")]
-        if let Some(policy) = self.scoped_policy(_at) {
-            return self.scoped_collection(policy, &ty, _at, ops);
-        }
-        ops.push(Op::Collection(CollectionOp::TryNew(ty)));
-        Ok(())
-    }
-
     fn fallible_constructor(
         &mut self,
         ty: Ty,
@@ -6473,7 +6462,7 @@ impl Lower<'_> {
             ops.push(Op::PushInt(Value::I64(0)));
         }
         let result = crate::sum::result(ty.clone(), crate::sum::alloc_error());
-        self.new_collection(ty, at, ops)?;
+        self.emit_factory(CollectionOp::TryNew(ty), &result, at, ops)?;
         Ok(Some(result))
     }
 
@@ -7323,7 +7312,12 @@ impl Lower<'_> {
         };
         let pending = self.slot(mutation.clone(), at)?;
         ops.extend(exact_len.unwrap_or_else(|| vec![Op::PushInt(Value::I64(0))]));
-        self.new_collection(target_ty.clone(), at, ops)?;
+        self.emit_factory(
+            CollectionOp::TryNew(target_ty.clone()),
+            &allocation_output,
+            at,
+            ops,
+        )?;
         if allocation_output != output {
             ops.push(Op::Enum(EnumOp::Widen(
                 Box::new(allocation_output),

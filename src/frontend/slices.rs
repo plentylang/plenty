@@ -111,30 +111,28 @@ impl Lower<'_> {
         bounds: &SliceBounds,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
-        #[cfg(feature = "scoped-alloc-spike")]
-        if let Some(policy) = self.scoped_policy(&e.at) {
-            return self.scoped_slice(policy, base, bounds, ops);
-        }
         let alloc = crate::sum::alloc_error;
         if self.is_text_view(base) {
             let (_, loan) = self.view_argument(base, false, true, ops)?;
-            let reads = if bounds.start.is_none() && bounds.stop.is_none() && bounds.step.is_none()
-            {
-                ops.push(Op::Collection(CollectionOp::TextView(
-                    crate::text::TextViewOp::Copy,
-                )));
-                vec![]
-            } else {
-                let reads = self.slice_operands(bounds, ops)?;
-                self.mark(&e.at, ops);
-                ops.push(Op::Collection(crate::text::TextViewOp::apply(
-                    CollectionOp::TextSlice,
-                )));
-                reads
-            };
+            let output = crate::sum::result(Ty::Str, alloc());
+            let (operation, reads) =
+                if bounds.start.is_none() && bounds.stop.is_none() && bounds.step.is_none() {
+                    (
+                        CollectionOp::TextView(crate::text::TextViewOp::Copy),
+                        vec![],
+                    )
+                } else {
+                    let reads = self.slice_operands(bounds, ops)?;
+                    self.mark(&e.at, ops);
+                    (
+                        crate::text::TextViewOp::apply(CollectionOp::TextSlice),
+                        reads,
+                    )
+                };
+            self.emit_factory(operation, &output, &e.at, ops)?;
             Self::end_reads(reads, ops);
             Self::end_reads(vec![loan], ops);
-            return Ok(crate::sum::result(Ty::Str, alloc()));
+            return Ok(output);
         }
         if let Some(ref view @ Ty::View(ref element, _)) = self.list_view_type(base) {
             return self.view_slice(e, base, bounds, view, element, ops);
@@ -145,12 +143,11 @@ impl Lower<'_> {
             let (_, loan) = self.borrow(base, false, ops)?;
             let reads = self.slice_operands(bounds, ops)?;
             self.mark(&e.at, ops);
-            ops.push(Op::Collection(CollectionOp::Clist(ClistOp::Slice(
-                ty.clone(),
-            ))));
+            let output = crate::sum::result(ty.clone(), alloc());
+            self.emit_factory(CollectionOp::Clist(ClistOp::Slice(ty)), &output, &e.at, ops)?;
             Self::end_reads(reads, ops);
             Self::end_reads(vec![loan], ops);
-            return Ok(crate::sum::result(ty, alloc()));
+            return Ok(output);
         }
         if self
             .place_type(base)
@@ -212,13 +209,13 @@ impl Lower<'_> {
         let reads = self.slice_operands(bounds, ops)?;
         self.mark(&e.at, ops);
         let output = operation.signature().1;
-        ops.push(Op::Collection(operation));
+        self.emit_factory(operation, &output, &e.at, ops)?;
         Self::end_reads(reads, ops);
         Self::end_reads(loans, ops);
         if let Some(class) = byte_buffers::byte_buffer(&result) {
             return self.wrap_bytes_slice(&class, output, &e.at, ops);
         }
-        Ok(crate::sum::result(result, alloc()))
+        Ok(output)
     }
 
     /// Construct the public Bytes in its declaring module; its storage field is private.

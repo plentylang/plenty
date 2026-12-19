@@ -89,6 +89,40 @@ pub const ALLOCATOR_CLIST_NEW: i64 = 2707;
 /// Private scratch owner. Only the isolated block lowering emits this.
 #[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_SCRATCH: i64 = 2708;
+/// Two string words, as distinct from the ranges in ALLOCATOR_TEXT_CONCAT.
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_STRING_PAIR: i64 = 2709;
+/// Allocator, source list, start and stop. An owned temporary transfers affine elements.
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_LIST_RANGE: i64 = 2710;
+/// Selected bracket bounds with a string or byte-storage word instead of a view.
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_STRING_SLICE: i64 = 2711;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_BUFFER_SLICE: i64 = 2712;
+
+pub const fn allocator_bytes_slice(op: i64) -> bool {
+    #[cfg(feature = "scoped-alloc-spike")]
+    if op == ALLOCATOR_BUFFER_SLICE {
+        return true;
+    }
+    op == ALLOCATOR_BYTES_SLICE
+}
+
+pub const fn allocator_text_slice(op: i64) -> bool {
+    #[cfg(feature = "scoped-alloc-spike")]
+    if op == ALLOCATOR_STRING_SLICE {
+        return true;
+    }
+    op == ALLOCATOR_TEXT_SLICE
+}
+
+/// Selected bracket slices share the five-argument bounds representation.
+pub const fn allocator_slice(op: i64) -> bool {
+    matches!(op, ALLOCATOR_LIST_SLICE | ALLOCATOR_CLIST_SLICE)
+        || allocator_text_slice(op)
+        || allocator_bytes_slice(op)
+}
 
 pub const fn allocator_clist(op: i64) -> bool {
     #[cfg(feature = "scoped-alloc-spike")]
@@ -258,12 +292,14 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         #[cfg(feature = "scoped-alloc-spike")]
         // slice, replace and UTF-8 byte ranges take three ordinary inputs.
         n if n >= SCOPED_TEXT_BASE && matches!(n - SCOPED_TEXT_BASE, 46 | 47 | 363) => 1,
+        #[cfg(feature = "scoped-alloc-spike")]
+        ALLOCATOR_LIST_RANGE => 1,
         // Float formatting; datagram receive.
         281 | 417 => 2,
         DICT_LAZY_FINISH | ALLOCATOR_BLOCK | ALLOCATOR_REGISTER | ALLOCATOR_TEXT_REPLACE | ALLOCATOR_FIELD_REPR => 1,
         // Slices: receiver, start, stop, step and the bound flags.
         LIST_SLICE | TEXT_SLICE | BYTES_SLICE | CLIST_SLICE => 2,
-        ALLOCATOR_LIST_SLICE | ALLOCATOR_BYTES_SLICE | ALLOCATOR_TEXT_SLICE | ALLOCATOR_CLIST_SLICE => 2,
+        n if allocator_slice(n) => 2,
         // A text view's source, start, stop and the bound flags.
         TEXT_VIEW_SUBVIEW | TEXT_VIEW_OF_STR => 1,
         // Child spawn: separate redirected files and explicit inherited files.

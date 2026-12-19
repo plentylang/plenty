@@ -2823,10 +2823,11 @@ unsafe fn try_list_slice(
     start: i64,
     stop: i64,
     ty: &'static Type,
+    destination: CopyDestination<'_>,
 ) -> Result<u128, AllocError> {
     unsafe {
         let bounds = slice_bounds(start, stop, source.entries.len());
-        let result = try_collection_new(ty, bounds.len())?;
+        let result = destination.collection(ty, bounds.len())?;
         let element = ty.key();
         // Reserve before moving anything. The source is a unique temporary for
         // affine elements; its eventual cleanup releases all unselected entries.
@@ -3961,7 +3962,7 @@ operation_entries! {
 }
 #[cfg(feature = "scoped-alloc-spike")]
 operation_entries! {
-    699 2700 2701 2702 2703 2704 2705 2706 2707 2708
+    699 2700 2701 2702 2703 2704 2705 2706 2707 2708 2709 2710 2711 2712
     // Fallible text range methods, UTF-8 byte range and view copy.
     2034 2035 2036 2046 2047 2053 2054 2055 2056 2071 2072 2107 2129 2135 2136 2363 2599
 }
@@ -4081,12 +4082,10 @@ pub(crate) unsafe fn operation(
         if allocator_copy(op)
             || allocator_snapshot(op)
             || allocator_clist(op)
+            || allocator_slice(op)
             || matches!(
                 op,
                 ALLOCATOR_KEY_VIEW_TO_SET
-                    | ALLOCATOR_LIST_SLICE
-                    | ALLOCATOR_BYTES_SLICE
-                    | ALLOCATOR_TEXT_SLICE
                     | ALLOCATOR_TEXT_CONCAT
                     | ALLOCATOR_TEXT_JOIN
                     | ALLOCATOR_TEXT_FINISH
@@ -4106,6 +4105,30 @@ pub(crate) unsafe fn operation(
             crate::allocator::bindings::require_supported_context();
         }
         let out = args.add(3).cast_mut();
+        #[cfg(feature = "scoped-alloc-spike")]
+        if op == ALLOCATOR_LIST_RANGE {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, source, start, stop] = read_operands::<4>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            out.write(fallible(try_list_slice(
+                &mut *(source as *mut Collection),
+                start as i64,
+                stop as i64,
+                &*descriptor,
+                CopyDestination::Selected(&allocator),
+            )));
+            return;
+        }
+        #[cfg(feature = "scoped-alloc-spike")]
+        if op == ALLOCATOR_STRING_PAIR {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, a, b] = read_operands::<3>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            let parts = [a as *const Text, b as *const Text];
+            let result = strings::try_join_range("", parts.into_iter(), Some(&allocator));
+            out.write(fallible(result.map(|text| text as u128)));
+            return;
+        }
         #[cfg(feature = "scoped-alloc-spike")]
         if op == ALLOCATOR_CLIST_NEW {
             let [handle, capacity, _] = read_operands::<3>(op, args);
@@ -4268,30 +4291,27 @@ pub(crate) unsafe fn operation(
             ));
             return;
         }
-        if matches!(
-            op,
-            ALLOCATOR_LIST_SLICE
-                | ALLOCATOR_BYTES_SLICE
-                | ALLOCATOR_TEXT_SLICE
-                | ALLOCATOR_CLIST_SLICE
-        ) {
+        if allocator_slice(op) {
             let [handle, source, start, stop, step] = read_operands::<5>(op, args);
             // An Option[i64] keeps its Some tag in bit 64 and its index in the low word.
             let present = |bound: u128, flag| if (bound >> 64) & 1 != 0 { flag } else { 0 };
             let flags = present(start, SLICE_START) | present(stop, SLICE_STOP);
             let allocator = crate::allocator::bindings::borrow_handle(handle);
             let (start, stop, step) = (start as i64, stop as i64, step as i64);
-            out.write(fallible(if op == ALLOCATOR_BYTES_SLICE {
-                byte_storage::slice(
-                    byte_storage::view_bytes(source),
-                    start,
-                    stop,
-                    step,
-                    flags,
-                    Some(&allocator),
-                )
-            } else if op == ALLOCATOR_TEXT_SLICE {
-                let source = text_views::text(source);
+            out.write(fallible(if allocator_bytes_slice(op) {
+                let bytes = if op == ALLOCATOR_BYTES_SLICE {
+                    byte_storage::view_bytes(source)
+                } else {
+                    byte_storage::source(source)
+                };
+                byte_storage::slice(bytes, start, stop, step, flags, Some(&allocator))
+            } else if allocator_text_slice(op) {
+                let owner = source as *const Text;
+                let source = if op == ALLOCATOR_TEXT_SLICE {
+                    text_views::text(source)
+                } else {
+                    strings::utf8(&owner)
+                };
                 let positions = slice_positions(source.chars().count(), start, stop, step, flags);
                 strings::try_stepped_slice_range_in(source, positions, Some(&allocator))
                     .map(|text| text as u128)
@@ -5126,6 +5146,7 @@ pub(crate) unsafe fn collection_at(
                 b as i64,
                 value as i64,
                 &*descriptor,
+                CopyDestination::Ordinary,
             ) {
                 Ok(list) => wrap(list, 0),
                 Err(error) => wrap(wrap(0, error as u64), 1),

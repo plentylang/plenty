@@ -29,9 +29,8 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
                 // These lists cannot back a provider's list[ByteBlock] spare
                 // stack, even via a quantity retag (a scalar-only conversion).
                 Some(ALLOCATOR_LIST)
-                    if matches!(op, Op::ForeignCall { declaration, .. }
-                    if matches!(&declaration.target, Target::Intrinsic(i) if matches!(&**i,
-                        Intrinsic::Allocator { descriptor: Some(Ty::List(t)), .. } if row_element(t)))) =>
+                    if matches!(crate::foreign::allocator_descriptor(op),
+                        Some(Ty::List(t)) if row_element(t)) =>
                 {
                     return;
                 }

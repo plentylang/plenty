@@ -1,6 +1,6 @@
 //! Possible selected list backing, shared by ownership, worker and codegen checks.
 use crate::collection_opcodes::*;
-use crate::foreign::{Intrinsic, SelectedTextResult, Target, selected_text_result};
+use crate::foreign::{SelectedTextResult, selected_text_result};
 use crate::hash::HashSet;
 use crate::op::{Op, Ty};
 
@@ -55,20 +55,7 @@ impl SelectedLists {
             }
             return;
         }
-        let descriptor = match op {
-            #[cfg(feature = "scoped-alloc-spike")]
-            Op::Collection(crate::collection::CollectionOp::Selected(selected)) => {
-                selected.descriptor.as_ref()
-            }
-            Op::ForeignCall { declaration, .. } => match &declaration.target {
-                Target::Intrinsic(i) => match &**i {
-                    Intrinsic::Allocator { descriptor, .. } => descriptor.as_ref(),
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        };
+        let descriptor = crate::foreign::allocator_descriptor(op);
         match (opcode, descriptor) {
             #[cfg(feature = "scoped-alloc-spike")]
             (
@@ -79,6 +66,11 @@ impl SelectedLists {
                 | ALLOCATOR_PATH_COMPONENTS,
                 Some(ty),
             ) => self.copied(ty),
+            (code, _) if allocator_bytes_slice(code) => {}
+            #[cfg(feature = "scoped-alloc-spike")]
+            (ALLOCATOR_LIST_RANGE, Some(list @ Ty::List(_))) => {
+                self.types.insert(list.clone());
+            }
             // Construction and dictionary transfers allocate only the outer list.
             (code, Some(list @ Ty::List(_)))
                 if code == ALLOCATOR_LIST || allocator_snapshot(code) =>
@@ -98,8 +90,7 @@ impl SelectedLists {
                 ALLOCATOR_SYSTEM
                 | ALLOCATOR_SHARE
                 | ALLOCATOR_RELEASE
-                | ALLOCATOR_BLOCK..=ALLOCATOR_DICT_SET
-                | ALLOCATOR_BYTES_SLICE,
+                | ALLOCATOR_BLOCK..=ALLOCATOR_DICT_SET,
                 _,
             ) => {}
             // Unknown factories or missing expected descriptors cannot rule out any list.

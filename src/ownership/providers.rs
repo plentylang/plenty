@@ -1,7 +1,7 @@
 //! A selected allocation retains provider state that its public type doesn't
 //! mention. Keep this join analysis separate from structural worker eligibility.
 use crate::collection::{BufferGrowth, CollectionOp};
-use crate::collection_opcodes::{ALLOCATOR_BYTES_SLICE, ALLOCATOR_CLIST_SLICE};
+use crate::collection_opcodes::{allocator_bytes_slice, allocator_clist};
 use crate::hash::HashSet;
 use crate::list_destination::{Action, Payload};
 use crate::op::{CallableSig, Op, Ty};
@@ -39,8 +39,8 @@ impl Owner {
         }
         match crate::foreign::allocator_opcode(op)? {
             code if crate::foreign::may_select_text(code) => Some(Self::Text),
-            ALLOCATOR_BYTES_SLICE => Some(Self::Bytes),
-            ALLOCATOR_CLIST_SLICE => Some(Self::Clist),
+            code if allocator_bytes_slice(code) => Some(Self::Bytes),
+            code if allocator_clist(code) => Some(Self::Clist),
             _ => None,
         }
     }

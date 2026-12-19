@@ -508,15 +508,10 @@ impl Lower<'_> {
                 return Ok(Some(a));
             }
             if op == "+" && a == Ty::Str {
-                #[cfg(feature = "scoped-alloc-spike")]
-                if self.scoped_policy(&e.at).is_some() {
-                    return Err(e
-                        .at
-                        .error("scoped concatenation needs a known string operand"));
-                }
-                ops.push(Op::Collection(CollectionOp::TextTryConcat));
+                let result = crate::sum::result(Ty::Str, crate::sum::alloc_error());
+                self.emit_factory(CollectionOp::TextTryConcat, &result, &e.at, ops)?;
                 Self::end_reads(loans, ops);
-                return Ok(Some(crate::sum::result(Ty::Str, crate::sum::alloc_error())));
+                return Ok(Some(result));
             }
             self.mark_arithmetic(op, &a, &e.at, ops);
             let outcome = self.outcome(op, &a, operands);
