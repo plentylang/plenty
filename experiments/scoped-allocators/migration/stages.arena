@@ -1,0 +1,68 @@
+import std.alloc as alloc
+import std.bytes as binary
+import std.encoding as encoding
+import std.shlex as shlex
+
+pub class Stages:
+    first: alloc.Allocator
+    second: alloc.Allocator
+
+    pub def slice_bytes(self, data: &[u8]) -> Result[binary.Bytes, AllocError]:
+        self.first.slice_bytes(data)
+
+    pub def bytes_with_capacity(self, n: i64) -> Result[binary.Bytes, AllocError]:
+        # 60 input bytes need 80 plain bytes and 82 after wrapping.
+        if n == 80:
+            return self.first.bytes_with_capacity(n)
+        self.second.bytes_with_capacity(n)
+
+    pub def replace_text(self, text: &strview, old: &strview, new: &strview) -> Result[str, AllocError]:
+        self.first.replace_text(text, old, new)
+
+    pub def slice_text(self, text: &strview) -> Result[str, AllocError]:
+        self.second.slice_text(text)
+
+    pub def concat_text(self, a: &strview, b: &strview) -> Result[str, AllocError]:
+        self.second.concat_text(a, b)
+
+def exercise(kind: i64, storage: &Stages) -> Result[bool, encoding.EncodingError | shlex.ShlexError]:
+    if kind == 0:
+        custom = encoding.custom_in(storage, "ABCDEFGHIJKLMNOP")?
+        return Ok(custom.encode(b"maple")?.matches(0, b"GNGBHAGMGF"))
+    if kind == 1:
+        data = b"012345678901234567890123456789012345678901234567890123456789"
+        lines = encoding.base64mime_encode_in(storage, data)?
+        return Ok(lines.len() == 82 and lines.matches(76, b"\r\nNzg5"))
+    quoted = shlex.quote_in(storage, "the gardener's maple")?
+    Ok(quoted == "'the gardener'\"'\"'s maple'")
+
+def attempt(kind: i64, a: i64, b: i64) -> Result[bool, AllocError | IoError]:
+    left = trace("first", a)?
+    right = trace("second", b)?
+    storage = Stages(left.share(), right.share())
+    answer = with use(&right):
+        exercise(kind, &storage)
+    drop(storage)
+    drop(left)
+    drop(right)
+    match answer:
+        case Ok(valid):
+            print("ok", kind, valid)?
+            Ok(True)
+        case Err(reason):
+            print(reason)?
+            Ok(False)
+
+def main() -> Result[(), IoError | AllocError]:
+    for kind in range(3):
+        for at in range(1, 16):
+            done = attempt(kind, at, 0)?
+            print("baseline")?
+            if done:
+                break
+        for at in range(1, 16):
+            done = attempt(kind, 0, at)?
+            print("baseline")?
+            if done:
+                break
+    Ok(())

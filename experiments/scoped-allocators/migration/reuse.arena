@@ -1,0 +1,23 @@
+import std.shlex as shlex
+
+def main() -> Result[(), IoError | AllocError | shlex.ShlexError]:
+    rows = trace("rows", 0)?
+    mut worker = with use(&rows):
+        shlex.splitter()?
+    drop(rows)
+    text = trace("text", 0)?
+    input = "maple 'a long summer afternoon'"
+    with use(&text):
+        worker.split(input)?
+    print("first", worker.words)?
+    oops = trace("refused", 2)?
+    with use(&oops):
+        print(worker.split("'Japanese maple' 'winter trees'").is_err(), len(worker.words))?
+    drop(oops)
+    with use(&text):
+        print(worker.split("'Japanese maple' 'unfinished").is_err(), len(worker.words))?
+        worker.split(input)?
+    print("again", worker.words)?
+    drop(worker)
+    drop(text)
+    Ok(())

@@ -1,0 +1,27 @@
+import std.alloc as alloc
+import std.bytes as binary
+
+def batch(at: i64) -> Result[(), IoError | AllocError]:
+    out = trace("out", at)?
+    source = {1: "A nice maple", 2: "A flowering cherry"}?
+    players = {1: 2, 2: 1}?
+    left = {1, 2}?
+    right = {2, 3}?
+    name = "A GARDEN IN SPRING"
+    data = b"__maple___"
+    chars = b"_"
+    with use(&out):
+        fixed = alloc.FixedList[str].with_capacity(2)?
+        values = source.into_values()?
+        keys = players.keys().to_set()?
+        both = left.union(&right)?
+        lower = name.lower()?
+        stripped = binary.strip(data, chars)?
+        print(fixed.capacity(), values, keys, both, lower, stripped.len())?
+    Ok(())
+
+def main() -> Result[(), IoError]:
+    for at in range(20):
+        print(batch(at).is_ok())?
+        print("baseline")?
+    Ok(())

@@ -1,0 +1,50 @@
+import std.alloc as alloc
+import std.bytes as binary
+import std.fmt as fmt
+
+def render(value: &strview, scratch: &alloc.Allocator, data: &alloc.Allocator, dest: &alloc.Allocator) -> Result[str, fmt.FormatError]:
+    temporary = with use(scratch):
+        binary.empty().map_error(fmt.FormatError.Allocation)?
+    mut output = with use(data):
+        fmt.string_formatter(1024, 8, workspace=Some(temporary))?
+    output.text(value)?
+    with use(dest):
+        fmt.finish(&output)
+
+def attempt(value: &strview, work: i64, storage: i64, final: i64) -> Result[(), IoError | AllocError]:
+    scratch = trace("scratch", work)?
+    data = trace("data", storage)?
+    dest = trace("result", final)?
+    outcome = render(value, &scratch, &data, &dest)
+    drop(data)
+    drop(scratch)
+    drop(dest)
+    match outcome:
+        case Ok(text):
+            print("ok", text == value)?
+        case Err(reason):
+            print(reason)?
+    drop(outcome)
+    print("baseline")?
+    Ok(())
+
+def run(value: &strview) -> Result[(), IoError | AllocError]:
+    attempt(value, 0, 0, 0)?
+    for work in range(1, 4):
+        attempt(value, work, 0, 0)?
+    for storage in range(1, 3):
+        attempt(value, 0, storage, 0)?
+    attempt(value, 0, 0, 1)?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    run("")?
+    run("café")?
+    run("a little longer")?
+    run("12345678901234567890123456789012")?
+    run("123456789012345678901234567890123")?
+    run("two independent roles for the same provider argument")?
+    run("🌿🌱🌿🌱🌿🌱🌿🌱🙂")?
+    large = "a".repeat(1025)?
+    run(large)?
+    Ok(())

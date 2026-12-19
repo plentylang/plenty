@@ -1,0 +1,33 @@
+import std.alloc as alloc
+import std.shlex as shlex
+
+def split(input: &strview, rows: &alloc.Allocator, words: &alloc.Allocator) -> Result[list[str], shlex.ShlexError]:
+    mut worker = with use(rows):
+        shlex.splitter()?
+    with use(words):
+        worker.split(input)?
+    Ok(worker.words)
+
+def attempt(at: i64, text_at: i64) -> Result[(), IoError | AllocError]:
+    rows = trace("rows", at)?
+    words = trace("words", text_at)?
+    input = "maple 'a long summer afternoon'"
+    result = split(input, &rows, &words)
+    drop(rows)
+    drop(words)
+    match result:
+        case Ok(values):
+            mut items = values
+            print(items.reserve(128).is_ok())?
+            print(items)?
+        case Err(reason):
+            print(reason)?
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for n in range(1, 11):
+        attempt(n, 0)?
+    attempt(0, 1)?
+    attempt(0, 0)?
+    Ok(())

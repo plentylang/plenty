@@ -1,0 +1,27 @@
+import std.bytes as binary
+import std.encoding as encoding
+
+def render(data: &[u8], limit: i64) -> Result[binary.Bytes, encoding.EncodingError]:
+    # The application limits the number of characters in one label.
+    if len(data) > limit // 2:
+        return Err(encoding.EncodingError.Allocation(AllocError.CapacityOverflow))
+    encoding.hex_encode(data)
+
+def attempt(limit: i64, at: i64) -> Result[(), IoError | AllocError]:
+    out = trace("labels", at)?
+    result = with use(&out):
+        render(b"oak", limit)
+    drop(out)
+    match result:
+        case Ok(bytes):
+            print("ok", bytes.matches(0, b"6f616b"))?
+        case Err(reason):
+            print(reason)?
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for limit in range(5, 8):
+        for at in range(4):
+            attempt(limit, at)?
+    Ok(())
