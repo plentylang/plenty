@@ -360,12 +360,20 @@ impl Lowerer<'_, '_> {
             return cached;
         }
         let owner = self.reference_word(receiver);
+        self.dense_list_rows(owner, &list.element().unwrap())
+    }
+
+    pub(super) fn dense_list_rows(
+        &mut self,
+        owner: NativeValue,
+        element: &Ty,
+    ) -> (NativeValue, NativeValue) {
         let flags = cranelift_codegen::ir::MemFlagsData::trusted();
         let rows = self
             .bcx
             .ins()
             .load(PTR_TY, flags, owner, crate::list_layout::ROWS);
-        let row_bytes = metadata::list_row_bytes(&list.element().unwrap()) as i64;
+        let row_bytes = metadata::list_row_bytes(element) as i64;
         (rows, self.dense_list_len(owner, row_bytes))
     }
 
@@ -1621,6 +1629,15 @@ impl Lowerer<'_, '_> {
         }
         #[cfg(feature = "scoped-alloc-spike")]
         let descriptor = if let CollectionOp::Selected(selected) = operation {
+            // A whole list is observed as an owner word. Borrow its live
+            // rows for the dense join, keeping the original for cleanup.
+            if selected.opcode == crate::collection_opcodes::ALLOCATOR_TEXT_JOIN
+                && let CollectionOp::TextTryJoin(Ty::List(element)) = native
+            {
+                let owner = self.bcx.ins().ireduce(PTR_TY, values[1]);
+                let (rows, length) = self.dense_list_rows(owner, element);
+                arguments[1] = self.bcx.ins().iconcat(rows, length);
+            }
             // The checker appends the handle after observing all arguments.
             // Only the runtime ABI puts it first. Keep values and held in
             // source order for the ordinary release loop below.

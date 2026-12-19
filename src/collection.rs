@@ -19,8 +19,8 @@ pub struct KeySetOperation {
     pub opcode: i64,
 }
 
-/// Keep the ordinary operands and cleanup. Only the native entry and its
-/// result descriptor can change when a provider supplies fresh storage.
+/// Preserve source operands and cleanup while selecting the native entry
+/// and descriptor. Codegen adapts the operands to that entry's ABI.
 #[cfg(feature = "scoped-alloc-spike")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selected {

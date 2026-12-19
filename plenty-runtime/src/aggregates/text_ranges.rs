@@ -73,11 +73,14 @@ unsafe fn join(
 }
 
 /// The original builtin's input types, result metadata and trap site apply.
-/// Every text operand is instead a live, scalar-aligned UTF-8 range.
+/// Every text operand is a live, scalar-aligned UTF-8 range. Each runtime
+/// entry passes a constant opcode. Inline the match so a join, for example,
+/// doesn't link every other range operation, including number parsing.
 ///
 /// # Safety
 /// The compiler holds every input loan through this call and supplies metadata
 /// for the original operation, including iterable and numeric layouts.
+#[inline(always)]
 pub(super) unsafe fn call(
     op: i64,
     [a, b, c, d, e]: [u128; 5],

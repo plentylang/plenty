@@ -247,6 +247,8 @@ mod tests {
         for original in [
             TextTryConcat,
             TextTryJoin(Ty::List(Ty::Str.into())),
+            TextTryJoin(Ty::View(Ty::Str.into(), false)),
+            TextTryJoin(Ty::Set(Ty::Str.into())),
             TextTryJoin(crate::frontend::text_view()),
             TextTrySlice,
             TextTryReplace,
@@ -263,6 +265,14 @@ mod tests {
             };
             let (opcode, descriptor) =
                 crate::collection::Selected::for_result(&checked, &checked.signature().1).unwrap();
+            if let TextTryJoin(iterable) = &checked {
+                let dense = matches!(iterable, Ty::List(element) | Ty::View(element, _) if **element == Ty::Str);
+                assert_eq!(
+                    opcode == crate::collection_opcodes::ALLOCATOR_TEXT_JOIN,
+                    dense
+                );
+                assert_eq!(descriptor, dense.then_some(Ty::Str));
+            }
             let selected = Selected(Arc::new(crate::collection::Selected {
                 original: checked,
                 opcode,

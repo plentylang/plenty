@@ -788,6 +788,31 @@ fn ordinary_standard_library_bodies_inherit_two_independent_providers() {
 }
 
 #[test]
+fn selected_join_borrows_the_live_prefix_after_pop() {
+    let source = r#"
+import std.alloc as alloc
+
+def main() -> Result[(), IoError | AllocError]:
+    mut parts = ["spring garden", "夏", "removed row"]?
+    removed = parts.pop().unwrap()
+    arena = alloc.budget(&alloc.system(), 4096)?
+    title = with use(&arena):
+        " · ".join(&parts)?
+    with use(&arena):
+        print(title == " · ".join(&parts[:])?, len("/".join(&parts[2:])?))?
+        print("/".join([]?)? == "")?
+    drop(arena)
+    parts.append("autumn")?
+    print(title, removed, len(parts))?
+    Ok(())
+"#;
+    assert_eq!(
+        native(source),
+        "True 0\nTrue\nspring garden · 夏 removed row 3\n"
+    );
+}
+
+#[test]
 fn selected_text_uses_the_ordinary_iterables_and_releases_each_temporary() {
     let source = case("native_text");
     let plain = source.replace(

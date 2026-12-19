@@ -70,6 +70,11 @@ impl Selected {
                 _ => unreachable!("checked set algebra"),
             }),
             TextView(TextViewOp::Apply(original)) => text(original),
+            // Lists and views have the same dense str rows. Let them share
+            // the two-pass join without linking generator and scalar iteration.
+            TextTryJoin(Ty::List(element) | Ty::View(element, _)) if **element == Ty::Str => {
+                Some((code::ALLOCATOR_TEXT_JOIN, Some(Ty::Str)))
+            }
             TextTryJoin(_)
             | TextView(TextViewOp::Copy)
             | Regex(crate::regex::RegexOp::TextSlice) => text(op),
