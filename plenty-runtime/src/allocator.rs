@@ -37,7 +37,7 @@ enum Policy {
         release: unsafe fn(NonNull<ProviderHeader>, Block),
     },
     #[cfg(feature = "scoped-alloc-spike")]
-    Scratch { bulk: bool, reused: bool },
+    Scratch { bulk: bool },
 }
 
 #[repr(C)]
@@ -280,8 +280,8 @@ impl Allocator {
             match unsafe { header.as_ref().policy } {
                 Policy::Provider { allocate, .. } => Some((header, allocate)),
                 #[cfg(feature = "scoped-alloc-spike")]
-                Policy::Scratch { bulk, reused } => {
-                    return unsafe { scratch::carve(header, layout, bulk, ZERO && reused) };
+                Policy::Scratch { bulk } => {
+                    return unsafe { scratch::carve(header, layout, bulk, ZERO) };
                 }
             }
         } else {

@@ -19,10 +19,12 @@ impl Provider for Policy {
     fn allocate(&mut self, layout: Layout) -> Result<Block, AllocError> {
         self.counts.allocations.fetch_add(1, Ordering::Relaxed);
         if self.exhausted {
-            Err(AllocError::OutOfMemory)
-        } else {
-            self.parent.allocate(layout)
+            return Err(AllocError::OutOfMemory);
         }
+        let mut block = self.parent.allocate(layout)?;
+        // A provider can supply a cached block containing its own data.
+        block.bytes_mut().fill(97);
+        Ok(block)
     }
     fn release(&mut self, block: Block) {
         self.counts.releases.fetch_add(1, Ordering::Relaxed);
@@ -49,6 +51,37 @@ fn create(bootstrap: &Allocator, provider: impl Provider) -> Allocator {
 }
 fn bytes(size: usize) -> Layout {
     Layout::from_size_align(size, 8).unwrap()
+}
+
+#[test]
+fn private_grants_preserve_provider_bytes_but_public_grants_and_releases_are_zeroed() {
+    let counts = Arc::new(Counts::default());
+    let root = Allocator::system();
+    let parent = create(&root, policy(root.clone(), &counts));
+    let check = |allocator: &Allocator| {
+        let public = allocator.allocate(bytes(32)).unwrap();
+        assert_eq!(public.bytes(), &[0; 32]);
+        // SAFETY: the test provider initializes the entire grant with 97.
+        // Check the raw contents before the first private write.
+        unsafe {
+            let mut typed = allocator.for_overwrite(bytes(32)).unwrap();
+            let slot = typed.as_mut_ptr().cast::<[u8; 32]>();
+            assert_eq!(slot.read(), [97; 32]);
+            slot.write([31; 32]);
+        }
+    };
+    check(&parent);
+    assert_eq!(counts.clean.load(Ordering::Relaxed), 2);
+
+    #[cfg(feature = "scoped-alloc-spike")]
+    for bulk in [false, true] {
+        let before = counts.clean.load(Ordering::Relaxed);
+        // SAFETY: both disjoint grants die inside the synchronous check.
+        let space = unsafe { Allocator::scratch(&parent, 64, bulk) }.unwrap();
+        check(&space);
+        drop(space);
+        assert_eq!(counts.clean.load(Ordering::Relaxed), before + 1);
+    }
 }
 
 #[cfg(feature = "scoped-alloc-spike")]
@@ -546,6 +579,11 @@ fn actual_system_failure_and_allocation_free_handle_operations() {
     let clone = system.clone();
     drop(clone);
     crate::accounting::end_no_allocations();
+    crate::accounting::fail_after(Some(0));
+    // SAFETY: this test never reads the private grant.
+    let grant = unsafe { system.for_overwrite(bytes(7)) };
+    crate::accounting::fail_after(None);
+    assert!(matches!(grant, Err(AllocError::OutOfMemory)));
     let provider = policy(system.clone(), &counts);
     crate::accounting::fail_after(Some(0));
     let failure = Allocator::new(&system, provider);

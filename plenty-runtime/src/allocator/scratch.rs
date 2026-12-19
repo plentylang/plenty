@@ -1,5 +1,5 @@
 //! Private scratch storage. The registration, cursor and all allocations
-//! occupy one zeroed parent block. A grant is a disjoint range, like a split
+//! occupy one private parent block. A grant is a disjoint range, like a split
 //! ByteBlock. There is no provider to call when a range is retired.
 use super::*;
 
@@ -28,7 +28,7 @@ impl Allocator {
             // Older batches may have reached beyond the last batch's cursor.
             // Zero only grants that require it, across the entire workspace.
             *region.end.get_mut() = region.storage.len;
-            region.header.policy = Policy::Scratch { bulk, reused: true };
+            region.header.policy = Policy::Scratch { bulk };
         }
     }
 
@@ -39,7 +39,7 @@ impl Allocator {
         // Only a scratch header is the prefix of a Region.
         unsafe {
             match header.as_ref().policy {
-                Policy::Scratch { bulk: true, .. } => Some(header.cast::<Region>().as_ref()),
+                Policy::Scratch { bulk: true } => Some(header.cast::<Region>().as_ref()),
                 _ => None,
             }
         }
@@ -69,7 +69,10 @@ impl Allocator {
             .ok_or(AllocError::CapacityOverflow)?;
         let layout =
             Layout::from_size_align(total, ALIGN).map_err(|_| AllocError::CapacityOverflow)?;
-        let mut storage = parent.allocate(layout)?;
+        // SAFETY: the prefix is initialized below. Fresh and reused ranges
+        // follow the same rule. Carve clears byte grants and private typed
+        // writers initialize their own values before exposing them.
+        let mut storage = unsafe { parent.for_overwrite(layout)? };
         // SAFETY: the aligned prefix is reserved even for a zero-byte arena.
         // Its final handle moves storage out before returning the prefix.
         unsafe {
@@ -77,10 +80,7 @@ impl Allocator {
             ptr.write(Region {
                 header: ProviderHeader {
                     refs: AtomicUsize::new(1),
-                    policy: Policy::Scratch {
-                        bulk,
-                        reused: false,
-                    },
+                    policy: Policy::Scratch { bulk },
                     destroy,
                 },
                 end: AtomicUsize::new(total),
