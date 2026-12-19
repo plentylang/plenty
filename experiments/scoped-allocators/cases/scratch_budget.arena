@@ -1,3 +1,5 @@
+import std.alloc as alloc
+
 def title() -> Result[str, AllocError]:
     names = [("one long " + "shared label")?]?
     Ok(names[0])
@@ -13,7 +15,7 @@ def keep(detach: bool) -> Result[str, AllocError]:
 
 def batch(detach: bool) -> Result[(), IoError | AllocError]:
     parent = trace("parent", 0)?
-    limit = budget(&parent, 8192)?
+    limit = alloc.budget(&parent, 8192)?
     # Keep the list itself outside the budget to measure what each title retains.
     mut saved: list[str] = []?
     for i in range(8):

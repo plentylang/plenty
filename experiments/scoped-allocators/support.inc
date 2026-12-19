@@ -3,13 +3,6 @@
 # and all metadata have an explicit parent, independent of any selection.
 import std.alloc as spike_alloc
 
-# Selection alone uses the usual retained handles.
-def spike_budget(parent: &spike_alloc.Allocator, size: NonNegative[i64]) -> Result[spike_alloc.Allocator, AllocError]:
-    spike_alloc.budget(parent, size)
-
-def spike_pool(parent: &spike_alloc.Allocator, size: NonNegative[i64], count: NonNegative[i64]) -> Result[spike_alloc.Allocator, AllocError]:
-    spike_alloc.pool(parent, size, count)
-
 def spike_current(provider: &spike_alloc.Allocator) -> spike_alloc.Allocator:
     provider.share()
 

@@ -42,7 +42,7 @@ pub(super) fn source_name(name: &str) -> &str {
 }
 
 // Before name resolution, only unqualified calls can name an experiment
-// primitive. An explicit import like "from std.alloc import budget" wins.
+// primitive. An explicit import like "from std.alloc import system" wins.
 pub(super) fn needs_support(f: &mut Function, imported: impl Fn(&str) -> bool) -> bool {
     rewrite::routes(f, &mut HashSet::default(), &LocalUses::default())
         .calls
@@ -62,8 +62,6 @@ fn support_function(name: &str) -> bool {
     matches!(
         name,
         "spike_bump"
-            | "spike_budget"
-            | "spike_pool"
             | "spike_current"
             | "spike_promote"
             | "spike_trace"
@@ -86,9 +84,9 @@ fn special(name: &str, primitive: &str) -> bool {
 }
 
 fn arena_arity(name: &str) -> Option<usize> {
-    if special(name, "bump") || special(name, "budget") {
+    if special(name, "bump") {
         Some(1)
-    } else if special(name, "pool") || special(name, "trace") || special(name, "spare") {
+    } else if special(name, "trace") || special(name, "spare") {
         Some(2)
     } else {
         None

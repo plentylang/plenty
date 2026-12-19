@@ -1,3 +1,4 @@
+import std.alloc as alloc
 from std.collections import Counter
 import std.url as url
 import std.json as json
@@ -28,8 +29,9 @@ def main() -> Result[(), IoError | AllocError | json.JsonError | url.UrlError]:
             case Err(cause):
                 print(cause)?
         print("baseline")?
-    small = budget(2279)?
-    exact = budget(2280)?
+    root = alloc.system()
+    small = alloc.budget(&root, 2279)?
+    exact = alloc.budget(&root, 2280)?
     for i in range(2):
         refused = with use(&small):
             report(text, &counts, &tree, &bounds)

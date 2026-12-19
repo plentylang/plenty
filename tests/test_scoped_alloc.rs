@@ -196,9 +196,32 @@ def main() -> Result[(), IoError | AllocError]:
         &["spike_alloc"],
     );
     reject(
-        "def main() -> ():\n    pass\n\ndef spike_budget() -> ():\n    pass\n",
-        &["main.arena:4:", "`spike_budget` reserved"],
+        "def main() -> ():\n    pass\n\ndef spike_bump() -> ():\n    pass\n",
+        &["main.arena:4:", "`spike_bump` reserved"],
     );
+}
+
+#[test]
+fn ordinary_budget_and_pool_helpers_can_be_used_inside_selection() {
+    let source = r#"
+def budget() -> i64:
+    21
+
+def pool(count: i64) -> Result[list[i64], AllocError]:
+    [count, count]
+
+def main() -> Result[(), IoError | AllocError]:
+    data = trace("data", 0)?
+    values = with use(&data):
+        pool(budget())?
+    drop(data)
+    print(values)?
+    Ok(())
+"#;
+    let out = native(source);
+    assert!(out.contains("grant data 1 "));
+    assert!(out.contains("[21, 21]\n"));
+    assert!(out.ends_with("destroy data\n"));
 }
 
 #[test]
@@ -714,10 +737,11 @@ print(str.from(1.0)?)?
 print(str.from(1.0e-8)?)?
 print(str.from(123456789)?)?"#;
     let selected = format!(
-        "a = budget(2000000)?\nwith use(&a):\n    {}\ndrop(a)",
+        "a = alloc.budget(&alloc.system(), 2000000)?\nwith use(&a):\n    {}\ndrop(a)",
         values.replace('\n', "\n    ")
     );
-    assert_eq!(native(&program(&selected)), native(&program(values)));
+    let source = format!("import std.alloc as alloc\n{}", program(&selected));
+    assert_eq!(native(&source), native(&program(values)));
 }
 
 #[test]
@@ -1317,18 +1341,22 @@ fn formatter_workspace_field_and_publication_have_separate_lifetimes() {
     // Explicit overrides must reproduce every grant even with an ambient
     // budget too small for the first allocation in any of the three roles.
     let (_, body) = source.split_once("def attempt(").unwrap();
-    let explicit = format!("import std.fmt as fmt\n\ndef attempt({body}")
-        .replace("    workspace =", "    guard = budget(1)?\n    workspace =")
-        .replace("start()?", "fmt.string_formatter_in(&workspace, 4096, 8)?")
-        .replace(
-            "render(&mut output, &rows)",
-            r#"output.format_in(&field, f"rows={rows!r}")"#,
-        )
-        .replace(
-            "publish(&output).is_err()",
-            "fmt.finish_in(&denied, &output).is_err()",
-        )
-        .replace("publish(&output)?", "fmt.finish_in(&destination, &output)?");
+    let explicit =
+        format!("import std.alloc as alloc\nimport std.fmt as fmt\n\ndef attempt({body}")
+            .replace(
+                "    workspace =",
+                "    guard = alloc.budget(&alloc.system(), 1)?\n    workspace =",
+            )
+            .replace("start()?", "fmt.string_formatter_in(&workspace, 4096, 8)?")
+            .replace(
+                "render(&mut output, &rows)",
+                r#"output.format_in(&field, f"rows={rows!r}")"#,
+            )
+            .replace(
+                "publish(&output).is_err()",
+                "fmt.finish_in(&denied, &output).is_err()",
+            )
+            .replace("publish(&output)?", "fmt.finish_in(&destination, &output)?");
     let explicit = ["workspace", "field", "denied", "destination"]
         .into_iter()
         .fold(explicit, |program, role| {
@@ -1375,7 +1403,7 @@ fn a_report_releases_three_library_results_before_the_caller_reads_the_outcome()
         );
     }
 
-    let mut explicit = format!("import std.alloc as alloc\n{source}")
+    let mut explicit = source
         .replace("def report(", "def report(out: &alloc.Allocator, ")
         .replace("url.parse(", "url.parse_in(&out, ")
         .replace("counts.most_common(", "counts.most_common_in(&out, ")
@@ -2288,8 +2316,10 @@ fn comprehension_errors_drop_partial_rows_before_the_scratch_block() {
 #[test]
 fn borrowed_batch_keeps_return_checks_under_a_selected_parent() {
     let source = r#"
+import std.alloc as alloc
+
 def collect() -> Result[list[i64], AllocError]:
-    parent = budget(8192)?
+    parent = alloc.budget(&alloc.system(), 8192)?
     with use(&parent):
         with scratch_space(4096)?:
             with scratch()?:

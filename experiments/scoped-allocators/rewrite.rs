@@ -770,9 +770,7 @@ impl Rewrite<'_> {
                         args.insert(0, lend(system(at)));
                     }
                     *f = match f.rsplit('.').next().unwrap() {
-                        "budget" => "spike_budget",
                         "spare" => "spike_spare",
-                        "pool" => "spike_pool",
                         "bump" => "spike_bump",
                         _ => "spike_trace",
                     }

@@ -30,7 +30,7 @@ CONTROLS = {"root": "ordinary", "explicit-spike": "explicit"}
 
 def source(case, count):
     selected = case in ("explicit", "explicit-spike", "threaded")
-    imports = "import std.alloc as alloc\n" if selected else ""
+    imports = "import std.alloc as alloc\n" if case not in ("ordinary", "root") else ""
     param = "out: &alloc.Allocator, " if selected else ""
     call = "&out, " if selected else ""
     arg = "&provider, " if selected else ""
@@ -48,9 +48,8 @@ def source(case, count):
     xs.append(i)?
     xs.append(i)?
     Ok(xs)"""
+    if imports:
         setup = "provider = alloc.budget(&alloc.system(), 65536)?\n    "
-    if case in ("threaded", "inherited", "mixed", "shared"):
-        setup = "provider = budget(65536)?\n    "
     if case in ("mixed", "shared"):
         setup += "with use(&provider):\n        warm = helper(0)?\n    "
     iteration = f"helper({arg}i)?"
@@ -85,17 +84,18 @@ def report_source(case, count):
         raise ValueError(f"missing refusal sweep in {path}")
     setup = setup.replace("Result[(), IoError | AllocError", "Result[i32, AllocError")
     call = "report(text, &counts, &tree, &bounds)?"
+    if case in ("ordinary", "root"):
+        setup = setup.removeprefix("import std.alloc as alloc\n")
+    else:
+        setup += "    provider = alloc.budget(&alloc.system(), 65536)?\n"
     if case in ("explicit", "explicit-spike"):
-        setup = "import std.alloc as alloc\n" + setup
         setup = setup.replace("def report(", "def report(out: &alloc.Allocator, ")
         for operation in ("url.parse", "counts.most_common", "json.encode_text"):
             if setup.count(f"{operation}(") != 1:
                 raise ValueError(f"expected a single {operation} call in {path}")
             setup = setup.replace(f"{operation}(", f"{operation}_in(&out, ")
-        setup += "    provider = alloc.budget(&alloc.system(), 65536)?\n"
         call = call.replace("report(", "report(&provider, ")
     elif case == "inherited":
-        setup += "    provider = budget(65536)?\n"
         call = f"with use(&provider):\n            {call}"
     return setup + f"""    for i in range({count}):
         matched = {call}
