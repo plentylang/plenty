@@ -4,9 +4,7 @@
 //! state comes from an explicit bootstrap allocator. The system root is static;
 //! it bypasses ambient actor heaps. The compiler bridge is private.
 use crate::memory::AllocError;
-use std::alloc::Layout;
-#[cfg(not(feature = "allocation-checks"))]
-use std::alloc::{GlobalAlloc, System};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::ptr::{self, NonNull};
@@ -269,8 +267,8 @@ impl Allocator {
     }
 
     /// # Safety
-    /// Keep the block private to typed storage. Its bytes (including padding
-    /// from a previous scratch batch) may be uninitialized. Use raw writes,
+    /// Keep the block private to typed storage. Its bytes can be uninitialized
+    /// or left over from an earlier use of the same block. Use raw writes,
     /// never byte views, and publish only initialized values.
     pub(crate) unsafe fn for_overwrite(&self, layout: Layout) -> Result<Block, AllocError> {
         self.reserve::<false>(layout)
@@ -293,10 +291,18 @@ impl Allocator {
         let (base, source) = match provider {
             None => {
                 // Explicit system selection, not Rust's ambient global router.
+                // SAFETY: even an empty payload has a nonzero backing header.
+                let allocate = || unsafe {
+                    if ZERO {
+                        System.alloc_zeroed(whole)
+                    } else {
+                        System.alloc(whole)
+                    }
+                };
                 #[cfg(feature = "allocation-checks")]
-                let base = unsafe { crate::accounting::system_alloc_zeroed(whole) };
+                let base = crate::accounting::system_alloc(whole, allocate);
                 #[cfg(not(feature = "allocation-checks"))]
-                let base = unsafe { System.alloc_zeroed(whole) };
+                let base = allocate();
                 let base = NonNull::new(base).ok_or(AllocError::OutOfMemory)?;
                 (base, Source::System(whole))
             }
@@ -308,8 +314,12 @@ impl Allocator {
                 if block.len < whole.size() || block.alignment() < whole.align() {
                     crate::fail("allocator provider returned insufficient extent or alignment");
                 }
-                // A cached provider block need not arrive zeroed.
-                block.bytes_mut().fill(0);
+                // A cached block can contain the provider's own bookkeeping.
+                // Typed writers initialize what they publish. Drop clears the
+                // entire grant before returning it to the provider either way.
+                if ZERO {
+                    block.bytes_mut().fill(0);
+                }
                 // SAFETY: exclusive owned block, validated layout, no views.
                 let base = unsafe { NonNull::new_unchecked(block.as_mut_ptr()) };
                 Ok((
@@ -323,7 +333,7 @@ impl Allocator {
         };
         let backing = base.cast::<Backing>();
         // SAFETY: whole contains the aligned Backing followed by the requested
-        // initialized byte range. Source owns this exact storage until release.
+        // range. Only allocate promises initialized bytes. Source owns the grant.
         unsafe {
             backing.as_ptr().write(Backing {
                 refs: AtomicUsize::new(1),
