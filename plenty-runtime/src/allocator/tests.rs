@@ -423,6 +423,44 @@ fn blocks_retain_provider_until_last_range_and_release_before_state_drop() {
 }
 
 #[test]
+fn concurrent_range_drops_return_one_clean_grant() {
+    let root = Allocator::system();
+    for keep_empty in [false, true] {
+        let counts = Arc::new(Counts::default());
+        let allocator = create(&root, policy(root.clone(), &counts));
+        let mut block = allocator.allocate(bytes(64)).unwrap();
+        drop(allocator);
+        // Either race the final releases, or leave a single empty range
+        // that owns the backing after all writers have gone away.
+        let last = keep_empty.then(|| block.split_off(64));
+        let barrier = std::sync::Barrier::new(4);
+        thread::scope(|scope| {
+            let barrier = &barrier;
+            for mut part in [
+                block.split_off(48),
+                block.split_off(32),
+                block.split_off(16),
+                block,
+            ] {
+                scope.spawn(move || {
+                    barrier.wait();
+                    part.bytes_mut().fill(42);
+                    drop(part);
+                });
+            }
+        });
+        if keep_empty {
+            assert_eq!(counts.releases.load(Ordering::Relaxed), 0);
+            assert_eq!(counts.drops.load(Ordering::Relaxed), 0);
+        }
+        drop(last);
+        assert_eq!(counts.releases.load(Ordering::Relaxed), 1);
+        assert_eq!(counts.clean.load(Ordering::Relaxed), 1);
+        assert_eq!(counts.drops.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
 fn nested_bootstrap_and_storage_owners_outlive_caller_handles() {
     let first = Arc::new(Counts::default());
     let second = Arc::new(Counts::default());

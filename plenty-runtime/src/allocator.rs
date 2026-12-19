@@ -435,7 +435,11 @@ impl Drop for Block {
         // SAFETY: the final range owns the backing. Move Source out before any
         // clearing/freeing; it may contain the block that physically holds it.
         unsafe {
-            if !final_release(&backing.as_ref().refs) {
+            // Most blocks have never been split. Only a live range can
+            // split again, so a sole owner can skip the locked decrement.
+            // Acquire observes any earlier releases by other ranges.
+            let refs = &backing.as_ref().refs;
+            if refs.load(Ordering::Acquire) != 1 && !final_release(refs) {
                 return;
             }
             let source = ptr::read(ptr::addr_of!((*backing.as_ptr()).source));

@@ -150,6 +150,9 @@ small-block pool.
 A `Block` is an affine initialized byte range. Checked slice access and splitting
 cannot create overlapping mutable owners. Even empty ranges retain their backing.
 Reference counts are atomic, so disjoint ranges can move to different workers.
+Only a live range can split. A range that observes a count of one with
+an acquire load can release the backing without an atomic decrement.
+With several owners, the final decrement determines who releases it.
 Payload and provider-state layouts can request alignment above eight; tests
 include 4096-byte alignment.
 
