@@ -242,16 +242,39 @@ def check_generator(expected, direct):
         raise ValueError("unexpected generator cleanup order")
 
 
-def check_client(client, drivers, memcheck):
+def expect_missing(driver, source, names):
+    # Ignore quoted source lines. For a generic call, the missing method
+    # can be reported in a note below the rejected instantiation.
+    error = verify.run((driver, "--check", source), source.parent, error=b"").decode()
+    for line in error.splitlines():
+        if not (line.startswith("error: ") or ": note: " in line):
+            continue
+        if any(name in line for name in names) and any(msg in line for msg in (
+                "unknown method", "not a generic method", "is private")):
+            return
+    raise ValueError(f"expected a missing declaration from {names}: {error}")
+
+
+def check_client(client, drivers, regular, memcheck):
     module, name, body, uses = client
     before, *trials = drivers
     with tempfile.TemporaryDirectory(dir=before.parent) as tmp:
         work = Path(tmp)
-        source = work / f"{name}.arena"
+        source = work / f"{name}.plenty"
         source.write_text(body)
         expected = verify.compare(source, work, memcheck, compiler=before)
         if b"expected " in expected or b"wrong error" in expected:
             raise ValueError(f"{name} failed its original checks")
+        for driver, removed in regular.items():
+            missing = [method for method in uses if (module, method) in removed]
+            if missing:
+                expect_missing(driver, source, missing)
+                continue
+            exe = work / "ordinary"
+            verify.run((driver, "--compile", source, "-o", exe), work)
+            if verify.run((exe,), work) != expected or (
+                    memcheck and verify.run((*verify.MEMCHECK, exe), work) != expected):
+                raise ValueError(f"{name} changed with {driver.name}")
         for driver in trials:
             scoped = translate(module, body, uses, drivers[driver])
             if "list(source(Child(99)))" in scoped:

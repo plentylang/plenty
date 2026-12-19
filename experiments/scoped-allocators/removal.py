@@ -44,12 +44,18 @@ def prepare(fixture):
     return fixture / "stdlib/std"
 
 
-def compile_driver(fixture, name):
-    subprocess.run(["cargo", "build", "--locked", "--release", "--example", "scoped_alloc",
-                    "--features", "scoped-alloc-spike,runtime-checks"],
+def compile_driver(fixture, name, *, regular=False):
+    if regular:
+        target = ["--bin", "plenty", "--features", "runtime-checks"]
+        artifact = BUILD / "release/plenty"
+        name = "regular-" + name
+    else:
+        target = ["--example", "scoped_alloc", "--features", "scoped-alloc-spike,runtime-checks"]
+        artifact = BUILD / "release/examples/scoped_alloc"
+    subprocess.run(["cargo", "build", "--locked", "--release", *target],
                    cwd=fixture, env=dict(os.environ, CARGO_TARGET_DIR=str(BUILD)), check=True)
     binary = BUILD / name
-    shutil.copy2(BUILD / "release/examples/scoped_alloc", binary)
+    shutil.copy2(artifact, binary)
     return binary
 
 
@@ -243,14 +249,10 @@ def check_removed(client, drivers):
         source = work / "caller.arena"
         source.write_text(program)
         for driver, removed in drivers.items():
-            error = name.encode() if (group, name) in removed else None
-            diagnostics = verify.run((driver, "--check", source), work, error=error)
-            if error is not None:
-                # An unrelated diagnostic can quote the source line too.
-                reason = diagnostics.splitlines()[0]
-                if error not in reason or not any(msg in reason for msg in (
-                        b"unknown method", b"not a generic method", b"is private")):
-                    raise ValueError(f"{group}.{name} failed for a different reason: {reason!r}")
+            if (group, name) in removed:
+                migration_clients.expect_missing(driver, source, [name])
+            else:
+                verify.run((driver, "--check", source), work)
 
 
 def preview(trial):
@@ -268,20 +270,33 @@ def preview(trial):
                 original, path.read_text().splitlines(True), f"a/{name}", f"b/{name}"))
 
 
-def build():
+def build(include_regular):
     # Keep temporary copies and Cargo artifacts separate from normal builds.
     BUILD.mkdir(parents=True, exist_ok=True)
     drivers = {}
+    regular = {}
     for trial in ("control", *TRIALS):
         with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
             fixture = Path(tmp)
             removed = reduce_library(prepare(fixture), trial)
             print(f"Building {trial} with {len(removed)} fewer public declarations", flush=True)
             drivers[compile_driver(fixture, trial)] = removed
-    return drivers
+            if include_regular and trial in ("control", "focused"):
+                regular[compile_driver(fixture, trial, regular=True)] = removed
+    return drivers, regular
 
 
-def check(drivers, jobs, memcheck):
+def ordinary_calls(group, probes, regular, memcheck):
+    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+        work = Path(tmp)
+        for driver in regular:
+            audit_std.plain(group, probes, work, driver)
+            if memcheck:
+                verify.run((*verify.MEMCHECK, work / "plain"), work)
+    return len(probes)
+
+
+def check(drivers, regular, jobs, memcheck):
     control, first, focused, recent, broad = drivers
     if not drivers[control] < drivers[first] < drivers[focused] < drivers[recent] < drivers[broad]:
         raise ValueError("reductions must be cumulative")
@@ -309,7 +324,11 @@ def check(drivers, jobs, memcheck):
         print(f"{calls} additional pairs and {refusals} refusals matched across all builds", flush=True)
         methods = {name for _, name in expected}
         fixtures = [*migration_clients.library_clients(snapshot), *migration_methods.clients(snapshot, methods)]
-        compared = workers.map(lambda c: migration_clients.check_client(c, drivers, memcheck), fixtures)
+        if regular:
+            groups = [(g, probes_for(g)) for g in audit_std.CASES] + list(migration_edges.CASES.items())
+            total = sum(workers.map(lambda g: ordinary_calls(*g, regular, memcheck), groups))
+            print(f"{total} ordinary calls matched with both regular compilers", flush=True)
+        compared = workers.map(lambda c: migration_clients.check_client(c, drivers, regular, memcheck), fixtures)
         uses = [decl for calls in compared for decl in calls]
         if {d for d in uses if d[0] == "alloc"} != expected:
             raise ValueError("allocator methods missing from the B13 fixtures")
@@ -329,7 +348,7 @@ def check(drivers, jobs, memcheck):
                         *(["--memcheck"] if memcheck else [])], check=True)
 
 
-def time_report(cpu):
+def time_report(cpu, include_regular):
     """Compare the two spellings, then change only the library."""
     import batch_cost
 
@@ -337,14 +356,20 @@ def time_report(cpu):
     control, focused = BUILD / "control", BUILD / "focused"
     if not control.is_file() or not focused.is_file():
         raise SystemExit("Run removal.py without --time-report to build the trial drivers first.")
+    baseline = {"explicit": [control]}
+    if include_regular:
+        regular = BUILD / "regular-control"
+        if not regular.is_file():
+            raise SystemExit("Run removal.py --regular to build the regular compiler first.")
+        baseline["regular"] = [regular, "--compile"]
     batch_cost.WORK.mkdir(exist_ok=True, parents=True)
     programs = {}
     count = 4000
     for name, source, drivers in (
-        ("explicit", original, {"explicit": [control]}),
+        ("explicit", original, baseline),
         ("selected", scoped, {"selected": [control], "focused": [focused]}),
     ):
-        path = batch_cost.WORK / f"report-{name}.arena"
+        path = batch_cost.WORK / f"report-{name}.plenty"
         path.write_text(source[:source.index("def attempt(")] + f"""def main() -> Result[i32, AllocError | shlex.ShlexError | encoding.EncodingError]:
     root = alloc.system()
     labels = alloc.budget(&root, 8192)?
@@ -366,6 +391,7 @@ def main():
     action.add_argument("--time-report", metavar="CPU", type=int, help="benchmark with saved trial drivers")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--memcheck", action="store_true")
+    parser.add_argument("--regular", action="store_true", help="include the regular compiler as a control")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -375,9 +401,10 @@ def main():
         preview(args.diff)
         return
     if args.time_report is not None:
-        time_report(args.time_report)
+        time_report(args.time_report, args.regular)
         return
-    check(build(), args.jobs, args.memcheck)
+    drivers, regular = build(args.regular)
+    check(drivers, regular, args.jobs, args.memcheck)
 
 
 if __name__ == "__main__":
