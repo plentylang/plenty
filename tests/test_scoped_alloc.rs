@@ -441,6 +441,40 @@ fn shared_drops_the_payload_once_on_refusal_or_after_the_last_share() {
 }
 
 #[test]
+fn empty_displays_and_constructors_match_through_growth_and_refusal() {
+    let source = r#"def make() -> Result[(list[i64], dict[i64, str]), AllocError]:
+    rows: list[i64] = []?
+    words: dict[i64, str] = {}?
+    Ok((rows, words))
+
+def run(n: i64) -> Result[(), IoError | AllocError]:
+    root = trace("output", n)?
+    pair = with use(&root):
+        make()?
+    drop(root)
+    mut rows, counts = pair
+    with system():
+        rows.append(42)?
+        counts.insert(42, "a newly added entry")?
+    print(rows[0], counts[42])?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for i in range(9):
+        print(i, run(i).is_ok())?
+    Ok(())
+"#;
+    let constructors = source
+        .replace("= []?", "= list[i64]()?")
+        .replace("= {}?", "= dict[i64, str]()?");
+    let expected = native(&constructors);
+    assert_eq!(native(source), expected);
+    assert_eq!(expected.matches("refuse output ").count(), 8);
+    assert_eq!(expected.matches("destroy output\n").count(), 9);
+    assert!(expected.contains("42 a newly added entry\n"));
+}
+
+#[test]
 fn empty_columns_need_a_fallible_constructor_to_retain_the_selected_allocator() {
     let source = r#"class Row:
     count: i64

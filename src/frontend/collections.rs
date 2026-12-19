@@ -2090,22 +2090,15 @@ impl Lower<'_> {
         self.lower_display(e, expected, ops)
     }
 
-    /// An element or filter containing '?' builds its context cleanup before
-    /// the element type is known. Reserve the managed owner and result now so
-    /// both are released before leaving the allocation scope on a partial build.
-    fn early_display_slots(&mut self, _at: &Token) -> Result<Option<(u8, u8)>> {
-        #[cfg(feature = "scoped-alloc-spike")]
-        if !self.contexts.is_empty() && self.sigs.contains_key("$scoped.current") {
-            let placeholder = Ty::List(Arc::new(Ty::I64));
-            let owner = self.slot(placeholder.clone(), _at)?;
-            let result = crate::sum::result(placeholder, crate::sum::alloc_error());
-            return Ok(Some((owner, self.slot(result, _at)?)));
-        }
-        Ok(None)
+    /// Reserve the owner before the iterator so an early return drops the
+    /// frame, then the partial collection, then any enclosing context.
+    /// A filter or element can emit that cleanup before we know the type.
+    /// Use a managed placeholder until we infer the collection below.
+    fn display_owner(&mut self, at: &Token) -> Result<u8> {
+        self.slot(Ty::Str, at)
     }
 
     fn lower_display(&mut self, e: &Expr, expected: Type, ops: &mut Vec<Op>) -> Result<Ty> {
-        use crate::sum::EnumOp;
         let Expression::Collection {
             kind,
             entries,
@@ -2144,17 +2137,22 @@ impl Lower<'_> {
         if expected.as_ref().is_some_and(|ty| !kind_matches(kind, ty)) {
             return Err(e.at.error("collection type does not match its annotation"));
         }
+        // An empty display has no inserts or partial result to clean up.
+        // Return the constructor's Result directly, including any refusal.
+        if entries.is_empty()
+            && let Some(ty) = expected
+        {
+            return self
+                .fallible_constructor(ty, "new", &[], &e.at, ops)
+                .map(Option::unwrap);
+        }
         if let Some(output) =
             self.comprehension_pipeline(kind, entries, clauses, expected.clone(), &e.at, ops)?
         {
             return Ok(output);
         }
         let start = self.locals.len();
-        let early = self.early_display_slots(&e.at)?;
-        let owner = match early {
-            Some((owner, _)) => owner,
-            None => self.slot(Ty::I64, &e.at)?,
-        };
+        let owner = self.display_owner(&e.at)?;
         let pending = self.slot(crate::sum::allocation_result(), &e.at)?;
         let mut ty = expected;
         let mut body = Vec::new();
@@ -2178,18 +2176,6 @@ impl Lower<'_> {
         }
         self.locals[owner as usize - self.parameters] = ty.clone();
         let output = crate::sum::result(ty.clone(), crate::sum::alloc_error());
-        let Ty::Enum(result_type) = &output else {
-            unreachable!()
-        };
-        let Ty::Enum(mutation) = crate::sum::allocation_result() else {
-            unreachable!()
-        };
-        let result = if let Some((_, slot)) = early {
-            self.locals[slot as usize - self.parameters] = output.clone();
-            slot
-        } else {
-            self.slot(output.clone(), &e.at)?
-        };
         // A display has a known final size; a comprehension may be filtered or
         // unbounded. Reserve before evaluating elements, as with with_capacity.
         let capacity = if kind == "list" && clauses.is_empty() {
@@ -2199,34 +2185,14 @@ impl Lower<'_> {
         };
         ops.push(Op::PushInt(Value::I64(capacity)));
         self.new_collection(ty, &e.at, ops)?;
-        ops.extend([
-            Op::StoreLocal(result),
-            Op::LoadLocal(result),
-            Op::Enum(EnumOp::Tag(result_type.clone())),
-            Op::PushInt(Value::I64(0)),
-            Op::Eq,
-        ]);
-        let mut success = vec![
-            Op::LoadLocal(result),
-            Op::Enum(EnumOp::Field(result_type.clone(), 0, 0)),
-            Op::StoreLocal(owner),
-            Op::PushUnit,
-            Op::Enum(EnumOp::New(mutation.clone(), 0)),
-            Op::StoreLocal(pending),
-        ];
-        success.extend(body);
-        success.extend(allocation_succeeded(pending));
-        success.push(branch(
-            vec![],
-            vec![
-                Op::MoveLocal(pending),
-                Op::Enum(EnumOp::Take(mutation, 1, 0)),
-                Op::Enum(EnumOp::New(result_type.clone(), 1)),
-                Op::StoreLocal(result),
-            ],
-        ));
-        ops.push(branch(success, vec![]));
-        ops.push(Op::LoadLocal(result));
+        finish_collection(
+            &output,
+            &crate::sum::allocation_result(),
+            owner,
+            pending,
+            body,
+            ops,
+        );
         self.cleanup(start, ops);
         Ok(output)
     }
@@ -2410,7 +2376,7 @@ impl Lower<'_> {
         }
         let start = self.locals.len();
         let saved = self.names.clone();
-        let early = self.early_display_slots(at)?;
+        let owner = self.display_owner(at)?;
         let hint = comprehension_hint(names, entries, expected.as_ref());
         let mut iteration = self.iteration(names, iterable, hint, ops)?;
         for filter in filters {
@@ -2458,7 +2424,8 @@ impl Lower<'_> {
             iteration.step.push(Op::DropLocal(slot));
         }
         iteration.target = slot;
-        let output = self.collect_iteration(iteration, target, None, early, at, ops)?;
+        self.locals[owner as usize - self.parameters] = target.clone();
+        let output = self.collect_iteration(iteration, target, None, owner, at, ops)?;
         self.cleanup(start, ops);
         Ok(Some(output))
     }
@@ -7300,9 +7267,8 @@ impl Lower<'_> {
         }
     }
 
-    /// Keep the output Result in a local throughout iteration. Replacing its Ok
-    /// owner with Err releases the partial collection; cleanup releases the
-    /// current element and unconsumed source on either path.
+    /// Collect consumes the source. Its cleanup runs even if constructing
+    /// the destination fails before the first iteration.
     fn try_collect_on_stack(
         &mut self,
         source: Ty,
@@ -7315,7 +7281,8 @@ impl Lower<'_> {
         // Preserve the existing collection-constructor allocation schedule.
         // Pipelines opt into their known-length reservation at their consumer.
         iteration.exact_len = None;
-        let result = self.collect_iteration(iteration, target_ty, None, None, at, ops)?;
+        let owner = self.slot(target_ty.clone(), at)?;
+        let result = self.collect_iteration(iteration, target_ty, None, owner, at, ops)?;
         self.cleanup(start, ops);
         Ok(result)
     }
@@ -7325,7 +7292,7 @@ impl Lower<'_> {
         iteration: Iteration,
         target_ty: Ty,
         item_error: Type,
-        early: Option<(u8, u8)>,
+        owner: u8,
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
@@ -7347,25 +7314,14 @@ impl Lower<'_> {
         );
         let allocation_output = crate::sum::result(target_ty.clone(), alloc_error.clone());
         let output = crate::sum::result(target_ty.clone(), error.clone());
-        let Ty::Enum(result_type) = &output else {
-            unreachable!()
-        };
-        let mutation = crate::sum::allocation_result();
+        let mutation = crate::sum::result(Ty::Unit, error.clone());
         let Ty::Enum(mutation_type) = &mutation else {
             unreachable!()
         };
-        let result = if let Some((owner, result)) = early {
-            self.locals[owner as usize - self.parameters] = target_ty.clone();
-            self.locals[result as usize - self.parameters] = output.clone();
-            result
-        } else {
-            self.slot(output.clone(), at)?
+        let Ty::Enum(insert_type) = crate::sum::allocation_result() else {
+            unreachable!()
         };
         let pending = self.slot(mutation.clone(), at)?;
-        let owner = match early {
-            Some((owner, _)) => owner,
-            None => self.slot(target_ty.clone(), at)?,
-        };
         ops.extend(exact_len.unwrap_or_else(|| vec![Op::PushInt(Value::I64(0))]));
         self.new_collection(target_ty.clone(), at, ops)?;
         if allocation_output != output {
@@ -7374,13 +7330,6 @@ impl Lower<'_> {
                 Box::new(output.clone()),
             )));
         }
-        ops.extend([
-            Op::StoreLocal(result),
-            Op::LoadLocal(result),
-            Op::Enum(EnumOp::Tag(result_type.clone())),
-            Op::PushInt(Value::I64(0)),
-            Op::Eq,
-        ]);
         let fallible = item_error.is_some();
         let target = if let Some(item_error) = item_error {
             let item_ty = self.locals[target as usize - self.parameters].clone();
@@ -7403,8 +7352,8 @@ impl Lower<'_> {
                 )));
             }
             failed.extend([
-                Op::Enum(EnumOp::New(result_type.clone(), 1)),
-                Op::StoreLocal(result),
+                Op::Enum(EnumOp::New(mutation_type.clone(), 1)),
+                Op::StoreLocal(pending),
                 Op::Break,
             ]);
             body.extend([
@@ -7421,10 +7370,7 @@ impl Lower<'_> {
         } else {
             target
         };
-        let mut failed = vec![
-            Op::MoveLocal(pending),
-            Op::Enum(EnumOp::Take(mutation_type.clone(), 1, 0)),
-        ];
+        let mut failed = vec![Op::Enum(EnumOp::Take(insert_type.clone(), 1, 0))];
         if alloc_error != error {
             failed.push(Op::Enum(EnumOp::Widen(
                 Box::new(alloc_error),
@@ -7432,8 +7378,8 @@ impl Lower<'_> {
             )));
         }
         failed.extend([
-            Op::Enum(EnumOp::New(result_type.clone(), 1)),
-            Op::StoreLocal(result),
+            Op::Enum(EnumOp::New(mutation_type.clone(), 1)),
+            Op::StoreLocal(pending),
             Op::Break,
         ]);
         // The receiver is loaded from its own local right before the moved
@@ -7458,37 +7404,85 @@ impl Lower<'_> {
             };
             body.push(Op::Split(tuple.clone(), 0));
         }
+        // TryInsert returns the copyable Result[(), AllocError]. Inspect
+        // the tag in place and widen only the error, off the success path.
         body.extend([
             Op::Collection(CollectionOp::TryInsert(target_ty)),
-            Op::StoreLocal(pending),
-            Op::LoadLocal(pending),
-            Op::Enum(EnumOp::Tag(mutation_type.clone())),
+            Op::Dup,
+            Op::Enum(EnumOp::Tag(insert_type)),
             Op::PushInt(Value::I64(1)),
             Op::Eq,
-            branch(failed, vec![]),
-            Op::DropLocal(pending),
+            branch(failed, vec![Op::Drop]),
         ]);
         if fallible {
             body.push(Op::DropLocal(target));
         }
         body.extend(step);
-        ops.push(branch(
-            vec![
-                Op::LoadLocal(result),
-                Op::Enum(EnumOp::Field(result_type.clone(), 0, 0)),
-                Op::StoreLocal(owner),
-                Op::Loop {
-                    condition: condition.into(),
-                    body: body.into(),
-                },
-            ],
-            vec![],
-        ));
-        ops.push(Op::LoadLocal(result));
+        finish_collection(
+            &output,
+            &mutation,
+            owner,
+            pending,
+            vec![Op::Loop {
+                condition: condition.into(),
+                body: body.into(),
+            }],
+            ops,
+        );
         ops.extend(cleanup);
         self.cleanup(start, ops);
         Ok(output)
     }
+}
+
+/// Keep one owner while building a collection. A constructor error bypasses
+/// the body. Otherwise `pending` records the insert status or an iterator
+/// error. Only success moves the owner out, so the enclosing scope controls
+/// when a partial collection drops relative to its source.
+fn finish_collection(
+    output: &Ty,
+    update: &Ty,
+    owner: u8,
+    pending: u8,
+    body: Vec<Op>,
+    ops: &mut Vec<Op>,
+) {
+    use crate::sum::EnumOp;
+    let (Ty::Enum(result_type), Ty::Enum(mutation)) = (output, update) else {
+        unreachable!()
+    };
+    ops.extend([
+        Op::Dup,
+        Op::Enum(EnumOp::Tag(result_type.clone())),
+        Op::PushInt(Value::I64(0)),
+        Op::Eq,
+    ]);
+    let mut success = vec![
+        Op::Enum(EnumOp::Take(result_type.clone(), 0, 0)),
+        Op::StoreLocal(owner),
+        Op::PushUnit,
+        Op::Enum(EnumOp::New(mutation.clone(), 0)),
+        Op::StoreLocal(pending),
+    ];
+    success.extend(body);
+    success.extend([
+        Op::LoadLocal(pending),
+        Op::Enum(EnumOp::Tag(mutation.clone())),
+        Op::PushInt(Value::I64(0)),
+        Op::Eq,
+    ]);
+    success.push(branch(
+        vec![
+            Op::MoveLocal(owner),
+            Op::Enum(EnumOp::New(result_type.clone(), 0)),
+        ],
+        vec![
+            Op::MoveLocal(pending),
+            Op::Enum(EnumOp::Take(mutation.clone(), 1, 0)),
+            Op::Enum(EnumOp::New(result_type.clone(), 1)),
+        ],
+    ));
+    ops.push(branch(success, vec![]));
 }
 
 pub(super) fn comprehension_hint(

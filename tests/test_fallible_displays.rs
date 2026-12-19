@@ -3,6 +3,48 @@ mod support;
 use support::assert_filtered_stdout as native;
 
 #[test]
+fn building_a_collection_keeps_one_owner() {
+    let source = r#"
+def empty() -> Result[list[i64], AllocError]:
+    []
+
+def literal(n: i64) -> Result[dict[i64, i64], AllocError]:
+    {n: n}
+
+def members(n: i64) -> Result[set[i64], AllocError]:
+    {n, 2}
+
+def single(n: i64) -> Result[list[i64], AllocError]:
+    [i for i in range(n)]
+
+def multi(n: i64) -> Result[list[i64], AllocError]:
+    [i for i in range(n) for j in range(2)]
+
+def collect(n: i64) -> Result[list[i64], AllocError]:
+    list(range(n))
+
+def main() -> ():
+    drop(empty())
+    drop(literal(3))
+    drop(members(3))
+    drop(single(3))
+    drop(multi(3))
+    drop(collect(3))
+"#;
+    for function in ["empty", "literal", "members", "single", "multi", "collect"] {
+        let calls = crate::test_text_bytes_fast_paths::runtime_calls(source, function);
+        // Retaining the constructor's Result (operation 26) would hide
+        // the extra reference inside a sum, even without a direct retain.
+        assert!(
+            !calls
+                .iter()
+                .any(|c| matches!(c.as_str(), "plenty_op_26" | "plenty_retain")),
+            "{function} {calls:?}"
+        );
+    }
+}
+
+#[test]
 fn literals_preserve_types_order_and_duplicate_rules() {
     native(
         r#"

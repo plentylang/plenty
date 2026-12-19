@@ -159,6 +159,82 @@ print(work()).unwrap()
 }
 
 #[test]
+fn propagated_element_and_filter_errors_drop_partial_collections_before_exit() {
+    // All these bodies create one row, then leave while evaluating the next.
+    // The row must drop before earlier locals, the entry and the manager.
+    for build in [
+        "mut rows = list[Resource]()?\n        for i in range(2):\n            rows.append(item(i)?)?",
+        "rows = [item(0)?, item(1)?]?",
+        "rows = {0: item(0)?, 1: item(1)?}?",
+        "rows = [item(i)? for i in range(2)]?",
+        "rows = [Resource(\"row\") for i in range(2) if keep(i)?]?",
+        "rows = {i: item(i)? for i in range(2)}?",
+        "rows = [item(i)? for i in range(2) for j in range(1)]?",
+    ] {
+        run(
+            &format!(
+                r#"{MANAGER}
+def keep(i: i64) -> Result[bool, AllocError]:
+    if i == 1:
+        return Err(AllocError.CapacityOverflow)
+    Ok(True)
+
+def item(i: i64) -> Result[Resource, AllocError]:
+    keep(i)?
+    Ok(Resource("row"))
+
+def work() -> Result[i64, AllocError]:
+    with Manager("enter") as token:
+        before = Resource("before")
+        {build}
+        return Ok(len(rows))
+
+print(work().is_err()).unwrap()
+"#
+            ),
+            "enter\nrow\nbefore\nentry dropped\nexit\nmanager dropped\nTrue\n",
+        );
+    }
+}
+
+#[test]
+fn a_comprehension_unwinds_its_frame_before_partial_rows_with_and_without_a_manager() {
+    for build in [
+        r#"[row(i)? for i in source(Resource("frame"))]?"#,
+        r#"[row(i)? for i in source(Resource("frame")) for j in range(1)]?"#,
+    ] {
+        run(
+            &format!(
+                r#"{MANAGER}
+def source(frame: Resource) -> Generator[i64]:
+    print("resume", frame.name).unwrap()
+    yield 0
+    yield 1
+
+def row(i: i64) -> Result[Resource, AllocError]:
+    if i == 1:
+        return Err(AllocError.CapacityOverflow)
+    Ok(Resource("row"))
+
+def plain() -> Result[i64, AllocError]:
+    rows = {build}
+    Ok(len(rows))
+
+def wrapped() -> Result[i64, AllocError]:
+    with Manager("enter") as token:
+        rows = {build}
+        return Ok(len(rows))
+
+print(plain().is_err()).unwrap()
+print(wrapped().is_err()).unwrap()
+"#
+            ),
+            "resume frame\nframe\nrow\nTrue\nenter\nresume frame\nframe\nrow\nentry dropped\nexit\nmanager dropped\nTrue\n",
+        );
+    }
+}
+
+#[test]
 fn scope_cleanup_and_owned_entry() {
     run(
         &format!(

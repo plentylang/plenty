@@ -2568,6 +2568,7 @@ impl Lower<'_> {
                 "{name} requires an expected list[T] or set[T] or dict[K, V] collection type"
             )));
         };
+        let owner = self.slot(target.clone(), &base.at)?;
         let start = self.locals.len();
         let mut plan = self.pipeline_source(base, ops)?;
         self.pipeline_pack_pair(&mut plan, &base.at)?;
@@ -2591,10 +2592,13 @@ impl Lower<'_> {
             plan.iteration.clone(),
             target,
             item_error,
-            None,
+            owner,
             &base.at,
             ops,
         )?;
+        // A consumer drops its partial result before releasing the
+        // unconsumed source, including when a mapped item is an error.
+        ops.push(Op::DropLocal(owner));
         self.finish_pipeline(&plan, ops);
         self.cleanup(start, ops);
         Ok(result)
