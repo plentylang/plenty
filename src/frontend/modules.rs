@@ -2963,6 +2963,8 @@ impl Scope {
         {
             uses.record(e);
         }
+        #[cfg(feature = "scoped-alloc-spike")]
+        let scoped_call = self.local_uses.is_some() && matches!(e.kind, Expression::Call(..));
         let builtin_call = matches!(&e.kind, Expression::Call(name, _) | Expression::GenericCall(name, _, _) if SHADOWABLE_BUILTINS.contains(&name.as_str()));
         match &mut e.kind {
             Expression::Name(n)
@@ -2983,7 +2985,14 @@ impl Scope {
                     if let Some(message) = self.module_path(n) {
                         return Err(e.at.error(message));
                     }
-                    *n = qualified(&self.module, n);
+                    let module = self.module.as_str();
+                    #[cfg(feature = "scoped-alloc-spike")]
+                    let module = if scoped_call && super::scoped_alloc::primitive(n) {
+                        super::scoped_alloc::PRIMITIVES
+                    } else {
+                        module
+                    };
+                    *n = qualified(module, n);
                 }
                 if super::ide::active() {
                     let target = self.constants.get(n).unwrap_or(n);

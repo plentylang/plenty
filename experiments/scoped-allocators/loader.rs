@@ -56,6 +56,11 @@ pub(in crate::frontend) fn load(
             )));
         }
         support = support || {
+            let declared: Vec<_> = module
+                .names()
+                .filter(|name| scoped_alloc::primitive(name))
+                .cloned()
+                .collect();
             let methods = module.classes.iter_mut().flat_map(|c| &mut c.methods);
             let enum_methods = module.enums.iter_mut().flat_map(|e| &mut e.methods);
             let mut functions = module
@@ -65,7 +70,8 @@ pub(in crate::frontend) fn load(
                 .chain(enum_methods);
             functions.any(|f| {
                 scoped_alloc::needs_support(f, |name| {
-                    module.imports.iter().any(|i| i.binding == name)
+                    declared.iter().any(|n| n == name)
+                        || module.imports.iter().any(|i| i.binding == name)
                 })
             })
         };

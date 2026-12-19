@@ -41,21 +41,30 @@ pub(super) fn source_name(name: &str) -> &str {
         .trim_end_matches("$dispatch")
 }
 
-// Before name resolution, only unqualified calls can name an experiment
-// primitive. An explicit import like "from std.alloc import system" wins.
-pub(super) fn needs_support(f: &mut Function, imported: impl Fn(&str) -> bool) -> bool {
+pub(super) const PRIMITIVES: &str = "$allocator";
+
+pub(super) fn primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "bump"
+            | "trace"
+            | "spare"
+            | "current"
+            | "use"
+            | "system"
+            | "scratch"
+            | "scratch_space"
+            | "promote"
+    )
+}
+
+// Before resolution, look for potential uses to decide whether to load
+// the prelude. Only the resolver can identify an unbound call.
+pub(super) fn needs_support(f: &mut Function, bound: impl Fn(&str) -> bool) -> bool {
     rewrite::routes(f, &mut HashSet::default(), &LocalUses::default())
         .calls
         .iter()
-        .any(|(name, _)| {
-            !name.contains('.')
-                && (arena_arity(name).is_some()
-                    || matches!(
-                        name.as_str(),
-                        "current" | "use" | "system" | "scratch" | "scratch_space" | "promote"
-                    ))
-                && !imported(name)
-        })
+        .any(|(name, _)| primitive(name) && !bound(name))
 }
 
 fn support_function(name: &str) -> bool {
@@ -78,9 +87,8 @@ fn support_class(name: &str) -> bool {
     )
 }
 
-// Unresolved experiment primitives in a dependency have its module prefix.
 fn special(name: &str, primitive: &str) -> bool {
-    name.rsplit('.').next() == Some(primitive) && !name.starts_with("std.")
+    name.split_once('.') == Some((PRIMITIVES, primitive))
 }
 
 fn arena_arity(name: &str) -> Option<usize> {
@@ -111,9 +119,12 @@ mod tests {
                     r#"{import}
 from std.alloc import system
 
+def use(size: i64) -> i64:
+    size
+
 def main() -> Result[(), AllocError]:
     # with use(&provider):
-    provider = {call}(&system(), 8192)?
+    provider = {call}(&system(), use(8192))?
     Ok(())
 "#
                 ),
@@ -177,8 +188,12 @@ def main() -> Result[(), AllocError]:
     second = middle(3)?
     Ok(())
 "#;
-        let mut program = modules::single(source).unwrap();
-        let plan = plan::analyze(&mut program, LocalUses::default()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.arena");
+        std::fs::write(&path, source).unwrap();
+        let (_, graph) = modules::file_graph(&path, None).unwrap();
+        let (mut program, locals) = modules::scoped::load(&path, &graph).unwrap();
+        let plan = plan::analyze(&mut program, locals.unwrap()).unwrap();
         assert_eq!(
             plan.selected,
             HashSet::from_iter([

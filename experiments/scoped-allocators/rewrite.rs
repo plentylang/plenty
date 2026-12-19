@@ -778,7 +778,7 @@ impl Rewrite<'_> {
                         _ => "spike_trace",
                     }
                     .into();
-                } else if f != "$scoped.promote" && special(f, "promote") {
+                } else if special(f, "promote") {
                     *f = "$scoped.bad_promotion".into();
                 } else if special(f, "scratch") || special(f, "scratch_space") {
                     *f = "$scoped.bad_scratch".into();

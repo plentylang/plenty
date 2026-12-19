@@ -90,22 +90,6 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
             f.at.source().is_some_and(|s| s.ends_with(".plenty"))
         };
         if include {
-            if arena_arity(&f.name).is_some()
-                || [
-                    "current",
-                    "use",
-                    "system",
-                    "scratch",
-                    "scratch_space",
-                    "promote",
-                ]
-                .iter()
-                .any(|name| special(&f.name, name))
-            {
-                return Err(f
-                    .at
-                    .error("name reserved by the scoped allocator experiment"));
-            }
             if f.foreign.is_some() || f.export.is_some() {
                 return Err(f
                     .at

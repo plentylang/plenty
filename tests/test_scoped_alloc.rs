@@ -1694,6 +1694,57 @@ fn run_package_case(name: &str) -> String {
 }
 
 #[test]
+fn ordinary_bindings_win_over_the_allocator_prelude() {
+    let dir = package_workspace();
+    std::fs::write(
+        dir.path().join("helper/lib.plenty"),
+        r#"pub def use(n: i64) -> Result[list[i64], AllocError]:
+    [n]
+
+pub def current() -> Result[list[i64], AllocError]:
+    use(7)
+"#,
+    )
+    .unwrap();
+    let app = r#"import helper
+from helper import current
+
+def promote(n: i64) -> i64:
+    n
+
+def main() -> Result[(), IoError | AllocError]:
+    data = trace("local", 0)?
+    values = with use(&data):
+        x = current()?
+        helper.use(promote(x[0]))?
+    drop(data)
+    print(values)?
+    Ok(())
+"#;
+    let out = run_package(dir.path(), app);
+    let direct = app
+        .replace("x = current()?", "x = [7]?")
+        .replace("helper.use(promote(x[0]))?", "[x[0]]?");
+    assert_eq!(out, run_package(dir.path(), &direct));
+    assert!(out.contains("grant local 1 "));
+    assert!(out.contains("[7]\n"));
+    assert!(out.ends_with("destroy local\n"));
+}
+
+#[test]
+fn an_imported_constant_named_system_keeps_its_ordinary_meaning() {
+    reject(
+        r#"import std.actor as actors
+import std.alloc as alloc
+def main() -> ():
+    with use(alloc.system()):
+        drop(actors.heaps_live())
+"#,
+        &["retained allocator use cannot be combined"],
+    );
+}
+
+#[test]
 fn a_scope_used_only_in_an_imported_package_loads_its_provider() {
     let dir = package_workspace();
     let helper = dir.path().join("helper/lib.plenty");
@@ -2996,7 +3047,26 @@ def main() -> Result[(), AllocError]:
 
 #[test]
 fn scratch_checks_materialized_receivers_inside_helpers() {
-    // Issue #1108 can skip the receiver destructor on an explicit borrow.
+    // Before #1108, an explicit shared receiver materializes a managed
+    // class, which scratch must reject. When the method borrows in place
+    // instead, both spellings must have identical cleanup.
+    fn shared_receiver(source: &str, borrowed: String, messages: &[&str]) {
+        let expected = native(source);
+        assert!(expected.contains("baseline parent\n"));
+        assert!(expected.contains("destroy parent\n"));
+        match check(&borrowed) {
+            Ok(()) => {
+                assert_eq!(native(&borrowed), expected);
+                assert_eq!(native_with_cleanup(&borrowed, false), expected);
+            }
+            Err(error) => {
+                for message in messages {
+                    assert!(error.contains(message), "{error}");
+                }
+            }
+        }
+    }
+
     let helper = r#"def read() -> Result[i64, AllocError]:
     a = current()
     rows = a.list_with_capacity[i64](8)?
@@ -3010,14 +3080,15 @@ def main() -> Result[(), IoError | AllocError]:
         print("baseline parent")?
     Ok(())
 "#;
-    assert!(native(helper).contains("baseline parent\ndestroy parent"));
-    reject(
-        &helper.replace("a.list_", "(&a).list_"),
+    shared_receiver(
+        helper,
+        helper.replace("a.list_", "(&a).list_"),
         &["materialized class borrow", "`read`"],
     );
     let local = case("scratch_exits");
-    reject(
-        &local.replace("doc.size()", "(&doc).size()"),
+    shared_receiver(
+        &local,
+        local.replace("doc.size()", "(&doc).size()"),
         &["materialized class borrow"],
     );
 }

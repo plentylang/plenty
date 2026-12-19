@@ -33,8 +33,8 @@ EDITS = {
          b"requires an idle enclosing"),
         ("promote(rows)?", "rows", b"scratch result"),
     ],
-    "scratch_exits": [
-        ("doc.size()", "(&doc).size()", b"materialized class borrow"),
+    "packages/app/batches": [
+        ("promote(helper.parse(lines)?)?", "helper.parse(lines)?", b"scratch result"),
     ],
     "scratch_promote": [
         ("promote(summary)?", "summary", b"scratch result"),
@@ -232,6 +232,18 @@ def verify_case(source, memcheck):
             ]:
                 raise SystemExit(f"unexpected scratch reuse trace: {expected!r}")
         edited = workspace / relative
+        if source.stem == "scratch_exits":
+            # Before #1108 a shared receiver creates a managed copy. When
+            # dispatch borrows in place its cleanup must match a direct call.
+            edited.write_text(changed(original, "doc.size()", "(&doc).size()"), encoding="utf-8")
+            check = subprocess.run((*driver(edited, ()), "--check", edited), cwd=workspace,
+                                   capture_output=True, timeout=180, check=False)
+            if check.returncode:
+                reject(edited, workspace, b"materialized class borrow", b"scratch_exits.arena:")
+                return 1, 1, 1
+            if compare(edited, workspace, memcheck, modes=CLEANUP_MODES) != expected:
+                raise SystemExit("an explicit shared receiver changed scratch cleanup")
+            return 2, 0, 2
         for before, after, reason in edits:
             edited.write_text(changed(original, before, after), encoding="utf-8")
             reject(edited, workspace, reason, f"{edited.name}:".encode())
