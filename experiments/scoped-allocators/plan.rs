@@ -268,9 +268,11 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
 
     for (symbol, at) in destructors {
         if needed.contains(symbol.as_str()) {
-            return Err(
-                at.error("scoped allocator experiment requires an observation-only destructor")
-            );
+            // Drop glue has no implicit policy argument. An owner can outlive
+            // its creation scope and be released under a different selection.
+            return Err(at.error(
+                "`__del__` cannot inherit a scoped allocator. Use `with use(&provider)` or `with system()` inside the destructor",
+            ));
         }
     }
     if let Some(name) = plan

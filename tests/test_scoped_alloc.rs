@@ -1780,6 +1780,40 @@ fn initialized_fields_and_armed_destructors_follow_the_actual_exit() {
 }
 
 #[test]
+fn destructor_chooses_storage_independently_of_construction_and_drop() {
+    let source = r#"import std.alloc as alloc
+class Ticket:
+    owner: alloc.Allocator
+
+    def __del__(self) -> ():
+        with use(&self.owner):
+            print("cleanup", list[i64].with_capacity(32).is_err()).unwrap()
+
+def main() -> ():
+    item = with use(trace("make", 1).unwrap()):
+        Ticket(trace("owner", 1).unwrap())
+    with use(trace("drop", 1).unwrap()):
+        drop(item)
+        print("done").unwrap()
+"#;
+    let expected = "create make\ncreate owner\ndestroy make\ncreate drop\nrefuse owner 1\ncleanup True\ndestroy owner\ndone\ndestroy drop\n";
+    assert_eq!(native(source), expected);
+    let choice = "with use(&self.owner)";
+    assert_eq!(
+        native(&source.replace(choice, "with system()")),
+        expected.replace("refuse owner 1\ncleanup True", "cleanup False")
+    );
+    reject(
+        &source.replace(&format!("        {choice}:\n    "), ""),
+        &[
+            "`__del__` cannot inherit",
+            "with use(&provider)",
+            "with system()",
+        ],
+    );
+}
+
+#[test]
 fn generic_initializers_inherit_the_default_and_clean_up_every_refusal() {
     let source = case("factory");
     let out = native(&source);
