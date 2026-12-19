@@ -32,14 +32,29 @@ impl Allocator {
         }
     }
 
+    #[inline]
+    fn bulk_region(&self) -> Option<&Region> {
+        let header = self.0?;
+        // SAFETY: the live handle retains the policy through this batch.
+        // Only a scratch header is the prefix of a Region.
+        unsafe {
+            match header.as_ref().policy {
+                Policy::Scratch { bulk: true, .. } => Some(header.cast::<Region>().as_ref()),
+                _ => None,
+            }
+        }
+    }
+
     pub(crate) fn bulk(&self) -> bool {
-        self.0.is_some_and(|header| {
-            // SAFETY: live handles retain the immutable policy.
-            matches!(
-                unsafe { header.as_ref().policy },
-                Policy::Scratch { bulk: true, .. }
-            )
-        })
+        self.bulk_region().is_some()
+    }
+
+    /// A typed object in a bulk batch has no individual backing to release.
+    /// Return its uninitialized range directly, with no transient Block.
+    #[inline]
+    pub(crate) fn bulk_object(&self, layout: Layout) -> Option<Result<NonNull<u8>, AllocError>> {
+        self.bulk_region()
+            .map(|region| reserve(region, layout, true))
     }
 
     /// With bulk cleanup the caller must keep the original handle alive until
@@ -76,18 +91,11 @@ impl Allocator {
     }
 }
 
-pub(super) unsafe fn carve(
-    header: NonNull<ProviderHeader>,
-    layout: Layout,
-    bulk: bool,
-    zero: bool,
-) -> Result<Block, AllocError> {
+#[inline]
+fn reserve(region: &Region, layout: Layout, bulk: bool) -> Result<NonNull<u8>, AllocError> {
     if layout.align() > ALIGN {
         return Err(AllocError::OutOfMemory);
     }
-    // SAFETY: the Scratch policy identifies Region. Its retained handle
-    // keeps the entire backing live during reservation.
-    let region = unsafe { header.cast::<Region>().as_ref() };
     let start = |end: usize| {
         let next = end.checked_sub(layout.size())? & !(layout.align() - 1);
         (next >= ALIGN).then_some(next)
@@ -106,6 +114,20 @@ pub(super) unsafe fn carve(
         start(end).unwrap()
     };
     // SAFETY: reservations partition the suffix within each batch.
+    Ok(unsafe { region.storage.data.add(offset) })
+}
+
+pub(super) unsafe fn carve(
+    header: NonNull<ProviderHeader>,
+    layout: Layout,
+    bulk: bool,
+    zero: bool,
+) -> Result<Block, AllocError> {
+    // SAFETY: the Scratch policy identifies Region. Its retained handle
+    // keeps the entire backing live during reservation.
+    let region = unsafe { header.cast::<Region>().as_ref() };
+    let data = reserve(region, layout, bulk)?;
+    // SAFETY: the caller owns this disjoint range until release.
     // No access goes through a shared byte slice.
     unsafe {
         let backing = if bulk {
@@ -115,7 +137,6 @@ pub(super) unsafe fn carve(
         } else {
             region.storage.backing.split()
         };
-        let data = region.storage.data.add(offset);
         if zero {
             data.as_ptr().write_bytes(0, layout.size());
         }

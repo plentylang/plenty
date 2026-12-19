@@ -803,6 +803,11 @@ unsafe fn adapted_box_take(boxed: *mut AdaptedBox) {
 /// moved out.
 unsafe fn box_take(boxed: *mut Boxed, ty: &Type) {
     unsafe {
+        // A bulk box has no destroy callback to visit the moved slot.
+        #[cfg(feature = "scoped-alloc-spike")]
+        if (*boxed).header.destroy.is_none() {
+            return;
+        }
         let content = ty.key();
         Boxed::content(boxed, content).clear(content);
         plenty_release(boxed.cast());

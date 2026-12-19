@@ -159,6 +159,40 @@ fn scratch_reservations_preserve_alignment_and_capacity_on_refusal() {
 
 #[cfg(feature = "scoped-alloc-spike")]
 #[test]
+fn bulk_objects_and_byte_grants_share_one_cursor() {
+    let layout = Layout::new::<[u128; 2]>();
+    let root = Allocator::system();
+    assert!(root.bulk_object(layout).is_none());
+    // SAFETY: single-threaded batches with no outstanding ranges at restart.
+    let space = unsafe { Allocator::scratch(&root, 64, false) }.unwrap();
+    assert!(space.bulk_object(layout).is_none());
+    for _ in 0..3 {
+        unsafe { space.restart(true) };
+        let last = space
+            .bulk_object(layout)
+            .unwrap()
+            .unwrap()
+            .cast::<[u128; 2]>();
+        // SAFETY: the aligned region contains two complete words and is
+        // exclusively ours until the end of the batch.
+        unsafe { last.as_ptr().write([23, 45]) };
+        assert_eq!(
+            space.bulk_object(bytes(33)),
+            Some(Err(AllocError::OutOfMemory))
+        );
+        let mut first = space.allocate(layout).unwrap();
+        assert_eq!(first.bytes(), &[0; 32]);
+        first.bytes_mut().fill(42);
+        assert_eq!(unsafe { last.as_ptr().read() }, [23, 45]);
+        assert_eq!(
+            space.bulk_object(layout),
+            Some(Err(AllocError::OutOfMemory))
+        );
+    }
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+#[test]
 fn scratch_restart_preserves_overwrite_storage_but_clears_adjacent_bytes() {
     // SAFETY: all batch handles and ranges die before each restart.
     let space = unsafe { Allocator::scratch(&Allocator::system(), 64, false) }.unwrap();
