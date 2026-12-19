@@ -39,7 +39,7 @@ enum Policy {
         release: unsafe fn(NonNull<ProviderHeader>, Block),
     },
     #[cfg(feature = "scoped-alloc-spike")]
-    Scratch { bulk: bool },
+    Scratch { bulk: bool, reused: bool },
 }
 
 #[repr(C)]
@@ -265,12 +265,26 @@ impl Allocator {
         Ok((whole.pad_to_align(), offset))
     }
     pub(crate) fn allocate(&self, layout: Layout) -> Result<Block, AllocError> {
+        self.reserve::<true>(layout)
+    }
+
+    /// # Safety
+    /// Keep the block private to typed storage. Its bytes (including padding
+    /// from a previous scratch batch) may be uninitialized. Use raw writes,
+    /// never byte views, and publish only initialized values.
+    pub(crate) unsafe fn for_overwrite(&self, layout: Layout) -> Result<Block, AllocError> {
+        self.reserve::<false>(layout)
+    }
+
+    fn reserve<const ZERO: bool>(&self, layout: Layout) -> Result<Block, AllocError> {
         let provider = if let Some(header) = self.0 {
             // SAFETY: this live handle retains the header and its policy.
             match unsafe { header.as_ref().policy } {
                 Policy::Provider { allocate, .. } => Some((header, allocate)),
                 #[cfg(feature = "scoped-alloc-spike")]
-                Policy::Scratch { bulk } => return unsafe { scratch::carve(header, layout, bulk) },
+                Policy::Scratch { bulk, reused } => {
+                    return unsafe { scratch::carve(header, layout, bulk, ZERO && reused) };
+                }
             }
         } else {
             None

@@ -415,16 +415,46 @@ Plenty took 103.78 ms and one 140.63 MiB scratch scope took 143.75 ms.
 Reuse takes one parent grant in every row. At 16 lists with a tight
 budget the middle halves of the timing samples overlap. At 1,000 lists
 reuse cut total time by 35%. The last row reserves room for a burst
-of 100 lists and uses 16. Reuse saved 10% there. Clearing the used
-portion on reentry preserves zeroed grants. Its cost depends on how
-much the previous batch used, even though rewinding the cursor takes
-one store.
+of 100 lists and uses 16. Reuse saved 10% there. These measurements
+include clearing the previous batch's used bytes at each restart.
 
 An independent trace uses a parent that refuses a second grant.
 It completes 32 batches, runs custom destructors on `continue` and
 `break`, promotes a list under a different selection and reads it after
 the next batch overwrites scratch. Separate early-return and exhaustion
 cases run the local destructor before the parent receives its block.
+
+### Which bytes need clearing?
+
+Rewinding the cursor leaves old contents in place. A byte request
+clears its own range, even if a shorter intervening batch left those
+bytes untouched. Hash buffers also keep zeroed grants. Private box,
+collection, dense row and text constructors can write directly before
+publishing their results. The parent can still clear the block on return.
+
+Dense list append has a separate initialization step. A packed scalar
+or a single 16-byte value word fills its slot. Larger rows keep their
+initial clear so padding stays initialized. This applies to ordinary
+lists built with the experimental runtime too.
+
+The same job ran in three versions, rotating their order and the batch
+sizes for 24 measured rounds on CPU 4 after warmup. Each column gives
+median total milliseconds. The middle column removes the restart clear.
+The last also removes the redundant clear on each complete row write.
+Ordinary Plenty took 102.60 ms in this run.
+
+| Lists per batch | Clear on restart | Rewind | Rewind and skip row clear |
+| ---: | ---: | ---: | ---: |
+| 1 | 72.77 | 71.65 | 69.04 |
+| 16 | 72.86 | 72.05 | 69.14 |
+| 100 | 74.00 | 73.65 | 71.04 |
+| 1,000 | 95.16 | 93.75 | 91.21 |
+
+Most of the gain came from skipping row clears. In Callgrind, eight
+lists of 512 boxes triggered 4,096 `memset` calls from append before
+that change and none after. The initial allocation still cleared the
+backing block once. Reset time is independent of the previous batch's
+size, but construction and required destructors still scale with work.
 
 ### Keeping the result
 

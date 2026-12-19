@@ -332,7 +332,9 @@ pub(crate) fn selected_object<H, E, P>(
     let object = object_layout::<H, E>(count)?;
     #[cfg(feature = "scoped-alloc-spike")]
     if allocator.bulk() {
-        let mut range = allocator.allocate(object)?;
+        // SAFETY: callers write the complete box, collection or text before
+        // publication. The block itself never escapes as a byte view.
+        let mut range = unsafe { allocator.for_overwrite(object)? };
         // SAFETY: this range borrows storage from the entire scope. No
         // callback needs a prefix, and dropping the range releases nothing.
         return Ok((unsafe { range.as_mut_ptr().cast() }, None));
@@ -341,7 +343,8 @@ pub(crate) fn selected_object<H, E, P>(
         .extend(object)
         .map_err(|_| AllocError::CapacityOverflow)?;
     assert_eq!(offset, size_of::<P>());
-    let mut block = allocator.allocate(whole.pad_to_align())?;
+    // SAFETY: same initialization contract, with a private owner prefix.
+    let mut block = unsafe { allocator.for_overwrite(whole.pad_to_align())? };
     // SAFETY: the layout contains the aligned prefix and the complete object.
     let out = unsafe { block.as_mut_ptr().add(offset).cast() };
     Ok((out, Some(block)))

@@ -20,9 +20,17 @@ def main() -> Result[(), IoError | AllocError]:
         with scratch_space(8192)?:
             for i in range(32):
                 count = with scratch()?:
-                    rows = build(48)?
-                    len(rows)
-                if count != 48:
+                    mut rows = [Box(i + j)? for j in range(48)]?
+                    last = rows.pop(47).unwrap()
+                    *last
+                if count != i + 47:
+                    return Err(AllocError.CapacityOverflow)
+                valid = with scratch()?:
+                    data = encode_utf8("maple, oak and lime")?
+                    label = decode_utf8(data)?
+                    table = {label: i, "oak": i + 1}?
+                    len(table) == 2 and "maple, oak and lime" in table
+                if not valid:
                     return Err(AllocError.CapacityOverflow)
             for i in range(3):
                 with scratch()?:

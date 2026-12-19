@@ -25,17 +25,10 @@ impl Allocator {
             assert!(matches!(header.as_ref().policy, Policy::Scratch { .. }));
             assert_eq!(header.as_ref().refs.load(Ordering::Acquire), 1);
             let region = &mut *header.cast::<Region>().as_ptr();
-            let end = region.end.get_mut();
-            let total = region.storage.len;
-            // Grants must be zeroed. The unused prefix already is.
-            region
-                .storage
-                .data
-                .as_ptr()
-                .add(*end)
-                .write_bytes(0, total - *end);
-            *end = total;
-            region.header.policy = Policy::Scratch { bulk };
+            // Older batches may have reached beyond the last batch's cursor.
+            // Zero only grants that require it, across the entire workspace.
+            *region.end.get_mut() = region.storage.len;
+            region.header.policy = Policy::Scratch { bulk, reused: true };
         }
         self.clone()
     }
@@ -45,7 +38,7 @@ impl Allocator {
             // SAFETY: live handles retain the immutable policy.
             matches!(
                 unsafe { header.as_ref().policy },
-                Policy::Scratch { bulk: true }
+                Policy::Scratch { bulk: true, .. }
             )
         })
     }
@@ -69,7 +62,10 @@ impl Allocator {
             ptr.write(Region {
                 header: ProviderHeader {
                     refs: AtomicUsize::new(1),
-                    policy: Policy::Scratch { bulk },
+                    policy: Policy::Scratch {
+                        bulk,
+                        reused: false,
+                    },
                     destroy,
                 },
                 end: AtomicUsize::new(total),
@@ -84,6 +80,7 @@ pub(super) unsafe fn carve(
     header: NonNull<ProviderHeader>,
     layout: Layout,
     bulk: bool,
+    zero: bool,
 ) -> Result<Block, AllocError> {
     if layout.align() > ALIGN {
         return Err(AllocError::OutOfMemory);
@@ -100,7 +97,7 @@ pub(super) unsafe fn carve(
         .try_update(Ordering::Relaxed, Ordering::Relaxed, start)
         .map_err(|_| AllocError::OutOfMemory)?;
     let offset = start(end).unwrap();
-    // SAFETY: reservations partition the zeroed suffix within each batch.
+    // SAFETY: reservations partition the suffix within each batch.
     // No access goes through a shared byte slice.
     unsafe {
         let backing = if bulk {
@@ -110,9 +107,13 @@ pub(super) unsafe fn carve(
         } else {
             region.storage.backing.split()
         };
+        let data = region.storage.data.add(offset);
+        if zero {
+            data.as_ptr().write_bytes(0, layout.size());
+        }
         Ok(Block {
             backing,
-            data: region.storage.data.add(offset),
+            data,
             len: layout.size(),
         })
     }

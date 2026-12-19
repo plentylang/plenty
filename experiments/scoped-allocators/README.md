@@ -250,6 +250,11 @@ python3 -B "$bench" --check-helpers --rounds 24
 - [Reusable scratch](measurements/reuse.jsonl) compares 4,000 lists in
   equal batches with fresh and reused capacity. The `-spare` cases
   reserve for 100 lists and use 16. Every timing includes setup and exit.
+- [Rewind](measurements/rewind.jsonl) uses the same `reuse-N` workloads.
+  `clear_ns` records the original restart at `8aaa21e91`. `rewind_ns`
+  uses per-grant clearing with the original `begin_reserved` call in
+  `init_reserved_row`. `full_write_ns` also skips the clear for rows
+  written in full. The 24 samples per series are paired by round.
 - [Scratch](measurements/scratch.jsonl) counts four rows, then compares
   retaining the list, rebuilding it by hand and promoting it. The rows
   share one non-inline string.

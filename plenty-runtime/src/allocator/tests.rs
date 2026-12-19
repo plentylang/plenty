@@ -87,7 +87,7 @@ fn scratch_reserves_once_and_retained_ranges_keep_the_grant_alive() {
 
 #[cfg(feature = "scoped-alloc-spike")]
 #[test]
-fn scratch_restart_reuses_one_grant_and_clears_the_used_suffix() {
+fn scratch_restart_reuses_one_grant_and_zeroes_byte_requests() {
     let counts = Arc::new(Counts::default());
     let root = Allocator::system();
     let parent = create(&root, policy(root.clone(), &counts));
@@ -113,6 +113,30 @@ fn scratch_restart_reuses_one_grant_and_clears_the_used_suffix() {
     assert_eq!(counts.releases.load(Ordering::Relaxed), 0);
     drop(space);
     assert_eq!(counts.releases.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+#[test]
+fn scratch_restart_preserves_overwrite_storage_but_clears_adjacent_bytes() {
+    // SAFETY: all batch handles and ranges die before each restart.
+    let space = unsafe { Allocator::scratch(&Allocator::system(), 64, false) }.unwrap();
+    {
+        let batch = unsafe { space.restart(true) };
+        batch.allocate(bytes(64)).unwrap().bytes_mut().fill(97);
+    }
+    for bulk in [false, true] {
+        let batch = unsafe { space.restart(bulk) };
+        assert_eq!(batch.allocate(bytes(16)).unwrap().bytes(), &[0; 16]);
+        // SAFETY: the first batch initialized all 64 bytes. Inspect the
+        // middle via raw reads to detect clearing at reset or allocation.
+        unsafe {
+            let mut middle = batch.for_overwrite(bytes(32)).unwrap();
+            assert_eq!(middle.as_mut_ptr().cast::<[u8; 32]>().read(), [97; 32]);
+        }
+        assert_eq!(batch.allocate(bytes(16)).unwrap().bytes(), &[0; 16]);
+    }
+    let batch = unsafe { space.restart(true) };
+    assert_eq!(batch.allocate(bytes(64)).unwrap().bytes(), &[0; 64]);
 }
 
 #[cfg(feature = "scoped-alloc-spike")]

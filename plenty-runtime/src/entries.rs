@@ -235,7 +235,8 @@ struct SelectedState {
 struct Selected(NonNull<SelectedState>);
 impl Selected {
     fn new(allocator: &allocator::Allocator) -> Result<Self, memory::AllocError> {
-        let mut backing = allocator.allocate(Layout::new::<SelectedState>())?;
+        // SAFETY: the state is written in full below before publication.
+        let mut backing = unsafe { allocator.for_overwrite(Layout::new::<SelectedState>())? };
         // SAFETY: the block provides the complete aligned layout. State owns
         // its backing until Drop moves that block out before freeing the state.
         unsafe {
@@ -758,7 +759,9 @@ impl Entries {
             if layout.size() <= self.data.capacity {
                 return Ok(());
             }
-            let mut block = selected.allocator.allocate(layout)?;
+            // SAFETY: only the copied live prefix is readable. Appends
+            // initialize each additional row before advancing the length.
+            let mut block = unsafe { selected.allocator.for_overwrite(layout)? };
             // SAFETY: the new block is aligned, sufficiently large and disjoint.
             // This moves bytes, including padding, without interpreting them.
             let data = unsafe { block.as_mut_ptr() };
@@ -786,12 +789,19 @@ impl Entries {
     /// On success, `init` must have written a complete element in the list's
     /// representation, using only this row's bytes. On error or unwind it
     /// must have released any owners it initialized. It must not retain the
-    /// pointer or mutate the list by another path.
+    /// pointer or mutate the list by another path. The destination may be
+    /// uninitialized, so write each field before reading it.
     pub(crate) unsafe fn init_reserved_row<E>(
         &mut self,
         init: impl FnOnce(*mut u8, Option<&allocator::Allocator>) -> Result<(), E>,
     ) -> Result<(), E> {
-        let row = self.begin_reserved();
+        // A packed scalar or a single value word fills its exact stride.
+        // Larger rows may have padding around the inline payload.
+        let row = if cfg!(feature = "scoped-alloc-spike") && self.stride <= size_of::<u128>() {
+            self.prepare_reserved()
+        } else {
+            self.begin_reserved()
+        };
         init(row.cast(), self.allocator())?;
         // SAFETY: the initializer transferred one complete value.
         unsafe { self.publish_reserved() };
@@ -801,12 +811,16 @@ impl Entries {
     /// Discard extracted scratch, then initialize the unpublished row,
     /// including padding: the published byte prefix must be initialized.
     pub(super) fn begin_reserved(&mut self) -> *mut u128 {
+        let row = self.prepare_reserved();
+        unsafe { row.cast::<u8>().write_bytes(0, self.stride) };
+        row
+    }
+
+    fn prepare_reserved(&mut self) -> *mut u128 {
         assert!(self.order.is_none() && self.value.is_none());
         self.data.truncate(self.len() * self.stride);
         self.removed = false;
-        let row = self.reserved_address();
-        unsafe { row.cast::<u8>().write_bytes(0, self.stride) };
-        row
+        self.reserved_address()
     }
 
     /// Address only while the compiler holds the exclusive list loan and

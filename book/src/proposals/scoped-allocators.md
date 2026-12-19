@@ -224,7 +224,9 @@ with scratch_space(8192)?:
 
 Each inner scope has the same capture, cleanup and exit rules as a
 fresh scratch scope. Custom destructors finish before the next batch
-can reuse the bytes. The runtime clears the used portion on reentry.
+can reuse the bytes. Reentry rewinds the cursor in constant time.
+Boxes, collection headers, dense list rows and text initialize their
+own storage. Requests for zeroed bytes clear just the range they receive.
 The outer context returns the block once, including on early return
 or error. An exhausted batch reports allocation failure.
 
