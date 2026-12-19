@@ -1658,7 +1658,7 @@ impl Collection {
     /// drops the element once and leaves the list unchanged (issue #798).
     unsafe fn try_insert_at(&mut self, index: usize, key: u128) -> Result<(), AllocError> {
         unsafe {
-            if let Err(error) = self.try_reserve(self.growth()) {
+            if let Err(error) = self.try_reserve_one() {
                 release(key, self.ty().key());
                 return Err(error);
             }
@@ -1669,6 +1669,11 @@ impl Collection {
     /// Insert owned operands without adjusting their ownership.
     unsafe fn try_store(&mut self, key: u128, value: u128) -> Result<bool, AllocError> {
         unsafe {
+            if self.ty().kind == b'L' {
+                self.try_reserve_one()?;
+                self.entries.push(Entry { key, value });
+                return Ok(true);
+            }
             if let Some(new) = self.entries.insert_bit(key) {
                 return Ok(new);
             }
@@ -1834,26 +1839,31 @@ impl Collection {
             slot
         }
     }
-    /// Rows to reserve before adding one: geometric growth when full, without
-    /// making explicit reserve speculative.
-    fn growth(&self) -> usize {
-        if self.entries.len() == self.entries.capacity() {
-            self.entries
-                .len()
-                .max(4)
-                .min(
-                    (isize::MAX as usize / self.entries.row_bytes())
-                        .saturating_sub(self.entries.len()),
-                )
+    /// Geometric growth only on insertion. Explicit reserve stays exact.
+    /// For hash rows, capacity includes the order links, but buckets can
+    /// reach their load limit sooner (e.g. after a partial reservation).
+    unsafe fn try_reserve_one(&mut self) -> Result<(), AllocError> {
+        let list = self.ty().kind == b'L';
+        if list && self.entries.spare_dense_row() {
+            return Ok(());
+        }
+        let len = self.entries.len();
+        let additional = if len == self.entries.capacity() {
+            len.max(4)
+                .min((isize::MAX as usize / self.entries.row_bytes()).saturating_sub(len))
                 .max(1)
+        } else if !list && len < self.table.len() / 2 {
+            // Each hash row occupies at least one full Entry.
+            return Ok(());
         } else {
             1
-        }
+        };
+        unsafe { self.try_reserve(additional) }
     }
     /// Append owned operands for a key `locate` missed, and return the row.
     unsafe fn try_add(&mut self, key: u128, value: u128, slot: Slot) -> Result<usize, AllocError> {
         unsafe {
-            self.try_reserve(self.growth())?;
+            self.try_reserve_one()?;
             if slot.hashed {
                 // Reservation either leaves the table untouched, keeping the
                 // probed bucket empty, or rebuilds it strictly larger.
@@ -4116,7 +4126,7 @@ pub(crate) unsafe fn operation(
             let [list, mode, value] = read_operands::<3>(op, args);
             let list = &mut *(list as *mut Collection);
             if mode as i64 == ROW_RESERVE {
-                out.write(match list.try_reserve(list.growth()) {
+                out.write(match list.try_reserve_one() {
                     Ok(()) => wrap(0, 0),
                     Err(error) => wrap(wrap(0, error as u64), 1),
                 });

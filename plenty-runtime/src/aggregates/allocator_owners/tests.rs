@@ -290,6 +290,33 @@ fn list_object_growth_and_failed_growth_use_one_selected_provider() {
 }
 
 #[test]
+fn append_reuses_an_extracted_row_before_requesting_more_storage() {
+    let counts = counts();
+    let provider = allocator(&counts, "list");
+    unsafe {
+        let list = try_list_new_in(&provider, &LIST, 4).unwrap();
+        let capacity = (*list).entries.capacity();
+        counts.budget.store(0, Ordering::Relaxed);
+        let before = counts.calls.load(Ordering::Relaxed);
+        for i in 0..capacity {
+            (*list).try_adopt(i as u128, 0).unwrap();
+        }
+        assert_eq!((*list).entries.remove(1).key, 1);
+        (*list).try_adopt(42, 0).unwrap();
+        assert_eq!(counts.calls.load(Ordering::Relaxed), before);
+        assert_eq!((*list).try_adopt(43, 0), Err(AllocError::OutOfMemory));
+        assert_eq!((*list).len(), capacity);
+        assert_eq!((*list).entries.get(1).key, 2);
+        assert_eq!((*list).entries.get(capacity - 1).key, 42);
+        counts.budget.store(1, Ordering::Relaxed);
+        (*list).try_adopt(43, 0).unwrap();
+        assert_eq!((*list).entries.get(capacity).key, 43);
+        assert_eq!(counts.calls.load(Ordering::Relaxed), before + 2);
+        plenty_release(list.cast());
+    }
+}
+
+#[test]
 fn list_growth_relocates_nested_payloads_and_pop_transfers_destruction() {
     DROPS.with(|drops| drops.borrow_mut().clear());
     let counts = counts();

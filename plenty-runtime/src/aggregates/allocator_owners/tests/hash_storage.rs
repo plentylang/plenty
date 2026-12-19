@@ -90,6 +90,36 @@ fn empty_and_reserved_hash_owners_grow_without_any_ambient_allocation() {
 }
 
 #[test]
+fn spare_hash_rows_do_not_bypass_the_bucket_load_limit() {
+    for ty in [&MAP, &SET] {
+        let counts = counts();
+        let provider = allocator(&counts, "hash");
+        unsafe {
+            let c = try_hash_new_in(&provider, ty, 8).unwrap();
+            let limit = (*c).table.len() / 2;
+            // Give the links and rows spare capacity independently of the index.
+            (*c).entries.try_reserve(limit + 1).unwrap();
+            let before = counts.calls.load(Relaxed);
+            counts.budget.store(0, Relaxed);
+            for i in 0..limit {
+                (*c).try_adopt(i as u128, 0).unwrap();
+            }
+            assert_eq!(counts.calls.load(Relaxed), before);
+            let key = limit as u128;
+            assert_eq!((*c).try_adopt(key, 0), Err(AllocError::OutOfMemory));
+            assert_eq!((*c).len(), limit);
+            assert_eq!((*c).find(key), None);
+            counts.budget.store(1, Relaxed);
+            (*c).try_adopt(key, 0).unwrap();
+            assert_eq!(counts.calls.load(Relaxed), before + 2);
+            assert_eq!((*c).find(key), Some(limit));
+            assert!((*c).entries.indices().eq(0..=limit));
+            plenty_release(c.cast());
+        }
+    }
+}
+
+#[test]
 fn sparse_hash_growth_failure_retains_wrapped_lookups_order_and_slot_ids() {
     let _limit = buckets::limit_stored_bits(0);
     let keys: Vec<u128> = (0..)

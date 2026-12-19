@@ -87,7 +87,7 @@ def profile(name, programs):
         counts = bench.release_counts(exe)
         sites = exe.with_suffix(".sites").read_text().splitlines()
         locked = sum(int(s.split()[0]) for s in sites if "%rip" not in s)
-        clears = 0
+        clears = reserves = 0
         caller = callee = ""
         for line in exe.with_suffix(".cg").read_text().splitlines():
             if line.startswith("fn="):
@@ -96,8 +96,11 @@ def profile(name, programs):
                 callee = line[4:]
             elif line.startswith("calls=") and "Entries>::push" in caller and "memset" in callee:
                 clears += int(line.split()[0][6:])
+            elif line.startswith("calls=") and callee.endswith("Collection>::try_reserve"):
+                reserves += int(line.split()[0][6:])
         print(json.dumps({"case": name, "build": label, **counts,
-                          "locked": locked, "push_clears": clears}), flush=True)
+                          "locked": locked, "push_clears": clears,
+                          "reservations": reserves}), flush=True)
 
 
 def main():

@@ -1,0 +1,16 @@
+{"case": "ordinary-list", "build": "0", "release_collection_content": 8, "release_next": 0, "plenty_release": 16, "locked": 17, "push_clears": 0, "reservations": 4104}
+{"case": "ordinary-list", "build": "1", "release_collection_content": 8, "release_next": 0, "plenty_release": 16, "locked": 17, "push_clears": 0, "reservations": 8}
+{"case": "ordinary-boxes", "build": "0", "release_collection_content": 4096, "release_next": 12272, "plenty_release": 16, "locked": 17, "push_clears": 0, "reservations": 4104}
+{"case": "ordinary-boxes", "build": "1", "release_collection_content": 4096, "release_next": 12272, "plenty_release": 16, "locked": 17, "push_clears": 0, "reservations": 8}
+{"case": "ordinary-dict", "build": "0", "release_collection_content": 8, "release_next": 8192, "plenty_release": 24, "locked": 18, "push_clears": 0, "reservations": 4104}
+{"case": "ordinary-dict", "build": "1", "release_collection_content": 8, "release_next": 8192, "plenty_release": 24, "locked": 18, "push_clears": 0, "reservations": 8}
+{"case": "ordinary-set", "build": "0", "release_collection_content": 8, "release_next": 4096, "plenty_release": 16, "locked": 18, "push_clears": 0, "reservations": 4104}
+{"case": "ordinary-set", "build": "1", "release_collection_content": 8, "release_next": 4096, "plenty_release": 16, "locked": 18, "push_clears": 0, "reservations": 8}
+{"case": "reuse-list", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0, "reservations": 4104}
+{"case": "reuse-list", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0, "reservations": 72}
+{"case": "reuse-boxes", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0, "reservations": 4104}
+{"case": "reuse-boxes", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 3, "push_clears": 0, "reservations": 72}
+{"case": "reuse-dict", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 4, "push_clears": 0, "reservations": 4104}
+{"case": "reuse-dict", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 4, "push_clears": 0, "reservations": 72}
+{"case": "reuse-set", "build": "0", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 4, "push_clears": 0, "reservations": 4104}
+{"case": "reuse-set", "build": "1", "release_collection_content": 0, "release_next": 0, "plenty_release": 16, "locked": 4, "push_clears": 0, "reservations": 72}

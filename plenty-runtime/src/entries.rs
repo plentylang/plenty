@@ -484,6 +484,15 @@ impl Entries {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// A mutation can reuse the extraction row of a dense list. Check bytes
+    /// directly to avoid dividing by the row size on every append. Every row
+    /// occupies at least one byte, so this also proves the logical Entry limit
+    /// checked by Collection::try_reserve. Large buffers take the exact check.
+    pub(crate) fn spare_dense_row(&self) -> bool {
+        debug_assert!(self.order.is_none() && self.value.is_none());
+        self.data.len < isize::MAX as usize / size_of::<Entry>()
+            && (self.removed || self.stride <= self.data.capacity - self.data.len)
+    }
     pub fn capacity(&self) -> usize {
         if self.bits().is_some() {
             return enum_bits::cardinality(self.key);
@@ -817,9 +826,10 @@ impl Entries {
     }
 
     fn prepare_reserved(&mut self) -> *mut u128 {
-        assert!(self.order.is_none() && self.value.is_none());
-        self.data.truncate(self.len() * self.stride);
-        self.removed = false;
+        if self.removed {
+            self.data.len -= self.stride;
+            self.removed = false;
+        }
         self.reserved_address()
     }
 
@@ -827,7 +837,7 @@ impl Entries {
     /// performs no operation on it other than staged writes and publication.
     pub(super) fn reserved_address(&self) -> *mut u128 {
         assert!(self.order.is_none() && self.value.is_none() && !self.removed);
-        assert!(self.len() < self.capacity());
+        assert!(self.stride <= self.data.capacity - self.data.len);
         unsafe { self.data.base().add(self.data.len).cast() }
     }
     /// # Safety
