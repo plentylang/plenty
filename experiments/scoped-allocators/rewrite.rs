@@ -71,23 +71,23 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
             continue;
         }
         let selected = plan.selected.contains(&f.name);
-        // A named executor job can run after selection ends. Its input
-        // must own the policy, just like a suspended generator's frame.
-        if selected && plan.jobs.contains(&f.name) {
-            let mut job = f.clone();
-            job.name.push_str("$job");
-            function(&mut job, plan, true, 0);
-            additional.push(job);
-        }
-        let separate = selected && plan.separate_body(&f.name);
-        if separate {
+        let mut add_variant = |name| {
             let mut clone = f.clone();
-            clone.name = selected_name(&f.name, plan);
+            clone.name = name;
             function(&mut clone, plan, true, 0);
             if let Some(target) = plan::byte_factory(&f.name) {
                 byte_factory(&mut clone, target);
             }
             additional.push(clone);
+        };
+        // A named executor job can run after selection ends. Its input
+        // must own the policy, just like a suspended generator's frame.
+        if selected && plan.jobs.contains(&f.name) {
+            add_variant(format!("{}$job", f.name));
+        }
+        let separate = selected && plan.separate_body(&f.name);
+        if separate {
+            add_variant(selected_name(&f.name, plan));
         }
         if !standard {
             function(f, plan, selected && !separate, 0);
@@ -186,8 +186,8 @@ fn policy_type(at: &Token, owned: bool) -> TypeRef {
         concrete: None,
         metadata: None,
     };
-    // A lazy producer can cross its creation scope. It must own its
-    // policy for as long as a suspended frame can resume or be dropped.
+    // A generator or queued job must own its policy because it can
+    // outlive the scope that created it.
     if owned {
         ty
     } else {
@@ -1042,8 +1042,6 @@ impl Lower<'_> {
         Ok(Some(expr(at, E::Anonymous(Box::new(function)))))
     }
 
-    // Thin function pointers borrow the caller's policy at invocation.
-    // A closure has a distinct representation and captures at construction.
     pub(in crate::frontend) fn scoped_job(
         &self,
         function: &str,
@@ -1062,6 +1060,8 @@ impl Lower<'_> {
         ))
     }
 
+    // Thin function pointers borrow the caller's policy at invocation.
+    // A closure has a distinct representation and captures at construction.
     pub(in crate::frontend) fn scoped_indirect(
         &self,
         at: &Token,

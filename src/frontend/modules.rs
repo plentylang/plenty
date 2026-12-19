@@ -2225,10 +2225,10 @@ struct ModuleBinding {
 struct Scope {
     block_imports: Arc<Vec<BlockImport>>,
     aliases: Arc<HashMap<String, (Pos, TypeRef)>>,
-    #[cfg(feature = "scoped-alloc-spike")]
-    local_uses: Option<Arc<scoped::CollectLocals>>,
     captures: HashSet<String>,
     uncaptured: HashSet<String>,
+    #[cfg(feature = "scoped-alloc-spike")]
+    local_uses: Option<Arc<scoped::CollectLocals>>,
     module: String,
     // Module-wide tables are shared: every function, class, and closure gets
     // its own scope, and copying these per scope is quadratic (issue #53).
@@ -2954,6 +2954,7 @@ impl Scope {
             };
             return Ok(());
         }
+        let builtin_call = matches!(&e.kind, Expression::Call(name, _) | Expression::GenericCall(name, _, _) if SHADOWABLE_BUILTINS.contains(&name.as_str()));
         // The scoped experiment rewrites function values and direct
         // calls before lowering. Retain the binding decision made here.
         #[cfg(feature = "scoped-alloc-spike")]
@@ -2965,7 +2966,6 @@ impl Scope {
         }
         #[cfg(feature = "scoped-alloc-spike")]
         let scoped_call = self.local_uses.is_some() && matches!(e.kind, Expression::Call(..));
-        let builtin_call = matches!(&e.kind, Expression::Call(name, _) | Expression::GenericCall(name, _, _) if SHADOWABLE_BUILTINS.contains(&name.as_str()));
         match &mut e.kind {
             Expression::Name(n)
             | Expression::Call(n, _)
@@ -3644,10 +3644,10 @@ fn resolve(
         let mut scope = Scope {
             block_imports: Arc::default(),
             aliases: Arc::default(),
-            #[cfg(feature = "scoped-alloc-spike")]
-            local_uses: options.local_uses.clone(),
             captures: HashSet::default(),
             uncaptured: HashSet::default(),
+            #[cfg(feature = "scoped-alloc-spike")]
+            local_uses: options.local_uses.clone(),
             type_params: Vec::new(),
             associated_parameters: Vec::new(),
             associated_members: Arc::clone(&associated_members),

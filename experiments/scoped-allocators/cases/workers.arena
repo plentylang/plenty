@@ -13,6 +13,23 @@ pub class Limit:
     pub def release(self: &mut Limit, block: alloc.ByteBlock) -> ():
         drop(block)
 
+pub class Supply:
+    blocks: list[alloc.ByteBlock]
+
+    pub def allocate(self: &mut Supply, layout: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if layout.size() > 4096 or layout.alignment() > 64:
+            return Err(AllocError.OutOfMemory)
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+
+    pub def release(self: &mut Supply, block: alloc.ByteBlock) -> ():
+        # Every grant made room for its own return.
+        self.blocks.append(block).unwrap()
+
+def supply(root: &alloc.Allocator) -> Result[alloc.Allocator, AllocError | alloc.RegistrationError[Supply]]:
+    layout = alloc.layout(4096, 64).unwrap()
+    blocks = [root.block(&layout)? for i in range(6)]?
+    alloc.allocator(root, Supply(blocks))
+
 pub def prepare(lines: &list[str], ready: Sender[i64], other: Receiver[i64]) -> Result[(list[str], bool, bool), AllocError | SendError[i64] | RecvError]:
     names = [line.strip()? for line in lines]?
     before = fits(1024)?
@@ -26,9 +43,9 @@ def fits(count: i64) -> Result[bool, AllocError]:
     sample = "oak".repeat(count)?
     Ok(encoding.hex_text(sample.as_bytes()).is_ok())
 
-def main() -> Result[(), IoError | AllocError | SpawnError[()] | SendError[i64] | RecvError | alloc.RegistrationError[Limit]]:
+def main() -> Result[(), IoError | AllocError | SpawnError[()] | SendError[i64] | RecvError | alloc.RegistrationError[Limit] | alloc.RegistrationError[Supply]]:
     root = alloc.system()
-    small = alloc.allocator(&root, Limit(root.share(), 4096))?
+    small = supply(&root)?
     large = alloc.allocator(&root, Limit(root.share(), 131072))?
     lines = [" A walk in the garden ", " A day by the river "]?
     a, first = channel[i64](1)?

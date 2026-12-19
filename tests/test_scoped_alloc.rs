@@ -1969,6 +1969,55 @@ def main() -> ():
 }
 
 #[test]
+fn queued_library_and_generic_calls_use_the_same_factories_as_direct_calls() {
+    let source = r#"import std.bytes as binary
+
+def rows[T](item: T) -> Result[list[T], AllocError]:
+    [item]
+
+def submit(pool: &ThreadPoolExecutor) -> Future[Result[list[i64], AllocError]]:
+    pool.submit(rows, 7).unwrap()
+
+def main() -> ():
+    with ThreadPoolExecutor(1, 1).unwrap() as pool:
+        first = with use(trace("capacity", 1).unwrap()):
+            pool.submit(binary.with_capacity, 15).unwrap()
+        print(first.result().unwrap().is_err()).unwrap()
+        second = with use(trace("generic", 1).unwrap()):
+            submit(&pool)
+        print(second.result().unwrap().is_err()).unwrap()
+        print(submit(&pool).result().unwrap().is_ok()).unwrap()"#;
+    assert_eq!(
+        native(source),
+        concat!(
+            "create capacity\nrefuse capacity 1\ndestroy capacity\nTrue\n",
+            "create generic\nrefuse generic 1\ndestroy generic\nTrue\nTrue\n",
+        )
+    );
+}
+
+#[test]
+fn scratch_cannot_lend_its_region_to_an_executor() {
+    let source = r#"def build(n: i64) -> Result[list[i64], AllocError]:
+    [n]
+
+def main() -> Result[(), AllocError]:
+    with ThreadPoolExecutor(1, 1).unwrap() as pool:
+        value = with scratch(4096)?:
+            future = pool.submit(build, 3).unwrap()
+            len(future.result().unwrap()?)
+        drop(value)
+    Ok(())
+"#;
+    for batch in ["scratch(4096)?", "scratch_space(4096)?, scratch()?"] {
+        reject(
+            &source.replace("scratch(4096)?", batch),
+            &["scratch cannot capture `pool`"],
+        );
+    }
+}
+
+#[test]
 fn a_scope_used_only_in_an_imported_package_loads_its_provider() {
     let dir = package_workspace();
     let helper = dir.path().join("helper/lib.plenty");
@@ -2086,6 +2135,13 @@ fn two_live_workers_can_run_the_same_code_with_different_custom_allocators() {
     assert_eq!(native(&system), ordinary);
     assert_eq!(native(&source), expected(refuses, accepts));
     assert_eq!(native(&swapped), expected(accepts, refuses));
+    // Distinct instances of the same provider type must stay independent too.
+    let limits = source.replace(
+        "small = supply(&root)?",
+        "small = alloc.allocator(&root, Limit(root.share(), 4096))?",
+    );
+    assert_ne!(limits, source);
+    assert_eq!(native(&limits), expected(refuses, accepts));
 }
 
 #[test]
