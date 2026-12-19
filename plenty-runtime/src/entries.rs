@@ -797,7 +797,7 @@ impl Entries {
     ) -> Result<(), E> {
         // A packed scalar or a single value word fills its exact stride.
         // Larger rows may have padding around the inline payload.
-        let row = if cfg!(feature = "scoped-alloc-spike") && self.stride <= size_of::<u128>() {
+        let row = if self.stride <= size_of::<u128>() {
             self.prepare_reserved()
         } else {
             self.begin_reserved()
@@ -878,12 +878,31 @@ impl Entries {
         let index = self.vacant();
         if let Some(order) = self.order.linked_mut() {
             order.push();
-            if index == self.data.len() / self.stride {
-                self.data.resize(self.data.len() + self.stride, 0);
-            }
         } else {
             self.data.truncate(index * self.stride);
             self.removed = false;
+        }
+        // Every hash row has at least two words, including the unused
+        // value slot of a set. At exactly two there is no inline payload
+        // to relocate or padding to clear. Initialize both before exposing
+        // the new byte prefix, including when reusing a vacant row.
+        if self.stride == size_of::<[u128; 2]>() {
+            let start = index * self.stride;
+            let end = start + self.stride;
+            assert!(start <= self.data.len && end <= self.data.capacity);
+            let value = if self.value.is_some() { entry.value } else { 0 };
+            // SAFETY: hash rows are word-aligned, reserved and vacant.
+            unsafe {
+                self.data
+                    .base()
+                    .add(start)
+                    .cast::<[u128; 2]>()
+                    .write([entry.key, value]);
+            }
+            self.data.len = self.data.len.max(end);
+            return;
+        }
+        if index == self.data.len() / self.stride {
             self.data.resize(self.data.len() + self.stride, 0);
         }
         unsafe {

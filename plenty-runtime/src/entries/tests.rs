@@ -153,6 +153,9 @@ fn reserved_row_is_published_only_after_success_at_its_final_address() {
         entries
             .init_reserved_row(|row, _| {
                 assert_eq!(row, failed_address);
+                // This slot is initialized by the failed attempt. A full
+                // overwrite should reach it without an intervening clear.
+                assert_eq!(read_scalar(row, &INTEGER), 9);
                 write_scalar(row, 17, &INTEGER);
                 Ok::<_, ()>(())
             })
@@ -239,6 +242,40 @@ fn list_rows_omit_dictionary_value_storage() {
     }
     let set = Entries::ordered(&SCALARS[4], None);
     assert_eq!(set.row_bytes(), 32);
+}
+
+#[test]
+fn hash_push_initializes_both_words_and_reuses_vacancies_in_order() {
+    let allocator = allocator::Allocator::system();
+    for value in [None, Some(&INTEGER)] {
+        for mut entries in [
+            Entries::ordered(&INTEGER, value),
+            Entries::ordered_in(&INTEGER, value, 3, &allocator).unwrap(),
+        ] {
+            entries.try_reserve(3).unwrap();
+            // SAFETY: all three rows are vacant. Use a nonzero pattern to
+            // catch dependence on a freshly allocated buffer or spare slot.
+            unsafe {
+                entries.data.base().write_bytes(0xaa, 3 * entries.stride);
+                for key in 1..=3 {
+                    entries.push(Entry {
+                        key,
+                        value: key + 10,
+                    });
+                }
+                assert_eq!(entries.remove(1).key, 2);
+                entries.push(Entry { key: 4, value: 14 });
+            }
+            assert_eq!(entries.indices().collect::<Vec<_>>(), [0, 2, 1]);
+            assert_eq!(entries.data.len, 3 * size_of::<[u128; 2]>());
+            for (i, key) in [1, 4, 3].into_iter().enumerate() {
+                let expected = if value.is_some() { key + 10 } else { 0 };
+                // SAFETY: even sets have two initialized words per hash row.
+                let row = unsafe { entries.data.ptr.as_ptr().cast::<[u128; 2]>().add(i).read() };
+                assert_eq!(row, [key, expected]);
+            }
+        }
+    }
 }
 
 #[test]

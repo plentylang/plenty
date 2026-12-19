@@ -85,7 +85,9 @@ impl<T: Copy> HashBuffer<T> {
                 if count <= s.capacity() {
                     return Ok(());
                 }
-                let mut block = a.allocate(Self::array_layout(count)?)?;
+                // SAFETY: only the copied prefix is visible. resize_reserved
+                // writes new links or empty buckets before increasing len.
+                let mut block = unsafe { a.for_overwrite(Self::array_layout(count)?)? };
                 // SAFETY: the layout covers the header and `count` aligned elements.
                 // Only the initialized Copy prefix moves to the disjoint new array.
                 unsafe {
