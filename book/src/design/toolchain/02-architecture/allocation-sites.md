@@ -33,8 +33,9 @@ again, even if that stream has already advanced past the delimiter.
 ## SQLite results and staging
 
 [`Statement.blob`](../../stdlib/sqlite.md) copies the current column to an
-ordinary owner under the connection lock. `blob_in` creates a selected
-buffer. Both `blob_in` and `blob_append` measure the BLOB while locked,
+ordinary owner under the connection lock by default. Under selection
+the compiler routes strict reads through `blob_in`, `text_in` and
+`column_name_in`. Optional reads check for NULL before the strict read. Both `blob_in` and `blob_append` measure the BLOB while locked,
 release the lock before allocating or growing the buffer, then reacquire
 the column to copy the bytes. Measuring a zeroblob does not expand it.
 SQLite may materialize it when copying after growth succeeds.
@@ -153,9 +154,9 @@ the closing quote. All three calls use the same provider.
 
 [Base32 and Base32hex](../../stdlib/encoding-codecs.md#base32) share
 `encode_radix` and `decode_radix` with custom alphabets. The fixed codecs
-borrow static symbols and decode with scalar arithmetic. Ordinary calls
-pass the private `Ordinary` adapter. Each `_in` method forwards its storage
-to the shared helper independently of the tables.
+borrow static symbols and decode with scalar arithmetic. Both helpers
+use `std.bytes.with_capacity` under the caller’s selection, independently
+of the provider that owns the tables.
 
 `custom_in` checks the symbol count before copying the alphabet with
 `slice_bytes`. It checks byte length and padding range before reserving
@@ -166,14 +167,13 @@ Encoding reserves the padded size once. Decoding checks group length,
 symbol count and trailing padding before reserving exact output. Invalid
 symbols, interior padding or nonzero unused bits release that buffer.
 Text input lends its UTF-8 range. Text output stages the encoded bytes
-and calls `decode_text` on the same storage. For padded Base32 a single input byte produces
+and calls `Bytes.to_text` under the same selection. For padded Base32 a single input byte produces
 eight symbols, so every nonempty text result needs a separate block.
 
 ## Hex and Base64 storage
 
 The [returning codecs](../../stdlib/encoding.md#choose-codec-storage)
-in `stdlib/std/encoding.plenty` use a private adapter for ordinary calls.
-The `_in` forms take the caller's storage directly. Hex expands each input
+in `stdlib/std/encoding.plenty` inherit the caller's selection. Hex expands each input
 byte to two lowercase digits. Base64 and Base64url share `encode64` and
 `decode64` with different alphabet and padding rules.
 
@@ -182,7 +182,7 @@ byte to two lowercase digits. Base64 and Base64url share `encode64` and
 | Encode bytes | Check expansion, request exact capacity once and fill the result in place. |
 | Decode bytes | Reject odd hex lengths or invalid Base64 lengths. Account for padding in standard Base64. Reserve the decoded size before checking digits, symbols or unused bits. Late errors drop the partial result. |
 | Decode text | Borrow the UTF-8 range via `as_bytes` and follow the byte decoder path. |
-| Encode text | Stage encoded bytes, then call `decode_text` on the same storage. Up to seven ASCII bytes fit inline. Success and refusal both release staging. |
+| Encode text | Stage encoded bytes, then call `Bytes.to_text` under the same selection. Up to seven ASCII bytes fit inline. Success and refusal both release staging. |
 
 [MIME Base64](../../stdlib/encoding-codecs.md#mime-line-wrapping)
 passes the same storage through both stages. Encoding reserves the wrapped

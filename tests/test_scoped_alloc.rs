@@ -2454,6 +2454,51 @@ fn package_defaults_use_defining_names_and_accept_supplied_destinations() {
 }
 
 #[test]
+fn codec_text_routes_both_stages_and_propagates_each_refusal() {
+    let source = r#"import std.encoding as enc
+
+def attempt(at: i64) -> Result[(), IoError | AllocError]:
+    out = trace("codec", at)?
+    result = with use(&out):
+        enc.hex_text(b"maples")
+    drop(out)
+    match result:
+        case Ok(label):
+            print(label)?
+        case Err(reason):
+            print(reason)?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 5):
+        attempt(at)?
+        print("baseline")?
+    Ok(())
+"#;
+    for (codec, expected) in [
+        ("enc.hex_text", "6d61706c6573"),
+        ("enc.base32_text", "NVQXA3DFOM======"),
+        ("enc.base32hex_text", "DLGN0R35EC======"),
+        ("enc.base64_text", "bWFwbGVz"),
+        ("enc.base64url_text", "bWFwbGVz"),
+        ("custom.text", "6D61706C6573"),
+    ] {
+        let mut program = source.replace("enc.hex_text", codec);
+        if codec == "custom.text" {
+            program = program.replace(
+                "    out = trace",
+                r#"    custom = enc.custom("0123456789ABCDEF").unwrap()
+    out = trace"#,
+            );
+        }
+        let out = native(&program);
+        assert_eq!(out.matches("refuse codec ").count(), 3, "{out}");
+        assert_eq!(out.matches("AllocError.OutOfMemory").count(), 3, "{out}");
+        assert!(out.contains(&format!("{expected}\nfree codec ")), "{out}");
+    }
+}
+
+#[test]
 fn url_codecs_and_reconstruction_match_explicit_storage_at_each_refusal() {
     let source = case("url_codec");
     let out = native(&source);
@@ -2740,23 +2785,12 @@ fn sqlite_statement_readers_inherit_output_storage_and_append_to_the_existing_bu
     assert!(!out.contains("grant scratch "));
     assert!(out.ends_with("destroy payload\nbaseline\n"));
 
-    let mut explicit = source
+    let explicit = source
         .replace("    label = row.", "    pool = current()\n    label = row.")
+        .replace("row.column_name(0)", "row.column_name_in(0, &pool)")
+        .replace("row.text(0)", "row.text_in(0, &pool)")
+        .replace("raw = row.blob(1)", "raw = row.blob_in(1, &pool)")
         .replace("        row.blob(1)?", "        row.blob_in(1, &payload)?");
-    for (name, column, provider) in [
-        ("column_name", 0, "pool"),
-        ("text", 0, "pool"),
-        ("optional_text", 0, "pool"),
-        ("blob", 1, "pool"),
-        ("optional_blob", 1, "pool"),
-        ("optional_text", 2, "scratch"),
-        ("optional_blob", 2, "scratch"),
-    ] {
-        explicit = explicit.replace(
-            &format!("row.{name}({column})"),
-            &format!("row.{name}_in({column}, &{provider})"),
-        );
-    }
     assert_eq!(out, native(&explicit));
 }
 

@@ -61,9 +61,10 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
     mut query = db.prepare("SELECT 'cover image', x'00ff'")?
     copies = alloc.budget(&alloc.system(), 4096)?
     if query.step()?:
-        title = query.text_in(0, &copies)?
-        image = query.blob_in(1, &copies)?
-        print(title, image.len())?
+        with use(&copies):
+            title = query.text(0)?
+            image = query.blob(1)?
+            print(title, image.len())?
     Ok(())
 ```
 ```output

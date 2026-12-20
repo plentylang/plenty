@@ -150,6 +150,38 @@ policy. The [migration](../proposals/scoped-allocators/migration.md) replaced
 temporary work, support explicit deep promotion and allow workspace reuse
 between batches. Observable cleanup runs before reclamation.
 
+### Scoped allocator API review
+
+Use ordinary operations inside `with use(&out):` whenever they preserve
+the same storage, failure and cleanup behavior. The follow-up review
+covered 20 allocator methods and 42 generic storage adapters. It removed
+nine public entries in addition to the initial 54.
+
+| Retired entry | Replacement |
+|---|---|
+| `Allocator.list` | Create the generator first. Collect it with `[item for item in source]` under the result provider. This preserves capture cleanup before partial-list cleanup on append failure. |
+| `Encoding.text_in`, `hex_text_in`, `base32_text_in`, `base32hex_text_in`, `base64_text_in`, `base64url_text_in` | Call `text` or the matching `*_text` function. For two providers, [encode bytes and convert the result separately](../design/stdlib/encoding.md#choose-codec-storage). Check application limits on logical lengths before allocating. |
+| SQLite `Statement.optional_text_in`, `optional_blob_in` | Use `optional_text` and `optional_blob`. NULL skips allocation. A refused copy leaves the current row available. |
+
+These entries retain a distinct contract or support a caller that cannot
+yet use ordinary operations alone. The table groups related names by module.
+
+| Retained entries | Why one selection is insufficient |
+|---|---|
+| `Allocator.block`, `share`, `box` | Request a raw block, retain a provider handle, or recover the original value after a refused box allocation. |
+| `empty_list`, `list_with_capacity`, `copy`, `sort_stable_by_key`, `sort_by_cached_key` | Shell and URL parsing request lists from a policy. Pools charge bookkeeping to their parent. Ranking separates heap, copies and merge space. Both sorts can select workspace independently of key callbacks. |
+| `slice`, `slice_bytes`, `bytes_with_capacity`, `decode_text`, `decode_text_lossy` | Selected byte operations use these adapters, including conversion to lists and lossy decoding from borrowed ranges. Codecs request exact capacities and validated text through generic storage. Hiding compiler-only dependencies requires internal call support. |
+| `join_text`, `replace_text`, `slice_text`, `concat_text` | Shell policies can separate the word list from its strings, or escaping from final assembly. |
+| `quote_text`, `join_text_stream` | Direct sizing avoids formatter allocations for quoting. Streaming join uses a growable byte buffer with its own refusal points. |
+| Encoding `custom_in` and the `encode_in`, `decode_in`, `text_in`, `from_text_in` families for `base64mime` and `pem` | Policies can separate alphabet and reverse table, compact and decoded data, or base64 and framing. The decoders translate errors back to original input offsets. |
+| URL `encode_bytes_in`, `decode_bytes_in`, `encode_in`, `decode_in`, `parse_in`, `to_string_in`, `query_pairs_in`, `query_text_in` | A policy can limit the exact post-escape length without duplicating validation. It can place pair lists, temporary buffers and component strings separately. |
+| SQLite `column_name_in`, `text_in`, `blob_in`, rows `collect_in` | The compiler routes selected native reads through the strict adapters. A reader can allocate its result list independently of decoded fields. |
+| KV `get_in`, `next_in` | Separate statement storage from the returned value or route keys and values separately while retaining a pending row on refusal. |
+| JSON `encoder_in`, `encode_in`, `encode_text_in`, `write_value_in` | Separate pending bytes, stack, final text and the writer's own allocations. |
+| Formatting `string_formatter_in`, `finish_in`, `ascii_string_in` | Generated formatting calls these helpers for scratch, escaping and final output. `Formatter.format_in` also selects field scratch independently of the destination. |
+| Collections `most_common_in`, `least_common_in` | A ranking policy can charge the cutoff heap, copied keys and sort workspace to different providers. |
+| Shell `split_in`, `quote_in` | Separate list and word providers, or temporary escaped text and final spelling. A reusable splitter would also need to clear partial words on failure. |
+
 ### Fixed table operations
 
 [Fixed tables](../design/stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
@@ -179,8 +211,8 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
 - **Boxes, lists and generator collection:** `Allocator.box` moves a value into
   a `Box[T]` backed by the selected allocator (returning the unchanged value in
   `BoxError[T].Allocation` on refusal; private `__allocator_box` intrinsic).
-  `Allocator.list` collects a generator into a selected list (consuming the
-  generator on failure; narrow exception in [std conventions](../design/stdlib/conventions.md#returning-moved-inputs)).
+  A [scoped comprehension](../design/stdlib/alloc.md#selected-boxes-and-collection)
+  consumes the generator and releases its captures on failure.
   Issue #994 fixed native allocator dispatch to reject unsupported contexts
   before reading descriptors (`tests/test_std_alloc_consumers.rs`).
 - **Dictionaries, sets and algebra:** `empty_dict`, `dict_with_capacity`,

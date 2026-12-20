@@ -125,6 +125,7 @@ letters and digits `2` through `7`, with padding. For a protocol requiring a
 different alphabet or no padding, build a validated encoding once and reuse it:
 
 ```plenty
+import std.alloc
 import std.bytes
 import std.encoding
 
@@ -132,7 +133,9 @@ def main() -> Result[(), IoError | AllocError | std.bytes.BytesError | std.encod
     data = std.bytes.from_text("hello")?
     print(std.encoding.base32_text(&data)?)?
     lower = std.encoding.custom("abcdefghijklmnopqrstuvwxyz234567", Nothing)?
-    text = lower.text(&data)?
+    out = std.alloc.budget(&std.alloc.system(), 4096)?
+    text = with use(&out):
+        lower.text(&data)?
     print(text, lower.from_text(&text)?.to_text()?)?
     print(std.encoding.base64mime_from_text("aG Vs\r\nbG8=")?.to_text()?)?
     Ok(())
@@ -143,18 +146,11 @@ nbswy3dp hello
 hello
 ```
 
-`base32hex` offers the alternate alphabet `0`–`9`, `A`–`V`. With either
-alphabet, use [scoped selection](../../design/stdlib/encoding-codecs.md#base32)
-to choose storage. For example, `std.encoding.base32_text_in(&out, &data)?`
-uses `out` for both the temporary bytes and the string. If you need bytes
-for a protocol, `std.encoding.base32_encode(&data)?` inside `with use(&out):` saves the
-string allocation.
-
-For a reusable alphabet, choose where to keep its tables with
-`std.encoding.custom_in(&tables, "abcdefghijklmnopqrstuvwxyz234567", Nothing)?`.
-Use `lower.text_in(&out, &data)?` to put temporary bytes and any string
-allocation in `out`. This lets you keep the tables across requests while
-choosing fresh storage for each response.
+`base32hex` offers the alternate alphabet `0`–`9`, `A`–`V`.
+The example builds the tables once, outside the response budget.
+Inside [`with use(&out):`](../../design/stdlib/encoding-codecs.md#base32),
+`lower.text` uses that budget for both the temporary bytes and the string.
+Use `lower.encode(&data)?` when the protocol needs only bytes.
 
 For email body transfer, `base64mime_text` wraps padded base64 at 76 columns using CRLF between
 lines. Only the MIME decoder skips ASCII space, tab, CR and LF; other invalid
@@ -162,12 +158,12 @@ characters, incorrect padding and nonzero trailing bits still fail. It does
 not parse MIME headers or append a final CRLF. Ordinary `base64_from_text`
 rejects all whitespace.
 
-Use `std.encoding.base64mime_from_text_in(&out, &body)?` to charge both
+Call `std.encoding.base64mime_from_text(&body)?` inside `with use(&out):` to charge both
 the whitespace-free copy and the decoded bytes to `out`. Budget for both
 buffers at once, even when the message contains no whitespace.
 
 For a PEM block, supply the label you expect. For example,
-`std.encoding.pem_from_text_in(&out, &pem, b"PUBLIC KEY")?` checks the
+`std.encoding.pem_from_text(&pem, b"PUBLIC KEY")?` checks the
 framing and decodes the body into bytes. Budget for the compact Base64
 body and the decoded bytes together. Use the
 [key import functions](../../design/stdlib/crypto-keys.md) to check the
