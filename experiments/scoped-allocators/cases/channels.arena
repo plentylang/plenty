@@ -1,0 +1,91 @@
+import std.alloc as alloc
+import std.bytes as binary
+import std.json as json
+import std.fmt as fmt
+import std.url as url
+
+pub class Channels:
+    buffers: alloc.Allocator
+
+    pub def bytes_with_capacity(self, count: i64) -> Result[binary.Bytes, AllocError]:
+        # Keep initially empty output buffers in the configured provider.
+        # Reserve scratch where the caller asks for it.
+        if count == 0:
+            return self.buffers.bytes_with_capacity(count)
+        binary.with_capacity(count)
+
+    pub def decode_text(self, value: &[u8]) -> Result[str, binary.BytesError]:
+        destination = current()
+        destination.decode_text(value)
+
+def render(channels: &Channels, tree: &json.Json, bounds: &json.Limits) -> Result[str, json.JsonError]:
+    json.encode_text_in(channels, tree, bounds)
+
+def document() -> Result[(), IoError | AllocError | json.JsonError]:
+    bounds = json.limits()
+    tree = json.parse_text("[123456789,987654321]", &bounds)?
+    workspace = trace("workspace", 0)?
+    channels = Channels(workspace.share())
+    out = trace("destination", 1)?
+    with use(&out):
+        print(render(&channels, &tree, &bounds).is_err())?
+    text = with use(&out):
+        render(&channels, &tree, &bounds)?
+    drop(channels)
+    drop(workspace)
+    print(text)?
+    drop(text)
+    drop(out)
+    print("baseline")?
+    Ok(())
+
+def formatted() -> Result[(), IoError | AllocError | fmt.FormatError]:
+    scratch = trace("scratch", 0)?
+    data = trace("data", 0)?
+    policy = Channels(data.share())
+    mut output = with use(&scratch):
+        fmt.string_formatter_in(&policy, 1024, 8)?
+    output.text("two independent roles for the same provider argument")?
+    dest = trace("result", 1)?
+    with use(&dest):
+        print(fmt.finish_in(&policy, &output).is_err())?
+    message = with use(&dest):
+        fmt.finish_in(&policy, &output)?
+    drop(output)
+    drop(policy)
+    drop(data)
+    drop(scratch)
+    print(message)?
+    drop(message)
+    drop(dest)
+    print("baseline")?
+    Ok(())
+
+def parsed_path() -> Result[(), IoError | AllocError | url.UrlError]:
+    data = trace("unused", 1)?
+    policy = Channels(data.share())
+    dest = trace("path", 1)?
+    source = trace("source", 0)?
+    input = with use(&source):
+        f"https://long-host-name.example.com/a-long-component?long_query_key=a-long-value{42}"?
+    with use(&dest):
+        print(url.parse_in(&policy, input, 256).is_err())?
+    parsed = with use(&dest):
+        url.parse_in(&policy, input, 256)?
+    path = parsed.path
+    drop(parsed)
+    drop(input)
+    drop(source)
+    drop(policy)
+    drop(data)
+    print(path)?
+    drop(path)
+    drop(dest)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | json.JsonError | fmt.FormatError | url.UrlError]:
+    document()?
+    formatted()?
+    parsed_path()?
+    Ok(())

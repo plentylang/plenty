@@ -84,7 +84,8 @@ fn sqlite_reserved_row_rolls_back_text_on_blob_refusal_then_retries() {
     let counts = Arc::new(Counts::default());
     let pool = Allocator::new(&Allocator::system(), Pool(counts.clone()))
         .unwrap_or_else(|_| panic!("bootstrap"));
-    let mut rows = Entries::new_in(&ROW_TYPE, pool).unwrap();
+    let mut rows = Entries::new_in(&ROW_TYPE, &pool).unwrap();
+    drop(pool);
     rows.try_reserve(7).unwrap();
     // SAFETY: private in-memory connection and live statement. The list's
     // exclusive initialization closure owns each field until rollback or

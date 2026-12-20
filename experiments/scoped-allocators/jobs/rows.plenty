@@ -1,0 +1,4 @@
+def job() -> Result[bool, AllocError | OverflowError[i64]]:
+    rows = [(i, i * 7) for i in range(512)]?
+    odd = [value + 1 for key, value in rows if key % 2 == 1]?
+    Ok(len(odd) == 256 and odd[0] == 8 and odd[255] == 3578)

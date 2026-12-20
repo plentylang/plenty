@@ -19,6 +19,15 @@ pub struct KeySetOperation {
     pub opcode: i64,
 }
 
+/// Preserve source operands and cleanup while selecting the native entry
+/// and descriptor. Codegen adapts the operands to that entry's ABI.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selected {
+    pub original: CollectionOp,
+    pub opcode: i64,
+    pub descriptor: Option<Ty>,
+}
+
 /// A print, representation or selected field whose formatting runs user methods: a
 /// top-level `print` argument's `display`, or the `debug` of a type inside
 /// the value. The runtime calls one generated adapter per hook through the
@@ -219,6 +228,7 @@ impl Query {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CollectionOp {
+    Selected(Arc<Selected>),
     /// Zeroed owner-local array storage; frontend construction fills every element.
     ArrayNew(Ty),
     Clist(crate::clist::ClistOp),
@@ -745,6 +755,16 @@ impl CollectionOp {
     pub fn signature(&self) -> (Vec<Ty>, Ty) {
         use CollectionOp::*;
         match self {
+            Selected(selected) => {
+                let (mut inputs, output) = selected.original.signature();
+                if matches!(selected.original, TextTryJoin(_)) {
+                    // Only the separator is a text view. The iterable has
+                    // already been checked and may itself be a whole string.
+                    inputs[0] = crate::frontend::text_view();
+                }
+                inputs.push(allocator_handle());
+                (inputs, output)
+            }
             ArrayNew(t) => (vec![], t.clone()),
             Clist(op) => op.signature(),
             Formatted(formatted) => {
@@ -1495,6 +1515,9 @@ impl CollectionOp {
     /// source position to report. Iteration reads stay in bounds by
     /// construction.
     pub fn traps(&self) -> bool {
+        if let Self::Selected(selected) = self {
+            return selected.original.traps();
+        }
         matches!(
             self,
             Self::Get(_)
@@ -1517,6 +1540,7 @@ impl CollectionOp {
 
     pub fn opcode(&self) -> i64 {
         match self {
+            Self::Selected(selected) => selected.opcode,
             Self::ArrayNew(_) => unreachable!("array construction is lowered inline"),
             Self::Clist(op) => op.opcode(),
             Self::Formatted(formatted) => formatted.operation.opcode(),

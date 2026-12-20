@@ -19,6 +19,36 @@ pub(crate) unsafe fn borrow_handle(a: u128) -> ManuallyDrop<Allocator> {
     ManuallyDrop::new(Allocator(NonNull::new(a as *mut ProviderHeader)))
 }
 
+thread_local! {
+    // Every installation has a paired restore, including worker entry.
+    // Avoid registering a thread destructor just to release the system root.
+    static SELECTION: std::cell::RefCell<ManuallyDrop<Allocator>> = const {
+        std::cell::RefCell::new(ManuallyDrop::new(Allocator::system()))
+    };
+}
+
+pub(crate) fn selection() -> Allocator {
+    SELECTION.with_borrow(|a| Allocator::clone(a))
+}
+
+fn swap_selection(other: &mut Allocator) {
+    SELECTION.with_borrow_mut(|current| std::mem::swap(other, current));
+}
+
+// A suspended generator can lend its retained selection for a resume.
+// Never borrow the thread-local slot across a callback or a destructor.
+pub(crate) fn under_selection<R>(selected: &mut Allocator, work: impl FnOnce() -> R) -> R {
+    struct Restore<'a>(&'a mut Allocator);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            swap_selection(self.0);
+        }
+    }
+    swap_selection(selected);
+    let _guard = Restore(selected);
+    work()
+}
+
 #[inline(always)]
 pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u128 {
     let into_handle = |allocator: Allocator| {
@@ -30,6 +60,22 @@ pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u1
     // temporary only borrows that reference except for the explicit release.
     let handle = unsafe { borrow_handle(a) };
     match op {
+        // A nested selection moves the previous owner into its guard.
+        // The entire call therefore fits inside the lifetime of this handle.
+        ALLOCATOR_READ => SELECTION.with_borrow(|a| a.0.map_or(0, |p| p.as_ptr() as u128)),
+        ALLOCATOR_ENTER => {
+            let mut active = Allocator::clone(&handle);
+            swap_selection(&mut active);
+            into_handle(active)
+        }
+        ALLOCATOR_RESTORE => {
+            // The private guard gives back exactly the handle taken on
+            // entry. Restore first in case the last release runs user code.
+            let mut previous = ManuallyDrop::into_inner(handle);
+            swap_selection(&mut previous);
+            drop(previous);
+            0
+        }
         ALLOCATOR_SYSTEM => into_handle(Allocator::system()),
         ALLOCATOR_SHARE => into_handle(Allocator::clone(&handle)),
         ALLOCATOR_RELEASE => {
@@ -65,6 +111,22 @@ pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u1
     }
 }
 
+pub(crate) unsafe fn scratch(parent: u128, size: i64, flags: u128) -> u128 {
+    // SAFETY: the compiler limits bulk to a closed, isolated scratch body.
+    let parent = unsafe { borrow_handle(parent) };
+    let bulk = flags & 1 != 0;
+    if flags & 2 != 0 {
+        // SAFETY: only lexical workspace lowering emits this flag,
+        // after the preceding isolated batch has finished dropping.
+        unsafe { parent.restart(bulk) };
+        return 0;
+    }
+    match unsafe { Allocator::scratch(&parent, size, bulk) } {
+        Ok(arena) => ManuallyDrop::new(arena).0.unwrap().as_ptr() as u128,
+        Err(error) => (1 + 2 * error as u128) << 64,
+    }
+}
+
 /// `array[u64, 3]` is three packed words plus eight bytes of inline tail
 /// padding. Only std.alloc owns these arrays; ordinary code cannot obtain or
 /// construct the enclosing ByteBlock's private field. Copying these words is
@@ -73,7 +135,9 @@ pub(super) unsafe fn read_block(storage: u128) -> ManuallyDrop<Block> {
     let words = storage as *const u64;
     unsafe {
         ManuallyDrop::new(Block {
-            backing: NonNull::new(words.read() as *mut Backing).expect("live block backing"),
+            backing: Lease::Retained(
+                NonNull::new(words.read() as *mut Backing).expect("live block backing"),
+            ),
             data: NonNull::new(words.add(1).read() as *mut u8).expect("live block data"),
             len: words.add(2).read() as usize,
         })
@@ -84,7 +148,13 @@ pub(super) unsafe fn write_block(storage: u128, block: Block) -> u128 {
     let block = ManuallyDrop::new(block);
     let words = storage as *mut u64;
     unsafe {
-        words.write(block.backing.as_ptr() as u64);
+        words.write(
+            block
+                .backing
+                .owner()
+                .expect("public block owns its backing")
+                .as_ptr() as u64,
+        );
         words.add(1).write(block.data.as_ptr() as u64);
         words.add(2).write(block.len as u64);
         words.add(3).write(0);
@@ -204,6 +274,74 @@ mod tests {
     }
     fn storage(words: &mut [u64; 4]) -> u128 {
         words.as_mut_ptr() as u128
+    }
+
+    #[test]
+    fn readonly_calls_borrow_one_selection_across_nested_scopes() {
+        let counts = Arc::new(Counts::default());
+        let outer = provider(&counts, None);
+        let mut inner = provider(&counts, None);
+        let nested = handle(&inner);
+        // SAFETY: the two owners stay live, the runtime receives only
+        // their borrowed bits, and each save is consumed once in order.
+        unsafe {
+            let op = |code, arg| operation(code, arg, 0, std::ptr::null());
+            let read = || op(ALLOCATOR_READ, 0);
+            let refs = || outer.0.unwrap().as_ref().refs.load(Ordering::Relaxed);
+            let root = op(ALLOCATOR_ENTER, handle(&outer));
+            assert_eq!(root, 0);
+            assert_eq!(refs(), 2);
+            for _ in 0..4 {
+                assert_eq!(read(), handle(&outer));
+                assert_eq!(under_selection(&mut inner, read), nested);
+                assert_eq!(read(), handle(&outer));
+            }
+            let saved = op(ALLOCATOR_ENTER, 0);
+            assert_eq!(read(), 0);
+            assert_eq!(saved, handle(&outer));
+            op(ALLOCATOR_RESTORE, saved);
+            assert_eq!(read(), handle(&outer));
+            assert_eq!(refs(), 2);
+            op(ALLOCATOR_RESTORE, root);
+            assert_eq!(read(), 0);
+            assert_eq!(refs(), 1);
+        }
+    }
+
+    #[test]
+    fn scoped_thread_handoff_releases_the_handle_on_start_failure_and_join() {
+        use crate::threads::{fail_after, plenty_scoped_start, plenty_thread_join};
+        use std::ffi::c_void;
+        unsafe extern "C" fn report(storage: *mut c_void) -> *mut c_void {
+            // SAFETY: the worker owns the result slot until join.
+            unsafe { storage.cast::<u128>().add(1).write(handle(&selection())) };
+            std::ptr::null_mut()
+        }
+
+        let counts = Arc::new(Counts::default());
+        let mut owner = provider(&counts, None);
+        let expected = handle(&owner);
+        let mut task = [0u128, 0, 42];
+        let storage = task.as_mut_ptr().cast();
+        under_selection(&mut owner, || {
+            // SAFETY: the two runtime words precede the reserved result
+            // slot. The task stays pinned until its only join.
+            unsafe {
+                fail_after(Some(0));
+                let status = plenty_scoped_start(storage, report);
+                fail_after(None);
+                assert_ne!(status, 0);
+                assert_eq!(plenty_scoped_start(storage, report), 0);
+                plenty_thread_join(storage);
+            }
+        });
+        assert_eq!(task[1], expected);
+        assert_eq!(task[2], 42);
+        drop(owner);
+        assert_eq!(
+            *counts.dropped_on.lock().unwrap(),
+            Some(thread::current().id())
+        );
     }
 
     #[test]

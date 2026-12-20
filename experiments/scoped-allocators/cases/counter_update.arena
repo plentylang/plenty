@@ -1,0 +1,37 @@
+from std.collections import Counter
+
+def update(counts: &mut Counter[str], keys: &[str]) -> Result[(), AllocError | OverflowError[i64]]:
+    counts.update(keys)
+
+def attempt(at: i64) -> Result[(), IoError | AllocError]:
+    names = trace("names", 0)?
+    input = trace("input", 0)?
+    mut keys = with use(&input):
+        list[str]()?
+    with use(&names):
+        keys.append(f"counter key {7}"?)?
+    keys.extend(["counter key 7", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]?)?
+    table = trace("table", at)?
+    mut counts = with use(&table):
+        Counter[str]()?
+    scratch = trace("scratch", 0)?
+    result = with use(&scratch):
+        update(&mut counts, &keys)
+    drop(scratch)
+    applied = counts.total().unwrap()
+    print(result.is_ok(), counts.len(), applied)?
+    if result.is_err():
+        counts.update(&keys[applied:]).unwrap()
+    drop(keys)
+    drop(input)
+    print(counts.len(), counts.total().unwrap(), counts.count(&"counter key 7"))?
+    drop(counts)
+    drop(table)
+    drop(names)
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(3, 12):
+        attempt(at)?
+        print("baseline")?
+    Ok(())

@@ -1,0 +1,8 @@
+{"case": "ordinary", "lists": 1, "release_collection_content": 513, "release_next": 1536, "plenty_release": 2}
+{"case": "bump", "lists": 1, "release_collection_content": 513, "release_next": 1536, "plenty_release": 2}
+{"case": "retained", "lists": 1, "release_collection_content": 513, "release_next": 1536, "plenty_release": 2}
+{"case": "bulk", "lists": 1, "release_collection_content": 0, "release_next": 0, "plenty_release": 2}
+{"case": "ordinary", "lists": 8, "release_collection_content": 4104, "release_next": 12288, "plenty_release": 16}
+{"case": "bump", "lists": 8, "release_collection_content": 4104, "release_next": 12288, "plenty_release": 16}
+{"case": "retained", "lists": 8, "release_collection_content": 4104, "release_next": 12288, "plenty_release": 16}
+{"case": "bulk", "lists": 8, "release_collection_content": 0, "release_next": 0, "plenty_release": 16}

@@ -1,0 +1,21 @@
+import std.url as url
+
+def parse(text: &strview) -> Result[url.Url, url.UrlError]:
+    url.parse(text, 256)
+
+def through_helper(text: &strview) -> Result[url.Url, url.UrlError]:
+    parse(text)
+
+def main() -> Result[(), AllocError | IoError | url.UrlError]:
+    text = "https://long-host-name.example.com/a-long-component?long_query_key=a-long-value"
+    a = trace("parse", 0)?
+    parsed = with use(&a):
+        through_helper(text)?
+    print(parsed.path)?
+    drop(parsed)
+    drop(a)
+    b = trace("deny", 1)?
+    with use(&b):
+        print(through_helper(text).is_err())?
+    drop(b)
+    Ok(())

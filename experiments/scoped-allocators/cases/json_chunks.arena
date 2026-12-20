@@ -1,0 +1,63 @@
+import std.alloc as alloc
+import std.json as json
+
+pub def read(workspace: &alloc.Allocator, keys: &alloc.Allocator, values: &alloc.Allocator) -> Result[(json.Event, json.Event, json.Event, i64), json.JsonError]:
+    mut source = with use(workspace):
+        json.decoder(&json.limits())?
+    with use(keys):
+        source.feed(b"[{\"a long partial \\u03")?
+        drop(source.next()?)
+        drop(source.next()?)
+        drop(source.next()?)
+    with use(values):
+        source.feed(b"c0 name\": \"a long partial ")?
+    first = with use(keys):
+        source.next()?
+    drop(source.next()?)
+    source.feed(b"value\"}, 123456789012345678901234567890]")?
+    source.finish()
+    second = with use(values):
+        source.next()?
+    drop(source.next()?)
+    third = source.next()?
+    drop(source.next()?)
+    drop(source.next()?)
+    Ok((first, second, third, source.offset()))
+
+def attempt(w: i64, k: i64, v: i64, n: i64) -> Result[(), IoError | AllocError]:
+    workspace = trace("workspace", w)?
+    keys = trace("keys", k)?
+    values = trace("values", v)?
+    numbers = trace("numbers", n)?
+    result = with use(&numbers):
+        read(&workspace, &keys, &values)
+    drop(workspace)
+    match result:
+        case Ok(row):
+            (first, second, third, offset) = row
+            drop(row)
+            print(first)?
+            drop(first)
+            drop(keys)
+            print(second)?
+            drop(second)
+            drop(values)
+            print(third, offset)?
+            drop(third)
+            drop(numbers)
+        case Err(error):
+            drop(keys)
+            drop(values)
+            drop(numbers)
+            print(error)?
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 9):
+        attempt(at, 0, 0, 0)?
+    attempt(0, 1, 0, 0)?
+    attempt(0, 0, 1, 0)?
+    attempt(0, 0, 0, 1)?
+    attempt(0, 0, 0, 0)?
+    Ok(())

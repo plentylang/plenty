@@ -1,0 +1,21 @@
+def generate(n: i64) -> Result[list[i64], AllocError]:
+    if n == 0:
+        return [n]
+    m = unchecked:
+        n - 1
+    generate(m)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    x = with use(&a):
+        generate(8)?
+    y = with use(&b):
+        generate(8)?
+    print(x, y)?
+    drop(x)
+    drop(a)
+    drop(y)
+    drop(b)
+    print("baseline")?
+    Ok(())

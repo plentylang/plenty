@@ -1,0 +1,45 @@
+class Row:
+    count: i64
+
+class Summary:
+    counts: list[i64]
+    names: set[str]
+    label: str
+    pair: (i64, i64)
+
+def build(table: &dict[str, i64], extra: &set[str], space: i64) -> Result[Summary, AllocError | IoError]:
+    with scratch(space)?:
+        counts = table.values_snapshot()?
+        names = table.keys().union(extra)?
+        data = encode_utf8("maple, oak and lime")?
+        label = decode_utf8(data)?
+        mut rows = clist[Row].with_capacity(0)?
+        rows.reserve(1)?
+        rows.append(Row(counts[0])).unwrap()
+        owner = Shared(counts[1])?
+        summary = Summary(counts, names, label, (rows[0].count, *owner))
+        return promote(Ok(summary))?
+
+def attempt(at: i64, space: i64) -> Result[(), IoError | AllocError]:
+    table = {"maple": 11, "oak": 22}?
+    extra = {"oak", "lime"}?
+    parent = trace("parent", at)?
+    result = with use(&parent):
+        build(&table, &extra, space)
+    print("outside")?
+    match result:
+        case Ok(report):
+            print(report.counts, len(report.names), "lime" in report.names, report.label, report.pair)?
+            drop(report)
+        case Err(cause):
+            print("baseline parent")?
+            print(cause)?
+    drop(parent)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(12):
+        attempt(at, 4096)?
+    attempt(0, 512)?
+    Ok(())

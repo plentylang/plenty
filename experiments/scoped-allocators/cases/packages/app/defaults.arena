@@ -1,0 +1,24 @@
+import helper
+
+def make(n: i64) -> Result[list[i64], AllocError]:
+    [999]
+
+def main() -> Result[(), IoError | AllocError]:
+    base = helper.Batch()?
+    a = trace("package", 0)?
+    rows = with use(&a):
+        group = helper.Batch()?
+        print(group.initial)?
+        group.collect[i64](item=5)?
+    print(rows)?
+    drop(rows)
+    drop(a)
+    print("baseline")?
+    previous = [8]?
+    empty = trace("skipped", 1)?
+    direct = with use(&empty):
+        base.collect(previous=previous, item=9)?
+    drop(empty)
+    print(direct)?
+    print("baseline")?
+    Ok(())

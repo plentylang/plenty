@@ -24,11 +24,28 @@ unsafe fn append(owner: &OwnedValue<'_>, bytes: &[u8]) -> Result<(), Error> {
 }
 
 unsafe fn copy(bytes: &[u8], ty: &'static Type) -> Result<u128, Error> {
-    unsafe {
-        let owner = new(ty, bytes.len())?;
-        append(&owner, bytes)?;
-        Ok(owner.into_value())
+    unsafe { copy_in(&[bytes], ty, super::CopyDestination::Ordinary) }
+}
+
+pub(super) unsafe fn copy_in(
+    parts: &[&[u8]],
+    ty: &'static Type,
+    dest: super::CopyDestination<'_>,
+) -> Result<u128, Error> {
+    let len = parts
+        .iter()
+        .try_fold(0usize, |n, part| n.checked_add(part.len()))
+        .ok_or(AllocError::CapacityOverflow)?;
+    let owner = OwnedValue {
+        value: dest.collection(ty, len)? as u128,
+        ty,
+    };
+    for part in parts {
+        // SAFETY: the descriptor is the result's list[u8] and the fresh
+        // owner guards partial construction if a grant is refused.
+        unsafe { append(&owner, part)? };
     }
+    Ok(owner.into_value())
 }
 
 fn contiguous(list: &Collection) -> Result<Vec<u8>, Error> {

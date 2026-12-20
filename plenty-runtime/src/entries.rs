@@ -234,8 +234,9 @@ struct SelectedState {
 /// global Box. Legacy collections carry only an optional pointer to this state.
 struct Selected(NonNull<SelectedState>);
 impl Selected {
-    fn new(allocator: allocator::Allocator) -> Result<Self, memory::AllocError> {
-        let mut backing = allocator.allocate(Layout::new::<SelectedState>())?;
+    fn new(allocator: &allocator::Allocator) -> Result<Self, memory::AllocError> {
+        // SAFETY: the state is written in full below before publication.
+        let mut backing = unsafe { allocator.for_overwrite(Layout::new::<SelectedState>())? };
         // SAFETY: the block provides the complete aligned layout. State owns
         // its backing until Drop moves that block out before freeing the state.
         unsafe {
@@ -243,7 +244,9 @@ impl Selected {
             state.write(SelectedState {
                 value: SelectedStorage {
                     block: None,
-                    allocator,
+                    // The private scratch region outlives its own row state.
+                    // Ordinary collections retain their growth allocator.
+                    allocator: allocator.for_rows(),
                 },
                 backing: ManuallyDrop::new(backing),
             });
@@ -266,6 +269,10 @@ impl DerefMut for Selected {
 }
 impl Drop for Selected {
     fn drop(&mut self) {
+        if self.allocator.bulk() {
+            // Neither the ranges nor the borrowed growth handle owns a share.
+            return;
+        }
         // SAFETY: move backing out first so it outlives field cleanup, including
         // if a Rust provider panics. Release data and handle before state storage.
         unsafe {
@@ -361,7 +368,7 @@ impl Entries {
     }
     pub(crate) fn new_in(
         key: &'static Type,
-        allocator: allocator::Allocator,
+        allocator: &allocator::Allocator,
     ) -> Result<Self, memory::AllocError> {
         let mut entries = Self::new(key, None);
         entries.selected = Some(Selected::new(allocator)?);
@@ -389,7 +396,7 @@ impl Entries {
         allocator::Allocator::backing_layout(
             Layout::array::<u128>(words).map_err(|_| memory::AllocError::CapacityOverflow)?,
         )?;
-        entries.selected = Some(Selected::new(allocator.clone())?);
+        entries.selected = Some(Selected::new(allocator)?);
         entries.order = RowOrder::Linked(Order::new(true));
         Ok(entries)
     }
@@ -476,6 +483,15 @@ impl Entries {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// A mutation can reuse the extraction row of a dense list. Check bytes
+    /// directly to avoid dividing by the row size on every append. Every row
+    /// occupies at least one byte, so this also proves the logical Entry limit
+    /// checked by Collection::try_reserve. Large buffers take the exact check.
+    pub(crate) fn spare_dense_row(&self) -> bool {
+        debug_assert!(self.order.is_none() && self.value.is_none());
+        self.data.len < isize::MAX as usize / size_of::<Entry>()
+            && (self.removed || self.stride <= self.data.capacity - self.data.len)
+    }
     pub fn capacity(&self) -> usize {
         if self.bits().is_some() {
             return enum_bits::cardinality(self.key);
@@ -494,6 +510,12 @@ impl Entries {
     }
     pub fn row_bytes(&self) -> usize {
         self.stride
+    }
+    /// A shared borrow of the initialized dense rows of a list[u8].
+    pub(crate) fn byte_rows(&self) -> &[u8] {
+        debug_assert!(self.order.is_none() && self.row_bytes() == 1);
+        // A popped row can remain just past the live prefix.
+        &self.data[..self.len()]
     }
     pub fn get(&self, index: usize) -> Entry {
         if let Some(bits) = self.bits() {
@@ -744,7 +766,9 @@ impl Entries {
             if layout.size() <= self.data.capacity {
                 return Ok(());
             }
-            let mut block = selected.allocator.allocate(layout)?;
+            // SAFETY: only the copied live prefix is readable. Appends
+            // initialize each additional row before advancing the length.
+            let mut block = unsafe { selected.allocator.for_overwrite(layout)? };
             // SAFETY: the new block is aligned, sufficiently large and disjoint.
             // This moves bytes, including padding, without interpreting them.
             let data = unsafe { block.as_mut_ptr() };
@@ -772,12 +796,19 @@ impl Entries {
     /// On success, `init` must have written a complete element in the list's
     /// representation, using only this row's bytes. On error or unwind it
     /// must have released any owners it initialized. It must not retain the
-    /// pointer or mutate the list by another path.
+    /// pointer or mutate the list by another path. The destination may be
+    /// uninitialized, so write each field before reading it.
     pub(crate) unsafe fn init_reserved_row<E>(
         &mut self,
         init: impl FnOnce(*mut u8, Option<&allocator::Allocator>) -> Result<(), E>,
     ) -> Result<(), E> {
-        let row = self.begin_reserved();
+        // A packed scalar or a single value word fills its exact stride.
+        // Larger rows may have padding around the inline payload.
+        let row = if self.stride <= size_of::<u128>() {
+            self.prepare_reserved()
+        } else {
+            self.begin_reserved()
+        };
         init(row.cast(), self.allocator())?;
         // SAFETY: the initializer transferred one complete value.
         unsafe { self.publish_reserved() };
@@ -787,19 +818,24 @@ impl Entries {
     /// Discard extracted scratch, then initialize the unpublished row,
     /// including padding: the published byte prefix must be initialized.
     pub(super) fn begin_reserved(&mut self) -> *mut u128 {
-        assert!(self.order.is_none() && self.value.is_none());
-        self.data.truncate(self.len() * self.stride);
-        self.removed = false;
-        let row = self.reserved_address();
+        let row = self.prepare_reserved();
         unsafe { row.cast::<u8>().write_bytes(0, self.stride) };
         row
+    }
+
+    fn prepare_reserved(&mut self) -> *mut u128 {
+        if self.removed {
+            self.data.len -= self.stride;
+            self.removed = false;
+        }
+        self.reserved_address()
     }
 
     /// Address only while the compiler holds the exclusive list loan and
     /// performs no operation on it other than staged writes and publication.
     pub(super) fn reserved_address(&self) -> *mut u128 {
         assert!(self.order.is_none() && self.value.is_none() && !self.removed);
-        assert!(self.len() < self.capacity());
+        assert!(self.stride <= self.data.capacity - self.data.len);
         unsafe { self.data.base().add(self.data.len).cast() }
     }
     /// # Safety
@@ -850,12 +886,31 @@ impl Entries {
         let index = self.vacant();
         if let Some(order) = self.order.linked_mut() {
             order.push();
-            if index == self.data.len() / self.stride {
-                self.data.resize(self.data.len() + self.stride, 0);
-            }
         } else {
             self.data.truncate(index * self.stride);
             self.removed = false;
+        }
+        // Every hash row has at least two words, including the unused
+        // value slot of a set. At exactly two there is no inline payload
+        // to relocate or padding to clear. Initialize both before exposing
+        // the new byte prefix, including when reusing a vacant row.
+        if self.stride == size_of::<[u128; 2]>() {
+            let start = index * self.stride;
+            let end = start + self.stride;
+            assert!(start <= self.data.len && end <= self.data.capacity);
+            let value = if self.value.is_some() { entry.value } else { 0 };
+            // SAFETY: hash rows are word-aligned, reserved and vacant.
+            unsafe {
+                self.data
+                    .base()
+                    .add(start)
+                    .cast::<[u128; 2]>()
+                    .write([entry.key, value]);
+            }
+            self.data.len = self.data.len.max(end);
+            return;
+        }
+        if index == self.data.len() / self.stride {
             self.data.resize(self.data.len() + self.stride, 0);
         }
         unsafe {

@@ -1,0 +1,12 @@
+graph-version = 1
+
+[[package]]
+identity = ""
+root = "app"
+dependencies = { helper = "independent" }
+
+[[package]]
+identity = "independent"
+root = "helper"
+library = "helper/lib.plenty"
+dependencies = {}

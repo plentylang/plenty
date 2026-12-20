@@ -1,0 +1,34 @@
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+@serial
+class Picture:
+    name: str
+    photo: Bytes
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = with use(spare(4, 0)?):
+        sql.memory(65536)?
+    query = "SELECT 'long text 1' AS name, x'ff' AS photo UNION ALL SELECT 'long text 2', x'80'"
+    reader = with use(spare(5, 0)?):
+        rows.reader[Picture](db.prepare(query)?)
+    a = spare(1, 0)?
+    batch = with use(&a):
+        reader.collect().unwrap()
+    print(len(batch), batch[0].name, batch[0].photo[0])?
+    drop(batch)
+    drop(a)
+    mut retry = rows.reader[Picture](db.prepare(query)?)
+    b = spare(2, 6)?
+    mut out: list[Picture] = with use(&b):
+        []?
+    c = spare(3, 1)?
+    with use(&c):
+        print(retry.collect_into(&mut out).is_err(), len(out))?
+        retry.collect_into(&mut out).unwrap()
+    drop(c)
+    print(len(out), out[0].name, out[1].photo[0])?
+    drop(out)
+    drop(b)
+    Ok(())

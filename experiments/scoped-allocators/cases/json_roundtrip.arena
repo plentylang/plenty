@@ -1,0 +1,33 @@
+import std.alloc as alloc
+import std.json as json
+
+def normalize(text: &strview, scratch: &alloc.Allocator) -> Result[str, json.JsonError]:
+    bounds = json.limits()
+    tree = with use(scratch):
+        json.parse_text(text, &bounds)?
+    json.encode_text(&tree, &bounds)
+
+def attempt(parse_at: i64, encode_at: i64) -> Result[(), IoError | AllocError]:
+    scratch = trace("scratch", parse_at)?
+    output = trace("output", encode_at)?
+    result = with use(&output):
+        normalize("{\"chosen long key\": [123, true, \"retained label sample\"]}", &scratch)
+    drop(scratch)
+    match result:
+        case Ok(text):
+            print(text)?
+            drop(text)
+            drop(output)
+        case Err(error):
+            drop(output)
+            print(error)?
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 30):
+        attempt(at, 0)?
+    for at in range(1, 9):
+        attempt(0, at)?
+    attempt(0, 0)?
+    Ok(())

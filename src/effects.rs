@@ -150,6 +150,7 @@ impl CollectionOp {
     pub fn effect(&self) -> Effect {
         use CollectionOp::*;
         match self {
+            Selected(selected) => selected.original.effect(),
             Filesystem(op) => op.effect(),
             Stream(op) => op.effect(),
             Formatted(formatted) => formatted.operation.effect(),

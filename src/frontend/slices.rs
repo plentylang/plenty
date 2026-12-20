@@ -114,23 +114,25 @@ impl Lower<'_> {
         let alloc = crate::sum::alloc_error;
         if self.is_text_view(base) {
             let (_, loan) = self.view_argument(base, false, true, ops)?;
-            let reads = if bounds.start.is_none() && bounds.stop.is_none() && bounds.step.is_none()
-            {
-                ops.push(Op::Collection(CollectionOp::TextView(
-                    crate::text::TextViewOp::Copy,
-                )));
-                vec![]
-            } else {
-                let reads = self.slice_operands(bounds, ops)?;
-                self.mark(&e.at, ops);
-                ops.push(Op::Collection(crate::text::TextViewOp::apply(
-                    CollectionOp::TextSlice,
-                )));
-                reads
-            };
+            let output = crate::sum::result(Ty::Str, alloc());
+            let (operation, reads) =
+                if bounds.start.is_none() && bounds.stop.is_none() && bounds.step.is_none() {
+                    (
+                        CollectionOp::TextView(crate::text::TextViewOp::Copy),
+                        vec![],
+                    )
+                } else {
+                    let reads = self.slice_operands(bounds, ops)?;
+                    self.mark(&e.at, ops);
+                    (
+                        crate::text::TextViewOp::apply(CollectionOp::TextSlice),
+                        reads,
+                    )
+                };
+            self.emit_factory(operation, &output, &e.at, ops)?;
             Self::end_reads(reads, ops);
             Self::end_reads(vec![loan], ops);
-            return Ok(crate::sum::result(Ty::Str, alloc()));
+            return Ok(output);
         }
         if let Some(ref view @ Ty::View(ref element, _)) = self.list_view_type(base) {
             return self.view_slice(e, base, bounds, view, element, ops);
@@ -141,12 +143,11 @@ impl Lower<'_> {
             let (_, loan) = self.borrow(base, false, ops)?;
             let reads = self.slice_operands(bounds, ops)?;
             self.mark(&e.at, ops);
-            ops.push(Op::Collection(CollectionOp::Clist(ClistOp::Slice(
-                ty.clone(),
-            ))));
+            let output = crate::sum::result(ty.clone(), alloc());
+            self.emit_factory(CollectionOp::Clist(ClistOp::Slice(ty)), &output, &e.at, ops)?;
             Self::end_reads(reads, ops);
             Self::end_reads(vec![loan], ops);
-            return Ok(crate::sum::result(ty, alloc()));
+            return Ok(output);
         }
         if self
             .place_type(base)
@@ -208,13 +209,13 @@ impl Lower<'_> {
         let reads = self.slice_operands(bounds, ops)?;
         self.mark(&e.at, ops);
         let output = operation.signature().1;
-        ops.push(Op::Collection(operation));
+        self.emit_factory(operation, &output, &e.at, ops)?;
         Self::end_reads(reads, ops);
         Self::end_reads(loans, ops);
         if let Some(class) = byte_buffers::byte_buffer(&result) {
             return self.wrap_bytes_slice(&class, output, &e.at, ops);
         }
-        Ok(crate::sum::result(result, alloc()))
+        Ok(output)
     }
 
     /// Construct the public Bytes in its declaring module; its storage field is private.
@@ -234,10 +235,29 @@ impl Lower<'_> {
             .expect("a rewrapped slice result"))
     }
 
-    /// `v[a:b]?` of a list view: an owned list of copies of the elements
-    /// `&v[a:b]` selects, as `list(&v[a:b])?` (issue #866). A byte view's
-    /// owner may be a list or a `Bytes` buffer, so neither result follows
-    /// from its type; it is written as `list(...)` or `Bytes` `extend`.
+    /// A byte view can borrow either a list or a Bytes buffer. Selecting a
+    /// different destination allocator does not resolve that ambiguity.
+    pub(super) fn check_view_slice(
+        at: &Token,
+        bounds: &SliceBounds,
+        view: &Ty,
+        element: &Ty,
+    ) -> Result<()> {
+        if let Some(step) = &bounds.step {
+            return Err(step.at.error(
+                "a slice view selects adjacent elements, so its copying slice takes no step; copy every k-th element from the owner with `xs[a:b:k]?`",
+            ));
+        }
+        if *element == Ty::U8 {
+            return Err(at.error(format!(
+                "a copying slice of {view} could be a `list[u8]` or a `Bytes` buffer; write `list(&v[a:b])?` for a list, or `extend` an empty `Bytes` with `&v[a:b]`"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `v[a:b]?` of a list view copies the elements of `&v[a:b]`, as
+    /// `list(&v[a:b])?` would (issue #866).
     fn view_slice(
         &mut self,
         e: &Expr,
@@ -247,16 +267,7 @@ impl Lower<'_> {
         element: &Ty,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
-        if let Some(step) = &bounds.step {
-            return Err(step.at.error(
-                "a slice view selects adjacent elements, so its copying slice takes no step; copy every k-th element from the owner with `xs[a:b:k]?`",
-            ));
-        }
-        if *element == Ty::U8 {
-            return Err(e.at.error(format!(
-                "a copying slice of {view} could be a `list[u8]` or a `Bytes` buffer; write `list(&v[a:b])?` for a list, or `extend` an empty `Bytes` with `&v[a:b]`"
-            )));
-        }
+        Self::check_view_slice(&e.at, bounds, view, element)?;
         let selected = Expr {
             at: e.at.clone(),
             kind: Expression::Unary(

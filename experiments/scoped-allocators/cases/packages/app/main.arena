@@ -1,0 +1,15 @@
+import helper
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("package", 0)?
+    rows = with use(&a):
+        helper.report(42)?
+    print(rows)?
+    drop(rows)
+    drop(a)
+    b = trace("budget", 2)?
+    with use(&b):
+        print(helper.report(3).is_err())?
+    drop(b)
+    print(helper.report(5)?)?
+    Ok(())

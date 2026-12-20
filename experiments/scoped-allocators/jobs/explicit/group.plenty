@@ -1,0 +1,8 @@
+import std.alloc as alloc
+
+def direct(storage: &alloc.Allocator) -> Result[bool, AllocError | OverflowError[i64]]:
+    with use(storage):
+        mut totals = dict[i64, i64]()?
+        for value in range(512):
+            *totals.get_or_insert(value % 64, 0)? += value
+        Ok(len(totals) == 64 and totals[0] == 1792 and totals[63] == 2296)

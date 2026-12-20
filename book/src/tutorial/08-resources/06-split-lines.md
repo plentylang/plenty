@@ -19,20 +19,19 @@ def main() -> Result[(), AllocError | IoError]:
 []
 ```
 
-When a caller supplies an output allocator, use
-[`splitlines_text`](../../design/stdlib/alloc.md#split-text-into-lines) instead.
-For example, a reader can preserve the original line endings in the caller's
-storage without first building an ordinary list:
+Choose [storage for the list and its lines](../../design/stdlib/alloc.md#split-text-into-lines)
+at the call site. The helper can use the usual string method.
 
 ```plenty
 import std.alloc as alloc
 
-def read_lines(out: &alloc.Allocator, text: &strview) -> Result[list[str], AllocError]:
-    out.splitlines_text(text, keepends=True)
+def read_lines(text: &strview) -> Result[list[str], AllocError]:
+    text.splitlines(True)
 
 def main() -> Result[(), AllocError | IoError]:
     out = alloc.system()
-    print(read_lines(&out, "first\r\nlast\n")?)?
+    with use(&out):
+        print(read_lines("first\r\nlast\n")?)?
     Ok(())
 ```
 ```output

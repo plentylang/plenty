@@ -1,0 +1,43 @@
+import std.alloc as alloc
+from std.collections import Counter
+import std.url as url
+import std.json as json
+
+def report(text: &strview, counts: &Counter[i64], tree: &json.Json, bounds: &json.Limits) -> Result[bool, AllocError | json.JsonError | url.UrlError]:
+    parsed = url.parse(text, 256)?
+    ranked = counts.most_common(20)?
+    encoded = json.encode_text(tree, bounds)?
+    best = len(ranked) == 20 and ranked[0] == (39, 39) and ranked[19] == (20, 20)
+    correct = parsed.path == "/a-long-component" and best and encoded == "[123456789,987654321]"
+    Ok(correct)
+
+def main() -> Result[(), IoError | AllocError | json.JsonError | url.UrlError]:
+    text = "https://long-host-name.example.com/a-long-component?long_query_key=a-long-value"
+    mut counts = Counter[i64]()?
+    for i in range(40):
+        counts.add(i, i).unwrap()
+    bounds = json.limits()
+    tree = json.parse_text("[123456789,987654321]", &bounds)?
+    for at in range(1, 19):
+        provider = trace("report", at)?
+        result = with use(&provider):
+            report(text, &counts, &tree, &bounds)
+        drop(provider)
+        match result:
+            case Ok(matched):
+                print(matched)?
+            case Err(cause):
+                print(cause)?
+        print("baseline")?
+    root = alloc.system()
+    small = alloc.budget(&root, 2279)?
+    exact = alloc.budget(&root, 2280)?
+    for i in range(2):
+        refused = with use(&small):
+            report(text, &counts, &tree, &bounds)
+        matched = with use(&exact):
+            report(text, &counts, &tree, &bounds)?
+        print("budget", refused.is_err(), matched)?
+    drop(small)
+    drop(exact)
+    Ok(())

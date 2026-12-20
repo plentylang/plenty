@@ -150,7 +150,7 @@ capacity):
 - **SQLite [`Statement.text_in`](sqlite.md) in checked decoders:** Always permitted when only the system allocator is present. Closed executables without C exports may also use a compiled spare-block provider when every block creation and registration uses direct `alloc.system().block(request)` (borrowed layout) and `alloc.allocator(&alloc.system(), state)` (moved state holding only system-backed blocks, lists of those blocks, `bool`, and `i64` counters, with no `__del__`). The compiler budgets emitted allocate/release wrappers and last-handle cleanup (not block sizes). Proven callbacks can refuse normally; unknown/recursive segments still report `Fault.StackLimit` before entry and unbounded rejection paths fail compilation. This exception selects neither the typed reader's result list nor SQLite's internal workspace.
 
 The same rule applies independently to [`clist` slices in selected storage](alloc.md#copy-a-columnar-list-slice).
-In a program that emits `Allocator.slice_clist` and registers a compiled
+In a program that emits a selected columnar slice and registers a compiled
 provider, `reserve` or `append` on a borrowed clist can call that provider.
 Destroying or replacing an owner, including one nested in an adapter field,
 can call its release method. A checked segment with such effects reports

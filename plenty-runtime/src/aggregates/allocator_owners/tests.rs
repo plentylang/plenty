@@ -194,6 +194,35 @@ fn counts() -> Arc<Counts> {
 }
 
 #[test]
+fn ordinary_boxes_initialize_empty_slots_and_relocate_owned_records() {
+    unsafe extern "C" fn destroy(header: *mut Header) {
+        unsafe { plenty_box_destroy(header, &PLAIN) }
+    }
+    static PLAIN: Type = Type {
+        destroy: Some(destroy),
+        ..RECORD_BOX
+    };
+
+    DROPS.with(|drops| drops.borrow_mut().clear());
+    // SAFETY: the empty box is dropped before filling (as on an export
+    // error). Each later move transfers the record, including its child.
+    unsafe {
+        let empty = try_box_new(&PLAIN, 0).unwrap();
+        plenty_release(empty.cast());
+        let mut source = [0; 6];
+        record(7, &mut source);
+        let plain = try_box_new(&PLAIN, source.as_ptr() as u128).unwrap();
+        source.fill(0);
+        plenty_release(plain.cast());
+        record(11, &mut source);
+        let adapted = try_box_with(&PLAIN, source.as_ptr() as u128, 0).unwrap();
+        source.fill(0);
+        plenty_release(adapted.cast());
+    }
+    DROPS.with(|drops| assert_eq!(&*drops.borrow(), &[7, 11]));
+}
+
+#[test]
 fn box_uses_selected_storage_and_drops_nested_owned_record_once() {
     DROPS.with(|drops| drops.borrow_mut().clear());
     let counts = counts();
@@ -287,6 +316,33 @@ fn list_object_growth_and_failed_growth_use_one_selected_provider() {
     }
     assert_eq!(counts.releases.load(Ordering::Relaxed), 4);
     assert_eq!(counts.drops.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn append_reuses_an_extracted_row_before_requesting_more_storage() {
+    let counts = counts();
+    let provider = allocator(&counts, "list");
+    unsafe {
+        let list = try_list_new_in(&provider, &LIST, 4).unwrap();
+        let capacity = (*list).entries.capacity();
+        counts.budget.store(0, Ordering::Relaxed);
+        let before = counts.calls.load(Ordering::Relaxed);
+        for i in 0..capacity {
+            (*list).try_adopt(i as u128, 0).unwrap();
+        }
+        assert_eq!((*list).entries.remove(1).key, 1);
+        (*list).try_adopt(42, 0).unwrap();
+        assert_eq!(counts.calls.load(Ordering::Relaxed), before);
+        assert_eq!((*list).try_adopt(43, 0), Err(AllocError::OutOfMemory));
+        assert_eq!((*list).len(), capacity);
+        assert_eq!((*list).entries.get(1).key, 2);
+        assert_eq!((*list).entries.get(capacity - 1).key, 42);
+        counts.budget.store(1, Ordering::Relaxed);
+        (*list).try_adopt(43, 0).unwrap();
+        assert_eq!((*list).entries.get(capacity).key, 43);
+        assert_eq!(counts.calls.load(Ordering::Relaxed), before + 2);
+        plenty_release(list.cast());
+    }
 }
 
 #[test]

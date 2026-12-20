@@ -1,0 +1,25 @@
+def make[T](item: T) -> Result[list[T], AllocError]:
+    Ok([item]?)
+
+def main() -> Result[(), AllocError | IoError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    mut x = [1, 2, 3]?
+    mut y = with use(&a):
+        x.append(123)?
+        mut z = make(4)?
+        with use(&b):
+            z.append(5)?
+            w = make(6)?
+            print(w)?
+        z.append(7)?
+        z
+    other = a
+    y.extend(x).unwrap()
+    y.reserve(1024).unwrap()
+    print(y).unwrap()
+    drop(y)
+    drop(other)
+    drop(b)
+    print(make(8)?)?
+    Ok(())

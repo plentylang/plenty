@@ -214,7 +214,7 @@ not UTF-8 6
   `set.intersection_update(view)` and `set.difference_update(view)`. Set
   operators (`|`, `&`, `<=`) are unsupported.
 - To choose output storage for a key set or set algebra without building a
-  temporary set, use [`out.to_set(view)`](../../stdlib/alloc.md#copy-dictionary-keys-into-a-set)
+  temporary set, use [`view.to_set()?` inside `with use(&out):`](../../stdlib/alloc.md#copy-dictionary-keys-into-a-set)
   or the [allocator's set-algebra methods](../../stdlib/alloc.md#set-algebra-with-an-output-allocator).
 
 **Owned snapshots and transfers (`*_snapshot`, `into_*`).**
@@ -232,7 +232,7 @@ not UTF-8 6
   choose output storage, reserve a list with
   [`out.list_with_capacity`](../../stdlib/alloc.md#allocator-handles-and-lists)
   and iterate `for key in dictionary:`, or call
-  [`out.into_values(dictionary)`](../../stdlib/alloc.md#consume-dictionary-values).
+  [`dictionary.into_values()?` inside `with use(&out):`](../../stdlib/alloc.md#consume-dictionary-values).
 
 ## Transferring an update
 

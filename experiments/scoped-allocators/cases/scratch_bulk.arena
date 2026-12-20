@@ -1,0 +1,44 @@
+class Report:
+    label: str
+    names: list[str]
+    groups: dict[str, Box[list[str]]]
+    colors: set[str]
+
+pub def build(n: i64) -> Result[list[Box[i64]], AllocError]:
+    [Box(i)? for i in range(n)]
+
+def step(n: i64, early: bool) -> Result[bool, AllocError]:
+    valid = with scratch(16384)?:
+        boxes = build(n)?
+        if early:
+            return Ok(len(boxes) == n)
+        label = ("inside " + "a scratch block")?
+        mut names: list[str] = []?
+        for i in range(24):
+            names.append(label)?
+        groups = {label: Box([label, label]?)?}?
+        report = Report(label, names, groups, {label, "blue"}?)
+        len(boxes) == n and len(report.names) == 24 and len(report.groups) == 1 and len(report.colors) == 2
+    Ok(valid)
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    with use(&parent):
+        for i in range(3):
+            result = step(600 if i == 2 else 32, i == 1)
+            print("baseline parent")?
+            match result:
+                case Ok(valid):
+                    print("valid", valid)?
+                case Err(error):
+                    print(error)?
+        for i in range(3):
+            with scratch(4096)?:
+                boxes = build(16)?
+                if i == 0:
+                    continue
+                break
+        print("baseline parent")?
+    drop(parent)
+    print("baseline")?
+    Ok(())

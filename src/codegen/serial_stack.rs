@@ -475,7 +475,11 @@ impl<'a> Graph<'a> {
                 Op::ForeignCall { declaration, .. } if self.bounded_blocks.is_some() => {
                     use crate::collection_opcodes::*;
                     match crate::foreign::allocator_opcode(op) {
-                        Some(ALLOCATOR_BLOCK_RELEASE) => {}
+                        Some(
+                            ALLOCATOR_BLOCK_LEN
+                            | ALLOCATOR_BLOCK_ALIGNMENT
+                            | ALLOCATOR_BLOCK_RELEASE,
+                        ) => {}
                         Some(ALLOCATOR_RELEASE) => self.provider_cleanup(false, false),
                         Some(ALLOCATOR_SQLITE_TEXT) => self.provider_cleanup(true, true),
                         _ if matches!(&declaration.target, crate::foreign::Target::Intrinsic(i) if matches!(&**i, crate::foreign::Intrinsic::AllocatorBlockTake)) =>
@@ -533,13 +537,28 @@ impl<'a> Graph<'a> {
                 Op::ReadRef(ty) | Op::WriteRef(ty) | Op::ReplaceRef(ty)
                     if may_own_selected_storage(ty, self.providers) =>
                 {
-                    if self.bounded_blocks.is_some() && super::serial_origins::text_tree(ty) {
+                    if self.bounded_blocks.is_some()
+                        && super::serial_origins::bounded_owner_tree(ty)
+                    {
                         self.release(ty);
                     } else {
                         self.cannot_bound(
                             "unknown callback releasing selected storage through a reference",
                         );
                     }
+                }
+                Op::Collection(CollectionOp::Selected(selected))
+                    if self.bounded_blocks.is_some()
+                        && selected.opcode
+                            == crate::collection_opcodes::ALLOCATOR_SQLITE_MESSAGE =>
+                {
+                    self.provider_cleanup(true, true)
+                }
+                Op::Box(crate::boxed::BoxOp::Selected(_))
+                | Op::Collection(CollectionOp::Selected(_))
+                    if !self.system_provider_only =>
+                {
+                    self.cannot_bound("unknown allocator callback constructing selected storage");
                 }
                 Op::Collection(collection) => {
                     let destination = self.lists.destination(collection);
@@ -576,7 +595,7 @@ impl<'a> Graph<'a> {
                         && destination.is_some_and(|d| {
                             d.action == crate::list_destination::Action::Grow && d.may_be_selected
                         })
-                        && matches!(inputs.first(), Some(Ty::List(t)) if super::serial_origins::row_element(t))
+                        && matches!(inputs.first(), Some(Ty::List(t)) if super::serial_origins::bounded_list_element(t))
                     {
                         self.provider_cleanup(true, true);
                     }
@@ -645,12 +664,17 @@ impl<'a> Graph<'a> {
     fn release(&mut self, ty: &Ty) {
         match ty {
             Ty::Ref(..) | Ty::View(..) => {}
+            Ty::SqliteHandle if self.providers.sqlite && self.bounded_blocks.is_some() => {
+                // A statement or transaction can return its grant, then
+                // release the connection. Those callbacks run in sequence.
+                self.provider_cleanup(false, true)
+            }
             Ty::ByteStorage if self.providers.bytes && self.bounded_blocks.is_some() => {
                 self.provider_cleanup(false, true)
             }
             Ty::List(t)
                 if self.lists.contains(ty)
-                    && super::serial_origins::row_element(t)
+                    && super::serial_origins::bounded_list_element(t)
                     && self.bounded_blocks.is_some() =>
             {
                 self.provider_cleanup(false, true);
@@ -691,6 +715,9 @@ impl<'a> Graph<'a> {
                     }
                 }
             }
+            Ty::Box(_) | Ty::Shared(_) if self.providers.boxes => {
+                self.cannot_bound("unknown allocator callback releasing selected box storage")
+            }
             Ty::Box(content) => {
                 if let Some((_, callee)) =
                     self.box_releasers.iter().find(|(ty, _)| ty == &**content)
@@ -728,7 +755,7 @@ impl<'a> Graph<'a> {
     reason = "type identity excludes definition cells"
 )]
 fn may_own_selected_storage(ty: &Ty, providers: ProviderEffects) -> bool {
-    if !(providers.bytes || providers.clists || providers.text) || !ty.managed() {
+    if !providers.any() || !ty.managed() {
         return false;
     }
     let mut pending = vec![ty.clone()];
@@ -737,8 +764,10 @@ fn may_own_selected_storage(ty: &Ty, providers: ProviderEffects) -> bool {
         match &ty {
             // An erased owning payload can hide the buffer from a type walk.
             Ty::ByteStorage if providers.bytes => return true,
+            Ty::SqliteHandle if providers.sqlite => return true,
             Ty::Str if providers.text => return true,
             Ty::Clist(_) if providers.clists => return true,
+            Ty::Box(_) | Ty::Shared(_) if providers.boxes => return true,
             Ty::BoxedCallable(..) | Ty::BoxedProtocol(_) => return true,
             Ty::Class(t) if t.try_get().is_none() => return true,
             Ty::Enum(t) if t.try_get().is_none() => return true,

@@ -463,22 +463,16 @@ pub(crate) unsafe fn try_fill_utf8<E>(
         return Ok(Ok(pack(&data[..byte_len as usize])));
     }
     let (out, header) = if let Some(allocator) = allocator {
-        // Keep Text (and its compiler-visible offsets) unchanged. The prefix
-        // owns the exact block containing itself, the header and the UTF-8.
-        let layout = memory::object_layout::<Text, u8>(byte_len as usize)?;
-        let (whole, offset) = std::alloc::Layout::new::<Block>()
-            .extend(layout)
-            .map_err(|_| AllocError::CapacityOverflow)?;
         const {
             assert!(align_of::<Block>() >= align_of::<Text>());
         }
-        debug_assert_eq!(offset, size_of::<Block>());
-        let mut block = allocator.allocate(whole.pad_to_align())?;
-        unsafe {
-            let prefix = block.as_mut_ptr().cast::<Block>();
-            prefix.write(block);
-            (prefix.add(1).cast::<Text>(), Header::new(destroy_selected))
+        let (out, backing) =
+            memory::selected_object::<Text, u8, Block>(allocator, byte_len as usize)?;
+        if let Some(block) = backing {
+            // SAFETY: the prefix owns the entire allocation until destroy_selected.
+            unsafe { out.cast::<Block>().sub(1).write(block) };
         }
+        (out, Header::selected(allocator, destroy_selected))
     } else {
         (
             memory::try_allocate_uninit::<Text, u8>(byte_len as usize)?,
@@ -561,10 +555,6 @@ pub(crate) unsafe extern "C" fn plenty_concat(a: *const Text, b: *const Text) ->
 
 pub(crate) unsafe fn try_concat(a: *const Text, b: *const Text) -> Result<*mut Text, AllocError> {
     unsafe { try_join(None, [a, b].into_iter()) }
-}
-
-pub(crate) fn try_concat_range(a: &str, b: &str) -> Result<*mut Text, AllocError> {
-    try_concat_range_in(a, b, None)
 }
 
 pub(crate) fn try_concat_range_in(
@@ -684,9 +674,17 @@ pub(crate) unsafe fn try_join(
 pub(crate) unsafe fn try_join_range(
     separator: &str,
     pieces: impl Clone + Iterator<Item = *const Text>,
+    allocator: Option<&Allocator>,
 ) -> Result<*mut Text, AllocError> {
     // SAFETY: the caller keeps every piece word live for both passes.
-    unsafe { join_range(separator, separator.chars().count() as u64, pieces, None) }
+    unsafe {
+        join_range(
+            separator,
+            separator.chars().count() as u64,
+            pieces,
+            allocator,
+        )
+    }
 }
 
 pub(crate) unsafe fn join_range(
@@ -736,16 +734,22 @@ pub(crate) unsafe fn try_join_scalars(
             utf8(&text),
             scalar_len(separator),
             scalar_len(text),
+            None,
         )
     }
 }
 
-pub(crate) fn try_join_scalars_range(separator: &str, text: &str) -> Result<*mut Text, AllocError> {
+pub(crate) fn try_join_scalars_range(
+    separator: &str,
+    text: &str,
+    allocator: Option<&Allocator>,
+) -> Result<*mut Text, AllocError> {
     join_scalars_range(
         separator,
         text,
         separator.chars().count() as u64,
         text.chars().count() as u64,
+        allocator,
     )
 }
 
@@ -754,12 +758,13 @@ fn join_scalars_range(
     source: &str,
     separator_scalars: u64,
     source_scalars: u64,
+    allocator: Option<&Allocator>,
 ) -> Result<*mut Text, AllocError> {
     let gaps = source_scalars.saturating_sub(1);
     let repeated = |length: u64| length.checked_mul(gaps).ok_or(AllocError::CapacityOverflow);
     let total = add_length(source.len() as u64, repeated(separator.len() as u64)?)?;
     let scalars = add_length(source_scalars, repeated(separator_scalars)?)?;
-    try_build(total, scalars, |out| {
+    try_build_in(allocator, total, scalars, |out| {
         let mut offset = 0;
         for (index, character) in source.char_indices() {
             if index != 0 {
@@ -783,13 +788,22 @@ pub(crate) unsafe fn try_join_generator(
     borrowed: bool,
 ) -> Result<*mut Text, AllocError> {
     // SAFETY: the caller lends the separator and owns the generator frame.
-    unsafe { join_generator_range(utf8(&separator), scalar_len(separator), generator, borrowed) }
+    unsafe {
+        join_generator_range(
+            utf8(&separator),
+            scalar_len(separator),
+            generator,
+            borrowed,
+            None,
+        )
+    }
 }
 
 pub(crate) unsafe fn try_join_generator_range(
     separator: &str,
     generator: *mut crate::generators::Generator,
     borrowed: bool,
+    allocator: Option<&Allocator>,
 ) -> Result<*mut Text, AllocError> {
     // SAFETY: the caller lends the separator and owns the generator frame.
     unsafe {
@@ -798,6 +812,7 @@ pub(crate) unsafe fn try_join_generator_range(
             separator.chars().count() as u64,
             generator,
             borrowed,
+            allocator,
         )
     }
 }
@@ -807,17 +822,24 @@ unsafe fn join_generator_range(
     separator_scalars: u64,
     generator: *mut crate::generators::Generator,
     borrowed: bool,
+    allocator: Option<&Allocator>,
 ) -> Result<*mut Text, AllocError> {
     // SAFETY: the compiler supplies a live generator of str or &str;
     // each yielded owner is released after its bytes enter the scratch buffer.
     unsafe {
         let mut buffer = Vec::<u8>::new();
+        let mut selected = allocator.map(crate::allocator::bytes::SelectedBytes::new);
         let (mut total, mut scalars) = (0, 0);
         let mut append = |data: &[u8], scalar_count: u64| -> Result<(), AllocError> {
             total = add_length(total, data.len() as u64)?;
             scalars = add_length(scalars, scalar_count)?;
-            memory::try_reserve_amortized(&mut buffer, data.len())?;
-            buffer.extend_from_slice(data);
+            if let Some(selected) = &mut selected {
+                selected.reserve(data.len(), true)?;
+                selected.extend_reserved(data);
+            } else {
+                memory::try_reserve_amortized(&mut buffer, data.len())?;
+                buffer.extend_from_slice(data);
+            }
             Ok(())
         };
         let mut first = true;
@@ -843,8 +865,12 @@ unsafe fn join_generator_range(
             appended?;
             first = false;
         }
-        try_build(total, scalars, |out| {
-            out.write_copy_of_slice(&buffer);
+        try_build_in(allocator, total, scalars, |out| {
+            out.write_copy_of_slice(
+                selected
+                    .as_ref()
+                    .map_or_else(|| buffer.as_slice(), |data| data.as_slice()),
+            );
         })
     }
 }

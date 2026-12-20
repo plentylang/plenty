@@ -1,0 +1,45 @@
+import std.alloc as alloc
+import std.encoding as encoding
+import std.shlex as shlex
+
+def heading(line: &strview) -> Result[str, AllocError | shlex.ShlexError]:
+    words = shlex.split(line)?
+    joined = " / ".join(&words)?
+    joined.upper()
+
+def prepare(labels: &alloc.Allocator, exports: &alloc.Allocator, input: &strview) -> Result[(str, str), AllocError | shlex.ShlexError | encoding.EncodingError]:
+    title = with use(labels):
+        heading(input)?
+    data = with use(exports):
+        encoding.hex_text(title.as_bytes())?
+    Ok((title, data))
+
+def attempt(a: i64, b: i64) -> Result[bool, AllocError | IoError]:
+    labels = trace("labels", a)?
+    exports = trace("exports", b)?
+    result = prepare(&labels, &exports, "maple 'summer garden'")
+    drop(exports)
+    drop(labels)
+    match result:
+        case Ok(pair):
+            title, data = pair
+            print(title)?
+            drop(title)
+            print(data)?
+            Ok(True)
+        case Err(reason):
+            print(reason)?
+            Ok(False)
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 50):
+        ready = attempt(at, 0)?
+        print("baseline")?
+        if ready:
+            break
+    for at in range(1, 10):
+        ready = attempt(0, at)?
+        print("baseline")?
+        if ready:
+            break
+    Ok(())

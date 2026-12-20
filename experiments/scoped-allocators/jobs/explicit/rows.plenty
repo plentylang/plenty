@@ -1,0 +1,11 @@
+import std.alloc as alloc
+
+def direct(storage: &alloc.Allocator) -> Result[bool, AllocError | OverflowError[i64]]:
+    mut rows = storage.list_with_capacity[(i64, i64)](512)?
+    for i in range(512):
+        rows.append((i, i * 7))?
+    mut odd = storage.empty_list[i64]()?
+    for key, value in rows:
+        if key % 2 == 1:
+            odd.append(value + 1)?
+    Ok(len(odd) == 256 and odd[0] == 8 and odd[255] == 3578)

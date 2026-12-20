@@ -1,0 +1,26 @@
+def build(fail: bool) -> Result[list[str], str | AllocError]:
+    with scratch(8192)?:
+        label = ("one long " + "scratch message")?
+        rows = [label]?
+        if fail:
+            return promote(Err(label))?
+        return promote(Ok(rows))?
+
+def attempt(fail: bool, at: i64) -> Result[(), IoError | AllocError]:
+    parent = trace("parent", at)?
+    result = with use(&parent):
+        build(fail)
+    print("outside")?
+    print(str.repr(result)?)?
+    drop(result)
+    print("baseline parent")?
+    drop(parent)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(6):
+        attempt(False, at)?
+    for at in range(3):
+        attempt(True, at)?
+    Ok(())

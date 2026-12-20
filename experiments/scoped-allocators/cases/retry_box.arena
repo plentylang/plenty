@@ -1,0 +1,31 @@
+import std.alloc as alloc
+
+class Document:
+    nodes: list[i64]
+    arena: alloc.Allocator
+
+def bind(out: &alloc.Allocator, doc: Document) -> Result[Box[Document], alloc.BoxError[Document]]:
+    out.box(doc)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    nodes = with use(&a):
+        [8]?
+    doc = Document(nodes, a)
+    first = trace("first", 1)?
+    second = trace("second", 0)?
+    match bind(&first, doc):
+        case Ok(boxed):
+            drop(boxed)
+            drop(first)
+            drop(second)
+        case Err(alloc.BoxError.Allocation(original, cause)):
+            drop(first)
+            print(cause, original.nodes)?
+            retry = bind(&second, original).unwrap()
+            saved = *retry
+            drop(second)
+            print(saved.nodes)?
+            drop(saved)
+    print("baseline")?
+    Ok(())

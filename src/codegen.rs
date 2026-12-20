@@ -203,6 +203,30 @@ pub fn compile_source_to_executable(source: &str, output: &Path) -> Result<()> {
     compile_source_to_executable_with_options(source, output, &crate::CompileOptions::default())
 }
 
+#[cfg(feature = "scoped-alloc-spike")]
+pub fn scoped_alloc_spike(
+    path: &Path,
+    graph: Option<&crate::project::SourceGraph>,
+    output: Option<&Path>,
+    options: &crate::CompileOptions,
+    specialize: bool,
+    bulk: bool,
+) -> Result<()> {
+    let sources = Sources::Scoped {
+        path,
+        graph,
+        specialize,
+        bulk,
+    };
+    if let Some(output) = output {
+        compile_sources_to_executable(&sources, output, options, false).map(drop)
+    } else {
+        let mut heap = Heap::default();
+        let program = sources.compile(&mut heap)?;
+        sources.check_program(&program)
+    }
+}
+
 /// Compile source with an explicitly configured native linker driver.
 pub fn compile_source_to_executable_with_options(
     source: &str,
@@ -458,7 +482,7 @@ fn application_object(
             build,
         )?;
     } else {
-        program.check()?;
+        sources.check_program(&program)?;
         compile_to_object(program.ops, &heap, object, program.returns_status, build)?;
     }
     if let Some((cache, key)) = &cached {
@@ -1627,7 +1651,7 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
         },
         thread_start: two_args_one_return(
             module,
-            "plenty_thread_start",
+            "plenty_scoped_start",
             PTR_TY,
             PTR_TY,
             types::I32,
@@ -2829,9 +2853,9 @@ fn keeps_slot_copies(op: &Op) -> bool {
     )
 }
 
-/// A counted copy of a local slot that the op just pushed. The op lowered next
-/// can read it in place and drop the counting: nothing has run since the
-/// load, so the slot keeps the value alive.
+/// A counted copy just pushed by `LoadLocal` or `Dup`. The next operation
+/// can inspect it without counting because the local or original stack
+/// value keeps it alive.
 struct FreshLoad {
     value: cranelift_codegen::ir::Value,
     /// The `plenty_retain` call of a one-word copy. A narrow query consuming
@@ -2880,7 +2904,7 @@ struct Lowerer<'a, 'b> {
     /// Loop counter range facts; see [`induction`].
     counters: induction::Facts,
     position: sites::Position,
-    /// The copy the op just lowered with a `LoadLocal`, if it was counted.
+    /// The counted copy pushed by the preceding `LoadLocal` or `Dup`.
     fresh_load: Option<FreshLoad>,
     /// What a `Match` on a local's tag tells each arm; see [`enums::TagFacts`].
     tags: enums::TagFacts,
@@ -3382,8 +3406,7 @@ impl Lowerer<'_, '_> {
                     .last()
                     .ok_or("AOT: stack underflow on `dup`")?
                     .clone();
-                self.retain(value.0, &value.1);
-                self.stack.push(value);
+                self.push_copy(value.0, value.1)?;
             }
             Op::Swap => {
                 if self.stack.len() < 2 {
@@ -3500,9 +3523,8 @@ impl Lowerer<'_, '_> {
             } => self.lower_if(then, elifs, otherwise)?,
             Op::Contains => self.lower_contains()?,
         }
-        // A nested body may end with a load; the copy stays fresh only for
-        // the op right after its own load.
-        if !matches!(op, Op::LoadLocal(_)) {
+        // A nested body's final copy cannot feed the enclosing operation.
+        if !matches!(op, Op::LoadLocal(_) | Op::Dup) {
             self.fresh_load = None;
         }
         if !matches!(op, Op::LoadLocal(_)) {
@@ -4603,6 +4625,12 @@ impl Lowerer<'_, '_> {
             v
         };
         self.note_local(i, v);
+        self.push_copy(v, ty)
+    }
+
+    /// A tag test can inspect an enum on the stack just as it can a
+    /// local. Keep its temporary retain removable for the next operation.
+    fn push_copy(&mut self, v: cranelift_codegen::ir::Value, ty: Ty) -> Result<()> {
         let block = self.bcx.current_block().ok_or("load outside a block")?;
         let before = self.bcx.func.layout.last_inst(block);
         let retain = self.retain(v, &ty);

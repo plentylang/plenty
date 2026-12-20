@@ -65,26 +65,23 @@ creates at most one more field than input bytes, and replacement inserts only
 at nonoverlapping matches or byte boundaries for an empty old pattern.
 
 Ordinary case and strip operations do not inherit an input allocator. To choose
-storage for their copies, use [`Allocator.lower_bytes`, `upper_bytes`,
-`strip_bytes`, `lstrip_bytes` or `rstrip_bytes`](alloc.md#change-ascii-case-or-strip-byte-edges).
+storage for their copies, use [`with use(&out):`](alloc.md#change-ascii-case-or-strip-byte-edges).
 
 `split(b"")` is a caller error and traps with `bytes.split: separator is empty`.
 Whitespace splitting of empty/all-whitespace input returns an empty list;
 explicit-separator splitting of empty input returns one empty buffer.
 To choose storage for both the list and every field, use
-[`out.split_bytes` or `out.split_whitespace_bytes`](alloc.md#split-byte-views-into-fields).
+[`with use(&out):` around the split](alloc.md#split-byte-views-into-fields).
 
 Replacing an empty pattern inserts the replacement before, between and after
 source bytes. For example, `b"ab".replace(b"", b"-")?` is `b"-a-b-"`.
 
-Joining accepts a borrowed list of byte-readable elements, such as
-`list[bytes]`, `list[Bytes]` or `list[list[u8]]`. Elements are read in place;
-no intermediate encoded strings are created. Empty lists produce an empty
-buffer and single-element lists insert no separators. A first pass checks the
-complete output size; the result then reserves that size and appends the bytes.
-The generic parameter must instantiate to a byte-readable element type;
-string elements require explicit encoding. Iterator-based joining is not part
-of this interface.
+Joining borrows a list whose elements can supply a byte view. Examples
+include `list[bytes]`, `list[Bytes]`, `list[list[u8]]` and
+`list[Shared[list[u8]]]`. Encode text elements first. The join checks the
+total size, reserves the result and copies each part directly from its
+view. An empty list produces an empty buffer. A single part needs no
+separator.
 
 ```plenty
 def main() -> Result[(), AllocError | IoError]:

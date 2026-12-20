@@ -12,6 +12,8 @@
 mod expressions;
 #[path = "type_laws/ownership.rs"]
 mod ownership;
+#[path = "type_laws/scratch.rs"]
+mod scratch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sweep {

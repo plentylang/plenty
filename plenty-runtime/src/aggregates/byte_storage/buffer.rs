@@ -62,7 +62,8 @@ pub(in crate::aggregates) fn create_in(
     // refusal the provisional backing returns to the same provider.
     let mut bytes = SelectedBytes::new(allocator);
     bytes.reserve(capacity, false)?;
-    let mut object = allocator.allocate(Layout::new::<SelectedOwner>())?;
+    // SAFETY: the owner is initialized in one write before publication.
+    let mut object = unsafe { allocator.for_overwrite(Layout::new::<SelectedOwner>())? };
     // SAFETY: object owns this aligned extent. Form the sibling pointer only
     // at the final address, and keep the allocation until the last release.
     unsafe {
@@ -123,25 +124,13 @@ impl Storage {
     pub(super) fn view_parts(&self) -> (*const u8, usize) {
         match &self.bytes {
             Buffer::Ordinary(bytes) => (bytes.as_ptr(), bytes.len()),
-            Buffer::Selected(data) => (
-                data.backing
-                    .as_ref()
-                    .map_or(std::ptr::dangling::<u8>(), Block::as_ptr),
-                data.len,
-            ),
+            Buffer::Selected(data) => data.view_parts(),
         }
     }
     pub(super) fn view_parts_mut(&mut self) -> (*mut u8, usize) {
         match &mut self.bytes {
             Buffer::Ordinary(bytes) => (bytes.as_mut_ptr(), bytes.len()),
-            Buffer::Selected(data) => (
-                data.backing.as_mut().map_or(ptr::dangling_mut(), |block| {
-                    // SAFETY: this private block holds only packed bytes; the
-                    // generated view is limited by its length and payload loan.
-                    unsafe { block.as_mut_ptr() }
-                }),
-                data.len,
-            ),
+            Buffer::Selected(data) => data.view_parts_mut(),
         }
     }
     pub(in crate::aggregates) fn as_slice(&self) -> &[u8] {
@@ -153,12 +142,7 @@ impl Storage {
     pub(in crate::aggregates) fn as_mut_slice(&mut self) -> &mut [u8] {
         match &mut self.bytes {
             Buffer::Ordinary(bytes) => bytes,
-            Buffer::Selected(data) => {
-                let data = &mut **data;
-                data.backing
-                    .as_mut()
-                    .map_or(&mut [], |b| &mut b.bytes_mut()[..data.len])
-            }
+            Buffer::Selected(data) => data.as_mut_slice(),
         }
     }
     pub(in crate::aggregates) fn capacity(&self) -> usize {
@@ -188,13 +172,7 @@ impl Storage {
         assert!(len <= self.capacity());
         match &mut self.bytes {
             Buffer::Ordinary(bytes) => bytes.resize(len, value),
-            Buffer::Selected(data) => {
-                let data = &mut **data;
-                if len > data.len {
-                    data.backing.as_mut().unwrap().bytes_mut()[data.len..len].fill(value);
-                }
-                data.len = len;
-            }
+            Buffer::Selected(data) => data.resize_reserved(len, value),
         }
     }
     pub(super) fn gather_reserved(&mut self, values: impl ExactSizeIterator<Item = u8>) {
@@ -203,16 +181,7 @@ impl Storage {
                 debug_assert!(values.len() <= bytes.capacity() - bytes.len());
                 bytes.extend(values);
             }
-            Buffer::Selected(_) if values.len() == 0 => (),
-            Buffer::Selected(data) => {
-                let data = &mut **data;
-                let end = data.len + values.len();
-                let target = &mut data.backing.as_mut().unwrap().bytes_mut()[data.len..end];
-                for (byte, value) in target.iter_mut().zip(values) {
-                    *byte = value;
-                }
-                data.len = end;
-            }
+            Buffer::Selected(data) => data.gather_reserved(values),
         }
     }
     pub(in crate::aggregates) fn extend_reserved(&mut self, source: &[u8]) {

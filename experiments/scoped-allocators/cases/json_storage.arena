@@ -1,0 +1,77 @@
+import std.alloc as alloc
+import std.bytes as binary
+import std.json as json
+
+pub class Storage:
+    buffers: alloc.Allocator
+    strings: alloc.Allocator
+
+    pub def bytes_with_capacity(self, count: i64) -> Result[binary.Bytes, AllocError]:
+        self.buffers.bytes_with_capacity(count)
+
+    pub def decode_text(self, value: &[u8]) -> Result[str, binary.BytesError]:
+        self.strings.decode_text(value)
+
+def render(tree: &json.Json, bounds: &json.Limits, workspace: &alloc.Allocator, out: &alloc.Allocator) -> Result[str, json.JsonError]:
+    policy = Storage(workspace.share(), out.share())
+    json.encode_text_in(&policy, tree, bounds)
+
+def chunks() -> Result[(), IoError | AllocError | json.JsonError]:
+    workspace = trace("pending", 5)?
+    destination = trace("unused", 0)?
+    policy = Storage(workspace.share(), destination.share())
+    mut encoder = json.encoder_in(&policy, &json.limits())?
+    drop(policy)
+    drop(destination)
+    encoder.start_array()?
+    labels = trace("labels", 0)?
+    mut saved = ""
+    match encoder.take():
+        case Ok(data):
+            drop(data)
+        case Err(cause):
+            if cause.offset == 1:
+                saved = with use(&labels):
+                    f"failed after {cause.offset} byte"?
+    print(saved, encoder.pending())?
+    drop(saved)
+    drop(labels)
+    first = encoder.take()?
+    encoder.integer(42)?
+    encoder.end_array()?
+    last = encoder.take()?
+    print(encoder.written(), encoder.pending())?
+    drop(encoder)
+    print(first[0], last[0], last[1], last[2])?
+    drop(first)
+    drop(last)
+    drop(workspace)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    bounds = json.limits()
+    tree = json.parse_text("[123456789,987654321]", &bounds)?
+    for at in range(1, 8):
+        workspace = trace("workspace", at)?
+        destination = trace("out", 1)?
+        result = render(&tree, &bounds, &workspace, &destination)
+        drop(workspace)
+        match result:
+            case Ok(unexpected):
+                drop(unexpected)
+                drop(destination)
+                print("unexpected success")?
+            case Err(cause):
+                drop(destination)
+                print(cause)?
+        print("baseline")?
+    workspace = trace("workspace", 0)?
+    destination = trace("out", 0)?
+    text = render(&tree, &bounds, &workspace, &destination)?
+    drop(workspace)
+    print(text)?
+    drop(text)
+    drop(destination)
+    print("baseline")?
+    chunks()

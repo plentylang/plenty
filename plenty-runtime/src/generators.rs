@@ -11,6 +11,7 @@ pub(crate) struct Generator {
     running: u64,
     count: u64,
     managed: *const *const Type,
+    selection: crate::allocator::Allocator,
     slots: [u128; 0],
 }
 const _: () = assert!(std::mem::offset_of!(Generator, slots) == 64);
@@ -38,6 +39,7 @@ pub(crate) unsafe extern "C" fn plenty_generator_init(
             running: 0,
             count,
             managed,
+            selection: crate::allocator::bindings::selection(),
             slots: [],
         });
         let mut slot = std::ptr::addr_of_mut!((*g).slots).cast::<u128>();
@@ -116,6 +118,10 @@ pub(crate) unsafe extern "C" fn plenty_generator_finish(g: *mut Generator) {
             release(value, ty);
         }
         (*g).state = u64::MAX;
+        drop(std::mem::replace(
+            &mut (*g).selection,
+            crate::allocator::Allocator::system(),
+        ));
     }
 }
 // Heap frames are test-only: generated code initializes caller-owned storage
@@ -153,6 +159,7 @@ pub(crate) unsafe fn try_new(
             running: 0,
             count,
             managed,
+            selection: crate::allocator::bindings::selection(),
             slots: [],
         });
     }
@@ -169,7 +176,19 @@ pub(crate) unsafe fn plenty_generator_resume(g: *mut Generator, out: *mut u128) 
         (*g).running = 1;
         let result = {
             let _caller = crate::CallerScope::save();
-            ((*g).resume)(g, out)
+            {
+                // A resume can finish its frame. Keep the handle outside the
+                // frame until we know whether the generator suspended again.
+                let mut selected =
+                    std::mem::replace(&mut (*g).selection, crate::allocator::Allocator::system());
+                let value = crate::allocator::bindings::under_selection(&mut selected, || {
+                    ((*g).resume)(g, out)
+                });
+                if (*g).state != u64::MAX {
+                    (*g).selection = selected;
+                }
+                value
+            }
         };
         (*g).running = 0;
         result

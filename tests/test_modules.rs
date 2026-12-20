@@ -507,6 +507,33 @@ fn run(files: &[(&str, &str)], entry: &str, expected: &str) {
 }
 
 #[test]
+fn allocator_selection_in_an_imported_module_and_local_names() {
+    let library = r#"import std.alloc as alloc
+
+pub def probe() -> Result[bool, AllocError]:
+    result = with use(alloc.budget(&alloc.system(), 0)?):
+        [1].is_err()
+    Ok(result)
+"#;
+    let main = r#"import choices
+
+def current() -> i64:
+    7
+
+def use(n: i64) -> i64:
+    n
+
+def main() -> Result[(), AllocError | IoError]:
+    print(choices.probe()?, use(current()), [1].is_ok())?
+    Ok(())
+"#;
+    let files = [("choices.plenty", library), ("main.plenty", main)];
+    let dir = workspace(&files);
+    plenty::check_module_file(&dir.path().join("choices.plenty"), Some(dir.path())).unwrap();
+    run(&files, "main.plenty", "True 7 True\n");
+}
+
+#[test]
 fn fallible_constructors_resolve_imported_collection_aliases() {
     run(
         &[

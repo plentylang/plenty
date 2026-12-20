@@ -1,0 +1,41 @@
+from std.collections import Counter
+import std.alloc as alloc
+
+pub class Ranking:
+    rows: alloc.Allocator
+
+    pub def list_with_capacity[T](self, capacity: i64) -> Result[list[T], AllocError]:
+        self.rows.list_with_capacity[T](capacity)
+
+    pub def copy[T](self, key: &T) -> Result[T, AllocError]:
+        self.rows.copy(key)
+
+    pub def sort_stable_by_key[T, F](self, rows: &mut [T], key: &F, descending: bool) -> Result[(), AllocError]:
+        rows.sort_stable_by_key(key, descending)
+
+def rank(counts: &Counter[i64], policy: &Ranking) -> Result[list[(i64, i64)], AllocError]:
+    counts.most_common_in(policy, 20)
+
+def main() -> Result[(), IoError | AllocError]:
+    table = trace("table", 0)?
+    mut counts = with use(&table):
+        Counter[i64]()?
+    for i in range(40):
+        counts.add(i, i).unwrap()
+    rows = trace("rows", 0)?
+    policy = Ranking(rows.share())
+    fail = trace("fail", 1)?
+    with use(&fail):
+        print(rank(&counts, &policy).is_err())?
+    drop(fail)
+    scratch = trace("scratch", 0)?
+    best = with use(&scratch):
+        rank(&counts, &policy)?
+    drop(counts)
+    drop(table)
+    drop(policy)
+    drop(scratch)
+    print(len(best), best[0], best[19])?
+    drop(best)
+    drop(rows)
+    Ok(())

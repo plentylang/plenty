@@ -831,10 +831,7 @@ impl Lower<'_> {
             None,
             self.aliases,
             self.sigs,
-            SignatureContext {
-                parameter_order: self.generics.wrapper_positions(name),
-                ..Default::default()
-            },
+            self.generics.wrapper_positions(name),
         )?;
         self.generics.inherit_wrapper(name, &symbol);
         self.generics.frames.insert(key, symbol.clone());
@@ -872,11 +869,7 @@ impl Lower<'_> {
         let method = site.method();
         let signature = self.sigs[name].clone();
         if args.len() != signature.inputs.len() {
-            return Err(at.error(format!(
-                "`{name}` expects {} arguments, got {}",
-                signature.inputs.len(),
-                args.len()
-            )));
+            return Err(calls::arity_error(name, &signature.inputs, args, at, false));
         }
         let mut actual = Vec::new();
         let mut loans = Vec::new();

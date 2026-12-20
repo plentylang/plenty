@@ -13,46 +13,44 @@ Both return an ordinary `Allocator`, so the
 
 ## Limit the bytes one task holds
 
-A server can give each request a budget. Everything built from it counts
-against the limit; dropping an owner gives its bytes back:
+A server can give each request a budget. Put `with use(&request):` around
+the calls that should share it. The helper uses ordinary list syntax and
+needs no allocator parameter.
 
 ```plenty
 import std.alloc as alloc
 
-def load(out: &alloc.Allocator, count: i64) -> Result[list[i64], AllocError]:
-    mut rows = out.empty_list[i64]()?
+def load(count: i64) -> Result[list[i64], AllocError]:
+    mut rows = list[i64].with_capacity(count)?
     for i in range(count):
         rows.append(i)?
     Ok(rows)
 
 def main() -> Result[(), AllocError | IoError]:
-    server = alloc.system()
-    request = alloc.budget(&server, 8192)?
-    first = load(&request, 200)?
-    match load(&request, 500):
-        case Ok(rows):
-            print("loaded", len(rows))?
-        case Err(error):
-            print("refused:", error)?
-    drop(first)
-    second = load(&request, 500)?
-    print("loaded", len(second))?
+    request = alloc.budget(&alloc.system(), 8192)?
+    first = with use(&request):
+        load(600)?
+    with use(&request):
+        print(load(600).is_err())?
+        drop(first)
+        second = load(600)?
+        print(len(second))?
     Ok(())
 ```
 
 ```output
-refused: AllocError.OutOfMemory
-loaded 500
+True
+600
 ```
 
-The second `load` fails when growing its list would pass 8,192 bytes, and
-`?` drops the partial list. A refusal never reaches the parent. A list
-whose growth is refused keeps its elements, as with any allocator.
+The first list outlives its block. Its 600 integers need 4,800 bytes plus
+metadata, so two such lists cannot fit at once. Dropping `first` returns
+its storage to the budget and the retry succeeds.
 
-The budget counts what its parent is asked for, including each block's
-private metadata, so 8,192 bytes hold fewer than 1,024 `i64` values. It
-counts only storage built from it: an element constructed the ordinary way,
-such as a string inside the list, uses system storage.
+Leaving the block restores the previous default, even on an early return.
+Growing `first` outside the block would charge the same budget. Moving
+an element into a list leaves the element's own storage where it was.
+See [scoped selection](../../design/stdlib/alloc.md#scoped-selection) for limits.
 
 Call `request.share()` to give the same budget to several collections. A
 budget whose parent is another budget enforces both limits, for example one
@@ -132,7 +130,7 @@ pieces too small for it, or when the request needs an alignment above 64
 bytes. It never asks the system again.
 
 A pool suits storage whose size is known when it is built, such as a
-[`FixedList`](fixed-lists.md): `slots.fixed_list[i64](64)?` takes its storage
+[`FixedList`](fixed-lists.md): `alloc.FixedList[i64].with_capacity(64)?` inside `with use(&slots):` takes its storage
 from the pool and never grows. An ordinary list from a pool can still grow,
 but each growth takes a new block. A released block is reused whole, for a
 request of its size or a smaller one, so many small blocks never combine to
@@ -140,3 +138,34 @@ serve a larger request.
 
 See [budgets and pools](../../design/stdlib/alloc.md#budgets-and-pools) for
 the exact counting, the pool's size classes and its alignment limit.
+
+## Reuse temporary storage
+
+Suppose each batch needs a list but the caller only wants a count.
+Reserve one workspace and start a fresh batch on each iteration.
+A helper can use the same list syntax it uses elsewhere.
+
+```plenty
+def batch(n: i64) -> Result[list[i64], AllocError]:
+    [i for i in range(n)]
+
+def main() -> Result[(), AllocError | IoError]:
+    with scratch_space(4096)?:
+        for n in range(2, 5):
+            count = with scratch()?:
+                rows = batch(n)?
+                len(rows)
+            print(count)?
+    Ok(())
+```
+```output
+2
+3
+4
+```
+
+The count survives the reset because it owns no storage. To keep the
+list, use `promote(rows)?` as the block's final expression. This copies
+the list into the enclosing allocator and can fail. For a single batch
+use [`with scratch(4096)?:`](../../design/stdlib/alloc.md#isolated-scratch-storage)
+without a workspace.

@@ -1,0 +1,32 @@
+class Builder:
+    base: i64
+    rows: list[list[i64]]
+    def make(self, n: i64) -> Result[list[i64], AllocError]:
+        [self.base, n]
+    def pack[T](self, n: T) -> Result[list[T], AllocError]:
+        [n]
+    def store(self: &mut Builder, n: i64) -> Result[(), AllocError]:
+        row = self.make(n)?
+        self.rows.append(row)
+    def finish(self: &mut Builder) -> ():
+        self.rows.clear()
+
+def forward(b: &Builder, n: i64) -> Result[list[i64], AllocError]:
+    b.make(n)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    mut b = Builder(7, []?)
+    ordinary = b.make(1)?
+    with use(&a):
+        b.store(2)?
+        print(forward(&b, 3)?)?
+        print(b.pack[i64](4)?)?
+        with system():
+            print(b.make(5)?)?
+    print(b.rows)?
+    b.finish()
+    drop(a)
+    print("baseline")?
+    print(ordinary)?
+    Ok(())

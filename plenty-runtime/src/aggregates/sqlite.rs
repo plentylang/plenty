@@ -1,12 +1,11 @@
 //! Native back end of `std.db.sqlite`: the vendored SQLite amalgamation,
 //! compiled by the build script and bundled into the runtime archive.
 //!
-//! Connections, statements and transactions are runtime objects whose prefix
-//! is empty byte storage, so `std.db.sqlite` holds them as `ByteStorage`
-//! values with ordinary reference counting. Statements and transactions keep
-//! their connection alive; closing a connection that still has either is
-//! refused. Every operation checks the object's destructor and stops the
-//! process on any other storage.
+//! The private `__sqlite_handle` type uses ordinary reference counting.
+//! Connections, statements and transactions have the layout of empty
+//! byte storage followed by their native fields. Each operation checks
+//! the destructor to distinguish the three. Statements and transactions
+//! keep their connection alive and prevent closing it.
 //!
 //! SQLite is built thread-safe and every connection is opened in serialized
 //! mode, so a handle moved to a worker thread stays safe to use. A failing
@@ -18,7 +17,7 @@
 use super::byte_storage::{self, Storage, result};
 use super::wrap;
 mod row_payload;
-use crate::allocator::Allocator;
+use crate::allocator::{Allocator, Block};
 use crate::memory::{self, AllocError, Header, plenty_release, plenty_retain};
 use crate::strings;
 use std::cell::RefCell;
@@ -209,11 +208,89 @@ struct Transaction {
     generation: u64,
 }
 
-fn empty_storage(destroy: unsafe extern "C" fn(*mut Header)) -> Storage {
-    Storage::ordinary(destroy, Vec::new())
+// The standard handle layout and its finalizer stay on the ordinary path.
+// Selected objects own a grant immediately before the same header.
+type Finalizer = unsafe extern "C" fn(*mut Header);
+const CONNECTION: &[Finalizer] = &[destroy_connection::<false>, destroy_connection::<true>];
+const STATEMENT: &[Finalizer] = &[destroy_statement::<false>, destroy_statement::<true>];
+const TRANSACTION: &[Finalizer] = &[destroy_transaction::<false>, destroy_transaction::<true>];
+
+struct Slot<T> {
+    owner: *mut T,
+    grant: Option<Block>,
 }
 
-unsafe extern "C" fn destroy_connection(pointer: *mut Header) {
+impl<T> Slot<T> {
+    // Reserve before locking the database. A compiled provider can run
+    // Plenty code both when granting the block and when taking it back.
+    fn reserve(pool: Option<&Allocator>) -> Result<Self, i64> {
+        if let Some(pool) = pool {
+            // Each handle must close or finalize native resources on drop.
+            assert!(!pool.bulk());
+            let (owner, grant) =
+                memory::selected_object::<T, u8, Block>(pool, 0).map_err(selected_allocation)?;
+            return Ok(Self { owner, grant });
+        }
+        debug_assert!(pool.is_none());
+        Ok(Self {
+            owner: memory::try_allocate::<T, u8>(0).map_err(allocation)?,
+            grant: None,
+        })
+    }
+
+    /// The caller must put this storage first in a repr(C) handle of type
+    /// T, with its matching pair of ordinary and selected finalizers.
+    unsafe fn init(mut self, finalizers: &[Finalizer], build: impl FnOnce(Storage) -> T) -> *mut T {
+        let destroy = finalizers[usize::from(self.grant.is_some())];
+        let value = build(Storage::ordinary(destroy, Vec::new()));
+        let owner = self.owner;
+        // SAFETY: reserve provided the exact layout. From here on the
+        // finalizer owns the grant or the ordinary allocation.
+        unsafe {
+            if let Some(grant) = self.grant.take() {
+                owner.cast::<Block>().sub(1).write(grant);
+            }
+            owner.write(value);
+        }
+        std::mem::forget(self);
+        owner
+    }
+}
+
+// The Plenty wrapper reads the failed operation's message after this
+// call returns. Releasing temporary storage may itself run a SQL query.
+#[cold]
+fn release_after_error(grant: Block) {
+    let saved = MESSAGE.with_borrow(|message| *message);
+    drop(grant);
+    MESSAGE.with_borrow_mut(|message| *message = saved);
+}
+
+impl<T> Drop for Slot<T> {
+    fn drop(&mut self) {
+        if let Some(grant) = self.grant.take() {
+            release_after_error(grant);
+        } else {
+            // SAFETY: init consumes the guard if the owner was initialized.
+            unsafe { memory::free::<T, u8>(self.owner, 0) }
+        }
+    }
+}
+
+unsafe fn free<T, const SELECTED: bool>(owner: *mut T) {
+    // SAFETY: only the last owner runs the registered finalizer. Move the
+    // block out before returning the storage containing it to the provider.
+    unsafe {
+        ptr::drop_in_place(owner.cast::<Storage>());
+        if SELECTED {
+            drop(owner.cast::<Block>().sub(1).read());
+        } else {
+            memory::free::<T, u8>(owner, 0);
+        }
+    }
+}
+
+unsafe extern "C" fn destroy_connection<const SELECTED: bool>(pointer: *mut Header) {
     // SAFETY: the last owner has gone; no statement or transaction retains
     // the connection, so nothing else uses `db`.
     unsafe {
@@ -221,26 +298,24 @@ unsafe extern "C" fn destroy_connection(pointer: *mut Header) {
         if !(*connection).db.is_null() {
             sqlite3_close_v2((*connection).db);
         }
-        ptr::drop_in_place(ptr::addr_of_mut!((*connection).storage));
-        memory::free::<Connection, u8>(connection, 0);
+        free::<_, SELECTED>(connection);
     }
 }
 
-unsafe extern "C" fn destroy_statement(pointer: *mut Header) {
+unsafe extern "C" fn destroy_statement<const SELECTED: bool>(pointer: *mut Header) {
     // SAFETY: the last owner has gone; the statement is finalized once and
     // its retained connection released after it.
     unsafe {
         let statement = pointer.cast::<Statement>();
         sqlite3_finalize((*statement).stmt);
         let connection = (*statement).connection;
-        ptr::drop_in_place(ptr::addr_of_mut!((*statement).storage));
-        memory::free::<Statement, u8>(statement, 0);
+        free::<_, SELECTED>(statement);
         (*connection).users.fetch_sub(1, Ordering::Release);
         plenty_release(connection.cast());
     }
 }
 
-unsafe extern "C" fn destroy_transaction(pointer: *mut Header) {
+unsafe extern "C" fn destroy_transaction<const SELECTED: bool>(pointer: *mut Header) {
     // SAFETY: the last owner has gone. A transaction still marked active
     // rolls back, so dropping one never commits.
     unsafe {
@@ -250,29 +325,28 @@ unsafe extern "C" fn destroy_transaction(pointer: *mut Header) {
         if (*connection).transaction.load(Ordering::Acquire) == generation {
             finish(connection, generation, c"ROLLBACK");
         }
-        ptr::drop_in_place(ptr::addr_of_mut!((*transaction).storage));
-        memory::free::<Transaction, u8>(transaction, 0);
+        free::<_, SELECTED>(transaction);
         (*connection).users.fetch_sub(1, Ordering::Release);
         plenty_release(connection.cast());
     }
 }
 
 /// The object behind a handle operand, or a stopped process for any other.
-unsafe fn object<T>(value: u128, destroy: unsafe extern "C" fn(*mut Header), what: &str) -> *mut T {
+unsafe fn object<T>(value: u128, destroy: &[Finalizer], what: &str) -> *mut T {
     // SAFETY: every byte-storage-typed operand starts with a live `Header`.
     let owner = unsafe { (*(value as *const Header)).destroy };
-    if owner.map(|f| f as usize) != Some(destroy as usize) {
+    if !owner.is_some_and(|f| destroy.iter().any(|d| std::ptr::fn_addr_eq(f, *d))) {
         crate::fail(&format!("operand is not a std.db.sqlite {what}"));
     }
     value as *mut T
 }
 
 unsafe fn connection(value: u128) -> *mut Connection {
-    unsafe { object(value, destroy_connection, "connection") }
+    unsafe { object(value, CONNECTION, "connection") }
 }
 
 unsafe fn statement(value: u128) -> *mut Stmt {
-    unsafe { (*object::<Statement>(value, destroy_statement, "statement")).stmt }
+    unsafe { (*object::<Statement>(value, STATEMENT, "statement")).stmt }
 }
 
 /// A NUL-terminated copy of a text operand, or `None` if it contains NUL.
@@ -315,27 +389,58 @@ unsafe fn open(path: u128, flags: i64, limit: i64) -> Result<u128, i64> {
         }
         Err(error) => return Err(allocation(error)),
     };
+    unsafe { connect(path.as_ptr(), flags, limit, None) }
+}
+
+unsafe fn selected_open(path: u128, flags: i64, limit: i64, pool: &Allocator) -> Result<u128, i64> {
+    // SAFETY: open receives a live text view and SQLite only borrows the
+    // terminated path for the duration of the call.
+    let bytes = unsafe { super::text_views::bytes(path) };
+    if bytes.contains(&0) {
+        remember(b"path contains NUL");
+        return Err(INVALID_PATH);
+    }
+    let layout = std::alloc::Layout::array::<u8>(bytes.len() + 1)
+        .map_err(|_| selected_allocation(AllocError::CapacityOverflow))?;
+    // The zeroed last byte terminates the path.
+    let mut buffer = pool.allocate(layout).map_err(selected_allocation)?;
+    buffer.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+    let result = unsafe { connect(buffer.bytes().as_ptr(), flags, limit, Some(pool)) };
+    if result.is_err() {
+        release_after_error(buffer);
+    }
+    result
+}
+
+unsafe fn connect(
+    path: *const u8,
+    flags: i64,
+    limit: i64,
+    pool: Option<&Allocator>,
+) -> Result<u128, i64> {
     let flags = (flags as c_int & OPEN_ACCESS) | OPEN_FULLMUTEX | OPEN_EXRESCODE;
-    let owner = memory::try_allocate::<Connection, u8>(0).map_err(allocation)?;
-    // SAFETY: fresh, exclusively owned memory of `Connection`'s layout; once
-    // written, `destroy_connection` closes whatever was opened.
+    let slot = Slot::<Connection>::reserve(pool)?;
+    let owner;
+    // SAFETY: the terminated path lives through open. A failed open can
+    // also return a database. Close it before returning the unused slot.
     unsafe {
-        owner.write(Connection {
-            storage: empty_storage(destroy_connection),
-            db: ptr::null_mut(),
+        let mut db = ptr::null_mut();
+        let code = sqlite3_open_v2(path.cast(), &mut db, flags, ptr::null());
+        if code != OK {
+            let code = checked(db, code);
+            if !db.is_null() {
+                sqlite3_close_v2(db);
+            }
+            return Err(code);
+        }
+        sqlite3_limit(db, LIMIT_LENGTH, limit.clamp(1, i32::MAX as i64) as c_int);
+        owner = slot.init(CONNECTION, |storage| Connection {
+            storage,
+            db,
             users: AtomicUsize::new(0),
             transaction: AtomicU64::new(0),
             generations: AtomicU64::new(0),
         });
-        let mut db = ptr::null_mut();
-        let code = sqlite3_open_v2(path.as_ptr().cast(), &mut db, flags, ptr::null());
-        (*owner).db = db;
-        if code != OK {
-            let code = checked(db, code);
-            destroy_connection(owner.cast());
-            return Err(code);
-        }
-        sqlite3_limit(db, LIMIT_LENGTH, limit.clamp(1, i32::MAX as i64) as c_int);
     }
     Ok(owner as u128)
 }
@@ -468,16 +573,17 @@ unsafe fn execute(handle: u128, sql: u128) -> i64 {
     }
 }
 
-unsafe fn prepare(handle: u128, sql: u128) -> Result<u128, i64> {
+unsafe fn prepare(handle: u128, sql: u128, pool: Option<&Allocator>) -> Result<u128, i64> {
     let db = unsafe { database(handle) }?;
     let connection = unsafe { connection(handle) };
     // SAFETY: the text-view signature keeps valid UTF-8 borrowed for the call.
     let sql = unsafe { super::text_views::bytes(sql) };
-    let owner = memory::try_allocate::<Statement, u8>(0).map_err(allocation)?;
+    let slot = Slot::<Statement>::reserve(pool)?;
+    let owner;
     // SAFETY: the statement is finalized on every path that does not hand it
     // to its owner object; `owner` is fresh and freed on failure.
     unsafe {
-        let compiled = locked(db, || {
+        let stmt = locked(db, || {
             let Some((stmt, used)) = compile(db, sql)? else {
                 remember(b"SQL text contains no statement");
                 return Err(EMPTY_SQL);
@@ -495,18 +601,11 @@ unsafe fn prepare(handle: u128, sql: u128) -> Result<u128, i64> {
                     Err(code)
                 }
             }
-        });
-        let stmt = match compiled {
-            Ok(stmt) => stmt,
-            Err(code) => {
-                memory::free::<Statement, u8>(owner, 0);
-                return Err(code);
-            }
-        };
+        })?;
         plenty_retain(connection.cast());
         (*connection).users.fetch_add(1, Ordering::Acquire);
-        owner.write(Statement {
-            storage: empty_storage(destroy_statement),
+        owner = slot.init(STATEMENT, |storage| Statement {
+            storage,
             stmt,
             connection,
         });
@@ -542,13 +641,14 @@ unsafe fn close(handle: u128) -> i64 {
 
 const BEGIN: [&CStr; 3] = [c"BEGIN DEFERRED", c"BEGIN IMMEDIATE", c"BEGIN EXCLUSIVE"];
 
-unsafe fn begin(handle: u128, mode: i64) -> Result<u128, i64> {
+unsafe fn begin(handle: u128, mode: i64, pool: Option<&Allocator>) -> Result<u128, i64> {
     let db = unsafe { database(handle) }?;
     let connection = unsafe { connection(handle) };
     let sql = BEGIN
         .get(mode as usize)
         .unwrap_or_else(|| crate::fail("unknown std.db.sqlite transaction mode"));
-    let owner = memory::try_allocate::<Transaction, u8>(0).map_err(allocation)?;
+    let slot = Slot::<Transaction>::reserve(pool)?;
+    let owner;
     // SAFETY: `owner` is fresh and freed when BEGIN fails.
     unsafe {
         let generation = locked(db, || {
@@ -567,18 +667,11 @@ unsafe fn begin(handle: u128, mode: i64) -> Result<u128, i64> {
                 .transaction
                 .store(generation, Ordering::Release);
             Ok(generation)
-        });
-        let generation = match generation {
-            Ok(generation) => generation,
-            Err(code) => {
-                memory::free::<Transaction, u8>(owner, 0);
-                return Err(code);
-            }
-        };
+        })?;
         plenty_retain(connection.cast());
         (*connection).users.fetch_add(1, Ordering::Acquire);
-        owner.write(Transaction {
-            storage: empty_storage(destroy_transaction),
+        owner = slot.init(TRANSACTION, |storage| Transaction {
+            storage,
             connection,
             generation,
         });
@@ -629,7 +722,7 @@ unsafe fn finish(connection: *mut Connection, generation: u64, sql: &CStr) -> i6
 }
 
 unsafe fn transaction(value: u128) -> *mut Transaction {
-    unsafe { object(value, destroy_transaction, "transaction") }
+    unsafe { object(value, TRANSACTION, "transaction") }
 }
 
 fn index(value: u128) -> c_int {
@@ -745,6 +838,13 @@ unsafe fn column_text(stmt: *mut Stmt, column: TextSource) -> u128 {
     }
 }
 
+fn selected_allocation(cause: AllocError) -> i64 {
+    match cause {
+        AllocError::OutOfMemory => i64::from(NOMEM),
+        AllocError::CapacityOverflow => -10,
+    }
+}
+
 // Measure while locked, allocate outside the lock, then borrow SQLite's
 // column again to fill the final owner. The reader holds the same row.
 unsafe fn column_text_in(
@@ -760,10 +860,7 @@ unsafe fn column_text_in(
                     out.write_copy_of_slice(s.as_bytes());
                 })
             })
-            .map_err(|cause| match cause {
-                AllocError::OutOfMemory => i64::from(NOMEM),
-                AllocError::CapacityOverflow => -10,
-            })?
+            .map_err(selected_allocation)?
         })
     }
 }
@@ -823,12 +920,30 @@ unsafe fn column(stmt: *mut Stmt, value: u128) -> c_int {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
+    use crate::collection_opcodes::*;
     let [a, b, c, d] = operands;
     // SAFETY: see above; each handle is validated before use.
     unsafe {
         match op {
             crate::collection_opcodes::SQLITE_ROW_TEXT => row_payload::field(a, b, c, false),
             crate::collection_opcodes::SQLITE_ROW_BYTES => row_payload::field(a, b, c, true),
+            code if allocator_sqlite_handle(code) => {
+                let pool = crate::allocator::bindings::borrow_handle(a);
+                opened(match code {
+                    ALLOCATOR_SQLITE_OPEN => selected_open(b, c as i64, d as i64, &pool),
+                    ALLOCATOR_SQLITE_PREPARE => prepare(b, c, Some(&pool)),
+                    ALLOCATOR_SQLITE_BEGIN => begin(b, c as i64, Some(&pool)),
+                    _ => unreachable!(),
+                })
+            }
+            ALLOCATOR_SQLITE_MESSAGE => {
+                let pool = crate::allocator::bindings::borrow_handle(a);
+                // A provider can run another query. Take a copy and release
+                // the thread-local borrow before asking it for storage.
+                let (bytes, len) = MESSAGE.with_borrow(|message| *message);
+                let text = std::str::from_utf8_unchecked(&bytes[..len]);
+                result(strings::try_new_in(text, &pool).map(|p| p as u128))
+            }
             440 => opened(open(a, b as i64, c as i64)),
             441 => MESSAGE.with(|message| {
                 let message = message.borrow();
@@ -836,7 +951,7 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
                 result(strings::try_new(text).map(|text| text as u128))
             }),
             442 => execute(a, b) as u128,
-            443 => opened(prepare(a, b)),
+            443 => opened(prepare(a, b, None)),
             444 => match database(a) {
                 Ok(db) => sqlite3_changes64(db) as u128,
                 Err(_) => 0,
@@ -853,7 +968,7 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
             },
             447 => close(a) as u128,
             469 => load_extension(a, b, c) as u128,
-            448 => opened(begin(a, b as i64)),
+            448 => opened(begin(a, b as i64, None)),
             449 | 450 => {
                 let transaction = transaction(a);
                 let sql = if op == 449 { c"COMMIT" } else { c"ROLLBACK" };

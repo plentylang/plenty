@@ -553,7 +553,7 @@ impl Lower<'_> {
     /// argument holds one, and `arg` is rewritten to view that holder. A view
     /// cannot outlive the call it is passed to, so the holder outlives it.
     /// `None` leaves `arg` as written.
-    fn held_temporary(
+    pub(super) fn held_temporary(
         &mut self,
         arg: &Expr,
         coerce_str: bool,

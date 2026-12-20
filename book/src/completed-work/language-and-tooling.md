@@ -120,6 +120,11 @@ and generators that borrow through a scope.
 
 ## B13 — explicit allocator experiments
 
+[Scoped selection](../design/stdlib/alloc.md#scoped-selection) lets callers
+choose a provider for ordinary helpers and workers. A collection retains
+its storage when it leaves the block. The [budget lesson](../tutorial/04-collections/budgets-and-pools.md)
+shows how to reuse the same helper across calls.
+
 Read-only sequence inputs across 25 standard modules accept `&[T]`, including
 [`Allocator.slice`](../design/stdlib/alloc.md), statistics and dataframe
 constructors. This lets callers borrow subranges and fixed-capacity storage.
@@ -133,6 +138,17 @@ library I/O. See [Choose storage for a task](../design/stdlib/alloc.md#choose-st
 and the [allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md);
 remaining migration and audit scope stays in
 [B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
+
+[List comprehensions](../design/language/09-iteration/02-comprehensions.md)
+over several constant ranges can reserve the full result in advance.
+[Scoped allocator selection](../design/stdlib/alloc.md#scoped-selection)
+follows ordinary calls and worker jobs. Existing owners retain their storage
+policy. The [migration](../proposals/scoped-allocators/migration.md) replaced
+36 allocator methods and 18 codec overloads with ordinary calls inside
+`with use(&out):`. Separate destinations and retry paths retain explicit APIs.
+[Scratch scopes](../design/stdlib/alloc.md#isolated-scratch-storage) isolate
+temporary work, support explicit deep promotion and allow workspace reuse
+between batches. Observable cleanup runs before reclamation.
 
 ### Fixed table operations
 

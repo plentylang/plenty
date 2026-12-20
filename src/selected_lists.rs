@@ -1,6 +1,6 @@
 //! Possible selected list backing, shared by ownership, worker and codegen checks.
 use crate::collection_opcodes::*;
-use crate::foreign::{Intrinsic, SelectedTextResult, Target, selected_text_result};
+use crate::foreign::{SelectedTextResult, selected_text_result};
 use crate::hash::HashSet;
 use crate::op::{Op, Ty};
 
@@ -55,36 +55,45 @@ impl SelectedLists {
             }
             return;
         }
-        let descriptor = match op {
-            Op::ForeignCall { declaration, .. } => match &declaration.target {
-                Target::Intrinsic(i) => match &**i {
-                    Intrinsic::Allocator { descriptor, .. } => descriptor.as_ref(),
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        };
+        let descriptor = crate::foreign::allocator_descriptor(op);
         match (opcode, descriptor) {
-            // Construction and dictionary value transfer allocate only the outer list.
-            (ALLOCATOR_LIST | ALLOCATOR_INTO_VALUES, Some(list @ Ty::List(_))) => {
+            (ALLOCATOR_PROMOTE, Some(ty)) => self.copied(ty),
+            (
+                ALLOCATOR_ENCODE_UTF8
+                | ALLOCATOR_PATH_JOIN
+                | ALLOCATOR_PATH_LEXICAL
+                | ALLOCATOR_PATH_COMPONENTS,
+                Some(ty),
+            ) => self.copied(ty),
+            (code, _) if allocator_bytes_slice(code) => {}
+            (code, _) if allocator_sqlite_handle(code) => {}
+            (ALLOCATOR_READ | ALLOCATOR_ENTER | ALLOCATOR_RESTORE, _) => {}
+            (ALLOCATOR_LIST_RANGE, Some(list @ Ty::List(_))) => {
+                self.types.insert(list.clone());
+            }
+            // Construction and dictionary transfers allocate only the outer list.
+            (code, Some(list @ Ty::List(_)))
+                if code == ALLOCATOR_LIST || allocator_snapshot(code) =>
+            {
                 self.types.insert(list.clone());
             }
             (
                 ALLOCATOR_COPY
-                | ALLOCATOR_SET_UNION..=ALLOCATOR_SET_SYMMETRIC_DIFFERENCE
+                | ALLOCATOR_SET_UNION
+                | ALLOCATOR_SET_INTERSECTION
+                | ALLOCATOR_SET_DIFFERENCE
+                | ALLOCATOR_SET_SYMMETRIC_DIFFERENCE
                 | ALLOCATOR_KEY_VIEW_TO_SET
                 | ALLOCATOR_LIST_SLICE,
                 Some(ty),
             ) => self.copied(ty),
             // Column slices contain primitive fields, not lists.
-            (ALLOCATOR_CLIST_SLICE, Some(Ty::Clist(_))) => {}
+            (code, Some(Ty::Clist(_))) if allocator_clist(code) => {}
             (
                 ALLOCATOR_SYSTEM
                 | ALLOCATOR_SHARE
                 | ALLOCATOR_RELEASE
-                | ALLOCATOR_BLOCK..=ALLOCATOR_DICT_SET
-                | ALLOCATOR_BYTES_SLICE,
+                | ALLOCATOR_BLOCK..=ALLOCATOR_DICT_SET,
                 _,
             ) => {}
             // Unknown factories or missing expected descriptors cannot rule out any list.

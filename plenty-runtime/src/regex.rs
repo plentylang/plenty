@@ -61,6 +61,14 @@ fn at(text: &str, offset: i64) -> i64 {
     (scalar as i64) * 8 + scalar.len_utf8() as i64
 }
 
+pub(crate) fn text_range(source: &str, start: u128, stop: u128) -> &str {
+    usize::try_from(start as i64)
+        .ok()
+        .zip(usize::try_from(stop as i64).ok())
+        .and_then(|(start, stop)| source.get(start..stop))
+        .unwrap_or_else(|| crate::fail("invalid regex text range"))
+}
+
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(crate) unsafe fn call(op: i64, a: u128, b: u128, c: u128) -> u128 {
@@ -90,11 +98,7 @@ pub(crate) unsafe fn call(op: i64, a: u128, b: u128, c: u128) -> u128 {
             .and_then(|offset| source.as_bytes().get(offset))
             .map_or(-1, |&byte| byte as i64) as u128,
         363 => {
-            let range = usize::try_from(b as i64)
-                .ok()
-                .zip(usize::try_from(c as i64).ok())
-                .and_then(|(start, stop)| source.get(start..stop))
-                .unwrap_or_else(|| crate::fail("invalid regex text range"));
+            let range = text_range(source, b, c);
             match strings::try_new(range) {
                 Ok(text) => crate::aggregates::wrap(text as u128, 0),
                 Err(error) => crate::aggregates::wrap(crate::aggregates::wrap(0, error as u64), 1),

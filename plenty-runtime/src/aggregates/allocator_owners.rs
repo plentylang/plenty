@@ -5,8 +5,7 @@ use crate::allocator::{Allocator, Block};
 use std::alloc::Layout;
 use std::mem::ManuallyDrop;
 
-/// Keep the ordinary object header/content offsets unchanged. Only selected
-/// objects have this prefix, which owns the allocation containing itself.
+/// Selected objects with individual cleanup place this owner before the header.
 #[repr(C, align(16))]
 struct Owner {
     block: ManuallyDrop<Block>,
@@ -22,24 +21,17 @@ fn allocate<H, E>(
     ty: &'static Type,
     count: usize,
 ) -> Result<*mut H, AllocError> {
-    let object = memory::object_layout::<H, E>(count)?;
-    let (whole, offset) = Layout::new::<Owner>()
-        .extend(object)
-        .map_err(|_| AllocError::CapacityOverflow)?;
-    // Only Boxed/u128 and Collection/u8 call this helper. The fixed prefix is
-    // recoverable from either header, including after a queued child finishes.
-    assert_eq!(offset, size_of::<Owner>());
-    let mut block = allocator.allocate(whole.pad_to_align())?;
-    // SAFETY: the validated block contains both aligned regions. Owner keeps
-    // that exact block alive; typed consumers expose no safe byte views of it.
-    unsafe {
-        let base = block.as_mut_ptr();
-        base.cast::<Owner>().write(Owner {
-            block: ManuallyDrop::new(block),
-            ty,
-        });
-        Ok(base.add(offset).cast())
+    let (out, backing) = memory::selected_object::<H, E, Owner>(allocator, count)?;
+    if let Some(block) = backing {
+        // SAFETY: the prefix owns the entire allocation through queued cleanup.
+        unsafe {
+            out.cast::<Owner>().sub(1).write(Owner {
+                block: ManuallyDrop::new(block),
+                ty,
+            });
+        }
     }
+    Ok(out)
 }
 unsafe fn owner(header: *mut Header) -> *mut Owner {
     // SAFETY: only the selected-owner destroy callbacks call this helper.
@@ -59,29 +51,35 @@ unsafe fn try_box_new_in(
 ) -> Result<*mut Boxed, AllocError> {
     let content = ty.key();
     let boxed = allocate::<Boxed, u128>(allocator, ty, content.field_words())?;
-    // SAFETY: layout and type match; the caller transfers one initialized value.
-    unsafe {
-        boxed.write(Boxed {
-            header: Header::new(box_destroy),
-            slot: [],
-        });
-        let field = Boxed::content(boxed, content);
-        if !field.flat {
-            ranges::store(field.at, value, content);
-        } else if value as u64 == 0 {
-            field.clear(content);
-        } else {
-            ranges::copy_payload(value, content, field.at.cast());
-        }
-    }
+    let header = Header::selected(allocator, box_destroy);
+    // SAFETY: layout and type match. The caller transfers one initialized value.
+    unsafe { Boxed::initialize(boxed, header, content, value) };
     Ok(boxed)
 }
 /// Transactional compiler callers keep the original value live until commit.
+#[inline(always)]
 pub(crate) unsafe fn box_new_in(
     allocator: &Allocator,
     ty: &'static Type,
     value: u128,
 ) -> Result<*mut Header, AllocError> {
+    // A word with no payload never needs relocation. A zero-width
+    // flat field has no payload either, but it doesn't have a word.
+    if allocator.bulk() {
+        let content = ty.key();
+        if !content.flat_field() && content.payload_bytes() == 0 {
+            let layout = memory::object_layout::<Boxed, u128>(1)?;
+            let boxed = allocator
+                .bulk_object(layout)
+                .expect("bulk cursor")?
+                .cast::<Boxed>()
+                .as_ptr();
+            let header = Header::selected(allocator, box_destroy);
+            // SAFETY: this range has space for the header and the sole word.
+            unsafe { Boxed::begin(boxed, header, content).at.write(value) };
+            return Ok(boxed.cast());
+        }
+    }
     unsafe { try_box_new_in(allocator, ty, value).map(|boxed| boxed.cast()) }
 }
 
@@ -128,7 +126,7 @@ fn try_list_new_in(
         .checked_mul(stride)
         .ok_or(AllocError::CapacityOverflow)?;
     Layout::array::<u128>(bytes.div_ceil(16)).map_err(|_| AllocError::CapacityOverflow)?;
-    let entries = Entries::new_in(ty.key(), allocator.clone())?;
+    let entries = Entries::new_in(ty.key(), allocator)?;
     try_collection_with_entries_in(allocator, ty, capacity, entries)
 }
 
@@ -161,17 +159,35 @@ fn try_dict_set_new_in(
 pub(super) enum CopyDestination<'a> {
     Ordinary,
     Selected(&'a Allocator),
+    Promote(&'a Allocator),
 }
 impl CopyDestination<'_> {
+    pub(super) fn allocator(&self) -> Option<&Allocator> {
+        match self {
+            Self::Ordinary => None,
+            Self::Selected(a) => Some(a),
+            Self::Promote(a) => Some(a),
+        }
+    }
+
+    // Both aggregate fields and the set member fast path must visit
+    // implicitly copyable text when leaving a scratch scope.
+    pub(super) fn rebuild(self, ty: &Type) -> bool {
+        if matches!(self, Self::Promote(_)) {
+            return true;
+        }
+        ty.affine
+    }
+
     pub(super) fn collection(
         self,
         ty: &'static Type,
         capacity: usize,
     ) -> Result<*mut Collection, AllocError> {
-        match self {
-            Self::Ordinary => try_collection_new(ty, capacity),
-            Self::Selected(a) if ty.kind == b'L' => try_list_new_in(a, ty, capacity),
-            Self::Selected(a) => try_dict_set_new_in(a, ty, capacity),
+        match self.allocator() {
+            None => try_collection_new(ty, capacity),
+            Some(a) if ty.kind == b'L' => try_list_new_in(a, ty, capacity),
+            Some(a) => try_dict_set_new_in(a, ty, capacity),
         }
     }
 
@@ -181,9 +197,9 @@ impl CopyDestination<'_> {
         value: u128,
     ) -> Result<*mut Boxed, AllocError> {
         unsafe {
-            match self {
-                Self::Ordinary => try_box_new(ty, value),
-                Self::Selected(a) => try_box_new_in(a, ty, value),
+            match self.allocator() {
+                None => try_box_new(ty, value),
+                Some(a) => try_box_new_in(a, ty, value),
             }
         }
     }
@@ -194,6 +210,20 @@ impl CopyDestination<'_> {
                 Self::Ordinary => try_copy_shared(value, ty),
                 Self::Selected(_) => {
                     retain(*value, ty);
+                    Ok(())
+                }
+                Self::Promote(a) => {
+                    // Even an implicitly copyable record can hold a
+                    // string belonging to the arena about to be released.
+                    if ty.kind == b's' {
+                        // The caller rolls back a partially built box or
+                        // dictionary by dropping this slot even on failure.
+                        // Until the copy succeeds it owns nothing.
+                        let source = std::mem::take(value) as *const Text;
+                        *value = strings::try_new_in(strings::utf8(&source), a)? as u128;
+                    } else if ty.managed() {
+                        crate::fail("unsupported managed field in scratch promotion");
+                    }
                     Ok(())
                 }
             }
@@ -252,7 +282,7 @@ pub(super) fn try_collection_with_entries_in(
     entries: Entries,
 ) -> Result<*mut Collection, AllocError> {
     let mut collection = Collection {
-        header: Header::new(collection_destroy_in),
+        header: Header::selected(allocator, collection_destroy_in),
         ty,
         entries,
         table: Buckets::new(),

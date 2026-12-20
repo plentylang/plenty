@@ -44,6 +44,11 @@ impl Callbacks {
                 }
                 if let Some(code) = crate::foreign::allocator_opcode(op) {
                     result.producers.insert(code);
+                    if code == ALLOCATOR_PROMOTE {
+                        // Promotion can produce selected text as well as every
+                        // nested owner produced by an ordinary structural copy.
+                        result.producers.insert(ALLOCATOR_COPY);
+                    }
                 }
             });
         }
@@ -80,16 +85,18 @@ impl Callbacks {
     fn selected(&self, ty: &Ty) -> bool {
         let has = |op| self.producers.contains(&op);
         match ty {
-            Ty::Clist(_) => has(ALLOCATOR_CLIST_SLICE),
+            Ty::Clist(_) => self.producers.iter().copied().any(allocator_clist),
             Ty::Str => {
                 self.row_text
                     || self
                         .producers
                         .iter()
-                        .any(|&code| crate::foreign::selected_text_result(code).is_some())
+                        .any(|&code| crate::foreign::may_select_text(code))
             }
             Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || self.row_bytes,
+            Ty::SqliteHandle => self.producers.iter().copied().any(allocator_sqlite_handle),
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),
+            Ty::Shared(_) => has(ALLOCATOR_BOX),
             Ty::List(_) => self.lists.contains(ty),
             Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
                 matches!(
@@ -124,13 +131,23 @@ impl Callbacks {
                 pending.extend(names.iter().cloned());
             }
             if let Some(code) = crate::foreign::allocator_opcode(op) {
+                if matches!(op, Op::Collection(C::Selected(_))) {
+                    alloc = true;
+                    release = true;
+                }
                 match code {
                     ALLOCATOR_RELEASE => final_handle = true,
                     ALLOCATOR_BLOCK_RELEASE => release = true,
-                    ALLOCATOR_LIST
-                    | ALLOCATOR_BLOCK
-                    | ALLOCATOR_SQLITE_TEXT
-                    | ALLOCATOR_REGISTER..=ALLOCATOR_FIELD_REPR => {
+                    op if allocator_copy(op)
+                        || matches!(
+                            op,
+                            ALLOCATOR_LIST
+                                | ALLOCATOR_BLOCK
+                                | ALLOCATOR_SQLITE_TEXT
+                                | ALLOCATOR_REGISTER
+                                ..=ALLOCATOR_FIELD_REPR
+                        ) =>
+                    {
                         alloc = true;
                         release = true;
                     }
@@ -157,7 +174,7 @@ impl Callbacks {
                         _ => match op.buffer_growth() {
                             Some(BufferGrowth::Bytes) => self.selected(&Ty::ByteStorage),
                             Some(BufferGrowth::Columns) => {
-                                self.producers.contains(&ALLOCATOR_CLIST_SLICE)
+                                self.producers.iter().copied().any(allocator_clist)
                             }
                             None => false,
                         },

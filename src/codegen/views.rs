@@ -183,13 +183,7 @@ impl Lowerer<'_, '_> {
             Ty::View(..) => self.bcx.ins().isplit(owner),
             Ty::List(_) => {
                 let list = self.reference_word(owner);
-                let flags = cranelift_codegen::ir::MemFlagsData::trusted();
-                let rows = self
-                    .bcx
-                    .ins()
-                    .load(PTR_TY, flags, list, crate::list_layout::ROWS);
-                let length = self.dense_list_len(list, metadata::list_row_bytes(&element) as i64);
-                (rows, length)
+                self.dense_list_rows(list, &element)
             }
             // A store is inline: its live count, then its rows.
             Ty::Slots(..) => {

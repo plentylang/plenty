@@ -1568,6 +1568,10 @@ impl Lower<'_> {
                 args.len()
             )));
         }
+        let range_method = matches!(
+            operation,
+            CollectionOp::TextView(crate::text::TextViewOp::Apply(_))
+        );
         let mut loans = Vec::new();
         for (index, (arg, expected)) in args.iter().zip(inputs).enumerate() {
             if let Ty::View(element, mutable) = &expected {
@@ -1577,10 +1581,7 @@ impl Lower<'_> {
                 let text_arg = self.aliases.data.has_coercions
                     && index != 0
                     && **element == Ty::Text
-                    && matches!(
-                        operation,
-                        CollectionOp::TextView(crate::text::TextViewOp::Apply(_))
-                    );
+                    && range_method;
                 let (ty, loan) = self.view_call_argument(
                     arg,
                     *mutable,
@@ -1601,9 +1602,21 @@ impl Lower<'_> {
             self.same(Some(actual), Some(expected), &arg.at)?;
             loans.extend(reads);
         }
-        ops.push(Op::Collection(operation));
+        self.emit_factory(operation, &output, at, ops)?;
         Self::end_reads(loans, ops);
         Ok(Some(output))
+    }
+
+    pub(super) fn emit_factory(
+        &mut self,
+        operation: CollectionOp,
+        _output: &Ty,
+        _at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<()> {
+        let operation = self.scoped_operation(operation, _output, _at, ops)?;
+        ops.push(Op::Collection(operation));
+        Ok(())
     }
 
     /// A temporary operand slot. The caller returns it to `spare_operands`
@@ -2076,8 +2089,15 @@ impl Lower<'_> {
         self.lower_display(e, expected, ops)
     }
 
+    /// Reserve the owner before the iterator so an early return drops the
+    /// frame, then the partial collection, then any enclosing context.
+    /// A filter or element can emit that cleanup before we know the type.
+    /// Use a managed placeholder until we infer the collection below.
+    fn display_owner(&mut self, at: &Token) -> Result<u8> {
+        self.slot(Ty::Str, at)
+    }
+
     fn lower_display(&mut self, e: &Expr, expected: Type, ops: &mut Vec<Op>) -> Result<Ty> {
-        use crate::sum::EnumOp;
         let Expression::Collection {
             kind,
             entries,
@@ -2116,18 +2136,28 @@ impl Lower<'_> {
         if expected.as_ref().is_some_and(|ty| !kind_matches(kind, ty)) {
             return Err(e.at.error("collection type does not match its annotation"));
         }
+        // An empty display has no inserts or partial result to clean up.
+        // Return the constructor's Result directly, including any refusal.
+        if entries.is_empty()
+            && let Some(ty) = expected
+        {
+            return self
+                .fallible_constructor(ty, "new", &[], &e.at, ops)
+                .map(Option::unwrap);
+        }
         if let Some(output) =
             self.comprehension_pipeline(kind, entries, clauses, expected.clone(), &e.at, ops)?
         {
             return Ok(output);
         }
         let start = self.locals.len();
-        let owner = self.slot(Ty::I64, &e.at)?;
+        let owner = self.display_owner(&e.at)?;
         let pending = self.slot(crate::sum::allocation_result(), &e.at)?;
         let mut ty = expected;
         let mut body = Vec::new();
         let saved = self.names.clone();
-        self.comprehension(clauses, entries, kind, owner, &mut ty, pending, &mut body)?;
+        let count =
+            self.comprehension(clauses, entries, kind, owner, &mut ty, pending, &mut body)?;
         self.names = saved;
         let ty = ty.ok_or_else(|| {
             let (annotation, display) = if kind == "list" {
@@ -2146,54 +2176,29 @@ impl Lower<'_> {
         }
         self.locals[owner as usize - self.parameters] = ty.clone();
         let output = crate::sum::result(ty.clone(), crate::sum::alloc_error());
-        let Ty::Enum(result_type) = &output else {
-            unreachable!()
-        };
-        let Ty::Enum(mutation) = crate::sum::allocation_result() else {
-            unreachable!()
-        };
-        let result = self.slot(output.clone(), &e.at)?;
-        // A display has a known final size; a comprehension may be filtered or
-        // unbounded. Reserve before evaluating elements, as with with_capacity.
-        let capacity = if kind == "list" && clauses.is_empty() {
-            entries.len() as i64
+        // Only a list retains one slot per insert. A set or dict can have
+        // repeated keys even when we know how many entries will be produced.
+        let capacity = if kind == "list" {
+            count.unwrap_or(0)
         } else {
             0
         };
-        ops.extend([
-            Op::PushInt(Value::I64(capacity)),
-            Op::Collection(CollectionOp::TryNew(ty)),
-            Op::StoreLocal(result),
-            Op::LoadLocal(result),
-            Op::Enum(EnumOp::Tag(result_type.clone())),
-            Op::PushInt(Value::I64(0)),
-            Op::Eq,
-        ]);
-        let mut success = vec![
-            Op::LoadLocal(result),
-            Op::Enum(EnumOp::Field(result_type.clone(), 0, 0)),
-            Op::StoreLocal(owner),
-            Op::PushUnit,
-            Op::Enum(EnumOp::New(mutation.clone(), 0)),
-            Op::StoreLocal(pending),
-        ];
-        success.extend(body);
-        success.extend(allocation_succeeded(pending));
-        success.push(branch(
-            vec![],
-            vec![
-                Op::MoveLocal(pending),
-                Op::Enum(EnumOp::Take(mutation, 1, 0)),
-                Op::Enum(EnumOp::New(result_type.clone(), 1)),
-                Op::StoreLocal(result),
-            ],
-        ));
-        ops.push(branch(success, vec![]));
-        ops.push(Op::LoadLocal(result));
+        ops.push(Op::PushInt(Value::I64(capacity)));
+        self.emit_factory(CollectionOp::TryNew(ty), &output, &e.at, ops)?;
+        finish_collection(
+            &output,
+            &crate::sum::allocation_result(),
+            owner,
+            pending,
+            body,
+            ops,
+        );
         self.cleanup(start, ops);
         Ok(output)
     }
 
+    /// Return a count only if every loop has a constant trip count and
+    /// every iteration inserts all entries. Never hoist an inner expression.
     #[allow(clippy::too_many_arguments)]
     fn comprehension(
         &mut self,
@@ -2204,9 +2209,10 @@ impl Lower<'_> {
         ty: &mut Type,
         pending: u8,
         ops: &mut Vec<Op>,
-    ) -> Result<()> {
+    ) -> Result<Option<i64>> {
         match clauses.split_first() {
             Some((Clause::For(name, iterable), rest)) => {
+                let count = self.constant_range_len(iterable);
                 let saved = self.names.clone();
                 let start = self.locals.len();
                 let Iteration {
@@ -2222,7 +2228,8 @@ impl Lower<'_> {
                     ops,
                 )?;
                 let temporary_start = self.expression_temps.len();
-                self.comprehension(rest, entries, kind, result, ty, pending, &mut body)?;
+                let inner =
+                    self.comprehension(rest, entries, kind, result, ty, pending, &mut body)?;
                 self.finish_temporaries(temporary_start, &mut body);
                 body.extend(allocation_succeeded(pending));
                 body.push(branch(vec![], vec![Op::Break]));
@@ -2234,10 +2241,11 @@ impl Lower<'_> {
                 ops.extend(cleanup);
                 self.cleanup(start, ops);
                 self.names = saved;
+                Ok(count.zip(inner).and_then(|(a, b)| a.checked_mul(b)))
             }
             Some((Clause::Unpack(names, targets, value), rest)) => {
                 self.unpack_iteration_bindings(names, Some(targets), value, ops)?;
-                self.comprehension(rest, entries, kind, result, ty, pending, ops)?;
+                self.comprehension(rest, entries, kind, result, ty, pending, ops)
             }
             Some((Clause::If(condition), rest)) => {
                 let temporary_start = self.expression_temps.len();
@@ -2247,6 +2255,7 @@ impl Lower<'_> {
                 let mut body = Vec::new();
                 self.comprehension(rest, entries, kind, result, ty, pending, &mut body)?;
                 ops.push(branch(body, Vec::new()));
+                Ok(None)
             }
             None => {
                 // Each operand moves from a hidden local into the insert, which
@@ -2287,9 +2296,9 @@ impl Lower<'_> {
                 if let Some((_, slots)) = operands {
                     self.spare_operands.extend(slots);
                 }
+                Ok(i64::try_from(entries.len()).ok())
             }
         }
-        Ok(())
     }
 
     /// Push one entry's key, then its value for a dict, and refine the
@@ -2373,6 +2382,7 @@ impl Lower<'_> {
         }
         let start = self.locals.len();
         let saved = self.names.clone();
+        let owner = self.display_owner(at)?;
         let hint = comprehension_hint(names, entries, expected.as_ref());
         let mut iteration = self.iteration(names, iterable, hint, ops)?;
         for filter in filters {
@@ -2420,7 +2430,8 @@ impl Lower<'_> {
             iteration.step.push(Op::DropLocal(slot));
         }
         iteration.target = slot;
-        let output = self.collect_iteration(iteration, target, None, at, ops)?;
+        self.locals[owner as usize - self.parameters] = target.clone();
+        let output = self.collect_iteration(iteration, target, None, owner, at, ops)?;
         self.cleanup(start, ops);
         Ok(Some(output))
     }
@@ -2807,14 +2818,7 @@ impl Lower<'_> {
             }
             _ => iterable,
         };
-        let range_args = match &range_expr.kind {
-            Expression::Call(function, args)
-                if function == "range" && !self.names.contains_key(function) =>
-            {
-                Some(args)
-            }
-            _ => None,
-        };
+        let range_args = self.range_args(range_expr);
         let range_element =
             range_args.map(|args| hint.unwrap_or_else(|| self.range_element_type(args)));
         // A direct `range(...)` call needs no range value.
@@ -3128,6 +3132,26 @@ impl Lower<'_> {
         range: bool,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
+        let (ty, loans) = self.join_input(argument, range, ops)?;
+        let input = if ty == text_view() { Ty::Str } else { ty };
+        let operation = CollectionOp::TextTryJoin(input);
+        let operation = if range {
+            crate::text::TextViewOp::apply(operation)
+        } else {
+            operation
+        };
+        let (_, result) = operation.signature();
+        ops.push(Op::Collection(operation));
+        Self::end_reads(loans, ops);
+        Ok(result)
+    }
+
+    pub(super) fn join_input(
+        &mut self,
+        argument: &Expr,
+        range: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, Vec<usize>)> {
         let owned = match &ungroup(argument).kind {
             Expression::Name(name) => self.names.get(name).map(|local| &local.ty),
             _ => None,
@@ -3181,17 +3205,7 @@ impl Lower<'_> {
                 .at
                 .error("join consumes a generator; pass it by value, not by reference"));
         }
-        let input = if ty == text_view() { Ty::Str } else { ty };
-        let operation = CollectionOp::TextTryJoin(input);
-        let operation = if range {
-            crate::text::TextViewOp::apply(operation)
-        } else {
-            operation
-        };
-        let (_, result) = operation.signature();
-        ops.push(Op::Collection(operation));
-        Self::end_reads(loans, ops);
-        Ok(result)
+        Ok((ty, loans))
     }
 
     /// Iterates a borrowed list through a row cursor. The loop holds the
@@ -5013,7 +5027,7 @@ impl Lower<'_> {
                     }
                 };
                 let output = operation.signature().1;
-                ops.push(Op::Collection(CollectionOp::Clist(operation)));
+                self.emit_factory(CollectionOp::Clist(operation), &output, &base.at, ops)?;
                 return Ok(Some(Some(output)));
             }
             if let Ty::Class(class) = &ty {
@@ -5029,6 +5043,13 @@ impl Lower<'_> {
                         .is_some_and(|s| s.inputs.first().is_none_or(|(n, _)| n != "self"))
                 {
                     modules::check_member(self.access, &class.name, name, &base.at)?;
+                    {
+                        let mut target = symbol.clone();
+                        if let Some(selected) = self.scoped_method_args(&mut target, &base.at, args)
+                        {
+                            return self.call_named(&target, &selected, &base.at, ops).map(Some);
+                        }
+                    }
                     return self.call_named(&symbol, args, &base.at, ops).map(Some);
                 }
                 if name != "new" {
@@ -5054,6 +5075,9 @@ impl Lower<'_> {
             if ty == Ty::Str && name == "repr" {
                 if args.len() != 1 {
                     return Err(base.at.error("str.repr takes one value"));
+                }
+                if self.scoped_policy(&base.at).is_some() {
+                    return self.scoped_string(&args[0], true, &base.at, ops).map(Some);
                 }
                 let (source, loans) = self.observe(&args[0], ops)?;
                 if let Some(message) = repr_rejection(&source) {
@@ -5091,6 +5115,17 @@ impl Lower<'_> {
                     return Err(args[0]
                         .at
                         .error("str.from requires a numeric or bool value"));
+                }
+                if self.scoped_policy(&base.at).is_some() {
+                    let name = self.hide(source, &base.at, ops)?;
+                    let value = Expr {
+                        at: base.at.clone(),
+                        kind: Expression::Name(name.clone()),
+                    };
+                    let output = self.scoped_string(&value, false, &base.at, ops)?;
+                    self.names.remove(&name);
+                    Self::end_reads(loans, ops);
+                    return Ok(Some(output));
                 }
                 let operation = CollectionOp::FormatScalar(source);
                 let (_, result) = operation.signature();
@@ -5229,7 +5264,7 @@ impl Lower<'_> {
                 CollectionOp::TryValues(ty)
             };
             let output = operation.signature().1;
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &output, &base.at, ops)?;
             return Ok(Some(Some(output)));
         }
         let collection = self.place_type(base).map(classes::unbox);
@@ -5366,6 +5401,12 @@ impl Lower<'_> {
         loans: Vec<usize>,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        if ty == Ty::Str
+            && let Some(result) = self.scoped_temporary_text(base, name, args, ops)
+        {
+            Self::end_reads(loans, ops);
+            return result;
+        }
         // A temporary (e.g. with_capacity(...).unwrap()) may have no type
         // hint. Project its table only after evaluating the receiver once.
         let ty = if storage::fixed_default_get(&ty, name, args.len()) {
@@ -5668,7 +5709,7 @@ impl Lower<'_> {
                 argument_loans.extend(reads);
             }
             let (_, result) = operation.signature();
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(argument_loans, ops);
             Self::end_reads(loans, ops);
             return Ok(Some(result));
@@ -5776,7 +5817,7 @@ impl Lower<'_> {
             }
             let operation = CollectionOp::KeyViewToSet(ty);
             let result = operation.signature().1;
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(loans, ops);
             return Ok(Some(result));
         }
@@ -5845,7 +5886,7 @@ impl Lower<'_> {
                     ),
                 };
                 let result = operation.signature().1;
-                ops.push(Op::Collection(operation));
+                self.emit_factory(operation, &result, &base.at, ops)?;
                 Self::end_reads(reads, ops);
                 Self::end_reads(loans, ops);
                 return Ok(Some(result));
@@ -5861,7 +5902,7 @@ impl Lower<'_> {
                 _ => CollectionOp::SetIsDisjoint(ty),
             };
             let (_, result) = operation.signature();
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(reads, ops);
             Self::end_reads(loans, ops);
             return Ok(Some(result));
@@ -5962,7 +6003,7 @@ impl Lower<'_> {
                 CollectionOp::TryValues(ty)
             };
             let (_, result) = operation.signature();
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(loans, ops);
             return Ok(Some(result));
         }
@@ -6416,7 +6457,7 @@ impl Lower<'_> {
             ops.push(Op::PushInt(Value::I64(0)));
         }
         let result = crate::sum::result(ty.clone(), crate::sum::alloc_error());
-        ops.push(Op::Collection(CollectionOp::TryNew(ty)));
+        self.emit_factory(CollectionOp::TryNew(ty), &result, at, ops)?;
         Ok(Some(result))
     }
 
@@ -6559,6 +6600,28 @@ impl Lower<'_> {
         ops.push(Op::Collection(operation));
         ops.push(Op::UseLoan(loan));
         Ok(Some(result))
+    }
+
+    fn range_args<'a>(&self, e: &'a Expr) -> Option<&'a [Expr]> {
+        match &e.kind {
+            Expression::Call(function, args)
+                if function == "range" && !self.names.contains_key(function) =>
+            {
+                Some(args)
+            }
+            _ => None,
+        }
+    }
+
+    fn constant_range_len(&self, iterable: &Expr) -> Option<i64> {
+        let n = |e| i64::try_from(self.known_integer(e)?).ok();
+        let (start, stop, step) = match self.range_args(ungroup(iterable))? {
+            [stop] => (0, n(stop)?, 1),
+            [start, stop] => (n(start)?, n(stop)?, 1),
+            [start, stop, step] => (n(start)?, n(stop)?, n(step)?),
+            _ => return None,
+        };
+        crate::numeric::range_length(start, stop, step)
     }
 
     pub(super) fn range_element_type(&self, args: &[Expr]) -> Ty {
@@ -7103,9 +7166,8 @@ impl Lower<'_> {
                 );
             }
             self.check_clist_access(&ty, at)?;
-            ops.push(Op::Collection(CollectionOp::Clist(
-                crate::clist::ClistOp::New(ty.clone()),
-            )));
+            let operation = CollectionOp::Clist(crate::clist::ClistOp::New(ty.clone()));
+            self.emit_factory(operation, &ty, at, ops)?;
             return Ok(ty);
         }
         if matches!(ty, Ty::Slots(..)) {
@@ -7211,9 +7273,8 @@ impl Lower<'_> {
         }
     }
 
-    /// Keep the output Result in a local throughout iteration. Replacing its Ok
-    /// owner with Err releases the partial collection; cleanup releases the
-    /// current element and unconsumed source on either path.
+    /// Collect consumes the source. Its cleanup runs even if constructing
+    /// the destination fails before the first iteration.
     fn try_collect_on_stack(
         &mut self,
         source: Ty,
@@ -7226,7 +7287,8 @@ impl Lower<'_> {
         // Preserve the existing collection-constructor allocation schedule.
         // Pipelines opt into their known-length reservation at their consumer.
         iteration.exact_len = None;
-        let result = self.collect_iteration(iteration, target_ty, None, at, ops)?;
+        let owner = self.slot(target_ty.clone(), at)?;
+        let result = self.collect_iteration(iteration, target_ty, None, owner, at, ops)?;
         self.cleanup(start, ops);
         Ok(result)
     }
@@ -7236,6 +7298,7 @@ impl Lower<'_> {
         iteration: Iteration,
         target_ty: Ty,
         item_error: Type,
+        owner: u8,
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
@@ -7257,31 +7320,27 @@ impl Lower<'_> {
         );
         let allocation_output = crate::sum::result(target_ty.clone(), alloc_error.clone());
         let output = crate::sum::result(target_ty.clone(), error.clone());
-        let Ty::Enum(result_type) = &output else {
-            unreachable!()
-        };
-        let mutation = crate::sum::allocation_result();
+        let mutation = crate::sum::result(Ty::Unit, error.clone());
         let Ty::Enum(mutation_type) = &mutation else {
             unreachable!()
         };
-        let result = self.slot(output.clone(), at)?;
+        let Ty::Enum(insert_type) = crate::sum::allocation_result() else {
+            unreachable!()
+        };
         let pending = self.slot(mutation.clone(), at)?;
-        let owner = self.slot(target_ty.clone(), at)?;
         ops.extend(exact_len.unwrap_or_else(|| vec![Op::PushInt(Value::I64(0))]));
-        ops.push(Op::Collection(CollectionOp::TryNew(target_ty.clone())));
+        self.emit_factory(
+            CollectionOp::TryNew(target_ty.clone()),
+            &allocation_output,
+            at,
+            ops,
+        )?;
         if allocation_output != output {
             ops.push(Op::Enum(EnumOp::Widen(
                 Box::new(allocation_output),
                 Box::new(output.clone()),
             )));
         }
-        ops.extend([
-            Op::StoreLocal(result),
-            Op::LoadLocal(result),
-            Op::Enum(EnumOp::Tag(result_type.clone())),
-            Op::PushInt(Value::I64(0)),
-            Op::Eq,
-        ]);
         let fallible = item_error.is_some();
         let target = if let Some(item_error) = item_error {
             let item_ty = self.locals[target as usize - self.parameters].clone();
@@ -7304,8 +7363,8 @@ impl Lower<'_> {
                 )));
             }
             failed.extend([
-                Op::Enum(EnumOp::New(result_type.clone(), 1)),
-                Op::StoreLocal(result),
+                Op::Enum(EnumOp::New(mutation_type.clone(), 1)),
+                Op::StoreLocal(pending),
                 Op::Break,
             ]);
             body.extend([
@@ -7322,10 +7381,7 @@ impl Lower<'_> {
         } else {
             target
         };
-        let mut failed = vec![
-            Op::MoveLocal(pending),
-            Op::Enum(EnumOp::Take(mutation_type.clone(), 1, 0)),
-        ];
+        let mut failed = vec![Op::Enum(EnumOp::Take(insert_type.clone(), 1, 0))];
         if alloc_error != error {
             failed.push(Op::Enum(EnumOp::Widen(
                 Box::new(alloc_error),
@@ -7333,8 +7389,8 @@ impl Lower<'_> {
             )));
         }
         failed.extend([
-            Op::Enum(EnumOp::New(result_type.clone(), 1)),
-            Op::StoreLocal(result),
+            Op::Enum(EnumOp::New(mutation_type.clone(), 1)),
+            Op::StoreLocal(pending),
             Op::Break,
         ]);
         // The receiver is loaded from its own local right before the moved
@@ -7359,37 +7415,85 @@ impl Lower<'_> {
             };
             body.push(Op::Split(tuple.clone(), 0));
         }
+        // TryInsert returns the copyable Result[(), AllocError]. Inspect
+        // the tag in place and widen only the error, off the success path.
         body.extend([
             Op::Collection(CollectionOp::TryInsert(target_ty)),
-            Op::StoreLocal(pending),
-            Op::LoadLocal(pending),
-            Op::Enum(EnumOp::Tag(mutation_type.clone())),
+            Op::Dup,
+            Op::Enum(EnumOp::Tag(insert_type)),
             Op::PushInt(Value::I64(1)),
             Op::Eq,
-            branch(failed, vec![]),
-            Op::DropLocal(pending),
+            branch(failed, vec![Op::Drop]),
         ]);
         if fallible {
             body.push(Op::DropLocal(target));
         }
         body.extend(step);
-        ops.push(branch(
-            vec![
-                Op::LoadLocal(result),
-                Op::Enum(EnumOp::Field(result_type.clone(), 0, 0)),
-                Op::StoreLocal(owner),
-                Op::Loop {
-                    condition: condition.into(),
-                    body: body.into(),
-                },
-            ],
-            vec![],
-        ));
-        ops.push(Op::LoadLocal(result));
+        finish_collection(
+            &output,
+            &mutation,
+            owner,
+            pending,
+            vec![Op::Loop {
+                condition: condition.into(),
+                body: body.into(),
+            }],
+            ops,
+        );
         ops.extend(cleanup);
         self.cleanup(start, ops);
         Ok(output)
     }
+}
+
+/// Keep one owner while building a collection. A constructor error bypasses
+/// the body. Otherwise `pending` records the insert status or an iterator
+/// error. Only success moves the owner out, so the enclosing scope controls
+/// when a partial collection drops relative to its source.
+fn finish_collection(
+    output: &Ty,
+    update: &Ty,
+    owner: u8,
+    pending: u8,
+    body: Vec<Op>,
+    ops: &mut Vec<Op>,
+) {
+    use crate::sum::EnumOp;
+    let (Ty::Enum(result_type), Ty::Enum(mutation)) = (output, update) else {
+        unreachable!()
+    };
+    ops.extend([
+        Op::Dup,
+        Op::Enum(EnumOp::Tag(result_type.clone())),
+        Op::PushInt(Value::I64(0)),
+        Op::Eq,
+    ]);
+    let mut success = vec![
+        Op::Enum(EnumOp::Take(result_type.clone(), 0, 0)),
+        Op::StoreLocal(owner),
+        Op::PushUnit,
+        Op::Enum(EnumOp::New(mutation.clone(), 0)),
+        Op::StoreLocal(pending),
+    ];
+    success.extend(body);
+    success.extend([
+        Op::LoadLocal(pending),
+        Op::Enum(EnumOp::Tag(mutation.clone())),
+        Op::PushInt(Value::I64(0)),
+        Op::Eq,
+    ]);
+    success.push(branch(
+        vec![
+            Op::MoveLocal(owner),
+            Op::Enum(EnumOp::New(result_type.clone(), 0)),
+        ],
+        vec![
+            Op::MoveLocal(pending),
+            Op::Enum(EnumOp::Take(mutation.clone(), 1, 0)),
+            Op::Enum(EnumOp::New(result_type.clone(), 1)),
+        ],
+    ));
+    ops.push(branch(success, vec![]));
 }
 
 pub(super) fn comprehension_hint(

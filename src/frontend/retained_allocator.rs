@@ -15,7 +15,30 @@ impl Lower<'_> {
         let storage = Ty::Array(Arc::new(Ty::U64), 3);
         let shared = Ty::Ref(Arc::new(storage.clone()), false);
         let exclusive = Ty::Ref(Arc::new(storage.clone()), true);
-        let (opcode, mut inputs, output, descriptor) = match name {
+        let (opcode, inputs, output, descriptor) = match name {
+            "$scoped.read" => {
+                let owner = self.sigs["$scoped.current"].outputs[0].clone();
+                (
+                    code::ALLOCATOR_READ,
+                    vec![],
+                    Some(Ty::Ref(Arc::new(owner), false)),
+                    None,
+                )
+            }
+            "$scoped.restore" => (code::ALLOCATOR_RESTORE, vec![handle], None, None),
+            "$scoped.enter" => (
+                code::ALLOCATOR_ENTER,
+                vec![handle.clone()],
+                Some(handle),
+                None,
+            ),
+            "$scoped.restart" => (code::ALLOCATOR_SCRATCH, vec![handle], None, None),
+            "$scoped.region" => (
+                code::ALLOCATOR_SCRATCH,
+                vec![handle.clone(), Ty::I64],
+                Some(crate::sum::result(handle, crate::sum::alloc_error())),
+                None,
+            ),
             "__allocator_system" => (code::ALLOCATOR_SYSTEM, vec![], Some(handle.clone()), None),
             "__allocator_share" => (
                 code::ALLOCATOR_SHARE,
@@ -63,7 +86,7 @@ impl Lower<'_> {
                 Some(storage),
                 None,
             ),
-            "__allocator_copy" => {
+            "__allocator_copy" | "$scoped.rebuild" => {
                 let [element] = types else {
                     return Err(at.error("allocator copy requires one element type"));
                 };
@@ -81,36 +104,22 @@ impl Lower<'_> {
                         "`Allocator.copy` cannot copy a fixed-capacity collection; use `copy(xs)?`, which keeps its capacity",
                     ));
                 }
+                let copy = code::ALLOCATOR_COPY;
+                let copy = if name == "$scoped.rebuild" {
+                    scoped_alloc::scratch::promotable(&element, at)?;
+                    code::ALLOCATOR_PROMOTE
+                } else {
+                    copy
+                };
                 Self::check_explicit_copy(&element, at)?;
                 (
-                    code::ALLOCATOR_COPY,
+                    copy,
                     vec![handle, Ty::Ref(Arc::new(element.clone()), false)],
                     Some(crate::sum::result(
                         element.clone(),
                         crate::sum::alloc_error(),
                     )),
                     Some(element),
-                )
-            }
-            "__allocator_into_values" => {
-                let [dictionary] = types else {
-                    return Err(at.error("allocator into_values requires a dictionary type"));
-                };
-                let Some(dictionary @ Ty::Dict(..)) = dictionary.resolve(self.aliases)? else {
-                    return Err(at.error("allocator into_values requires a dictionary type"));
-                };
-                let Ty::Dict(_, value) = &dictionary else {
-                    unreachable!()
-                };
-                if !value.heap_storable() || crate::boxed::erasure_barrier(value) {
-                    return Err(at.error(format!("allocator lists cannot store `{value}`: borrowed or hidden task/channel ownership is unsupported")));
-                }
-                let list = Ty::List(value.clone());
-                (
-                    code::ALLOCATOR_INTO_VALUES,
-                    vec![handle, Ty::Ref(Arc::new(dictionary), true)],
-                    Some(crate::sum::result(list.clone(), crate::sum::alloc_error())),
-                    Some(list),
                 )
             }
             "__allocator_box" => {
@@ -129,30 +138,6 @@ impl Lower<'_> {
                     Some(boxed),
                 )
             }
-            "__allocator_dict_set" => {
-                let [collection] = types else {
-                    return Err(at.error("allocator requires a dict or set type"));
-                };
-                // Resolve the complete builtin type so ordinary key admission and
-                // heap storage checks apply before crossing the native boundary.
-                let Some(collection @ (Ty::Dict(..) | Ty::Set(_))) =
-                    collection.resolve(self.aliases)?
-                else {
-                    return Err(at.error("allocator requires a dict or set type"));
-                };
-                if crate::boxed::erasure_barrier(&collection) {
-                    return Err(at.error(format!("allocator cannot construct `{collection}`: hidden task/channel ownership is unsupported")));
-                }
-                (
-                    code::ALLOCATOR_DICT_SET,
-                    vec![handle, Ty::I64],
-                    Some(crate::sum::result(
-                        collection.clone(),
-                        crate::sum::alloc_error(),
-                    )),
-                    Some(collection),
-                )
-            }
             "__allocator_text_replace" => {
                 let view = Ty::View(Arc::new(Ty::Text), false);
                 (
@@ -160,30 +145,6 @@ impl Lower<'_> {
                     vec![handle, view.clone(), view.clone(), view],
                     Some(crate::sum::result(Ty::Str, crate::sum::alloc_error())),
                     None,
-                )
-            }
-            "__allocator_text_split" | "__allocator_text_split_whitespace" => {
-                let view = Ty::View(Arc::new(Ty::Text), false);
-                let list = Ty::List(Arc::new(Ty::Str));
-                let (opcode, inputs) = if name == "__allocator_text_split" {
-                    (code::ALLOCATOR_TEXT_SPLIT, vec![handle, view.clone(), view])
-                } else {
-                    (code::ALLOCATOR_TEXT_SPLIT_WHITESPACE, vec![handle, view])
-                };
-                (
-                    opcode,
-                    inputs,
-                    Some(crate::sum::result(list.clone(), crate::sum::alloc_error())),
-                    Some(list),
-                )
-            }
-            "__allocator_text_splitlines" => {
-                let list = Ty::List(Arc::new(Ty::Str));
-                (
-                    code::ALLOCATOR_TEXT_SPLITLINES,
-                    vec![handle, Ty::View(Arc::new(Ty::Text), false), Ty::Bool],
-                    Some(crate::sum::result(list.clone(), crate::sum::alloc_error())),
-                    Some(list),
                 )
             }
             "__allocator_field_repr" | "__allocator_view_field_repr" => {
@@ -227,22 +188,6 @@ impl Lower<'_> {
             "__allocator_text_quote" => (
                 code::ALLOCATOR_TEXT_QUOTE,
                 vec![handle, Ty::View(Arc::new(Ty::Text), false)],
-                Some(crate::sum::result(Ty::Str, crate::sum::alloc_error())),
-                None,
-            ),
-            "__allocator_text_case" => (
-                code::ALLOCATOR_TEXT_CASE,
-                vec![handle, Ty::View(Arc::new(Ty::Text), false), Ty::Bool],
-                Some(crate::sum::result(Ty::Str, crate::sum::alloc_error())),
-                None,
-            ),
-            "__allocator_text_strip" | "__allocator_text_repeat" => (
-                if name == "__allocator_text_strip" {
-                    code::ALLOCATOR_TEXT_STRIP
-                } else {
-                    code::ALLOCATOR_TEXT_REPEAT
-                },
-                vec![handle, Ty::View(Arc::new(Ty::Text), false), Ty::I64],
                 Some(crate::sum::result(Ty::Str, crate::sum::alloc_error())),
                 None,
             ),
@@ -299,7 +244,7 @@ impl Lower<'_> {
                     None,
                 )
             }
-            "__allocator_clist_slice" | "__allocator_list_slice" => {
+            "__allocator_list_slice" => {
                 let [element] = types else {
                     return Err(at.error("allocator slice requires one element type"));
                 };
@@ -309,22 +254,13 @@ impl Lower<'_> {
                         "Allocator.slice result cannot carry a loan: `{element}`"
                     )));
                 }
-                let (opcode, list) = if name == "__allocator_clist_slice" {
-                    // Access to every field was checked at the public caller.
-                    clists::check_row(&element, at)?;
-                    (code::ALLOCATOR_CLIST_SLICE, Ty::Clist(Arc::new(element)))
-                } else {
-                    let list = Ty::List(Arc::new(element.clone()));
-                    self.check_slice_element(&list, &element, at)?;
-                    (code::ALLOCATOR_LIST_SLICE, list)
-                };
-                let source = match &list {
-                    Ty::List(element) => Ty::View(element.clone(), false),
-                    _ => Ty::Ref(Arc::new(list.clone()), false),
-                };
+                let element = Arc::new(element);
+                let list = Ty::List(element.clone());
+                self.check_slice_element(&list, &element, at)?;
+                let source = Ty::View(element, false);
                 let bound = crate::sum::option(Ty::I64);
                 (
-                    opcode,
+                    code::ALLOCATOR_LIST_SLICE,
                     vec![handle, source, bound.clone(), bound, Ty::I64],
                     Some(crate::sum::result(list.clone(), crate::sum::alloc_error())),
                     Some(list),
@@ -346,37 +282,7 @@ impl Lower<'_> {
                     Some(list),
                 )
             }
-            _ => {
-                let opcode = allocator_storage::set_result_opcode(name)
-                    .expect("checked allocator intrinsic");
-                let [set] = types else {
-                    return Err(at.error("allocator set result requires a set type"));
-                };
-                let Some(set @ Ty::Set(_)) = set.resolve(self.aliases)? else {
-                    return Err(at.error("allocator set result requires a set type"));
-                };
-                if crate::boxed::erasure_barrier(&set) {
-                    return Err(at.error(format!("allocator cannot construct `{set}`: hidden task/channel ownership is unsupported")));
-                }
-                let key = set.element().unwrap();
-                let conversion = opcode == code::ALLOCATOR_KEY_VIEW_TO_SET;
-                if !key.copy_facts().copyable {
-                    let operation = if conversion { "to_set" } else { "set algebra" };
-                    return Err(at.error(format!("{operation} requires copying keys, but {key} contains custom cleanup (__del__)")));
-                }
-                let inputs = if conversion {
-                    vec![handle, Ty::KeyView(Arc::new(key))]
-                } else {
-                    let source = Ty::Ref(Arc::new(set.clone()), false);
-                    vec![handle, source.clone(), source]
-                };
-                (
-                    opcode,
-                    inputs,
-                    Some(crate::sum::result(set.clone(), crate::sum::alloc_error())),
-                    Some(set),
-                )
-            }
+            _ => unreachable!("checked allocator intrinsic"),
         };
         if descriptor.is_none() && !types.is_empty() {
             return Err(at.error("allocator handle operations take no type arguments"));
@@ -384,40 +290,23 @@ impl Lower<'_> {
         if args.len() != inputs.len() {
             return Err(at.error(format!("`{name}` requires {} arguments", inputs.len())));
         }
-        for (index, (arg, expected)) in args.iter().zip(&mut inputs).enumerate() {
-            let actual = self.value(arg, ops)?;
-            if opcode == code::ALLOCATOR_SQLITE_TEXT && index == 0 {
-                let Ty::Ref(owner, false) = actual else {
-                    return Err(at.error("expected a shared allocator reference"));
-                };
-                let Ty::Class(class) = &*owner else {
-                    return Err(at.error("expected std.alloc.Allocator"));
-                };
-                if class.name.as_ref() != "std.alloc.Allocator"
-                    || class.get().fields.first().map(|(_, ty)| ty) != Some(expected)
-                {
-                    return Err(at.error("expected std.alloc.Allocator"));
-                }
-                ops.push(Op::Class(crate::record::ClassOp::FieldRef(
-                    class.clone(),
-                    0,
-                    false,
-                )));
-                ops.push(Op::ReadRef(expected.clone()));
+        for (index, (arg, expected)) in args.iter().zip(&inputs).enumerate() {
+            let lend_parent = opcode == code::ALLOCATOR_ENTER;
+            let lend_parent = lend_parent || opcode == code::ALLOCATOR_SCRATCH;
+            if lend_parent && index == 0 {
+                // The enclosing selection can own or borrow its handle.
+                // Both lend the parent for the duration of this call.
+                let (ty, loan) = self.call_borrow(arg, false, None, ops)?;
+                Self::allocator_reference(ty, at, ops)?;
+                ops.push(Op::UseLoan(loan));
                 continue;
             }
-            if matches!(
-                opcode,
-                code::ALLOCATOR_SET_UNION..=code::ALLOCATOR_SET_SYMMETRIC_DIFFERENCE
-            ) && matches!(index, 1 | 2)
-                && matches!(actual, Ty::KeyView(_))
-                && allocator_storage::algebra_key(&actual)
-                    == allocator_storage::algebra_key(expected)
-            {
-                *expected = actual;
-            } else {
-                self.same(Some(actual), Some(expected.clone()), &arg.at)?;
+            let actual = self.value(arg, ops)?;
+            if (opcode == code::ALLOCATOR_SQLITE_TEXT || name == "$scoped.rebuild") && index == 0 {
+                Self::allocator_reference(actual, at, ops)?;
+                continue;
             }
+            self.same(Some(actual), Some(expected.clone()), &arg.at)?;
         }
         ops.push(Op::Thread(crate::threading::ThreadOp::AllocatorUse));
         ops.push(Op::ForeignCall {
@@ -439,6 +328,31 @@ impl Lower<'_> {
                 outputs: output.iter().cloned().collect(),
             }),
         });
+        if opcode == code::ALLOCATOR_READ {
+            // The read produces a local reference target. Its loan is
+            // rooted in this frame, never in the callback's arguments.
+            let slot = self.slot(output.clone().unwrap(), at)?;
+            ops.push(Op::StoreLocal(slot));
+            self.new_loan(slot, false, None, ops);
+            ops.push(Op::LoadLocal(slot));
+            return Ok(output);
+        }
+        if name == "$scoped.region" {
+            let Ty::Class(class) = &self
+                .sigs
+                .get("$scoped.current")
+                .expect("allocator prelude")
+                .outputs[0]
+            else {
+                unreachable!("allocator owner")
+            };
+            let class = class.clone();
+            let declared = self
+                .aliases
+                .class_declaration(&class.name)
+                .expect("allocator declaration");
+            return self.rewrap(&class, &declared, output, ops);
+        }
         if opcode == code::ALLOCATOR_BYTES_SLICE {
             let Ty::Class(class) = self.bytes_class(at)? else {
                 unreachable!("verified Bytes class")
@@ -448,5 +362,27 @@ impl Lower<'_> {
                 .map(Some);
         }
         Ok(output)
+    }
+
+    pub(super) fn allocator_reference(actual: Ty, at: &Token, ops: &mut Vec<Op>) -> Result<Ty> {
+        let handle = crate::collection::allocator_handle();
+        let Ty::Ref(owner, false) = actual else {
+            return Err(at.error("expected a shared allocator reference"));
+        };
+        let Ty::Class(class) = &*owner else {
+            return Err(at.error("expected std.alloc.Allocator"));
+        };
+        if class.name.as_ref() != "std.alloc.Allocator"
+            || class.get().fields.first().map(|(_, ty)| ty) != Some(&handle)
+        {
+            return Err(at.error("expected std.alloc.Allocator"));
+        }
+        ops.push(Op::Class(crate::record::ClassOp::FieldRef(
+            class.clone(),
+            0,
+            false,
+        )));
+        ops.push(Op::ReadRef(handle.clone()));
+        Ok(handle)
     }
 }

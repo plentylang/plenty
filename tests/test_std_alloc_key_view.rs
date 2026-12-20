@@ -12,13 +12,15 @@ class Player:
         print(self.score).unwrap()
 
 def player_names(players: &dict[str, Player], out: &alloc.Allocator) -> Result[set[str], AllocError]:
-    out.to_set(players.keys())
+    with use(out):
+        players.keys().to_set()
 
 def main() -> Result[(), AllocError | IoError | SpawnError[()]]:
     out = alloc.system()
     mut players = {("play" + "er")?: Player(7)}?
     view = players.keys()
-    names = out.to_set[str](view)?
+    names = with use(&out):
+        view.to_set()?
     print(len(view), len(names))?
     with spawn(player_names, &players, &out).drop_job()? as task:
         result = task.join()?
@@ -49,9 +51,11 @@ class Key:
 def main() -> Result[(), AllocError | IoError]:
     flags = {{Flag.A: 3, Flag.B: 4}}?
     refused = budget("finite", 0, AllocError.CapacityOverflow)
-    print(refused.to_set(flags.keys()).is_err(), flags[Flag.A])?
+    with use(&refused):
+        print(flags.keys().to_set().is_err(), flags[Flag.A])?
     finite = budget("mask", 1)
-    bits = finite.to_set(flags.keys())?
+    bits = with use(&finite):
+        flags.keys().to_set()?
     drop(finite)
     drop(flags)
     print(Flag.B in bits, len(bits))?
@@ -59,14 +63,16 @@ def main() -> Result[(), AllocError | IoError]:
     data = {{Key(42, ("aff" + "ine")?): [1]?}}?
     view = data.keys()
     partial = budget("partial", 3, AllocError.CapacityOverflow)
-    match partial.to_set(view):
-        case Err(error):
-            print(error)?
-        case Ok(value):
-            drop(value)
+    with use(&partial):
+        match view.to_set():
+            case Err(error):
+                print(error)?
+            case Ok(value):
+                drop(value)
     drop(partial)
     out = budget("keys", 5)
-    mut keys = out.to_set(view)?
+    mut keys = with use(&out):
+        view.to_set()?
     print(len(view), data[Key(42, "affine")])?
     drop(data)
     drop(out)
@@ -80,20 +86,17 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
-fn rejects_reference_to_view_wrong_collection_or_key_and_reserved_intrinsic() {
+fn rejects_wrong_collection_and_removed_intrinsic() {
     for (call, message) in [
-        ("out.to_set(&view)", "&KeyView"),
-        ("out.to_set[str](view)", "KeyView[str]"),
-        ("out.to_set[f64](view)", "does not satisfy KeyType"),
-        ("out.to_set(data)", "dict[i64, i64]"),
-        ("out.to_set(data.values())", "does not match"),
+        ("data.to_set()", "unsupported dictionary method"),
+        ("data.values().to_set()", "dictionary views do not support"),
         (
             "__allocator_key_view_to_set[set[i64]](0, view)",
-            "reserved for the standard library",
+            "is not a generic function",
         ),
     ] {
         let error = check_error(&format!(
-            "import std.alloc as alloc\ndef main() -> ():\n    out = alloc.system()\n    data = {{1: 1}}.unwrap()\n    view = data.keys()\n    drop({call})\n"
+            "import std.alloc as alloc\ndef main() -> ():\n    out = alloc.system()\n    data = {{1: 1}}.unwrap()\n    view = data.keys()\n    with use(&out):\n        drop({call})\n"
         ));
         assert!(error.contains(message), "{call}: {error}");
     }
@@ -111,7 +114,8 @@ class Key:
     leaf: Leaf
 
 def convert[K: KeyType](data: &dict[K, bool], out: &alloc.Allocator) -> Result[set[K], AllocError]:
-    out.to_set(data.keys())
+    with use(out):
+        data.keys().to_set()
 
 def main() -> ():
     data = dict[Key, bool]().unwrap()
@@ -148,7 +152,8 @@ def main() -> ():
     mut data = {1: 1}.unwrap()
     view = data.keys()
     data.clear()
-    drop(out.to_set(view))
+    with use(&out):
+        drop(view.to_set())
 "#,
     );
     assert!(
@@ -167,7 +172,8 @@ fn scoped_conversion_worker_holds_both_borrows() {
             r#"import std.alloc as alloc
 def work(data: &dict[i64, i64], out: &alloc.Allocator) -> Result[set[i64], AllocError]:
     view = data.keys()
-    out.to_set(view)
+    with use(out):
+        view.to_set()
 
 def main() -> ():
     out = alloc.system()
@@ -190,7 +196,8 @@ fn excludes_actors_in_unused_body() {
         r#"import std.alloc as alloc
 import std.actor as actors
 def unused(data: &dict[str, i64], out: &alloc.Allocator) -> ():
-    drop(out.to_set(data.keys()))
+    with use(out):
+        drop(data.keys().to_set())
 def main() -> ():
     drop(actors.heaps_live())
 "#,
@@ -204,13 +211,13 @@ def main() -> ():
 #[test]
 fn method_is_not_a_job_that_can_take_a_key_view() {
     for (job, expected) in [
-        ("out.to_set, view", "takes no additional arguments"),
+        ("view.to_set, view", "takes no additional arguments"),
         (
-            "def [&out, view]() -> Result[set[i64], AllocError]: out.to_set(view)",
+            "def [&out, view]() -> Result[set[i64], AllocError]: view.to_set()",
             "cannot be captured",
         ),
         (
-            "def [&out, &view]() -> Result[set[i64], AllocError]: out.to_set(view)",
+            "def [&out, &view]() -> Result[set[i64], AllocError]: view.to_set()",
             "cannot be captured",
         ),
     ] {
@@ -240,7 +247,8 @@ class Resource:
         std.env.set_current_dir(&path).unwrap()
 
 def work(out: &alloc.Allocator, data: &dict[i64, Resource]) -> Result[set[i64], AllocError]:
-    out.to_set(data.keys())
+    with use(out):
+        data.keys().to_set()
 
 def main() -> ():
     data = dict[i64, Resource]().unwrap()

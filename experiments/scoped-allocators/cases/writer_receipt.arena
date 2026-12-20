@@ -1,0 +1,75 @@
+import std.io
+import std.json as json
+
+pub class Recording:
+    pub saved: str
+
+    pub def write(self: &mut Recording, source: &[u8]) -> Result[i64, std.io.StreamError]:
+        self.saved = f"recording a write of {len(source)} bytes".map_error(std.io.StreamError.Allocation)?
+        Ok(len(source))
+
+    pub def flush(self: &mut Recording) -> Result[(), std.io.StreamError]:
+        Ok(())
+
+def send[W: std.io.Writer](writer: &mut W, tree: &json.Json, bounds: &json.Limits) -> Result[(), json.JsonError]:
+    json.write_value(writer, tree, bounds)
+
+def deliver[W: std.io.Writer](encoder: &mut json.Encoder, writer: &mut W) -> Result[(), json.JsonError]:
+    json.write_pending(encoder, writer)
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    bounds = json.limits()
+    tree = json.parse_text("[42]", &bounds)?
+    for at in range(1, 13):
+        provider = trace("all", at)?
+        mut writer = Recording("unsent")
+        outcome = with use(&provider):
+            send(&mut writer, &tree, &bounds)
+        print(writer.saved)?
+        drop(writer)
+        drop(provider)
+        match outcome:
+            case Ok(_):
+                print("published")?
+            case Err(cause):
+                print(cause)?
+        print("baseline")?
+
+    workspace = trace("pending", 0)?
+    mut encoder = with use(&workspace):
+        json.encoder(&bounds)?
+    encoder.value(&tree)?
+    for at in range(1, 8):
+        refused = trace("receipt", at)?
+        mut writer = Recording("unsent")
+        attempt = with use(&refused):
+            deliver(&mut encoder, &mut writer)
+        print(attempt.is_err(), encoder.pending(), encoder.written(), writer.saved)?
+        drop(writer)
+        drop(refused)
+    labels = trace("retry", 0)?
+    mut receipt = Recording("unsent")
+    with use(&labels):
+        deliver(&mut encoder, &mut receipt)?
+    print(encoder.pending(), encoder.written())?
+    drop(encoder)
+    drop(workspace)
+    print(receipt.saved)?
+    drop(receipt)
+    drop(labels)
+    print("baseline")?
+
+    output = trace("output", 0)?
+    buffers = trace("buffers", 0)?
+    mut sink = Recording("unsent")
+    with use(&output):
+        json.write_value_in(&buffers, &mut sink, &tree, &bounds)?
+    drop(buffers)
+    print(sink.saved)?
+    drop(sink)
+    drop(output)
+    print("baseline")?
+    mut ordinary = Recording("unsent")
+    send(&mut ordinary, &tree, &bounds)?
+    print(ordinary.saved)?
+    Ok(())

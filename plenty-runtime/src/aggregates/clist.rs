@@ -68,14 +68,17 @@ unsafe fn allocate(
     allocator: Option<&Allocator>,
 ) -> Result<*mut Columns, AllocError> {
     let Some(allocator) = allocator else {
-        return memory::try_allocate::<Columns, u8>(bytes);
+        // reserve writes the header and every live column before publication.
+        return memory::try_allocate_uninit::<Columns, u8>(bytes);
     };
     let columns = memory::object_layout::<Columns, u8>(bytes)?;
     let (whole, offset) = Layout::new::<Selected>()
         .extend(columns)
         .map_err(|_| AllocError::CapacityOverflow)?;
     debug_assert_eq!(offset, size_of::<Selected>());
-    let mut block = allocator.allocate(whole.pad_to_align())?;
+    // SAFETY: the prefix is written here. As above, reserve initializes
+    // every live cell and each append writes all fields before raising len.
+    let mut block = unsafe { allocator.for_overwrite(whole.pad_to_align())? };
     // SAFETY: one validated aligned block contains the prefix and columns.
     unsafe {
         let prefix = block.as_mut_ptr().cast::<Selected>();
@@ -208,6 +211,17 @@ unsafe fn write(owner: *mut Columns, ty: &Type, field: usize, index: usize, valu
     }
 }
 
+pub(super) unsafe fn with_capacity(
+    capacity: i64,
+    ty: &Type,
+    allocator: Option<&Allocator>,
+) -> Result<u128, AllocError> {
+    let mut owner = 0;
+    // SAFETY: this is a fresh, empty column owner of the supplied type.
+    unsafe { reserve(&mut owner, ty, capacity, allocator)? };
+    Ok(owner)
+}
+
 /// Operands use checked Plenty slot references; metadata is the clist type.
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
@@ -215,9 +229,8 @@ pub(super) unsafe fn call(op: i64, args: [u128; 4], ty: &Type, site: *const crat
     unsafe {
         let [a, b, c, d] = args;
         if op == 529 {
-            let mut owner = 0;
-            return match reserve(&mut owner, ty, a as i64, None) {
-                Ok(()) => wrap(owner, 0),
+            return match with_capacity(a as i64, ty, None) {
+                Ok(owner) => wrap(owner, 0),
                 Err(error) => wrap((error as u128) << 64, 1),
             };
         }

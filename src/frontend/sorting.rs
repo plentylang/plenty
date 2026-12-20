@@ -169,6 +169,14 @@ impl Lower<'_> {
             }
         };
         let mut operands = vec![receiver, args[0].clone(), descending];
+        if stable
+            && workspace.is_none()
+            && let Some(policy) = self.scoped_policy(at)
+        {
+            // Both list and view calls now have an exclusive receiver and
+            // a typed key. The B13 method supplies only the temporary space.
+            return self.method(&policy, method, &operands, ops);
+        }
         operands.extend(workspace.cloned());
         if method == "sort_by_cached_key" {
             // Decorate once and use ordinary total tuple sorting. The key call
@@ -194,7 +202,11 @@ impl Lower<'_> {
                     ty = (*inner).clone();
                 }
                 types.push(Argument::Type(ty));
-                (", W", ", workspace: &W", "workspace.empty_list[(K, i64)]()")
+                (
+                    ", W",
+                    ", workspace: &W",
+                    "workspace.list_with_capacity[(K, i64)](0)",
+                )
             } else {
                 ("", "", "[]")
             };
@@ -330,20 +342,33 @@ impl Lower<'_> {
                     "sorted does not order {element} elements; it orders integers, floats, str, and tuples of those"
                 )));
         }
-        self.plenty_helper("__plenty_sorted", "def sorteditems[T](items: &list[T], descending: bool) -> Result[list[T], AllocError]:\n    mut result = copy(items)?\n    result.sort(descending)\n    Ok(result)\n")?;
         let descending = Self::reverse_argument(&args[1..], at);
-        self.generic_call(
+        let call =
+            |this: &mut Self, helper: &str, source: &str, operands: &[Expr], ops: &mut Vec<Op>| {
+                this.plenty_helper(helper, source)?;
+                this.generic_call(helper, None, operands, at, ops)
+                    .map_err(|error| {
+                        at.error(format!(
+                            "sorted requires a list and an optional descending bool: {}",
+                            error.to_string().replace(helper, "sorted")
+                        ))
+                    })
+            };
+        if let Some(policy) = self.scoped_policy(at) {
+            return call(
+                self,
+                "__plenty_sorted_in",
+                "def sorteditems[A, T](out: &A, items: &list[T], descending: bool) -> Result[list[T], AllocError]:\n    mut result = out.copy(items)?\n    result.sort(descending)\n    Ok(result)\n",
+                &[policy, args[0].clone(), descending],
+                ops,
+            );
+        }
+        call(
+            self,
             "__plenty_sorted",
-            None,
+            "def sorteditems[T](items: &list[T], descending: bool) -> Result[list[T], AllocError]:\n    mut result = copy(items)?\n    result.sort(descending)\n    Ok(result)\n",
             &[args[0].clone(), descending],
-            at,
             ops,
         )
-        .map_err(|error| {
-            at.error(format!(
-                "sorted requires a list and an optional descending bool: {}",
-                error.to_string().replace("__plenty_sorted", "sorted")
-            ))
-        })
     }
 }

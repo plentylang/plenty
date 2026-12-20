@@ -20,18 +20,50 @@ pub(super) fn checked(status: i32) -> Result<u128, Error> {
     }
 }
 
-pub(super) fn join(root: &[u8], name: &[u8]) -> Result<Vec<u8>, Error> {
+pub(in crate::aggregates) fn join_parts<'a>(root: &'a [u8], name: &'a [u8]) -> [&'a [u8]; 3] {
     if Path::new(OsStr::from_bytes(name)).is_absolute() {
-        return copy(name);
+        return [b"", b"", name];
     }
-    let mut path = copy(root)?;
-    if !path.is_empty() && !path.ends_with(b"/") {
-        reserve(&mut path, 1)?;
-        path.push(b'/');
+    let slash = !root.is_empty() && !root.ends_with(b"/");
+    [root, if slash { b"/" } else { b"" }, name]
+}
+
+pub(super) fn join(root: &[u8], name: &[u8]) -> Result<Vec<u8>, Error> {
+    let [base, separator, last] = join_parts(root, name);
+    let mut path = copy(base)?;
+    for part in [separator, last] {
+        reserve(&mut path, part.len())?;
+        path.extend_from_slice(part);
     }
-    reserve(&mut path, name.len())?;
-    path.extend_from_slice(name);
     Ok(path)
+}
+
+pub(in crate::aggregates) unsafe fn components(
+    bytes: &[u8],
+    ty: &'static Type,
+    dest: super::super::CopyDestination<'_>,
+) -> Result<u128, Error> {
+    let owner = OwnedValue {
+        value: dest.collection(ty, 0)? as u128,
+        ty,
+    };
+    // SAFETY: ty describes list[list[u8]]. Transfer each child only
+    // after insertion succeeds, so refusal cleans up both levels.
+    unsafe {
+        for component in Path::new(OsStr::from_bytes(bytes)).components() {
+            let child = OwnedValue {
+                value: super::super::bytes::copy_in(
+                    &[component.as_os_str().as_bytes()],
+                    ty.key(),
+                    dest,
+                )?,
+                ty: ty.key(),
+            };
+            (*(owner.value as *mut Collection)).try_store(child.value, 0)?;
+            child.into_value();
+        }
+    }
+    Ok(owner.into_value())
 }
 
 pub(super) fn copy(bytes: &[u8]) -> Result<Vec<u8>, Error> {
@@ -120,23 +152,11 @@ pub(super) unsafe fn path_call(
                 &join(&contiguous(a)?, &contiguous(b)?)?,
                 descriptor.variants[0].fields[0],
             ),
-            163 => {
-                let bytes = contiguous(a)?;
-                let ty = descriptor.variants[0].fields[0];
-                let owner = OwnedValue {
-                    value: super::super::try_collection_new(ty, 0)? as u128,
-                    ty,
-                };
-                for component in Path::new(OsStr::from_bytes(&bytes)).components() {
-                    let child = OwnedValue {
-                        value: byte_list(component.as_os_str().as_bytes(), ty.key())?,
-                        ty: ty.key(),
-                    };
-                    (*(owner.value as *mut Collection)).try_store(child.value, 0)?;
-                    child.into_value();
-                }
-                Ok(owner.into_value())
-            }
+            163 => components(
+                &contiguous(a)?,
+                descriptor.variants[0].fields[0],
+                super::super::CopyDestination::Ordinary,
+            ),
             _ => unreachable!("POSIX path opcode"),
         }
     }

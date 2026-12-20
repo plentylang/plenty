@@ -1,7 +1,7 @@
 //! A selected allocation retains provider state that its public type doesn't
 //! mention. Keep this join analysis separate from structural worker eligibility.
 use crate::collection::{BufferGrowth, CollectionOp};
-use crate::collection_opcodes::{ALLOCATOR_BYTES_SLICE, ALLOCATOR_CLIST_SLICE};
+use crate::collection_opcodes::{allocator_bytes_slice, allocator_clist};
 use crate::hash::HashSet;
 use crate::list_destination::{Action, Payload};
 use crate::op::{CallableSig, Op, Ty};
@@ -17,6 +17,7 @@ enum Owner {
     Clist,
     Destination,
     Bytes,
+    Sqlite,
     Text,
 }
 
@@ -38,9 +39,10 @@ impl Owner {
             };
         }
         match crate::foreign::allocator_opcode(op)? {
-            code if crate::foreign::selected_text_result(code).is_some() => Some(Self::Text),
-            ALLOCATOR_BYTES_SLICE => Some(Self::Bytes),
-            ALLOCATOR_CLIST_SLICE => Some(Self::Clist),
+            code if crate::foreign::may_select_text(code) => Some(Self::Text),
+            code if allocator_bytes_slice(code) => Some(Self::Bytes),
+            code if crate::collection_opcodes::allocator_sqlite_handle(code) => Some(Self::Sqlite),
+            code if allocator_clist(code) => Some(Self::Clist),
             _ => None,
         }
     }
@@ -49,6 +51,7 @@ impl Owner {
         match ty {
             Ty::List(_) if lists.contains(ty) => Some(Self::Destination),
             Ty::ByteStorage => Some(Self::Bytes),
+            Ty::SqliteHandle => Some(Self::Sqlite),
             Ty::Str => Some(Self::Text),
             Ty::Clist(_) => Some(Self::Clist),
             _ => None,
@@ -348,7 +351,8 @@ def register_owner() -> ():
     drop(alloc.allocator(&root, Holding(clist[Row]())))
 def produce() -> ():
     rows = clist[Row]()
-    drop(alloc.system().slice_clist(&rows))
+    with use(alloc.system()):
+        drop(rows[:])
 def main() -> ():
     pass
 "#;

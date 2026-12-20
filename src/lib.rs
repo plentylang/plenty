@@ -115,6 +115,9 @@ pub mod ide {
     };
 }
 
+#[cfg(feature = "scoped-alloc-spike")]
+#[doc(hidden)]
+pub use codegen::scoped_alloc_spike;
 pub use codegen::{
     Dump, DumpOptions, DumpStage, compile_file_to_executable,
     compile_file_to_executable_with_options, compile_file_to_object,

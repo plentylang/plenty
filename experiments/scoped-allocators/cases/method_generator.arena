@@ -1,0 +1,30 @@
+enum Source:
+    Single(i64)
+    def create(self: Source) -> Generator[list[i64]]:
+        match self:
+            case Source.Single(n):
+                yield [n].unwrap()
+
+class Fixed:
+    value: i64
+    def create(self) -> i64:
+        self.value
+
+def stream(s: Source) -> Generator[list[i64]]:
+    s.create()
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    mut it = with use(&a):
+        print(Fixed(4).create())?
+        stream(Source.Single(17))
+    item = with use(&b):
+        next(it).unwrap()
+    drop(it)
+    drop(b)
+    print(item)?
+    drop(item)
+    drop(a)
+    print("baseline")?
+    Ok(())

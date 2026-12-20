@@ -1164,8 +1164,9 @@ standard library. No further implementation or publication is scheduled.
 Byte literals, `Bytes` and byte views support byte/subsequence membership and
 [ASCII/binary string methods](../design/stdlib/bytes-stringlike.md), including
 optional-index forward/reverse search, classification/case conversion,
-stripping, splitting, replacement and list-based separator joining. The core
-implementation is Plenty over shared byte views; reverse subsequence search
+stripping, splitting, replacement and list-based separator joining. Joining
+measures and copies each part through a byte view, including shared byte lists.
+The core implementation is Plenty over shared byte views. Reverse subsequence search
 uses the runtime's existing pinned memchr dependency for linear worst-case
 time. High bytes and NUL are preserved, owned results remain fallible, and
 existing explicit-range `Bytes.find`/`count` calls keep their signatures.

@@ -1,0 +1,39 @@
+import std.alloc as alloc
+
+class Document:
+    nodes: list[i64]
+    arena: alloc.Allocator
+
+def make(label: str) -> Result[Document, AllocError]:
+    a = trace(label, 0)?
+    nodes = with use(&a):
+        [7]?
+    Ok(Document(nodes, a))
+
+def wrap[T](value: T) -> Result[Box[T], AllocError]:
+    Box(value)
+
+def main() -> Result[(), IoError | AllocError]:
+    ordinary = wrap(42)?
+    print(*ordinary)?
+    b = trace("B", 0)?
+    doc = make("A")?
+    boxed = with use(&b):
+        wrap(doc)?
+    saved = *boxed
+    drop(b)
+    print(saved.nodes)?
+    drop(saved)
+    print("baseline")?
+    failed = trace("failed", 1)?
+    other = make("other")?
+    result = with use(&failed):
+        wrap(other)
+    match result:
+        case Ok(unexpected):
+            drop(unexpected)
+        case Err(cause):
+            print(cause)?
+    drop(failed)
+    print("baseline")?
+    Ok(())

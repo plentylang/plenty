@@ -240,6 +240,68 @@ mod tests {
     }
 
     #[test]
+    fn selected_text_factory_results_follow_the_native_signature() {
+        use crate::collection::CollectionOp::*;
+        use crate::foreign::{SelectedTextResult, allocator_opcode, selected_text_result};
+        for original in [
+            TextTryConcat,
+            TextTryJoin(Ty::List(Ty::Str.into())),
+            TextTryJoin(Ty::View(Ty::Str.into(), false)),
+            TextTryJoin(Ty::Set(Ty::Str.into())),
+            TextTryJoin(crate::frontend::text_view()),
+            TextTrySlice,
+            TextTryReplace,
+            TextTrySplit,
+            TextTrySplitWhitespace,
+            TextTrySplitLines,
+            TextTryLower,
+            Regex(crate::regex::RegexOp::TextSlice),
+            TextView(TextViewOp::Copy),
+        ] {
+            let checked = match original {
+                TextTryJoin(_) | TextView(_) | Regex(_) => original.clone(),
+                _ => TextViewOp::apply(original.clone()),
+            };
+            let (opcode, descriptor) =
+                crate::collection::Selected::for_result(&checked, &checked.signature().1).unwrap();
+            if let TextTryJoin(iterable) = &checked {
+                let dense = matches!(iterable, Ty::List(element) | Ty::View(element, _) if **element == Ty::Str);
+                assert_eq!(
+                    opcode == crate::collection_opcodes::ALLOCATOR_TEXT_JOIN,
+                    dense
+                );
+                assert_eq!(descriptor, dense.then_some(Ty::Str));
+            }
+            let selected = Selected(Arc::new(crate::collection::Selected {
+                original: checked,
+                opcode,
+                descriptor,
+            }));
+            let (inputs, output) = selected.signature();
+            let (plain, result) = original.signature();
+            assert_eq!(output, result);
+            assert_eq!(inputs.last(), Some(&crate::collection::allocator_handle()));
+            assert_eq!(inputs.len(), plain.len() + 1);
+            assert_eq!(selected.traps(), original.traps());
+            assert_eq!(selected.effect(), original.effect());
+            let opcode = allocator_opcode(&crate::op::Op::Collection(selected)).unwrap();
+            assert_eq!(
+                crate::collection_opcodes::scratch_operand_count(opcode),
+                inputs.len().saturating_sub(3)
+            );
+            let Ty::Enum(sum) = result else {
+                panic!("expected Result")
+            };
+            let expected = match &sum.get().variants[0].fields[0] {
+                Ty::Str => SelectedTextResult::Text,
+                Ty::List(element) if **element == Ty::Str => SelectedTextResult::ListOfText,
+                other => panic!("unexpected text result {other}"),
+            };
+            assert_eq!(selected_text_result(opcode), Some(expected), "{original:?}");
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "only implemented text range builtins may be wrapped")]
     fn unsupported_operations_cannot_acquire_a_range_abi() {
         TextViewOp::apply(CollectionOp::OpenFile);

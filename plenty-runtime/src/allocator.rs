@@ -4,9 +4,7 @@
 //! state comes from an explicit bootstrap allocator. The system root is static;
 //! it bypasses ambient actor heaps. The compiler bridge is private.
 use crate::memory::AllocError;
-use std::alloc::Layout;
-#[cfg(not(feature = "allocation-checks"))]
-use std::alloc::{GlobalAlloc, System};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::ptr::{self, NonNull};
@@ -32,11 +30,21 @@ pub(crate) struct Rejected<P> {
     pub provider: P,
 }
 
+#[derive(Clone, Copy)]
+enum Policy {
+    Provider {
+        allocate: unsafe fn(NonNull<ProviderHeader>, Layout) -> Result<Block, AllocError>,
+        release: unsafe fn(NonNull<ProviderHeader>, Block),
+    },
+    Scratch {
+        bulk: bool,
+    },
+}
+
 #[repr(C)]
 struct ProviderHeader {
     refs: AtomicUsize,
-    allocate: unsafe fn(NonNull<ProviderHeader>, Layout) -> Result<Block, AllocError>,
-    release: unsafe fn(NonNull<ProviderHeader>, Block),
+    policy: Policy,
     destroy: unsafe fn(NonNull<ProviderHeader>),
 }
 #[repr(C)]
@@ -188,6 +196,15 @@ unsafe fn destroy<P: Provider>(header: NonNull<ProviderHeader>) {
 }
 
 impl Allocator {
+    /// The caller must contain the result in its selected row storage and
+    /// skip dropping it for bulk scratch, even on an allocation failure.
+    pub(crate) unsafe fn for_rows(&self) -> Self {
+        if self.bulk() {
+            return Self(self.0);
+        }
+        self.clone()
+    }
+
     pub(crate) const fn system() -> Self {
         Self(None)
     }
@@ -225,8 +242,10 @@ impl Allocator {
             state.write(State {
                 header: ProviderHeader {
                     refs: AtomicUsize::new(1),
-                    allocate: allocate::<P>,
-                    release: release::<P>,
+                    policy: Policy::Provider {
+                        allocate: allocate::<P>,
+                        release: release::<P>,
+                    },
                     destroy,
                 },
                 active_thread: AtomicUsize::new(0),
@@ -244,27 +263,62 @@ impl Allocator {
         Ok((whole.pad_to_align(), offset))
     }
     pub(crate) fn allocate(&self, layout: Layout) -> Result<Block, AllocError> {
+        self.reserve::<true>(layout)
+    }
+
+    /// # Safety
+    /// Keep the block private to its writer. Bytes can be uninitialized or
+    /// left over from an earlier use. Never call Block::bytes or bytes_mut.
+    /// Use raw writes or MaybeUninit, then expose only initialized values.
+    pub(crate) unsafe fn for_overwrite(&self, layout: Layout) -> Result<Block, AllocError> {
+        self.reserve::<false>(layout)
+    }
+
+    fn reserve<const ZERO: bool>(&self, layout: Layout) -> Result<Block, AllocError> {
+        let provider = if let Some(header) = self.0 {
+            // SAFETY: this live handle retains the header and its policy.
+            match unsafe { header.as_ref().policy } {
+                Policy::Provider { allocate, .. } => Some((header, allocate)),
+                Policy::Scratch { bulk } => {
+                    return unsafe { scratch::carve(header, layout, bulk, ZERO) };
+                }
+            }
+        } else {
+            None
+        };
         let (whole, offset) = Self::backing_layout(layout)?;
-        let (base, source) = match self.0 {
+        let (base, source) = match provider {
             None => {
                 // Explicit system selection, not Rust's ambient global router.
+                // SAFETY: even an empty payload has a nonzero backing header.
+                let allocate = || unsafe {
+                    if ZERO {
+                        System.alloc_zeroed(whole)
+                    } else {
+                        System.alloc(whole)
+                    }
+                };
                 #[cfg(feature = "allocation-checks")]
-                let base = unsafe { crate::accounting::system_alloc_zeroed(whole) };
+                let base = crate::accounting::system_alloc(whole, allocate);
                 #[cfg(not(feature = "allocation-checks"))]
-                let base = unsafe { System.alloc_zeroed(whole) };
+                let base = allocate();
                 let base = NonNull::new(base).ok_or(AllocError::OutOfMemory)?;
                 (base, Source::System(whole))
             }
-            Some(header) => callback(|| {
+            Some((header, allocate)) => callback(|| {
                 // Include validation: an invalid returned block must not escape
                 // through actor recovery after the callback unlocks its mutex.
                 // SAFETY: our live count keeps the matching vtable/state alive.
-                let mut block = unsafe { (header.as_ref().allocate)(header, whole)? };
+                let mut block = unsafe { allocate(header, whole)? };
                 if block.len < whole.size() || block.alignment() < whole.align() {
                     crate::fail("allocator provider returned insufficient extent or alignment");
                 }
-                // A cached provider block need not arrive zeroed.
-                block.bytes_mut().fill(0);
+                // A cached block can contain the provider's own bookkeeping.
+                // Typed writers initialize what they publish. Drop clears the
+                // entire grant before returning it to the provider either way.
+                if ZERO {
+                    block.bytes_mut().fill(0);
+                }
                 // SAFETY: exclusive owned block, validated layout, no views.
                 let base = unsafe { NonNull::new_unchecked(block.as_mut_ptr()) };
                 Ok((
@@ -278,14 +332,14 @@ impl Allocator {
         };
         let backing = base.cast::<Backing>();
         // SAFETY: whole contains the aligned Backing followed by the requested
-        // initialized byte range. Source owns this exact storage until release.
+        // range. Only allocate promises initialized bytes. Source owns the grant.
         unsafe {
             backing.as_ptr().write(Backing {
                 refs: AtomicUsize::new(1),
                 source,
             });
             Ok(Block {
-                backing,
+                backing: Lease::Retained(backing),
                 data: NonNull::new_unchecked(base.as_ptr().add(offset)),
                 len: layout.size(),
             })
@@ -302,10 +356,36 @@ struct Backing {
     source: Source,
 }
 
-/// Affine initialized bytes. Splitting creates disjoint ranges that retain a
-/// common backing owner. No public constructor or cloning can create overlap.
+// A private scratch range can borrow the scope's backing. Ordinary blocks,
+// including every public ByteBlock, own a count even after a split.
+#[derive(Clone, Copy)]
+enum Lease {
+    Retained(NonNull<Backing>),
+    Scoped,
+}
+
+impl Lease {
+    fn owner(self) -> Option<NonNull<Backing>> {
+        match self {
+            Self::Retained(ptr) => Some(ptr),
+            Self::Scoped => None,
+        }
+    }
+
+    fn split(self) -> Self {
+        if let Some(ptr) = self.owner() {
+            // SAFETY: the source block holds a count until the split finishes.
+            unsafe { retain(&ptr.as_ref().refs) };
+        }
+        self
+    }
+}
+
+/// Affine storage. Public blocks contain initialized bytes and split into
+/// disjoint ranges with a common owner. A private block from for_overwrite
+/// must follow its initialization contract until it is released.
 pub(crate) struct Block {
-    backing: NonNull<Backing>,
+    backing: Lease,
     data: NonNull<u8>,
     len: usize,
 }
@@ -322,12 +402,6 @@ impl Block {
         // SAFETY: exclusive borrow of an affine, disjoint range.
         unsafe { std::slice::from_raw_parts_mut(self.data.as_ptr(), self.len) }
     }
-    /// Base address without deriving the pointer through a shared byte slice.
-    /// The owning ABI client bounds and loans access to the initialized extent;
-    /// writing through the returned address requires an exclusive payload loan.
-    pub(crate) fn as_ptr(&self) -> *const u8 {
-        self.data.as_ptr()
-    }
     pub(crate) fn alignment(&self) -> usize {
         1usize << self.data.as_ptr().addr().trailing_zeros()
     }
@@ -335,9 +409,8 @@ impl Block {
         assert!(at <= self.len, "Block.split_off: at");
         // SAFETY: both resulting ranges lie inside the retained allocation.
         unsafe {
-            retain(&self.backing.as_ref().refs);
             let result = Self {
-                backing: self.backing,
+                backing: self.backing.split(),
                 data: NonNull::new_unchecked(self.data.as_ptr().add(at)),
                 len: self.len - at,
             };
@@ -353,19 +426,26 @@ impl Block {
 }
 impl Drop for Block {
     fn drop(&mut self) {
+        let Some(backing) = self.backing.owner() else {
+            return;
+        };
         // SAFETY: the final range owns the backing. Move Source out before any
         // clearing/freeing; it may contain the block that physically holds it.
         unsafe {
-            if !final_release(&self.backing.as_ref().refs) {
+            // Most blocks have never been split. Only a live range can
+            // split again, so a sole owner can skip the locked decrement.
+            // Acquire observes any earlier releases by other ranges.
+            let refs = &backing.as_ref().refs;
+            if refs.load(Ordering::Acquire) != 1 && !final_release(refs) {
                 return;
             }
-            let source = ptr::read(ptr::addr_of!((*self.backing.as_ptr()).source));
+            let source = ptr::read(ptr::addr_of!((*backing.as_ptr()).source));
             match source {
                 Source::System(layout) => {
                     #[cfg(feature = "allocation-checks")]
-                    crate::accounting::system_dealloc(self.backing.as_ptr().cast(), layout);
+                    crate::accounting::system_dealloc(backing.as_ptr().cast(), layout);
                     #[cfg(not(feature = "allocation-checks"))]
-                    System.dealloc(self.backing.as_ptr().cast(), layout);
+                    System.dealloc(backing.as_ptr().cast(), layout);
                 }
                 Source::Provider {
                     allocator,
@@ -375,7 +455,10 @@ impl Drop for Block {
                     // entire range before any safe provider byte inspection.
                     ptr::write_bytes(block.as_mut_ptr(), 0, block.len);
                     let header = allocator.0.expect("provider source");
-                    (header.as_ref().release)(header, block);
+                    match header.as_ref().policy {
+                        Policy::Provider { release, .. } => release(header, block),
+                        Policy::Scratch { .. } => unreachable!("scratch carves ranges directly"),
+                    }
                     // Keep allocator alive until its callback has returned.
                 }
             }
@@ -386,6 +469,7 @@ impl Drop for Block {
 pub(crate) mod bindings;
 pub(crate) mod bytes;
 pub(crate) mod compiled;
+mod scratch;
 
 #[cfg(test)]
 mod managed_tests;

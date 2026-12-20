@@ -1,0 +1,61 @@
+import std.alloc as alloc
+
+# No allocation during observation. A silent run (stop == 0) keeps even
+# diagnostic printing outside the measured region. A negative stop rejects
+# ambient requests around explicit calls. Positive stops trace each grant
+# by size and report the grant number at release. A refusal prints -2.
+const CAPACITY: i64 = 4096
+
+pub class Observer:
+    blocks: list[alloc.ByteBlock]
+    calls: i64
+    stop: i64
+
+    pub def allocate(self: &mut Observer, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if self.stop < 0:
+            return Err(AllocError.CapacityOverflow)
+        if request.size() > CAPACITY or request.alignment() > 64 or len(self.blocks) == 0:
+            return Err(AllocError.CapacityOverflow)
+        unchecked:
+            self.calls += 1
+        if self.stop == self.calls:
+            print(-2).unwrap()
+            return Err(AllocError.OutOfMemory)
+        if self.stop > 0:
+            print(request.size()).unwrap()
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+
+    pub def release(self: &mut Observer, block: alloc.ByteBlock) -> ():
+        if self.stop > 0:
+            index = unchecked:
+                block.len() - CAPACITY
+            print(-1, index).unwrap()
+        drop(block)
+
+# Give the rows decoder a finite callback and direct system bootstrap so
+# the compiler can bound the stack needed to report a decoding failure.
+def register_counts(state: Observer) -> Result[alloc.Allocator, alloc.RegistrationError[Observer]]:
+    alloc.allocator(&alloc.system(), state)
+
+def blank(layout: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+    alloc.system().block(layout)
+
+pub def observer(stop: i64) -> Result[alloc.Allocator, AllocError]:
+    mut blocks = list[alloc.ByteBlock]()?
+    if stop >= 0:
+        # Pop grants in increasing order. Their lengths identify each
+        # one even when two live requests need exactly the same space.
+        for i in range(128):
+            size = unchecked:
+                CAPACITY + 128 - i
+            layout = alloc.layout(size, 64).unwrap()
+            blocks.append(blank(&layout)?)?
+    match register_counts(Observer(blocks, 0, stop)):
+        case Ok(provider):
+            Ok(provider)
+        case Err(alloc.RegistrationError.Allocation(original, error)):
+            drop(original)
+            Err(error)
+        case Err(alloc.RegistrationError.UnsupportedContext(original)):
+            drop(original)
+            Err(AllocError.OutOfMemory)

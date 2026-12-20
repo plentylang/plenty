@@ -1,0 +1,10 @@
+def produce() -> Generator[i64]:
+    a = trace("inside", 0).unwrap()
+    item = a.list_with_capacity[i64](8).unwrap()
+    yield len(item)
+
+def main() -> ():
+    mut it = produce()
+    x = next(it).unwrap()
+    drop(it)
+    drop(x)

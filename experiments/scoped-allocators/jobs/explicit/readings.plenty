@@ -1,0 +1,12 @@
+import std.alloc as alloc
+
+def direct(storage: &alloc.Allocator, samples: &[i64]) -> Result[bool, AllocError | OverflowError[i64]]:
+    mut high = storage.empty_list[(i64, i64)]()?
+    for value in samples:
+        if *value >= 384:
+            high.append((*value, *value - 384))?
+    valid = len(high) == 128 and high[0] == (384, 0)
+    mut excess = 0
+    for value, difference in high:
+        excess += difference
+    Ok(valid and excess == 8128)

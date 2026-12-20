@@ -1407,22 +1407,25 @@ from std.encoding import EncodingError
 
 def main() -> Result[(), IoError | EncodingError]:
     none = budget("none", 0, AllocError.CapacityOverflow)
-    match enc.base64_from_text_in(&none, "Zg"):
-        case Err(EncodingError.InvalidLength):
-            pass
-        case _:
-            print("expected length error")?
-    match enc.base64_decode_in(&none, b"!!!!"):
-        case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
-            pass
-        case _:
-            print("expected owner refusal")?
+    with use(&none):
+        match enc.base64_from_text("Zg"):
+            case Err(EncodingError.InvalidLength):
+                pass
+            case _:
+                print("expected length error")?
+        match enc.base64_decode(b"!!!!"):
+            case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
+                pass
+            case _:
+                print("expected owner refusal")?
     drop(none)
     one = budget("one", 1)
-    print(enc.base64url_encode_in(&one, b"x").is_err())?
+    with use(&one):
+        print(enc.base64url_encode(b"x").is_err())?
     drop(one)
     empty = budget("empty", 1)
-    print(enc.base64_encode_in(&empty, b"")?.capacity())?
+    with use(&empty):
+        print(enc.base64_encode(b"")?.capacity())?
     drop(empty)
     pair = budget("pair", 2)
     match enc.base64_text_in(&pair, b"hello"):
@@ -1436,11 +1439,12 @@ def main() -> Result[(), IoError | EncodingError]:
     drop(inline)
     late = budget("late", 2)
     framed = "!aGVsbG9!"
-    match enc.base64url_from_text_in(&late, &framed[1:-1]):
-        case Err(EncodingError.NonCanonical(index)):
-            print(index)?
-        case _:
-            print("expected unused bits")?
+    with use(&late):
+        match enc.base64url_from_text(&framed[1:-1]):
+            case Err(EncodingError.NonCanonical(index)):
+                print(index)?
+            case _:
+                print("expected unused bits")?
     drop(late)
     Ok(())
 "#;
@@ -1476,33 +1480,51 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     data = b"\xfb\xff\xfehello"
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
-    padded = enc.base64_encode_in(&out, data)?
-    bare = enc.base64url_encode_in(&out, data)?
-    a = enc.base64_decode_in(&out, &padded)?
-    b = enc.base64url_decode_in(&out, &bare)?
+    padded = with use(&out):
+        enc.base64_encode(data)?
+    bare = with use(&out):
+        enc.base64url_encode(data)?
+    a = with use(&out):
+        enc.base64_decode(&padded)?
+    b = with use(&out):
+        enc.base64url_decode(&bare)?
     text = enc.base64_text_in(&out, data)?
     url = enc.base64url_text_in(&out, data)?
-    c = enc.base64_from_text_in(&out, &text)?
-    mut d = enc.base64url_from_text_in(&out, &url)?
-    digits = enc.hex_encode_in(&out, data)?
-    binary = enc.hex_decode_in(&out, &digits)?
+    c = with use(&out):
+        enc.base64_from_text(&text)?
+    mut d = with use(&out):
+        enc.base64url_from_text(&url)?
+    digits = with use(&out):
+        enc.hex_encode(data)?
+    binary = with use(&out):
+        enc.hex_decode(&digits)?
     label = enc.hex_text_in(&out, data)?
     framed = "!FbFfFe68656C6c6F!"
-    mut parsed = enc.hex_from_text_in(&out, &framed[1:-1])?
-    upper = enc.base32_encode_in(&out, data)?
-    extended = enc.base32hex_encode_in(&out, data)?
-    plain = enc.base32_decode_in(&out, &upper)?
-    alt = enc.base32hex_decode_in(&out, &extended)?
+    mut parsed = with use(&out):
+        enc.hex_from_text(&framed[1:-1])?
+    upper = with use(&out):
+        enc.base32_encode(data)?
+    extended = with use(&out):
+        enc.base32hex_encode(data)?
+    plain = with use(&out):
+        enc.base32_decode(&upper)?
+    alt = with use(&out):
+        enc.base32hex_decode(&extended)?
     standard = enc.base32_text_in(&out, data)?
     sortable = enc.base32hex_text_in(&out, data)?
-    decoded = enc.base32_from_text_in(&out, &standard)?
-    mut restored = enc.base32hex_from_text_in(&out, &sortable)?
+    decoded = with use(&out):
+        enc.base32_from_text(&standard)?
+    mut restored = with use(&out):
+        enc.base32hex_from_text(&sortable)?
     symbols = "!abcdefghijklmnopqrstuvwxyz234567!"
     codec = enc.custom_in(&out, &symbols[1:-1], Nothing)?
-    packed = codec.encode_in(&out, data)?
-    unpacked = codec.decode_in(&out, &packed)?
+    packed = with use(&out):
+        codec.encode(data)?
+    unpacked = with use(&out):
+        codec.decode(&packed)?
     lower = codec.text_in(&out, data)?
-    mut original = codec.from_text_in(&out, &lower)?
+    mut original = with use(&out):
+        codec.from_text(&lower)?
     drop(codec)
     message = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
     wrapped = enc.base64mime_encode_in(&out, message)?
@@ -1600,22 +1622,25 @@ from std.encoding import EncodingError
 
 def main() -> Result[(), IoError | AllocError | EncodingError]:
     none = budget("none", 0, AllocError.CapacityOverflow)
-    match enc.hex_from_text_in(&none, "abc"):
-        case Err(EncodingError.InvalidLength):
-            pass
-        case _:
-            print("expected length error")?
-    match enc.hex_decode_in(&none, b"zz"):
-        case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
-            pass
-        case _:
-            print("expected owner refusal")?
+    with use(&none):
+        match enc.hex_from_text("abc"):
+            case Err(EncodingError.InvalidLength):
+                pass
+            case _:
+                print("expected length error")?
+        match enc.hex_decode(b"zz"):
+            case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
+                pass
+            case _:
+                print("expected owner refusal")?
     drop(none)
     empty = budget("empty", 1)
-    print(enc.hex_decode_in(&empty, b"")?.capacity())?
+    with use(&empty):
+        print(enc.hex_decode(b"")?.capacity())?
     drop(empty)
     owner = budget("owner", 1)
-    print(enc.hex_encode_in(&owner, b"x").is_err())?
+    with use(&owner):
+        print(enc.hex_encode(b"x").is_err())?
     drop(owner)
     small = budget("small", 2)
     print(enc.hex_text_in(&small, b"abc")?)?
@@ -1629,11 +1654,12 @@ def main() -> Result[(), IoError | AllocError | EncodingError]:
     drop(stage)
     late = budget("late", 4)
     for framed in ["!AAbbZ0!", "!AAbb0Z!"]?:
-        match enc.hex_from_text_in(&late, &framed[1:-1]):
-            case Err(EncodingError.InvalidByte(index)):
-                print(index)?
-            case _:
-                print("expected bad digit")?
+        with use(&late):
+            match enc.hex_from_text(&framed[1:-1]):
+                case Err(EncodingError.InvalidByte(index)):
+                    print(index)?
+                case _:
+                    print("expected bad digit")?
     drop(late)
     Ok(())
 "#;
@@ -1654,27 +1680,29 @@ from std.encoding import EncodingError
 
 def main() -> Result[(), IoError | EncodingError]:
     none = budget("none", 0, AllocError.CapacityOverflow)
-    match enc.base32_from_text_in(&none, "M======="):
-        case Err(EncodingError.InvalidLength):
-            pass
-        case _:
-            print("expected impossible symbol count")?
-    match enc.base32hex_decode_in(&none, b"CO=============="):
-        case Err(EncodingError.InvalidPadding(2)):
-            pass
-        case _:
-            print("expected excess padding")?
-    match enc.base32_decode_in(&none, b"M0======"):
-        case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
-            pass
-        case _:
-            print("expected owner refusal")?
+    with use(&none):
+        match enc.base32_from_text("M======="):
+            case Err(EncodingError.InvalidLength):
+                pass
+            case _:
+                print("expected impossible symbol count")?
+        match enc.base32hex_decode(b"CO=============="):
+            case Err(EncodingError.InvalidPadding(2)):
+                pass
+            case _:
+                print("expected excess padding")?
+        match enc.base32_decode(b"M0======"):
+            case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
+                pass
+            case _:
+                print("expected owner refusal")?
     drop(none)
     empty = budget("empty", 1)
     print(enc.base32hex_text_in(&empty, b"")?.byte_len())?
     drop(empty)
     owner = budget("owner", 1)
-    print(enc.base32_encode_in(&owner, b"f").is_err())?
+    with use(&owner):
+        print(enc.base32_encode(b"f").is_err())?
     drop(owner)
     stage = budget("stage", 2)
     match enc.base32hex_text_in(&stage, b"f"):
@@ -1685,16 +1713,17 @@ def main() -> Result[(), IoError | EncodingError]:
     drop(stage)
     late = budget("late", 4)
     framed = "!CP======!"
-    match enc.base32hex_from_text_in(&late, &framed[1:-1]):
-        case Err(EncodingError.NonCanonical(index)):
-            print(index)?
-        case _:
-            print("expected unused bits")?
-    match enc.base32_decode_in(&late, b"MZXW6YQ0"):
-        case Err(EncodingError.InvalidByte(index)):
-            print(index)?
-        case _:
-            print("expected bad symbol")?
+    with use(&late):
+        match enc.base32hex_from_text(&framed[1:-1]):
+            case Err(EncodingError.NonCanonical(index)):
+                print(index)?
+            case _:
+                print("expected unused bits")?
+        match enc.base32_decode(b"MZXW6YQ0"):
+            case Err(EncodingError.InvalidByte(index)):
+                print(index)?
+            case _:
+                print("expected bad symbol")?
     drop(late)
     Ok(())
 "#;
@@ -1726,12 +1755,13 @@ def main() -> Result[(), IoError | EncodingError]:
             print("expected text refusal")?
     drop(stage)
     results = budget("results", 4)
-    match codec.from_text_in(&results, "MZ======"):
-        case Err(EncodingError.NonCanonical(index)):
-            print(index)?
-        case _:
-            print("expected unused bits")?
-    encoded = codec.encode_in(&results, b"f")?
+    encoded = with use(&results):
+        match codec.from_text("MZ======"):
+            case Err(EncodingError.NonCanonical(index)):
+                print(index)?
+            case _:
+                print("expected unused bits")?
+        codec.encode(b"f")?
     drop(results)
     drop(codec)
     print(encoded.matches(0, b"MY======"))?

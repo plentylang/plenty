@@ -1,0 +1,46 @@
+{"job": "parse", "case": "ordinary", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 1056, "counts": {"heap_calls": 2, "heap_bytes": 1056}, "slab_bytes": 458752}
+{"job": "parse", "case": "budget", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 6744, "counts": {"locks": 672, "releases": 953, "retains": 952, "heap_calls": 339, "heap_bytes": 63464}, "slab_bytes": 0}
+{"job": "parse", "case": "pool", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 145448, "counts": {"locks": 672, "releases": 989, "retains": 952, "heap_calls": 10, "heap_bytes": 146472}, "slab_bytes": 0}
+{"job": "parse", "case": "fresh", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 8320, "counts": {"releases": 448, "retains": 104, "heap_calls": 9, "heap_bytes": 67584}, "slab_bytes": 0}
+{"job": "parse", "case": "reuse", "count": 8, "capacity": 8192, "fit": 4224, "peak_heap": 8320, "counts": {"releases": 441, "retains": 104, "heap_calls": 2, "heap_bytes": 9344}, "slab_bytes": 0}
+{"job": "parse", "case": "retained", "count": 8, "capacity": 8192, "fit": 4224, "peak_heap": 8320, "counts": {"releases": 441, "retains": 104, "heap_calls": 2, "heap_bytes": 9344}, "slab_bytes": 0}
+{"job": "words", "case": "ordinary", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 1056, "counts": {"releases": 112, "retains": 112, "heap_calls": 18, "heap_bytes": 8096}, "slab_bytes": 327680}
+{"job": "words", "case": "budget", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 6472, "counts": {"locks": 656, "releases": 569, "retains": 568, "heap_calls": 331, "heap_bytes": 66728}, "slab_bytes": 0}
+{"job": "words", "case": "pool", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 145448, "counts": {"locks": 656, "releases": 602, "retains": 568, "heap_calls": 10, "heap_bytes": 146472}, "slab_bytes": 0}
+{"job": "words", "case": "fresh", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 8320, "counts": {"releases": 8, "heap_calls": 9, "heap_bytes": 67584}, "slab_bytes": 0}
+{"job": "words", "case": "reuse", "count": 8, "capacity": 8192, "fit": 4056, "peak_heap": 8320, "counts": {"releases": 1, "heap_calls": 2, "heap_bytes": 9344}, "slab_bytes": 0}
+{"job": "words", "case": "retained", "count": 8, "capacity": 8192, "fit": 4824, "peak_heap": 8320, "counts": {"releases": 457, "retains": 128, "heap_calls": 2, "heap_bytes": 9344}, "slab_bytes": 0}
+{"job": "words", "case": "explicit-budget", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 6472, "counts": {"locks": 656, "releases": 569, "retains": 568, "heap_calls": 331, "heap_bytes": 66728}, "slab_bytes": 0}
+{"job": "words", "case": "explicit-pool", "count": 8, "capacity": 8192, "fit": null, "peak_heap": 145448, "counts": {"locks": 656, "releases": 602, "retains": 568, "heap_calls": 10, "heap_bytes": 146472}, "slab_bytes": 0}
+{"job": "group", "case": "ordinary", "count": 8, "capacity": 16384, "fit": null, "peak_heap": 4640, "counts": {"heap_calls": 58, "heap_bytes": 54304}, "slab_bytes": 262144}
+{"job": "group", "case": "budget", "count": 8, "capacity": 16384, "fit": null, "peak_heap": 6912, "counts": {"locks": 256, "releases": 137, "retains": 136, "heap_calls": 131, "heap_bytes": 79848}, "slab_bytes": 0}
+{"job": "group", "case": "pool", "count": 8, "capacity": 16384, "fit": null, "peak_heap": 145448, "counts": {"locks": 256, "releases": 153, "retains": 136, "heap_calls": 10, "heap_bytes": 146472}, "slab_bytes": 0}
+{"job": "group", "case": "fresh", "count": 8, "capacity": 16384, "fit": null, "peak_heap": 16512, "counts": {"releases": 8, "heap_calls": 9, "heap_bytes": 133120}, "slab_bytes": 0}
+{"job": "group", "case": "reuse", "count": 8, "capacity": 16384, "fit": 8400, "peak_heap": 16512, "counts": {"releases": 1, "heap_calls": 2, "heap_bytes": 17536}, "slab_bytes": 0}
+{"job": "group", "case": "retained", "count": 8, "capacity": 16384, "fit": 8440, "peak_heap": 16512, "counts": {"releases": 137, "retains": 8, "heap_calls": 2, "heap_bytes": 17536}, "slab_bytes": 0}
+{"job": "group", "case": "explicit-budget", "count": 8, "capacity": 16384, "fit": null, "peak_heap": 6912, "counts": {"locks": 256, "releases": 137, "retains": 136, "heap_calls": 131, "heap_bytes": 79848}, "slab_bytes": 0}
+{"job": "group", "case": "explicit-pool", "count": 8, "capacity": 16384, "fit": null, "peak_heap": 145448, "counts": {"locks": 256, "releases": 153, "retains": 136, "heap_calls": 10, "heap_bytes": 146472}, "slab_bytes": 0}
+{"job": "rows", "case": "ordinary", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 26656, "counts": {"heap_calls": 34, "heap_bytes": 226336}, "slab_bytes": 327680}
+{"job": "rows", "case": "budget", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 29144, "counts": {"locks": 192, "releases": 113, "retains": 112, "heap_calls": 99, "heap_bytes": 243880}, "slab_bytes": 0}
+{"job": "rows", "case": "pool", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 145448, "counts": {"locks": 192, "releases": 125, "retains": 112, "heap_calls": 10, "heap_bytes": 146472}, "slab_bytes": 0}
+{"job": "rows", "case": "fresh", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 65664, "counts": {"releases": 8, "heap_calls": 9, "heap_bytes": 526336}, "slab_bytes": 0}
+{"job": "rows", "case": "reuse", "count": 8, "capacity": 65536, "fit": 29128, "peak_heap": 65664, "counts": {"releases": 1, "heap_calls": 2, "heap_bytes": 66688}, "slab_bytes": 0}
+{"job": "rows", "case": "retained", "count": 8, "capacity": 65536, "fit": 29208, "peak_heap": 65664, "counts": {"releases": 113, "retains": 16, "heap_calls": 2, "heap_bytes": 66688}, "slab_bytes": 0}
+{"job": "rows", "case": "explicit-budget", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 29144, "counts": {"locks": 192, "releases": 113, "retains": 112, "heap_calls": 99, "heap_bytes": 243880}, "slab_bytes": 0}
+{"job": "rows", "case": "explicit-pool", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 145448, "counts": {"locks": 192, "releases": 125, "retains": 112, "heap_calls": 10, "heap_bytes": 146472}, "slab_bytes": 0}
+{"job": "rows", "case": "loop-ordinary", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 26656, "counts": {"heap_calls": 34, "heap_bytes": 226336}, "slab_bytes": 327680}
+{"job": "rows", "case": "loop-budget", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 29144, "counts": {"locks": 192, "releases": 113, "retains": 112, "heap_calls": 99, "heap_bytes": 243880}, "slab_bytes": 0}
+{"job": "rows", "case": "loop-pool", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 145448, "counts": {"locks": 192, "releases": 125, "retains": 112, "heap_calls": 10, "heap_bytes": 146472}, "slab_bytes": 0}
+{"job": "rows", "case": "loop-reuse", "count": 8, "capacity": 65536, "fit": null, "peak_heap": 65664, "counts": {"releases": 1, "heap_calls": 2, "heap_bytes": 66688}, "slab_bytes": 0}
+{"job": "readings", "case": "ordinary", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 10272, "counts": {"heap_calls": 43, "heap_bytes": 100384}, "slab_bytes": 65536}
+{"job": "readings", "case": "budget", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 14288, "counts": {"locks": 128, "releases": 73, "retains": 72, "heap_calls": 69, "heap_bytes": 110472}, "slab_bytes": 65536}
+{"job": "readings", "case": "pool", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 149576, "counts": {"locks": 128, "releases": 81, "retains": 72, "heap_calls": 12, "heap_bytes": 150600}, "slab_bytes": 65536}
+{"job": "readings", "case": "fresh", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 37024, "counts": {"releases": 8, "heap_calls": 11, "heap_bytes": 268320}, "slab_bytes": 65536}
+{"job": "readings", "case": "reuse", "count": 8, "capacity": 32768, "fit": 12336, "peak_heap": 37024, "counts": {"releases": 1, "heap_calls": 4, "heap_bytes": 38048}, "slab_bytes": 65536}
+{"job": "readings", "case": "retained", "count": 8, "capacity": 32768, "fit": 12376, "peak_heap": 37024, "counts": {"releases": 73, "retains": 8, "heap_calls": 4, "heap_bytes": 38048}, "slab_bytes": 65536}
+{"job": "readings", "case": "explicit-budget", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 14288, "counts": {"locks": 128, "releases": 73, "retains": 72, "heap_calls": 69, "heap_bytes": 110472}, "slab_bytes": 65536}
+{"job": "readings", "case": "explicit-pool", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 149576, "counts": {"locks": 128, "releases": 81, "retains": 72, "heap_calls": 12, "heap_bytes": 150600}, "slab_bytes": 65536}
+{"job": "readings", "case": "loop-ordinary", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 10272, "counts": {"heap_calls": 43, "heap_bytes": 100384}, "slab_bytes": 65536}
+{"job": "readings", "case": "loop-budget", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 14288, "counts": {"locks": 128, "releases": 73, "retains": 72, "heap_calls": 69, "heap_bytes": 110472}, "slab_bytes": 65536}
+{"job": "readings", "case": "loop-pool", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 149576, "counts": {"locks": 128, "releases": 81, "retains": 72, "heap_calls": 12, "heap_bytes": 150600}, "slab_bytes": 65536}
+{"job": "readings", "case": "loop-reuse", "count": 8, "capacity": 32768, "fit": null, "peak_heap": 37024, "counts": {"releases": 1, "heap_calls": 4, "heap_bytes": 38048}, "slab_bytes": 65536}

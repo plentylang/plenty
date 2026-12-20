@@ -1,0 +1,17 @@
+def make() -> Result[list[i64], AllocError]:
+    [1, 2, 3]
+
+def main() -> Result[(), IoError | AllocError]:
+    chosen = trace("chosen", 0)?
+    mut ordinary = make()?
+    mut kept = with use(&chosen):
+        ordinary.reserve(100)?
+        make()?
+    drop(chosen)
+    print("outside", kept)?
+    kept.reserve(100)?
+    print(kept)?
+    drop(kept)
+    print("baseline")?
+    print(make()?)?
+    Ok(())

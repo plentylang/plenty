@@ -43,6 +43,7 @@ mod record_tests;
 #[cfg(test)]
 mod removal_tests;
 mod reserved_row;
+mod scoped_io;
 #[cfg(test)]
 mod set_hash_tests;
 #[cfg(plenty_runtime_sqlite)]
@@ -641,6 +642,30 @@ struct Boxed {
     slot: [u128; 0],
 }
 impl Boxed {
+    /// The caller provides a fresh box with space for all fields of `content`.
+    #[inline]
+    unsafe fn begin(boxed: *mut Self, header: Header, content: &Type) -> Field {
+        unsafe {
+            boxed.write(Self { header, slot: [] });
+            Self::content(boxed, content)
+        }
+    }
+
+    /// The caller transfers the value to the fresh box, relocating its payload.
+    #[inline(always)]
+    unsafe fn initialize(boxed: *mut Self, header: Header, content: &Type, value: u128) {
+        unsafe {
+            let field = Self::begin(boxed, header, content);
+            if !field.flat {
+                ranges::store(field.at, value, content);
+            } else if value as u64 == 0 {
+                field.clear(content);
+            } else {
+                ranges::copy_payload(value, content, field.at.cast());
+            }
+        }
+    }
+
     /// Where the content lives. A class with a record is stored flat at
     /// `slot`, without the value word that would only hold its address, so a
     /// reference to it names the header (issue #814); compiled code mirrors
@@ -687,21 +712,10 @@ impl Type {
 /// Move `value` into a new box. On failure the caller still owns `value`.
 unsafe fn try_box_new(ty: &Type, value: u128) -> Result<*mut Boxed, AllocError> {
     let content = ty.key();
-    let boxed = memory::try_allocate::<Boxed, u128>(content.field_words())?;
-    unsafe {
-        boxed.write(Boxed {
-            header: Header::new(ty.box_destroy()),
-            slot: [],
-        });
-        let field = Boxed::content(boxed, content);
-        if !field.flat {
-            ranges::store(field.at, value, content);
-        } else if value as u64 == 0 {
-            field.clear(content);
-        } else {
-            ranges::copy_payload(value, content, field.at.cast());
-        }
-    }
+    // As in try_box_for, readers need only the initialized fields. Even
+    // the empty box for a later store goes through Boxed::initialize.
+    let boxed = memory::try_allocate_uninit::<Boxed, u128>(content.field_words())?;
+    unsafe { Boxed::initialize(boxed, Header::new(ty.box_destroy()), content, value) };
     Ok(boxed)
 }
 /// Move `value` into a new callable or protocol box with `adapter`. On
@@ -712,7 +726,8 @@ unsafe fn try_box_with(
     adapter: u64,
 ) -> Result<*mut AdaptedBox, AllocError> {
     let content = ty.key();
-    let boxed = memory::try_allocate::<AdaptedBox, u128>(content.slot_words())?;
+    // The store writes the value word and relocates its live payload.
+    let boxed = memory::try_allocate_uninit::<AdaptedBox, u128>(content.slot_words())?;
     unsafe {
         boxed.write(AdaptedBox {
             header: Header::new(adapted_box_destroy),
@@ -799,8 +814,13 @@ unsafe fn adapted_box_take(boxed: *mut AdaptedBox) {
 }
 /// Free a plain box of box type `ty` whose content the caller has already
 /// moved out.
+#[inline(always)]
 unsafe fn box_take(boxed: *mut Boxed, ty: &Type) {
     unsafe {
+        // A bulk box has no destroy callback to visit the moved slot.
+        if (*boxed).header.destroy.is_none() {
+            return;
+        }
         let content = ty.key();
         Boxed::content(boxed, content).clear(content);
         plenty_release(boxed.cast());
@@ -1379,7 +1399,7 @@ impl Collection {
                     continue;
                 }
                 let row = self.entries.vacant();
-                if key_ty.affine {
+                if destination.rebuild(key_ty) {
                     // Copy into the destination row before duplicating its
                     // fields: affine records must never share inline storage.
                     self.entries.push(Entry { key, value: 0 });
@@ -1656,7 +1676,7 @@ impl Collection {
     /// drops the element once and leaves the list unchanged (issue #798).
     unsafe fn try_insert_at(&mut self, index: usize, key: u128) -> Result<(), AllocError> {
         unsafe {
-            if let Err(error) = self.try_reserve(self.growth()) {
+            if let Err(error) = self.try_reserve_one() {
                 release(key, self.ty().key());
                 return Err(error);
             }
@@ -1667,6 +1687,11 @@ impl Collection {
     /// Insert owned operands without adjusting their ownership.
     unsafe fn try_store(&mut self, key: u128, value: u128) -> Result<bool, AllocError> {
         unsafe {
+            if self.ty().kind == b'L' {
+                self.try_reserve_one()?;
+                self.entries.push(Entry { key, value });
+                return Ok(true);
+            }
             if let Some(new) = self.entries.insert_bit(key) {
                 return Ok(new);
             }
@@ -1832,26 +1857,31 @@ impl Collection {
             slot
         }
     }
-    /// Rows to reserve before adding one: geometric growth when full, without
-    /// making explicit reserve speculative.
-    fn growth(&self) -> usize {
-        if self.entries.len() == self.entries.capacity() {
-            self.entries
-                .len()
-                .max(4)
-                .min(
-                    (isize::MAX as usize / self.entries.row_bytes())
-                        .saturating_sub(self.entries.len()),
-                )
+    /// Geometric growth only on insertion. Explicit reserve stays exact.
+    /// For hash rows, capacity includes the order links, but buckets can
+    /// reach their load limit sooner (e.g. after a partial reservation).
+    unsafe fn try_reserve_one(&mut self) -> Result<(), AllocError> {
+        let list = self.ty().kind == b'L';
+        if list && self.entries.spare_dense_row() {
+            return Ok(());
+        }
+        let len = self.entries.len();
+        let additional = if len == self.entries.capacity() {
+            len.max(4)
+                .min((isize::MAX as usize / self.entries.row_bytes()).saturating_sub(len))
                 .max(1)
+        } else if !list && len < self.table.len() / 2 {
+            // Each hash row occupies at least one full Entry.
+            return Ok(());
         } else {
             1
-        }
+        };
+        unsafe { self.try_reserve(additional) }
     }
     /// Append owned operands for a key `locate` missed, and return the row.
     unsafe fn try_add(&mut self, key: u128, value: u128, slot: Slot) -> Result<usize, AllocError> {
         unsafe {
-            self.try_reserve(self.growth())?;
+            self.try_reserve_one()?;
             if slot.hashed {
                 // Reservation either leaves the table untouched, keeping the
                 // probed bucket empty, or rebuilds it strictly larger.
@@ -2741,9 +2771,9 @@ unsafe fn try_text_pieces_in<'a>(
         };
         for piece in pieces {
             let piece = OwnedValue {
-                value: match destination {
-                    CopyDestination::Ordinary => strings::try_new(piece),
-                    CopyDestination::Selected(a) => strings::try_new_in(piece, a),
+                value: match destination.allocator() {
+                    None => strings::try_new(piece),
+                    Some(a) => strings::try_new_in(piece, a),
                 }? as u128,
                 ty: ty.key(),
             };
@@ -2792,10 +2822,11 @@ unsafe fn try_list_slice(
     start: i64,
     stop: i64,
     ty: &'static Type,
+    destination: CopyDestination<'_>,
 ) -> Result<u128, AllocError> {
     unsafe {
         let bounds = slice_bounds(start, stop, source.entries.len());
-        let result = try_collection_new(ty, bounds.len())?;
+        let result = destination.collection(ty, bounds.len())?;
         let element = ty.key();
         // Reserve before moving anything. The source is a unique temporary for
         // affine elements; its eventual cleanup releases all unselected entries.
@@ -2896,7 +2927,7 @@ unsafe fn try_copy_into(
     destination: CopyDestination<'_>,
 ) -> Result<(), AllocError> {
     unsafe {
-        if !ty.affine {
+        if !destination.rebuild(ty) {
             return destination.copy_shared(value, ty);
         }
         if let Some(record) = ty.record(*value) {
@@ -3019,7 +3050,7 @@ unsafe fn try_copy_collection(
     unsafe {
         let source = &*(value as *const Collection);
         if let Some(entries) = source.entries.copy_bitset() {
-            if let CopyDestination::Selected(allocator) = destination {
+            if let Some(allocator) = destination.allocator() {
                 return allocator_owners::try_collection_with_entries_in(
                     allocator,
                     &*source.ty,
@@ -3928,6 +3959,12 @@ operation_entries! {
     689 690 691 692 693 694 695 696 697
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
+operation_entries! {
+    2700 2701 2702 2703 2704 2705 2706 2707 2709 2710 2711 2712 2713 2714 2715 2716 2717 2718 2719 2720
+    // Fallible text range methods, UTF-8 byte range and view copy.
+    2034 2035 2036 2046 2047 2053 2054 2055 2056 2071 2072 2107 2129 2135 2136 2363 2599
+}
+operation_entries! { 699 2708 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
 operation_entries! {
     604 605
@@ -4005,9 +4042,15 @@ operation_entries! {
     460 461 462 463 464 465 466 467 468 469 683 684 685 686 687 688 698
 }
 
-/// Read only the words the compiler initializes for this opcode. The fixed
-/// inputs are always initialized (unused ones are zero); scratch operands
-/// after the result are initialized only when the shared ABI declares them.
+fn allocator_sqlite(code: i64) -> bool {
+    if allocator_sqlite_handle(code) || code == ALLOCATOR_SQLITE_MESSAGE {
+        return true;
+    }
+    code == ALLOCATOR_SQLITE_TEXT
+}
+
+/// Read only the words the compiler initializes for this opcode. Unused
+/// slots before or after the result may contain uninitialized bytes.
 #[inline(always)]
 unsafe fn read_operands<const N: usize>(op: i64, args: *const u128) -> [u128; N] {
     let extra = scratch_operand_count(op);
@@ -4016,10 +4059,10 @@ unsafe fn read_operands<const N: usize>(op: i64, args: *const u128) -> [u128; N]
         "runtime operand array is too small"
     );
     let mut operands = [0; N];
-    // SAFETY: the caller supplies the three fixed words and every declared
-    // scratch input. Never form a reference to any uninitialized spare word.
+    // SAFETY: the caller supplies the declared prefix and scratch inputs.
+    // Never form a reference to any uninitialized spare word.
     unsafe {
-        for (index, operand) in operands[..3].iter_mut().enumerate() {
+        for (index, operand) in operands[..fixed_operand_count(op)].iter_mut().enumerate() {
             *operand = *args.add(index);
         }
         for index in 0..extra {
@@ -4038,42 +4081,106 @@ pub(crate) unsafe fn operation(
     descriptor: *const Type,
     site: *const crate::Site,
 ) {
-    // SAFETY: generated code supplies three aligned inputs and an output slot
+    // SAFETY: generated code supplies the declared inputs and an output slot
     // followed by 32 bytes of scratch range storage. `site` is null for
     // operations that cannot trap.
     unsafe {
-        if matches!(
-            op,
-            ALLOCATOR_COPY
-                | ALLOCATOR_INTO_VALUES
-                | ALLOCATOR_KEY_VIEW_TO_SET
-                | ALLOCATOR_LIST_SLICE
-                | ALLOCATOR_BYTES_SLICE
-                | ALLOCATOR_TEXT_SLICE
-                | ALLOCATOR_CLIST_SLICE
-                | ALLOCATOR_TEXT_CONCAT
-                | ALLOCATOR_TEXT_JOIN
-                | ALLOCATOR_TEXT_FINISH
-                | ALLOCATOR_TEXT_REPEAT
-                | ALLOCATOR_TEXT_REPLACE
-                | ALLOCATOR_TEXT_STRIP
-                | ALLOCATOR_TEXT_CASE
-                | ALLOCATOR_TEXT_QUOTE
-                | ALLOCATOR_FIELD_REPR
-                | ALLOCATOR_SQLITE_TEXT
-                | ALLOCATOR_TEXT_SPLIT
-                | ALLOCATOR_TEXT_SPLIT_WHITESPACE
-                | ALLOCATOR_TEXT_SPLITLINES
-        ) {
+        if allocator_copy(op)
+            || allocator_snapshot(op)
+            || allocator_clist(op)
+            || allocator_sqlite(op)
+            || allocator_slice(op)
+            || matches!(
+                op,
+                ALLOCATOR_KEY_VIEW_TO_SET
+                    | ALLOCATOR_TEXT_CONCAT
+                    | ALLOCATOR_TEXT_JOIN
+                    | ALLOCATOR_TEXT_FINISH
+                    | ALLOCATOR_TEXT_REPEAT
+                    | ALLOCATOR_TEXT_REPLACE
+                    | ALLOCATOR_TEXT_STRIP
+                    | ALLOCATOR_TEXT_CASE
+                    | ALLOCATOR_TEXT_QUOTE
+                    | ALLOCATOR_FIELD_REPR
+                    | ALLOCATOR_TEXT_SPLIT
+                    | ALLOCATOR_TEXT_SPLIT_WHITESPACE
+                    | ALLOCATOR_TEXT_SPLITLINES
+            )
+        {
             // Reject an ambient context before reading even the operand buffer.
             crate::allocator::bindings::require_supported_context();
         }
         let out = args.add(3).cast_mut();
+        if op == ALLOCATOR_LIST_RANGE {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, source, start, stop] = read_operands::<4>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            out.write(fallible(try_list_slice(
+                &mut *(source as *mut Collection),
+                start as i64,
+                stop as i64,
+                &*descriptor,
+                CopyDestination::Selected(&allocator),
+            )));
+            return;
+        }
+        if op == ALLOCATOR_BYTE_VIEW_TEXT {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, source, _] = read_operands::<3>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            let bytes = byte_storage::view_bytes(source);
+            let result = match std::str::from_utf8(bytes) {
+                Ok(text) => strings::try_new_in(text, &allocator).map(|t| wrap(t as u128, 1)),
+                Err(_) => Ok(wrap(0, 0)),
+            };
+            out.write(fallible(result));
+            return;
+        }
+        if op == ALLOCATOR_STRING_PAIR {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, a, b] = read_operands::<3>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            let parts = [a as *const Text, b as *const Text];
+            let result = strings::try_join_range("", parts.into_iter(), Some(&allocator));
+            out.write(fallible(result.map(|text| text as u128)));
+            return;
+        }
+        if op == ALLOCATOR_CLIST_NEW {
+            let [handle, capacity, _] = read_operands::<3>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            out.write(fallible(clist::with_capacity(
+                capacity as i64,
+                &*descriptor,
+                Some(&allocator),
+            )));
+            return;
+        }
+        if (ALLOCATOR_ENCODE_UTF8..=ALLOCATOR_PATH_DISPLAY).contains(&op) {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, source, arg] = read_operands::<3>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            let result = scoped_io::call(op, source, arg, &*descriptor, &allocator);
+            out.write(crate::text_io::result(result));
+            return;
+        }
+        if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&op) {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, source, b, c] = read_operands::<4>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            out.write(text_ranges::call(
+                op - SCOPED_TEXT_BASE,
+                [source, b, c, 0, 0],
+                descriptor,
+                site,
+                CopyDestination::Selected(&allocator),
+            ));
+            return;
+        }
         if op == RESERVED_ROW {
             let [list, mode, value] = read_operands::<3>(op, args);
             let list = &mut *(list as *mut Collection);
             if mode as i64 == ROW_RESERVE {
-                out.write(match list.try_reserve(list.growth()) {
+                out.write(match list.try_reserve_one() {
                     Ok(()) => wrap(0, 0),
                     Err(error) => wrap(wrap(0, error as u64), 1),
                 });
@@ -4083,7 +4190,8 @@ pub(crate) unsafe fn operation(
             }
             return;
         }
-        if matches!(op, 300..350 | 440..500 | 683..=685 | 698 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES)
+        if matches!(op, 300..350 | 440..500 | 683..=684 | 698 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES)
+            || allocator_sqlite(op)
         {
             let operands = read_operands::<4>(op, args);
             out.write(match op {
@@ -4092,7 +4200,9 @@ pub(crate) unsafe fn operation(
                 320..340 => compress::call(op, operands),
                 340..350 => crypto_keys::call(op, operands),
                 #[cfg(plenty_runtime_sqlite)]
-                440..470 | 683..=685 | 698 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES => {
+                _ if allocator_sqlite(op) => sqlite::call(op, operands),
+                #[cfg(plenty_runtime_sqlite)]
+                440..470 | 683..=684 | 698 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES => {
                     sqlite::call(op, operands)
                 }
                 470..500 => tls::call(op, operands),
@@ -4188,33 +4298,36 @@ pub(crate) unsafe fn operation(
         }
         if (TEXT_RANGE_BASE..=TEXT_RANGE_BASE + 640).contains(&op) {
             let operands = read_operands::<5>(op, args);
-            out.write(text_ranges::call(op, operands, descriptor, site));
+            out.write(text_ranges::call(
+                op - TEXT_RANGE_BASE,
+                operands,
+                descriptor,
+                site,
+                CopyDestination::Ordinary,
+            ));
             return;
         }
-        if matches!(
-            op,
-            ALLOCATOR_LIST_SLICE
-                | ALLOCATOR_BYTES_SLICE
-                | ALLOCATOR_TEXT_SLICE
-                | ALLOCATOR_CLIST_SLICE
-        ) {
+        if allocator_slice(op) {
             let [handle, source, start, stop, step] = read_operands::<5>(op, args);
             // An Option[i64] keeps its Some tag in bit 64 and its index in the low word.
             let present = |bound: u128, flag| if (bound >> 64) & 1 != 0 { flag } else { 0 };
             let flags = present(start, SLICE_START) | present(stop, SLICE_STOP);
             let allocator = crate::allocator::bindings::borrow_handle(handle);
             let (start, stop, step) = (start as i64, stop as i64, step as i64);
-            out.write(fallible(if op == ALLOCATOR_BYTES_SLICE {
-                byte_storage::slice(
-                    byte_storage::view_bytes(source),
-                    start,
-                    stop,
-                    step,
-                    flags,
-                    Some(&allocator),
-                )
-            } else if op == ALLOCATOR_TEXT_SLICE {
-                let source = text_views::text(source);
+            out.write(fallible(if allocator_bytes_slice(op) {
+                let bytes = if op == ALLOCATOR_BYTES_SLICE {
+                    byte_storage::view_bytes(source)
+                } else {
+                    byte_storage::source(source)
+                };
+                byte_storage::slice(bytes, start, stop, step, flags, Some(&allocator))
+            } else if allocator_text_slice(op) {
+                let owner = source as *const Text;
+                let source = if op == ALLOCATOR_TEXT_SLICE {
+                    text_views::text(source)
+                } else {
+                    strings::utf8(&owner)
+                };
                 let positions = slice_positions(source.chars().count(), start, stop, step, flags);
                 strings::try_stepped_slice_range_in(source, positions, Some(&allocator))
                     .map(|text| text as u128)
@@ -4280,14 +4393,8 @@ pub(crate) unsafe fn operation(
             out.write(wrap(out.read(), ready as u64));
             return;
         }
-        out.write(collection_at(
-            op,
-            *args,
-            *args.add(1),
-            *args.add(2),
-            descriptor,
-            site,
-        ));
+        let [a, b, value] = read_operands::<3>(op, args);
+        out.write(collection_at(op, a, b, value, descriptor, site));
     }
 }
 
@@ -4351,9 +4458,9 @@ pub(crate) unsafe fn collection_at(
             crate::allocator::bindings::require_supported_context();
             crate::fail("selected slice requires five operands");
         }
-        if op == ALLOCATOR_SQLITE_TEXT {
+        if allocator_sqlite(op) {
             crate::allocator::bindings::require_supported_context();
-            crate::fail("selected SQLite text requires the SQLite operation entry");
+            crate::fail("selected SQLite operation requires the SQLite runtime entry");
         }
         if matches!(op, ALLOCATOR_TEXT_REPLACE | ALLOCATOR_FIELD_REPR) {
             crate::allocator::bindings::require_supported_context();
@@ -4387,12 +4494,12 @@ pub(crate) unsafe fn collection_at(
                 CopyDestination::Selected(&allocator),
             ));
         }
-        if op == ALLOCATOR_INTO_VALUES {
+        if allocator_snapshot(op) {
             let allocator = crate::allocator::bindings::borrow_handle(a);
             return fallible(try_dictionary_snapshot(
                 &mut *(b as *mut Collection),
                 &*descriptor,
-                true,
+                op == ALLOCATOR_INTO_VALUES,
                 CopyDestination::Selected(&allocator),
             ));
         }
@@ -4458,14 +4565,15 @@ pub(crate) unsafe fn collection_at(
                 .map(|text| text as u128),
             );
         }
-        if op == ALLOCATOR_COPY {
+        if allocator_copy(op) {
             let allocator = crate::allocator::bindings::borrow_handle(a);
-            return fallible(try_copy(
-                b,
-                &*descriptor,
-                value as *mut u128,
-                CopyDestination::Selected(&allocator),
-            ));
+            let destination = CopyDestination::Selected(&allocator);
+            let destination = if op == ALLOCATOR_PROMOTE {
+                CopyDestination::Promote(&allocator)
+            } else {
+                destination
+            };
+            return fallible(try_copy(b, &*descriptor, value as *mut u128, destination));
         }
         if op == ALLOCATOR_KEY_VIEW_TO_SET {
             let allocator = crate::allocator::bindings::borrow_handle(a);
@@ -4492,11 +4600,23 @@ pub(crate) unsafe fn collection_at(
                 &*descriptor,
             ));
         }
+        if matches!(op, ALLOCATOR_READ | ALLOCATOR_ENTER | ALLOCATOR_RESTORE) {
+            return crate::allocator::bindings::operation(op, a, b, descriptor);
+        }
+        if op == ALLOCATOR_SCRATCH {
+            return crate::allocator::bindings::scratch(a, b as i64, value);
+        }
         if matches!(
             op,
             ALLOCATOR_SYSTEM..=ALLOCATOR_LIST | ALLOCATOR_BOX | ALLOCATOR_DICT_SET
         ) {
             return crate::allocator::bindings::operation(op, a, b, descriptor);
+        }
+        // A box descriptor is never a range or a string. A bulk box
+        // needs no inspection of the descriptor at all.
+        if op == 120 {
+            box_take(a as *mut Boxed, &*descriptor);
+            return 0;
         }
         if !descriptor.is_null() && (*descriptor).kind == b'R' {
             let signed = (*descriptor).key().kind <= b'4';
@@ -5049,6 +5169,7 @@ pub(crate) unsafe fn collection_at(
                 b as i64,
                 value as i64,
                 &*descriptor,
+                CopyDestination::Ordinary,
             ) {
                 Ok(list) => wrap(list, 0),
                 Err(error) => wrap(wrap(0, error as u64), 1),
@@ -5378,10 +5499,6 @@ pub(crate) unsafe fn collection_at(
                     wrap(wrap(0, error as u64), 1)
                 }
             },
-            120 => {
-                box_take(a as *mut Boxed, &*descriptor);
-                0
-            }
             crate::collection_opcodes::ADAPTED_BOX_TAKE => {
                 adapted_box_take(a as *mut AdaptedBox);
                 0

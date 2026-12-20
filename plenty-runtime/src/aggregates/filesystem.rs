@@ -29,20 +29,46 @@ fn display_path(bytes: Vec<u8>) -> Result<u128, Error> {
             .checked_mul(4)
             .ok_or(AllocError::CapacityOverflow)?,
     )?;
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in bytes {
-        match byte {
-            b'\\' | b'"' => escaped.extend_from_slice(&[b'\\', byte]),
-            0x20..=0x7e => escaped.push(byte),
-            _ => escaped.extend_from_slice(&[
-                b'\\',
-                b'x',
-                HEX[(byte >> 4) as usize],
-                HEX[(byte & 15) as usize],
-            ]),
-        }
-    }
+    escaped.extend(display_bytes(&bytes));
     Ok(crate::strings::try_new(std::str::from_utf8(&escaped).expect("ASCII escapes"))? as u128)
+}
+
+pub(super) fn display_bytes(bytes: &[u8]) -> impl Iterator<Item = u8> + Clone + '_ {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    bytes.iter().copied().flat_map(|byte| {
+        let (escaped, len) = match byte {
+            b'\\' | b'"' => ([b'\\', byte, 0, 0], 2),
+            0x20..=0x7e => ([byte, 0, 0, 0], 1),
+            _ => (
+                [
+                    b'\\',
+                    b'x',
+                    HEX[(byte >> 4) as usize],
+                    HEX[(byte & 15) as usize],
+                ],
+                4,
+            ),
+        };
+        escaped.into_iter().take(len)
+    })
+}
+
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+pub(super) fn path_part(bytes: &[u8], name: bool) -> Result<Option<&[u8]>, Error> {
+    use std::path::Path;
+    #[cfg(unix)]
+    let path = Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes));
+    #[cfg(windows)]
+    let path = Path::new(std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?);
+    let part = if name {
+        path.file_name()
+    } else {
+        path.parent().map(Path::as_os_str)
+    };
+    Ok(part.map(std::ffi::OsStr::as_encoded_bytes))
 }
 
 pub(super) unsafe fn contiguous(value: u128) -> Result<Vec<u8>, Error> {
@@ -55,25 +81,15 @@ pub(super) unsafe fn contiguous(value: u128) -> Result<Vec<u8>, Error> {
 }
 
 pub(super) unsafe fn byte_list(bytes: &[u8], ty: &'static Type) -> Result<u128, Error> {
-    // SAFETY: metadata describes list[u8]; guard releases partial construction.
-    unsafe {
-        let owner = OwnedValue {
-            value: super::try_collection_new(ty, bytes.len())? as u128,
-            ty,
-        };
-        let list = &mut *(owner.value as *mut Collection);
-        for byte in bytes {
-            list.try_insert(*byte as u128, 0)?;
-        }
-        Ok(owner.into_value())
-    }
+    // SAFETY: metadata describes list[u8].
+    unsafe { super::bytes::copy_in(&[bytes], ty, super::CopyDestination::Ordinary) }
 }
 
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
 ))]
-mod posix;
+pub(super) mod posix;
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod windows;
@@ -991,27 +1007,15 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
         target_pointer_width = "64"
     ))]
     if op == 162 {
-        use std::path::Path;
         // SAFETY: codegen supplies a borrowed byte list and Result[Option[list[u8]], IoError].
         return text_io::result(unsafe {
             (|| {
                 let bytes = contiguous(a)?;
-                #[cfg(unix)]
-                let path = Path::new(
-                    <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&bytes),
-                );
-                #[cfg(windows)]
-                let path = Path::new(std::str::from_utf8(&bytes).map_err(|_| Error::InvalidUtf8)?);
-                let part = if b == 0 {
-                    path.parent().map(Path::as_os_str)
-                } else {
-                    path.file_name()
-                };
-                match part {
+                match path_part(&bytes, b != 0)? {
                     None => Ok(0),
                     Some(part) => Ok(super::wrap(
                         byte_list(
-                            part.as_encoded_bytes(),
+                            part,
                             (&*descriptor).variants[0].fields[0].variants[1].fields[0],
                         )?,
                         1,

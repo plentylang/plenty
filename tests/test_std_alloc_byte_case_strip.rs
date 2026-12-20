@@ -12,8 +12,10 @@ def main() -> Result[(), AllocError | IoError]:
     mut source = binary.empty()?
     for n in range(256):
         source.push(u8(n))?
-    lower = out.lower_bytes(&source)?
-    upper = out.upper_bytes(&source)?
+    lower = with use(&out):
+        binary.lower(&source)?
+    upper = with use(&out):
+        binary.upper(&source)?
     print(lower.to_list()? == binary.lower(&source)?.to_list()?, upper.to_list()? == binary.upper(&source)?.to_list()?)?
     source.clear()
     print(lower.get(65), upper.get(97), lower.get(255), upper.get(128))?
@@ -50,20 +52,26 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn strip_limits_the_copy_to_surviving_view_bytes() {
     assert_stdout(
-        r#"import std.alloc as alloc
+        r#"import std.bytes as binary
+import std.alloc as alloc
 
 def main() -> Result[(), AllocError | IoError]:
     out = alloc.system()
     ws = b"\r\n\t \x0c\x0b\x00 \xff\x0b\r"
-    print(out.strip_bytes(ws)?.to_list()?)?
-    print(out.lstrip_bytes(ws)?.to_list()?, out.rstrip_bytes(ws)?.to_list()?)?
+    with use(&out):
+        print(binary.strip(ws)?.to_list()?)?
+        print(binary.lstrip(ws)?.to_list()?, binary.rstrip(ws)?.to_list()?)?
     mut source = [1u8, 255u8, 0u8, 65u8, 255u8, 66u8, 0u8, 1u8]?
     cut = &source[1:3]
     data = &source[1:-1]
-    l = out.lstrip_bytes(data, cut)?
-    r = out.rstrip_bytes(data, cut)?
-    both = out.strip_bytes(data, set=cut)?
-    unchanged = out.strip_bytes(data, b"")?
+    l = with use(&out):
+        binary.lstrip(data, cut)?
+    r = with use(&out):
+        binary.rstrip(data, cut)?
+    both = with use(&out):
+        binary.strip(data, set=cut)?
+    unchanged = with use(&out):
+        binary.strip(data, b"")?
     drop(source)
     print(l.to_list()?, r.to_list()?, both.to_list()?, unchanged.to_list()?)?
     Ok(())
@@ -76,23 +84,27 @@ def main() -> Result[(), AllocError | IoError]:
 fn refused_owner_rolls_back_and_empty_results_retain_the_provider() {
     assert_stdout(
         &format!(
-            r#"{POLICY}
+            r#"import std.bytes as binary
+{POLICY}
 from std.bytes import Bytes
 
 def make_empty() -> Result[Bytes, AllocError]:
     out = budget("empty", 2)
-    out.strip_bytes(b"\xff\xff", b"\xff")
+    with use(&out):
+        binary.strip(b"\xff\xff", b"\xff")
 
 def main() -> Result[(), AllocError | IoError]:
     for n in range(2):
         limited = budget("case", n, AllocError.CapacityOverflow)
-        match limited.upper_bytes(b"\xff"):
-            case Err(error):
-                print(error)?
-            case Ok(unexpected):
-                drop(unexpected)
+        with use(&limited):
+            match binary.upper(b"\xff"):
+                case Err(error):
+                    print(error)?
+                case Ok(unexpected):
+                    drop(unexpected)
     none = budget("no owner", 0)
-    print(none.lower_bytes(b"").is_err(), none.lstrip_bytes(b" \n").is_err())?
+    with use(&none):
+        print(binary.lower(b"").is_err(), binary.lstrip(b" \n").is_err())?
     mut empty = make_empty()?
     empty.push(255u8)?
     print(empty.reserve(1000).is_err(), empty.to_list()?)?
@@ -108,7 +120,8 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn transforms_use_only_the_selected_packed_storage() {
     assert_stdout(
-        r#"import std.alloc as alloc
+        r#"import std.bytes as binary
+import std.alloc as alloc
 
 pub class Preallocated:
     blocks: list[alloc.ByteBlock]
@@ -127,11 +140,16 @@ def main() -> Result[(), AllocError | IoError]:
     rows = [0u8, 65u8, 98u8, 255u8]?
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
-    lower = out.lower_bytes(&rows)
-    upper = out.upper_bytes(&rows)
-    both = out.strip_bytes(&rows, b"\x00\xff")
-    left = out.lstrip_bytes(&rows, b"\x00")
-    right = out.rstrip_bytes(&rows, b"\xff")
+    lower = with use(&out):
+        binary.lower(&rows)
+    upper = with use(&out):
+        binary.upper(&rows)
+    both = with use(&out):
+        binary.strip(&rows, b"\x00\xff")
+    left = with use(&out):
+        binary.lstrip(&rows, b"\x00")
+    right = with use(&out):
+        binary.rstrip(&rows, b"\xff")
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
     print(lower?.get(1), upper?.get(2), both?.len(), left?.get(0), right?.len())?

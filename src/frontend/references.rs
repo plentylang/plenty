@@ -2521,9 +2521,10 @@ impl Lower<'_> {
         }
         let (ty, loans) = self.observe(arg, ops)?;
         Self::check_explicit_copy(&ty, at)?;
-        ops.push(Op::Collection(CollectionOp::TryCopy(ty.clone())));
+        let result = crate::sum::result(ty.clone(), crate::sum::alloc_error());
+        self.emit_factory(CollectionOp::TryCopy(ty), &result, at, ops)?;
         Self::end_reads(loans, ops);
-        Ok(Some(crate::sum::result(ty, crate::sum::alloc_error())))
+        Ok(Some(result))
     }
 
     pub(super) fn check_explicit_copy(ty: &Ty, at: &Token) -> Result<()> {

@@ -1,0 +1,30 @@
+import std.fmt as fmt
+
+def label(fill: str, align: str, width: i64) -> Result[str, AllocError | fmt.FormatError]:
+    source = trace("in", 0)?
+    data = with use(&source):
+        f"é🙂-long input text {37}"?
+    f"long reading label {data:{fill}{align}{width}.2}"
+
+def run(fill: str, align: str, width: i64) -> Result[(), IoError | AllocError]:
+    destination = trace("out", 0)?
+    result = with use(&destination):
+        label(fill, align, width)
+    match result:
+        case Ok(text):
+            print(text)?
+            drop(text)
+            drop(result)
+            drop(destination)
+        case Err(cause):
+            drop(destination)
+            print(cause)?
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    run("x", "^", 4097)?
+    run("", "?", 2)?
+    run("abc", ">", 4)?
+    run("·", "^", 8)?
+    Ok(())

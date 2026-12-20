@@ -1,0 +1,19 @@
+def describe(x: &list[i64]) -> Result[str, AllocError]:
+    str.repr(x)
+
+def number(x: i64) -> Result[str, AllocError]:
+    str.from(x)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    items = [1, 2, 3, 4, 5, 6, 7]?
+    x = with use(&a):
+        describe(&items)?
+    y = with use(&a):
+        number(987654321)?
+    print(x, y)?
+    drop(x)
+    drop(y)
+    drop(a)
+    print("baseline")?
+    Ok(())

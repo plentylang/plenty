@@ -216,8 +216,9 @@ True Option[i64].Some(6)
 b"name:\xff\x00"
 ```
 
-`split()` with no argument splits on runs of ASCII whitespace; an explicit
-separator preserves empty fields. See
+`split()` with no argument splits on runs of ASCII whitespace. An explicit
+separator preserves empty fields. `join` reads each field through a byte
+view, so you can also join a list of shared byte buffers directly. See
 [binary string operations](../../design/stdlib/bytes-stringlike.md).
 
 ## Decode a selected byte range

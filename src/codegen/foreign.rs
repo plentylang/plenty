@@ -30,6 +30,17 @@ pub(super) fn canonical_bool(
 }
 
 impl Lowerer<'_, '_> {
+    fn scratch_args(&mut self, args: &mut Vec<cranelift_codegen::ir::Value>, bulk: bool) {
+        // Only the size-less form takes a private workspace. Keep this
+        // bit separate from user-supplied sizes, including negative ones.
+        let restart = args.len() == 1;
+        if restart {
+            args.push(self.bcx.ins().iconst(types::I64, 0));
+        }
+        let flags = i64::from(bulk) | (i64::from(restart) << 1);
+        args.push(self.bcx.ins().iconst(types::I64, flags));
+    }
+
     fn lower_c_intrinsic(
         &mut self,
         intrinsic: &crate::foreign::Intrinsic,
@@ -43,14 +54,24 @@ impl Lowerer<'_, '_> {
         }
         args.reverse();
         let value = match intrinsic {
+            Intrinsic::Scratch { bulk, .. } => {
+                let approved = bulk.get().copied().unwrap_or(false);
+                self.scratch_args(&mut args, approved);
+                let packed = self.collection_call(
+                    crate::collection_opcodes::ALLOCATOR_SCRATCH,
+                    &args,
+                    None,
+                )?;
+                sig.outputs.first().map(|ty| self.unpack(packed, ty))
+            }
             Intrinsic::Allocator { opcode, descriptor } => {
                 use crate::collection_opcodes::{
-                    ALLOCATOR_BLOCK, ALLOCATOR_BLOCK_SPLIT, ALLOCATOR_BOX, ALLOCATOR_COPY,
+                    ALLOCATOR_BLOCK, ALLOCATOR_BLOCK_SPLIT, ALLOCATOR_BOX, allocator_copy,
                 };
                 for (argument, (_, ty)) in args.iter_mut().zip(&sig.inputs) {
                     if let Ty::Ref(inner, _) = ty {
                         *argument = self.read_typed_reference(*argument, inner);
-                        if matches!(*opcode, ALLOCATOR_BOX | ALLOCATOR_COPY) {
+                        if *opcode == ALLOCATOR_BOX || allocator_copy(*opcode) {
                             // Reference reads leave narrow scalars unpacked; the
                             // runtime expects the ordinary packed value.
                             let value = self.unpack(*argument, inner);
@@ -58,7 +79,7 @@ impl Lowerer<'_, '_> {
                         }
                     }
                 }
-                if *opcode == ALLOCATOR_COPY {
+                if allocator_copy(*opcode) {
                     // The native walk writes any inline payload into private frame
                     // storage. Its packed Result points here, not into the source.
                     let bytes = descriptor.as_ref().expect("copy descriptor").inline_bytes();
@@ -71,10 +92,36 @@ impl Lowerer<'_, '_> {
                     // temporary. Relocate the result below using normal inline moves.
                     args.push(self.inline_storage(sig.outputs[0].inline_bytes()));
                 }
+                if *opcode == crate::collection_opcodes::ALLOCATOR_SCRATCH {
+                    self.scratch_args(&mut args, false);
+                }
                 let packed = self.collection_call(*opcode, &args, descriptor.as_ref())?;
                 sig.outputs.first().map(|ty| {
+                    if *opcode == crate::collection_opcodes::ALLOCATOR_READ {
+                        // A read-only view lasts for this call. Store a normal
+                        // reference target but never arm an owning destructor.
+                        let Ty::Ref(owner, false) = ty else {
+                            unreachable!()
+                        };
+                        let Ty::Class(class) = owner.as_ref() else {
+                            unreachable!()
+                        };
+                        let slot = self.record_storage(owner.slot_bytes());
+                        let record = self.referenced_record(slot);
+                        let pointer = self.bcx.ins().uextend(types::I128, record);
+                        self.bcx
+                            .ins()
+                            .store(MemFlagsData::trusted(), pointer, slot, 0);
+                        self.bcx.ins().store(
+                            MemFlagsData::trusted(),
+                            packed,
+                            record,
+                            class.get().field_offset(0) as i32,
+                        );
+                        return self.bcx.ins().uextend(types::I128, slot);
+                    }
                     let value = self.unpack(packed, ty);
-                    if *opcode == ALLOCATOR_COPY {
+                    if allocator_copy(*opcode) {
                         value
                     } else {
                         self.snapshot_inline(value, ty)

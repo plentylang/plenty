@@ -1139,6 +1139,29 @@ def main() -> ():
 }
 
 #[test]
+fn try_collect_keeps_an_owned_error_alive_after_dropping_partial_output_and_source() {
+    output(
+        r#"
+class Guard:
+    n: i64
+    def __del__(self) -> ():
+        print("drop", self.n).unwrap()
+def check_row(g: Guard) -> Result[Guard, Guard]:
+    if g.n == 2:
+        return Err(g)
+    Ok(g)
+def main() -> ():
+    values = [Guard(1), Guard(2), Guard(3)].unwrap()
+    result: Result[list[Guard], AllocError | Guard] = iter(values).map(check_row).try_collect()
+    print("returned", result.is_err()).unwrap()
+    drop(result)
+    print("done").unwrap()
+"#,
+        "drop 1\ndrop 3\nreturned True\ndrop 2\ndone\n",
+    );
+}
+
+#[test]
 fn generator_collection_transfers_affine_items_into_the_owner() {
     // Issue #398: a borrowed LoadLocal item leaked the destructor-bearing value.
     output(

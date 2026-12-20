@@ -57,6 +57,8 @@ pub struct Origins {
     /// instance, such as `f[i64]`, or a frame specialization, named by its
     /// consumer. Worker diagnostics name it, since they run after lowering.
     pub display: Option<Arc<str>>,
+    /// Direct calls made inside isolated scratch blocks, before optimization.
+    pub(crate) scratch_calls: Vec<(String, Site)>,
 }
 
 /// The use that first required a generic instance. A body is checked once per

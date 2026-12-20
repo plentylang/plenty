@@ -29,19 +29,29 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
                 // These lists cannot back a provider's list[ByteBlock] spare
                 // stack, even via a quantity retag (a scalar-only conversion).
                 Some(ALLOCATOR_LIST)
-                    if matches!(op, Op::ForeignCall { declaration, .. }
-                    if matches!(&declaration.target, Target::Intrinsic(i) if matches!(&**i,
-                        Intrinsic::Allocator { descriptor: Some(Ty::List(t)), .. } if row_element(t)))) =>
+                    if matches!(crate::foreign::allocator_descriptor(op),
+                        Some(Ty::List(t)) if bounded_list_element(t)) =>
                 {
                     return;
                 }
                 Some(ALLOCATOR_BLOCK) => name == "__plenty_class_std.alloc.Allocator.block",
+                // Reading an extent or alignment cannot create a block or
+                // change which provider will be called on its release.
+                Some(ALLOCATOR_BLOCK_LEN | ALLOCATOR_BLOCK_ALIGNMENT) => return,
                 Some(
                     ALLOCATOR_SYSTEM
                     | ALLOCATOR_RELEASE
                     | ALLOCATOR_BLOCK_RELEASE
                     | ALLOCATOR_SQLITE_TEXT,
                 ) => return,
+                // Changing the active handle cannot supply spare blocks.
+                // Calls that construct storage are checked separately.
+                Some(ALLOCATOR_READ | ALLOCATOR_ENTER | ALLOCATOR_RESTORE) => return,
+                // Neither a native database handle nor a copied error
+                // message can be the provider's spare block or spare list.
+                Some(code) if allocator_sqlite_handle(code) || code == ALLOCATOR_SQLITE_MESSAGE => {
+                    return;
+                }
                 // Even a list of system blocks can itself have selected backing.
                 Some(_) => {
                     valid = false;
@@ -97,14 +107,14 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
     required != 0 && required == proven
 }
 
-/// Bounded owners in simple reads/replacements. The factory check excludes
-/// selected backing for lists of these primitive elements.
-pub(super) fn text_tree(ty: &Ty) -> bool {
+/// Bounded owners in simple reads/replacements. The stack walk includes
+/// releases of selected list backing as well as the contained values.
+pub(super) fn bounded_owner_tree(ty: &Ty) -> bool {
     let mut todo = vec![ty.clone()];
     let mut sums = HashSet::default();
     while let Some(t) = todo.pop() {
         match t {
-            Ty::Str | Ty::ByteStorage | Ty::I64 | Ty::Bool => {}
+            Ty::Str | Ty::ByteStorage | Ty::SqliteHandle | Ty::I64 | Ty::Bool => {}
             Ty::List(child) => todo.push((*child).clone()),
             Ty::Enum(e) if sums.insert(e.name.clone()) => {
                 let Some(def) = e.try_get() else { return false };
@@ -117,7 +127,13 @@ pub(super) fn text_tree(ty: &Ty) -> bool {
     true
 }
 
-pub(super) fn row_element(ty: &Ty) -> bool {
+/// Both row and scalar lists can grow or release selected backing. Use
+/// the same rule for factory admission and for both callback edges. A
+/// quantity retag preserves the scalar layout and the original provider.
+pub(super) fn bounded_list_element(ty: &Ty) -> bool {
+    if leaf_calls::scalar(ty) {
+        return true;
+    }
     let Ty::Class(c) = ty else { return false };
     let Some(d) = c.try_get() else { return false };
     d.quantity.is_none()

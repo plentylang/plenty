@@ -15,6 +15,7 @@ const MAX_DATA_INSTANCES: usize = 65_536;
 
 #[derive(Clone, Default)]
 pub(crate) struct TypeAliases {
+    pub(super) entry_file: Option<FileId>,
     named: HashMap<String, Type>,
     pub(super) constants: Arc<HashMap<String, Function>>,
     pub(super) constant_types: consts::Types,
@@ -449,6 +450,7 @@ impl TypeAliases {
     ) -> Result<T> {
         let mut shapes = self.data.shapes.borrow_mut();
         let validation = shapes.get_or_insert_with(|| Self {
+            entry_file: self.entry_file,
             named: self.named.clone(),
             constants: self.constants.clone(),
             constant_types: consts::Types::default(),
@@ -522,6 +524,7 @@ impl TypeAliases {
         };
         data.deferred.set(true);
         Ok(Self {
+            entry_file: None,
             named: HashMap::default(),
             constants: Arc::default(),
             constant_types: consts::Types::default(),

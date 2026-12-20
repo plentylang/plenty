@@ -588,10 +588,13 @@ pub def join[T](separator: &[u8], parts: &[T]) -> Result[Bytes, AllocError]:
                     return Err(AllocError.CapacityOverflow)
                 size += len(separator)
         first = False
+        # Measure the same byte view that extend reads. A shared owner
+        # can supply a view even when it has no length of its own.
+        view: &[u8] = part
         unchecked:
-            if len(part) > i64.MAX - size:
+            if len(view) > i64.MAX - size:
                 return Err(AllocError.CapacityOverflow)
-            size += len(part)
+            size += len(view)
     mut result = with_capacity(size)?
     first = True
     for part in parts:

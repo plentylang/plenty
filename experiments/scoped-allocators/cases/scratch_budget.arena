@@ -1,0 +1,39 @@
+import std.alloc as alloc
+
+def title() -> Result[str, AllocError]:
+    names = [("one long " + "shared label")?]?
+    Ok(names[0])
+
+def keep(detach: bool) -> Result[str, AllocError]:
+    if detach:
+        with scratch(4096)?:
+            return promote(title())?
+    parent = current()
+    arena = bump(&parent, 4096)?
+    with use(&arena):
+        title()
+
+def batch(detach: bool) -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    limit = alloc.budget(&parent, 8192)?
+    # Keep the list itself outside the budget to measure what each title retains.
+    mut saved: list[str] = []?
+    for i in range(8):
+        result = with use(&limit):
+            keep(detach)
+        match result:
+            case Ok(name):
+                saved.append(name)?
+            case Err(cause):
+                print(cause)?
+                break
+    drop(limit)
+    print("kept", len(saved), saved[0])?
+    drop(saved)
+    print("baseline parent")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    batch(False)?
+    batch(True)?
+    Ok(())

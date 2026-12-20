@@ -1,0 +1,15 @@
+def one(size: i64) -> Result[i64, AllocError]:
+    count = with scratch(size)?:
+        values = [1, 2, 3]?
+        len(values)
+    Ok(count)
+
+def main() -> Result[(), AllocError | IoError]:
+    p = trace("parent", 0)?
+    with use(&p):
+        for i in range(1000):
+            count = one(4096)?
+            print("baseline parent")?
+            print(count)?
+    drop(p)
+    Ok(())

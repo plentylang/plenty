@@ -102,6 +102,9 @@ pub(super) fn expand(
     at: &Token,
     has_method: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Arc<Function>>> {
+    // Method demand can specialize a wrapper even when its destination
+    // already supplies the allocator. Preserve compiler-generated bodies.
+    let name = scoped_alloc::source_name(name);
     if matches!(
         name,
         "std.db.sqlite.rows.append_or_move" | "std.db.sqlite.rows.fill_reserved"

@@ -1,0 +1,63 @@
+import std.fmt as fmt
+import std.io as io
+
+def start() -> Result[fmt.Formatter[io.Cursor], fmt.FormatError]:
+    fmt.string_formatter(4096, 8)
+
+def render(output: &mut fmt.Formatter[io.Cursor], rows: &list[i64]) -> Result[(), fmt.FormatError]:
+    output.format(f"rows={rows!r}")
+
+def publish(output: &fmt.Formatter[io.Cursor]) -> Result[str, fmt.FormatError]:
+    fmt.finish(output)
+
+def attempt(writer_fail: i64, input_fail: i64, field_fail: i64) -> Result[(), IoError | AllocError | fmt.FormatError]:
+    workspace = trace("writer", writer_fail)?
+    mut output = with use(&workspace):
+        start()?
+    source = trace("input", input_fail)?
+    rows = with use(&source):
+        [123456789, 987654321]?
+    field = trace("field", field_fail)?
+    rendered = with use(&field):
+        render(&mut output, &rows)
+    drop(field)
+    drop(rows)
+    drop(source)
+    match rendered:
+        case Err(cause):
+            print("prefix", fmt.finish(&output)?)?
+            return Err(cause)
+        case Ok(_):
+            pass
+    denied = trace("denied", 1)?
+    with use(&denied):
+        print(publish(&output).is_err())?
+    drop(denied)
+    destination = trace("destination", 0)?
+    text = with use(&destination):
+        publish(&output)?
+    drop(output)
+    drop(workspace)
+    print(text)?
+    drop(text)
+    drop(destination)
+    Ok(())
+
+def run(writer_fail: i64, input_fail: i64, field_fail: i64) -> Result[(), IoError]:
+    match attempt(writer_fail, input_fail, field_fail):
+        case Err(cause):
+            print(cause)?
+        case Ok(_):
+            print("published")?
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError]:
+    for at in range(1, 6):
+        run(at, 0, 0)?
+    for at in range(1, 4):
+        run(0, at, 0)?
+    for at in range(1, 5):
+        run(0, 0, at)?
+    run(0, 0, 0)?
+    Ok(())

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) mod harness;
 pub(crate) mod inputs;
+pub(super) mod scoped;
 
 /// Toolchain sources have stable identities and never participate in filesystem
 /// search. Keeping them in the compiler also makes installation relocatable.
@@ -441,6 +442,8 @@ struct Module {
     /// `include_str`/`include_bytes` constants whose file the loader has not
     /// read yet.
     embeds: Vec<Embed>,
+    /// Skip the call graph scan for ordinary modules with no selection names.
+    mentions_selection: bool,
     /// Whether the module has slice syntax.
     slices: bool,
     /// See `Parser::byte_methods`.
@@ -753,7 +756,13 @@ fn parse_buffered(
         // syntax error, as it is when all the tokens are lexed first.
         lexer.rest().map_err(located)?;
     }
-    parsed.map(Some)
+    parsed.map(|(mut module, at)| {
+        module.mentions_selection = !module.name.starts_with("std.")
+            && ["use", "system", "current", "scratch", "promote"]
+                .iter()
+                .any(|name| source.contains(name));
+        Some((module, at))
+    })
 }
 
 fn parse_items(
@@ -1260,44 +1269,11 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
         script: false,
         namespaces: Default::default(),
     };
-    let mut entry = vec![];
-    for import in &module.imports {
-        let (dependency, _) = loader.import_path(import, 0)?;
-        let index = match loader.loaded.get(&dependency) {
-            Some(&index) => index,
-            None => {
-                let ModuleSource::Standard(name) = dependency else {
-                    unreachable!("non-std imports were rejected above")
-                };
-                loader
-                    .file(dependency, 0, name.into())
-                    .map_err(|e| import.at.error(e))?
-                    .0
-            }
-        };
-        entry.push(index);
-    }
-    loader
-        .decimal_literals(Some(&module))
-        .map_err(|e| at.error(e))?;
-    loader
-        .merge_support(Some(&module))
-        .map_err(|e| at.error(e))?;
-    loader.slice_bytes(Some(&module)).map_err(|e| at.error(e))?;
-    let standard_sources: Vec<Arc<str>> = loader
-        .loaded
-        .keys()
-        .map(|source| source.path().to_string_lossy().into_owned().into())
-        .collect();
-    let mut modules = std::mem::take(&mut loader.modules);
-    let mut dependencies = std::mem::take(&mut loader.dependencies);
-    modules.push(module);
-    dependencies.push(entry);
-    let mut result = resolve(modules, dependencies, at, true, &|_, import| {
-        loader.module_import_error(import, 0)
-    })?;
-    result.standard_sources.extend(standard_sources);
-    Ok(result)
+    let entry = loader.standard_imports(&module)?;
+    loader.modules.push(module);
+    loader.dependencies.push(entry);
+    loader.owners.push(0);
+    scoped::resolve(loader, at, true, false, true)
 }
 
 pub(super) fn generated_interface(source: &str) -> Result<Resolved> {
@@ -1305,7 +1281,13 @@ pub(super) fn generated_interface(source: &str) -> Result<Resolved> {
     if !module.imports.is_empty() {
         return Err(at.error("generated runtime interfaces must be self-contained"));
     }
-    resolve(vec![module], vec![vec![]], at, false, &|_, _| None)
+    resolve(
+        vec![module],
+        vec![vec![]],
+        at,
+        Resolution::normal(false),
+        &|_, _| None,
+    )
 }
 
 #[cfg_attr(feature = "profile", hotpath::measure)]
@@ -1471,7 +1453,7 @@ fn namespace(root: &Path, directory: &Path) -> Namespace {
     Namespace::Absent
 }
 
-struct Loader {
+pub(super) struct Loader {
     packages: Vec<crate::project::SourcePackage>,
     active: Vec<ModuleSource>,
     loaded: HashMap<ModuleSource, usize>,
@@ -1492,6 +1474,27 @@ struct Loader {
     namespaces: std::cell::RefCell<HashMap<PathBuf, Namespace>>,
 }
 impl Loader {
+    /// Generated and in-memory modules have no package directory.
+    fn standard_imports(&mut self, module: &Module) -> Result<Vec<usize>> {
+        let mut deps = vec![];
+        for import in &module.imports {
+            let (dependency, _) = self.import_path(import, 0)?;
+            let index = match self.loaded.get(&dependency) {
+                Some(&index) => index,
+                None => {
+                    let ModuleSource::Standard(name) = dependency else {
+                        return Err(import.at.error("expected a standard library import"));
+                    };
+                    self.file(dependency, 0, name.into())
+                        .map_err(|e| import.at.error(e))?
+                        .0
+                }
+            };
+            deps.push(index);
+        }
+        Ok(deps)
+    }
+
     fn namespace(&self, root: &Path, directory: &Path) -> Namespace {
         if let Some(known) = self.namespaces.borrow().get(directory) {
             return known.clone();
@@ -1889,12 +1892,22 @@ pub(super) fn load_graph_with(
     appendix: Option<&str>,
     script: bool,
 ) -> Result<Resolved> {
+    let (loader, at) = read_graph(path, graph, appendix, script)?;
+    scoped::resolve(loader, at, require_main, false, true)
+}
+
+pub(super) fn read_graph(
+    path: &Path,
+    graph: &crate::project::SourceGraph,
+    appendix: Option<&str>,
+    script: bool,
+) -> Result<(Loader, Token)> {
     let entry = path
         .canonicalize()
         .map_err(|e| format!("reading {}: {e}", path.display()))?;
     let packages = prepare_packages(graph)?;
-    let root = packages[0].root.clone();
-    if !entry.starts_with(&root) {
+    let root = &packages[0].root;
+    if !entry.starts_with(root) {
         return Err(format!(
             "entry {} must be inside source root {}",
             entry.display(),
@@ -1915,13 +1928,31 @@ pub(super) fn load_graph_with(
         namespaces: Default::default(),
     };
     let (_, at) = loader.file(ModuleSource::File(entry), 0, String::new())?;
+    Ok((loader, at))
+}
+
+struct Resolution {
+    require_main: bool,
+    local_uses: Option<Arc<scoped::CollectLocals>>,
+}
+
+impl Resolution {
+    fn normal(require_main: bool) -> Self {
+        Self {
+            require_main,
+            local_uses: None,
+        }
+    }
+}
+
+fn resolve_graph(mut loader: Loader, at: Token, options: Resolution) -> Result<Resolved> {
     loader.decimal_literals(None).map_err(|e| at.error(e))?;
     loader.merge_support(None).map_err(|e| at.error(e))?;
     loader.slice_bytes(None).map_err(|e| at.error(e))?;
     let inputs = inputs::Inputs::new(std::mem::take(&mut loader.inputs));
     let modules = std::mem::take(&mut loader.modules);
     let dependencies = std::mem::take(&mut loader.dependencies);
-    let mut result = resolve(modules, dependencies, at, require_main, &|i, import| {
+    let mut result = resolve(modules, dependencies, at, options, &|i, import| {
         loader.module_import_error(import, loader.owners[i])
     })?;
     result.inputs = inputs;
@@ -1940,7 +1971,7 @@ pub(super) fn load_graph_with(
         })
         .collect();
     result.source_paths.sort();
-    result.source_root = Some(root);
+    result.source_root = loader.packages.first().map(|p| p.root.clone());
     Ok(result)
 }
 
@@ -2179,6 +2210,7 @@ struct Scope {
     aliases: Arc<HashMap<String, (Pos, TypeRef)>>,
     captures: HashSet<String>,
     uncaptured: HashSet<String>,
+    local_uses: Option<Arc<scoped::CollectLocals>>,
     module: String,
     // Module-wide tables are shared: every function, class, and closure gets
     // its own scope, and copying these per scope is quadratic (issue #53).
@@ -2905,6 +2937,15 @@ impl Scope {
             return Ok(());
         }
         let builtin_call = matches!(&e.kind, Expression::Call(name, _) | Expression::GenericCall(name, _, _) if SHADOWABLE_BUILTINS.contains(&name.as_str()));
+        // Allocator selection rewrites function values and direct
+        // calls before lowering. Retain the binding decision made here.
+        if let Some(uses) = &self.local_uses
+            && let Expression::Name(name) | Expression::Call(name, _) = &e.kind
+            && locals.contains_key(name)
+        {
+            uses.record(e);
+        }
+        let scoped_call = matches!(e.kind, Expression::Call(..));
         match &mut e.kind {
             Expression::Name(n)
             | Expression::Call(n, _)
@@ -2924,7 +2965,18 @@ impl Scope {
                     if let Some(message) = self.module_path(n) {
                         return Err(e.at.error(message));
                     }
-                    *n = qualified(&self.module, n);
+                    let module = self.module.as_str();
+                    let module = if scoped_call
+                        && self
+                            .local_uses
+                            .as_ref()
+                            .is_some_and(|uses| uses.bind_primitive(n))
+                    {
+                        super::scoped_alloc::PRIMITIVES
+                    } else {
+                        module
+                    };
+                    *n = qualified(module, n);
                 }
                 if super::ide::active() {
                     let target = self.constants.get(n).unwrap_or(n);
@@ -3391,7 +3443,7 @@ fn resolve(
     mut modules: Vec<Module>,
     mut dependencies: Vec<Vec<usize>>,
     at: Token,
-    require_main: bool,
+    options: Resolution,
     submodule: &SubmoduleError,
 ) -> Result<Resolved> {
     let (errors, _) = parse(
@@ -3564,7 +3616,7 @@ fn resolve(
         public_api: vec![],
         dimension_names,
         at,
-        require_main,
+        require_main: options.require_main,
         inputs: inputs::Inputs::default(),
     };
     for (i, deps) in dependencies.iter().enumerate() {
@@ -3578,6 +3630,7 @@ fn resolve(
             aliases: Arc::default(),
             captures: HashSet::default(),
             uncaptured: HashSet::default(),
+            local_uses: options.local_uses.clone(),
             type_params: Vec::new(),
             associated_parameters: Vec::new(),
             associated_members: Arc::clone(&associated_members),

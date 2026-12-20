@@ -1,0 +1,38 @@
+pub protocol Batch:
+    def make(self: &Batch, n: i64) -> Result[list[i64], AllocError]:
+        pass
+
+    def pack[T](self: &Batch, n: T) -> Result[list[T], AllocError]:
+        pass
+
+pub class Builder:
+    base: i64
+
+    pub def make(self, n: i64) -> Result[list[i64], AllocError]:
+        [self.base, n]
+
+    pub def pack[T](self, n: T) -> Result[list[T], AllocError]:
+        [n]
+
+def singleton[B: Batch](source: &B) -> Result[list[str], AllocError]:
+    source.pack[str]("selected")
+
+def build[B: Batch](source: &B, n: i64) -> Result[list[i64], AllocError]:
+    source.make(n)
+
+def main() -> Result[(), IoError | AllocError]:
+    b = Builder(7)
+    a = trace("batch", 1)?
+    ordinary = build(&b, 1)?
+    with use(&a):
+        print(build(&b, 2).is_err())?
+        print(build(&b, 3)?)?
+        with system():
+            print(build(&b, 4)?)?
+    saved = with use(&a):
+        singleton(&b)?
+    print(saved)?
+    drop(saved)
+    drop(a)
+    print(ordinary)?
+    Ok(())

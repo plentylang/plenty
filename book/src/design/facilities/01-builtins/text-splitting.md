@@ -38,4 +38,4 @@ retained; a final terminator adds no extra empty line. This is broader than
 [file universal-newline reading](../02-io/reading.md), which recognizes CR/LF only.
 
 To choose storage for both the list and its non-inline lines, use
-[`Allocator.splitlines_text`](../../stdlib/alloc.md#split-text-into-lines).
+[`with use(&out):` around `text.splitlines()?`](../../stdlib/alloc.md#split-text-into-lines).

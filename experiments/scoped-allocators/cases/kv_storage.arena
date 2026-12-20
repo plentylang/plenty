@@ -1,0 +1,47 @@
+import std.db.kv as kv
+import std.alloc as alloc
+import std.bytes as binary
+
+pub class Copies:
+    pub small: alloc.Allocator
+
+    pub def bytes_with_capacity(self, count: i64) -> Result[binary.Bytes, AllocError]:
+        if count == 1:
+            return self.small.bytes_with_capacity(count)
+        binary.with_capacity(count)
+
+def next_pair(scan: &mut kv.Scan, copies: &Copies) -> Result[Option[kv.Entry], kv.KvError]:
+    scan.next_in(copies)
+
+def attempt(at: i64) -> Result[(), IoError | AllocError | kv.KvError]:
+    mut store = kv.memory()?
+    store.put("t", b"a", b"AA")?
+    store.put("t", b"b", b"BBB")?
+    mut scan = store.scan_all("t", 1)?
+    keys = trace("keys", 0)?
+    copies = Copies(keys.share())
+    fail = trace("fail", at)?
+    with use(&fail):
+        print(next_pair(&mut scan, &copies).is_err())?
+    drop(fail)
+    values = trace("values", 0)?
+    entry = with use(&values):
+        next_pair(&mut scan, &copies)?.unwrap()
+    print(entry.key[0], entry.value[0], entry.value.len())?
+    drop(entry)
+    with use(&values):
+        print(next_pair(&mut scan, &copies)?.is_none())?
+        print(store.get_in("t", b"missing", &copies)?.is_none())?
+        found = store.get_in("t", b"b", &copies)?.unwrap()
+        print(found[0], found.len())?
+    drop(copies)
+    drop(keys)
+    drop(values)
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | kv.KvError]:
+    attempt(1)?
+    print("baseline")?
+    attempt(2)?
+    print("baseline")?
+    Ok(())

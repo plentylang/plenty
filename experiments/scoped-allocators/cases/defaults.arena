@@ -1,0 +1,30 @@
+def seed(n: i64) -> Result[list[i64], AllocError]:
+    [n]
+
+def make(rows: list[i64] = seed(7)?, label: str = f"default entry {42}"?) -> Result[list[i64], AllocError]:
+    print(label).unwrap()
+    Ok(rows)
+
+def main() -> Result[(), IoError | AllocError]:
+    root = make()?
+    print(root)?
+    a = trace("A", 0)?
+    rows = with use(&a):
+        make()?
+    print(rows)?
+    drop(rows)
+    drop(a)
+    print("baseline")?
+    for at in range(1, 11):
+        b = trace("B", at)?
+        with use(&b):
+            print(make().is_err())?
+        drop(b)
+        print("baseline")?
+    c = trace("C", 1)?
+    direct = with use(&c):
+        make(label="provided", rows=root)?
+    drop(c)
+    print(direct)?
+    print("baseline")?
+    Ok(())

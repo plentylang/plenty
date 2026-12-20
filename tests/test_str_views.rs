@@ -4,6 +4,35 @@ mod support;
 
 use rstest::rstest;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn upper_does_not_link_the_range_dispatcher_or_number_parser() {
+    use object::{Object, ObjectSymbol, SymbolKind};
+
+    let (_dir, exe) = support::build_unstripped(
+        r#"
+def change(value: &strview) -> Result[str, AllocError]:
+    value.upper()
+
+def main() -> Result[(), IoError | AllocError]:
+    print(change("animal farm")?)?
+    Ok(())
+"#,
+    );
+    let bytes = std::fs::read(exe).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let mut upper = false;
+    for symbol in file.symbols().filter(|s| s.kind() == SymbolKind::Text) {
+        let name = symbol.name().unwrap_or_default();
+        upper |= name == "plenty_op_1136";
+        assert!(
+            !name.contains("text_ranges4call") && !name.contains("plenty_runtime7numbers5parse"),
+            "unexpected linked function {name}"
+        );
+    }
+    assert!(upper, "expected the text view upper entry");
+}
+
 /// Bounds count Unicode scalars and clamp as `s[a:b]?` does, for inline
 /// (seven bytes or fewer) and heap strings alike.
 #[test]

@@ -1,0 +1,59 @@
+import std.bytes as binary
+import std.io
+import std.json as json
+
+pub class Recording:
+    pub source: std.io.Cursor
+    pub saved: str
+    pub calls: i64
+    pub closed: bool
+
+    pub def read(self: &mut Recording, buffer: &mut binary.Bytes, start: i64, stop: i64) -> Result[i64, std.io.StreamError]:
+        calls = checked:
+            self.calls + 1
+        self.calls = calls.map_error(def(e: OverflowError[i64]) -> std.io.StreamError: std.io.StreamError.OutOfRange)?
+        self.saved = f"request for window {self.calls} of {stop} bytes".map_error(std.io.StreamError.Allocation)?
+        if self.calls == 1:
+            return Err(std.io.StreamError.Interrupted)
+        if self.closed:
+            return Err(std.io.StreamError.Io(IoError.Closed))
+        self.source.read(buffer, start, stop)
+
+def first[R: std.io.Reader](source: &mut json.Decoder, reader: &mut R) -> Result[json.Event, json.JsonError]:
+    json.read_event(source, reader)
+
+def attempt(at: i64, closed: bool) -> Result[(), IoError | AllocError | json.JsonError]:
+    input = trace("input", 0)?
+    storage = trace("storage", 0)?
+    output = trace("output", at)?
+    data = with use(&input):
+        binary.from_bytes(b"\"the first long text token\"")?
+    mut reader = Recording(std.io.cursor(data), "unread", 0, closed)
+    mut source = with use(&storage):
+        json.decoder(&json.limits())?
+    event = with use(&output):
+        first(&mut source, &mut reader)
+    print(source.offset(), reader.calls)?
+    drop(source)
+    drop(storage)
+    label = reader.saved
+    drop(reader)
+    drop(input)
+    print(label)?
+    drop(label)
+    match &event:
+        case Ok(value):
+            print(value)?
+        case Err(cause):
+            print(cause)?
+    drop(event)
+    drop(output)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    for at in range(1, 26):
+        attempt(at, False)?
+    attempt(0, False)?
+    attempt(0, True)?
+    Ok(())

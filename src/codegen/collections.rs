@@ -2,6 +2,19 @@ use super::*;
 use crate::collection::{CollectionOp, Query};
 use cranelift_codegen::ir::Value as NativeValue;
 
+/// Check both ends of a native call frame before emitting any stores.
+/// An arity disagreement can lose an input or leave a word unreadable.
+pub(super) fn fixed_operands(opcode: i64, supplied: usize) -> usize {
+    use crate::collection_opcodes::{fixed_operand_count, scratch_operand_count};
+    let fixed = fixed_operand_count(opcode);
+    assert!(
+        (fixed == 3 || fixed == supplied)
+            && supplied.saturating_sub(3) == scratch_operand_count(opcode),
+        "runtime opcode {opcode} disagrees with codegen on {supplied} operands",
+    );
+    fixed
+}
+
 /// The trailing site argument a narrow runtime helper takes.
 #[derive(Clone, Copy)]
 enum Site {
@@ -360,12 +373,20 @@ impl Lowerer<'_, '_> {
             return cached;
         }
         let owner = self.reference_word(receiver);
+        self.dense_list_rows(owner, &list.element().unwrap())
+    }
+
+    pub(super) fn dense_list_rows(
+        &mut self,
+        owner: NativeValue,
+        element: &Ty,
+    ) -> (NativeValue, NativeValue) {
         let flags = cranelift_codegen::ir::MemFlagsData::trusted();
         let rows = self
             .bcx
             .ins()
             .load(PTR_TY, flags, owner, crate::list_layout::ROWS);
-        let row_bytes = metadata::list_row_bytes(&list.element().unwrap()) as i64;
+        let row_bytes = metadata::list_row_bytes(element) as i64;
         (rows, self.dense_list_len(owner, row_bytes))
     }
 
@@ -796,13 +817,7 @@ impl Lowerer<'_, '_> {
         ty: Option<&Ty>,
         site: Option<cranelift_codegen::ir::Value>,
     ) -> Result<cranelift_codegen::ir::Value> {
-        // Reject an ABI disagreement while compiling, before a runtime entry
-        // could read an uninitialized scratch word or lose an extra operand.
-        assert_eq!(
-            values.len().saturating_sub(3),
-            crate::collection_opcodes::scratch_operand_count(opcode),
-            "runtime opcode {opcode} scratch-operand count disagrees with codegen",
-        );
+        let fixed = fixed_operands(opcode, values.len());
         let zero = self.bcx.ins().iconst(types::I64, 0);
         let descriptor = if let Some(ty) = ty {
             let id = self.module.metadata(ty);
@@ -820,7 +835,7 @@ impl Lowerer<'_, '_> {
         };
         let slot = self.scratch_slot(u32::try_from(bytes.max(96))?);
         let args = self.bcx.ins().stack_addr(PTR_TY, slot, 0);
-        for i in 0..3 {
+        for i in 0..fixed {
             let value = values.get(i).copied().unwrap_or(zero);
             self.store_scratch_operand(value, args, (i * 16) as i32, zero);
         }
@@ -865,6 +880,51 @@ impl Lowerer<'_, '_> {
             args,
             48,
         ))
+    }
+
+    /// Adapt the ordinary inputs after type checking. Keep the originals in
+    /// source order for cleanup, including any owner behind a temporary view.
+    fn selected_arguments(
+        &mut self,
+        selected: &crate::collection::Selected,
+        args: &mut Vec<NativeValue>,
+    ) {
+        use crate::collection_opcodes as code;
+
+        // The dense join and stepped list slice take the live rows of a list.
+        let rows = match &selected.original {
+            CollectionOp::TextTryJoin(Ty::List(element))
+                if selected.opcode == code::ALLOCATOR_TEXT_JOIN =>
+            {
+                Some((1, element))
+            }
+            CollectionOp::ListSlice(Ty::List(element)) => Some((0, element)),
+            _ => None,
+        };
+        if let Some((i, element)) = rows {
+            let owner = self.bcx.ins().ireduce(PTR_TY, args[i]);
+            let (rows, length) = self.dense_list_rows(owner, element);
+            args[i] = self.bcx.ins().iconcat(rows, length);
+        }
+        if code::allocator_slice(selected.opcode) {
+            if selected.opcode == code::ALLOCATOR_CLIST_SLICE {
+                args[0] = self.reference_word(args[0]);
+            }
+            // Fold the presence flags into the two Option[i64] bounds.
+            // This leaves room for the allocator in the five input words.
+            let flags = self.bcx.ins().ireduce(PTR_TY, args.remove(4));
+            for (i, flag) in [(1, code::SLICE_START), (2, code::SLICE_STOP)] {
+                let bound = self.bcx.ins().ireduce(PTR_TY, args[i]);
+                let present = self.bcx.ins().band_imm_u(flags, flag);
+                let tag = self
+                    .bcx
+                    .ins()
+                    .ushr_imm_u(present, i64::from(flag.trailing_zeros()));
+                args[i] = self.bcx.ins().iconcat(bound, tag);
+            }
+        }
+        // The checker evaluated the handle last. The runtime takes it first.
+        args.rotate_right(1);
     }
 
     pub(super) fn lower_collection(&mut self, operation: &CollectionOp) -> Result<()> {
@@ -1533,12 +1593,16 @@ impl Lowerer<'_, '_> {
             self.stack.push((result, output));
             return Ok(());
         }
-        let key_set = match operation {
+        let native = match operation {
+            CollectionOp::Selected(selected) => &selected.original,
+            other => other,
+        };
+        let key_set = match native {
             CollectionOp::KeySetAlgebra(op) => Some(Ty::Set(Arc::new(op.left.element().unwrap()))),
             CollectionOp::KeyViewToSet(t) => Some(Ty::Set(Arc::new(t.element().unwrap()))),
             _ => None,
         };
-        let descriptor_operation = match operation {
+        let descriptor_operation = match native {
             CollectionOp::TextView(crate::text::TextViewOp::Apply(original)) => &**original,
             original => original,
         };
@@ -1612,7 +1676,13 @@ impl Lowerer<'_, '_> {
                 arguments[i] = self.read_reference(values[i]);
             }
         }
-        if let CollectionOp::TryCopy(ty) = operation {
+        let descriptor = if let CollectionOp::Selected(selected) = operation {
+            self.selected_arguments(selected, &mut arguments);
+            selected.descriptor.as_ref().or(descriptor)
+        } else {
+            descriptor
+        };
+        if let CollectionOp::TryCopy(ty) = native {
             // An inline copy needs its own storage before its children are copied.
             if ty.has_inline_storage() {
                 arguments.push(self.inline_storage(ty.inline_bytes()));

@@ -19,13 +19,14 @@ fn clist_adapter(selected: bool, registered: bool) -> String {
         )
         .replace("    mut sink", "    rows = clist[Row]()\n    mut sink")
         .replace(
-            "BUFFER",
+            "mut sink = Sink(BUFFER?, Some(Box(BUFFER?)?))",
             if selected {
-                "out.slice_clist(&rows)"
+                "data = with use(&out):\n        rows[:]?\n    other = with use(&out):\n        rows[:]?\n    mut sink = Sink(data, Some(Box(other)?))"
             } else {
-                "clist[Row].with_capacity(1)"
+                "mut sink = Sink(BUFFER?, Some(Box(BUFFER?)?))"
             },
         )
+        .replace("BUFFER", "clist[Row].with_capacity(1)")
 }
 
 #[test]
@@ -81,7 +82,7 @@ fn selected_bytes_do_not_make_clist_growth_unbounded_and_vice_versa() {
     assert_ne!(compiled_budget(&columns).unwrap(), u64::MAX);
     let bytes = ADAPTER
         .replace("pub class Sink:", "pub class Row:\n    pub n: i64\n\npub class Sink:")
-        .replace("PROVIDER", "out = alloc.allocator(&root, Forward(root.share())).unwrap()\n    rows = clist[Row]()\n    drop(out.slice_clist(&rows))")
+        .replace("PROVIDER", "out = alloc.allocator(&root, Forward(root.share())).unwrap()\n    rows = clist[Row]()\n    with use(&out):\n        drop(rows[:])")
         .replace("BUFFER", "binary.from_bytes(b\"x\")")
         .replace("CHECKED_BODY", "self.data.push(1u8).unwrap()")
         .replace("REJECT_BODY", "pass");

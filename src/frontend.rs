@@ -75,6 +75,7 @@ mod quantities;
 mod references;
 mod retained_allocator;
 mod retention;
+mod scoped_alloc;
 mod serial;
 mod serial_derive;
 mod serial_stack;
@@ -125,13 +126,18 @@ impl Program {
     /// Library modules and executable exports can receive owners not built
     /// by any emitted factory. Never infer their absence from this IR alone.
     pub(crate) fn check(&self) -> Result<()> {
+        self.check_with_cleanup(true)
+    }
+
+    fn check_with_cleanup(&self, bulk: bool) -> Result<()> {
         use crate::worker_check::CheckBoundary;
         let boundary = if self.require_main && self.exports.is_empty() {
             CheckBoundary::ClosedExecutable
         } else {
             CheckBoundary::OpenModule
         };
-        crate::op::check_module(&self.ops, boundary)
+        crate::op::check_module(&self.ops, boundary)?;
+        scoped_alloc::scratch::check_calls(&self.ops, bulk)
     }
 }
 
@@ -1021,6 +1027,13 @@ struct Local {
 /// Names the Plenty spelling of a Python builtin that Plenty deliberately
 /// omits; numeric helpers live in `std.math` (issue #573).
 fn unknown_function(name: &str) -> String {
+    match name {
+        "$scoped.bad_promotion" => return "use `promote(value)?` only at a scratch exit".into(),
+        "$scoped.bad_scratch" => {
+            return "open an isolated scope with `with scratch(size)?:`".into();
+        }
+        _ => {}
+    }
     let hint = match name {
         "abs" => "import `std.math` and call `math.abs(x)`",
         "min" => {
@@ -1364,6 +1377,7 @@ struct Lower<'a> {
     /// the receiver's token and the integer type.
     accessors: Vec<(usize, Ty, crate::interval::Interval)>,
     contexts: Vec<contexts::Context>,
+    scratch_calls: Vec<(String, crate::ownership::Site)>,
     return_origin: Option<u8>,
     /// Source name of each slot, kept after the binding leaves scope so an
     /// ownership diagnostic can still name it.
@@ -1845,8 +1859,11 @@ impl Lower<'_> {
             _ => None,
         };
         let mut open = None;
+        let allocation_error = literal == Some(FixedError::Collection);
+        let allocation_error = allocation_error
+            || matches!(&value.kind, Expression::Call(name, _) if name == "$scoped.promote");
         let operand_context = expected.map(|ty| {
-            if literal == Some(FixedError::Collection) {
+            if allocation_error {
                 crate::sum::result(ty, crate::sum::alloc_error())
             } else if target.is_option()
                 || matches!(&ungroup(value).kind, Expression::Call(name, _) if name == "Some")
@@ -2116,6 +2133,17 @@ impl Lower<'_> {
                 Some(self.function_value(&symbol, &e.at, ops)?)
             }
             Expression::GenericCall(name, types, args) => {
+                if matches!(
+                    name.as_str(),
+                    "$scoped.rebuild"
+                        | "$scoped.region"
+                        | "$scoped.restart"
+                        | "$scoped.read"
+                        | "$scoped.enter"
+                        | "$scoped.restore"
+                ) {
+                    return self.retained_allocator(name, types, args, &e.at, ops);
+                }
                 if matches!(
                     name.as_str(),
                     "__sqlite_reserve_append" | "__sqlite_row_text" | "__sqlite_row_bytes"
@@ -3647,11 +3675,7 @@ impl Lower<'_> {
             .ok_or_else(|| at.error(unknown_function(name)))?
             .clone();
         if sig.inputs.len() != args.len() {
-            return Err(at.error(format!(
-                "`{name}` expects {} arguments, got {}",
-                sig.inputs.len(),
-                args.len()
-            )));
+            return Err(calls::arity_error(name, &sig.inputs, args, at, false));
         }
         if sig.outputs.len() > 1 {
             return Err(at.error("internal error: a function signature has several results"));
@@ -3664,13 +3688,6 @@ impl Lower<'_> {
             loans.extend(self.call_arguments(&args[1..], &sig.inputs[1..], ops)?);
             self.mark(at, ops);
             loans[0] = self.activate_receiver(loans[0], ops);
-            loans
-        } else if matches!(sig.inputs.as_slice(), [_, (_, Ty::KeyView(_))]) {
-            let mut loans = self.call_arguments(&args[..1], &sig.inputs[..1], ops)?;
-            let expected = &sig.inputs[1].1;
-            let actual = self.stored_value(&args[1], Some(expected.clone()), ops)?;
-            self.same(Some(actual), Some(expected.clone()), &args[1].at)?;
-            loans.push(self.allocator_key_view_loan(name, &args[1], ops)?);
             loans
         } else if let Some(kind) = extremum
             && let [(_, ty), _] = sig.inputs.as_slice()
@@ -4144,6 +4161,7 @@ impl Lower<'_> {
         };
         // Only the value's own operations: an exit guard also moves its
         // binding, to drop it before the join.
+        self.scratch_return(e, &ty, at)?;
         let marker = self.returning(at, &returned);
         let ty = self.join_returned_frame(ty, &mut returned);
         let lends_frame = ty.as_ref().is_some_and(Ty::lends_frame);
@@ -4810,6 +4828,7 @@ impl Lower<'_> {
                             return Err(error);
                         }
                     };
+                    scoped_alloc::check_binding(name, &ty, &stmt.at)?;
                     let diagnostic_origin = annotation
                         .as_ref()
                         .map(provenance::Origin::written)
@@ -5471,6 +5490,13 @@ pub(crate) fn compile_script(
 
 /// The sources of one application build, as the program cache names them.
 pub(crate) enum Sources<'a> {
+    #[cfg(feature = "scoped-alloc-spike")]
+    Scoped {
+        path: &'a std::path::Path,
+        graph: Option<&'a crate::project::SourceGraph>,
+        specialize: bool,
+        bulk: bool,
+    },
     /// A standalone source, which can import only `std`.
     Text(&'a str),
     /// The entry file of `graph.packages[0]`, with text `plenty test` adds
@@ -5500,6 +5526,17 @@ impl<'a> Sources<'a> {
 
     pub(crate) fn compile(&self, heap: &mut Heap) -> Result<Program> {
         match self {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Sources::Scoped {
+                path,
+                graph,
+                specialize,
+                ..
+            } => lower(
+                scoped_alloc::load(path, *graph, *specialize)?,
+                heap,
+                crate::CheckOptions::default(),
+            ),
             Sources::Text(source) => lower(
                 modules::single(source)?,
                 heap,
@@ -5521,11 +5558,23 @@ impl<'a> Sources<'a> {
         }
     }
 
+    pub(crate) fn check_program(&self, program: &Program) -> Result<()> {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Self::Scoped { bulk, .. } = self {
+            return program.check_with_cleanup(*bulk);
+        }
+        program.check()
+    }
+
     /// Everything that names this build apart from the files it imports, or
     /// `None` when loading would fail.
     pub(crate) fn identity(&self) -> Option<Vec<u8>> {
         let mut identity = Vec::new();
         match self {
+            // Always run the experimental proof. Its inputs include a
+            // private prelude and must not alias ordinary program objects.
+            #[cfg(feature = "scoped-alloc-spike")]
+            Sources::Scoped { .. } => return None,
             Sources::Text(source) => {
                 identity.extend_from_slice(b"text\n");
                 identity.extend_from_slice(source.as_bytes());
@@ -5547,6 +5596,8 @@ impl<'a> Sources<'a> {
     /// Whether a build now would read exactly `inputs`.
     pub(crate) fn current(&self, inputs: &Inputs) -> bool {
         match self {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Sources::Scoped { .. } => false,
             Sources::Text(_) => *inputs == Inputs::default(),
             Sources::Graph { graph, .. } => inputs.current(graph),
         }
@@ -5646,22 +5697,7 @@ fn register_resolved(
     aliases: &TypeAliases,
     sigs: &mut functions::Functions,
 ) -> Result<Arc<FnSig>> {
-    register_with_body(
-        symbol,
-        f,
-        &f.body,
-        resolved,
-        aliases,
-        sigs,
-        SignatureContext::default(),
-    )
-}
-
-#[derive(Default)]
-struct SignatureContext<'a> {
-    parameter_order: Option<&'a [usize]>,
-    allocator_to_set: bool,
-    allocator_algebra: bool,
+    register_with_body(symbol, f, &f.body, resolved, aliases, sigs, None)
 }
 
 /// [`register_resolved`] reading whether `f` yields, and what reference it
@@ -5675,7 +5711,7 @@ fn register_with_body(
     resolved: Option<generics::Signature>,
     aliases: &TypeAliases,
     sigs: &mut functions::Functions,
-    context: SignatureContext<'_>,
+    parameter_order: Option<&[usize]>,
 ) -> Result<Arc<FnSig>> {
     if f.inputs.len() > 256 {
         return Err(f
@@ -5699,12 +5735,7 @@ fn register_with_body(
         Some(resolved) => resolved,
         None => protocols::signature(f, aliases)?,
     };
-    let allocator_to_set =
-        context.allocator_to_set && allocator_storage::to_set_signature(&types, &output);
-    if (types.iter().any(Ty::dictionary_view) || output.as_ref().is_some_and(Ty::dictionary_view))
-        && !allocator_to_set
-        && !(context.allocator_algebra && allocator_storage::algebra_signature(&types, &output))
-    {
+    if types.iter().any(Ty::dictionary_view) || output.as_ref().is_some_and(Ty::dictionary_view) {
         return Err(f.at.error("dictionary key views are local-only; user-function parameters, returns, and captures require an owned keys_snapshot(), into_keys(), or to_set()"));
     }
     let pipeline = |ty: &Ty| {
@@ -5762,8 +5793,7 @@ fn register_with_body(
             .enumerate()
             .filter(|(_, (_, ty))| references::returns_through(ty))
             .min_by_key(|(index, _)| {
-                context
-                    .parameter_order
+                parameter_order
                     .and_then(|order| order.get(*index))
                     .copied()
                     .unwrap_or(*index)
@@ -5797,9 +5827,6 @@ fn register_with_body(
         sigs.set_returned_fields(symbol, fields);
     }
     sigs.register(symbol, &sig);
-    if allocator_to_set {
-        sigs.allocator_to_set.insert(symbol);
-    }
     Ok(sig)
 }
 
@@ -6019,6 +6046,7 @@ fn lower_body(
                 connectives: HashSet::default(),
                 accessors: Vec::new(),
                 contexts: Vec::new(),
+                scratch_calls: Vec::new(),
                 return_origin: if f.name.ends_with(".__init__")
                     && sig.inputs.first().is_some_and(
                         |(_, ty)| matches!(ty, Ty::Ref(inner, _) if inner.is_view_class()),
@@ -6295,6 +6323,7 @@ fn lower_body(
                 parameter_values,
                 required: lower.generics.requirement(symbol).cloned(),
                 display: lower.generics.display_names.get(&f.name).cloned(),
+                scratch_calls: lower.scratch_calls,
             }),
             generator: yield_type,
             sig,
@@ -6367,7 +6396,7 @@ fn lower(
         require_main,
         inputs,
     } = resolved;
-    let aliases = enums::resolve_types(
+    let mut aliases = enums::resolve_types(
         &declarations,
         &enums,
         &classes,
@@ -6375,6 +6404,7 @@ fn lower(
         &protocols,
         &functions,
     )?;
+    aliases.entry_file = at.file;
     consts::fold(&mut functions, &aliases)?;
     modules::check_api(&public_api, &aliases, &access)?;
     let (concrete_enums, generic_enums): (Vec<_>, Vec<_>) =

@@ -1,0 +1,7 @@
+def job(samples: &[i64]) -> Result[bool, AllocError | OverflowError[i64]]:
+    high = [(*value, *value - 384) for value in samples if *value >= 384]?
+    valid = len(high) == 128 and high[0] == (384, 0)
+    mut excess = 0
+    for value, difference in high:
+        excess += difference
+    Ok(valid and excess == 8128)

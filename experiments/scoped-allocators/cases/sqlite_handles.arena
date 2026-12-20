@@ -1,0 +1,41 @@
+import std.db.sqlite as sql
+
+def scratch_count() -> Result[i64, sql.DbError]:
+    mut db = sql.memory(65536)?
+    tx = db.begin(sql.Begin.Deferred)?
+    db.execute("CREATE TABLE fruit (name TEXT)")?
+    drop(tx)
+    mut stmt = db.prepare("SELECT count(*) FROM sqlite_master WHERE name = 'fruit'")?
+    drop(stmt.step()?)
+    Ok(stmt.integer(0)?)
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = with use(trace("connect", 0)?):
+        sql.memory(65536)?
+    db.execute("CREATE TABLE fruit (name TEXT)")?
+    tx = with use(trace("begin", 0)?):
+        db.begin(sql.Begin.Deferred)?
+    db.execute("INSERT INTO fruit VALUES ('pear')")?
+    with use(trace("failed", 0)?):
+        print(db.begin(sql.Begin.Deferred).is_err())?
+        print(db.prepare("SELECT 1; SELECT 2").is_err())?
+    drop(tx)
+    mut stmt = with use(trace("prepare", 0)?):
+        db.prepare("SELECT count(*), 'A large maple tree' FROM fruit")?
+    drop(stmt.step()?)
+    title = with use(trace("text", 0)?):
+        stmt.text(1)?
+    print(stmt.integer(0)?, db.close().is_err())?
+    drop(stmt)
+    db.close()?
+    drop(db)
+    print(title)?
+    drop(title)
+    total = with scratch(4096)?:
+        match scratch_count():
+            case Ok(n):
+                n
+            case Err(_):
+                -1
+    print(total)?
+    Ok(())

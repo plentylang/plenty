@@ -313,7 +313,8 @@ fn collection(
         None => b.ins().iconst(PTR_TY, 0),
     };
     let args = stack_storage(b, 96);
-    for i in 0..3 {
+    assert!(values.len() <= 3, "export adapter has no scratch inputs");
+    for i in 0..collections::fixed_operands(opcode, values.len()) {
         let value = match values.get(i) {
             Some(value) if b.func.dfg.value_type(*value) == types::I128 => *value,
             Some(value) => b.ins().uextend(types::I128, *value),

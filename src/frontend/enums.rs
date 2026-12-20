@@ -517,6 +517,15 @@ impl Lower<'_> {
                 ) =>
             {
                 if self.names.contains_key(name) {
+                    // Only the entry module has unqualified user types in
+                    // the combined table. They cannot shadow another
+                    // module's local, even in implicitly loaded std code.
+                    if base.at.file != self.aliases.entry_file
+                        && !builtin(name)
+                        && !name.contains('.')
+                    {
+                        return Ok(None);
+                    }
                     return Err(base
                         .at
                         .error(format!("binding `{name}` shadows a type qualifier")));

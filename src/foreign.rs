@@ -94,6 +94,12 @@ impl Declaration {
 /// These declarations are available only in trusted interface modules.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intrinsic {
+    /// An isolated scope whose direct operations permit bulk cleanup. The
+    /// call-graph pass completes the proof once all specializations exist.
+    Scratch {
+        calls: Vec<String>,
+        bulk: std::sync::OnceLock<bool>,
+    },
     /// Compiler-generated only: move a complete Plenty slot, including inline
     /// payload relocation. Not admitted by trusted C declaration syntax.
     SlotPut,
@@ -121,9 +127,9 @@ pub enum Intrinsic {
     },
 }
 
-/// Possible selected backing of a successful explicit text factory result.
+/// Possible selected backing of a successful text factory result.
 /// A split selects both the outer list and any non-inline text fields.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SelectedTextResult {
     Text,
     ListOfText,
@@ -132,8 +138,19 @@ pub(crate) enum SelectedTextResult {
 pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
     use crate::collection_opcodes::*;
     match opcode {
-        ALLOCATOR_TEXT_SLICE
-        | ALLOCATOR_TEXT_CONCAT
+        ALLOCATOR_DECODE_UTF8
+        | ALLOCATOR_PATH_DISPLAY
+        | ALLOCATOR_STRING_PAIR
+        | ALLOCATOR_BYTE_VIEW_TEXT
+        | ALLOCATOR_SQLITE_MESSAGE => Some(SelectedTextResult::Text),
+        code if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&code) => {
+            Some(match code - SCOPED_TEXT_BASE {
+                36 | 107 | 129 => SelectedTextResult::ListOfText,
+                _ => SelectedTextResult::Text,
+            })
+        }
+        code if allocator_text_slice(code) => Some(SelectedTextResult::Text),
+        ALLOCATOR_TEXT_CONCAT
         | ALLOCATOR_TEXT_JOIN
         | ALLOCATOR_TEXT_FINISH
         | ALLOCATOR_TEXT_REPEAT
@@ -150,9 +167,42 @@ pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
     }
 }
 
-/// The emitted std allocator primitive (not a function name or a source import).
+/// A deep promotion can allocate text inside an arbitrary aggregate.
+/// Keep its other possible owners visible to the descriptor walk.
+pub(crate) fn may_select_text(opcode: i64) -> bool {
+    if opcode == crate::collection_opcodes::ALLOCATOR_PROMOTE {
+        return true;
+    }
+    selected_text_result(opcode).is_some()
+}
+
+/// Result metadata for a generated operation or its explicit library equivalent.
+pub(crate) fn allocator_descriptor(op: &crate::op::Op) -> Option<&crate::op::Ty> {
+    use crate::op::Op;
+    if let Op::Collection(crate::collection::CollectionOp::Selected(selected)) = op {
+        return selected.descriptor.as_ref();
+    }
+    if let Op::ForeignCall { declaration, .. } = op
+        && let Target::Intrinsic(i) = &declaration.target
+        && let Intrinsic::Allocator { descriptor, .. } = &**i
+    {
+        return descriptor.as_ref();
+    }
+    None
+}
+
+/// The emitted std allocator primitive, independent of how it was called.
 pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
     use crate::collection::CollectionOp;
+    if let crate::op::Op::ForeignCall { declaration, .. } = op
+        && let Target::Intrinsic(intrinsic) = &declaration.target
+        && matches!(**intrinsic, Intrinsic::Scratch { .. })
+    {
+        return Some(crate::collection_opcodes::ALLOCATOR_SCRATCH);
+    }
+    if matches!(op, crate::op::Op::Box(crate::boxed::BoxOp::Selected(_))) {
+        return Some(crate::collection_opcodes::ALLOCATOR_BOX);
+    }
     if let crate::op::Op::Collection(op) = op {
         let op = match op {
             CollectionOp::Formatted(f) => &f.operation,
@@ -160,6 +210,9 @@ pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
         };
         if matches!(op, CollectionOp::FieldRepr(_)) {
             return Some(crate::collection_opcodes::ALLOCATOR_FIELD_REPR);
+        }
+        if matches!(op, CollectionOp::Selected(_)) {
+            return Some(op.opcode());
         }
     }
     if let crate::op::Op::ForeignCall { declaration, .. } = op

@@ -1,0 +1,60 @@
+import std.alloc as alloc
+
+def new_allocator(label: str) -> Result[alloc.Allocator, AllocError]:
+    trace(label, 0)
+
+def make() -> Result[str, AllocError]:
+    "from " + "another allocator"
+
+def grouped() -> Result[(), IoError | AllocError]:
+    pair = with use(new_allocator("tables")?):
+        key = with use(new_allocator("keys")?):
+            make()?
+        value = with use(new_allocator("values")?):
+            make()?
+        ({key: value}?, {key}?)
+    mut index, keys = pair
+    print("counts", len(index), len(keys))?
+    index.clear()
+    print("dictionary cleared")?
+    keys.clear()
+    print("set cleared")?
+    Ok(())
+
+def transfer() -> Result[(), IoError | AllocError]:
+    # Allow the list's three setup requests, then refuse the next one.
+    dest = trace("outer", 4)?
+    mut rows = with use(&dest):
+        list[Box[list[i64]]].with_capacity(1)?
+    payload = with use(trace("inner", 0)?):
+        Box([1, 2, 3]?)?
+    print("prepared")?
+    print("copied", dest.copy(&payload).is_ok())?
+    drop(dest)
+    rows.append(payload)?
+    print("appended", len(rows))?
+    rows.clear()
+    print("cleared")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    with use(new_allocator("local")?):
+        value = make()?
+        print(value)?
+    print("baseline")?
+    mut kept = with use(new_allocator("rows")?):
+        name = with use(new_allocator("text")?):
+            make()?
+        [name, name]?
+    print("kept", kept)?
+    kept.reserve(100)?
+    print("grew")?
+    kept.clear()
+    print("cleared")?
+    drop(kept)
+    print("baseline")?
+    grouped()?
+    print("baseline")?
+    transfer()?
+    print("baseline")?
+    Ok(())

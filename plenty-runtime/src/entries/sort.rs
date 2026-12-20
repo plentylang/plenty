@@ -328,7 +328,8 @@ impl Rows<'_> {
         let scratch = if let Some(allocator) = workspace {
             let layout = std::alloc::Layout::array::<u128>(words)
                 .map_err(|_| memory::AllocError::CapacityOverflow)?;
-            selected = allocator.allocate(layout)?;
+            // SAFETY: merge uses MaybeUninit slots, just like Vec's spare capacity.
+            selected = unsafe { allocator.for_overwrite(layout)? };
             // SAFETY: the block provides layout's size and alignment and is
             // exclusively borrowed until the merge restores all moved rows.
             unsafe { std::slice::from_raw_parts_mut(selected.as_mut_ptr().cast(), words) }

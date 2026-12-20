@@ -282,9 +282,8 @@ A cap that defines the object, rather than bounding an input, is a required
 parameter with no default: `channel[T](capacity)`,
 `budget(parent, max_bytes)` and `pool(parent, max_bytes, max_blocks)`.
 A collection's capacity is an allocation size instead, under
-[integer types](#integer-types): `FixedList[T].with_capacity(capacity)` and
-`Allocator.fixed_list(capacity)` take a required `i64`, as `list.with_capacity`
-does, and report a negative capacity as `CapacityOverflow`.
+[integer types](#integer-types): `FixedList[T].with_capacity(capacity)` takes a required `i64`, as `list.with_capacity`
+does, and reports a negative capacity as `CapacityOverflow`.
 
 `std.json`, `std.toml`, `std.markdown`, `std.template`, `std.regex` and
 `std.xml` name the parameter `bounds: &Limits`; `std.http` and `std.image` use

@@ -31,9 +31,12 @@ use crate::selected_lists::SelectedLists;
 /// Search all emitted functions: selected owners can reach other callees long
 /// after their factory returns. Only needed when a compiled provider exists.
 pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffects {
-    use crate::collection_opcodes::{ALLOCATOR_BYTES_SLICE, ALLOCATOR_CLIST_SLICE};
+    use crate::collection_opcodes::{allocator_bytes_slice, allocator_clist};
     let mut effects = ProviderEffects::default();
     crate::threading::walk(ops, &mut |op| {
+        if matches!(op, Op::Box(crate::boxed::BoxOp::Selected(_))) {
+            effects.boxes = true;
+        }
         if let Op::Collection(c) = op
             && let Some(payload) = lists.destination(c).and_then(|d| d.selected_payload())
         {
@@ -43,9 +46,12 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
             }
         }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
-            effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;
-            effects.clists |= opcode == ALLOCATOR_CLIST_SLICE;
-            effects.text |= crate::foreign::selected_text_result(opcode).is_some();
+            if crate::collection_opcodes::allocator_sqlite_handle(opcode) {
+                effects.sqlite = true;
+            }
+            effects.bytes |= allocator_bytes_slice(opcode);
+            effects.clists |= allocator_clist(opcode);
+            effects.text |= crate::foreign::may_select_text(opcode);
         }
     });
     effects
@@ -190,6 +196,46 @@ mod tests {
     }
 
     #[test]
+    fn checked_slices_select_only_the_storage_they_build() {
+        use crate::bytes::BytesOp;
+        use crate::collection::{CollectionOp, Selected};
+        let inner = Ty::List(Ty::I64.into());
+        let outer = Ty::List(inner.clone().into());
+        let check = |original: CollectionOp, opcode| {
+            let (actual, descriptor) =
+                Selected::for_result(&original, &original.signature().1).unwrap();
+            assert_eq!(actual, opcode);
+            let ops = [Op::Collection(CollectionOp::Selected(Arc::new(Selected {
+                original,
+                opcode,
+                descriptor,
+            })))];
+            let lists = SelectedLists::analyze(&ops, true);
+            let effects = selected_owners(&ops, &lists);
+            (
+                lists.contains(&outer),
+                lists.contains(&inner),
+                effects.text,
+                effects.bytes,
+            )
+        };
+        use CollectionOp::*;
+        let moved = check(ListTrySlice(outer.clone()), ALLOCATOR_LIST_RANGE);
+        let copied = check(ListSlice(outer.clone()), ALLOCATOR_LIST_SLICE);
+        assert_eq!(moved, (true, false, false, false));
+        assert_eq!(copied, (true, true, false, false));
+        let text = (false, false, true, false);
+        assert_eq!(check(TextSlice, ALLOCATOR_STRING_SLICE), text);
+        assert_eq!(check(TextTryConcat, ALLOCATOR_STRING_PAIR), text);
+        assert_eq!(
+            check(Bytes(BytesOp::ToText), ALLOCATOR_BYTE_VIEW_TEXT),
+            text
+        );
+        let bytes = check(Bytes(BytesOp::SliceLiteral), ALLOCATOR_BUFFER_SLICE);
+        assert_eq!(bytes, (false, false, false, true));
+    }
+
+    #[test]
     fn selected_text_factory_results_distinguish_text_from_outer_list_backing() {
         use crate::foreign::{Declaration, Intrinsic, Target};
         let strings = Ty::List(Ty::Str.into());
@@ -204,6 +250,7 @@ mod tests {
             (i64::MAX, false, true, true),
             (ALLOCATOR_LIST, false, true, true),
             (ALLOCATOR_COPY, false, true, true),
+            (ALLOCATOR_PROMOTE, true, true, true),
             (ALLOCATOR_LIST_SLICE, false, true, true),
             (ALLOCATOR_INTO_VALUES, false, true, true),
         ] {

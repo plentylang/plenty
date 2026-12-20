@@ -1,0 +1,38 @@
+def rebuild(groups: &list[list[i64]], reverse: bool) -> Result[list[list[i64]], AllocError]:
+    if reverse:
+        return groups[::-1]
+    copy(groups)
+
+def test(reverse: bool) -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    groups = with use(&a):
+        [[10, 11]?, [12, 13]?]?
+    for at in range(1, 10):
+        retry = trace("retry", at)?
+        with use(&retry):
+            print(rebuild(&groups, reverse).is_err())?
+        drop(retry)
+        print("intact", groups[1][1])?
+    b = trace("B", 0)?
+    mut copied = with use(&b):
+        rebuild(&groups, reverse)?
+    drop(groups)
+    drop(a)
+    mut row = copied.pop().unwrap()
+    drop(copied)
+    other = trace("other", 1)?
+    with use(&other):
+        row.reserve(128)?
+        row.append(42)?
+    drop(other)
+    print(row)?
+    row.clear()
+    drop(row)
+    drop(b)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    test(True)?
+    test(False)?
+    Ok(())

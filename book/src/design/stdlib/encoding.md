@@ -69,18 +69,15 @@ types, and byte indexes as the functions here.
 
 ### Choose codec storage
 
-The functions above that return a new buffer or string use ordinary storage
-regardless of the input's allocator. Append operations use the destination's
-allocator.
-For [selected storage](alloc.md), pass a borrowed allocator first.
-The `_in` forms take the same input and return the same result and error
-types as their ordinary counterparts.
+Use the following calls inside [`with use(&out):`](alloc.md#scoped-selection).
+Append operations use the destination's allocator. The explicit text
+overloads also accept a separate policy for temporary and final storage.
 
 | Hex | Base64 | Base64url | Selected storage |
 |---|---|---|---|
-| `hex_encode_in(&out, source)` | `base64_encode_in(&out, source)` | `base64url_encode_in(&out, source)` | Encoded `Bytes` |
-| `hex_decode_in(&out, source)` | `base64_decode_in(&out, source)` | `base64url_decode_in(&out, source)` | Decoded `Bytes` |
-| `hex_from_text_in(&out, text)` | `base64_from_text_in(&out, text)` | `base64url_from_text_in(&out, text)` | Decoded `Bytes` from borrowed UTF-8 |
+| `hex_encode(source)` | `base64_encode(source)` | `base64url_encode(source)` | Encoded `Bytes` |
+| `hex_decode(source)` | `base64_decode(source)` | `base64url_decode(source)` | Decoded `Bytes` |
+| `hex_from_text(text)` | `base64_from_text(text)` | `base64url_from_text(text)` | Decoded `Bytes` from borrowed UTF-8 |
 | `hex_text_in(&out, source)` | `base64_text_in(&out, source)` | `base64url_text_in(&out, source)` | Temporary encoded bytes and any non-inline string |
 
 Even empty `Bytes` needs an owner. Text up to seven bytes fits inline but
@@ -90,8 +87,8 @@ Returned buffers keep their allocator for growth.
 
 Returning decoders check length before requesting storage. For input of
 a valid length, refusal takes precedence over invalid symbols or unused
-bits. For example, with an exhausted allocator, `hex_decode_in` on `zz`
-and `base64_decode_in` on `!!!!` both return `Allocation`. The
+bits. For example, with an exhausted allocator, `hex_decode` on `zz`
+and `base64_decode` on `!!!!` both return `Allocation`. The
 [Base64 append decoder](#costs) reports `InvalidByte(0)` for `!!!!`
 without requesting storage.
 

@@ -1,0 +1,32 @@
+import std.url as url
+
+def transform(base: url.Url, query: &strview) -> Result[(str, i64, i64), url.UrlError]:
+    bytes = url.encode_bytes(query.as_bytes(), url.Component.QueryPart)?
+    plain = url.decode_bytes(&bytes)?
+    quoted = url.encode(query, url.Component.QueryPart)?
+    restored = url.decode(&quoted)?
+    entries = url.query_pairs(&restored)?
+    normalized = url.query_text(&entries)?
+    mut result = base
+    result.query = Some(normalized)
+    Ok((result.to_string()?, plain.len(), len(entries)))
+
+def attempt(at: i64) -> Result[(), IoError | AllocError | url.UrlError]:
+    base = url.parse("https://example.test:8080/a#frag", 256)?
+    out = trace("url", at)?
+    result = with use(&out):
+        transform(base, "long%20key=value%26other&short=two+parts")
+    match result:
+        case Ok(row):
+            print(row)?
+        case Err(error):
+            print(error)?
+    drop(result)
+    drop(out)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | url.UrlError]:
+    for at in range(1, 31):
+        attempt(at)?
+    Ok(())

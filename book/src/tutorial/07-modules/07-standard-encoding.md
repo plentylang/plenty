@@ -75,14 +75,10 @@ and `base64url_encode` return the encoded bytes as a new buffer. `base64` uses
 `+` and `/` and always pads with `=`. `base64url` uses `-` and `_` and never
 pads.
 
-If you already have an allocator `out`, pass it first to the
-[`_in` forms](../../design/stdlib/encoding.md#choose-codec-storage).
-For example, `std.encoding.base64_text_in(&out, &frame)?` uses it for the
-temporary bytes and the returned text when it needs storage.
-`std.encoding.base64_from_text_in(&out, &text)?` borrows the text and
-allocates only the decoded buffer. For hex, use `std.encoding.hex_text_in(&out, &frame)?` and
-`std.encoding.hex_from_text_in(&out, &text)?`. The same choice applies to
-`base64url`.
+To [choose storage](../../design/stdlib/encoding.md#choose-codec-storage),
+call the same functions inside `with use(&out):`. For example,
+`std.encoding.base64_from_text(&text)?` borrows the text and allocates
+only the decoded buffer. The same choice applies to hex and Base64url.
 
 Ordinary decoding accepts exactly one form and reports what is wrong with anything else.
 Nothing is skipped or repaired, including spaces and line breaks:
@@ -148,10 +144,10 @@ hello
 ```
 
 `base32hex` offers the alternate alphabet `0`–`9`, `A`–`V`. With either
-alphabet, use the [`_in` forms](../../design/stdlib/encoding-codecs.md#base32)
+alphabet, use [scoped selection](../../design/stdlib/encoding-codecs.md#base32)
 to choose storage. For example, `std.encoding.base32_text_in(&out, &data)?`
 uses `out` for both the temporary bytes and the string. If you need bytes
-for a protocol, `std.encoding.base32_encode_in(&out, &data)?` saves the
+for a protocol, `std.encoding.base32_encode(&data)?` inside `with use(&out):` saves the
 string allocation.
 
 For a reusable alphabet, choose where to keep its tables with

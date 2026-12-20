@@ -1,0 +1,64 @@
+import std.alloc as alloc
+import std.encoding as encoding
+
+pub class Limit:
+    parent: alloc.Allocator
+    max_block: i64
+
+    pub def allocate(self: &mut Limit, layout: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if layout.size() > self.max_block:
+            return Err(AllocError.OutOfMemory)
+        self.parent.block(layout)
+
+    pub def release(self: &mut Limit, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+pub class Supply:
+    blocks: list[alloc.ByteBlock]
+
+    pub def allocate(self: &mut Supply, layout: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if layout.size() > 4096 or layout.alignment() > 64:
+            return Err(AllocError.OutOfMemory)
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+
+    pub def release(self: &mut Supply, block: alloc.ByteBlock) -> ():
+        # Every grant made room for its own return.
+        self.blocks.append(block).unwrap()
+
+def supply(root: &alloc.Allocator) -> Result[alloc.Allocator, AllocError | alloc.RegistrationError[Supply]]:
+    layout = alloc.layout(4096, 64).unwrap()
+    blocks = [root.block(&layout)? for i in range(6)]?
+    alloc.allocator(root, Supply(blocks))
+
+pub def prepare(lines: &list[str], ready: Sender[i64], other: Receiver[i64]) -> Result[(list[str], bool, bool), AllocError | SendError[i64] | RecvError]:
+    names = [line.strip()? for line in lines]?
+    before = fits(1024)?
+    # Neither worker can finish until both have allocated their names.
+    ready.send(1024)?
+    after = fits(other.recv()?)?
+    Ok((names, before, after))
+
+def fits(count: i64) -> Result[bool, AllocError]:
+    # Both providers fit the 3 KiB sample. Hex needs 6 KiB for the text.
+    sample = "oak".repeat(count)?
+    Ok(encoding.hex_text(sample.as_bytes()).is_ok())
+
+def main() -> Result[(), IoError | AllocError | SpawnError[()] | SendError[i64] | RecvError | alloc.RegistrationError[Limit] | alloc.RegistrationError[Supply]]:
+    root = alloc.system()
+    small = supply(&root)?
+    large = alloc.allocator(&root, Limit(root.share(), 131072))?
+    lines = [" A walk in the garden ", " A day by the river "]?
+    a, first = channel[i64](1)?
+    b, second = channel[i64](1)?
+    completed = with use(&small), spawn(prepare, &lines, a, second).drop_job()? as x:
+        with use(&large), spawn(prepare, &lines, b, first).drop_job()? as y:
+            (x.join()?, y.join()?)
+    drop(small)
+    drop(large)
+    left, right = completed
+    mut xs, x_before, x_after = left
+    mut ys, y_before, y_after = right
+    print("first", x_before, x_after, xs.reserve(1024).is_ok())?
+    print("second", y_before, y_after, ys.reserve(1024).is_ok())?
+    print(xs, ys, list[i64].with_capacity(1024).is_ok())?
+    Ok(())

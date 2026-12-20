@@ -9,8 +9,20 @@ from std.serial import SerialError, Fault, Step
 "#;
 
 #[test]
-fn checked_row_reordering_does_not_budget_allocation_but_growth_does() {
+fn checked_list_reordering_does_not_budget_allocation_but_growth_does() {
     let source = include_str!("fixtures/serial_list_growth.plenty");
+    check_list_callbacks(source, "sink.rows[0].n");
+    // Scalar elements have no cleanup of their own, but the list's storage
+    // can still invoke the provider on growth and on its last release.
+    let scalars = source
+        .replace("[Row]", "[i64]")
+        .replace("Row(1)", "1")
+        .replace("Row(2)", "2")
+        .replace("sink.rows[0].n", "sink.rows[0]");
+    check_list_callbacks(&scalars, "sink.rows[0]");
+}
+
+fn check_list_callbacks(source: &str, first: &str) {
     // The three allocations and releases are outside the codec. The provider's
     // recursive allocate method has no finite stack budget inside it.
     for body in ["self.rows.reverse()", "self.rows.swap(0, 1)"] {
@@ -26,7 +38,7 @@ fn checked_row_reordering_does_not_budget_allocation_but_growth_does() {
     // Clear does not grow. Unlike allocation, release still needs a bound.
     let clear = source
         .replace("self.rows.reverse()", "self.rows.clear()")
-        .replace("print(sink.rows[0].n)", "print(len(sink.rows))");
+        .replace(first, "len(sink.rows)");
     super::test_std_alloc::assert_stdout(&clear, "1\n2\n3\n0\n-1\n-1\n-1\n");
     super::test_std_alloc::assert_stdout(
         &clear.replace("print(-1)", "print(depth(1))"),

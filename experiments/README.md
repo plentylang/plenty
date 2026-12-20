@@ -16,6 +16,10 @@ generator calls; add a new generator's call there and its output names to
 They do not rebuild foreign libraries or reproduce performance measurements;
 use each experiment's runner for native execution and its specific invariants.
 
+The [scoped allocator investigation](scoped-allocators/README.md) uses a
+feature-gated compiler driver. Its `.arena` inputs exercise proposed syntax
+and run through the dedicated integration tests.
+
 The [fannkuch kernels](kernels/README.md) propagate `OverflowError[i64]`, like
 the current application example. The standalone column fold uses `try_fold`.
 Polars input generators use positive typed divisors for their fixed moduli.

@@ -150,6 +150,9 @@ small-block pool.
 A `Block` is an affine initialized byte range. Checked slice access and splitting
 cannot create overlapping mutable owners. Even empty ranges retain their backing.
 Reference counts are atomic, so disjoint ranges can move to different workers.
+Only a live range can split. A range that observes a count of one with
+an acquire load can release the backing without an atomic decrement.
+With several owners, the final decrement determines who releases it.
 Payload and provider-state layouts can request alignment above eight; tests
 include 4096-byte alignment.
 
@@ -285,17 +288,14 @@ ordinary bitset. Only the owner block needs release.
 
 ## Independent set results
 
-The four public [`Allocator` algebra methods](../../stdlib/alloc.md#set-algebra-with-an-output-allocator)
-declare two `&set[K]` operands. For a direct call involving a `KeyView[K]`,
-the frontend specializes the trusted `std/alloc.plentyi` wrapper with the
-actual operand types. It tracks each view back to its dictionary, keeping the
-first source borrowed while evaluating the second. No view-to-set conversion
-or public overload participates in generic or indirect calls.
+Under [scoped selection](../../stdlib/alloc.md#set-algebra-with-an-output-allocator)
+the frontend preserves the original set operation and each view's loan.
+The first dictionary remains borrowed while evaluating the second operand.
 
-The std-only intrinsics (opcodes 660–663) pass the result descriptor `set[K]`
+The selected operations (opcodes 660–663) pass the result descriptor `set[K]`
 separately: neither operand's descriptor is necessarily a set. After the
 actor/arena guard, `try_set_algebra_in` calls the same membership algorithm as
-ordinary algebra, with the receiver's allocator as its destination. Two bitsets
+ordinary algebra, with the current allocator as its destination. Two bitsets
 combine their masks directly; otherwise the algorithm counts result members
 and reserves once before copying selected keys. It accesses dictionary keys in
 place, never reading the value field or staging the input keys in a set. A
@@ -308,10 +308,8 @@ work, but a key with custom cleanup anywhere in its type cannot be duplicated.
 If allocation fails, cleanup releases only partial output and the caller gets
 the allocation error with both inputs unchanged.
 
-[`Allocator.to_set`](../../stdlib/alloc.md#copy-dictionary-keys-into-a-set) takes
-one key view and copies all its keys, without a membership comparison. Only
-this trusted `std/alloc.plentyi` declaration takes a `KeyView[K]` parameter.
-It tracks the argument's loan back to the dictionary. Worker eligibility is
+[`view.to_set()`](../../stdlib/alloc.md#copy-dictionary-keys-into-a-set) copies
+all keys. The view tracks its loan back to the dictionary. Worker eligibility is
 checked on that dictionary, not inferred from `K`: a view may be created
 inside a worker, but cannot enter as a job argument or capture.
 
@@ -319,8 +317,7 @@ inside a worker, but cannot enter as a job argument or capture.
 the operand buffer. The compiler supplies a `set[K]` descriptor separately from
 the borrowed dictionary. `try_key_view_to_set_in` passes both to `try_members_copy`
 with the selected destination. The walk copies only keys, so neither construction
-nor rollback needs to duplicate or destroy a dictionary value. Ordinary set
-methods, including `view.to_set()`, do not select an allocator.
+nor rollback needs to duplicate or destroy a dictionary value.
 
 ## Selected copy
 

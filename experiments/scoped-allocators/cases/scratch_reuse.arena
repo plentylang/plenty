@@ -1,0 +1,58 @@
+class Observed:
+    rows: list[i64]
+
+    def __del__(self) -> ():
+        print("cleanup", len(self.rows)).unwrap()
+
+def build(n: i64) -> Result[list[Box[i64]], AllocError]:
+    [Box(i)? for i in range(n)]
+
+def leave(n: i64) -> Result[i64, AllocError]:
+    with scratch_space(4096)?:
+        with scratch()?:
+            local = Observed([1, 2, 3]?)
+            rows = build(n)?
+            return Ok(len(rows))
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("workspace", 2)?
+    with use(&parent):
+        with scratch_space(8192)?:
+            for i in range(32):
+                count = with scratch()?:
+                    mut rows = [Box(i + j)? for j in range(48)]?
+                    last = rows.pop(47).unwrap()
+                    *last
+                if count != i + 47:
+                    return Err(AllocError.CapacityOverflow)
+                valid = with scratch()?:
+                    data = encode_utf8("maple, oak and lime")?
+                    label = decode_utf8(data)?
+                    table = {label: i, "oak": i + 1}?
+                    len(table) == 2 and "maple, oak and lime" in table
+                if not valid:
+                    return Err(AllocError.CapacityOverflow)
+            for i in range(3):
+                with scratch()?:
+                    local = Observed([4, 5]?)
+                    if i == 0:
+                        continue
+                    break
+            with system():
+                saved = with scratch()?:
+                    rows = [10, 20, 30]?
+                    promote(rows)?
+                with scratch()?:
+                    overwrite = build(48)?
+                print("saved", saved)?
+            print("finished")?
+        print("outside")?
+    drop(parent)
+    exits = trace("exits", 3)?
+    with use(&exits):
+        print("early", leave(2)?)?
+        print("failed", leave(4096).is_err())?
+        print("refused", leave(1).is_err())?
+    drop(exits)
+    print("baseline")?
+    Ok(())

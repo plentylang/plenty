@@ -1,0 +1,14 @@
+import std.json as json
+
+def job() -> Result[bool, AllocError]:
+    payload = "[[101,\"Blue Mountain Nursery\",16],[102,\"Willow Valley\",23],[103,\"North Park\",9],[104,\"Mountain House\",35]]"
+    limits = json.limits()
+    match json.parse_text(payload, &limits):
+        case Ok(tree):
+            match json.encode_text(&tree, &limits):
+                case Ok(text):
+                    Ok(text == payload)
+                case Err(_):
+                    Ok(False)
+        case Err(_):
+            Ok(False)

@@ -1,0 +1,21 @@
+import helper
+
+def build(b: &helper.Builder) -> Result[list[i64], AllocError]:
+    b.pack[i64](9)
+
+def main() -> Result[(), IoError | AllocError]:
+    b = helper.Builder(6)?
+    a = trace("package", 0)?
+    rows = with use(&a):
+        build(&b)?
+    print(rows)?
+    drop(rows)
+    drop(a)
+    print("baseline")?
+    refused = trace("refused", 2)?
+    with use(&refused):
+        print(helper.Builder(8).is_err())?
+    drop(refused)
+    print("baseline")?
+    print(b.pack[str]("outside")?)?
+    Ok(())

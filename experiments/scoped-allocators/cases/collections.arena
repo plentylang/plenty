@@ -1,0 +1,18 @@
+def main() -> Result[(), AllocError | IoError]:
+    a = trace("A", 0)?
+    mut empty: list[i64] = with use(&a):
+        []?
+    empty.append(2)?
+    with use(&a):
+        left = [1, 2, 3, 4]?
+        right = left[1:3]?
+        duplicate = copy(left)?
+        table = {"one": 1, "two": 2}?
+        keys = {1, 2, 3}?
+        boxed = Box(50).unwrap()
+        text = "independent long string chosen here"[1:]?
+        print(right, duplicate, len(table), len(keys), text)?
+    print(empty)?
+    drop(empty)
+    drop(a)
+    Ok(())

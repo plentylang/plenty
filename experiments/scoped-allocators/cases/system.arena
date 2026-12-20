@@ -1,0 +1,18 @@
+def make(i: i64) -> Result[list[i64], AllocError]:
+    [i]
+
+def main() -> Result[(), AllocError | IoError]:
+    a = trace("arena", 0)?
+    b = trace("pass", 0)?
+    durable = with use(&a):
+        before = make(1)?
+        saved = with system():
+            make(2)?
+        with use(&b):
+            nested = make(3)?
+        after = make(4)?
+        saved
+    drop(a)
+    drop(b)
+    print(durable)?
+    Ok(())

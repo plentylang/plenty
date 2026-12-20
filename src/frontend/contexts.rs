@@ -106,7 +106,15 @@ impl Lower<'_> {
         let start = self.locals.len();
         let contexts = self.contexts.len();
         self.enter_manager(manager, name, ops)?;
+        let scratch = matches!(body.first().map(|s| &s.kind), Some(Statement::Assign { name, .. }) if name.starts_with("$scratch."))
+            // Reusing an outer operand slot would put a local on the
+            // wrong side of both the capture cutoff and lexical cleanup.
+            .then(|| (ops.len(), std::mem::take(&mut self.spare_operands)));
         let result = self.block_inner(body, ops, tail)?;
+        if let Some((first, spare)) = scratch {
+            self.spare_operands.extend(spare);
+            self.check_scratch(&manager.at, start, body, &mut ops[first..], &result)?;
+        }
         self.finish_with(start, &result, ops);
         self.contexts.truncate(contexts);
         self.names = saved;
@@ -200,6 +208,11 @@ impl Lower<'_> {
                 }
                 if name == "__enter__" {
                     entry = sig.outputs.first().cloned();
+                } else if self.scratch_depth() > 0 {
+                    // Record the exit where the manager opens. Unwinding a
+                    // return also emits cleanup for enclosing managers that
+                    // run after scratch, so the body scan skips those sites.
+                    self.scratch_calls.push((callee, site(&manager.at, false)));
                 }
             }
             (

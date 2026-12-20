@@ -1,0 +1,10 @@
+def diagnostic() -> Result[(), str]:
+    Err(f"this is a long diagnostic {23}".unwrap())
+
+def process() -> Result[(), str | AllocError]:
+    with scratch(8192)?:
+        diagnostic()?
+    Ok(())
+
+def main() -> ():
+    drop(process())

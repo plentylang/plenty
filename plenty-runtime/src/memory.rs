@@ -46,10 +46,25 @@ pub(crate) fn try_reserve_amortized<T>(
 #[repr(C)]
 pub(crate) struct Header {
     pub refs: AtomicU64,
-    // None is valid for compiler-emitted immortal string literals.
+    // Literals and objects discarded with a closed scratch scope have no callback.
     pub destroy: Option<unsafe extern "C" fn(*mut Header)>,
 }
 impl Header {
+    /// A closed scratch tree has one lifetime. The no-refcount representation
+    /// already used by literals also bypasses the managed destruction queue.
+    pub(crate) fn selected(
+        _allocator: &crate::allocator::Allocator,
+        destroy: unsafe extern "C" fn(*mut Header),
+    ) -> Self {
+        if _allocator.bulk() {
+            return Self {
+                refs: AtomicU64::new(u64::MAX),
+                destroy: None,
+            };
+        }
+        Self::new(destroy)
+    }
+
     pub fn new(destroy: unsafe extern "C" fn(*mut Header)) -> Self {
         Self {
             refs: AtomicU64::new(1),
@@ -305,6 +320,27 @@ pub(crate) fn object_layout<H, E>(count: usize) -> Result<Layout, AllocError> {
         "runtime allocations require a nonzero header"
     );
     Ok(object)
+}
+
+/// Return an uninitialized object and, for individually released objects,
+/// the block the caller must move into the prefix immediately before it.
+pub(crate) fn selected_object<H, E, P>(
+    allocator: &crate::allocator::Allocator,
+    count: usize,
+) -> Result<(*mut H, Option<crate::allocator::Block>), AllocError> {
+    let object = object_layout::<H, E>(count)?;
+    if let Some(range) = allocator.bulk_object(object) {
+        return Ok((range?.as_ptr().cast(), None));
+    }
+    let (whole, offset) = Layout::new::<P>()
+        .extend(object)
+        .map_err(|_| AllocError::CapacityOverflow)?;
+    assert_eq!(offset, size_of::<P>());
+    // SAFETY: same initialization contract, with a private owner prefix.
+    let mut block = unsafe { allocator.for_overwrite(whole.pad_to_align())? };
+    // SAFETY: the layout contains the aligned prefix and the complete object.
+    let out = unsafe { block.as_mut_ptr().add(offset).cast() };
+    Ok((out, Some(block)))
 }
 
 pub(crate) fn try_allocate<H, E>(count: usize) -> Result<*mut H, AllocError> {

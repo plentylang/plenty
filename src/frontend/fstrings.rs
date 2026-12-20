@@ -272,6 +272,23 @@ pub(super) struct Template {
     pieces: Vec<Piece>,
 }
 
+impl Template {
+    fn single(at: &Token, debug: bool) -> Arc<Self> {
+        Arc::new(Self {
+            pieces: vec![Piece::Field(Field {
+                at: at.clone(),
+                conversion: if debug {
+                    Conversion::Repr
+                } else {
+                    Conversion::None
+                },
+                spec: None,
+                nested: vec![],
+            })],
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Format {
     /// The literal: its template and one value per field, in order.
@@ -1245,7 +1262,9 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let start = self.locals.len();
         let call_start = ops.len();
-        let built = self.format_literal(template, values, None, Site::Ordinary, at, ops)?;
+        let policy = self.scoped_policy(at);
+        let site = policy.as_ref().map_or(Site::Ordinary, Site::Selected);
+        let built = self.format_literal(template, values, None, site, at, ops)?;
         let callee = ops[call_start..]
             .iter()
             .rev()
@@ -1257,6 +1276,7 @@ impl Lower<'_> {
         let inputs: Vec<Ty> = self.sigs[&callee]
             .inputs
             .iter()
+            .skip(usize::from(policy.is_some()))
             .map(|(_, ty)| ty.clone())
             .collect();
         let convert = if self.format_can_fail(template, &inputs, at)? {
@@ -1319,8 +1339,14 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Option<Result<Type>> {
         let reference = formatter(self.expression_type_hint(base).as_ref()?)?;
+        // The destination owns its buffers. Only a field's temporary
+        // spelling can inherit the caller's choice of workspace.
+        let policy = self.scoped_policy(at);
         let (literal, site) = match (method, args) {
-            ("format", [literal]) => (Some(literal), Site::Ordinary),
+            ("format", [literal]) => (
+                Some(literal),
+                policy.as_ref().map_or(Site::Ordinary, Site::Selected),
+            ),
             ("format_in", [scratch, literal]) => (Some(literal), Site::Selected(scratch)),
             _ => (None, Site::Ordinary),
         };
@@ -1374,6 +1400,27 @@ impl Lower<'_> {
         Some(self.format_literal(template, values, Some(target), site, literal_at, ops))
     }
 
+    pub(super) fn scoped_string(
+        &mut self,
+        value: &Expr,
+        debug: bool,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        if debug
+            && let Some(ty) = self.expression_type_hint(value)
+            && let Some(message) = super::collections::repr_rejection(referent(&ty))
+        {
+            return Err(at.error(message));
+        }
+        self.format_string(
+            &Template::single(at, debug),
+            std::slice::from_ref(value),
+            at,
+            ops,
+        )
+    }
+
     /// Quantity's builtin writer methods share the ordinary f-string lowering,
     /// including writer limits and errors. No user hook or allocation is needed.
     pub(super) fn quantity_format_method(
@@ -1394,18 +1441,7 @@ impl Lower<'_> {
                 at.error("quantity formatting takes one mutable Formatter reference")
             ));
         };
-        let template = Arc::new(Template {
-            pieces: vec![Piece::Field(Field {
-                at: at.clone(),
-                conversion: if method == "debug" {
-                    Conversion::Repr
-                } else {
-                    Conversion::None
-                },
-                spec: None,
-                nested: vec![],
-            })],
-        });
+        let template = Template::single(at, method == "debug");
         Some(self.format_literal(
             &template,
             std::slice::from_ref(base),
@@ -1484,6 +1520,8 @@ impl Lower<'_> {
                 }
                 Site::Quantity(_) => args.push(target),
             }
+        } else if let Site::Selected(scratch) = site {
+            args.insert(0, scratch.clone());
         }
         self.generic_call(&name, None, &args, at, ops)
     }
@@ -2077,26 +2115,30 @@ fn format_function(
                 )],
             ),
         ));
-        if selected {
-            let allocator = "__plenty_A";
-            type_params.push((allocator.into(), None));
-            inputs.push((
-                SCRATCH.into(),
-                type_ref(at, "&", vec![type_ref(at, allocator, vec![])]),
-            ));
-        }
-    } else {
+    }
+    if selected {
+        let allocator = "__plenty_A";
+        type_params.push((allocator.into(), None));
+        inputs.push((
+            SCRATCH.into(),
+            type_ref(at, "&", vec![type_ref(at, allocator, vec![])]),
+        ));
+    }
+    if !write {
+        let mut args = vec![number(at, NO_BUDGET), number(at, DEPTH)];
+        let constructor = if selected {
+            args.insert(0, name(at, SCRATCH));
+            "string_formatter_in"
+        } else {
+            "string_formatter"
+        };
         body.push(Stmt {
             at: at.clone(),
             kind: Statement::Assign {
                 name: OUT.into(),
                 mutable: true,
                 annotation: None,
-                value: try_(call(
-                    at,
-                    &fmt("string_formatter"),
-                    vec![number(at, NO_BUDGET), number(at, DEPTH)],
-                )),
+                value: try_(call(at, &fmt(constructor), args)),
             },
         });
     }
@@ -2137,6 +2179,12 @@ fn format_function(
     }
     let result = if write {
         call(at, "Ok", vec![expr(at, Expression::Unit)])
+    } else if selected {
+        call(
+            at,
+            &fmt("finish_in"),
+            vec![name(at, SCRATCH), unary(at, "&", out())],
+        )
     } else {
         call(at, &fmt("finish"), vec![unary(at, "&", out())])
     };

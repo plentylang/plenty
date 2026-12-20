@@ -1,0 +1,54 @@
+import std.bytes as binary
+import std.io
+import std.json as json
+
+pub class PrefixWriter:
+    sink: binary.Bytes
+    label: str
+    saved: str
+    calls: i64
+
+    pub def write(self: &mut PrefixWriter, source: &[u8]) -> Result[i64, std.io.StreamError]:
+        if self.calls == 0:
+            self.calls = 1
+            self.sink.extend(&source[:1]).map_error(std.io.StreamError.Allocation)?
+            return Ok(1)
+        if self.calls == 1:
+            self.calls = 2
+            self.saved = self.label
+            return Err(std.io.StreamError.WriteZero)
+        self.calls = 3
+        self.sink.extend(source).map_error(std.io.StreamError.Allocation)?
+        Ok(len(source))
+
+    pub def flush(self: &mut PrefixWriter) -> Result[(), std.io.StreamError]:
+        Ok(())
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    labels = trace("labels", 0)?
+    storage = trace("bytes", 0)?
+    workspace = trace("pending", 0)?
+    mut encoder = with use(&workspace):
+        json.encoder(&json.limits())?
+    encoder.start_array()?
+    encoder.integer(42)?
+    encoder.end_array()?
+    label = with use(&labels):
+        f"recording a partial write {42}"?
+    mut writer = with use(&storage):
+        PrefixWriter(binary.with_capacity(0)?, label, "", 0)
+    drop(label)
+    print(json.write_pending(&mut encoder, &mut writer).is_err())?
+    print(encoder.pending(), encoder.written(), writer.sink.len(), writer.saved)?
+    writer.label = ""
+    writer.saved = ""
+    drop(labels)
+    json.write_pending(&mut encoder, &mut writer)?
+    print(encoder.pending(), encoder.written(), writer.sink.len(), writer.calls)?
+    drop(encoder)
+    drop(workspace)
+    print(writer.sink[0], writer.sink[1], writer.sink[2], writer.sink[3])?
+    drop(writer)
+    drop(storage)
+    print("baseline")?
+    Ok(())

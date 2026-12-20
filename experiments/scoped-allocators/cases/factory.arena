@@ -1,0 +1,30 @@
+class Report[T]:
+    rows: list[T]
+    label: str
+    def __init__(self, value: T) -> Result[(), AllocError]:
+        self.rows = [value]?
+        self.label = f"created by the report initializer {value}"?
+        Ok(())
+    def __del__(self) -> ():
+        print("final", self.label).unwrap()
+
+def report(n: i64) -> Result[Report[i64], AllocError]:
+    Report[i64](n)
+
+def main() -> Result[(), IoError | AllocError]:
+    one = Report[i64](1)?
+    a = trace("A", 0)?
+    two = with use(&a):
+        report(2)?
+    print(two.rows)?
+    drop(two)
+    drop(a)
+    print("baseline")?
+    for n in range(1, 11):
+        b = trace("B", n)?
+        with use(&b):
+            print(Report[i64](3).is_err())?
+        drop(b)
+        print("baseline")?
+    print(one.rows)?
+    Ok(())

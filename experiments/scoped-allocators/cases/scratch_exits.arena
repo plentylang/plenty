@@ -1,0 +1,47 @@
+class Observed:
+    rows: list[i64]
+
+    def size(self) -> i64:
+        len(self.rows)
+
+    def __del__(self) -> ():
+        print("local", len(self.rows)).unwrap()
+
+def reason(fail: bool) -> Result[i64, AllocError]:
+    if fail:
+        return Err(AllocError.CapacityOverflow)
+    Ok(3)
+
+def step(early: bool, fail: bool) -> Result[i64, AllocError]:
+    count = with scratch(4096)?:
+        doc = Observed([1, 2, 3]?)
+        if early:
+            return Ok(doc.size())
+        observed = reason(fail)?
+        observed
+    Ok(count)
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    with use(&parent):
+        for i in range(3):
+            result = step(i == 1, i == 2)
+            print("baseline parent")?
+            match result:
+                case Ok(count):
+                    print(count)?
+                case Err(error):
+                    print(error)?
+        for i in range(3):
+            print("baseline parent")?
+            with scratch(4096)?:
+                doc = Observed([4, 5]?)
+                if i == 0:
+                    continue
+                break
+        print("baseline parent")?
+        restored = [10]?
+        print(restored)?
+    drop(parent)
+    print("baseline")?
+    Ok(())

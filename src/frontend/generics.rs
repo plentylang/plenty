@@ -1,5 +1,4 @@
 //! Cached monomorphization shared by explicit and inferred calls during lowering.
-mod allocator_algebra;
 
 use super::*;
 use crate::ownership::Instantiation;
@@ -1460,12 +1459,10 @@ fn infer_callable_bounds(
             else {
                 continue;
             };
-            let Some(signature) = inferred
-                .get(name)
-                .and_then(Argument::as_type)
-                .and_then(callables::signature)
-                .cloned()
-            else {
+            let Some(ty) = inferred.get(name).and_then(Argument::as_type) else {
+                continue;
+            };
+            let Some(signature) = callables::signature(ty).cloned() else {
                 continue;
             };
             infer(
@@ -1611,38 +1608,30 @@ impl Lower<'_> {
             modules::check_member(self.access, name, "__new__", at)?;
         }
         self.sync_data()?;
-        // Check at every source call, including cache hits and named/default
-        // argument wrappers. Their synthesized forward has no separate caller
-        // (and its token can belong to the first module to request the wrapper).
-        const SLICE_CLIST: &str = "__plenty_class_std.alloc.Allocator.slice_clist";
-        let wrapper = self.generics.wrapped(name) == Some(SLICE_CLIST);
-        if (wrapper
-            || name == SLICE_CLIST && !self.sigs.clist_slice_wrappers.contains(&self.symbol))
-            && let [Argument::Type(row)] = actual.as_slice()
-        {
-            self.check_clist_row_access(row, at)?;
-        }
         // As in the ordinary stable sort, a fallible key contributes its
         // error to the result. Named/default forwarding wrappers must expose
         // the same specialized result as the std method they forward to.
         const SORT: &str = "__plenty_class_std.alloc.Allocator.sort_stable_by_key";
         const CACHED: &str = "__plenty_class_std.alloc.Allocator.sort_by_cached_key";
-        let sort_output = (matches!(name, SORT | CACHED)
-            || matches!(self.generics.wrapped(name), Some(SORT | CACHED)))
-        .then(|| {
-            let [_, Argument::Type(key)] = actual.as_slice() else {
-                return None;
-            };
-            let sig = callables::signature(key)?;
-            let Some(Ty::Enum(sum)) = &sig.output else {
-                return None;
-            };
-            if !sum.is_result() {
-                return None;
-            }
-            crate::collection::key_sort_output(true, Some(&sum.get().variants[1].fields[0]))
-        })
-        .flatten();
+        let is_sort = |method: &str| {
+            let method = method.trim_end_matches("$selected");
+            matches!(method, SORT | CACHED)
+        };
+        let sort_output = (is_sort(name) || self.generics.wrapped(name).is_some_and(is_sort))
+            .then(|| {
+                let [_, Argument::Type(key)] = actual.as_slice() else {
+                    return None;
+                };
+                let sig = callables::signature(key)?;
+                let Some(Ty::Enum(sum)) = &sig.output else {
+                    return None;
+                };
+                if !sum.is_result() {
+                    return None;
+                }
+                crate::collection::key_sort_output(true, Some(&sum.get().variants[1].fields[0]))
+            })
+            .flatten();
         let output = if name == pipelines::MATH_SUM {
             Some(pipelines::sum_output(
                 actual[0].as_type().expect("item type"),
@@ -1660,9 +1649,6 @@ impl Lower<'_> {
                 new.function.output = type_ref(&output, at);
             }
             let symbol_id = self.sigs.intern(&new.function.name);
-            if wrapper {
-                self.sigs.clist_slice_wrappers.insert(symbol_id);
-            }
             self.generics
                 .specialization_depths
                 .insert(symbol_id, new.depth);
@@ -1697,17 +1683,7 @@ impl Lower<'_> {
                 None,
                 self.aliases,
                 self.sigs,
-                SignatureContext {
-                    parameter_order: self.generics.wrapper_positions(&new.function.name),
-                    allocator_algebra: allocator_storage::algebra_template(
-                        &new.template,
-                        self.generics,
-                    ),
-                    allocator_to_set: allocator_storage::to_set_template(
-                        &new.template,
-                        self.generics,
-                    ),
-                },
+                self.generics.wrapper_positions(&new.function.name),
             );
             self.aliases.data.attribute(outer);
             registered.map_err(|error| -> Box<dyn Error> {
@@ -1855,14 +1831,6 @@ impl Lower<'_> {
             ty,
             open_error: *open_error,
         });
-        if allocator_storage::algebra_template(&self.generics.templates[name], self.generics)
-            && args
-                .iter()
-                .skip(1)
-                .any(|arg| self.possible_algebra_view(arg))
-        {
-            return self.allocator_algebra_call(name, types, args, at, expected, ops);
-        }
         self.generic_call_inner(name, types, args, at, true, expected, ops)
     }
 
@@ -1900,11 +1868,7 @@ impl Lower<'_> {
         }
         let template = self.generics.templates[name].clone();
         if args.len() != template.inputs.len() {
-            return Err(at.error(format!(
-                "`{name}` expects {} arguments, got {}",
-                template.inputs.len(),
-                args.len()
-            )));
+            return Err(calls::arity_error(name, &template.inputs, args, at, false));
         }
         let mut inferred = HashMap::default();
         let mut hint = expected
@@ -2110,25 +2074,14 @@ impl Lower<'_> {
                     first_bound = Some(bound);
                 }
             }
-            // Infer only K, and only at the authenticated method's view parameter.
-            // In particular, recursive inference through a Callable never unwraps KeyView.
-            let (pattern, actual) = if let Ty::KeyView(key) = &ty {
-                if index != 1
-                    || !allocator_storage::to_set_template(&template, self.generics)
-                    || pattern.name.as_deref() != Some("KeyView")
-                    || pattern.args.len() != 1
-                {
-                    return Err(arg.at.error(format!(
-                        "{ty} is local-only; dictionary views cannot be passed to this call"
-                    )));
-                }
-                (&pattern.args[0], key.as_ref())
-            } else {
-                (pattern, &ty)
-            };
+            if matches!(ty, Ty::KeyView(_)) {
+                return Err(arg.at.error(format!(
+                    "{ty} is local-only; dictionary views cannot be passed to this call"
+                )));
+            }
             infer(
                 pattern,
-                actual,
+                &ty,
                 &template,
                 &mut inferred,
                 self.aliases,
@@ -2167,9 +2120,6 @@ impl Lower<'_> {
         let symbol = self.specialize(name, actual, at)?;
         let callee = self.specialize_frames(&symbol, arguments.clone(), at)?;
         let sig = self.sigs[&callee].clone();
-        if matches!(arguments.as_slice(), [_, Ty::KeyView(_)]) {
-            loans.push(self.allocator_key_view_loan(&callee, &args[1], ops)?);
-        }
         for (index, ((source, (_, target)), end)) in arguments
             .iter()
             .zip(&sig.inputs)

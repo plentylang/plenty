@@ -106,14 +106,12 @@ unsafe impl GlobalAlloc for Accounting {
         q
     }
 }
-/// Explicit system-root allocation: retain instrumentation but never select an
-/// ambient actor heap or arena through the global allocator's Router.
-pub(crate) unsafe fn system_alloc_zeroed(layout: Layout) -> *mut u8 {
+/// Account for explicit system storage without going through the ambient router.
+pub(crate) fn system_alloc(layout: Layout, allocate: impl FnOnce() -> *mut u8) -> *mut u8 {
     if injected_failure() {
         return std::ptr::null_mut();
     }
-    // SAFETY: caller supplies a valid nonzero layout.
-    let pointer = unsafe { std::alloc::System.alloc_zeroed(layout) };
+    let pointer = allocate();
     if !pointer.is_null() {
         record_allocation();
         LIVE.fetch_add(layout.size(), Relaxed);
@@ -122,7 +120,7 @@ pub(crate) unsafe fn system_alloc_zeroed(layout: Layout) -> *mut u8 {
 }
 pub(crate) unsafe fn system_dealloc(pointer: *mut u8, layout: Layout) {
     LIVE.fetch_sub(layout.size(), Relaxed);
-    // SAFETY: pointer/layout match an explicit system_alloc_zeroed call.
+    // SAFETY: pointer/layout match an explicit system_alloc call.
     unsafe { std::alloc::System.dealloc(pointer, layout) };
 }
 

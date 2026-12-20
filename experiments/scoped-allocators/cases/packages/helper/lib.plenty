@@ -1,0 +1,50 @@
+def make[T](item: T) -> Result[list[T], AllocError]:
+    Ok([item]?)
+
+pub def report(i: i64) -> Result[list[str], AllocError]:
+    make(f"independent package number {i}"?)
+
+pub class Builder:
+    seed: list[i64]
+    pub def __init__(self, value: i64) -> Result[(), AllocError]:
+        self.seed = make(value)?
+        Ok(())
+    pub def pack[T](self, value: T) -> Result[list[T], AllocError]:
+        make(value)
+
+pub class Batch:
+    pub initial: list[i64]
+    pub def __init__(self, initial: list[i64] = make(17)?) -> Result[(), AllocError]:
+        self.initial = initial
+        Ok(())
+    pub def collect[T](self, item: T, previous: list[T] = []?) -> Result[list[T], AllocError]:
+        mut rows = previous
+        rows.append(item)?
+        Ok(rows)
+
+pub class Report:
+    pub title: str
+    pub rows: list[str]
+
+pub def parse(lines: &list[str]) -> Result[list[str], AllocError]:
+    [line[2:]? for line in lines]
+
+pub def index(names: &list[str]) -> Result[list[i64], AllocError]:
+    [i for i in range(1, len(names)) if len(names[i]) > 0]
+
+def render(names: &list[str], order: &list[i64]) -> Result[list[str], AllocError]:
+    [f"{i:02d}: {names[i]}"? for i in order]
+
+pub def publish(names: &list[str], order: &list[i64]) -> Result[Box[Report], AllocError]:
+    title = names[0][:]?
+    Box(Report(title, render(names, order)?))
+
+# An empty report returns the offending title from the parsed input.
+pub def read_report(lines: &list[str]) -> Result[Box[Report], str | AllocError]:
+    names = parse(lines)?
+    if len(names) == 0:
+        return Err("missing title")
+    order = index(&names)?
+    if len(order) == 0:
+        return Err(names[0])
+    publish(&names, &order)

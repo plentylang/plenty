@@ -1,0 +1,24 @@
+def process(size: i64, early: bool) -> Result[(), AllocError]:
+    with scratch(size)?:
+        items = [1, 2, 3]?
+        if early:
+            return Ok(())
+        extra = [4, 5, 6]?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    p = trace("parent", 0)?
+    for iteration in range(1000):
+        parent = trace("setup", 1)?
+        with use(&parent):
+            print(process(4096, False).is_err())?
+        print("baseline parent setup")?
+        drop(parent)
+        with use(&p):
+            print(process(4096, True).is_ok())?
+            print("baseline parent")?
+            print(process(4096, False).is_ok())?
+            print("baseline parent")?
+            print(process(400, False).is_err())?
+            print("baseline parent")?
+    Ok(())

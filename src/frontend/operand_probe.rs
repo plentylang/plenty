@@ -357,6 +357,7 @@ impl Lower<'_> {
             connectives: self.connectives.clone(),
             accessors: self.accessors.clone(),
             contexts: self.contexts.clone(),
+            scratch_calls: Vec::new(),
             return_origin: self.return_origin,
             slot_names: self.slot_names.clone(),
             value_origins: self.value_origins.clone(),

@@ -465,7 +465,7 @@ def standard_put_then_trap(table: &mut dict[i64, i64], key: i64) -> Result[i64, 
 #[test]
 fn a_trap_in_an_allocator_under_an_elided_insert_names_the_allocator() {
     let error = fixture(&format!(
-        "{GROWING_POLICY}def main() -> Result[(), AllocError | IoError]:\n    root = alloc.system()\n    out = alloc.allocator(&root, Budget(root.share(), 0)).unwrap()\n    mut table = out.empty_dict[i64, i64]()?\n    print(standard_put(&mut table, 1)?)?\n    Ok(())\n"
+        "{GROWING_POLICY}def main() -> Result[(), AllocError | IoError]:\n    root = alloc.system()\n    out = alloc.allocator(&root, Budget(root.share(), 0)).unwrap()\n    mut table = with use(&out):\n        dict[i64, i64]()?\n    print(standard_put(&mut table, 1)?)?\n    Ok(())\n"
     ));
     assert_eq!(
         error,
@@ -476,11 +476,11 @@ fn a_trap_in_an_allocator_under_an_elided_insert_names_the_allocator() {
 #[test]
 fn an_allocator_tail_call_does_not_leak_past_an_elided_insert() {
     let error = fixture(&format!(
-        "{GROWING_POLICY}def main() -> Result[(), AllocError | IoError]:\n    root = alloc.system()\n    out = alloc.allocator(&root, Budget(root.share(), 100)).unwrap()\n    mut table = out.empty_dict[i64, i64]()?\n    print(standard_put_then_trap(&mut table, 1)?)?\n    Ok(())\n"
+        "{GROWING_POLICY}def main() -> Result[(), AllocError | IoError]:\n    root = alloc.system()\n    out = alloc.allocator(&root, Budget(root.share(), 100)).unwrap()\n    mut table = with use(&out):\n        dict[i64, i64]()?\n    print(standard_put_then_trap(&mut table, 1)?)?\n    Ok(())\n"
     ));
     assert_eq!(
         error,
-        "error: std/fixture.plenty:17:9: division by zero\nnote: called from user.plenty:27:11\n"
+        "error: std/fixture.plenty:17:9: division by zero\nnote: called from user.plenty:28:11\n"
     );
 }
 

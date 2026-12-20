@@ -33,8 +33,9 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
     guard = Shared(Mutex(0)).unwrap()
     pool = alloc.allocator(&root, Other(root.share(), guard.share())).unwrap()
     drop(pool.block(&alloc.layout(64, 16).unwrap())?)
-    drop(pool.dict_with_capacity[i64, i64](2)?)
-    drop(pool.set_with_capacity[i64](2)?)
+    with use(&pool):
+        drop(dict[i64, i64].with_capacity(2)?)
+        drop(set[i64].with_capacity(2)?)
     drop(pool.list_with_capacity[i64](2)?)
     mut db = sql.memory(4096)?
     stmt = db.prepare("SELECT 'ordinary text' AS name, x'ff' AS photo")?

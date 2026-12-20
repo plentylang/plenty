@@ -21,6 +21,15 @@ pub const ALLOCATOR_SET_INTERSECTION: i64 = 661;
 pub const ALLOCATOR_SET_DIFFERENCE: i64 = 662;
 pub const ALLOCATOR_SET_SYMMETRIC_DIFFERENCE: i64 = 663;
 pub const ALLOCATOR_COPY: i64 = 664;
+/// Same arguments and result as ALLOCATOR_COPY. Rebuild shared text too.
+pub const ALLOCATOR_PROMOTE: i64 = 699;
+
+pub const fn allocator_copy(op: i64) -> bool {
+    if op == ALLOCATOR_PROMOTE {
+        return true;
+    }
+    op == ALLOCATOR_COPY
+}
 /// Inputs: output allocator handle, borrowed dictionary handle. Descriptor: set[K].
 pub const ALLOCATOR_KEY_VIEW_TO_SET: i64 = 665;
 /// Inputs: allocator, packed list view, two packed Option[i64] bounds, nonzero step.
@@ -58,6 +67,75 @@ pub const ALLOCATOR_TEXT_SPLITLINES: i64 = 679;
 pub const ALLOCATOR_TEXT_QUOTE: i64 = 680;
 /// Consume dictionary values into a selected list; descriptor is list[V].
 pub const ALLOCATOR_INTO_VALUES: i64 = 681;
+/// Same reservation and transfer as ALLOCATOR_INTO_VALUES for the key column.
+pub const ALLOCATOR_INTO_KEYS: i64 = 2700;
+pub const ALLOCATOR_ENCODE_UTF8: i64 = 2701;
+pub const ALLOCATOR_DECODE_UTF8: i64 = 2702;
+pub const ALLOCATOR_PATH_JOIN: i64 = 2703;
+pub const ALLOCATOR_PATH_LEXICAL: i64 = 2704;
+pub const ALLOCATOR_PATH_COMPONENTS: i64 = 2705;
+pub const ALLOCATOR_PATH_DISPLAY: i64 = 2706;
+pub const ALLOCATOR_CLIST_NEW: i64 = 2707;
+/// Private scratch owner. Only the isolated block lowering emits this.
+pub const ALLOCATOR_SCRATCH: i64 = 2708;
+/// Two string words, as distinct from the ranges in ALLOCATOR_TEXT_CONCAT.
+pub const ALLOCATOR_STRING_PAIR: i64 = 2709;
+/// Allocator, source list, start and stop. An owned temporary transfers affine elements.
+pub const ALLOCATOR_LIST_RANGE: i64 = 2710;
+/// Selected bracket bounds with a string or byte-storage word instead of a view.
+pub const ALLOCATOR_STRING_SLICE: i64 = 2711;
+pub const ALLOCATOR_BUFFER_SLICE: i64 = 2712;
+/// Result[Option[str], AllocError] from a borrowed packed byte view.
+pub const ALLOCATOR_BYTE_VIEW_TEXT: i64 = 2713;
+pub const ALLOCATOR_SQLITE_PREPARE: i64 = 2714;
+pub const ALLOCATOR_SQLITE_OPEN: i64 = 2715;
+pub const ALLOCATOR_SQLITE_BEGIN: i64 = 2716;
+pub const ALLOCATOR_SQLITE_MESSAGE: i64 = 2717;
+pub const ALLOCATOR_READ: i64 = 2718;
+pub const ALLOCATOR_ENTER: i64 = 2719;
+pub const ALLOCATOR_RESTORE: i64 = 2720;
+
+pub const fn allocator_sqlite_handle(code: i64) -> bool {
+    matches!(
+        code,
+        ALLOCATOR_SQLITE_PREPARE | ALLOCATOR_SQLITE_OPEN | ALLOCATOR_SQLITE_BEGIN
+    )
+}
+
+pub const fn allocator_bytes_slice(op: i64) -> bool {
+    if op == ALLOCATOR_BUFFER_SLICE {
+        return true;
+    }
+    op == ALLOCATOR_BYTES_SLICE
+}
+
+pub const fn allocator_text_slice(op: i64) -> bool {
+    if op == ALLOCATOR_STRING_SLICE {
+        return true;
+    }
+    op == ALLOCATOR_TEXT_SLICE
+}
+
+/// Selected bracket slices share the five-argument bounds representation.
+pub const fn allocator_slice(op: i64) -> bool {
+    matches!(op, ALLOCATOR_LIST_SLICE | ALLOCATOR_CLIST_SLICE)
+        || allocator_text_slice(op)
+        || allocator_bytes_slice(op)
+}
+
+pub const fn allocator_clist(op: i64) -> bool {
+    if op == ALLOCATOR_CLIST_NEW {
+        return true;
+    }
+    op == ALLOCATOR_CLIST_SLICE
+}
+
+pub const fn allocator_snapshot(op: i64) -> bool {
+    if op == ALLOCATOR_INTO_KEYS {
+        return true;
+    }
+    op == ALLOCATOR_INTO_VALUES
+}
 /// Handle, borrowed field (reference or view), allocator reference, optional hook error cell.
 /// Both the render buffer and any non-inline temporary text use this handle.
 pub const ALLOCATOR_FIELD_REPR: i64 = 682;
@@ -178,6 +256,24 @@ pub const LIST_GET_REF: i64 = 606;
 /// An existing text builtin executed on checked UTF-8 range operands. The
 /// original opcode still defines its result metadata, errors and native arity.
 pub const TEXT_RANGE_BASE: i64 = 1000;
+/// A checked text range operation with a leading allocator handle.
+pub const SCOPED_TEXT_BASE: i64 = 2000;
+
+/// Initialized prefix of the three input slots preceding the result.
+/// Box and allocator calls can omit trailing stores to unused slots.
+/// Other entries keep all three words, padding absent arguments with zero.
+#[inline(always)]
+pub const fn fixed_operand_count(op: i64) -> usize {
+    match op {
+        121 | ALLOCATOR_SYSTEM => 0,
+        119 | 120 | 137 | ADAPTED_BOX_TAKE | ALLOCATOR_SHARE | ALLOCATOR_RELEASE => 1,
+        128 | ALLOCATOR_LIST | ALLOCATOR_BOX | ALLOCATOR_DICT_SET => 2,
+        ALLOCATOR_READ => 0,
+        ALLOCATOR_SQLITE_MESSAGE | ALLOCATOR_ENTER | ALLOCATOR_RESTORE => 1,
+        ALLOCATOR_BYTE_VIEW_TEXT => 2,
+        _ => 3,
+    }
+}
 
 /// Operands after the three fixed input words of `plenty_op_<N>` calls.
 /// The result occupies word 3; only actual fourth/fifth inputs initialize
@@ -192,12 +288,15 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         return scratch_operand_count(op - TEXT_RANGE_BASE);
     }
     match op {
+        // slice, replace and UTF-8 byte ranges take three ordinary inputs.
+        n if n >= SCOPED_TEXT_BASE && matches!(n - SCOPED_TEXT_BASE, 46 | 47 | 363) => 1,
+        ALLOCATOR_LIST_RANGE | ALLOCATOR_SQLITE_OPEN => 1,
         // Float formatting; datagram receive.
         281 | 417 => 2,
         DICT_LAZY_FINISH | ALLOCATOR_BLOCK | ALLOCATOR_REGISTER | ALLOCATOR_TEXT_REPLACE | ALLOCATOR_FIELD_REPR => 1,
         // Slices: receiver, start, stop, step and the bound flags.
         LIST_SLICE | TEXT_SLICE | BYTES_SLICE | CLIST_SLICE => 2,
-        ALLOCATOR_LIST_SLICE | ALLOCATOR_BYTES_SLICE | ALLOCATOR_TEXT_SLICE | ALLOCATOR_CLIST_SLICE => 2,
+        n if allocator_slice(n) => 2,
         // A text view's source, start, stop and the bound flags.
         TEXT_VIEW_SUBVIEW | TEXT_VIEW_OF_STR => 1,
         // Child spawn: separate redirected files and explicit inherited files.

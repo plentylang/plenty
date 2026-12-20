@@ -1,0 +1,32 @@
+def make() -> Result[list[i64], AllocError]:
+    [7]
+
+def early() -> Result[(), AllocError]:
+    b = trace("early", 0)?
+    with use(&b):
+        tmp = make()?
+        return Ok(())
+
+def fail() -> Result[(), AllocError]:
+    b = trace("fail", 3)?
+    with use(&b):
+        tmp = make()?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    a = trace("outer", 0)?
+    b = trace("inner", 0)?
+    with use(&a):
+        for i in range(3):
+            with use(&b):
+                tmp = make()?
+                if i == 0:
+                    continue
+                break
+        early()?
+        print(fail().is_err())?
+        last = make()?
+    drop(b)
+    drop(a)
+    print(make()?)?
+    Ok(())

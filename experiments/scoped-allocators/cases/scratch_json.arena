@@ -1,0 +1,46 @@
+import std.json as json
+
+def count(text: &strview) -> Result[i64, AllocError]:
+    bounds = json.limits()
+    n = with scratch(65536)?:
+        match json.parse_text(text, &bounds):
+            case Ok(json.Json.Array(items)):
+                len(items)
+            case _:
+                0
+    Ok(n)
+
+def normalize(text: &strview) -> Result[str, json.JsonError]:
+    bounds = json.limits()
+    tree = json.parse_text(text, &bounds)?
+    json.encode_text(&tree, &bounds)
+
+def publish(text: &strview) -> Result[str, json.JsonError | AllocError]:
+    with scratch(65536)?:
+        promote(normalize(text))?
+
+def attempt(text: &strview, at: i64) -> Result[(), IoError | AllocError]:
+    parent = trace("parent", at)?
+    result = with use(&parent):
+        publish(text)
+    print("outside")?
+    match result:
+        case Ok(output):
+            print(output)?
+        case Err(cause):
+            print(cause)?
+    drop(parent)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    text = "[123, \"a long text stored in scratch\"]"
+    parent = trace("parent", 0)?
+    with use(&parent):
+        print(count(text)?)?
+        print("baseline parent")?
+    drop(parent)
+    for at in range(3):
+        attempt(text, at)?
+    attempt("[\"a long text stored in scratch\",]", 0)?
+    Ok(())

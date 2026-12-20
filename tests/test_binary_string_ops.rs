@@ -81,6 +81,24 @@ b"""#,
 }
 
 #[test]
+fn joining_shared_byte_lists_uses_their_byte_views() {
+    native(
+        r#"parts = [Shared([65u8, 0u8]?)?, Shared([255u8]?)?]?
+buffers = [Shared(std.bytes.from_bytes(b"A")?)?, Shared(std.bytes.from_bytes(b"B")?)?]?
+print(b":".join(&parts)?, std.bytes.join(b"", &buffers)?)?"#,
+        r#"b"A\x00:\xff" b"AB""#,
+    );
+    let error = support::check_file_error(
+        r#"def main() -> Result[(), AllocError]:
+    parts = ["text"]?
+    drop(b":".join(&parts)?)
+    Ok(())
+"#,
+    );
+    assert!(error.contains("str") && error.contains("u8"), "{error}");
+}
+
+#[test]
 fn literal_methods_load_the_library_without_an_import() {
     let source = r#"def main() -> Result[(), AllocError | IoError]:
     values = [b"A", b"B"]?

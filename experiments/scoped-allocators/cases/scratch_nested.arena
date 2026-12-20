@@ -1,0 +1,52 @@
+class Totals:
+    n: i64
+    last: Option[i64]
+
+def read(values: &list[i64]) -> Result[Totals, AllocError]:
+    summary = with scratch(8192)?:
+        mut temporary = copy(values)?
+        temporary.append(42)?
+        Totals(len(temporary), temporary.pop())
+    Ok(summary)
+
+def make(size: i64) -> Result[list[str], AllocError]:
+    durable = with scratch(size)?:
+        mut labels = with scratch(4096)?:
+            names = [("a long " + "inner string")?]?
+            print("copy inner").unwrap()
+            promote(names)?
+        print("grow outer").unwrap()
+        labels.append(("a long " + "outer string")?)?
+        promote(labels)?
+    Ok(durable)
+
+def override() -> Result[list[str], AllocError]:
+    with scratch(8192)?:
+        with system():
+            names = [("a long " + "unselected string")?]?
+            return promote(Ok(names))?
+
+def main() -> Result[(), IoError | AllocError]:
+    values = [1, 2, 3]?
+    p = trace("parent", 0)?
+    small = with use(&p):
+        print(read(&values)?)?
+        print("baseline parent")?
+        # The inner arena fits. There is too little space left for its result.
+        make(4352)
+    print("baseline parent")?
+    print(str.repr(small)?)?
+    drop(p)
+    for nested in [True, False]?:
+        parent = trace("parent", 0)?
+        labels = with use(&parent):
+            if nested:
+                make(16384)?
+            else:
+                override()?
+        print("outside")?
+        print(labels)?
+        drop(labels)
+        print("baseline parent")?
+    print("baseline")?
+    Ok(())

@@ -1,0 +1,29 @@
+import std.alloc as alloc
+
+def title(output: &alloc.Allocator) -> Result[str, AllocError]:
+    name = "maple ".repeat(4)?
+    with use(output):
+        name.upper()
+
+def attempt(a: i64, b: i64) -> Result[(), IoError | AllocError]:
+    source = trace("source", a)?
+    dest = trace("destination", b)?
+    rendered = with use(&source):
+        title(&dest)
+    drop(source)
+    drop(dest)
+    match rendered:
+        case Ok(text):
+            print(text)?
+        case Err(reason):
+            print(reason)?
+    drop(rendered)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    attempt(0, 0)?
+    attempt(1, 0)?
+    attempt(0, 1)?
+    attempt(0, 2)?
+    Ok(())
