@@ -45,11 +45,23 @@ fn decisions(source: &str, specialize: bool, bulk: bool) -> Vec<bool> {
 #[test]
 fn local_grouping_and_row_iteration_qualify_for_bulk_cleanup() {
     for (job, bulk) in [
-        (include_str!("jobs/group.plenty"), true),
-        (include_str!("jobs/rows.plenty"), true),
-        (include_str!("jobs/words.plenty"), true),
+        (
+            include_str!("../../../experiments/scoped-allocators/jobs/group.plenty"),
+            true,
+        ),
+        (
+            include_str!("../../../experiments/scoped-allocators/jobs/rows.plenty"),
+            true,
+        ),
+        (
+            include_str!("../../../experiments/scoped-allocators/jobs/words.plenty"),
+            true,
+        ),
         // B13: the JSON codec also builds a closure, outside the local proof.
-        (include_str!("jobs/parse.plenty"), false),
+        (
+            include_str!("../../../experiments/scoped-allocators/jobs/parse.plenty"),
+            false,
+        ),
     ] {
         let source = format!(
             r#"{job}
@@ -77,7 +89,7 @@ def main() -> Result[(), AllocError | OverflowError[i64]]:
         drop(job(samples)?)
     Ok(())
 "#,
-        include_str!("jobs/readings.plenty")
+        include_str!("../../../experiments/scoped-allocators/jobs/readings.plenty")
     );
     let external = r#"
 def main() -> Result[(), AllocError]:
@@ -116,7 +128,7 @@ def main() -> Result[(), AllocError]:
 
 #[test]
 fn helpers_growth_records_and_loop_exits_are_bulk_candidates() {
-    let source = include_str!("cases/scratch_bulk.arena");
+    let source = include_str!("../../../experiments/scoped-allocators/cases/scratch_bulk.arena");
     for specialize in [true, false] {
         assert_eq!(decisions(source, specialize, true), [true, true]);
         assert_eq!(decisions(source, specialize, false), [false, false]);
@@ -180,9 +192,9 @@ def main() -> Result[(), AllocError]:
 #[test]
 fn promotion_rebuilds_an_independent_result_on_either_exit() {
     for source in [
-        include_str!("cases/scratch_promote.arena"),
-        include_str!("cases/scratch_errors.arena"),
-        include_str!("cases/scratch_growth.arena"),
+        include_str!("../../../experiments/scoped-allocators/cases/scratch_promote.arena"),
+        include_str!("../../../experiments/scoped-allocators/cases/scratch_errors.arena"),
+        include_str!("../../../experiments/scoped-allocators/cases/scratch_growth.arena"),
         r#"
 def main() -> Result[(), IoError | AllocError]:
     names = with scratch(4096)?:
@@ -222,11 +234,11 @@ def main() -> Result[(), AllocError]:
 
 #[test]
 fn separate_scopes_decide_independently_and_unknown_sources_keep_drops() {
-    let mixed = include_str!("cases/scratch_cleanup.arena");
+    let mixed = include_str!("../../../experiments/scoped-allocators/cases/scratch_cleanup.arena");
     assert_eq!(decisions(mixed, true, true), [false; 4]);
     let local = mixed.replace("Box(other()?)?", "Box(42)?");
     assert_eq!(decisions(&local, true, true), [false, false, false, true]);
-    let observer = include_str!("cases/scratch_exits.arena");
+    let observer = include_str!("../../../experiments/scoped-allocators/cases/scratch_exits.arena");
     assert_eq!(decisions(observer, true, true), [false, false]);
 }
 

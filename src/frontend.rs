@@ -126,13 +126,18 @@ impl Program {
     /// Library modules and executable exports can receive owners not built
     /// by any emitted factory. Never infer their absence from this IR alone.
     pub(crate) fn check(&self) -> Result<()> {
+        self.check_with_cleanup(true)
+    }
+
+    fn check_with_cleanup(&self, bulk: bool) -> Result<()> {
         use crate::worker_check::CheckBoundary;
         let boundary = if self.require_main && self.exports.is_empty() {
             CheckBoundary::ClosedExecutable
         } else {
             CheckBoundary::OpenModule
         };
-        crate::op::check_module(&self.ops, boundary)
+        crate::op::check_module(&self.ops, boundary)?;
+        scoped_alloc::scratch::check_calls(&self.ops, bulk)
     }
 }
 
@@ -1022,7 +1027,6 @@ struct Local {
 /// Names the Plenty spelling of a Python builtin that Plenty deliberately
 /// omits; numeric helpers live in `std.math` (issue #573).
 fn unknown_function(name: &str) -> String {
-    #[cfg(feature = "scoped-alloc-spike")]
     match name {
         "$scoped.bad_promotion" => return "use `promote(value)?` only at a scratch exit".into(),
         "$scoped.bad_scratch" => {
@@ -1373,7 +1377,6 @@ struct Lower<'a> {
     /// the receiver's token and the integer type.
     accessors: Vec<(usize, Ty, crate::interval::Interval)>,
     contexts: Vec<contexts::Context>,
-    #[cfg(feature = "scoped-alloc-spike")]
     scratch_calls: Vec<(String, crate::ownership::Site)>,
     return_origin: Option<u8>,
     /// Source name of each slot, kept after the binding leaves scope so an
@@ -1857,7 +1860,6 @@ impl Lower<'_> {
         };
         let mut open = None;
         let allocation_error = literal == Some(FixedError::Collection);
-        #[cfg(feature = "scoped-alloc-spike")]
         let allocation_error = allocation_error
             || matches!(&value.kind, Expression::Call(name, _) if name == "$scoped.promote");
         let operand_context = expected.map(|ty| {
@@ -3687,13 +3689,6 @@ impl Lower<'_> {
             self.mark(at, ops);
             loans[0] = self.activate_receiver(loans[0], ops);
             loans
-        } else if matches!(sig.inputs.as_slice(), [_, (_, Ty::KeyView(_))]) {
-            let mut loans = self.call_arguments(&args[..1], &sig.inputs[..1], ops)?;
-            let expected = &sig.inputs[1].1;
-            let actual = self.stored_value(&args[1], Some(expected.clone()), ops)?;
-            self.same(Some(actual), Some(expected.clone()), &args[1].at)?;
-            loans.push(self.allocator_key_view_loan(name, &args[1], ops)?);
-            loans
         } else if let Some(kind) = extremum
             && let [(_, ty), _] = sig.inputs.as_slice()
             && ty.is_int()
@@ -4166,7 +4161,6 @@ impl Lower<'_> {
         };
         // Only the value's own operations: an exit guard also moves its
         // binding, to drop it before the join.
-        #[cfg(feature = "scoped-alloc-spike")]
         self.scratch_return(e, &ty, at)?;
         let marker = self.returning(at, &returned);
         let ty = self.join_returned_frame(ty, &mut returned);
@@ -5565,12 +5559,11 @@ impl<'a> Sources<'a> {
     }
 
     pub(crate) fn check_program(&self, program: &Program) -> Result<()> {
-        program.check()?;
         #[cfg(feature = "scoped-alloc-spike")]
         if let Self::Scoped { bulk, .. } = self {
-            scoped_alloc::scratch::check_calls(&program.ops, *bulk)?;
+            return program.check_with_cleanup(*bulk);
         }
-        Ok(())
+        program.check()
     }
 
     /// Everything that names this build apart from the files it imports, or
@@ -5704,22 +5697,7 @@ fn register_resolved(
     aliases: &TypeAliases,
     sigs: &mut functions::Functions,
 ) -> Result<Arc<FnSig>> {
-    register_with_body(
-        symbol,
-        f,
-        &f.body,
-        resolved,
-        aliases,
-        sigs,
-        SignatureContext::default(),
-    )
-}
-
-#[derive(Default)]
-struct SignatureContext<'a> {
-    parameter_order: Option<&'a [usize]>,
-    allocator_to_set: bool,
-    allocator_algebra: bool,
+    register_with_body(symbol, f, &f.body, resolved, aliases, sigs, None)
 }
 
 /// [`register_resolved`] reading whether `f` yields, and what reference it
@@ -5733,7 +5711,7 @@ fn register_with_body(
     resolved: Option<generics::Signature>,
     aliases: &TypeAliases,
     sigs: &mut functions::Functions,
-    context: SignatureContext<'_>,
+    parameter_order: Option<&[usize]>,
 ) -> Result<Arc<FnSig>> {
     if f.inputs.len() > 256 {
         return Err(f
@@ -5757,12 +5735,7 @@ fn register_with_body(
         Some(resolved) => resolved,
         None => protocols::signature(f, aliases)?,
     };
-    let allocator_to_set =
-        context.allocator_to_set && allocator_storage::to_set_signature(&types, &output);
-    if (types.iter().any(Ty::dictionary_view) || output.as_ref().is_some_and(Ty::dictionary_view))
-        && !allocator_to_set
-        && !(context.allocator_algebra && allocator_storage::algebra_signature(&types, &output))
-    {
+    if types.iter().any(Ty::dictionary_view) || output.as_ref().is_some_and(Ty::dictionary_view) {
         return Err(f.at.error("dictionary key views are local-only; user-function parameters, returns, and captures require an owned keys_snapshot(), into_keys(), or to_set()"));
     }
     let pipeline = |ty: &Ty| {
@@ -5820,8 +5793,7 @@ fn register_with_body(
             .enumerate()
             .filter(|(_, (_, ty))| references::returns_through(ty))
             .min_by_key(|(index, _)| {
-                context
-                    .parameter_order
+                parameter_order
                     .and_then(|order| order.get(*index))
                     .copied()
                     .unwrap_or(*index)
@@ -5855,9 +5827,6 @@ fn register_with_body(
         sigs.set_returned_fields(symbol, fields);
     }
     sigs.register(symbol, &sig);
-    if allocator_to_set {
-        sigs.allocator_to_set.insert(symbol);
-    }
     Ok(sig)
 }
 
@@ -6077,7 +6046,6 @@ fn lower_body(
                 connectives: HashSet::default(),
                 accessors: Vec::new(),
                 contexts: Vec::new(),
-                #[cfg(feature = "scoped-alloc-spike")]
                 scratch_calls: Vec::new(),
                 return_origin: if f.name.ends_with(".__init__")
                     && sig.inputs.first().is_some_and(
@@ -6355,7 +6323,6 @@ fn lower_body(
                 parameter_values,
                 required: lower.generics.requirement(symbol).cloned(),
                 display: lower.generics.display_names.get(&f.name).cloned(),
-                #[cfg(feature = "scoped-alloc-spike")]
                 scratch_calls: lower.scratch_calls,
             }),
             generator: yield_type,

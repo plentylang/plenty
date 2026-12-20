@@ -76,15 +76,114 @@ fn selection_checks_its_operand_even_without_an_allocation() {
 
 #[test]
 fn experimental_names_are_unavailable_even_inside_selection() {
-    for call in [
-        "scratch(64)",
-        "scratch_space(64)",
-        "promote(1)",
-        "bump(64)",
-        "trace(1, 0)",
-    ] {
+    for call in ["bump(64)", "trace(1, 0)"] {
         let source = format!("def main() -> ():\n    with system():\n        drop({call})\n");
         let error = plenty::check_source(&source).unwrap_err().to_string();
         assert!(error.contains("unknown function"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn selected_storage_keeps_concrete_task_channel_and_callback_types() {
+    assert_stdout(
+        r#"import std.alloc as alloc
+
+def identity(n: i64) -> i64:
+    n
+
+def main() -> ():
+    with use(alloc.budget(&alloc.system(), 65536).unwrap()):
+        with ThreadPoolExecutor(1, 1).unwrap() as pool:
+            jobs = [pool.submit(identity, 42).unwrap()].unwrap()
+            for job in jobs:
+                print(job.result().unwrap()).unwrap()
+        callbacks = [BoxedCallable(identity).unwrap()].unwrap()
+        print(callbacks[0](7)).unwrap()
+        sender, receiver = channel[i64](1).unwrap()
+        senders = [sender].unwrap()
+        drop(senders)
+        drop(receiver)
+    with use(alloc.budget(&alloc.system(), 0).unwrap()):
+        tx, rx = channel[i64](1).unwrap()
+        print([tx].is_err(), Box(rx).is_err()).unwrap()"#,
+        "42\n7\nTrue True\n",
+    );
+}
+
+#[test]
+fn selected_storage_does_not_hide_a_receiver_from_wait_checks() {
+    let source = r#"def produce(sender: Sender[i64]) -> ():
+    for n in range(10):
+        drop(sender.send(n))
+
+def main() -> ():
+    with use(current()):
+        sender, receiver = channel[i64](1).unwrap()
+        receivers = [receiver].unwrap()
+        with ThreadPoolExecutor(1, 1).unwrap() as pool:
+            future = pool.submit(produce, sender).unwrap()
+            drop(future.result())
+            drop(receivers)"#;
+    let error = plenty::check_source(source).unwrap_err().to_string();
+    assert!(error.contains("this result() waits for a job"), "{error}");
+    assert!(error.contains("receivers"), "{error}");
+}
+
+#[test]
+fn promotion_survives_workspace_reuse_and_helpers_keep_their_names() {
+    assert_stdout(
+        r#"def promote_result(x: i64) -> i64:
+    x
+
+def rebuild_result(x: i64) -> i64:
+    x
+
+def main() -> Result[(), IoError | AllocError]:
+    with scratch_space(4096)?:
+        kept = with scratch()?:
+            promote([("first " + "long batch")?]?)?
+        count = with scratch()?:
+            values = [("other " + "long batch")?]?
+            len(values)
+        print(kept, promote_result(rebuild_result(count)))?
+    Ok(())"#,
+        "[\"first long batch\"] 1\n",
+    );
+}
+
+#[test]
+fn scratch_runs_observable_cleanup_before_each_exit() {
+    let (steps, _) = include_str!("../experiments/scoped-allocators/cases/scratch_exits.arena")
+        .split_once("def main()")
+        .unwrap();
+    assert_stdout(
+        &format!(
+            r#"{steps}def main() -> ():
+    print(step(False, False).unwrap()).unwrap()
+    print(step(True, False).unwrap()).unwrap()
+    print(step(False, True).is_err()).unwrap()"#
+        ),
+        "local 3\n3\nlocal 3\n3\nlocal 3\nTrue\n",
+    );
+}
+
+#[test]
+fn scratch_checks_transitive_effects_and_outer_writes() {
+    for (body, reason) in [
+        ("send_work()", "scratch cannot isolate"),
+        ("outer = 2", "scratch cannot modify"),
+    ] {
+        let source = format!(
+            r#"def send_work() -> ():
+    drop(channel[i64](1))
+
+def main() -> Result[(), AllocError]:
+    mut outer = 1
+    with scratch(4096)?:
+        {body}
+    Ok(())"#
+        );
+        let error = plenty::check_source(&source).unwrap_err().to_string();
+        assert!(error.contains(reason), "{source}: {error}");
     }
 }

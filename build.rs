@@ -643,10 +643,6 @@ fn build_cached_runtime(out: &Path, vendor: &Path, application: bool) {
             return;
         }
     };
-    // The experiment adds a private operation to the embedded dispatcher.
-    // Keep the normal archive and the vendored dependency cache independent.
-    #[cfg(feature = "scoped-alloc-spike")]
-    let recipe = format!("{recipe}-scoped-alloc-spike");
     let key = match (runtime_vendor_cache::ArchiveInputs {
         recipe: &recipe,
         source: Path::new("plenty-runtime/src"),
@@ -709,7 +705,7 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool) {
         "--check-cfg",
         r#"cfg(pool_trial, values("transfer", "grow", "front", "adaptive", "full"))"#,
         "--check-cfg",
-        "cfg(feature, values(\"allocation-checks\", \"executable\", \"scoped-alloc-spike\"))",
+        "cfg(feature, values(\"allocation-checks\", \"executable\"))",
         "--check-cfg",
         "cfg(plenty_runtime_sqlite)",
         "--cfg",
@@ -735,8 +731,6 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool) {
     if application {
         rustc.args(["--cfg", "plenty_runtime_embedded"]);
     }
-    #[cfg(feature = "scoped-alloc-spike")]
-    rustc.args(["--cfg", "feature=\"scoped-alloc-spike\""]);
     if std::env::var_os("CARGO_FEATURE_RUNTIME_CHECKS").is_some() {
         rustc.args(["--cfg", "feature=\"allocation-checks\""]);
     }

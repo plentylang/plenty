@@ -709,10 +709,6 @@ pub class Allocator:
             case Err(error):
                 Err(BoxError[T].Allocation(content, error))
 
-    pub def into_values[K: KeyType, V](self, source: dict[K, V]) -> Result[list[V], AllocError]:
-        mut owned = source
-        __allocator_into_values[dict[K, V]](self._handle, &mut owned)
-
     pub def list[T](self, source: Generator[T]) -> Result[list[T], AllocError]:
         mut output = self.empty_list[T]()?
         for value in source:
@@ -728,9 +724,6 @@ pub class Allocator:
     pub def slice[T](self, source: &[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[list[T], AllocError]:
         __allocator_list_slice[T](self._handle, source, _slice_bound(start), _slice_bound(stop), step.get())
 
-    pub def slice_clist[T](self, source: &clist[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[clist[T], AllocError]:
-        __allocator_clist_slice[T](self._handle, source, _slice_bound(start), _slice_bound(stop), step.get())
-
     pub def bytes_with_capacity(self, capacity: i64) -> Result[Bytes, AllocError]:
         if capacity < 0:
             return Err(AllocError.CapacityOverflow)
@@ -740,137 +733,6 @@ pub class Allocator:
 
     pub def slice_bytes(self, source: &[u8], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[Bytes, AllocError]:
         __allocator_bytes_slice(self._handle, source, _slice_bound(start), _slice_bound(stop), step.get())
-
-    pub def lower_bytes(self, source: &[u8]) -> Result[Bytes, AllocError]:
-        mut result = self.slice_bytes(source)?
-        for at in range(len(source)):
-            byte = source[at]
-            if byte >= 65u8 and byte <= 90u8:
-                unchecked:
-                    result.set(at, byte + 32u8)
-        Ok(result)
-
-    pub def upper_bytes(self, source: &[u8]) -> Result[Bytes, AllocError]:
-        mut result = self.slice_bytes(source)?
-        for at in range(len(source)):
-            byte = source[at]
-            if byte >= 97u8 and byte <= 122u8:
-                unchecked:
-                    result.set(at, byte - 32u8)
-        Ok(result)
-
-    def _strip_bytes(self, source: &[u8], set: &[u8], left: bool, right: bool) -> Result[Bytes, AllocError]:
-        mut start = 0
-        mut stop = len(source)
-        mut trim = array[bool, 256].filled(False)
-        for byte in set:
-            trim[i64(*byte)] = True
-        if left:
-            while start < stop and trim[i64(source[start])]:
-                unchecked:
-                    start += 1
-        if right:
-            while stop > start:
-                last = unchecked:
-                    stop - 1
-                if not trim[i64(source[last])]:
-                    break
-                stop = last
-        self.slice_bytes(&source[start:stop])
-
-    pub def strip_bytes(self, source: &[u8], set: &[u8] = b" \t\n\r\x0b\x0c") -> Result[Bytes, AllocError]:
-        self._strip_bytes(source, set, True, True)
-
-    pub def lstrip_bytes(self, source: &[u8], set: &[u8] = b" \t\n\r\x0b\x0c") -> Result[Bytes, AllocError]:
-        self._strip_bytes(source, set, True, False)
-
-    pub def rstrip_bytes(self, source: &[u8], set: &[u8] = b" \t\n\r\x0b\x0c") -> Result[Bytes, AllocError]:
-        self._strip_bytes(source, set, False, True)
-
-    pub def replace_bytes(self, source: &[u8], old: &[u8], replacement: &[u8]) -> Result[Bytes, AllocError]:
-        # Grow the result through checked byte-buffer operations. Even an empty
-        # needle consumes a byte between insertions, so the loop always advances.
-        mut result = self.bytes_with_capacity(0)?
-        if len(old) == 0:
-            result.extend(replacement)?
-            for at in range(len(source)):
-                result.push(source[at])?
-                result.extend(replacement)?
-            return Ok(result)
-        mut at = 0
-        while at < len(source):
-            match (&source[at:]).find(old):
-                case Some(offset):
-                    mut stop = at
-                    unchecked:
-                        stop += offset
-                    result.extend(&source[at:stop])?
-                    result.extend(replacement)?
-                    unchecked:
-                        at = stop + len(old)
-                case Nothing:
-                    result.extend(&source[at:])?
-                    break
-        Ok(result)
-
-    pub def split_bytes(self, source: &[u8], separator: &[u8]) -> Result[list[Bytes], AllocError]:
-        if len(separator) == 0:
-            __trap("bytes.split: separator is empty")
-        mut fields = self.empty_list[Bytes]()?
-        mut start = 0
-        while start < len(source):
-            match (&source[start:]).find(separator):
-                case Some(offset):
-                    # The entire nonempty separator lies inside the remaining view.
-                    stop = unchecked:
-                        start + offset
-                    fields.append(self.slice_bytes(&source[start:stop])?)?
-                    unchecked:
-                        start = stop + len(separator)
-                case Nothing:
-                    break
-        # Explicit separators keep the final field, even when it's empty.
-        fields.append(self.slice_bytes(&source[start:])?)?
-        Ok(fields)
-
-    pub def split_whitespace_bytes(self, source: &[u8]) -> Result[list[Bytes], AllocError]:
-        mut fields = self.empty_list[Bytes]()?
-        mut start = 0
-        for at in range(len(source)):
-            byte = source[at]
-            if byte == 0x20u8 or (byte >= 0x09u8 and byte <= 0x0du8):
-                if start < at:
-                    fields.append(self.slice_bytes(&source[start:at])?)?
-                start = at + 1
-        if start < len(source):
-            fields.append(self.slice_bytes(&source[start:])?)?
-        Ok(fields)
-
-    pub def join_bytes[T](self, separator: &[u8], parts: &[T]) -> Result[Bytes, AllocError]:
-        mut size = 0
-        mut first = True
-        # Preflight every addition before allocating the result. The same checked
-        # bound also covers multiplication by the number of separators.
-        for part in parts:
-            if not first:
-                unchecked:
-                    if len(separator) > i64.MAX - size:
-                        return Err(AllocError.CapacityOverflow)
-                    size += len(separator)
-            first = False
-            part_size = _byte_view_len(part)
-            unchecked:
-                if part_size > i64.MAX - size:
-                    return Err(AllocError.CapacityOverflow)
-                size += part_size
-        mut result = self.bytes_with_capacity(size)?
-        first = True
-        for part in parts:
-            if not first:
-                result.extend(separator)?
-            first = False
-            result.extend(part)?
-        Ok(result)
 
     pub def decode_text(self, source: &[u8]) -> Result[str, BytesError]:
         if __bytes_run(source, 1u8) != len(source):
@@ -894,53 +756,11 @@ pub class Allocator:
     pub def join_text(self, separator: &strview, parts: &[str]) -> Result[str, AllocError]:
         __allocator_text_join(self._handle, separator, parts)
 
-    pub def removeprefix_text(self, source: &strview, prefix: &strview) -> Result[str, AllocError]:
-        if source.startswith(prefix):
-            return self.slice_text(source, start=len(prefix))
-        self.slice_text(source)
-
-    pub def removesuffix_text(self, source: &strview, suffix: &strview) -> Result[str, AllocError]:
-        if suffix.byte_len() != 0 and source.endswith(suffix):
-            # A matching nonempty suffix has a positive, representable scalar count.
-            stop = unchecked:
-                -len(suffix)
-            return self.slice_text(source, stop=stop)
-        self.slice_text(source)
-
-    def _split_text_whitespace(self, source: &strview) -> Result[list[str], AllocError]:
-        __allocator_text_split_whitespace(self._handle, source)
-
-    pub def split_text(self, source: &strview, separator: &strview) -> Result[list[str], AllocError]:
-        if separator.byte_len() == 0:
-            __trap("string split requires a nonempty separator")
-        __allocator_text_split(self._handle, source, separator)
-
-    pub def splitlines_text(self, source: &strview, keepends: bool = False) -> Result[list[str], AllocError]:
-        __allocator_text_splitlines(self._handle, source, keepends)
-
     pub def quote_text(self, source: &strview) -> Result[str, AllocError]:
         __allocator_text_quote(self._handle, source)
 
-    pub def lower_text(self, source: &strview) -> Result[str, AllocError]:
-        __allocator_text_case(self._handle, source, False)
-
-    pub def upper_text(self, source: &strview) -> Result[str, AllocError]:
-        __allocator_text_case(self._handle, source, True)
-
-    pub def strip_text(self, source: &strview) -> Result[str, AllocError]:
-        __allocator_text_strip(self._handle, source, 3)
-
-    pub def lstrip_text(self, source: &strview) -> Result[str, AllocError]:
-        __allocator_text_strip(self._handle, source, 1)
-
-    pub def rstrip_text(self, source: &strview) -> Result[str, AllocError]:
-        __allocator_text_strip(self._handle, source, 2)
-
     pub def replace_text(self, source: &strview, old: &strview, new: &strview) -> Result[str, AllocError]:
         __allocator_text_replace(self._handle, source, old, new)
-
-    pub def repeat_text(self, source: &strview, count: i64) -> Result[str, AllocError]:
-        __allocator_text_repeat(self._handle, source, count)
 
     pub def concat_text(self, left: &strview, right: &strview) -> Result[str, AllocError]:
         __allocator_text_concat(self._handle, left, right)
@@ -948,62 +768,12 @@ pub class Allocator:
     pub def slice_text(self, source: &strview, start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[str, AllocError]:
         __allocator_text_slice(self._handle, source, _slice_bound(start), _slice_bound(stop), step.get())
 
-    pub def copy_view[T](self, source: &[T]) -> Result[list[T], AllocError]:
-        mut output = self.list_with_capacity[T](len(source))?
-        for element in source:
-            output.append(self.copy(element)?)?
-        Ok(output)
-
-    pub def share_view[T](self, source: &[Shared[T]]) -> Result[list[Shared[T]], AllocError]:
-        mut output = self.list_with_capacity[Shared[T]](len(source))?
-        for handle in source:
-            output.append(handle.share())?
-        Ok(output)
-
-    pub def fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]:
-        Ok(FixedList[T](__allocator_list[T](self._handle, capacity)?, capacity))
-
-    pub def fixed_set[T: KeyType](self, capacity: i64) -> Result[FixedSet[T], AllocError]:
-        Ok(FixedSet[T](__allocator_dict_set[set[T]](self._handle, capacity)?, capacity))
-
-    pub def fixed_dict[K: KeyType, V](self, capacity: i64) -> Result[FixedDict[K, V], AllocError]:
-        Ok(FixedDict[K, V](__allocator_dict_set[dict[K, V]](self._handle, capacity)?, capacity))
-
-    pub def fixed_bytes(self, capacity: i64) -> Result[FixedBytes, AllocError]:
-        Ok(FixedBytes(self.bytes_with_capacity(capacity)?, capacity))
-
     pub def empty_list[T](self) -> Result[list[T], AllocError]:
         __allocator_list[T](self._handle, 0)
 
     pub def list_with_capacity[T](self, capacity: i64) -> Result[list[T], AllocError]:
         __allocator_list[T](self._handle, capacity)
 
-    pub def empty_dict[K: KeyType, V](self) -> Result[dict[K, V], AllocError]:
-        __allocator_dict_set[dict[K, V]](self._handle, 0)
-
-    pub def dict_with_capacity[K: KeyType, V](self, capacity: i64) -> Result[dict[K, V], AllocError]:
-        __allocator_dict_set[dict[K, V]](self._handle, capacity)
-
-    pub def empty_set[T: KeyType](self) -> Result[set[T], AllocError]:
-        __allocator_dict_set[set[T]](self._handle, 0)
-
-    pub def set_with_capacity[T: KeyType](self, capacity: i64) -> Result[set[T], AllocError]:
-        __allocator_dict_set[set[T]](self._handle, capacity)
-
-    pub def to_set[K: KeyType](self, view: KeyView[K]) -> Result[set[K], AllocError]:
-        __allocator_key_view_to_set[set[K]](self._handle, view)
-
-    pub def union[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]:
-        __allocator_set_union[set[K]](self._handle, left, right)
-
-    pub def intersection[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]:
-        __allocator_set_intersection[set[K]](self._handle, left, right)
-
-    pub def difference[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]:
-        __allocator_set_difference[set[K]](self._handle, left, right)
-
-    pub def symmetric_difference[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]:
-        __allocator_set_symmetric_difference[set[K]](self._handle, left, right)
 
 pub def system() -> Allocator:
     Allocator(__allocator_system())

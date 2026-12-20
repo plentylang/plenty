@@ -30,7 +30,6 @@ pub(super) fn canonical_bool(
 }
 
 impl Lowerer<'_, '_> {
-    #[cfg(feature = "scoped-alloc-spike")]
     fn scratch_args(&mut self, args: &mut Vec<cranelift_codegen::ir::Value>, bulk: bool) {
         // Only the size-less form takes a private workspace. Keep this
         // bit separate from user-supplied sizes, including negative ones.
@@ -55,7 +54,6 @@ impl Lowerer<'_, '_> {
         }
         args.reverse();
         let value = match intrinsic {
-            #[cfg(feature = "scoped-alloc-spike")]
             Intrinsic::Scratch { bulk, .. } => {
                 let approved = bulk.get().copied().unwrap_or(false);
                 self.scratch_args(&mut args, approved);
@@ -94,7 +92,6 @@ impl Lowerer<'_, '_> {
                     // temporary. Relocate the result below using normal inline moves.
                     args.push(self.inline_storage(sig.outputs[0].inline_bytes()));
                 }
-                #[cfg(feature = "scoped-alloc-spike")]
                 if *opcode == crate::collection_opcodes::ALLOCATOR_SCRATCH {
                     self.scratch_args(&mut args, false);
                 }

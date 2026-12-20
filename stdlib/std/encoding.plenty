@@ -34,14 +34,11 @@ pub class Encoding:
     pub def encode(self, source: &[u8]) -> Result[Bytes, EncodingError]:
         self.encode_in(&Ordinary(), source)
 
-    pub def encode_in[A](self, storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    def encode_in[A](self, storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
         encode_radix(storage, source, &self._symbols, self._bits, self._padding)
 
     pub def decode(self, source: &[u8]) -> Result[Bytes, EncodingError]:
-        self.decode_in(&Ordinary(), source)
-
-    pub def decode_in[A](self, storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-        decode_radix(storage, source, &self._values, 0, self._bits, self._padding)
+        decode_radix(&Ordinary(), source, &self._values, 0, self._bits, self._padding)
 
     pub def text(self, source: &[u8]) -> Result[str, EncodingError]:
         self.text_in(&Ordinary(), source)
@@ -51,11 +48,8 @@ pub class Encoding:
         lifted(storage.decode_text(&encoded))
 
     pub def from_text(self, text: &strview) -> Result[Bytes, EncodingError]:
-        self.from_text_in(&Ordinary(), text)
-
-    pub def from_text_in[A](self, storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
         source = text.as_bytes()
-        self.decode_in(storage, source)
+        self.decode(source)
 
 pub def custom(symbols: &strview, padding: Option[u8] = Some(61u8)) -> Result[Encoding, EncodingError]:
     custom_in(&Ordinary(), symbols, padding)
@@ -94,14 +88,11 @@ pub def custom_in[A](storage: &A, symbols: &strview, padding: Option[u8] = Some(
 pub def base32_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
     base32_encode_in(&Ordinary(), source)
 
-pub def base32_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+def base32_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
     encode_radix(storage, source, b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 5, 61)
 
 pub def base32_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    base32_decode_in(&Ordinary(), source)
-
-pub def base32_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode_radix(storage, source, b"", 1, 5, 61)
+    decode_radix(&Ordinary(), source, b"", 1, 5, 61)
 
 pub def base32_text(source: &[u8]) -> Result[str, EncodingError]:
     base32_text_in(&Ordinary(), source)
@@ -111,23 +102,17 @@ pub def base32_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingErr
     lifted(storage.decode_text(&encoded))
 
 pub def base32_from_text(text: &strview) -> Result[Bytes, EncodingError]:
-    base32_from_text_in(&Ordinary(), text)
-
-pub def base32_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    base32_decode_in(storage, source)
+    base32_decode(source)
 
 pub def base32hex_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
     base32hex_encode_in(&Ordinary(), source)
 
-pub def base32hex_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+def base32hex_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
     encode_radix(storage, source, b"0123456789ABCDEFGHIJKLMNOPQRSTUV", 5, 61)
 
 pub def base32hex_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    base32hex_decode_in(&Ordinary(), source)
-
-pub def base32hex_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode_radix(storage, source, b"", 2, 5, 61)
+    decode_radix(&Ordinary(), source, b"", 2, 5, 61)
 
 pub def base32hex_text(source: &[u8]) -> Result[str, EncodingError]:
     base32hex_text_in(&Ordinary(), source)
@@ -137,11 +122,8 @@ pub def base32hex_text_in[A](storage: &A, source: &[u8]) -> Result[str, Encoding
     lifted(storage.decode_text(&encoded))
 
 pub def base32hex_from_text(text: &strview) -> Result[Bytes, EncodingError]:
-    base32hex_from_text_in(&Ordinary(), text)
-
-pub def base32hex_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    base32hex_decode_in(storage, source)
+    base32hex_decode(source)
 
 # MIME's 76-column layout, CRLF between lines, no final line terminator.
 pub def base64mime_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
@@ -497,7 +479,7 @@ class Ordinary:
 pub def hex_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
     hex_encode_in(&Ordinary(), source)
 
-pub def hex_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+def hex_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
     mut encoded = storage.bytes_with_capacity(hex_capacity(len(source))?).map_error(EncodingError.Allocation)?
     for index in range(len(source)):
         value = i64(source[index])
@@ -507,14 +489,11 @@ pub def hex_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingEr
 
 # Accepts either digit case; the length must be even.
 pub def hex_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    hex_decode_in(&Ordinary(), source)
-
-pub def hex_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
     # Even length bounds pair * 2 + 1; decoded nibbles are checked before combining.
     unchecked:
         if len(source) % 2 != 0:
             return Err(EncodingError.InvalidLength)
-        mut decoded = storage.bytes_with_capacity(len(source) // 2).map_error(EncodingError.Allocation)?
+        mut decoded = std.bytes.with_capacity(len(source) // 2).map_error(EncodingError.Allocation)?
         for pair in range(len(source) // 2):
             index = pair * 2
             high = hex_value(i64(source[index]))
@@ -534,23 +513,20 @@ pub def hex_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]
     lifted(storage.decode_text(&encoded))
 
 pub def hex_from_text(text: &strview) -> Result[Bytes, EncodingError]:
-    hex_from_text_in(&Ordinary(), text)
-
-pub def hex_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    hex_decode_in(storage, source)
+    hex_decode(source)
 
 # RFC 4648 section 4: `+` and `/`, always padded with `=` to a multiple of four.
 pub def base64_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
     base64_encode_in(&Ordinary(), source)
 
-pub def base64_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+def base64_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
     encode64(storage, source, False)
 
 pub def base64_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
     base64_decode_in(&Ordinary(), source)
 
-pub def base64_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+def base64_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
     decode64(storage, source, False)
 
 pub def base64_text(source: &[u8]) -> Result[str, EncodingError]:
@@ -561,24 +537,18 @@ pub def base64_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingErr
     lifted(storage.decode_text(&encoded))
 
 pub def base64_from_text(text: &strview) -> Result[Bytes, EncodingError]:
-    base64_from_text_in(&Ordinary(), text)
-
-pub def base64_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    base64_decode_in(storage, source)
+    base64_decode(source)
 
 # RFC 4648 section 5: `-` and `_`, never padded.
 pub def base64url_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
     base64url_encode_in(&Ordinary(), source)
 
-pub def base64url_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+def base64url_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
     encode64(storage, source, True)
 
 pub def base64url_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    base64url_decode_in(&Ordinary(), source)
-
-pub def base64url_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode64(storage, source, True)
+    decode64(&Ordinary(), source, True)
 
 pub def base64url_text(source: &[u8]) -> Result[str, EncodingError]:
     base64url_text_in(&Ordinary(), source)
@@ -588,11 +558,8 @@ pub def base64url_text_in[A](storage: &A, source: &[u8]) -> Result[str, Encoding
     lifted(storage.decode_text(&encoded))
 
 pub def base64url_from_text(text: &strview) -> Result[Bytes, EncodingError]:
-    base64url_from_text_in(&Ordinary(), text)
-
-pub def base64url_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    base64url_decode_in(storage, source)
+    base64url_decode(source)
 
 # `pack_` overwrites existing bytes and never grows the buffer; `append_`
 # grows it by exactly the width, or not at all.

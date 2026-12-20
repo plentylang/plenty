@@ -22,11 +22,9 @@ pub const ALLOCATOR_SET_DIFFERENCE: i64 = 662;
 pub const ALLOCATOR_SET_SYMMETRIC_DIFFERENCE: i64 = 663;
 pub const ALLOCATOR_COPY: i64 = 664;
 /// Same arguments and result as ALLOCATOR_COPY. Rebuild shared text too.
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_PROMOTE: i64 = 699;
 
 pub const fn allocator_copy(op: i64) -> bool {
-    #[cfg(feature = "scoped-alloc-spike")]
     if op == ALLOCATOR_PROMOTE {
         return true;
     }
@@ -79,7 +77,6 @@ pub const ALLOCATOR_PATH_COMPONENTS: i64 = 2705;
 pub const ALLOCATOR_PATH_DISPLAY: i64 = 2706;
 pub const ALLOCATOR_CLIST_NEW: i64 = 2707;
 /// Private scratch owner. Only the isolated block lowering emits this.
-#[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_SCRATCH: i64 = 2708;
 /// Two string words, as distinct from the ranges in ALLOCATOR_TEXT_CONCAT.
 pub const ALLOCATOR_STRING_PAIR: i64 = 2709;

@@ -44,10 +44,14 @@ class Key:
     id: i64
 
 def check[K: KeyType](out: &alloc.Allocator, left: &set[K], right: &set[K], a: K, b: K, c: K) -> Result[(), AllocError | IoError]:
-    u = out.union(left, right)?
-    i = out.intersection[K](left, right)?
-    d = out.difference(left, right)?
-    s = out.symmetric_difference[K](left, right)?
+    u = with use(out):
+        left.union(right)?
+    i = with use(out):
+        left.intersection(right)?
+    d = with use(out):
+        left.difference(right)?
+    s = with use(out):
+        left.symmetric_difference(right)?
     print(a in u, b in u, c in u, a in i, b in i, c in i)?
     print(a in d, b in d, c in d, a in s, b in s, c in s)?
     drop(u)
@@ -81,21 +85,24 @@ class Key:
 
 def source(name: str, id: i64) -> Result[set[Key], AllocError]:
     owner = budget(name, 5)
-    mut keys = owner.set_with_capacity[Key](2)?
+    mut keys = with use(&owner):
+        set[Key].with_capacity(2)?
     keys.add(Key(id, ("not a static " + "string")?))?
     keys.add(Key(0, "common"))?
     Ok(keys)
 
 def work(out: alloc.Allocator, left: set[Key], right: set[Key]) -> Result[set[Key], AllocError | IoError]:
     partial = budget("partial", 3, AllocError.CapacityOverflow)
-    match partial.union(&left, &right):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
-            print("unexpected success")?
+    with use(&partial):
+        match left.union(&right):
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
+                print("unexpected success")?
     drop(partial)
-    keys = out.union[Key](&left, &right)?
+    keys = with use(&out):
+        left.union(&right)?
     probe = Key(0, "common")
     print(len(left), probe in left, len(right), probe in right)?
     drop(left)
@@ -134,11 +141,12 @@ def main() -> Result[(), AllocError | IoError]:
     out = budget("mask", 0)
     a = {{Flag.A, Flag.B}}?
     b = {{Flag.B}}?
-    match out.difference(&a, &b):
-        case Err(error):
-            print(error)?
-        case Ok(value):
-            drop(value)
+    with use(&out):
+        match a.difference(&b):
+            case Err(error):
+                print(error)?
+            case Ok(value):
+                drop(value)
     print(len(a), Flag.A in a, len(b), Flag.B in b)?
     Ok(())
 "#
@@ -167,7 +175,8 @@ class Key:
     value: Leaf
 
 def combine[K: KeyType](out: &alloc.Allocator, a: &set[K]) -> Result[set[K], AllocError]:
-    out.{method}(a, a)
+    with use(out):
+        a.{method}(a)
 
 def main() -> ():
     out = alloc.system()
@@ -183,7 +192,7 @@ def main() -> ():
             "def main() -> ():\n    drop(__allocator_set_{method}[set[i64]](0, 0, 0))\n"
         ));
         assert!(
-            error.contains("reserved for the standard library"),
+            error.contains("is not a generic function"),
             "{method}: {error}"
         );
     }
@@ -192,26 +201,14 @@ def main() -> ():
 #[test]
 fn selected_set_algebra_requires_matching_legal_sets() {
     for (call, diagnostic) in [
-        ("out.union(&a, &b)", "conflicting types for `K`"),
+        ("a.union(&b)", "i64"),
         (
-            "out.intersection[str](&a, &b)",
-            "expected &set[str], got &set[i64]",
+            "b.symmetric_difference(d.keys())",
+            "key view operations require",
         ),
-        (
-            "out.symmetric_difference(&b, d.keys())",
-            "conflicting types for `K`",
-        ),
-        ("out.union(d.keys(), &b)", "conflicting types for `K`"),
-        (
-            "out.difference[str](d.keys(), &b)",
-            "expected KeyView[str], got KeyView[i64]",
-        ),
-        ("out.intersection(d.keys(), &d.keys())", "&KeyView"),
-        ("out.union(d.keys(), d.values())", "ValueView"),
-        (
-            "out.difference[Hidden](&a, &a)",
-            "field channel: Sender[i64] is not a supported key type",
-        ),
+        ("d.keys().union(&b)", "key view operations require"),
+        ("d.keys().union(d.values())", "key view operations require"),
+        ("set[Hidden]()", "Sender[i64]"),
     ] {
         let error = check_error(&format!(
             r#"import std.alloc as alloc
@@ -222,7 +219,8 @@ def main() -> ():
     a = set[i64]().unwrap()
     b = set[str]().unwrap()
     d = dict[i64, str]().unwrap()
-    drop({call})
+    with use(&out):
+        drop({call})
 "#
         ));
         assert!(error.contains(diagnostic), "{call}: {error}");
@@ -233,7 +231,7 @@ def main() -> ():
 fn selected_set_algebra_excludes_actors_even_in_unused_bodies() {
     for method in METHODS {
         let error = check_error(&format!(
-            "import std.alloc as alloc\nimport std.actor as actors\ndef unused(out: &alloc.Allocator, a: &set[str]) -> ():\n    drop(out.{method}(a, a))\ndef main() -> ():\n    drop(actors.heaps_live())\n"
+            "import std.alloc as alloc\nimport std.actor as actors\ndef unused(out: &alloc.Allocator, a: &set[str]) -> ():\n    with use(out):\n        drop(a.{method}(a))\ndef main() -> ():\n    drop(actors.heaps_live())\n"
         ));
         assert!(
             error.contains("retained allocator use cannot be combined"),
@@ -249,7 +247,8 @@ fn worker_algebra_borrows_both_sources_for_the_task_scope() {
             r#"import std.alloc as alloc
 
 def work(out: &alloc.Allocator, left: &set[i64], right: &set[i64]) -> Result[set[i64], AllocError]:
-    out.intersection(left, right)
+    with use(out):
+        left.intersection(right)
 
 def main() -> ():
     out = alloc.system()
@@ -284,7 +283,8 @@ fn mixed_algebra_membership_and_argument_order() {
             ("&a", "right.keys()"),
             ("left.keys()", "right.keys()"),
         ] {
-            calls += &format!("    show(out.{method}({left}, {right})?)?\n");
+            let left = left.trim_start_matches('&');
+            calls += &format!("        show({left}.{method}({right})?)?\n");
             expected += members;
             expected += "\n";
         }
@@ -307,8 +307,9 @@ def main() -> Result[(), AllocError | IoError]:
     left = {{1: Player(11), 2: Player(22)}}?
     right = {{2: "yes", 3: "no"}}?
     view = left.keys()
-{calls}    show(out.difference[i64](right=view, left=&b)?)?
-    show(out.difference(right=&b, left=view)?)?
+    with use(&out):
+{calls}        show(b.difference(view)?)?
+        show(view.difference(&b)?)?
     print(len(view), left[1].score)?
     Ok(())
 "#
@@ -318,7 +319,7 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
-fn reversed_keyword_difference_keeps_temporary_dictionaries_alive() {
+fn difference_preserves_source_evaluation_and_cleanup_order() {
     let stdout = crate::test_support::run_stdout(
         r#"import std.alloc as alloc
 class Payload:
@@ -336,10 +337,16 @@ def show(keys: &set[i64]) -> Result[(), IoError]:
 
 def main() -> Result[(), AllocError | IoError]:
     out = alloc.system()
-    show(out.difference(right=source("right", 3)?.keys(), left=source("left", 1)?.keys())?)?
+    right = source("right", 3)?
+    left = source("left", 1)?
+    with use(&out):
+        show(left.keys().difference(right.keys())?)?
+    drop(left)
+    drop(right)
     data = {1: "one"}?
     view = data.keys()
-    result = out.difference(view, data.keys())?
+    result = with use(&out):
+        view.difference(data.keys())?
     print(len(result), 1 in view, data[1])?
     Ok(())
 "#,
@@ -377,14 +384,16 @@ def main() -> Result[(), AllocError | IoError]:
     mut replied = {{Key(2, "other")}}?
     partial = budget("partial", 3, AllocError.CapacityOverflow)
     view = invited.keys()
-    match partial.difference(view, &replied):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    with use(&partial):
+        match view.difference(&replied):
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     drop(partial)
     out = budget("out", 5)
-    mut result = out.difference[Key](view, &replied)?
+    mut result = with use(&out):
+        view.difference(&replied)?
     print(len(view), len(replied))?
     invited.clear()
     replied.clear()
@@ -411,7 +420,8 @@ class Key:
     leaf: Leaf
 
 def work[K: KeyType](out: &alloc.Allocator, left: &dict[K, i64], right: &set[K]) -> Result[set[K], AllocError]:
-    out.difference(left.keys(), right)
+    with use(out):
+        left.keys().difference(right)
 
 def main() -> ():
     out = alloc.system()
@@ -437,7 +447,8 @@ def clear(items: &mut dict[i64, bool]) -> set[i64]:
 def main() -> ():
     out = alloc.system()
     mut data = {1: True}.unwrap()
-    drop(out.union(data.keys(), clear(&mut data)))
+    with use(&out):
+        drop(data.keys().union(clear(&mut data)))
 "#,
     );
     assert!(
@@ -476,9 +487,9 @@ def main() -> ():
 #[test]
 fn worker_cannot_capture_or_receive_algebra_view() {
     for (job, diagnostic) in [
-        ("out.union, view, &keys", "takes no additional arguments"),
+        ("view.union, &keys", "takes no additional arguments"),
         (
-            "def [&out, &view, &keys]() -> Result[set[i64], AllocError]: out.union(view, &keys)",
+            "def [&out, &view, &keys]() -> Result[set[i64], AllocError]: view.union(&keys)",
             "cannot be captured",
         ),
     ] {
@@ -510,7 +521,8 @@ class Payload:
         pass
 
 def work[K: KeyType](out: &alloc.Allocator, data: &dict[K, Payload], keys: &set[K]) -> Result[set[K], AllocError]:
-    out.intersection(data.keys(), keys)
+    with use(out):
+        data.keys().intersection(keys)
 
 def worker(out: &alloc.Allocator, data: &dict[Flag, Payload], keys: &set[Flag]) -> Result[set[Flag], AllocError]:
     work(out, data, keys)

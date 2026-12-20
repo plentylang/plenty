@@ -45,11 +45,6 @@ pub(super) struct FunctionTable {
     entries: Vec<Entry>,
     /// Few functions return borrowed fields, so these stay out of `entries`.
     returned_fields: HashMap<Symbol, Vec<usize>>,
-    /// Only concrete instances of the loader-authenticated std.alloc conversion.
-    pub(super) allocator_to_set: HashSet<Symbol>,
-    /// Named/default forwarding wrappers whose callers have already checked
-    /// visibility of every slice_clist row field in their own module.
-    pub(super) clist_slice_wrappers: HashSet<Symbol>,
     /// Named/default adapters that keep the arithmetic method's Result ABI.
     pub(super) arithmetic_wrappers: HashSet<Symbol>,
     /// Declared functions, counted for generated names.

@@ -269,7 +269,6 @@ impl DerefMut for Selected {
 }
 impl Drop for Selected {
     fn drop(&mut self) {
-        #[cfg(feature = "scoped-alloc-spike")]
         if self.allocator.bulk() {
             // Neither the ranges nor the borrowed growth handle owns a share.
             return;

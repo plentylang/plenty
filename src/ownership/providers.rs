@@ -351,7 +351,8 @@ def register_owner() -> ():
     drop(alloc.allocator(&root, Holding(clist[Row]())))
 def produce() -> ():
     rows = clist[Row]()
-    drop(alloc.system().slice_clist(&rows))
+    with use(alloc.system()):
+        drop(rows[:])
 def main() -> ():
     pass
 "#;

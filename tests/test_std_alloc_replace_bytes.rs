@@ -12,19 +12,22 @@ def main() -> Result[(), AllocError | IoError]:
     mut src = binary.from_bytes(b"a\xff")?
     for blocks in range(2):
         out = budget("fail", blocks, AllocError.CapacityOverflow)
-        match out.replace_bytes(&src, b"a", b"X"):
-            case Err(error):
-                print(error)?
-            case Ok(unexpected):
-                drop(unexpected)
+        with use(&out):
+            match binary.replace(&src, b"a", b"X"):
+                case Err(error):
+                    print(error)?
+                case Ok(unexpected):
+                    drop(unexpected)
     print(src)?
     out = alloc.system()
-    print(out.replace_bytes(b"aaaaa", b"aa", b"Z")?, out.replace_bytes(b"ab", b"", b"-")?, out.replace_bytes(b"", b"", b"x")?)?
-    copy = out.replace_bytes(&src, b"no", b"")?
+    copy = with use(&out):
+        print(binary.replace(b"aaaaa", b"aa", b"Z")?, binary.replace(b"ab", b"", b"-")?, binary.replace(b"", b"", b"x")?)?
+        binary.replace(&src, b"no", b"")?
     src.clear()
     print(copy)?
     policy = budget("empty", 1)
-    mut empty = policy.replace_bytes(b"a", b"a", b"")?
+    mut empty = with use(&policy):
+        binary.replace(b"a", b"a", b"")?
     drop(policy)
     print(empty.reserve(64).is_err())?
     drop(empty)
@@ -47,11 +50,12 @@ def main() -> Result[(), AllocError | IoError]:
     old = binary.from_bytes(b"a")?
     replacement = binary.from_bytes(b"12345678")?
     out = budget("partial", 2, AllocError.CapacityOverflow)
-    match out.replace_bytes(&src, &old, &replacement):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    with use(&out):
+        match binary.replace(&src, &old, &replacement):
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     drop(out)
     print(src, old, replacement)?
     Ok(())
@@ -65,7 +69,8 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn selected_result_uses_no_system_buffer() {
     assert_stdout(
-        r#"import std.alloc as alloc
+        r#"import std.bytes as binary
+import std.alloc as alloc
 
 pub class Preallocated:
     blocks: list[alloc.ByteBlock]
@@ -81,14 +86,17 @@ def main() -> Result[(), AllocError | IoError]:
     for i in range(20):
         blocks.append(root.block(&layout)?)?
     out = alloc.allocator(&root, Preallocated(blocks)).unwrap()
-    parts = root.split_bytes(b"a|\xff", b"|")?
+    parts = with use(&root):
+        binary.split(b"a|\xff", b"|")?
     frame = b"<a::b::c>"
     needle = b"!::?"
     repl = b"[\xff]"
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
-    result = out.replace_bytes(&parts[1], b"", b"+")
-    sliced = out.replace_bytes(&frame[1:-1], &needle[1:3], &repl[1:2])
+    result = with use(&out):
+        binary.replace(&parts[1], b"", b"+")
+    sliced = with use(&out):
+        binary.replace(&frame[1:-1], &needle[1:3], &repl[1:2])
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
     print(result?, sliced?)?

@@ -5,8 +5,9 @@ sharing ordinary Plenty code? The [proposal](../../book/src/proposals/scoped-all
 separates choosing a default from reclaiming a scratch arena. The
 [evidence](../../book/src/proposals/scoped-allocators/evidence.md) records
 the supported cases, conservative rejections and measured costs. The regular compiler supports
-`use`, `system` and `current`. The developer driver adds scratch,
-promotion and example providers.
+`use`, `system`, `current`, `scratch`, `scratch_space` and `promote`.
+The developer driver adds example providers and permits comparisons
+with individual cleanup.
 
 ## Try both guarantees
 
@@ -197,7 +198,8 @@ but the provider gets no requests and the refusal check fails.
 ### Test a smaller public API
 
 Run the [migration trials](../../book/src/proposals/scoped-allocators/migration.md)
-from a checkout containing commit `ba18fdb44`. Allow space for a separate
+from revision `1d50aea02`, before the APIs and their frontend rules
+were removed. The historical comparison scripts require both sets of calls. Allow space for a separate
 release build under `$CARGO_TARGET_DIR/scoped-alloc-removal`.
 
 ```sh
@@ -313,7 +315,7 @@ python3 -B experiments/scoped-allocators/removal.py --time-report 4 --regular
   `sqlite_rows.arena` and `kv_storage.arena`. The selection tests also
   cover closures and suspended producers.
 - `with scratch(bytes)?` introduces a fresh owner before the body locals.
-  `scratch.rs` checks captures and exits on typed operations and examines
+  `src/frontend/scoped_alloc/scratch.rs` checks captures and exits on typed operations and examines
   reachable helpers for effects that could publish data. See
   `scratch_exits.arena` for cleanup order, `partial.arena` for repeated
   refusals and `scratch_nested.arena` for the parent of a promotion.
@@ -323,7 +325,7 @@ python3 -B experiments/scoped-allocators/removal.py --time-report 4 --regular
   promotes under a different selection and overwrites the scratch data.
   `scratch_budget.arena` keeps eight titles under a single byte limit.
   `scratch_growth.arena` retries the first append to an empty promoted list.
-- `bulk.rs` checks whether a scope and its helpers can build only local
+- `src/frontend/scoped_alloc/bulk.rs` checks whether a scope and its helpers can build only local
   data without observable destruction. A shared slice of plain values
   can supply inputs. Compare `jobs/readings.plenty` with the closure
   reached by `jobs/parse.plenty`, which keeps ordinary drops.

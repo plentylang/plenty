@@ -111,7 +111,6 @@ pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u1
     }
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 pub(crate) unsafe fn scratch(parent: u128, size: i64, flags: u128) -> u128 {
     // SAFETY: the compiler limits bulk to a closed, isolated scratch body.
     let parent = unsafe { borrow_handle(parent) };

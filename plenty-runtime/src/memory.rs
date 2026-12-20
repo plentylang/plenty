@@ -56,7 +56,6 @@ impl Header {
         _allocator: &crate::allocator::Allocator,
         destroy: unsafe extern "C" fn(*mut Header),
     ) -> Self {
-        #[cfg(feature = "scoped-alloc-spike")]
         if _allocator.bulk() {
             return Self {
                 refs: AtomicU64::new(u64::MAX),
@@ -330,7 +329,6 @@ pub(crate) fn selected_object<H, E, P>(
     count: usize,
 ) -> Result<(*mut H, Option<crate::allocator::Block>), AllocError> {
     let object = object_layout::<H, E>(count)?;
-    #[cfg(feature = "scoped-alloc-spike")]
     if let Some(range) = allocator.bulk_object(object) {
         return Ok((range?.as_ptr().cast(), None));
     }

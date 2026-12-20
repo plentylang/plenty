@@ -44,7 +44,6 @@ impl Callbacks {
                 }
                 if let Some(code) = crate::foreign::allocator_opcode(op) {
                     result.producers.insert(code);
-                    #[cfg(feature = "scoped-alloc-spike")]
                     if code == ALLOCATOR_PROMOTE {
                         // Promotion can produce selected text as well as every
                         // nested owner produced by an ordinary structural copy.

@@ -357,7 +357,6 @@ impl Lower<'_> {
             connectives: self.connectives.clone(),
             accessors: self.accessors.clone(),
             contexts: self.contexts.clone(),
-            #[cfg(feature = "scoped-alloc-spike")]
             scratch_calls: Vec::new(),
             return_origin: self.return_origin,
             slot_names: self.slot_names.clone(),

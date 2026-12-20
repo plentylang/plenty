@@ -83,7 +83,6 @@ pub(super) fn check_signature(f: &Function, inputs: &[(String, Ty)], output: &Ty
         let pointer = |ty: &Ty| matches!(ty, Ty::ForeignPtr(..));
         let scalar = |ty: &Ty| ty.is_numeric() || *ty == Ty::Bool || pointer(ty);
         let valid = match intrinsic.as_ref() {
-            #[cfg(feature = "scoped-alloc-spike")]
             Intrinsic::Scratch { .. } => false,
             Intrinsic::SlotPut
             | Intrinsic::SlotTake

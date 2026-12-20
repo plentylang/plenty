@@ -58,7 +58,6 @@ pub struct Origins {
     /// consumer. Worker diagnostics name it, since they run after lowering.
     pub display: Option<Arc<str>>,
     /// Direct calls made inside isolated scratch blocks, before optimization.
-    #[cfg(feature = "scoped-alloc-spike")]
     pub(crate) scratch_calls: Vec<(String, Site)>,
 }
 

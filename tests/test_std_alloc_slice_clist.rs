@@ -20,10 +20,12 @@ def main() -> Result[(), AllocError | IoError | RangeError]:
     rows.append(Row(False, 7i16, 8u64, 1.25f32)).unwrap()
     rows.append(Row(True, -2i16, 6u64, 2.5f32)).unwrap()
     k = -2
-    copy = out.slice_clist[Row](&rows, alloc.Unset.Unset, step=NonZero.try_from(k)?)?
+    copy = with use(&out):
+        rows[::NonZero.try_from(k)?]?
     print(copy[0].short, copy[-1].flag, copy[-1].wide, copy[-1].number)?
-    print(out.slice_clist(&rows, i64.MIN, i64.MAX)? == rows)?
-    empty = out.slice_clist(&rows, stop=-1, step=-1)?
+    empty = with use(&out):
+        print(rows[i64.MIN:i64.MAX]? == rows)?
+        rows[:-1:-1]?
     print(empty.len())?
     rows[0].short = 0i16
     print(copy[-1].short, rows[0].short)?
@@ -44,7 +46,8 @@ class Item:
 def make() -> Result[clist[Item], AllocError]:
     rows = clist[Item]()
     owner = budget("worker", 2, AllocError.CapacityOverflow)
-    owner.slice_clist(&rows)
+    with use(&owner):
+        rows[:]
 
 def work(values: clist[Item]) -> Result[i64, IoError | AllocError]:
     mut items = values
@@ -84,14 +87,16 @@ def main() -> Result[(), AllocError | IoError]:
     mut rows = clist[Row]()
     rows.append(Row(11)).unwrap()
     a = budget("source", 1)
-    source = a.slice_clist(&rows)?
+    source = with use(&a):
+        rows[:]?
     out = budget("output", 0)
-    match out.slice_clist(&source):
-        case Err(error):
-            print(error, source[0].value)?
-        case Ok(value):
-            drop(value)
-    print(out.slice_clist(&source, stop=0).is_err())?
+    with use(&out):
+        match source[:]:
+            case Err(error):
+                print(error, source[0].value)?
+            case Ok(value):
+                drop(value)
+        print(source[:0].is_err())?
     drop(source)
     Ok(())
 "#
@@ -110,7 +115,8 @@ pub class Row:
     private_value: i64
 pub def make(out: &alloc.Allocator) -> Result[clist[Row], AllocError]:
     rows = clist[Row]()
-    out.slice_clist(&rows, step=-1)
+    with use(out):
+        rows[::-1]
 "#,
     )
     .unwrap();
@@ -118,11 +124,15 @@ pub def make(out: &alloc.Allocator) -> Result[clist[Row], AllocError]:
     let source = "from model import make, Row\nimport std.alloc as alloc\ndef main() -> Result[(), AllocError]:\n    out = alloc.system()\n    rows = make(&out)?\n    STATEMENT\n    Ok(())\n";
     std::fs::write(&main, source.replace("STATEMENT", "drop(rows)")).unwrap();
     plenty::check_file(&main, None).unwrap();
-    for call in [
-        "out.slice_clist(&rows, step=-1)",
-        "out.slice_clist[Row](&rows, 0, 1, 1)",
-    ] {
-        std::fs::write(&main, source.replace("STATEMENT", &format!("drop({call})"))).unwrap();
+    for call in ["rows[::-1]", "rows[0:1:1]"] {
+        std::fs::write(
+            &main,
+            source.replace(
+                "STATEMENT",
+                &format!("with use(&out):\n        drop({call})"),
+            ),
+        )
+        .unwrap();
         let err = plenty::check_file(&main, None).unwrap_err().to_string();
         assert!(err.contains("private"), "{err}");
     }
@@ -130,7 +140,7 @@ pub def make(out: &alloc.Allocator) -> Result[clist[Row], AllocError]:
 
 #[test]
 fn slice_clist_keeps_the_existing_step_actor_and_intrinsic_boundaries() {
-    let source = "import std.alloc as alloc\nclass Row:\n    n: i32\ndef use_slice(out: &alloc.Allocator, rows: &clist[Row]) -> ():\n    drop(out.slice_clist(rows, step=STEP))\ndef main() -> ():\n    pass\n";
+    let source = "import std.alloc as alloc\nclass Row:\n    n: i32\ndef use_slice(out: &alloc.Allocator, rows: &clist[Row]) -> ():\n    with use(out):\n        drop(rows[::STEP])\ndef main() -> ():\n    pass\n";
     for (step, diagnostic) in [("0", "cannot be zero"), ("rows.len()", "NonZero[i64]")] {
         let error = check_error(&source.replace("STEP", step));
         assert!(error.contains(diagnostic), "{error}");
@@ -147,10 +157,7 @@ fn slice_clist_keeps_the_existing_step_actor_and_intrinsic_boundaries() {
     );
     let error =
         check_error("def main() -> ():\n    drop(__allocator_clist_slice[i64](0, 0, 0, 0, 1))\n");
-    assert!(
-        error.contains("reserved for the standard library"),
-        "{error}"
-    );
+    assert!(error.contains("is not a generic function"), "{error}");
 }
 
 #[test]
@@ -160,7 +167,8 @@ class Row:
     n: i64
 
 def work(out: &alloc.Allocator, rows: &clist[Row]) -> Result[clist[Row], AllocError]:
-    out.slice_clist(rows)
+    with use(out):
+        rows[:]
 
 def main() -> ():
     out = alloc.system()
@@ -203,7 +211,8 @@ def main() -> Result[(), AllocError | IoError]:
     rows.append(Row(2i8, 4.5)).unwrap()
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
-    mut result = out.slice_clist(&rows, step=-1)?
+    mut result = with use(&out):
+        rows[::-1]?
     result.reserve(16)?
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
@@ -254,7 +263,7 @@ fn check_join(
     expected: Option<&str>,
 ) {
     let owner = if selected {
-        "out.slice_clist(&rows).unwrap()"
+        "with use(&out):\n        rows[:].unwrap()"
     } else {
         "clist[Row]()"
     };
@@ -293,7 +302,8 @@ pub(super) fn check_provider_join(
 #[test]
 fn submitter_list_backing_depends_on_the_check_boundary_and_element_type() {
     let source = include_str!("fixtures/submitter_list_backing.plenty");
-    let split = r#"drop(pool.splitlines_text("line").unwrap())"#;
+    let split = r#"with use(&pool):
+        drop("line".splitlines().unwrap())"#;
     let conflict = "locks a `Mutex[i64]`";
 
     // Splitting text can select list[str], never the child's list[i64].
@@ -356,7 +366,7 @@ fn submitter_checks_waits_inside_provider_callbacks() {
     let body = JOIN_POLICY
         .replace("WORKER", worker)
         .replace("CALLER", caller)
-        .replace("OWNER", "out.slice_clist(&rows).unwrap()")
+        .replace("OWNER", "with use(&out):\n        rows[:].unwrap()")
         .replace(
             "PROVIDER",
             "alloc.allocator(&root, Policy(root.share(), guard.share())).unwrap()",
@@ -396,7 +406,7 @@ fn selected_clist_worker_joins_account_for_retained_provider_state() {
         }
     }
     // Allocation itself can wait, before a clist has crossed the boundary.
-    let factory = "def build(out: &alloc.Allocator) -> ():\n    rows = clist[Row]()\n    drop(out.slice_clist(&rows))\ndef work(out: &alloc.Allocator) -> ():\n    build(out)";
+    let factory = "def build(out: &alloc.Allocator) -> ():\n    rows = clist[Row].with_capacity(0).unwrap()\n    with use(out):\n        drop(rows[:])\ndef work(out: &alloc.Allocator) -> ():\n    build(out)";
     check_join(
         factory,
         &join.replace("ARG", "&out"),
@@ -435,7 +445,7 @@ fn selected_clist_worker_joins_account_for_retained_provider_state() {
 fn selected_clist_callbacks_change_worker_waits_but_borrowed_reads_do_not() {
     let join = "sender, receiver = channel[i64](1).unwrap()\n    with spawn(work, sender, ARG).drop_job().unwrap():\n        pass";
     check_join(
-        "def work(sender: Sender[i64], out: &alloc.Allocator) -> ():\n    rows = clist[Row]()\n    drop(out.slice_clist(&rows))",
+        "def work(sender: Sender[i64], out: &alloc.Allocator) -> ():\n    rows = clist[Row].with_capacity(0).unwrap()\n    with use(out):\n        drop(rows[:])",
         &join.replace("ARG", "&out"),
         false,
         true,
@@ -488,7 +498,7 @@ fn selected_clist_callbacks_change_worker_waits_but_borrowed_reads_do_not() {
 
 #[test]
 fn selected_clist_pool_jobs_record_callback_waits_and_hidden_mutexes() {
-    let factory = "def build(out: &alloc.Allocator) -> ():\n    rows = clist[Row]()\n    drop(out.slice_clist(&rows))\ndef work(out: alloc.Allocator) -> ():\n    build(&out)";
+    let factory = "def build(out: &alloc.Allocator) -> ():\n    rows = clist[Row].with_capacity(0).unwrap()\n    with use(out):\n        drop(rows[:])\ndef work(out: alloc.Allocator) -> ():\n    build(&out)";
     let future = "with ThreadPoolExecutor(1, 1).unwrap() as pool:\n        future = pool.submit(work, ARG).unwrap()\n        with guard.lock():\n            drop(future.result())";
     let lock = "this result() waits for a job that can lock a `Mutex[i64]`";
     check_join(
@@ -539,7 +549,7 @@ fn indirect_selected_clist_construction_and_data_only_controls() {
     check_join(
         &worker.replace(
             "BODY",
-            "rows = clist[Row]()\n    drop(out.slice_clist(&rows))",
+            "rows = clist[Row].with_capacity(0).unwrap()\n    with use(out):\n        drop(rows[:])",
         ),
         caller,
         true,
@@ -568,7 +578,14 @@ fn selected_clist_opaque_pool_calls_distinguish_owning_inputs_and_results() {
             "rows",
             true,
         ),
-        ("", "", "clist[Row]", "clist[Row]()", "", true),
+        (
+            "",
+            "",
+            "clist[Row]",
+            "clist[Row].with_capacity(0).unwrap()",
+            "",
+            true,
+        ),
         (
             "input: &clist[Row]",
             "&clist[Row]",

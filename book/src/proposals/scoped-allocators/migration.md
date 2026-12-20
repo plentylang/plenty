@@ -1,10 +1,9 @@
 # Which allocator APIs can a scope replace?
 
-If selection becomes a supported language feature, start with
-**36 allocator methods and 18 byte-producing codec overloads**.
-These are candidates for callers that just choose storage. A custom
-adapter can have behavior beyond allocator selection. Audit those
-callers before removing any declaration.
+Scoped selection replaces **36 allocator methods and 18 byte-producing
+codec overloads**. Use ordinary operations inside [`with use(&out):`](../../design/stdlib/alloc.md#scoped-selection).
+This page records the trials before adoption. Keep explicit adapters where
+callers need additional behavior, such as a separate destination.
 
 Seven more entries are plausible after checking generator cleanup
 for one method and the choice of intermediate storage for six text

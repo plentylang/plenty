@@ -10,13 +10,15 @@ fn copy_view_reads_only_the_selected_range_including_byte_views() {
 import std.bytes as bytes_mod
 
 def materialize[T](out: &alloc.Allocator, source: &[T]) -> Result[list[T], AllocError]:
-    out.copy_view(source)
+    with use(out):
+        list(source)
 
 def main() -> Result[(), AllocError | IoError | bytes_mod.BytesError]:
     out = alloc.system()
     xs = [10, 20, 30, 40]?
     mut result = materialize(&out, &xs[1:3])?
-    print(result, out.copy_view(&xs[2:2])?)?
+    with use(&out):
+        print(result, list(&xs[2:2])?)?
     result[0] = 99
     print(result, xs)?
     packed = bytes_mod.from_bytes(b"a\xff\x00b")?
@@ -53,7 +55,8 @@ def main() -> Result[(), AllocError | IoError]:
     view = &xs[1:3]
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
-    result = out.copy_view(view)
+    result = with use(&out):
+        list(view)
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
     drop(xs)
@@ -70,7 +73,8 @@ fn scoped_worker_copies_a_direct_view_without_extending_its_loan() {
     let source = r#"import std.alloc as alloc
 
 def work(out: &alloc.Allocator, view: &[i64]) -> Result[list[i64], AllocError]:
-    out.copy_view(view)
+    with use(out):
+        list(view)
 
 def main() -> Result[(), AllocError | IoError | SpawnError[()]]:
     out = alloc.system()
@@ -107,7 +111,8 @@ class Row:
     hits: Shared[Atomic[u64]]
 
 def materialize(out: &alloc.Allocator, view: &[Row]) -> Result[list[Row], AllocError]:
-    out.copy_view(view)
+    with use(out):
+        list(view)
 
 def work(out: alloc.Allocator, xs: list[Row]) -> Result[list[Row], AllocError | IoError]:
     view = &xs[1:3]
@@ -153,16 +158,19 @@ def main() -> Result[(), AllocError | IoError]:
     counter = Shared(Atomic[u64](0))?
     xs = [Shared(Atomic[u64](19))?, counter.share(), counter.share()]?
     refused = budget("failed", 0)
-    print(refused.share_view(&xs[1:]).is_err())?
+    with use(&refused):
+        print(list(&xs[1:]).is_err())?
     drop(refused)
     out = budget("result", 3)
-    mut result = out.share_view(&xs[1:])?
+    mut result = with use(&out):
+        list(&xs[1:])?
     drop(out)
     drop(xs)
     drop(result[0].fetch_add(5, Ordering.Relaxed))
     print(result[1].load(Ordering.Relaxed), counter.load(Ordering.Relaxed), result.reserve(100).is_err())?
     drop(result)
-    empty = alloc.system().share_view(&[counter.share()]?[:0])?
+    empty = with use(alloc.system()):
+        [counter.share()]?[:0]?
     print(len(&empty))?
     Ok(())
 "#
@@ -174,7 +182,6 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn copy_view_rejects_noncopyable_elements_and_loans() {
     for (decl, element, expected) in [
-        ("", "Shared[i64]", "handle.share()"),
         (
             "class Guard:\n    def __del__(self) -> ():\n        pass",
             "Guard",
@@ -187,7 +194,7 @@ fn copy_view_rejects_noncopyable_elements_and_loans() {
         ),
     ] {
         let error = check_error(&format!(
-            "import std.alloc as alloc\n{decl}\ndef bad(out: &alloc.Allocator, view: &[{element}]) -> ():\n    drop(out.copy_view(view))\ndef main() -> ():\n    pass\n"
+            "import std.alloc as alloc\n{decl}\ndef bad(out: &alloc.Allocator, view: &[{element}]) -> ():\n    with use(out):\n        drop(list(view))\ndef main() -> ():\n    pass\n"
         ));
         assert!(error.contains(expected), "{element}: {error}");
     }
@@ -200,7 +207,8 @@ fn copy_view_does_not_shorten_worker_loans_or_admit_actor_heaps() {
 
 def work(out: &alloc.Allocator, xs: &list[i64]) -> Result[list[i64], AllocError]:
     view = &xs[:]
-    out.copy_view(view)
+    with use(out):
+        list(view)
 
 def main() -> ():
     out = alloc.system()
@@ -215,7 +223,7 @@ def main() -> ():
         "{error}"
     );
     let error = check_error(
-        "import std.alloc as alloc\nimport std.actor as actors\ndef unused(out: &alloc.Allocator, view: &[i64]) -> ():\n    drop(out.copy_view(view))\ndef main() -> ():\n    drop(actors.heaps_live())\n",
+        "import std.alloc as alloc\nimport std.actor as actors\ndef unused(out: &alloc.Allocator, view: &[i64]) -> ():\n    with use(out):\n        drop(list(view))\ndef main() -> ():\n    drop(actors.heaps_live())\n",
     );
     assert!(
         error.contains("retained allocator use cannot be combined"),

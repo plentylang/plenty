@@ -512,8 +512,10 @@ def main() -> Result[(), IoError | AllocError]:
     for blocks in range(5, 9):
         dst = budget("dst", blocks, AllocError.CapacityOverflow)
         src = budget("src", 5)
-        mut left = dst.dict_with_capacity[i64, i64](8)?
-        mut right = src.dict_with_capacity[i64, i64](8)?
+        mut left = with use(&dst):
+            dict[i64, i64].with_capacity(8)?
+        mut right = with use(&src):
+            dict[i64, i64].with_capacity(8)?
         for i in range(8):
             left.insert(i, i)?
             right.insert(i, 100)?

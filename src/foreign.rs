@@ -96,7 +96,6 @@ impl Declaration {
 pub enum Intrinsic {
     /// An isolated scope whose direct operations permit bulk cleanup. The
     /// call-graph pass completes the proof once all specializations exist.
-    #[cfg(feature = "scoped-alloc-spike")]
     Scratch {
         calls: Vec<String>,
         bulk: std::sync::OnceLock<bool>,
@@ -171,7 +170,6 @@ pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
 /// A deep promotion can allocate text inside an arbitrary aggregate.
 /// Keep its other possible owners visible to the descriptor walk.
 pub(crate) fn may_select_text(opcode: i64) -> bool {
-    #[cfg(feature = "scoped-alloc-spike")]
     if opcode == crate::collection_opcodes::ALLOCATOR_PROMOTE {
         return true;
     }
@@ -196,7 +194,6 @@ pub(crate) fn allocator_descriptor(op: &crate::op::Op) -> Option<&crate::op::Ty>
 /// The emitted std allocator primitive, independent of how it was called.
 pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
     use crate::collection::CollectionOp;
-    #[cfg(feature = "scoped-alloc-spike")]
     if let crate::op::Op::ForeignCall { declaration, .. } = op
         && let Target::Intrinsic(intrinsic) = &declaration.target
         && matches!(**intrinsic, Intrinsic::Scratch { .. })

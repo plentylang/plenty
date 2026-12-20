@@ -9,10 +9,11 @@ def moves(root: &alloc.Allocator, n: i64) -> Result[i64, AllocError | alloc.Layo
 
 def lists(provider: &alloc.Allocator, n: i64) -> Result[i64, AllocError]:
     mut last = 0
-    for i in range(n):
-        mut xs = provider.fixed_list[i64](64)?
-        xs.append(i).unwrap()
-        last = xs[0]
+    with use(provider):
+        for i in range(n):
+            mut xs = alloc.FixedList[i64].with_capacity(64)?
+            xs.append(i).unwrap()
+            last = xs[0]
     Ok(last)
 
 def main() -> Result[(), IoError | AllocError | ParseError | alloc.LayoutError]:

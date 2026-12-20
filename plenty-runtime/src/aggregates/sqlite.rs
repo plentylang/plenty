@@ -226,7 +226,6 @@ impl<T> Slot<T> {
     fn reserve(pool: Option<&Allocator>) -> Result<Self, i64> {
         if let Some(pool) = pool {
             // Each handle must close or finalize native resources on drop.
-            #[cfg(feature = "scoped-alloc-spike")]
             assert!(!pool.bulk());
             let (owner, grant) =
                 memory::selected_object::<T, u8, Block>(pool, 0).map_err(selected_allocation)?;

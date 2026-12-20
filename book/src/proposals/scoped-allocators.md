@@ -8,13 +8,14 @@ parameter through its API.
 
 **Pursue scoped selection independently of scratch.** Two workers can
 use the same library under different providers. The [migration trials](scoped-allocators/migration.md)
-identify 54 public entry points whose main job is to pick storage.
+led to retiring 54 public entry points whose main job was to pick storage.
 Keep an explicit choice when one call needs several destinations or
 the caller needs to retry with the original input.
 
 The regular compiler supports [scoped selection](../design/stdlib/alloc.md#scoped-selection).
-Scratch, promotion and example providers require the experimental driver
-in `experiments/scoped-allocators/`.
+[Scratch and promotion](../design/stdlib/alloc.md#isolated-scratch-storage)
+also work in normal builds. Example providers and comparisons with individual
+cleanup use the driver in `experiments/scoped-allocators/`.
 
 | | `with use(&provider)` | `with scratch(size)?` |
 | --- | --- | --- |

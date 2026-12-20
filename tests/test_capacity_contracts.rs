@@ -1800,7 +1800,8 @@ def outcome[T](r: Result[T, AllocError]) -> str:
 # The budget handle is dropped on return; the list it built keeps it alive.
 def from_dropped_budget(root: &alloc.Allocator) -> Result[FixedList[i64], AllocError]:
     temporary = alloc.budget(root, 100000)?
-    temporary.fixed_list[i64](3)
+    with use(&temporary):
+        alloc.FixedList[i64].with_capacity(3)
 
 def main() -> Result[(), AllocError | IoError]:
     root = alloc.system()
@@ -1814,13 +1815,19 @@ def main() -> Result[(), AllocError | IoError]:
     kept.append(2).unwrap()
     print(kept)?
     tight = alloc.pool(&root, 1024, 64)?
-    print(outcome(tight.fixed_list[i64](1000)), outcome(tight.fixed_set[i64](1000)), outcome(tight.fixed_dict[i64, i64](1000)), outcome(tight.fixed_bytes(4096)))?
+    with use(&tight):
+        print(outcome(alloc.FixedList[i64].with_capacity(1000)), outcome(alloc.FixedSet[i64].with_capacity(1000)), outcome(alloc.FixedDict[i64, i64].with_capacity(1000)), outcome(alloc.FixedBytes.with_capacity(4096)))?
     # A budget over a pool: the budget refuses first, and the pool still serves.
     slots = alloc.pool(&root, 16384, 32)?
     per_request = alloc.budget(&slots, 4096)?
-    mut xs = per_request.fixed_list[i64](4)?
+    mut xs = with use(&per_request):
+        alloc.FixedList[i64].with_capacity(4)?
     xs.append(1).unwrap()
-    print(xs, outcome(per_request.fixed_list[i64](1000)), outcome(slots.fixed_list[i64](1000)))?
+    first = with use(&per_request):
+        outcome(alloc.FixedList[i64].with_capacity(1000))
+    second = with use(&slots):
+        outcome(alloc.FixedList[i64].with_capacity(1000))
+    print(xs, first, second)?
     Ok(())
 "#,
         "capacity overflow capacity overflow\nout of memory out of memory out of memory\n\

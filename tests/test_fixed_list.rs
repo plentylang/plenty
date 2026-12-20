@@ -38,7 +38,8 @@ def main() -> Result[(), AllocError | IoError]:
         case Err(e):
             print(e)?
     out = alloc.system()
-    mut words = out.fixed_list[str](2)?
+    mut words = with use(&out):
+        alloc.FixedList[str].with_capacity(2)?
     words.append("a").unwrap()
     words.append("b").unwrap()
     words.swap(0, 1)

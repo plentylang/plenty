@@ -277,31 +277,39 @@ def main() -> Result[(), AllocError | IoError]:
     pool = alloc.pool(&root, 65536, 64)?
     limited = alloc.budget(&root, 16384)?
     for out in [pool.share(), limited.share()]?:
-        mut xs = out.fixed_list[i64](4)?
-        for i in range(5):
-            match xs.append(i):
-                case Ok(_):
-                    pass
-                case Err(CapacityError.Full(v)):
-                    print("full", v)?
-        mut d = out.fixed_dict[str, i64](2)?
-        d.insert("a", 1).unwrap()
-        d.insert("b", 2).unwrap()
-        print(d.insert("c", 3).is_err())?
-        mut s = out.fixed_set[i64](8)?
-        s.add(3).unwrap()
-        mut b = out.fixed_bytes(4)?
-        b.extend(b"abcd").unwrap()
-        full = b.push(0u8).is_err()
-        print(xs, d, s, b, full)?
+        with use(&out):
+            mut xs = alloc.FixedList[i64].with_capacity(4)?
+            for i in range(5):
+                match xs.append(i):
+                    case Ok(_):
+                        pass
+                    case Err(CapacityError.Full(v)):
+                        print("full", v)?
+            mut d = alloc.FixedDict[str, i64].with_capacity(2)?
+            d.insert("a", 1).unwrap()
+            d.insert("b", 2).unwrap()
+            print(d.insert("c", 3).is_err())?
+            mut s = alloc.FixedSet[i64].with_capacity(8)?
+            s.add(3).unwrap()
+            mut b = alloc.FixedBytes.with_capacity(4)?
+            b.extend(b"abcd").unwrap()
+            full = b.push(0u8).is_err()
+            print(xs, d, s, b, full)?
     # Every block went back to its provider, so the same storage serves again.
     for round in range(50):
-        mut xs = pool.fixed_list[i64](100)?
+        mut xs = with use(&pool):
+            alloc.FixedList[i64].with_capacity(100)?
         xs.append(round).unwrap()
-        d = pool.fixed_dict[i64, i64](64)?
-        b = limited.fixed_bytes(4096)?
+        d = with use(&pool):
+            alloc.FixedDict[i64, i64].with_capacity(64)?
+        b = with use(&limited):
+            alloc.FixedBytes.with_capacity(4096)?
     print("reused")?
-    print(limited.fixed_bytes(20000).is_err(), pool.fixed_list[i64](10000).is_err())?
+    first = with use(&limited):
+        alloc.FixedBytes.with_capacity(20000).is_err()
+    second = with use(&pool):
+        alloc.FixedList[i64].with_capacity(10000).is_err()
+    print(first, second)?
     Ok(())
 "#,
         "full 4\nTrue\n[0, 1, 2, 3] {\"a\": 1, \"b\": 2} {3} b\"abcd\" True\nfull 4\nTrue\n[0, 1, 2, 3] {\"a\": 1, \"b\": 2} {3} b\"abcd\" True\nreused\nTrue True",
@@ -315,13 +323,13 @@ fn fixed_collections_from_a_pool_never_reach_the_system_allocator_after_startup(
         r#"import std.alloc as alloc
 from std.alloc import FixedList, FixedDict, FixedSet, FixedBytes
 
-def work(pool: &alloc.Allocator) -> Result[i64, AllocError]:
+def work() -> Result[i64, AllocError]:
     mut total = 0
     for round in range(20):
-        mut xs = pool.fixed_list[i64](64)?
-        mut d = pool.fixed_dict[i64, i64](32)?
-        mut s = pool.fixed_set[i64](32)?
-        mut b = pool.fixed_bytes(256)?
+        mut xs = alloc.FixedList[i64].with_capacity(64)?
+        mut d = alloc.FixedDict[i64, i64].with_capacity(32)?
+        mut s = alloc.FixedSet[i64].with_capacity(32)?
+        mut b = alloc.FixedBytes.with_capacity(256)?
         for i in range(32):
             xs.append(i).unwrap()
             d.insert(i, round).unwrap()
@@ -336,7 +344,8 @@ def main() -> Result[(), AllocError | IoError]:
     pool = alloc.pool(&root, 262144, 256)?
     print("__test_begin_no_allocations__")?
     print("__test_fail_allocations_after_0__")?
-    total = work(&pool)?
+    total = with use(&pool):
+        work()?
     print("__test_restore_allocations__")?
     print("__test_end_no_allocations__")?
     print(total)?
@@ -422,8 +431,7 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64] | RangeError 
     );
 }
 
-/// Collections built by `Allocator.fixed_list`, `fixed_set`, `fixed_dict` and
-/// `fixed_bytes` request their storage once: filling, clearing, refilling and
+/// Fixed collections request storage once. Filling, clearing, refilling and
 /// overflowing them asks the provider for nothing, and dropping them returns
 /// every byte. The construction requests are not counted, because their
 /// number depends on private layout.
@@ -431,11 +439,11 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64] | RangeError 
 fn fixed_collections_from_an_allocator_make_no_later_requests() {
     let source = format!(
         r#"{COUNTER}
-def fill(provider: &alloc.Allocator) -> Result[(), AllocError | IoError]:
-    mut xs = provider.fixed_list[i64](3)?
-    mut s = provider.fixed_set[i64](3)?
-    mut d = provider.fixed_dict[i64, i64](3)?
-    mut b = provider.fixed_bytes(3)?
+def fill() -> Result[(), AllocError | IoError]:
+    mut xs = alloc.FixedList[i64].with_capacity(3)?
+    mut s = alloc.FixedSet[i64].with_capacity(3)?
+    mut d = alloc.FixedDict[i64, i64].with_capacity(3)?
+    mut b = alloc.FixedBytes.with_capacity(3)?
     print("built")?
     for round in range(2):
         for i in range(3):
@@ -453,7 +461,8 @@ def fill(provider: &alloc.Allocator) -> Result[(), AllocError | IoError]:
 
 def main() -> Result[(), AllocError | IoError]:
     provider = counter("provider")
-    fill(&provider)?
+    with use(&provider):
+        fill()?
     Ok(())
 "#
     );

@@ -818,7 +818,6 @@ unsafe fn adapted_box_take(boxed: *mut AdaptedBox) {
 unsafe fn box_take(boxed: *mut Boxed, ty: &Type) {
     unsafe {
         // A bulk box has no destroy callback to visit the moved slot.
-        #[cfg(feature = "scoped-alloc-spike")]
         if (*boxed).header.destroy.is_none() {
             return;
         }
@@ -3965,7 +3964,6 @@ operation_entries! {
     // Fallible text range methods, UTF-8 byte range and view copy.
     2034 2035 2036 2046 2047 2053 2054 2055 2056 2071 2072 2107 2129 2135 2136 2363 2599
 }
-#[cfg(feature = "scoped-alloc-spike")]
 operation_entries! { 699 2708 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
 operation_entries! {
@@ -4570,7 +4568,6 @@ pub(crate) unsafe fn collection_at(
         if allocator_copy(op) {
             let allocator = crate::allocator::bindings::borrow_handle(a);
             let destination = CopyDestination::Selected(&allocator);
-            #[cfg(feature = "scoped-alloc-spike")]
             let destination = if op == ALLOCATOR_PROMOTE {
                 CopyDestination::Promote(&allocator)
             } else {
@@ -4606,7 +4603,6 @@ pub(crate) unsafe fn collection_at(
         if matches!(op, ALLOCATOR_READ | ALLOCATOR_ENTER | ALLOCATOR_RESTORE) {
             return crate::allocator::bindings::operation(op, a, b, descriptor);
         }
-        #[cfg(feature = "scoped-alloc-spike")]
         if op == ALLOCATOR_SCRATCH {
             return crate::allocator::bindings::scratch(a, b as i64, value);
         }

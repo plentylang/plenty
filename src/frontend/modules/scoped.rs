@@ -111,6 +111,12 @@ pub(in crate::frontend) fn resolve(
         .find(|f| f.name == "selected_handle")
         .unwrap()
         .name = "$scoped.current".into();
+    let promote = prelude
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "promote_result")
+        .unwrap();
+    promote.name = "$scoped.promote".into();
     let selection = prelude
         .classes
         .iter_mut()

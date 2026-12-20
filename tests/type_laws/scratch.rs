@@ -1,8 +1,12 @@
-//! The experiment classifies the entire type, including every inactive arm.
+//! Scratch classifies the entire type, including every inactive arm.
 //! These examples deliberately use ordinary values a programmer could have
 //! built independently. Neither the allocation site nor the current contents
 //! can change which exits are accepted.
-use crate::test_scoped_alloc::check;
+fn check(source: &str) -> Result<(), String> {
+    plenty::check_source(source)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 
 #[test]
 fn structural_scratch_exits() {

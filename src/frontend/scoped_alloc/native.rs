@@ -121,12 +121,8 @@ impl Lower<'_> {
         let Some(policy) = self.scoped_policy(at) else {
             return Ok(original);
         };
-        let (BoxOp::New(content) | BoxOp::Share(content)) = &original else {
-            unreachable!()
-        };
-        if !content.heap_storable() || crate::boxed::erasure_barrier(content) {
-            return Err(at.error(format!("allocator boxes cannot store `{content}`: borrowed or hidden task/channel ownership is unsupported")));
-        }
+        // Box and Shared have checked storage already. Preserve the concrete
+        // constructor so task and channel checks can see the owner type.
         self.selected_handle(&policy, at, ops)?;
         Ok(BoxOp::Selected(Arc::new(original)))
     }
@@ -158,10 +154,10 @@ impl Lower<'_> {
                         at.error(format!("Allocator.copy result cannot carry a loan: `{ty}`"))
                     );
                 }
-            } else if crate::boxed::erasure_barrier(ty)
-                || matches!(ty, Ty::List(t) if !t.heap_storable())
-            {
-                return Err(at.error(format!("allocator cannot construct `{ty}`: borrowed or hidden task/channel ownership is unsupported")));
+            } else if matches!(ty, Ty::List(t) if !t.heap_storable()) {
+                return Err(at.error(format!(
+                    "allocator cannot construct `{ty}`: value cannot be stored on the heap"
+                )));
             }
         }
         self.selected_handle(&policy, at, ops)?;

@@ -18,7 +18,6 @@ MODULES = (
     "sum_fallbacks", "threads", "view_sorting", "callback_registry",
 )
 MAIN = re.compile(r"^def main\(\).*?:\s*\n(?=    )", re.MULTILINE)
-UNSUPPORTED = "borrowed or hidden task/channel ownership is unsupported"
 
 
 def examples():
@@ -146,8 +145,7 @@ def main():
                 print(f"{driver.name} {name}: {len(cases) - len(errors)}/{len(cases)} accepted")
                 if driver == args.driver:
                     for case, why in errors:
-                        if index != 2 or UNSUPPORTED not in why:
-                            failed.append(f"{case} ({name})\n{why}")
+                        failed.append(f"{case} ({name})\n{why}")
         if failed:
             raise SystemExit("\n".join(failed))
 

@@ -118,14 +118,16 @@ def main() -> Result[(), AllocError | IoError]:
     out = budget("affix", 1)
     source = ("x🙂" + "🙂界y")?
     view = &source[1:-1]
-    print(out.removeprefix_text(view, &source[1:2])?, out.removesuffix_text("界🙂🙂", "🙂")?)?
-    print(out.removeprefix_text("🙂", "🙂")?.byte_len(), out.removesuffix_text("界", "")?)?
-    saved = out.removesuffix_text(view, "not present")?
-    match out.removeprefix_text(view, ""):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    saved = with use(&out):
+        print(view.removeprefix(&source[1:2])?, "界🙂🙂".removesuffix("🙂")?)?
+        print("🙂".removeprefix("🙂")?.byte_len(), "界".removesuffix("")?)?
+        view.removesuffix("not present")?
+    with use(&out):
+        match view.removeprefix(""):
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     print(source)?
     drop(source)
     drop(out)
@@ -147,21 +149,24 @@ def main() -> Result[(), AllocError | IoError]:
     source = ("x界abcdefgh" + "界🙂🙂界界y")?
     sep = "x界y"
     partial = budget("partial", 4, AllocError.CapacityOverflow)
-    match partial.split_text(&source[1:-1], &sep[1:2]):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    with use(&partial):
+        match (&source[1:-1]).split(&sep[1:2]):
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     drop(partial)
     out = budget("output", 5)
-    fields = out.split_text(&source[1:-1], &sep[1:2])?
+    fields = with use(&out):
+        (&source[1:-1]).split(&sep[1:2])?
     drop(source)
     drop(sep)
     drop(out)
     print(len(&fields), fields[0].byte_len(), fields[1], fields[2], fields[3].byte_len(), fields[4].byte_len())?
     drop(fields)
     root = alloc.system()
-    print(len(&root.split_text("", ",")?), root.split_text("aaa", "aa")?[1])?
+    with use(&root):
+        print(len(&"".split(",")?), "aaa".split("aa")?[1])?
     Ok(())
 "#
         ),
@@ -178,14 +183,16 @@ def main() -> Result[(), AllocError | IoError]:
     source = ("x\t　abcdefgh\r\n" + "🙂🙂 a\0​b　y")?
     view = &source[1:-1]
     partial = budget("partial", 4, AllocError.CapacityOverflow)
-    match partial.split_text(view):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    with use(&partial):
+        match view.split():
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     drop(partial)
     out = budget("output", 5)
-    fields = out.split_text(source=view)?
+    fields = with use(&out):
+        view.split()?
     drop(source)
     drop(out)
     print(len(&fields), fields[0], fields[1], fields[2] == "a\0​b")?
@@ -204,14 +211,16 @@ fn selected_split_text_whitespace_empty_list_retains_growth_allocator() {
             r#"{POLICY}
 def main() -> Result[(), AllocError | IoError]:
     out = budget("empty", 3)
-    mut words = out.split_text(" 　\r\n")?
+    mut words = with use(&out):
+        " 　\r\n".split()?
     drop(out)
     print(len(&words))?
     words.append("word").unwrap()
     print(words[0])?
     drop(words)
     root = alloc.system()
-    print(len(&root.split_text("")?), root.split_text(separator="|", source="|a|")?[1])?
+    with use(&root):
+        print(len(&"".split()?), "|a|".split("|")?[1])?
     Ok(())
 "#
         ),
@@ -235,7 +244,11 @@ def parent(handle: Submitter, m: Shared[Mutex[i64]], field: str) -> ():
             r#"out.join_text("/", &["joined", "text"].unwrap()).unwrap()"#,
             true,
         ),
-        (r#"out.split_text("abcdefgh").unwrap()[0]"#, true),
+        (
+            r#"with use(&out):
+        "abcdefgh".split().unwrap()[0]"#,
+            true,
+        ),
         (ORDINARY, false),
     ] {
         check_provider_join(
@@ -262,7 +275,8 @@ fn selected_split_text_traps_before_allocating_for_computed_empty_separator() {
 def main() -> ():
     out = budget("unexpected", 0)
     sep = ""
-    drop(out.split_text("abc", sep))
+    with use(&out):
+        drop("abc".split(sep))
 "#
     ));
     assert!(!output.status.success());
@@ -275,9 +289,9 @@ def main() -> ():
 
 #[test]
 fn selected_split_text_rejects_literal_empty_separator() {
-    for args in [r#""abc", ("")"#, r#"separator="", source="abc""#] {
+    for args in [r#"("")"#, r#""""#] {
         let e = check_error(&format!(
-            "import std.alloc as alloc\ndef main() -> ():\n    drop(alloc.system().split_text({args}))\n"
+            "import std.alloc as alloc\ndef main() -> ():\n    with use(alloc.system()):\n        drop(\"abc\".split({args}))\n"
         ));
         assert!(e.contains("split requires a nonempty separator"), "{e}");
     }
@@ -368,14 +382,17 @@ def main() -> Result[(), AllocError | IoError]:
     out = budget("case", 2)
     source = ("x" + "İABCDEy")?
     view = &source[1:-1]
-    print(out.upper_text("straße")?, out.lower_text("")?.byte_len())?
-    mapped = out.lower_text(view)?
-    unchanged = out.upper_text("ABCDEFGH")?
-    match out.lower_text(view):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    mapped = with use(&out):
+        print("straße".upper()?, "".lower()?.byte_len())?
+        view.lower()?
+    unchanged = with use(&out):
+        "ABCDEFGH".upper()?
+    with use(&out):
+        match view.lower():
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     print(mapped == view.lower()?, source)?
     drop(source)
     drop(out)
@@ -398,15 +415,18 @@ def main() -> Result[(), AllocError | IoError]:
     out = budget("trim", 1)
     label = "x　a b y"
     view = &label[1:-1]
-    print(out.strip_text(view)?, out.lstrip_text(view)? == "a b ", out.rstrip_text(view)? == "　a b")?
-    print(out.strip_text("　🙂界 ")?, out.strip_text("　 ")?.byte_len(), out.rstrip_text("")?.byte_len())?
+    with use(&out):
+        print(view.strip()?, view.lstrip()? == "a b ", view.rstrip()? == "　a b")?
+        print("　🙂界 ".strip()?, "　 ".strip()?.byte_len(), "".rstrip()?.byte_len())?
     source = ("🙂" + "🙂")?
-    saved = out.strip_text(source)?
-    match out.lstrip_text(source):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    saved = with use(&out):
+        source.strip()?
+    with use(&out):
+        match source.lstrip():
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     print(source)?
     drop(source)
     drop(out)
@@ -456,18 +476,20 @@ fn repeat_text_checks_size_before_requesting_selected_storage() {
 def main() -> Result[(), AllocError | IoError]:
     out = budget("repeat", 1)
     source = ("x🙂界" + "y")?
-    print(out.repeat_text(&source[1:3], 1)?, out.repeat_text(source, i64.MIN)?.byte_len(), out.repeat_text(source, 0)?.byte_len(), out.repeat_text("", i64.MAX)?.byte_len())?
-    match out.repeat_text("ab", i64.MAX):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
-    saved = out.repeat_text(&source[1:2], 2)?
-    match out.repeat_text(source, 1):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    saved = with use(&out):
+        print((&source[1:3]).repeat(1)?, source.repeat(i64.MIN)?.byte_len(), source.repeat(0)?.byte_len(), "".repeat(i64.MAX)?.byte_len())?
+        match "ab".repeat(i64.MAX):
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
+        (&source[1:2]).repeat(2)?
+    with use(&out):
+        match source.repeat(1):
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     print(source)?
     drop(source)
     drop(out)
@@ -612,7 +634,8 @@ def main() -> Result[(), AllocError | IoError]:
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
     result = out.slice_text(&text[1:-1], step=-2)
-    fields = out.split_text("abcdefgh  x")
+    fields = with use(&out):
+        "abcdefgh  x".split()
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
     print(result?, fields?[0])?
@@ -923,7 +946,7 @@ fn selected_text_worker_callbacks_include_construction_and_implicit_release() {
 
 #[test]
 fn selected_text_worker_reads_and_other_owner_kinds_do_not_call_policy() {
-    let columns = "out.slice_clist(&rows).unwrap()";
+    let columns = "with use(&out):\n        rows[:].unwrap()";
     for (ty, arg, code, owner) in [
         ("&str", "&picked", "drop(len(value))", TEXT),
         ("&strview", "&picked", "drop(value.byte_len())", TEXT),
@@ -944,12 +967,12 @@ fn mixed_workers_do_not_attribute_local_cleanup_to_an_unrelated_borrow() {
     for (owner, other_producer, ty, body) in [
         (
             TEXT,
-            "drop(out.slice_clist(&rows))",
+            "with use(&out):\n        drop(rows[:])",
             "&str",
             "drop(clist[Row]())\n    drop(len(value))",
         ),
         (
-            "out.slice_clist(&rows).unwrap()",
+            "with use(&out):\n        rows[:].unwrap()",
             r#"drop(out.slice_text("selected text"))"#,
             "&clist[Row]",
             "text = \"ordinary\"\n    drop(text)\n    drop(value.len())",
@@ -969,9 +992,10 @@ fn selected_splitlines_text_matches_ordinary_line_boundaries() {
 def main() -> Result[(), AllocError | IoError]:
     out = alloc.system()
     source = "é\r\n\n\rA\u{b}B\u{c}C\u{1c}D\u{1d}E\u{1e}F\u{85}G\u{2028}H\u{2029}last\0\t"
-    print(out.splitlines_text(source)? == source.splitlines()?)?
-    print(out.splitlines_text(source, keepends=True)? == source.splitlines(True)?)?
-    print(out.splitlines_text("a\r\n\n", keepends=True)?, out.splitlines_text("a\r\n\n")?)?
+    with use(&out):
+        print(source.splitlines()? == source.splitlines()?)?
+        print(source.splitlines(True)? == source.splitlines(True)?)?
+        print("a\r\n\n".splitlines(True)?, "a\r\n\n".splitlines()?)?
     Ok(())
 "#,
         "True\nTrue\n[\"a\\r\\n\", \"\\n\"] [\"a\", \"\"]\n",
@@ -986,14 +1010,16 @@ fn selected_splitlines_text_rolls_back_and_preserves_source() {
 def main() -> Result[(), AllocError | IoError]:
     source = ("xabcdefg\n" + "🙂🙂\ry")?
     partial = budget("partial", 4, AllocError.CapacityOverflow)
-    match partial.splitlines_text(&source[1:-1], keepends=True):
-        case Err(error):
-            print(error)?
-        case Ok(unexpected):
-            drop(unexpected)
+    with use(&partial):
+        match (&source[1:-1]).splitlines(True):
+            case Err(error):
+                print(error)?
+            case Ok(unexpected):
+                drop(unexpected)
     drop(partial)
     out = budget("saved", 5)
-    lines = out.splitlines_text(&source[1:-1], keepends=True)?
+    lines = with use(&out):
+        (&source[1:-1]).splitlines(True)?
     drop(source)
     drop(out)
     print(lines)?
@@ -1012,7 +1038,8 @@ fn selected_splitlines_text_empty_growth_retains_allocator() {
             r#"{POLICY}
 def main() -> Result[(), AllocError | IoError]:
     out = budget("empty", 3, AllocError.CapacityOverflow)
-    mut lines = out.splitlines_text("")?
+    mut lines = with use(&out):
+        "".splitlines()?
     drop(out)
     print(len(&lines))?
     lines.append("first")?
@@ -1034,13 +1061,15 @@ fn selected_splitlines_text_worker_certifies_construction_and_line_release() {
     check_provider_join(
         submitter,
         "with ThreadPoolExecutor(1, 4).unwrap() as pool:\n        pool.submit_nowait(parent, pool.submitter(), guard.share(), picked).drop_job().unwrap()",
-        r#"out.splitlines_text("selected line").unwrap()"#,
+        r#"with use(&out):
+        "selected line".splitlines().unwrap()"#,
         true,
         Some("locks a `Mutex[i64]`"),
     );
     check_provider_join(
         r#"def work(out: &alloc.Allocator) -> ():
-    drop(out.splitlines_text("worker"))"#,
+    with use(out):
+        drop("worker".splitlines())"#,
         &JOIN.replace("ARG", "&out"),
         ORDINARY,
         true,
@@ -1049,7 +1078,8 @@ fn selected_splitlines_text_worker_certifies_construction_and_line_release() {
     check_provider_join(
         "def work(line: str) -> ():\n    pass",
         &JOIN.replace("ARG", "picked[0]"),
-        r#"out.splitlines_text("selected line").unwrap()"#,
+        r#"with use(&out):
+        "selected line".splitlines().unwrap()"#,
         true,
         Some(LOCK),
     );
@@ -1100,7 +1130,7 @@ fn final_allocator_release_at_scoped_join_includes_hidden_text_cleanup() {
     );
 
     // A live clist producer does not activate the ordinary str in HoldingText.
-    let clist_only = format!("drop(out.slice_clist(&rows))\n    {join}");
+    let clist_only = format!("with use(&out):\n        drop(rows[:])\n    {join}");
     check_provider_join(&owning, &clist_only, &holding_text(ORDINARY), true, None);
 }
 

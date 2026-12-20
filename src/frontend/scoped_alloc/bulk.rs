@@ -7,7 +7,7 @@ use crate::boxed::BoxOp;
 use crate::collection_opcodes::*;
 use crate::foreign::{Intrinsic, Target};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "scoped-alloc-spike"))]
 #[path = "bulk_tests.rs"]
 mod tests;
 

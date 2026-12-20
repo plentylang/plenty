@@ -57,7 +57,6 @@ impl SelectedLists {
         }
         let descriptor = crate::foreign::allocator_descriptor(op);
         match (opcode, descriptor) {
-            #[cfg(feature = "scoped-alloc-spike")]
             (ALLOCATOR_PROMOTE, Some(ty)) => self.copied(ty),
             (
                 ALLOCATOR_ENCODE_UTF8
@@ -80,7 +79,10 @@ impl SelectedLists {
             }
             (
                 ALLOCATOR_COPY
-                | ALLOCATOR_SET_UNION..=ALLOCATOR_SET_SYMMETRIC_DIFFERENCE
+                | ALLOCATOR_SET_UNION
+                | ALLOCATOR_SET_INTERSECTION
+                | ALLOCATOR_SET_DIFFERENCE
+                | ALLOCATOR_SET_SYMMETRIC_DIFFERENCE
                 | ALLOCATOR_KEY_VIEW_TO_SET
                 | ALLOCATOR_LIST_SLICE,
                 Some(ty),

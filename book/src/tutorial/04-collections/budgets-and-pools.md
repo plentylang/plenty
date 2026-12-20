@@ -130,7 +130,7 @@ pieces too small for it, or when the request needs an alignment above 64
 bytes. It never asks the system again.
 
 A pool suits storage whose size is known when it is built, such as a
-[`FixedList`](fixed-lists.md): `slots.fixed_list[i64](64)?` takes its storage
+[`FixedList`](fixed-lists.md): `alloc.FixedList[i64].with_capacity(64)?` inside `with use(&slots):` takes its storage
 from the pool and never grows. An ordinary list from a pool can still grow,
 but each growth takes a new block. A released block is reused whole, for a
 request of its size or a smaller one, so many small blocks never combine to
@@ -138,3 +138,34 @@ serve a larger request.
 
 See [budgets and pools](../../design/stdlib/alloc.md#budgets-and-pools) for
 the exact counting, the pool's size classes and its alignment limit.
+
+## Reuse temporary storage
+
+Suppose each batch needs a list but the caller only wants a count.
+Reserve one workspace and start a fresh batch on each iteration.
+A helper can use the same list syntax it uses elsewhere.
+
+```plenty
+def batch(n: i64) -> Result[list[i64], AllocError]:
+    [i for i in range(n)]
+
+def main() -> Result[(), AllocError | IoError]:
+    with scratch_space(4096)?:
+        for n in range(2, 5):
+            count = with scratch()?:
+                rows = batch(n)?
+                len(rows)
+            print(count)?
+    Ok(())
+```
+```output
+2
+3
+4
+```
+
+The count survives the reset because it owns no storage. To keep the
+list, use `promote(rows)?` as the block's final expression. This copies
+the list into the enclosing allocator and can fail. For a single batch
+use [`with scratch(4096)?:`](../../design/stdlib/alloc.md#isolated-scratch-storage)
+without a workspace.

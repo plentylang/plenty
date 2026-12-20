@@ -36,8 +36,9 @@ enum Policy {
         allocate: unsafe fn(NonNull<ProviderHeader>, Layout) -> Result<Block, AllocError>,
         release: unsafe fn(NonNull<ProviderHeader>, Block),
     },
-    #[cfg(feature = "scoped-alloc-spike")]
-    Scratch { bulk: bool },
+    Scratch {
+        bulk: bool,
+    },
 }
 
 #[repr(C)]
@@ -198,7 +199,6 @@ impl Allocator {
     /// The caller must contain the result in its selected row storage and
     /// skip dropping it for bulk scratch, even on an allocation failure.
     pub(crate) unsafe fn for_rows(&self) -> Self {
-        #[cfg(feature = "scoped-alloc-spike")]
         if self.bulk() {
             return Self(self.0);
         }
@@ -279,7 +279,6 @@ impl Allocator {
             // SAFETY: this live handle retains the header and its policy.
             match unsafe { header.as_ref().policy } {
                 Policy::Provider { allocate, .. } => Some((header, allocate)),
-                #[cfg(feature = "scoped-alloc-spike")]
                 Policy::Scratch { bulk } => {
                     return unsafe { scratch::carve(header, layout, bulk, ZERO) };
                 }
@@ -362,7 +361,6 @@ struct Backing {
 #[derive(Clone, Copy)]
 enum Lease {
     Retained(NonNull<Backing>),
-    #[cfg(feature = "scoped-alloc-spike")]
     Scoped,
 }
 
@@ -370,7 +368,6 @@ impl Lease {
     fn owner(self) -> Option<NonNull<Backing>> {
         match self {
             Self::Retained(ptr) => Some(ptr),
-            #[cfg(feature = "scoped-alloc-spike")]
             Self::Scoped => None,
         }
     }
@@ -460,7 +457,6 @@ impl Drop for Block {
                     let header = allocator.0.expect("provider source");
                     match header.as_ref().policy {
                         Policy::Provider { release, .. } => release(header, block),
-                        #[cfg(feature = "scoped-alloc-spike")]
                         Policy::Scratch { .. } => unreachable!("scratch carves ranges directly"),
                     }
                     // Keep allocator alive until its callback has returned.
@@ -473,7 +469,6 @@ impl Drop for Block {
 pub(crate) mod bindings;
 pub(crate) mod bytes;
 pub(crate) mod compiled;
-#[cfg(feature = "scoped-alloc-spike")]
 mod scratch;
 
 #[cfg(test)]

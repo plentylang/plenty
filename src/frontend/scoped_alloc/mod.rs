@@ -7,8 +7,6 @@ mod native;
 mod plan;
 mod rewrite;
 pub(super) use rewrite::check_binding;
-#[cfg(feature = "scoped-alloc-spike")]
-#[path = "../../../experiments/scoped-allocators/scratch.rs"]
 pub(super) mod scratch;
 
 #[cfg(feature = "scoped-alloc-spike")]
@@ -45,7 +43,8 @@ pub(super) const DISPATCH: &str = "$scoped.dispatch";
 
 pub(super) fn reserved(name: &str, experimental: bool) -> bool {
     matches!(name, "$scoped.current" | "$scoped.selection" | DISPATCH)
-        || experimental && (name == "spike_promote" || example_provider(name).is_some())
+        || name == "$scoped.promote"
+        || experimental && example_provider(name).is_some()
 }
 
 pub(super) fn source_name(name: &str) -> &str {
@@ -55,21 +54,10 @@ pub(super) fn source_name(name: &str) -> &str {
 pub(super) const PRIMITIVES: &str = "$allocator";
 
 pub(super) fn primitive(name: &str, experimental: bool) -> bool {
-    if !experimental {
-        return matches!(name, "use" | "system" | "current");
-    }
     matches!(
         name,
-        "bump"
-            | "trace"
-            | "spare"
-            | "current"
-            | "use"
-            | "system"
-            | "scratch"
-            | "scratch_space"
-            | "promote"
-    )
+        "use" | "system" | "current" | "scratch" | "scratch_space" | "promote"
+    ) || experimental && matches!(name, "bump" | "trace" | "spare")
 }
 
 // Before resolution, look for potential uses to decide whether to load

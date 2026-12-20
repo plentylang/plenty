@@ -73,7 +73,6 @@ fn private_grants_preserve_provider_bytes_but_public_grants_and_releases_are_zer
     check(&parent);
     assert_eq!(counts.clean.load(Ordering::Relaxed), 2);
 
-    #[cfg(feature = "scoped-alloc-spike")]
     for bulk in [false, true] {
         let before = counts.clean.load(Ordering::Relaxed);
         // SAFETY: both disjoint grants die inside the synchronous check.
@@ -122,7 +121,6 @@ fn selected_bytes_initialize_only_their_visible_prefix() {
     assert_eq!(counts.clean.load(Ordering::Relaxed), 2);
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 #[test]
 fn scratch_reserves_once_and_retained_ranges_keep_the_grant_alive() {
     let counts = Arc::new(Counts::default());
@@ -156,7 +154,6 @@ fn scratch_reserves_once_and_retained_ranges_keep_the_grant_alive() {
     assert_eq!(counts.drops.load(Ordering::Relaxed), 1);
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 #[test]
 fn scratch_restart_reuses_one_grant_and_zeroes_byte_requests() {
     let counts = Arc::new(Counts::default());
@@ -194,7 +191,6 @@ fn scratch_restart_reuses_one_grant_and_zeroes_byte_requests() {
     assert_eq!(counts.releases.load(Ordering::Relaxed), 1);
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 #[test]
 fn scratch_reservations_preserve_alignment_and_capacity_on_refusal() {
     // SAFETY: all allocations are plain local bytes, with no concurrent use.
@@ -228,7 +224,6 @@ fn scratch_reservations_preserve_alignment_and_capacity_on_refusal() {
     }
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 #[test]
 fn bulk_objects_and_byte_grants_share_one_cursor() {
     let layout = Layout::new::<[u128; 2]>();
@@ -262,7 +257,6 @@ fn bulk_objects_and_byte_grants_share_one_cursor() {
     }
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 #[test]
 fn scratch_restart_preserves_overwrite_storage_but_clears_adjacent_bytes() {
     // SAFETY: all batch handles and ranges die before each restart.
@@ -287,7 +281,6 @@ fn scratch_restart_preserves_overwrite_storage_but_clears_adjacent_bytes() {
     assert_eq!(space.allocate(bytes(64)).unwrap().bytes(), &[0; 64]);
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 #[test]
 fn bulk_scratch_needs_only_the_scope_owner_even_for_split_ranges() {
     let counts = Arc::new(Counts::default());
@@ -314,7 +307,6 @@ fn bulk_scratch_needs_only_the_scope_owner_even_for_split_ranges() {
     assert_eq!(counts.clean.load(Ordering::Relaxed), 1);
 }
 
-#[cfg(feature = "scoped-alloc-spike")]
 #[test]
 fn scratch_checks_setup_and_range_layout_before_advancing() {
     let counts = Arc::new(Counts::default());

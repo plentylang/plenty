@@ -141,13 +141,14 @@ remaining migration and audit scope stays in
 
 [List comprehensions](../design/language/09-iteration/02-comprehensions.md)
 over several constant ranges can reserve the full result in advance.
-The [scoped allocator investigation](../proposals/scoped-allocators.md)
-uses a separate driver. The selected default follows calls and named
-worker jobs. Existing owners retain their storage policy. Isolated
-scratch restricts captures and results so the parent can recover its
-arena at exit. The [migration trials](../proposals/scoped-allocators/migration.md)
-identify 54 candidates for retirement if selection is adopted. Retain
-explicit control when callers need independent destinations or a retry.
+[Scoped allocator selection](../design/stdlib/alloc.md#scoped-selection)
+follows ordinary calls and worker jobs. Existing owners retain their storage
+policy. The [migration](../proposals/scoped-allocators/migration.md) replaced
+36 allocator methods and 18 codec overloads with ordinary calls inside
+`with use(&out):`. Separate destinations and retry paths retain explicit APIs.
+[Scratch scopes](../design/stdlib/alloc.md#isolated-scratch-storage) isolate
+temporary work, support explicit deep promotion and allow workspace reuse
+between batches. Observable cleanup runs before reclamation.
 
 ### Fixed table operations
 

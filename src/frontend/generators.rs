@@ -831,10 +831,7 @@ impl Lower<'_> {
             None,
             self.aliases,
             self.sigs,
-            SignatureContext {
-                parameter_order: self.generics.wrapper_positions(name),
-                ..Default::default()
-            },
+            self.generics.wrapper_positions(name),
         )?;
         self.generics.inherit_wrapper(name, &symbol);
         self.generics.frames.insert(key, symbol.clone());

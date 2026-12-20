@@ -315,6 +315,11 @@ its helpers. `with system():` selects system storage and `current()` shares
 the active handle. [Scoped selection](../stdlib/alloc.md#scoped-selection)
 ends when the block exits. Returned collections keep their storage.
 
+[`with scratch(4096)?:`](../stdlib/alloc.md#isolated-scratch-storage)
+reclaims temporary storage on exit. Finish with a value such as `len(rows)`
+or copy out an owned result with `promote(rows)?`. For repeated batches,
+nest `with scratch()?:` inside `with scratch_space(4096)?:`.
+
 A suite's final expression is its value, so `return` is only needed for early
 exits. An ordinary condition requires `bool`. A loop written
 `while pattern = expression:` tests the pattern on each evaluation and ends

@@ -1,4 +1,4 @@
-# `std.alloc` — explicit retained allocators and safe byte blocks
+# `std.alloc` — scoped and explicit allocators and safe byte blocks
 
 `std.alloc` exposes an explicit system allocator and compiled custom providers.
 It constructs ordinary `Box[T]`, `list[T]`, `dict[K, V]`, `set[T]`, `clist[T]` and packed [`Bytes`](bytes.md) owners.
@@ -46,11 +46,37 @@ A generator keeps the selection from creation. A spawned worker or
 accepted pool job takes the selection at launch or submission.
 
 Selection covers ordinary operations such as list literals, comprehensions
-and text repetition. Explicit destination choices take precedence.
+and text repetition. A list can hold futures, channel endpoints or boxed
+callbacks. Selection controls the list's storage. Each element keeps its
+own lifetime and cleanup rules. Explicit destination choices take precedence.
 A budget limits requests made through that provider. It cannot cap all
 memory used by a program. Some native operations and combinations with
 custom storage, implicit method hooks or foreign declarations are
 unsupported. See the [coverage notes](../../proposals/scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider).
+
+## Isolated scratch storage
+
+Use `with scratch(size)?:` for temporary work. The active allocator
+supplies a private arena. The size is in bytes. Creation and allocations
+can fail with `AllocError`. Running out of space does not retry on the
+system allocator.
+
+| Boundary | Rule |
+| --- | --- |
+| Inputs | Read permitted outer data through shared borrows. The block cannot move or modify outer bindings. |
+| Results | Return allocation-independent data such as numbers, including through an early return or an error propagated by `?`. Every field and every variant must qualify. |
+| Keep an owned value | Use `promote(value)?` directly at the exit. It makes a fallible deep copy into the enclosing allocator. A nested promotion crosses one boundary. |
+| Cleanup | Custom destructors run before the arena is released, including on early exits. The compiler can omit individual drops when the whole block qualifies. |
+
+The checker follows calls. It can reject helpers that touch shared state,
+launch jobs, suspend or invoke opaque code. Some immutable inputs are
+also excluded, including values with custom destructors. Handle an error
+carrying temporary storage inside the block or promote the complete result.
+
+To reuse storage, put `with scratch_space(size)?:` around a loop and
+`with scratch()?:` inside it. The outer scope reserves storage once.
+Only the inner blocks use that storage. Each starts with the full capacity.
+See [a batch example](../../tutorial/04-collections/budgets-and-pools.md#reuse-temporary-storage).
 
 ## Choose storage for a task
 
@@ -60,12 +86,12 @@ storage. Choose a different allocator only for the storage you want to control.
 
 | Task | Where to choose |
 | --- | --- |
-| Grow a collection | Use `list[i64].with_capacity(n)?` for ordinary storage or `out.list_with_capacity[i64](n)?` for selected storage. After that, use the same `append` or `extend`. Moving elements doesn't move their nested backing. |
-| Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists), [`FixedSet` or `FixedDict`](#fixed-capacity-sets-and-dictionaries), or [`FixedBytes`](#fixed-capacity-byte-buffers): for example `FixedList[T].with_capacity(n)?` or `out.fixed_list[T](n)?`. Construction is the only allocation; adding beyond `n` returns the value in `CapacityError.Full` instead of growing. For a small limit fixed in the program, a [`StaticList[T, N]()`](#static-lists), [`StaticSet[T, N]()`, `StaticDict[K, V, N]()` or `StaticBytes[N]()`](#static-sets-dictionaries-and-byte-buffers) keeps its storage inline and never allocates. |
+| Grow a collection | Use `list[i64].with_capacity(n)?` for the current allocator or `out.list_with_capacity[i64](n)?` for an explicit destination. After that, use the same `append` or `extend`. Moving elements doesn't move their nested backing. |
+| Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists), [`FixedSet` or `FixedDict`](#fixed-capacity-sets-and-dictionaries), or [`FixedBytes`](#fixed-capacity-byte-buffers): for example `FixedList[T].with_capacity(n)?` inside `with use(&out):`. Construction is the only allocation; adding beyond `n` returns the value in `CapacityError.Full` instead of growing. For a small limit fixed in the program, a [`StaticList[T, N]()`](#static-lists), [`StaticSet[T, N]()`, `StaticDict[K, V, N]()` or `StaticBytes[N]()`](#static-sets-dictionaries-and-byte-buffers) keeps its storage inline and never allocates. |
 | Cap memory or avoid system allocation | Build owners from a [budget](#budgets-and-pools), `alloc.budget(&parent, max_bytes)?`, to cap the bytes they hold together, or from a [pool](#budgets-and-pools), `alloc.pool(&parent, max_bytes, max_blocks)?`, to reserve storage once at startup. |
 | Accept any of these in one function | Bound a parameter by a [growth protocol](#growth-protocols), `ListLike[T]`, `SetLike[T]` or `DictLike[K, V]`. Each collection keeps its own error type. |
-| Assemble bytes | Create a [`Bytes` buffer](bytes.md) once. Use `std.bytes.with_capacity(n)?` for ordinary storage or `out.bytes_with_capacity(n)?` for selected storage. Both start empty; zero capacity is valid. Both support the same operations, including [appending standard padded Base64](encoding.md#codecs). Writes within capacity need no growth; when growth is needed the destination's allocator can refuse. There is no automatic system retry. |
-| Return a separate value | Choose storage at the operation that creates the result. [Hex, Base64 and Base64url](encoding.md#choose-codec-storage), [Base32](encoding-codecs.md#base32), [MIME Base64](encoding-codecs.md#mime-line-wrapping), [PEM](encoding-codecs.md#pem) and [custom codecs](encoding-codecs.md#reusable-custom-encoding) accept `&out` first in their `_in` forms, including for text staging. |
+| Assemble bytes | Create a [`Bytes` buffer](bytes.md) once. Use `std.bytes.with_capacity(n)?` for the current allocator or `out.bytes_with_capacity(n)?` for an explicit destination. Both start empty; zero capacity is valid. Both support the same operations, including [appending standard padded Base64](encoding.md#codecs). Writes within capacity need no growth; when growth is needed the destination's allocator can refuse. There is no automatic system retry. |
+| Return a separate value | Select storage around ordinary [codec calls](encoding.md#choose-codec-storage). Use explicit overloads for operations with separate staging and output choices. |
 | Parse or quote arguments | [Shell word storage](shlex.md#choose-storage) covers the returned list, owned strings and intermediate storage. |
 | Read key-value records | [`get_in` and `next_in`](kv.md#choose-result-storage) select the returned value or both buffers of a scan entry. |
 | Read SQLite data | Select [individual column results](sqlite.md#choose-result-storage) or use [`collect_in`](sqlite-rows.md) for a fresh list and supported row fields. |
@@ -192,8 +218,7 @@ operation that allocates; elements may still allocate while they are built.
 
 | Signature | Ownership, allocation and errors |
 | --- | --- |
-| `FixedList[T].with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]` | Creates an empty list holding at most `capacity` elements, with its storage reserved from the system allocator. `capacity()` reports exactly `capacity`; the underlying storage may round up. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call it on the class; it has no receiver. |
-| `Allocator.fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]` | The same, with storage from this allocator, retained for release. |
+| `FixedList[T].with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]` | Creates an empty list holding at most `capacity` elements, with storage reserved from the current allocator. `capacity()` reports exactly `capacity`; the underlying storage may round up. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call it on the class; it has no receiver. |
 | `append(self: &mut, value: T) -> Result[(), CapacityError[T]]` | Moves `value` in, or returns it in `Full(value)` when full. Never allocates. |
 | `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T] \| IndexError[T]]` | Takes `list.insert`'s positions, `-len()..=len()`. The index is checked first: outside that range returns `value` in `IndexError.OutOfRange(value)`, whether or not the list is full. A valid index on a full list returns `Full(value)`. |
 | `extend(self: &mut, other: list[T]) -> Result[(), CapacityError[list[T]]]` | All or nothing: moves every element of `other` if they all fit, otherwise returns `other` unchanged. |
@@ -239,8 +264,7 @@ capacity returns the rejected input instead of growing.
 
 | Signature | Ownership, allocation and errors |
 | --- | --- |
-| `FixedSet[T].with_capacity(capacity: i64) -> Result[FixedSet[T], AllocError]`, `FixedDict[K, V].with_capacity(capacity: i64) -> Result[FixedDict[K, V], AllocError]` | An empty table for at most `capacity` entries, from the system allocator. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call them on the class. |
-| `Allocator.fixed_set[T](self, capacity: i64)`, `Allocator.fixed_dict[K, V](self, capacity: i64)` | The same, with the table from this allocator, retained for release. |
+| `FixedSet[T].with_capacity(capacity: i64) -> Result[FixedSet[T], AllocError]`, `FixedDict[K, V].with_capacity(capacity: i64) -> Result[FixedDict[K, V], AllocError]` | An empty table for at most `capacity` entries, from the current allocator. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call them on the class. |
 | Set `add(self: &mut, value: T) -> Result[(), CapacityError[T]]`, `insert(self: &mut, value: T) -> Result[bool, CapacityError[T]]` | As for `set`; `insert` reports whether `value` was new. Adding a present member needs no room and never fails. |
 | Dictionary `insert(self: &mut, key: K, value: V) -> Result[(), CapacityError[(K, V)]]` | Replacing an existing key never fails. A new key on a full dictionary returns `Full((key, value))`. |
 | Dictionary `get_or_insert(self: &mut, key: K, default: V) -> Result[&mut V, CapacityError[(K, V)]]` | As for `dict`; a missing key on a full dictionary returns `Full((key, default))`. |
@@ -315,7 +339,7 @@ methods below. `Bytes.copy()` is not provided; use `copy(b)?` for a
 
 | Signature | Ownership, allocation and errors |
 | --- | --- |
-| `FixedBytes.with_capacity(capacity: i64) -> Result[FixedBytes, AllocError]`, `Allocator.fixed_bytes(self, capacity: i64)` | An empty buffer holding at most `capacity` bytes, from the system allocator or this allocator. |
+| `FixedBytes.with_capacity(capacity: i64) -> Result[FixedBytes, AllocError]` | An empty buffer holding at most `capacity` bytes, from the current allocator. |
 | `push(self: &mut, value: u8) -> Result[(), CapacityError[u8]]` | Appends one byte, or returns it when full. |
 | `extend(self: &mut, source: &[u8]) -> Result[(), CapacityError[()]]` | All or nothing. `source` is borrowed, so the error carries nothing. |
 | `resize(self: &mut, count: i64, fill: u8) -> Result[(), CapacityError[()] \| AllocError]` | Shrinking always succeeds; a `count` beyond the capacity is `Full(())`, a negative one `CapacityOverflow`. |
@@ -576,7 +600,7 @@ defaults unless its entry notes an exception:
 - **Retention and independence:** Returned owners retain `out` for growth and
   release after the source and allocator handle drop. Empty owners still
   allocate their backing object. Ordinary builtin methods and bracket slices
-  always use the system allocator regardless of the input's provider.
+  use the current selection regardless of the input's provider.
 - **Inline text threshold:** Text-producing methods store up to **7 UTF-8
   bytes** (including empty text) inline without calling `out`. Longer results
   request one independent block from `out` (even when unchanged or copying a
@@ -603,7 +627,7 @@ defaults unless its entry notes an exception:
 
 #### Consume dictionary values
 
-`out.into_values(source) -> Result[list[V], AllocError]` consumes an owned
+Inside `with use(&out):`, `source.into_values()?` consumes an owned
 dictionary, reserving the result list in `out` before transferring values in
 insertion order. Only the outer list uses `out`; values keep their backing. On
 refusal the dictionary drops all keys and values; on success only the keys drop.
@@ -637,7 +661,7 @@ affine elements without copying.
 
 #### Copy a columnar list slice
 
-`Allocator.slice_clist[T](self, source: &clist[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[clist[T], AllocError]`
+Inside `with use(&out):`, `rows[start:stop]?`
 copies selected rows column by column into a single selected block without
 running initializers or materializing row objects. Requires access to every
 field of the [primitive row class](../facilities/01-builtins/clists.md); `@copy`
@@ -645,13 +669,9 @@ is not required.
 
 #### Copy a slice view into a list
 
-- `Allocator.copy_view[T](self, source: &[T]) -> Result[list[T], AllocError]`
-  copies every element of a slice view in order (a `&[u8]` produces `list[u8]`,
-  not `Bytes`). Elements follow [`out.copy`](#copy-with-an-output-allocator) and
-  reject bare `Shared[T]` elements.
-- `Allocator.share_view[T](self, source: &[Shared[T]]) -> Result[list[Shared[T]], AllocError]`
-  builds a selected list sharing each existing `Shared[T]` payload without
-  moving or copying payloads.
+Use `list(view)?` inside `with use(&out):`. The result owns its storage.
+Copyable elements are copied in order. For a view of `Shared[T]`, each
+element shares the original payload. A byte view produces `list[u8]`.
 
 #### Copy with an output allocator
 
@@ -662,7 +682,7 @@ fields allocate nothing; immutable strings and nested `Shared` handles keep
 their existing backing. `T` must be loan-free and satisfy explicit-copy rules
 (no recursive types, generators, captured closures, bare `Shared`, or custom
 destructors; `@copy` is not required). To copy elements of a view, use
-[`copy_view`](#copy-a-slice-view-into-a-list).
+[`list(view)`](#copy-a-slice-view-into-a-list).
 
 ### Selected byte operations
 
@@ -679,24 +699,22 @@ and `step` is supported.
 
 #### Change ASCII case or strip byte edges
 
-| Method | Behavior |
-| --- | --- |
-| `lower_bytes(source)`, `upper_bytes(source)` | Map ASCII `A`–`Z` / `a`–`z` into independent packed `Bytes` |
-| `strip_bytes(source, set)`, `lstrip_bytes(source, set)`, `rstrip_bytes(source, set)` | Trim ASCII whitespace (when `set` is omitted) or individual bytes in `set` from both/left/right ends |
-| `replace_bytes(source, old, replacement)` | Nonoverlapping literal replacement; empty `old` inserts at every boundary; checks capacity as output grows |
-| `join_bytes(separator, parts)` | Joins a list of elements borrowable as `&[u8]` (not `str`), checking total length before allocating |
+Inside `with use(&out):`, use the ordinary [byte operations](bytes-stringlike.md)
+such as `binary.lower(source)?`, `binary.strip(source, set)?`,
+`binary.replace(source, old, replacement)?` and `binary.join(separator, parts)?`,
+where `binary` names `std.bytes`.
 
 #### Split byte views into fields
 
-- `split_bytes(source, separator)` matches `separator` left-to-right without
-  overlap, keeping empty fields (empty input gives one empty `Bytes`; empty
-  separator traps before allocating).
-- `split_whitespace_bytes(source)` skips runs of ASCII whitespace (empty or
-  all-whitespace input gives an empty list).
-
-Both the outer list and every `Bytes` field (including empty ones) retain `out`.
+`binary.split(source, separator)?` and `binary.split_whitespace(source)?`
+use the selection for the list and each field. Refusal releases the partial
+result. An empty separator traps.
 
 ### Selected text operations
+
+Use ordinary methods such as `source.lower()?`, `source.strip()?`,
+`source.repeat(n)?` and `source.split(sep)?` inside the selection.
+Splitting selects both the list and any non-inline fields.
 
 All text methods below take `&strview` inputs (except `decode_text*` taking
 `&[u8]`, `join_text` taking `&[str]`, and `join_text_stream` consuming
@@ -705,23 +723,18 @@ All text methods below take `&strview` inputs (except `decode_text*` taking
 | Method | Behavior |
 | --- | --- |
 | `concat_text(left, right)` | Concatenates two views directly into inline or selected storage |
-| `repeat_text(source, count)` | Repeats `source` `count` times (nonpositive count or empty input yields `""`; checks total length before allocating) |
 | `replace_text(source, old, new)` | Nonoverlapping literal replacement (empty `old` inserts at every scalar boundary; sizes before allocating) |
-| `strip_text(source)`, `lstrip_text`, `rstrip_text` | Trims Unicode `White_Space` from both/left/right ends |
-| `removeprefix_text(source, prefix)`, `removesuffix_text` | Removes at most one exact prefix or suffix |
-| `lower_text(source)`, `upper_text(source)` | Per-scalar Unicode case mapping (inline threshold applies to mapped UTF-8 length) |
 | `quote_text(source)` | Double-quoted `str.repr` spelling (never invokes user `debug` methods) |
 | `join_text(separator, parts: &[str])` | Measures borrowed pieces and writes directly without scratch |
 | `join_text_stream(separator, source: Generator[str])` | Uses a selected scratch buffer (both scratch and final text can be live during finalization); refusal drops scratch, current item and generator |
-| `split_text(source)` / `split_text(source, separator)` -> `Result[list[str], AllocError]` | Without `separator`: splits on Unicode `White_Space`, omitting empty fields. With `separator`: literal split keeping empty fields (empty literal is a compile error; computed empty separator traps before allocating). Both list and non-inline fields use `out` |
 | `decode_text(source: &[u8]) -> Result[str, BytesError]` | Validates UTF-8 before allocating (`BytesError.InvalidUtf8` / `BytesError.Allocation`) |
 | `decode_text_lossy(source: &[u8])` | Replaces each maximal malformed UTF-8 subpart with U+FFFD, measuring before writing without scratch |
 
 #### Split text into lines
 
-`splitlines_text(source, keepends=False) -> Result[list[str], AllocError]`
-uses the same [line boundaries as `.splitlines()`](../facilities/01-builtins/text-splitting.md#lines)
-(CRLF counts once; a final terminator adds no extra line; `keepends=True`
+Inside `with use(&out):`, `source.splitlines()?` follows the
+[usual line boundaries](../facilities/01-builtins/text-splitting.md#lines)
+(CRLF counts once; a final terminator adds no extra line; `source.splitlines(True)?`
 retains each terminator). Both the list and every line longer than 7 UTF-8
 bytes use `out`.
 
@@ -734,12 +747,8 @@ temporary index buffer.
 
 ### Dictionaries and sets
 
-| Signature | Result on success |
-| --- | --- |
-| `Allocator.empty_dict[K: KeyType, V](self) -> Result[dict[K, V], AllocError]` | Empty dictionary with no reserved entries |
-| `Allocator.dict_with_capacity[K: KeyType, V](self, capacity: i64) -> Result[dict[K, V], AllocError]` | Empty dictionary with room for at least `capacity` entries |
-| `Allocator.empty_set[T: KeyType](self) -> Result[set[T], AllocError]` | Empty set with no reserved entries |
-| `Allocator.set_with_capacity[T: KeyType](self, capacity: i64) -> Result[set[T], AllocError]` | Empty hash-backed set with room for at least `capacity` members, or a bitset covering its whole domain |
+Use `dict[K, V]()?`, `set[T]()?` or the corresponding `.with_capacity(n)?`
+constructor inside `with use(&out):`.
 
 Capacity counts entries (zero is valid; negative or unrepresentable returns
 `CapacityOverflow`). Hash-backed owners route object, rows, order links and
@@ -750,31 +759,15 @@ storage for nested values.
 
 ### Copy dictionary keys into a set
 
-`Allocator.to_set[K: KeyType](self, view: KeyView[K]) -> Result[set[K], AllocError]`
-materializes a dictionary's keys into a selected set without copying values.
-Pass a named key view as `out.to_set(view)` (not `&view`) or `out.to_set(d.keys())`.
-Keys must support explicit copying (no custom destructors; `@copy` not
-required); immutable text in keys may keep its backing. Only this trusted
-method declares a `KeyView` parameter: user functions and workers borrow the
-dictionary itself (value types still participate in worker eligibility).
+Inside `with use(&out):`, write `d.keys().to_set()?` or `view.to_set()?`.
+Only keys are copied. The source retains its values.
 
 ### Set algebra with an output allocator
 
-| Signature | Members of the result |
-| --- | --- |
-| `Allocator.union[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]` | In either set |
-| `Allocator.intersection[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]` | In both sets |
-| `Allocator.difference[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]` | In `left` but not `right` |
-| `Allocator.symmetric_difference[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]` | In exactly one set |
-
-Direct calls accept a `&set[K]` or a dictionary `KeyView[K]` (`d.keys()`, or a
-named `names = d.keys()` without `&`) in either position without materializing
-the view as an input set; both operands must share the same `K`, while
-dictionary value types may differ or be noncopyable. As a direct-call rule,
-function values keep the `&set[K]` signatures, and key views cannot be stored,
-returned, or sent to workers (borrow the dictionary inside the worker instead).
-Only keys belonging in the result are copied (affine keys allowed; custom
-destructors rejected at compile time).
+Use `left.union(right)?`, `left.intersection(right)?`, `left.difference(right)?`
+or `left.symmetric_difference(right)?` inside the selection. Either operand
+can be a dictionary key view. Both must have the same key type. The result
+copies only the required keys. Keys with custom destructors cannot be copied.
 
 ### Selected boxes and collection
 
@@ -895,7 +888,8 @@ def main() -> Result[(), AllocError | IoError]:
     root = alloc.system()
     slots = alloc.pool(&root, 16384, 32)?
     per_request = alloc.budget(&slots, 2048)?
-    mut queue = per_request.fixed_list[str](4)?
+    mut queue = with use(&per_request):
+        alloc.FixedList[str].with_capacity(4)?
     for name in ["ada", "bo", "cy", "di", "ed"]?:
         match queue.append(name):
             case Ok(_):
@@ -903,7 +897,8 @@ def main() -> Result[(), AllocError | IoError]:
             case Err(CapacityError.Full(rejected)):
                 print("full:", rejected)?
     print(queue)?
-    print(per_request.fixed_list[i64](1000).is_err())?
+    with use(&per_request):
+        print(alloc.FixedList[i64].with_capacity(1000).is_err())?
     Ok(())
 ```
 ```output
@@ -1023,17 +1018,11 @@ def main() -> Result[(), AllocError | IoError | SpawnError[()]]:
 
 ## Current boundaries
 
-There is no ambient selected allocator or fallback selection in this API.
-Ordinary constructors keep their existing paths. Selecting an owner changes
-where it obtains its backing, not where the surrounding code allocates. For
-example, ordinary `copy(value)`, `view.to_set()`, bracket slices,
-sorting scratch space and allocations made while producing elements or boxed
-content are not redirected. `out.copy(&value)` selects only the copy itself;
-it does not select storage for an expression that constructs `value`.
+An explicit destination applies only to that operation. For example,
+`out.copy(&value)` selects the copy itself. The expression that produces
+`value` uses the surrounding selection.
 
-Fixed collection copies are limited. `copy(xs)?` keeps the capacity but takes its
-storage from the system allocator, even for a list built with
-`out.fixed_list`. A value holding a `FixedList`, such as a `list[FixedList[T]]`
+Fixed collection copies keep the original capacity. A value holding a `FixedList`, such as a `list[FixedList[T]]`
 or a class with a `FixedList` field, cannot be copied with `copy`: a
 structural copy would size the new storage to the length. Copy its parts
 explicitly. The same applies to `FixedSet`, `FixedDict` and `FixedBytes`.

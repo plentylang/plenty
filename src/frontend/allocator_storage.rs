@@ -3,71 +3,6 @@
 //! these are never public raw-pointer or general-purpose forget facilities.
 use super::*;
 
-pub(super) fn set_result_opcode(name: &str) -> Option<i64> {
-    use crate::collection_opcodes as code;
-    Some(match name {
-        "__allocator_key_view_to_set" => code::ALLOCATOR_KEY_VIEW_TO_SET,
-        "__allocator_set_union" => code::ALLOCATOR_SET_UNION,
-        "__allocator_set_intersection" => code::ALLOCATOR_SET_INTERSECTION,
-        "__allocator_set_difference" => code::ALLOCATOR_SET_DIFFERENCE,
-        "__allocator_set_symmetric_difference" => code::ALLOCATOR_SET_SYMMETRIC_DIFFERENCE,
-        _ => return None,
-    })
-}
-
-pub(super) fn to_set_template(template: &Function, engine: &generics::Engine) -> bool {
-    template.name == "__plenty_class_std.alloc.Allocator.to_set"
-        && allocator_source(template, engine)
-}
-
-fn allocator_source(template: &Function, engine: &generics::Engine) -> bool {
-    template.at.source().as_ref().is_some_and(|source| {
-        source.as_ref() == "std/alloc.plentyi" && engine.standard_sources.contains(source)
-    })
-}
-
-pub(super) fn algebra_template(template: &Function, engine: &generics::Engine) -> bool {
-    matches!(
-        template
-            .name
-            .strip_prefix("__plenty_class_std.alloc.Allocator."),
-        Some("union" | "intersection" | "difference" | "symmetric_difference")
-    ) && allocator_source(template, engine)
-}
-
-pub(super) fn algebra_signature(inputs: &[Ty], output: &Type) -> bool {
-    let [Ty::Ref(owner, false), left, right] = inputs else {
-        return false;
-    };
-    let Some(key) = algebra_key(left) else {
-        return false;
-    };
-    matches!(&**owner, Ty::Class(class) if class.name.as_ref() == "std.alloc.Allocator")
-        && algebra_key(right) == Some(key)
-        && *output
-            == Some(crate::sum::result(
-                Ty::Set(key.clone()),
-                crate::sum::alloc_error(),
-            ))
-}
-
-pub(super) fn algebra_key(ty: &Ty) -> Option<&Arc<Ty>> {
-    match ty {
-        Ty::KeyView(key) => Some(key),
-        Ty::Ref(set, false) => match &**set {
-            Ty::Set(key) => Some(key),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-pub(super) fn to_set_signature(inputs: &[Ty], output: &Type) -> bool {
-    matches!(inputs, [Ty::Ref(owner, false), Ty::KeyView(key)]
-        if matches!(&**owner, Ty::Class(class) if class.name.as_ref() == "std.alloc.Allocator")
-            && *output == Some(crate::sum::result(Ty::Set(key.clone()), crate::sum::alloc_error())))
-}
-
 pub(super) fn named(name: &str) -> bool {
     matches!(
         name,
@@ -82,26 +17,17 @@ pub(super) fn named(name: &str) -> bool {
             | "__allocator_release"
             | "__allocator_list"
             | "__allocator_list_slice"
-            | "__allocator_clist_slice"
             | "__allocator_bytes_slice"
             | "__allocator_text_replace"
-            | "__allocator_text_split"
-            | "__allocator_text_split_whitespace"
-            | "__allocator_text_splitlines"
-            | "__allocator_text_case"
             | "__allocator_field_repr"
             | "__allocator_view_field_repr"
             | "__allocator_text_quote"
-            | "__allocator_text_strip"
-            | "__allocator_text_repeat"
             | "__allocator_sqlite_text"
             | "__allocator_text_finish"
             | "__allocator_text_join"
             | "__allocator_text_concat"
             | "__allocator_text_slice"
-            | "__allocator_dict_set"
             | "__allocator_box"
-            | "__allocator_into_values"
             | "__allocator_copy"
             | "__allocator_block"
             | "__allocator_block_release"
@@ -112,29 +38,10 @@ pub(super) fn named(name: &str) -> bool {
             | "__allocator_block_get"
             | "__allocator_block_set"
             | "__allocator_block_split"
-    ) || set_result_opcode(name).is_some()
+    )
 }
 
 impl Lower<'_> {
-    /// Only a direct call to a verified specialization may pass its projection loan.
-    pub(super) fn allocator_key_view_loan(
-        &self,
-        callee: &str,
-        view: &Expr,
-        ops: &[Op],
-    ) -> Result<usize> {
-        if !self
-            .sigs
-            .symbol(callee)
-            .is_some_and(|s| self.sigs.allocator_to_set.contains(&s))
-        {
-            return Err(view
-                .at
-                .error("dictionary key views are local-only and cannot be passed to this call"));
-        }
-        self.reference_origin(view, ops)
-    }
-
     pub(super) fn allocator_storage(
         &mut self,
         name: &str,

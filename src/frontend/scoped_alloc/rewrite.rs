@@ -59,14 +59,14 @@ pub(super) fn routes(
 pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
     let mut additional = Vec::new();
     for f in &mut program.functions {
-        if plan.locals.experimental && f.name == "spike_promote" {
-            f.name = "$scoped.promote".into();
+        if f.name == "$scoped.promote" {
+            // Resolution disambiguates generic calls from type constructors.
             let S::Expr(Expr {
                 kind: E::GenericCall(name, ..),
                 ..
             }) = &mut f.body[0].kind
             else {
-                unreachable!("promotion helper in the experiment prelude")
+                unreachable!("promotion helper in the allocator prelude")
             };
             *name = "$scoped.rebuild".into();
             continue;

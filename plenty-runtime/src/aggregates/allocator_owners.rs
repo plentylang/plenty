@@ -57,7 +57,7 @@ unsafe fn try_box_new_in(
     Ok(boxed)
 }
 /// Transactional compiler callers keep the original value live until commit.
-#[cfg_attr(feature = "scoped-alloc-spike", inline(always))]
+#[inline(always)]
 pub(crate) unsafe fn box_new_in(
     allocator: &Allocator,
     ty: &'static Type,
@@ -65,7 +65,6 @@ pub(crate) unsafe fn box_new_in(
 ) -> Result<*mut Header, AllocError> {
     // A word with no payload never needs relocation. A zero-width
     // flat field has no payload either, but it doesn't have a word.
-    #[cfg(feature = "scoped-alloc-spike")]
     if allocator.bulk() {
         let content = ty.key();
         if !content.flat_field() && content.payload_bytes() == 0 {
@@ -160,7 +159,6 @@ fn try_dict_set_new_in(
 pub(super) enum CopyDestination<'a> {
     Ordinary,
     Selected(&'a Allocator),
-    #[cfg(feature = "scoped-alloc-spike")]
     Promote(&'a Allocator),
 }
 impl CopyDestination<'_> {
@@ -168,7 +166,6 @@ impl CopyDestination<'_> {
         match self {
             Self::Ordinary => None,
             Self::Selected(a) => Some(a),
-            #[cfg(feature = "scoped-alloc-spike")]
             Self::Promote(a) => Some(a),
         }
     }
@@ -176,7 +173,6 @@ impl CopyDestination<'_> {
     // Both aggregate fields and the set member fast path must visit
     // implicitly copyable text when leaving a scratch scope.
     pub(super) fn rebuild(self, ty: &Type) -> bool {
-        #[cfg(feature = "scoped-alloc-spike")]
         if matches!(self, Self::Promote(_)) {
             return true;
         }
@@ -216,7 +212,6 @@ impl CopyDestination<'_> {
                     retain(*value, ty);
                     Ok(())
                 }
-                #[cfg(feature = "scoped-alloc-spike")]
                 Self::Promote(a) => {
                     // Even an implicitly copyable record can hold a
                     // string belonging to the arena about to be released.

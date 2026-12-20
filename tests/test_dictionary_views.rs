@@ -136,7 +136,9 @@ class Key:
 def run(blocks: i64) -> Result[(), IoError]:
     out = budget("out", blocks, AllocError.CapacityOverflow)
     source = {{Key(3): Row(30), Key(1): Row(10)}}.unwrap()
-    match out.into_values(source):
+    attempt15 = with use(&out):
+        source.into_values()
+    match attempt15:
         case Ok(rows):
             drop(out)
             print(rows[0].id, rows[1].id)?

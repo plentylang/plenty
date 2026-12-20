@@ -321,35 +321,6 @@ impl Lower<'_> {
         if name == pipelines::MATH_SUM {
             return Ok(None);
         }
-        if name == "__plenty_class_std.alloc.Allocator.split_text" {
-            // An omitted view is not an empty view. Bind the one-source form
-            // to its own typed body; normal call lowering checks both loans.
-            if method
-                && let [_, source] = args
-                && !matches!(&source.kind,
-                Expression::NamedArgument(label, _) if label != "source")
-            {
-                return Ok(Some((
-                    "__plenty_class_std.alloc.Allocator._split_text_whitespace".into(),
-                    args.to_vec(),
-                )));
-            }
-            for (position, arg) in args.iter().enumerate() {
-                let separator = match &arg.kind {
-                    Expression::NamedArgument(label, value) if label == "separator" => {
-                        Some(&**value)
-                    }
-                    Expression::NamedArgument(..) => None,
-                    _ if position == 2 => Some(arg),
-                    _ => None,
-                };
-                if let Some(value) = separator
-                    && matches!(&ungroup(value).kind, Expression::Text(t) if t.is_empty())
-                {
-                    return Err(value.at.error("split requires a nonempty separator"));
-                }
-            }
-        }
         let named = args
             .iter()
             .any(|arg| matches!(arg.kind, Expression::NamedArgument(..)));
@@ -554,10 +525,7 @@ impl Lower<'_> {
                 None,
                 self.aliases,
                 self.sigs,
-                SignatureContext {
-                    parameter_order: Some(&key.positions),
-                    ..Default::default()
-                },
+                Some(&key.positions),
             )?;
             if let Some(fields) = self.sigs.returned_fields(name).cloned() {
                 let wrapper = self.sigs.intern(&symbol);

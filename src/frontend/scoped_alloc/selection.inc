@@ -24,3 +24,8 @@ pub class Dispatch:
 
     pub def __exit__(self: &mut Dispatch) -> ():
         restore_selection(self.previous)
+
+# Keep the operand alive through a refused copy and drop it on either exit.
+# The compiler resolves this private operation only in the generated helper.
+def promote_result[T](parent: &storage_api.Allocator, value: T) -> Result[T, AllocError]:
+    rebuild_result[T](parent, &value)

@@ -250,7 +250,6 @@ mod tests {
             (i64::MAX, false, true, true),
             (ALLOCATOR_LIST, false, true, true),
             (ALLOCATOR_COPY, false, true, true),
-            #[cfg(feature = "scoped-alloc-spike")]
             (ALLOCATOR_PROMOTE, true, true, true),
             (ALLOCATOR_LIST_SLICE, false, true, true),
             (ALLOCATOR_INTO_VALUES, false, true, true),

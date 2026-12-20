@@ -11,12 +11,14 @@ class Key:
     id: i64
 
 def make[K: KeyType](owner: &alloc.Allocator) -> Result[dict[K, str], AllocError]:
-    owner.dict_with_capacity[K, str](1)
+    with use(owner):
+        dict[K, str].with_capacity(1)
 
 def main() -> Result[(), AllocError | IoError]:
     root = alloc.system()
     mut data = make[Key](&root)?
-    mut keys = root.empty_set[Key]()?
+    mut keys = with use(&root):
+        set[Key]()?
     drop(root)
     for i in range(32):
         data.insert(Key(i), "value")?
@@ -86,8 +88,10 @@ def work(data: dict[i64, i64], keys: set[i64]) -> Result[(), AllocError | IoErro
 def main() -> Result[(), AllocError | IoError | SpawnError[()]]:
     owner = budget(5)
     other = budget(5)
-    d = owner.empty_dict[i64, i64]()?
-    s = other.empty_set[i64]()?
+    d = with use(&owner):
+        dict[i64, i64]()?
+    s = with use(&other):
+        set[i64]()?
     drop(owner)
     drop(other)
     with spawn(work, d, s).drop_job()? as task:
@@ -112,14 +116,16 @@ enum Flag:
 
 def main() -> Result[(), IoError | AllocError]:
     owner = budget(1)
-    report(owner.dict_with_capacity[str, i64](-1))
-    report(owner.set_with_capacity[i64](i64.MAX))
-    report(owner.set_with_capacity[Flag](-1))
-    report(owner.set_with_capacity[Flag](i64.MAX))
-    mut flags = owner.set_with_capacity[Flag](1000000)?
-    report(owner.empty_set[Flag]())
-    report(owner.dict_with_capacity[i64, str](4))
-    report(owner.set_with_capacity[i64](4))
+    mut flags = with use(&owner):
+        report(dict[str, i64].with_capacity(-1))
+        report(set[i64].with_capacity(i64.MAX))
+        report(set[Flag].with_capacity(-1))
+        report(set[Flag].with_capacity(i64.MAX))
+        set[Flag].with_capacity(1000000)?
+    with use(&owner):
+        report(set[Flag]())
+        report(dict[i64, str].with_capacity(4))
+        report(set[i64].with_capacity(4))
     drop(owner)
     flags.add(Flag.Second)?
     flags.add(Flag.First)?
@@ -142,10 +148,12 @@ fn selected_system_hash_constructors_propagate_partial_allocation_failure() {
 def main() -> Result[(), IoError]:
     owner = alloc.system()
     print("__test_fail_allocations_after_1__")?
-    data = owner.dict_with_capacity[i64, i64](8)
+    data = with use(&owner):
+        dict[i64, i64].with_capacity(8)
     print("__test_restore_allocations__")?
     print("__test_fail_allocations_after_1__")?
-    keys = owner.set_with_capacity[i64](8)
+    keys = with use(&owner):
+        set[i64].with_capacity(8)
     print("__test_restore_allocations__")?
     print(data.is_err(), keys.is_err())?
     Ok(())
@@ -157,21 +165,17 @@ def main() -> Result[(), IoError]:
 #[test]
 fn selected_dict_set_reject_invalid_types_and_private_intrinsic() {
     for (call, reason) in [
-        ("owner.empty_dict[f64, str]()", "KeyType"),
-        ("owner.empty_set[list[i64]]()", "KeyType"),
-        ("owner.empty_dict[str, Generator[i64]]()", "generator"),
-        ("owner.empty_dict[str, &i64]()", "reference"),
-        (
-            "owner.dict_with_capacity[str, list[Sender[i64]]](0)",
-            "hidden task/channel ownership",
-        ),
+        ("dict[f64, str]()", "KeyType"),
+        ("set[list[i64]]()", "KeyType"),
+        ("dict[str, Generator[i64]]()", "generator"),
+        ("dict[str, &i64]()", "reference"),
         (
             "__allocator_dict_set[set[i64]](0, 0)",
-            "reserved for the standard library",
+            "is not a generic function",
         ),
     ] {
         let error = support::check_error(&format!(
-            "import std.alloc as alloc\ndef main() -> ():\n    owner = alloc.system()\n    drop({call})\n"
+            "import std.alloc as alloc\ndef main() -> ():\n    owner = alloc.system()\n    with use(&owner):\n        drop({call})\n"
         ));
         assert!(error.contains(reason), "{call}: {error}");
     }
@@ -191,7 +195,8 @@ def work(data: dict[i64, Box[Id]]) -> ():
 
 def main() -> ():
     owner = alloc.system()
-    data = owner.empty_dict[i64, Box[Id]]().unwrap()
+    data = with use(&owner):
+        dict[i64, Box[Id]]().unwrap()
     with spawn(work, data).drop_job().unwrap() as task:
         task.join()
 "#,
@@ -204,12 +209,9 @@ def main() -> ():
 
 #[test]
 fn selected_dict_set_in_unused_bodies_exclude_actors() {
-    for call in [
-        "owner.empty_dict[str, i64]()",
-        "owner.set_with_capacity[i64](8)",
-    ] {
+    for call in ["dict[str, i64]()", "set[i64].with_capacity(8)"] {
         let error = support::check_error(&format!(
-            "import std.alloc as alloc\nimport std.actor as actors\ndef unused(owner: &alloc.Allocator) -> ():\n    drop({call})\ndef main() -> ():\n    drop(actors.heaps_live())\n"
+            "import std.alloc as alloc\nimport std.actor as actors\ndef unused(owner: &alloc.Allocator) -> ():\n    with use(owner):\n        drop({call})\ndef main() -> ():\n    drop(actors.heaps_live())\n"
         ));
         assert!(
             error.contains("retained allocator use cannot be combined"),

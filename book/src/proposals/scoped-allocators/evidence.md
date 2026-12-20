@@ -77,24 +77,15 @@ edit to each control program.
 The last column uses the [smaller compiler and library](migration.md#what-disappears-from-the-compiler).
 The first edit uses a tracing provider and the second uses `current()`.
 One program defines its own `use` function, so both edits use `system()`
-there. The 13 remaining rejections involve types excluded from selected
-storage. Six programs put channel endpoints in collection elements,
-four store futures directly or through `Completions`, two store boxed
-callables and one shares a `Submitter`.
+there. These columns record the original comparison.
 
-With a tracing provider around `main` and explicit system storage for
-the affected operations, all 13 built in three modes on both versions
-with call-time selection. For example, a completion collector reserves
-a list of optional futures.
-
-```text
-mut done = with system():
-    Completions[Outcome](capacity)?
-```
-
-Ten programs needed one exception, one needed two and two needed three.
-These are compilation checks. The exceptions leave those operations
-outside the chosen provider's budget.
+The compiler now keeps concrete element types visible when selecting
+storage. All 215 control programs pass checking with either edit. Wrapping
+`main` also preserves rejection of all 38 negative programs. The 13 newly
+accepted programs include six with channel endpoints, four with futures
+(directly or through `Completions`), two with boxed callables and one
+sharing a `Submitter`. Their collections can use the selected provider
+without an inner `with system()` block.
 
 A separate run adds a silent allocating callback inside `with system()`
 to each of 88 runnable examples. All outputs, including grant and

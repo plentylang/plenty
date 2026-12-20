@@ -758,7 +758,7 @@ fn parse_buffered(
     }
     parsed.map(|(mut module, at)| {
         module.mentions_selection = !module.name.starts_with("std.")
-            && ["use", "system", "current"]
+            && ["use", "system", "current", "scratch", "promote"]
                 .iter()
                 .any(|name| source.contains(name));
         Some((module, at))

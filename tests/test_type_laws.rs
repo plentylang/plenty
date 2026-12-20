@@ -12,7 +12,6 @@
 mod expressions;
 #[path = "type_laws/ownership.rs"]
 mod ownership;
-#[cfg(feature = "scoped-alloc-spike")]
 #[path = "type_laws/scratch.rs"]
 mod scratch;
 

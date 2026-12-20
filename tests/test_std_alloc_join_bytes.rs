@@ -9,21 +9,26 @@ fn binary_semantics_and_selected_storage() {
 import std.bytes as binary
 
 def main() -> Result[(), AllocError | IoError]:
-    mut parts = alloc.system().split_bytes(b"a||\xff", b"|")?
+    mut parts = with use(alloc.system()):
+        binary.split(b"a||\xff", b"|")?
     for blocks in range(2):
         out = budget("fail", blocks, AllocError.CapacityOverflow)
-        match out.join_bytes(b"-", &parts):
-            case Err(error):
-                print(error)?
-            case Ok(unexpected):
-                drop(unexpected)
+        with use(&out):
+            match binary.join(b"-", &parts):
+                case Err(error):
+                    print(error)?
+                case Ok(unexpected):
+                    drop(unexpected)
     print(parts)?
     out = alloc.system()
-    print(out.join_bytes(b"--", &parts)?, out.join_bytes(b"", &parts)?)?
+    with use(&out):
+        print(binary.join(b"--", &parts)?, binary.join(b"", &parts)?)?
     parts.clear()
-    print(out.join_bytes(b"|", &parts)?)?
+    with use(&out):
+        print(binary.join(b"|", &parts)?)?
     policy = budget("empty", 1)
-    mut empty = policy.join_bytes(b"", &parts)?
+    mut empty = with use(&policy):
+        binary.join(b"", &parts)?
     drop(policy)
     print(empty.reserve(64).is_err())?
     drop(empty)
@@ -37,25 +42,31 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn join_accepts_byte_views_but_not_text() {
     assert_stdout(
-        r#"import std.alloc as alloc
+        r#"import std.bytes as binary
+import std.alloc as alloc
 
 def main() -> Result[(), AllocError | IoError]:
     out = alloc.system()
-    print(out.join_bytes(b"-", &[b"a", b"b"]?)?)?
+    with use(&out):
+        print(binary.join(b"-", &[b"a", b"b"]?)?)?
     rows = [[65u8]?, [66u8]?]?
-    print(out.join_bytes(b"-", &rows)?)?
+    with use(&out):
+        print(binary.join(b"-", &rows)?)?
     shared = [Shared([65u8]?)?]?
-    print(out.join_bytes(b"-", &shared)?)?
+    with use(&out):
+        print(binary.join(b"-", &shared)?)?
     Ok(())
 "#,
         "b\"a-b\"\nb\"A-B\"\nb\"A\"\n",
     );
     let error = crate::test_support::check_file_error(
-        r#"import std.alloc as alloc
+        r#"import std.bytes as binary
+import std.alloc as alloc
 
 def main() -> Result[(), AllocError]:
     parts = ["not bytes"]?
-    drop(alloc.system().join_bytes(b"", &parts)?)
+    with use(alloc.system()):
+        drop(binary.join(b"", &parts)?)
     Ok(())
 "#,
     );
@@ -89,7 +100,8 @@ def main() -> Result[(), AllocError | IoError]:
     root = alloc.system()
     out = alloc.allocator(&root, Probe(root.share(), 0, 0)).unwrap()
     mut parts = [binary.from_bytes(b"0123456789abc")?]?
-    result = out.join_bytes(b"not written", &parts)?
+    result = with use(&out):
+        binary.join(b"not written", &parts)?
     drop(out)
     mut original = parts.pop().unwrap()
     original.set(0, 88u8)
@@ -107,7 +119,8 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn selected_result_uses_no_system_buffer() {
     assert_stdout(
-        r#"import std.alloc as alloc
+        r#"import std.bytes as binary
+import std.alloc as alloc
 
 pub class Preallocated:
     blocks: list[alloc.ByteBlock]
@@ -123,10 +136,12 @@ def main() -> Result[(), AllocError | IoError]:
     for i in range(20):
         blocks.append(root.block(&layout)?)?
     out = alloc.allocator(&root, Preallocated(blocks)).unwrap()
-    parts = root.split_bytes(b"a|\xff", b"|")?
+    parts = with use(&root):
+        binary.split(b"a|\xff", b"|")?
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
-    result = out.join_bytes(b"+", &parts)
+    result = with use(&out):
+        binary.join(b"+", &parts)
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
     print(result?)?

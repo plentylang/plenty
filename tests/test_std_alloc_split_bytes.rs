@@ -12,13 +12,16 @@ def main() -> Result[(), AllocError | IoError]:
     # Both the source and separator are narrowed, and neither is UTF-8 text.
     mut frame = binary.from_bytes(b"x\xff\x00A\xff\x00\xff\x00y")?
     mut sep = [9u8, 255u8, 0u8, 8u8]?
-    fields = out.split_bytes(&frame[1:-1], &sep[1:3])?
+    fields = with use(&out):
+        binary.split(&frame[1:-1], &sep[1:3])?
     frame.clear()
     sep[1] = 0u8
     print(fields)?
-    print(out.split_bytes(b"aaaaa", b"aa")?, out.split_bytes(b"\x00", b"missing")?, out.split_bytes(b"", b"x")?)?
+    with use(&out):
+        print(binary.split(b"aaaaa", b"aa")?, binary.split(b"\x00", b"missing")?, binary.split(b"", b"x")?)?
     rows = [9u8, 128u8, 0u8, 10u8, 13u8, 160u8, 11u8, 192u8, 12u8, 133u8, 32u8]?
-    print(out.split_whitespace_bytes(&rows)?, out.split_whitespace_bytes(b"")?)?
+    with use(&out):
+        print(binary.split_whitespace(&rows)?, binary.split_whitespace(b"")?)?
     Ok(())
 "#,
         "[b\"\", b\"A\", b\"\", b\"\"]\n[b\"\", b\"\", b\"a\"] [b\"\\x00\"] [b\"\"]\n[b\"\\x80\\x00\", b\"\\xa0\", b\"\\xc0\", b\"\\x85\"] []\n",
@@ -28,11 +31,13 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn empty_separator_traps_before_any_provider_request() {
     let result = crate::test_support::run(&format!(
-        r#"{POLICY}
+        r#"import std.bytes as binary
+{POLICY}
 def main() -> ():
     out = budget("unexpected", 0)
     sep = b"xy"
-    drop(out.split_bytes(b"", &sep[1:1]))
+    with use(&out):
+        drop(binary.split(b"", &sep[1:1]))
 "#
     ));
     assert!(!result.status.success());
@@ -44,10 +49,7 @@ def main() -> ():
 fn refusal_unwinds_the_partial_list_and_leaves_both_inputs_usable() {
     // Two list headers, first row block, ten field blocks. Budget 13
     // refuses the row growth needed to append the fifth completed field.
-    for call in [
-        "out.split_bytes(&src, &sep)",
-        "out.split_whitespace_bytes(&src)",
-    ] {
+    for call in ["binary.split(&src, &sep)", "binary.split_whitespace(&src)"] {
         let mut expected = String::new();
         for blocks in 0..14 {
             expected.push_str(&format!(
@@ -65,7 +67,9 @@ def main() -> Result[(), AllocError | IoError]:
     mut sep = binary.from_bytes(b" ")?
     for blocks in range(14):
         out = budget("failed", blocks, AllocError.CapacityOverflow)
-        match {call}:
+        result = with use(&out):
+            {call}
+        match result:
             case Err(error):
                 print(error)?
             case Ok(unexpected):
@@ -86,11 +90,13 @@ def main() -> Result[(), AllocError | IoError]:
 fn lists_and_fields_including_empty_results_retain_growth_policy() {
     assert_stdout(
         &format!(
-            r#"{POLICY}
+            r#"import std.bytes as binary
+{POLICY}
 def main() -> Result[(), AllocError | IoError]:
     # Two list headers, list backing, one empty owner and one nonempty buffer.
     out = budget("fields", 7)
-    mut fields = out.split_bytes(b"|word", b"|")?
+    mut fields = with use(&out):
+        binary.split(b"|word", b"|")?
     drop(out)
     mut word = fields.pop().unwrap()
     mut empty = fields.pop().unwrap()
@@ -102,7 +108,8 @@ def main() -> Result[(), AllocError | IoError]:
     drop(empty)
 
     policy = budget("words", 3)
-    mut words = policy.split_whitespace_bytes(b"\x0b \t\r\n\x0c")?
+    mut words = with use(&policy):
+        binary.split_whitespace(b"\x0b \t\r\n\x0c")?
     drop(policy)
     print(len(&words))?
     words.reserve(8)?
@@ -119,7 +126,8 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn selected_splits_do_not_use_ordinary_scratch() {
     assert_stdout(
-        r#"import std.alloc as alloc
+        r#"import std.bytes as binary
+import std.alloc as alloc
 
 pub class Preallocated:
     blocks: list[alloc.ByteBlock]
@@ -138,8 +146,10 @@ def main() -> Result[(), AllocError | IoError]:
     src = [42u8, 255u8, 32u8, 32u8, 128u8, 42u8]?
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
-    fields = out.split_bytes(&src[1:5], b" ")
-    words = out.split_whitespace_bytes(&src[1:5])
+    fields = with use(&out):
+        binary.split(&src[1:5], b" ")
+    words = with use(&out):
+        binary.split_whitespace(&src[1:5])
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
     print(fields?, words?)?

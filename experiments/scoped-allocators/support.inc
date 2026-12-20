@@ -1,8 +1,3 @@
-# Keep the operand alive through a refused copy and drop it on either exit.
-# The driver resolves this private operation only in the generated helper.
-def spike_promote[T](parent: &storage_api.Allocator, value: T) -> Result[T, AllocError]:
-    spike_rebuild[T](parent, &value)
-
 pub class SpikeBump:
     region: storage_api.ByteBlock
 
