@@ -335,11 +335,6 @@ unscheduled under B22's investigation gates.
 
 ## B13 — explicit allocator implementation sequence
 
-Extend [scoped selection](design/stdlib/alloc.md#scoped-selection) to
-the remaining unsupported calls. Verify futures, channels and boxed
-callbacks before migrating clients and retiring redundant constructors.
-Review scratch reclamation separately.
-
 Public [`std.alloc`](design/stdlib/alloc.md) delivers system and compiled
 custom-provider handles, safe byte blocks, selected builtin owners (boxes,
 lists, dicts, sets), slices, copies and selected text/byte/formatting helpers
@@ -347,7 +342,8 @@ lists, dicts, sets), slices, copies and selected text/byte/formatting helpers
 [design record](https://github.com/plentylang/completed-proposals/blob/main/allocator-experiments.md)). Implement the remaining
 work in staged PRs:
 
-3. **Complete the migration.** Migrate remaining independent collection results,
+3. **Complete the migration.** Extend [scoped selection](design/stdlib/alloc.md#scoped-selection)
+   to remaining independent collection results,
    string operations, formatting paths, scratch buffers and allocating `std`
    APIs. Extend the [allocation-site inventory](design/toolchain/02-architecture/allocation-sites.md)
    as paths are audited, verifying routing, ownership and failure behavior.
