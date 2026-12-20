@@ -187,3 +187,80 @@ def main() -> Result[(), AllocError]:
         assert!(error.contains(reason), "{source}: {error}");
     }
 }
+
+#[test]
+fn block_import_does_not_hide_selection_in_another_function() {
+    assert_stdout(
+        r#"def other() -> ():
+    from std.alloc import system
+    drop(system())
+
+def main() -> ():
+    with system():
+        other()"#,
+        "",
+    );
+}
+
+#[test]
+fn entry_types_do_not_shadow_locals_in_allocator_dependencies() {
+    for declaration in [
+        "class scratch:\n    count: i64",
+        "enum scratch:\n    A",
+        "type scratch = i64",
+    ] {
+        let source =
+            format!("{declaration}\n\ndef main() -> ():\n    with system():\n        pass");
+        plenty::check_source(&source).unwrap();
+    }
+}
+
+#[test]
+fn a_block_import_alone_does_not_enable_selection_restrictions() {
+    plenty::check_source(
+        r#"@newtype
+class Count:
+    n: i64
+
+def main() -> ():
+    from std.alloc import system
+    drop(system())"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn scratch_checks_only_exit_hooks_that_run_inside_the_region() {
+    let program = |body: &str| {
+        format!(
+            r#"class Guard:
+    value: i64
+
+    def __enter__(self: &mut Guard) -> ():
+        pass
+
+    def __exit__(self: &mut Guard) -> ():
+        drop(channel[i64](1))
+
+def main() -> Result[(), AllocError]:
+    {body}
+"#
+        )
+    };
+    for exit in [
+        "pass\n    Ok(())",
+        "return Ok(())",
+        "drop([1]?)\n    Ok(())",
+    ] {
+        let source = program(&format!(
+            "with scratch(4096)?:\n        with Guard(1):\n            {exit}"
+        ));
+        let error = plenty::check_source(&source).unwrap_err().to_string();
+        assert!(
+            error.contains("scratch cannot isolate") && error.contains("Guard.__exit__"),
+            "{source}: {error}"
+        );
+    }
+    let source = program("with Guard(1):\n        with scratch(4096)?:\n            return Ok(())");
+    plenty::check_source(&source).unwrap();
+}

@@ -6396,7 +6396,7 @@ fn lower(
         require_main,
         inputs,
     } = resolved;
-    let aliases = enums::resolve_types(
+    let mut aliases = enums::resolve_types(
         &declarations,
         &enums,
         &classes,
@@ -6404,6 +6404,7 @@ fn lower(
         &protocols,
         &functions,
     )?;
+    aliases.entry_file = at.file;
     consts::fold(&mut functions, &aliases)?;
     modules::check_api(&public_api, &aliases, &access)?;
     let (concrete_enums, generic_enums): (Vec<_>, Vec<_>) =

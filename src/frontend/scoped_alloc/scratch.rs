@@ -118,6 +118,13 @@ fn independent(ty: &Ty, at: &Token, exit: Exit) -> Result<()> {
 }
 
 impl Lower<'_> {
+    pub(in crate::frontend) fn scratch_depth(&self) -> usize {
+        self.names
+            .keys()
+            .filter(|n| n.starts_with("$scratch.owner."))
+            .count()
+    }
+
     pub(in crate::frontend) fn scratch_return(
         &self,
         expr: Option<&Expr>,
@@ -125,11 +132,7 @@ impl Lower<'_> {
         at: &Token,
     ) -> Result<()> {
         let Some(ty) = ty else { return Ok(()) };
-        let depth = self
-            .names
-            .keys()
-            .filter(|n| n.starts_with("$scratch.owner."))
-            .count();
+        let depth = self.scratch_depth();
         if depth == 0 {
             return Ok(());
         }

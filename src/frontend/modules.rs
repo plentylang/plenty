@@ -2967,9 +2967,11 @@ impl Scope {
                     }
                     let module = self.module.as_str();
                     let module = if scoped_call
-                        && self.local_uses.as_ref().is_some_and(|uses| {
-                            super::scoped_alloc::primitive(n, uses.experimental)
-                        }) {
+                        && self
+                            .local_uses
+                            .as_ref()
+                            .is_some_and(|uses| uses.bind_primitive(n))
+                    {
                         super::scoped_alloc::PRIMITIVES
                     } else {
                         module

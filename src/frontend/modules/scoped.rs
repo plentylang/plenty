@@ -7,6 +7,7 @@ use crate::frontend::scoped_alloc;
 // The position survives specialization and cloning of the selected body.
 #[derive(Default)]
 pub(in crate::frontend) struct LocalUses {
+    selection: bool,
     positions: HashSet<(Option<FileId>, u32, u32)>,
     pub(in crate::frontend) experimental: bool,
 }
@@ -22,12 +23,20 @@ impl LocalUses {
 // modules' declaration names are already qualified.
 #[derive(Default)]
 pub(super) struct CollectLocals {
-    pub(super) experimental: bool,
+    experimental: bool,
     names: HashSet<String>,
     uses: std::sync::Mutex<LocalUses>,
 }
 
 impl CollectLocals {
+    pub(super) fn bind_primitive(&self, name: &str) -> bool {
+        if !scoped_alloc::primitive(name, self.experimental) {
+            return false;
+        }
+        self.uses.lock().unwrap().selection = true;
+        true
+    }
+
     pub(super) fn record(&self, e: &Expr) {
         if let Expression::Name(name) = &e.kind
             && !self.names.contains(name)
@@ -69,6 +78,9 @@ pub(in crate::frontend) fn resolve(
                 .filter(|name| scoped_alloc::primitive(name, experimental))
                 .cloned()
                 .collect();
+            // Block imports only bind names in their lexical scope. Let
+            // resolution disambiguate those calls once support is loaded.
+            let imports = &module.imports[..module.imports.len() - module.block_import_count];
             let methods = module.classes.iter_mut().flat_map(|c| &mut c.methods);
             let enum_methods = module.enums.iter_mut().flat_map(|e| &mut e.methods);
             let mut functions = module
@@ -78,8 +90,7 @@ pub(in crate::frontend) fn resolve(
                 .chain(enum_methods);
             functions.any(|f| {
                 scoped_alloc::needs_support(f, experimental, |name| {
-                    declared.iter().any(|n| n == name)
-                        || module.imports.iter().any(|i| i.binding == name)
+                    declared.iter().any(|n| n == name) || imports.iter().any(|i| i.binding == name)
                 })
             })
         };
@@ -168,8 +179,19 @@ pub(in crate::frontend) fn resolve(
         require_main,
         local_uses: Some(Arc::clone(&collector)),
     };
-    let program = resolve_graph(loader, at, options)?;
+    let mut program = resolve_graph(loader, at, options)?;
     let mut locals = std::mem::take(&mut *collector.uses.lock().unwrap());
+    // A block import or local callable can account for every candidate.
+    // In that case keep the ordinary program and its full language support.
+    if !locals.selection {
+        program
+            .functions
+            .retain(|f| !scoped_alloc::reserved(&f.name, experimental));
+        program
+            .classes
+            .retain(|c| !scoped_alloc::reserved(&c.name, experimental));
+        return Ok(program);
+    }
     locals.experimental = experimental;
     scoped_alloc::select(program, locals, specialize)
 }
