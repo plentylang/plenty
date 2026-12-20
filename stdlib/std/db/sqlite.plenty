@@ -484,15 +484,6 @@ pub class Statement:
             return Ok(Nothing)
         Ok(Some(self.blob(column)?))
 
-    pub def optional_text_in[A](self, column: i64, pool: &A) -> Result[Option[str], DbError]:
-        if self.is_null(column)?:
-            return Ok(Nothing)
-        Ok(Some(self.text_in(column, pool)?))
-
-    pub def optional_blob_in[A](self, column: i64, pool: &A) -> Result[Option[Bytes], DbError]:
-        if self.is_null(column)?:
-            return Ok(Nothing)
-        Ok(Some(self.blob_in(column, pool)?))
 
 # An open transaction. `commit` or `rollback` finishes it; dropping it
 # unfinished rolls back. A Busy commit leaves it open to retry.

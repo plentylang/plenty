@@ -32,20 +32,14 @@ pub class Encoding:
     _padding: i64
 
     pub def encode(self, source: &[u8]) -> Result[Bytes, EncodingError]:
-        self.encode_in(&Ordinary(), source)
-
-    def encode_in[A](self, storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-        encode_radix(storage, source, &self._symbols, self._bits, self._padding)
+        encode_radix(source, &self._symbols, self._bits, self._padding)
 
     pub def decode(self, source: &[u8]) -> Result[Bytes, EncodingError]:
-        decode_radix(&Ordinary(), source, &self._values, 0, self._bits, self._padding)
+        decode_radix(source, &self._values, 0, self._bits, self._padding)
 
     pub def text(self, source: &[u8]) -> Result[str, EncodingError]:
-        self.text_in(&Ordinary(), source)
-
-    pub def text_in[A](self, storage: &A, source: &[u8]) -> Result[str, EncodingError]:
-        encoded = self.encode_in(storage, source)?
-        lifted(storage.decode_text(&encoded))
+        encoded = self.encode(source)?
+        lifted(encoded.to_text())
 
     pub def from_text(self, text: &strview) -> Result[Bytes, EncodingError]:
         source = text.as_bytes()
@@ -86,40 +80,28 @@ pub def custom_in[A](storage: &A, symbols: &strview, padding: Option[u8] = Some(
         Ok(Encoding(alphabet, values, bits, pad))
 
 pub def base32_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    base32_encode_in(&Ordinary(), source)
-
-def base32_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-    encode_radix(storage, source, b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 5, 61)
+    encode_radix(source, b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 5, 61)
 
 pub def base32_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode_radix(&Ordinary(), source, b"", 1, 5, 61)
+    decode_radix(source, b"", 1, 5, 61)
 
 pub def base32_text(source: &[u8]) -> Result[str, EncodingError]:
-    base32_text_in(&Ordinary(), source)
-
-pub def base32_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
-    encoded = base32_encode_in(storage, source)?
-    lifted(storage.decode_text(&encoded))
+    encoded = base32_encode(source)?
+    lifted(encoded.to_text())
 
 pub def base32_from_text(text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
     base32_decode(source)
 
 pub def base32hex_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    base32hex_encode_in(&Ordinary(), source)
-
-def base32hex_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-    encode_radix(storage, source, b"0123456789ABCDEFGHIJKLMNOPQRSTUV", 5, 61)
+    encode_radix(source, b"0123456789ABCDEFGHIJKLMNOPQRSTUV", 5, 61)
 
 pub def base32hex_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode_radix(&Ordinary(), source, b"", 2, 5, 61)
+    decode_radix(source, b"", 2, 5, 61)
 
 pub def base32hex_text(source: &[u8]) -> Result[str, EncodingError]:
-    base32hex_text_in(&Ordinary(), source)
-
-pub def base32hex_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
-    encoded = base32hex_encode_in(storage, source)?
-    lifted(storage.decode_text(&encoded))
+    encoded = base32hex_encode(source)?
+    lifted(encoded.to_text())
 
 pub def base32hex_from_text(text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
@@ -377,7 +359,7 @@ def quantum(bits: i64) -> i64:
             count += 1
         count
 
-def encode_radix[A](storage: &A, source: &[u8], symbols: &[u8], bits: i64, padding: i64) -> Result[Bytes, EncodingError]:
+def encode_radix(source: &[u8], symbols: &[u8], bits: i64, padding: i64) -> Result[Bytes, EncodingError]:
     # bits is 1..6; the length guard bounds padded size by MAX and pending bits by 13.
     unchecked:
         count = len(source)
@@ -387,7 +369,7 @@ def encode_radix[A](storage: &A, source: &[u8], symbols: &[u8], bits: i64, paddi
         if padding >= 0:
             group = quantum(bits)
             size += (group - size % group) % group
-        mut encoded = storage.bytes_with_capacity(size).map_error(EncodingError.Allocation)?
+        mut encoded = std.bytes.with_capacity(size).map_error(EncodingError.Allocation)?
         mask = (1 << bits) - 1
         mut pending = 0
         mut available = 0
@@ -425,7 +407,7 @@ def radix_value(code: i64, values: &[u8], kind: i64) -> i64:
                 return value
         -1
 
-def decode_radix[A](storage: &A, source: &[u8], values: &[u8], kind: i64, bits: i64, padding: i64) -> Result[Bytes, EncodingError]:
+def decode_radix(source: &[u8], values: &[u8], kind: i64, bits: i64, padding: i64) -> Result[Bytes, EncodingError]:
     # bits is 1..6; decoded size <= source length, pending bits <= 13, and end stays >= 0.
     unchecked:
         group = quantum(bits)
@@ -443,7 +425,7 @@ def decode_radix[A](storage: &A, source: &[u8], values: &[u8], kind: i64, bits: 
         if padding >= 0 and len(source) - end != (group - count % group) % group:
             return Err(EncodingError.InvalidPadding(end))
         size = (count // 8) * bits + (count % 8) * bits // 8
-        mut decoded = storage.bytes_with_capacity(size).map_error(EncodingError.Allocation)?
+        mut decoded = std.bytes.with_capacity(size).map_error(EncodingError.Allocation)?
         mut pending = 0
         mut available = 0
         for index in range(end):
@@ -477,10 +459,7 @@ class Ordinary:
 # Lowercase digits. Check expansion before allocating; source allocation does
 # not by itself prove that the encoded size is representable.
 pub def hex_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    hex_encode_in(&Ordinary(), source)
-
-def hex_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-    mut encoded = storage.bytes_with_capacity(hex_capacity(len(source))?).map_error(EncodingError.Allocation)?
+    mut encoded = std.bytes.with_capacity(hex_capacity(len(source))?).map_error(EncodingError.Allocation)?
     for index in range(len(source)):
         value = i64(source[index])
         emit(&mut encoded, hex_digit(value >> 4))?
@@ -506,11 +485,8 @@ pub def hex_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
         Ok(decoded)
 
 pub def hex_text(source: &[u8]) -> Result[str, EncodingError]:
-    hex_text_in(&Ordinary(), source)
-
-pub def hex_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
-    encoded = hex_encode_in(storage, source)?
-    lifted(storage.decode_text(&encoded))
+    encoded = hex_encode(source)?
+    lifted(encoded.to_text())
 
 pub def hex_from_text(text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
@@ -530,11 +506,8 @@ def base64_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingErr
     decode64(storage, source, False)
 
 pub def base64_text(source: &[u8]) -> Result[str, EncodingError]:
-    base64_text_in(&Ordinary(), source)
-
-pub def base64_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
-    encoded = base64_encode_in(storage, source)?
-    lifted(storage.decode_text(&encoded))
+    encoded = base64_encode(source)?
+    lifted(encoded.to_text())
 
 pub def base64_from_text(text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
@@ -542,20 +515,14 @@ pub def base64_from_text(text: &strview) -> Result[Bytes, EncodingError]:
 
 # RFC 4648 section 5: `-` and `_`, never padded.
 pub def base64url_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    base64url_encode_in(&Ordinary(), source)
-
-def base64url_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
-    encode64(storage, source, True)
+    encode64(&Ordinary(), source, True)
 
 pub def base64url_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
     decode64(&Ordinary(), source, True)
 
 pub def base64url_text(source: &[u8]) -> Result[str, EncodingError]:
-    base64url_text_in(&Ordinary(), source)
-
-pub def base64url_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
-    encoded = base64url_encode_in(storage, source)?
-    lifted(storage.decode_text(&encoded))
+    encoded = base64url_encode(source)?
+    lifted(encoded.to_text())
 
 pub def base64url_from_text(text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()

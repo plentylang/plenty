@@ -771,19 +771,26 @@ copies only the required keys. Keys with custom destructors cannot be copied.
 
 ### Selected boxes and collection
 
-| Signature | Ownership, allocation and errors |
-| --- | --- |
-| `Allocator.box[T](self, value: T) -> Result[Box[T], BoxError[T]]` | Moves `value` into a concrete `Box[T]` backed by `out`; `BoxError.Allocation(value, error)` returns `value` unchanged on refusal |
-| `Allocator.list[T](self, source: Generator[T]) -> Result[list[T], AllocError]` | Consumes `source` via ordinary `for`/`append` into a selected list (no capacity pre-reservation; elements are not flattened) |
+Use `Box(value)` inside [`with use(&out):`](#scoped-selection) to select
+storage. If you need the input back on refusal, use
+`out.box(value)`. It returns `Result[Box[T], BoxError[T]]` and
+`BoxError.Allocation(value, error)` carries the original value.
+The method creates a concrete [box](../facilities/01-builtins/boxes.md).
+Allocations inside `T` keep their original providers. Borrowed values
+and hidden task or channel ownership are rejected.
 
-- **`Allocator.box`:** Returns an ordinary concrete [`Box[T]`](../facilities/01-builtins/boxes.md)
-  (not a protocol or callable object). Allocations already inside `T` keep
-  their original allocators; borrowed values and hidden task/channel ownership
-  are rejected.
-- **`Allocator.list`:** Consumes `source` on every return (dropping captures,
-  the uninserted item and partial list once on refusal so borrowed captures end
-  their loans). Imposes no item cap of its own: bound the source or pass a
-  budgeted allocator, or use `list_with_capacity` when the count is known.
+Create a generator under the policy for its work, then collect it under
+the policy for the result.
+
+```plenty fragment
+items = with use(&out):
+    [item for item in source]?
+```
+
+The comprehension consumes the generator. If an append fails, it drops
+the rejected item, then the generator and its captures, then the partial
+list. With `list(source)`, the partial list drops before the captures.
+Bound the input or use a budgeted provider for an unbounded stream.
 
 ### Custom providers
 

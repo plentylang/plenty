@@ -12,8 +12,7 @@ and return affine `ByteBlock` owners, without raw-pointer escape.
 `Allocator.box` calls the private intrinsic `__allocator_box` (opcode 658) with a
 borrowed source value. The std wrapper then commits that source with
 `__allocator_commit`, which consumes it without running its destructor, and only
-after a successful box. The generator collector is ordinary Plenty iteration over
-the selected list path, so it adds no collector intrinsic. Other allocating
+after a successful box. Generator comprehensions iterate directly into a selected list. Other allocating
 language/std operations still use their existing paths. The experimental module
 remains separate.
 
@@ -362,8 +361,8 @@ using a selected allocator. Both the list object and its row buffer use that
 provider. Empty lists retain it too. Selected boxes also hold compiled provider
 state. Compiler lowering reaches the box
 path through `Allocator.box` (opcode 658) and the list path through
-`Allocator.empty_list` (opcode 616); the collector then grows that list with
-ordinary `append`.
+`Allocator.empty_list` (opcode 616). Collecting an existing generator with a
+comprehension grows the list as items arrive.
 
 A private prefix before each selected object's ordinary header owns its backing
 block and type descriptor. Ordinary box content offsets and the compiler-visible

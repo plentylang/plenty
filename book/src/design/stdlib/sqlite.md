@@ -131,7 +131,6 @@ Parameters are numbered from 1 and columns from 0.
 | `is_null(column)` | `Result[bool, DbError]` | |
 | `text_in(column, &pool)` | `Result[str, DbError]` | Independent UTF-8 text; non-inline backing uses the supplied `std.alloc.Allocator` |
 | `blob_in(column, &pool)` | `Result[Bytes, DbError]` | Copy the BLOB into a new buffer backed by the supplied allocator |
-| `optional_text_in(column, &pool)`, `optional_blob_in(column, &pool)` | `Result[Option[str], DbError]`, `Result[Option[Bytes], DbError]` | NULL returns `Nothing` without requesting storage |
 | `blob_append(column, out: &mut Bytes)` | `Result[(), DbError]` | Append the current BLOB directly to an existing buffer without advancing |
 | `integer(column)`, `real(column)`, `text(column)`, `blob(column)` | `Result[i64 / f64 / str / Bytes, DbError]` | The value, which must have that storage class |
 | `optional_integer(column)` and the other `optional_` reads | `Result[Option[...], DbError]` | `Nothing` for NULL, otherwise as the strict read |
@@ -152,6 +151,10 @@ the integer 7 stores the text `'7'`. `STRICT` tables still allow lossless
 conversion, including `'7'` into an `INTEGER` column; they reject values that
 cannot be losslessly converted to the declared type. Text that is not valid
 UTF-8 is `InvalidUtf8`.
+
+Use [`with use(&pool):`](alloc.md#scoped-selection) around `optional_text(column)`
+or `optional_blob(column)` to choose storage. A NULL result returns `Nothing`
+without requesting storage. On refusal you can retry on the same row.
 
 Every text and blob read is copied out, so values stay valid after the next
 `step`, `reset`, or the statement's drop. There are no borrowed row views.
@@ -279,8 +282,9 @@ success the bytes are an independent copy and remain valid after `step`.
 
 ### Choose result storage
 
-Pass a borrowed [allocator](alloc.md) to the `_in` reads. They validate the
-column index, required storage class and UTF-8 before requesting storage.
+Use [scoped selection](alloc.md#scoped-selection) around a group of reads.
+You can also pass a borrowed allocator to a single `_in` read. Both paths
+validate the column index, required storage class and UTF-8 before requesting storage.
 Names and text up to seven UTF-8 bytes fit inline. Longer strings use one
 selected allocation. A BLOB needs a buffer owner even when empty. Future
 growth uses the same allocator, including after the handle is dropped.

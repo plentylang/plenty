@@ -44,7 +44,7 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
-fn selected_list_sole_argument_inference_and_result_elements() {
+fn selected_comprehension_inference_and_result_elements() {
     assert_stdout(
         r#"import std.alloc as alloc
 
@@ -54,10 +54,11 @@ def outcomes() -> Generator[Result[i64, AllocError]]:
 
 def main() -> Result[(), AllocError | IoError]:
     owner = alloc.system()
-    print(owner.list(a for a in range(4))?)?
-    print(owner.list[i64](a for a in range(0))?)?
-    print(owner.list(outcomes())?)?
-    print(owner.list(array[i64, 3].filled(a) for a in range(2))?)?
+    with use(&owner):
+        print([a for a in range(4)]?)?
+        print([a for a in range(0)]?)?
+        print([item for item in outcomes()]?)?
+        print([array[i64, 3].filled(a) for a in range(2)]?)?
     Ok(())
 "#,
         "[0, 1, 2, 3]\n[]\n[Result[i64, AllocError].Ok(1), Result[i64, AllocError].Err(AllocError.OutOfMemory)]\n[array[0, 0, 0], array[1, 1, 1]]\n",
@@ -166,7 +167,10 @@ def main() -> Result[(), IoError]:
     for budget in range(4):
         print("budget", budget)?
         owner = alloc.allocator(&root, Policy(root.share(), budget, AllocError.OutOfMemory)).unwrap()
-        print(owner.list(source(Child(99))).is_err())?
+        stream = source(Child(99))
+        result = with use(&owner):
+            [item for item in stream]
+        print(result.is_err())?
         drop(owner)
     Ok(())
 "#
@@ -194,9 +198,15 @@ def main() -> Result[(), AllocError | IoError]:
     root = alloc.system()
     owner = alloc.allocator(&root, Policy(root.share(), 0, AllocError.CapacityOverflow)).unwrap()
     mut values = [1, 2]?
-    print(owner.list(shared(&values)).is_err())?
+    shared_stream = shared(&values)
+    shared_result = with use(&owner):
+        [item for item in shared_stream]
+    print(shared_result.is_err())?
     values.append(3)?
-    print(owner.list[i64](exclusive(&mut values)).is_err())?
+    mutable_stream = exclusive(&mut values)
+    mutable_result = with use(&owner):
+        [item for item in mutable_stream]
+    print(mutable_result.is_err())?
     values.append(4)?
     print(values)?
     Ok(())
@@ -319,7 +329,7 @@ def main() -> Result[(), IoError]:
 fn selected_consumers_in_unused_bodies_still_exclude_actors() {
     for body in [
         "drop(owner.box(1))",
-        "drop(owner.list(n for n in range(3)))",
+        "with use(owner):\n        drop([n for n in range(3)])",
     ] {
         let error = support::check_error(&format!(
             "import std.alloc as alloc\nimport std.actor as actors\ndef unused(owner: &alloc.Allocator) -> ():\n    {body}\ndef main() -> ():\n    drop(actors.heaps_live())\n"
@@ -348,7 +358,10 @@ def main() -> Result[(), AllocError | IoError]:
     root = alloc.system()
     mut values = [1, 2]?
     shared_owner = alloc.allocator(&root, Policy(root.share(), 2, AllocError.CapacityOverflow)).unwrap()
-    match shared_owner.list[i64](shared(&values)):
+    shared_stream = shared(&values)
+    shared_result = with use(&shared_owner):
+        [item for item in shared_stream]
+    match shared_result:
         case Err(error):
             print(error)?
         case Ok(output):
@@ -357,7 +370,10 @@ def main() -> Result[(), AllocError | IoError]:
     print(values)?
     drop(shared_owner)
     mutable_owner = alloc.allocator(&root, Policy(root.share(), 2, AllocError.OutOfMemory)).unwrap()
-    match mutable_owner.list(exclusive(&mut values)):
+    mutable_stream = exclusive(&mut values)
+    mutable_result = with use(&mutable_owner):
+        [item for item in mutable_stream]
+    match mutable_result:
         case Err(error):
             print(error)?
         case Ok(output):
@@ -427,7 +443,8 @@ fn selected_collector_result_keeps_provider_for_later_growth_and_drop() {
             r#"{POLICY}
 def make(root: &alloc.Allocator) -> list[i64]:
     owner = alloc.allocator(root, Policy(root.share(), 9, AllocError.OutOfMemory)).unwrap()
-    owner.list(n for n in range(4)).unwrap()
+    with use(&owner):
+        [n for n in range(4)].unwrap()
 
 def main() -> Result[(), AllocError | IoError]:
     root = alloc.system()

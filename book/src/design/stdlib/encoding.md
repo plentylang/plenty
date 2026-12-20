@@ -70,20 +70,42 @@ types, and byte indexes as the functions here.
 ### Choose codec storage
 
 Use the following calls inside [`with use(&out):`](alloc.md#scoped-selection).
-Append operations use the destination's allocator. The explicit text
-overloads also accept a separate policy for temporary and final storage.
+Append operations use the destination's allocator.
 
 | Hex | Base64 | Base64url | Selected storage |
 |---|---|---|---|
 | `hex_encode(source)` | `base64_encode(source)` | `base64url_encode(source)` | Encoded `Bytes` |
 | `hex_decode(source)` | `base64_decode(source)` | `base64url_decode(source)` | Decoded `Bytes` |
 | `hex_from_text(text)` | `base64_from_text(text)` | `base64url_from_text(text)` | Decoded `Bytes` from borrowed UTF-8 |
-| `hex_text_in(&out, source)` | `base64_text_in(&out, source)` | `base64url_text_in(&out, source)` | Temporary encoded bytes and any non-inline string |
+| `hex_text(source)` | `base64_text(source)` | `base64url_text(source)` | Temporary encoded bytes and any non-inline string |
 
 Even empty `Bytes` needs an owner. Text up to seven bytes fits inline but
 requires the temporary buffer during encoding. Refusal releases partial
 storage and returns `EncodingError.Allocation` without retrying elsewhere.
 Returned buffers keep their allocator for growth.
+
+To use separate providers for temporary bytes and final text, split the
+operation at the encoded buffer. Hex and the standard Base32 and Base64
+alphabets produce ASCII, so only allocation can fail during conversion.
+
+```plenty
+import std.alloc as alloc
+import std.encoding as encoding
+
+def main() -> Result[(), IoError | AllocError | encoding.EncodingError]:
+    work = alloc.budget(&alloc.system(), 4096)?
+    result = alloc.budget(&alloc.system(), 1024)?
+    buffer = with use(&work):
+        encoding.hex_encode(b"maple")?
+    label = with use(&result):
+        buffer.to_text_lossy().map_error(encoding.EncodingError.Allocation)?
+    drop(buffer)
+    print(label)?
+    Ok(())
+```
+```output
+6d61706c65
+```
 
 Returning decoders check length before requesting storage. For input of
 a valid length, refusal takes precedence over invalid symbols or unused

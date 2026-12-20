@@ -1428,14 +1428,16 @@ def main() -> Result[(), IoError | EncodingError]:
         print(enc.base64_encode(b"")?.capacity())?
     drop(empty)
     pair = budget("pair", 2)
-    match enc.base64_text_in(&pair, b"hello"):
-        case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
-            pass
-        case _:
-            print("expected text refusal")?
+    with use(&pair):
+        match enc.base64_text(b"hello"):
+            case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+                pass
+            case _:
+                print("expected text refusal")?
     drop(pair)
     inline = budget("inline", 2)
-    print(enc.base64url_text_in(&inline, b"hello")?)?
+    with use(&inline):
+        print(enc.base64url_text(b"hello")?)?
     drop(inline)
     late = budget("late", 2)
     framed = "!aGVsbG9!"
@@ -1488,8 +1490,9 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
         enc.base64_decode(&padded)?
     b = with use(&out):
         enc.base64url_decode(&bare)?
-    text = enc.base64_text_in(&out, data)?
-    url = enc.base64url_text_in(&out, data)?
+    labels = with use(&out):
+        (enc.base64_text(data)?, enc.base64url_text(data)?)
+    text, url = labels
     c = with use(&out):
         enc.base64_from_text(&text)?
     mut d = with use(&out):
@@ -1498,7 +1501,8 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
         enc.hex_encode(data)?
     binary = with use(&out):
         enc.hex_decode(&digits)?
-    label = enc.hex_text_in(&out, data)?
+    label = with use(&out):
+        enc.hex_text(data)?
     framed = "!FbFfFe68656C6c6F!"
     mut parsed = with use(&out):
         enc.hex_from_text(&framed[1:-1])?
@@ -1510,8 +1514,9 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
         enc.base32_decode(&upper)?
     alt = with use(&out):
         enc.base32hex_decode(&extended)?
-    standard = enc.base32_text_in(&out, data)?
-    sortable = enc.base32hex_text_in(&out, data)?
+    spellings = with use(&out):
+        (enc.base32_text(data)?, enc.base32hex_text(data)?)
+    standard, sortable = spellings
     decoded = with use(&out):
         enc.base32_from_text(&standard)?
     mut restored = with use(&out):
@@ -1522,7 +1527,8 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
         codec.encode(data)?
     unpacked = with use(&out):
         codec.decode(&packed)?
-    lower = codec.text_in(&out, data)?
+    lower = with use(&out):
+        codec.text(data)?
     mut original = with use(&out):
         codec.from_text(&lower)?
     drop(codec)
@@ -1588,23 +1594,31 @@ def main() -> Result[(), IoError | enc.EncodingError]:
 "#,
         "5\naGVsbG8=\n66 MY====== CO======\n0 aGVsbG8= 68656c6c6f\n",
     );
-    for operation in [
-        r#"enc.hex_text_in(out, b"hello")"#,
-        r#"enc.base64_text_in(out, b"hello")"#,
-        r#"enc.base32_text_in(out, b"hello")"#,
-        r#"enc.base32hex_text_in(out, b"hello")"#,
-        r#"enc.pem_text_in(out, b"hello", b"DATA")"#,
-        r#"enc.pem_from_text_in(out, "-----BEGIN DATA-----\nZg==\n-----END DATA-----", b"DATA")"#,
-        r#"enc.base64mime_text_in(out, b"hello")"#,
-        r#"enc.base64mime_from_text_in(out, "Z g==")"#,
-        r#"enc.custom_in(out, "01")"#,
-        r#"enc.custom("01").unwrap().text_in(out, b"hello")"#,
+    for body in [
+        r#"with use(out):
+        drop(enc.hex_text(b"hello"))"#,
+        r#"with use(out):
+        drop(enc.base64_text(b"hello"))"#,
+        r#"with use(out):
+        drop(enc.base32_text(b"hello"))"#,
+        r#"with use(out):
+        drop(enc.base32hex_text(b"hello"))"#,
+        r#"with use(out):
+        drop(enc.base64url_text(b"hello"))"#,
+        r#"codec = enc.custom("01").unwrap()
+    with use(out):
+        drop(codec.text(b"hello"))"#,
+        r#"drop(enc.pem_text_in(out, b"hello", b"DATA"))"#,
+        r#"drop(enc.pem_from_text_in(out, "-----BEGIN DATA-----\nZg==\n-----END DATA-----", b"DATA"))"#,
+        r#"drop(enc.base64mime_text_in(out, b"hello"))"#,
+        r#"drop(enc.base64mime_from_text_in(out, "Z g=="))"#,
+        r#"drop(enc.custom_in(out, "01"))"#,
     ] {
         super::test_std_alloc_slice_clist::check_provider_join(
             &format!(
                 r#"import std.encoding as enc
 def work(out: &alloc.Allocator) -> ():
-    drop({operation})"#
+    {body}"#
             ),
             "with spawn(work, &out).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
             "\"ordinary\"",
@@ -1612,6 +1626,48 @@ def work(out: &alloc.Allocator) -> ():
             Some("worker can lock a `Mutex[i64]`"),
         );
     }
+}
+
+#[test]
+fn scoped_hex_checks_the_label_limit_before_using_either_provider() {
+    let source = r#"
+import std.encoding as enc
+
+def label(data: &[u8], limit: i64, work: &alloc.Allocator, dest: &alloc.Allocator) -> Result[str, enc.EncodingError]:
+    if len(data) > limit // 2:
+        return Err(enc.EncodingError.Allocation(AllocError.CapacityOverflow))
+    encoded = with use(work):
+        enc.hex_encode(data)?
+    with use(dest):
+        encoded.to_text_lossy().map_error(enc.EncodingError.Allocation)
+
+def attempt(limit: i64, blocks: i64) -> Result[(), IoError]:
+    work = budget("work", 2)
+    dest = budget("dest", blocks)
+    result = label(b"maple", limit, &work, &dest)
+    drop(work)
+    drop(dest)
+    match result:
+        case Ok(text):
+            print(text)?
+        case Err(reason):
+            print(reason)?
+    Ok(())
+
+def main() -> Result[(), IoError]:
+    attempt(9, 0)?
+    attempt(10, 0)?
+    attempt(10, 1)?
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        concat!(
+            "work 2 0\ndest 0 0\nstd.encoding.EncodingError.Allocation(AllocError.CapacityOverflow)\n",
+            "refused dest\nwork 0 2\ndest 0 0\nstd.encoding.EncodingError.Allocation(AllocError.OutOfMemory)\n",
+            "work 0 2\n6d61706c65\ndest 0 1\n",
+        ),
+    );
 }
 
 #[test]
@@ -1643,14 +1699,16 @@ def main() -> Result[(), IoError | AllocError | EncodingError]:
         print(enc.hex_encode(b"x").is_err())?
     drop(owner)
     small = budget("small", 2)
-    print(enc.hex_text_in(&small, b"abc")?)?
+    with use(&small):
+        print(enc.hex_text(b"abc")?)?
     drop(small)
     stage = budget("stage", 2)
-    match enc.hex_text_in(&stage, b"abcd"):
-        case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
-            pass
-        case _:
-            print("expected text refusal")?
+    with use(&stage):
+        match enc.hex_text(b"abcd"):
+            case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+                pass
+            case _:
+                print("expected text refusal")?
     drop(stage)
     late = budget("late", 4)
     for framed in ["!AAbbZ0!", "!AAbb0Z!"]?:
@@ -1698,18 +1756,20 @@ def main() -> Result[(), IoError | EncodingError]:
                 print("expected owner refusal")?
     drop(none)
     empty = budget("empty", 1)
-    print(enc.base32hex_text_in(&empty, b"")?.byte_len())?
+    with use(&empty):
+        print(enc.base32hex_text(b"")?.byte_len())?
     drop(empty)
     owner = budget("owner", 1)
     with use(&owner):
         print(enc.base32_encode(b"f").is_err())?
     drop(owner)
     stage = budget("stage", 2)
-    match enc.base32hex_text_in(&stage, b"f"):
-        case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
-            pass
-        case _:
-            print("expected text refusal")?
+    with use(&stage):
+        match enc.base32hex_text(b"f"):
+            case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+                pass
+            case _:
+                print("expected text refusal")?
     drop(stage)
     late = budget("late", 4)
     framed = "!CP======!"
@@ -1748,11 +1808,12 @@ def main() -> Result[(), IoError | EncodingError]:
     drop(tables)
     print(codec.text(b"f")?)?
     stage = budget("stage", 2)
-    match codec.text_in(&stage, b"f"):
-        case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
-            pass
-        case _:
-            print("expected text refusal")?
+    with use(&stage):
+        match codec.text(b"f"):
+            case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+                pass
+            case _:
+                print("expected text refusal")?
     drop(stage)
     results = budget("results", 4)
     encoded = with use(&results):

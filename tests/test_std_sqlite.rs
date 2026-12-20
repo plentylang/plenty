@@ -142,9 +142,9 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
     label = stmt.column_name_in(1, &pool)?
     stmt.step()?
     mut binary = stmt.blob_in(0, &pool)?
-    text = stmt.optional_text_in(1, &pool)?.unwrap()
-    other = stmt.optional_blob_in(0, &pool)?.unwrap()
-    absent = stmt.optional_blob_in(2, &pool)?
+    optional = with use(&pool):
+        (stmt.optional_text(1)?.unwrap(), stmt.optional_blob(0)?.unwrap(), stmt.optional_blob(2)?)
+    text, other, absent = optional
     empty = stmt.blob_in(3, &pool)?
     drop(stmt)
     drop(pool)
@@ -248,9 +248,10 @@ def main() -> Result[(), IoError | AllocError | DbError]:
     print(stmt.column_name_in(1, &none)?, stmt.column_name_in(0, &root)?)?
     stmt.step()?
     report(stmt.blob_in(1, &none))
-    report(stmt.optional_blob_in(1, &none))
-    report(stmt.optional_text_in(0, &none))
-    print(stmt.optional_text_in(2, &none)?.is_none(), stmt.optional_blob_in(2, &none)?.is_none())?
+    with use(&none):
+        report(stmt.optional_blob(1))
+        report(stmt.optional_text(0))
+        print(stmt.optional_text(2)?.is_none(), stmt.optional_blob(2)?.is_none())?
     report(stmt.blob_in(0, &none))
     data = stmt.blob_in(0, &root)?
     print(data.len(), data[511], stmt.step()?)?

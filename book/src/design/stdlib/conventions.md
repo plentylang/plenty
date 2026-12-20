@@ -211,8 +211,7 @@ value's type: `Undelivered[M]` and `RequestError[M]` in `std.actor`,
 `SubmitError[F]` for executors, `SpawnError[F]` for thread starts, `BoxError[T]` for
 `std.alloc` boxes. Exception: a scoped `spawn` with borrowed arguments reports the job-free
 `SpawnError[()]` and drops its moved arguments, because an error cannot carry a
-loan. [`Allocator.list`](alloc.md#selected-boxes-and-collection) also consumes
-its generator on every return so borrowed frames end their loans before return.
+loan.
 
 ## Parameters
 
@@ -261,9 +260,7 @@ compatibility aliases. SSE's optional `event` and `id` follow the required
 
 ### Limits
 
-Every input-driven allocation has a cap. Exception:
-[`Allocator.list`](alloc.md#selected-boxes-and-collection) is an unbounded
-collector (bound the source or pass a budgeted allocator).
+Every input-driven allocation has a cap.
 
 - One or two caps: named `max_<thing>: NonNegative[i64]` parameters with defaults
   (`std.url.parse(text, max_bytes)`, `std.db.kv.connect(..., max_length)`).
@@ -384,8 +381,6 @@ modern formatting hook is selected. See
 | Allocation failure | `std.alloc` `FixedList`, `FixedSet`, `FixedDict` and `FixedBytes` `reserve`, and `FixedBytes.resize`, return the union `CapacityError[()] \| AllocError`: a full collection is `Full(())` and a negative count `CapacityOverflow` | Adopted policy, not a defect: fixed collections allocate their storage once, and `reserve` mirrors `list.reserve`. Capacity operations on static collections never return `AllocError`; see [static sets, dictionaries and byte buffers](alloc.md#static-sets-dictionaries-and-byte-buffers) |
 | Invalid arguments | `list.insert`, `FixedList.insert` and `StaticList.insert` check the index before growth and return `IndexError.OutOfRange(value)` | All three return the rejected value for an invalid position. Fixed and static lists also return it on `CapacityError.Full`. |
 | Allocation failure and returning moved inputs | [Builtin list insertion](../facilities/01-builtins/lists.md#insertion) returns `AllocError \| IndexError[T]` | A storage failure keeps the same `AllocError` and drops the value as for `append`. The separate index error lets callers recover the value without changing the allocation error type. |
-| Returning moved inputs | `std.alloc` `Allocator.list` drops its generator on failure instead of returning it | [Selected boxes and collection](alloc.md#selected-boxes-and-collection); adopted policy, not a defect |
 | Limits | `bounds:` spelling; `std.actor.net.Limits` shape | Not yet tracked |
-| Limits | `std.alloc` `Allocator.list` is an unbounded collector without a cap | [Selected boxes and collection](alloc.md#selected-boxes-and-collection); adopted policy, not a defect |
 | Names | Predicates without `is_`; `count()` as size; `watch` shapes; `new` | Not yet tracked |
 | Sizes | `std.simd` counts a view's whole vectors with `len_<vector>(values)` functions; a view type with `len()` needs references in fields | B11 |

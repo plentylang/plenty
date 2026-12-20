@@ -46,7 +46,7 @@ to choose storage.
 |---|---|---|
 | `base32_encode(source)` | `base32hex_encode(source)` | Encoded bytes |
 | `base32_decode(source)` | `base32hex_decode(source)` | Decoded bytes |
-| `base32_text_in(&out, source)` | `base32hex_text_in(&out, source)` | Temporary bytes and nonempty output text |
+| `base32_text(source)` | `base32hex_text(source)` | Temporary bytes and nonempty output text |
 | `base32_from_text(text)` | `base32hex_from_text(text)` | Decoded bytes from borrowed UTF-8 |
 
 For example, `f` encodes as `MY======` or `CO======`. Unpadded forms are
@@ -178,7 +178,7 @@ result storage separately by calling these methods inside `with use(&out):`.
 |---|---|
 | `encode(source)` | Encoded bytes |
 | `decode(source)` | Decoded bytes |
-| `text_in(&out, source)` | Temporary encoded bytes and any string allocation |
+| `text(source)` | Temporary encoded bytes and any string allocation |
 | `from_text(text)` | Decoded bytes from borrowed UTF-8 |
 
 Bits are read most significant first. Padding completes the smallest group of
@@ -198,7 +198,7 @@ and reuse it when the protocol requires a different alphabet or padding. The
 Base32 and custom encode/decode allocate one result buffer of exactly its final
 length. Fixed Base32 alphabets need no temporary table. Even empty output
 needs a byte owner. Nonempty Base32 text has at least eight symbols and
-always needs a string allocation. The `_in` forms release temporary storage
+always needs a string allocation. Scoped calls release temporary storage
 on success or refusal and never retry with another allocator. Returned byte
 buffers keep the selected allocator for growth.
 

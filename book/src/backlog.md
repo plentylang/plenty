@@ -349,7 +349,12 @@ work in staged PRs:
    as paths are audited, verifying routing, ownership and failure behavior.
    Update syntax, reference, tutorial and runnable examples together; package
    APIs must accept caller-provided allocators.
-4. **Audit storage policies, not the absence of shorthand.** Document where
+4. **Audit storage policies, not the absence of shorthand.** Use the
+   [API review](completed-work/language-and-tooling.md#scoped-allocator-api-review)
+   to distinguish independent storage choices from compiler dependencies.
+   Check whether native byte and SQLite projections and generated formatting
+   can call private helpers before narrowing their public interfaces. Verify
+   failure and reuse behavior before replacing multi-stage policies. Document where
    every allocating operation obtains storage and provide a selectable path
    wherever callers need control. Test that ordinary independent results use the
    system policy, selected results and scratch use the requested provider
