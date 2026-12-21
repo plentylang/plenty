@@ -68,8 +68,8 @@ Read only the guide for the current conversion:
 
 For a loop that submits jobs and receives completions, read
 [pool scheduler guidance](references/concurrency.md) and the
-[runnable helper loop](../../../book/src/tutorial/11-concurrency/scheduler-loops.md);
-for several jobs in flight, [`std.sync.Completions`](../../../book/src/tutorial/11-concurrency/scheduler-window.md).
+[executor rules](../../../book/src/design/facilities/03-concurrency/executors.md#helper-based-schedulers);
+for several jobs in flight, [`std.sync.Completions`](../../../book/src/design/stdlib/sync.md#completionst).
 Pool drop joins accepted work; receiver-last guards protect scope exit, not
 mid-call shutdown. Use restricted `Submitter` capabilities where appropriate,
 but account for current conservative helper-call limitations. Preserve start
@@ -111,7 +111,9 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
 - Every `Result` must be used. `print(...)` returns one: write `print(x)?`.
 - Collection literals, comprehensions, `append`, `insert`, `add`, string `+`,
   `split`, `copy`, and f-strings allocate, so they return `Result`: write
-  `xs = [1, 2]?`, `(a + b)?`, `f"{x}"?`, `items.append(v)?`.
+  `xs = [1, 2]?`, `(a + b)?`, `f"{x}"?`, `items.append(v)?`. Direct f-string
+  arguments in `print(f"{x}")?` share the single trailing `?`. Raw strings
+  such as `r"\d+"` preserve backslashes without escaping.
 - `?` propagates `Err` or `Nothing`. The function's error type must equal the
   source's error or contain it in a union (`AllocError | IoError | ParseError`).
   `?` never turns an `Option` into a `Result`; use `.ok_or(error)?`.
@@ -129,10 +131,11 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   constant, or a mask `n & L` with such an `L` below the width. More
   generally, an operation the compiler's fixed interval rules prove
   infallible adds no error: literals, module constants, `.get()` on
-  `Bounded`/`NonNegative`/`Positive`, `len(x)`, `x % c`, `x & c`, integer
-  casts and immutable locals bound to those have known ranges, combined by
-  `+ - * // % & << >>` and unary `-`. So `i64(a_u8) * 3 + 1` needs no
-  `OverflowError`. `for i in range(a, b)` gives `i` the range `a..b - 1`, and
+  `Bounded`/`NonNegative`/`Positive`, `len(x)`, integer `std.math.min`/`max`,
+  immutable zero-based `enumerate` positions on lists/arrays/views
+  (`0..i64.MAX - 1`), `x % c`, `x & c`, integer casts and immutable locals
+  bound to those have known ranges, combined by `+ - * // % & << >>` and
+  unary `-`. So `i64(a_u8) * 3 + 1` needs no `OverflowError`. `for i in range(a, b)` gives `i` the range `a..b - 1`, and
   a dominating `<`, `<=`, `>`, `>=` or `==` (an `if`/`elif`/`else` suite,
   a `while` body, the right side of `and`/`or`, or the code after an `if`
   that returns) narrows an immutable local or parameter; `!=`, `mut` locals,
@@ -173,15 +176,22 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   literals convert; computed counts use `Positive.try_from(count)?`. Channel
   construction returns `AllocError`; `PoolError` has `Allocation` and `Thread`.
   For a wake-only signal use `channel[()]` and `send(())`, not a placeholder
-  `bool`. Generics that take or bind a `T` value, such as
-  `std.sync.send_before`, do not yet accept `T = ()`.
-- For a hard limit, `std.alloc` has `FixedList`, `FixedSet`, `FixedDict` and
-  `FixedBytes` (heap storage allocated once) and `StaticList`, `StaticSet`,
-  `StaticDict` and `StaticBytes` (inline storage, never allocated). A full
-  collection returns the value in `CapacityError.Full`. Generic code over
-  growable and bounded collections uses the `ListLike`, `SetLike` and
-  `DictLike` protocols; byte budgets and startup pools supply fixed storage.
-  See [std.alloc](../../../book/src/design/stdlib/alloc.md#choose-storage-for-a-task).
+  `bool`. Unit `()` is an ordinary value type, so generic helpers such as
+  `std.sync.send_before` accept `T = ()`.
+- For custom allocation control, select a default allocator lexically with
+  `with use(&provider):` (and `with system():` to restore system storage);
+  ordinary collections, strings, and helpers inside the block use it, and
+  returned owners keep their backing. For temporary work, use
+  `with scratch(size)?:` (reclaimed on exit; keep an owned result via
+  `promote(value)?`) or reuse capacity across batches with
+  `with scratch_space(size)?:` around `with scratch()?:`. For a hard limit,
+  `std.alloc` has `FixedList`, `FixedSet`, `FixedDict` and `FixedBytes` (heap
+  storage allocated once) and `StaticList`, `StaticSet`, `StaticDict` and
+  `StaticBytes` (inline storage, never allocated). A full collection returns
+  the value in `CapacityError.Full`. Generic code over growable and bounded
+  collections uses the `ListLike`, `SetLike` and `DictLike` protocols; byte
+  budgets and startup pools supply bounded or pre-reserved providers.
+  See [std.alloc](../../../book/src/design/stdlib/alloc.md#scoped-selection).
 - Bindings are immutable. Declare `mut x = 0` once to reassign or mutate.
 - Numbers, `bool`, `str`, `bytes`, ranges, and named function values copy. A
   tuple, `Option`, `Result`, or anonymous sum (`A | B`) copies when all of its
@@ -197,23 +207,31 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   yields `&T`; dereference with `*value`. `for x in owner` moves `owner`;
   write `for x in &self.items` to borrow.
 - A binding made inside an `if`, loop, or `match` arm ends with that block.
-  Select an immutable result with `name = if condition:` or `name = match value:`;
-  their selected suite's final expression is the value. Use `a if cond else b`
-  for two single expressions, or declare `mut name = default` before the block
-  when updating an existing value is the intent. Only `if const` arms open no scope.
+  Select an immutable result with `name = if condition:`, `name = match value:`,
+  or `name = with open(path)? as file:`; the selected suite's final expression
+  is the value. Use `a if cond else b` for two single expressions, or declare
+  `mut name = default` before the block when updating an existing value is the
+  intent. Conditional patterns `if Some(x) = expr:` and `while Some(x) = expr:`
+  bind on a match without a full `match` block; `for mut x in xs:` allows
+  reassigning the loop variable `x`. Only `if const` arms open no scope.
 - Methods that mutate declare `self: &mut ClassName`; bare `self` is a shared
   borrow.
 - Dictionaries have no indexed assignment: `d.insert(k, v)?` adds or
   replaces, and `d.get_mut(k)` returns `Option[&mut V]` to change a value in
   place. Count with `*d.get_or_insert(k, 0)? += 1`; for a `str` key still
   held as bytes, `d.get_or_insert_bytes(&buffer[a:b], 0)?` builds the key only
-  on a miss and returns `Result[&mut V, DataError]`. To change every value, loop over `(&mut d).values()` or
+  on a miss and returns `Result[&mut V, DataError]`. For read/update probes
+  (`get`, `get_ref`, `get_mut`, `in`, `not in`), `dict[str, V]` accepts
+  `&strview` or `&[u8]` directly (and `dict[bytes, V]` accepts `&[u8]`) without
+  allocating a key. To change every value, loop over `(&mut d).values()` or
   `(&mut d).items()`; there is no `values_mut()`. Reading `d[k]` traps on a missing key; `d.get(k)` returns an `Option`.
 - Slices copy and allocate: `xs[1:3]?`, `s[::-1]?`. A computed step needs
   `NonZero.try_from(step)?`. Slice assignment is rejected.
 - `&xs[1:3]` and `&mut xs[1:3]` borrow a list or `Bytes` view, `&[T]` or
-  `&mut [T]`, without copying: no `?`, no step. A `&[T]` parameter takes a
-  whole list as `&xs`, and a `&[u8]` one a `b"..."` literal. `&s[1:3]` borrows
+  `&mut [T]`, without copying: no `?`, no step. A `&[T]` parameter accepts a
+  whole list, `FixedList`, or `StaticList` implicitly as `xs` or explicitly as
+  `&xs`, and a `&[u8]` parameter also takes a `b"..."` literal; `&mut [T]`
+  requires `&mut xs` or `&mut xs[a:b]`. `&s[1:3]` borrows
   part of a `str` as a `&strview` (scalar positions, shared only); `&substr`
   remains a compatible alias. Plain `&s` keeps its ordinary `&str` type.
   A `&strview` parameter implicitly borrows a whole string passed as `s`; `&s`, a `&str`
@@ -233,9 +251,11 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   `&mut xs[:m]` and `&mut xs[m:]` are disjoint when `m` is a literal or a
   non-`mut` `i64` name; other overlapping or unprovable ranges conflict.
   Any list view takes `x in v`, `v.count(x)`, `v.find(x)`, `v.rfind(x)`, `v.get(i)`,
-  and copies with `list(v)?` or `v[a:b]?`; a `&mut [T]` view also takes
-  `v[i] = x`, `v.swap(i, j)` and `v.reverse()`. Its length is fixed, so
-  `append`/`pop`/`sort` belong to the owner.
+  `v.get_ref(i)`, and copies with `list(v)?` or `v[a:b]?` (for `&[u8]`, write
+  `list(&v[a:b])?` rather than `v[a:b]?`); a `&mut [T]` view
+  also takes `v[i] = x`, `v.get_mut(i)`, `v.swap(i, j)`, `v.reverse()`,
+  `v.sort()`, `v.sort_by_key(...)`, `v.sort_stable_by_key(...)?`, and
+  `v.sort_by_cached_key(...)?`. Its length is fixed, so `append`/`extend`/`insert`/`pop`/`clear`/`reserve` belong to the owner.
 - A plain integer `T` accepts a `NonZero[T]` or `Positive[T]` divisor directly: `n // step`,
   `n % step`, `n //= step`, `n %= step`. The result is `T`; no zero check
   remains. Signed `MIN // -1` still requires `OverflowError[T]` in the
@@ -244,6 +264,9 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   A domain dividend still needs `.get()`.
 - No `**`, truthiness, chained comparisons, or inheritance. Use
   `x.pow(n)`, `len(xs) > 0`, `a < b and b < c`, and composition or protocols.
+  A class or enum with an accessible non-generic shared
+  `def contains(self, item: T) -> bool` method (with a copyable or shared
+  argument) enables `item in container` and `item not in container`.
 - `abs`, `min`, `max`, `sum` come from `std.math`. Standard modules need an
   explicit import; prelude names (`print`, `len`, `range`, `open`,
   `read_text`, `args`, ...) do not.
@@ -259,7 +282,10 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   returning `Ok(())` reports success; do that only when recovery is intentional.
 - Name error groups with an alias: `type AppError = AllocError | IoError | ParseError`.
   Define an enum only to add meaning, and map into it with `.map_error(...)`.
-- Prefer `&strview` for text readers and `&list[T]` for borrowed lists.
+- Prefer `&strview` for text readers and `&[T]` for read-only sequence
+  parameters (accepting whole lists, subranges, `FixedList`, and `StaticList`
+  without copying); use `&list[T]` when list-specific operations or generic
+  `&T` require it.
   Ordinary `&str` remains useful for generic references and sharing a whole
   owning string handle; use `str` when the function keeps an owning value.
   On text views, scalar `len` scans; `byte_len()` and `as_bytes()` are O(1).
@@ -268,15 +294,12 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   or `copy(&x)?` when `x` copies (`str`, numbers, `@copy` classes or enums): write `x`;
   for a reference `r: &str`, write `*r` instead of `copy(r)?`. `plenty --check`
   reports them as `redundant-copy` warnings; apply the suggested replacements.
-- Checks also report `unused-import` when an import binding has no resolved use
-  in its module, including types and generic bodies. Remove unneeded imports,
-  but retain an import that intentionally keeps a module in checking: deleting
-  it can reduce validation coverage. Warnings are advisory and do not fail a check.
-- Checks report `text-view-parameter` when a `str` or ordinary `&str`
-  parameter only supplies recognized text reads. Consider `&strview` to accept
-  substring inputs too; this is advisory and preserves ordinary reference and
-  ownership-dependent signatures. Scalar `len(view)` scans; this suggestion
-  does not promise a speedup.
+- Checks also report three other advisory [warnings](../../../book/src/design/toolchain/01-building/warnings.md)
+  (none fails a check): `unused-result` when a local `Result` leaves scope or
+  is overwritten unread; `unused-import` when an import binding has no resolved
+  use in its module (retain imports that intentionally keep a module in
+  checking); and `text-view-parameter` when a `str` or `&str` parameter only
+  supplies recognized text reads (note that scalar `len(view)` scans).
 - Reserve capacity when the size is known: `list[i64].with_capacity(n)?`.
 - Mark a class or enum that holds a secret `@redacted`: `print`, `str.repr`
   and f-strings then show `ApiKey(@redacted)` at any depth, while field access is
@@ -309,50 +332,23 @@ See [errors](references/errors.md), [ownership](references/ownership.md), and
   offset unit. Read [quantities](../../../book/src/design/language/03-types/quantities.md)
   for arithmetic and representation contracts.
 
-- For supported HTML layouts, prefer `Engine.render_html(name, context)`; it
-  preflights static structure and infers text/quoted-attribute escaping.
-  `validate_html(name)` checks without values. Read [the strict subset](../../../book/src/design/stdlib/template-html.md);
-  dynamic URLs, scripts/styles, HTML comments and trust filters are rejected.
-- Use [std.template](../../../book/src/design/stdlib/template.md) for named text/HTML
-  layouts. For directly assembled HTML fragments, `escape(text, HtmlContext, max_bytes)`
-  provides bounded text and quote-specific attribute escaping. Compose registered
-  fragments with `{% include 'form' with row %}` using an object context; no
-  string concatenation or `safe` is needed. Each include has its own loop scope
-  and shares the render budgets. Choose the context
-  explicitly and escape each original value once. The result is ordinary `str`,
-  with no trust marker; keep raw values in `Json.Text` for `Engine.render`.
-  Its `escape_text`, `escape_double_quoted` and `escape_single_quoted` filters
-  choose an output context per placeholder without `safe`. Keep matching quotes
-  around attributes. Put selectors after `upper`/`lower` (which reset policy);
-  `trim` preserves selection, the last selector wins, and explicit selectors
-  still escape with `html=False`. Reserve `safe` for deliberate trusted markup.
-  Conditions accept strict scalar `==`/`!=`, `not`, short-circuit `and`/`or`,
-  parentheses and `elif`; keep raw IDs in JSON instead of precomputing flags.
-  Boolean operators return booleans; integers, floats and booleans are distinct
-  equality kinds. Filters bind before equality, then `not`, `and`, `or`.
-  Bound aggregate syntax with `max_expression_nodes` as well as `max_tokens`.
-
-- For child descriptor protocols, use `Command.inherit_file(&file)` or
-  `Lock.inherit_into(&mut command)` and pass the returned number through argv
-  or the environment. The command owns a close-on-exec copy; only its children
-  inherit it. Source close is safe; cursors and locks are shared. Clear command
-  copies after spawning with `clear_inherited_files()` when reuse is unnecessary,
-  or those copies can keep a lock alive. At most 64 selections per command;
-  arbitrary fd remapping is unsupported. `Stdio.File` redirects standard streams
-  independently; only selected copies survive as extra descriptors. Read
-  [explicit inheritance](../../../book/src/design/stdlib/process.md#explicit-file-inheritance).
-
-- For template layout, `{{- value -}}`, `{%- ... -%}` and `{#- ... -#}` trim
-  adjacent literal ASCII whitespace. Plain delimiters preserve it; Unicode
-  whitespace and rendered values are unchanged. Markers cannot trim through
-  another tag or from an overriding block into its base layout. See
-  [whitespace control](../../../book/src/design/stdlib/template.md#whitespace-control).
-
-- For reusable template contexts, declare `std.template.Shape` and call
-  `Engine.validate(name, &schema)` to check every reachable path without samples.
-  `render_checked(name, &context, &schema)` also checks actual JSON. Prefer required
-  nullable fields over optional reads; preflight checks all union alternatives
-  and loop element shapes. See [declared context shapes](../../../book/src/design/stdlib/template-schema.md).
+- For named text/HTML templates, use [std.template](../../../book/src/design/stdlib/template.md):
+  prefer `Engine.render_html(name, context)` and `validate_html(name)` for
+  supported HTML ([strict subset](../../../book/src/design/stdlib/template-html.md)),
+  or declare a `std.template.Shape` with `validate` / `render_checked` for
+  checked context schemas ([declared context shapes](../../../book/src/design/stdlib/template-schema.md)).
+  Use `escape(text, HtmlContext, max_bytes)` for directly assembled HTML
+  fragments, `{% include 'form' with row %}` for composed fragments, and
+  `{{- ... -}}` / `{%- ... -%}` / `{#- ... -#}` for ASCII whitespace trimming.
+- For subprocesses, use [std.process](../../../book/src/design/stdlib/process.md):
+  pass extra file descriptors via `Command.inherit_file(&file)` or
+  `Lock.inherit_into(&mut command)` (at most 64; call `clear_inherited_files()`
+  after spawning when those copies are no longer needed so the command does not
+  hold locks open; see
+  [explicit inheritance](../../../book/src/design/stdlib/process.md#explicit-file-inheritance)),
+  and isolate child cleanup with `Command.process_group(ProcessGroup.NewSession)`
+  followed by `Child.terminate_group()` / `kill_group()` before `wait()` (see
+  [process groups](../../../book/src/design/stdlib/process.md#process-groups-and-sessions)).
 
 ## References
 
@@ -363,16 +359,11 @@ See [errors](references/errors.md), [ownership](references/ownership.md), and
 | [Language reference](../../../book/src/design/language/index.md) | Types, control flow, generics, ownership and arithmetic contracts |
 | [Builtins](../../../book/src/design/facilities/01-builtins/index.md) | Prelude text, numbers, and collections |
 | [I/O](../../../book/src/design/facilities/02-io/index.md) | Prelude files, streams, arguments |
+| [Interop](../../../book/src/design/facilities/04-interop/index.md) | Trusted C imports, exports, adapters, and worker safety |
 | [Packages](../../../book/src/design/toolchain/01-building/packages.md) | `plenty.toml`, dependencies, project commands, tests |
+| [Warnings](../../../book/src/design/toolchain/01-building/warnings.md) | Compiler lints (`unused-result`, `unused-import`, `redundant-copy`, `text-view-parameter`) |
 | [Workflow](references/workflow.md) | Commands, module boundaries and a package walkthrough |
 | [Capability discovery](references/discovery.md) | Task-to-module pointers and verifying reported gaps |
 | [Errors](references/errors.md) | Error types, propagation, context, exit status |
 | [Ownership](references/ownership.md) | Moves, borrows, copies, allocation |
 | [Diagnostics](references/diagnostics.md) | Frequent compiler errors and their fixes |
-
-For subprocess cleanup, `std.process.Command.process_group(ProcessGroup.NewSession)`
-establishes a child-led group before execution. Send `Child.terminate_group()` or
-`kill_group()` before reaping the leader, then `wait()`. A completed wait disables
-group signalling to avoid reused IDs; descendants can escape by changing groups
-or sessions. Read [std.process](../../../book/src/design/stdlib/process.md#process-groups-and-sessions)
-for the Linux support and ownership contract.

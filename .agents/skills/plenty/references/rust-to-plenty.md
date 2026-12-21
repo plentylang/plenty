@@ -31,6 +31,7 @@ library methods do not transfer mechanically.
 | `Vec<T>`, `&[T]`, `&mut [T]` | `list[T]`, `&[T]`, `&mut [T]`. Borrow owners explicitly for clarity; mutable borrows require `&mut`. |
 | `String`, `&str`, `&[u8]` | Owning immutable `str`, read-only `&strview`, and `&[u8]`. Use `Bytes` for mutable octets; do not translate a mutable Rust `String` into mutable `str`. |
 | `Option<T>` / `None` | `Option[T]` / `Nothing`; `Some(value)` is unchanged. |
+| `if let Some(x) = e` / `while let` | `if Some(x) = e:` / `while Some(x) = e:`. |
 | `Result<T, E>` / `?` | `Result[T, E]` / `?`. Explicit `Ok(value)` on success; union error types can propagate their members, but custom enum wrappers require `.map_error(...)`. |
 | `#[derive(Copy)]` | `@copy` on a class or enum with copyable fields/payloads. Ordinary classes and enums move by default; numbers, `str` and `bytes` copy. |
 | `.clone()` | `copy(value)?` for eligible owned mutable data; copying a `str` needs only ordinary value use. Use `.share()` for a `Shared` handle. |

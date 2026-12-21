@@ -4,7 +4,7 @@
 
 | Command | Use |
 |---|---|
-| `plenty --check FILE` | Type-check only; fastest feedback; prints warnings, `redundant-copy` and `unused-import` on stderr |
+| `plenty --check FILE` | Type-check only; fastest feedback; prints [warnings](../../../../book/src/design/toolchain/01-building/warnings.md) (`unused-result`, `unused-import`, `redundant-copy`, `text-view-parameter`) on stderr |
 | `plenty FILE` | Compile and run |
 | `plenty script [OPTIONS] FILE [ARGS...]` | Run with arguments and optional embedded dependencies |
 | `plenty --compile FILE -o OUT` | Write a native executable |
@@ -184,23 +184,21 @@ After each move, check the package library and every executable with
 `plenty check` and resolve any warning about a `src/` file that no target
 imports, run `plenty test` for its tests, and run the relevant binaries.
 In this walkthrough, run `plenty test` in `shapes/` and `plenty check` / `plenty run`
-in `app/`. A standalone `plenty --check src/main.plenty` checks that entry's
-reachable graph; it does not establish coverage of a separate library or other
-binaries. Files not reachable from any target/test can still be orphaned: an
-unimported file is not checked merely because it is under `src/`. Connect the
-new module to an appropriate target or test before trusting a successful check.
-<!-- issue #805 -->
+in `app/`. A standalone `plenty --check src/main.plenty` checks only that entry's
+reachable graph; it does not cover a separate library or other binaries. Connect
+new modules to a target or test so `plenty check` validates them.
 
 The [language server](../../../../book/src/design/toolchain/01-building/language-server.md)
 provides diagnostics, hover, go to definition, find references, checked
 rename, inlay hints, completion and a checked move-to-module code action; see
 [Neovim setup](../../../../book/src/design/toolchain/01-building/neovim.md).
-Find references misses named arguments, constructor fields, `case` pattern
-names, variant constructors, members in uninstantiated generic bodies and
-names in unselected `if const` arms. Rename covers module-level declarations,
-import aliases and locals, and refuses fields, methods, variants, parameters
-and `if const` mentions rather than missing uses.
-<!-- issue #821 -->
+Find references resolves declarations, named arguments, constructor keywords,
+`case` patterns, variant constructors, and typed members in uninstantiated
+generic bodies, missing only members on unstated types and unselected
+`if const` arms. Rename covers module-level declarations, fields, methods,
+enum variants, parameters, `from` import aliases and locals across the package and
+dependent workspace members, checking before and after and refusing unsafe
+cases rather than missing uses.
 
 ### Git dependencies
 
@@ -239,16 +237,10 @@ before targeted updates.
   bare `T` takes ownership. A `Result[..., E]` names exactly the errors a
   caller must handle or propagate.
 
-For filesystem links, use `std.fs.symlink(&target, &link)` and
-`std.fs.canonicalize(&path)` with native-byte `std.path.Path` values. Both work
-on workers; canonicalization requires existing components and does not secure a
-later open against concurrent replacement. Read the
-[filesystem reference](../../../../book/src/design/stdlib/fs/metadata.md#creating-and-resolving-links) for path limits and native errors before replacing a rooted handle operation.
-
-For private filesystem state, `std.fs.Root.create_file` exclusively creates a
-read/write file with default mode 0600; `Root.create_dir` defaults to 0700.
-Both accept `unix_mode`, restricted by the OS creation policy. Change permissions
-through the held handle using `Root.set_unix_mode` or `std.fs.set_file_unix_mode`.
-Read the [rooted filesystem contracts](../../../../book/src/design/stdlib/fs/helpers.md)
-before relying on symlink, umask, existing-path or platform behavior. Use
-`temporary_file` and publication when incomplete writes must stay unnamed.
+- For filesystem links, use `std.fs.symlink(&target, &link)` and
+  `std.fs.canonicalize(&path)` with native-byte `std.path.Path` values
+  ([creating and resolving links](../../../../book/src/design/stdlib/fs/metadata.md#creating-and-resolving-links)).
+  For private files or directories, use `std.fs.Root.create_file` (default mode
+  0600), `Root.create_dir` (default 0700), `Root.set_unix_mode` /
+  `std.fs.set_file_unix_mode`, or `temporary_file` with atomic publication
+  ([rooted filesystem contracts](../../../../book/src/design/stdlib/fs/helpers.md)).
