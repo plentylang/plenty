@@ -2269,10 +2269,10 @@ pub enum Template {
 
 /// Create a package in the existing, manifest-free `directory`.
 pub fn init(directory: &Path, name: Option<&str>, template: Template) -> Result<()> {
+    let canonical = directory.canonicalize()?;
     let name = match name {
         Some(name) => name.to_owned(),
-        None => directory
-            .canonicalize()?
+        None => canonical
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -2312,6 +2312,9 @@ pub fn init(directory: &Path, name: Option<&str>, template: Template) -> Result<
     let ignore = directory.join(".gitignore");
     if !ignore.exists() {
         std::fs::write(ignore, "/target\n/.pkg\n")?;
+    }
+    if let Err(error) = git::init_repository(&canonical) {
+        eprintln!("warning: could not initialize git repository: {error}");
     }
     Ok(())
 }

@@ -2,7 +2,8 @@
 
 A package is a directory with a `plenty.toml` manifest and sources under
 `src/`. Run `plenty new hello` for an executable package or
-`plenty new shapes --lib` for a library.
+`plenty new shapes --lib` for a library; both also run `git init` when not
+already inside a Git repository.
 
 Here is a library package in `shapes/`:
 

@@ -9,8 +9,8 @@ graph; imports never fetch or resolve packages.
 
 | Command | Behavior |
 |---|---|
-| `plenty new PATH [--lib] [--name NAME]` | Create `PATH` with a manifest, `src/main.plenty` (or `src/lib.plenty`), and `.gitignore` |
-| `plenty init [--lib] [--name NAME]` | Create a package in the current directory; refuses to replace a manifest or source |
+| `plenty new PATH [--lib] [--name NAME]` | Create `PATH` with a manifest, `src/main.plenty` (or `src/lib.plenty`), `.gitignore`, and a Git repository unless already inside one |
+| `plenty init [--lib] [--name NAME]` | Create a package in the current directory and initialize a Git repository unless already inside one; refuses to replace a manifest or source |
 | `plenty check [--tests] [--locked] [--offline] [--check-all-methods]` | Check the library (without requiring `main`) and every executable, and report [unchecked sources](#check-coverage); [`--tests`](#checking-tests) also checks the [test files](#tests); [`--check-all-methods`](../../language/07-generics/index.md#checking-every-method) also checks unused methods of the package's own generic instances, not those of `std` or dependency types; prints each package's [warnings](warnings.md) once |
 | `plenty build [--fast-compile] [--no-strip] [--locked] [--offline]` | Check the library and compile every executable to `target/PROFILE/NAME` |
 | `plenty run [--fast-compile] [--no-strip] [--locked] [--offline] [--bin NAME] [-- ARGS...]` | Build one executable and run it with `ARGS` |
@@ -35,7 +35,10 @@ executables. Switching this flag rebuilds the executable. These instrumented
 builds retain symbols, like `plenty test`, and are intended for integration tests.
 
 The package name defaults to the directory name and must be a lowercase
-identifier other than `std`. Status lines go to standard error.
+identifier other than `std`. Status lines go to standard error. When `plenty new`
+or `plenty init` runs outside an existing Git repository, it runs `git init`; if
+`git` is unavailable or fails, it warns on standard error and leaves the created
+package in place.
 
 `plenty run` inherits standard streams, environment, and working directory, and
 exits with the program's status; Unix signal termination becomes 128 plus the

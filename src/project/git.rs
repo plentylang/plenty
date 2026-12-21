@@ -192,6 +192,48 @@ impl Cache {
     }
 }
 
+/// Initialize a Git repository in `directory` unless it is already inside one.
+/// Returns `Ok(true)` when a new repository was initialized and `Ok(false)`
+/// when an enclosing `.git` directory or file already exists.
+pub fn init_repository(directory: &Path) -> Result<bool> {
+    let canonical = directory
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", directory.display()))?;
+    if canonical
+        .ancestors()
+        .any(|dir| dir.join(".git").symlink_metadata().is_ok())
+    {
+        return Ok(false);
+    }
+    let output = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&canonical)
+        // Always initialize `canonical` even if invoked from a Git hook.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "`git` was not found on PATH".into()
+            } else {
+                format!("running git: {error}")
+            }
+        })?;
+    if output.status.success() {
+        Ok(true)
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if stderr.is_empty() {
+            Err(format!("git init exited with {}", output.status))
+        } else {
+            Err(stderr)
+        }
+    }
+}
+
 fn git(database: &Path) -> Command {
     let mut command = Command::new("git");
     command
@@ -230,5 +272,19 @@ mod tests {
         assert!(a.starts_with("media-"), "{a}");
         assert_ne!(a, b);
         assert!(!Cache::key("file:///..").contains('/'));
+    }
+
+    #[test]
+    fn init_repository_initializes_once_and_skips_nested() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        let nested = pkg.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        assert_eq!(init_repository(&pkg), Ok(true));
+        assert!(pkg.join(".git").is_dir());
+        assert_eq!(init_repository(&pkg), Ok(false));
+        assert_eq!(init_repository(&nested), Ok(false));
+        assert!(!nested.join(".git").exists());
     }
 }

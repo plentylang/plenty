@@ -69,6 +69,7 @@ fn new_application_runs_and_library_checks() {
     let dir = tempfile::tempdir().unwrap();
     succeeds(dir.path(), &["new", "hello"]);
     let app = dir.path().join("hello");
+    assert!(app.join(".git").is_dir());
     assert_eq!(
         std::fs::read_to_string(app.join(".gitignore")).unwrap(),
         "/target\n/.pkg\n"
@@ -82,6 +83,7 @@ fn new_application_runs_and_library_checks() {
 
     succeeds(dir.path(), &["new", "shapes", "--lib"]);
     let lib = dir.path().join("shapes");
+    assert!(lib.join(".git").is_dir());
     succeeds(&lib, &["check"]);
     succeeds(&lib, &["build"]);
     fails(&lib, &["run"], "has no executable target");
@@ -106,9 +108,63 @@ fn new_application_runs_and_library_checks() {
     let named = dir.path().join("Named-Dir");
     std::fs::create_dir(&named).unwrap();
     fails(&named, &["init"], "--name NAME");
+    assert!(!named.join(".git").exists());
     succeeds(&named, &["init", "--name", "named"]);
+    assert!(named.join(".git").is_dir());
     succeeds(&named, &["check"]);
     fails(dir.path(), &["check"], "could not find plenty.toml");
+}
+
+#[test]
+fn new_and_init_git_repository_behavior() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // `plenty new` initializes a valid Git repository outside an existing repo.
+    succeeds(dir.path(), &["new", "outer"]);
+    let outer = dir.path().join("outer");
+    assert!(outer.join(".git").is_dir());
+    let inside = isolate_git(&mut Command::new("git"))
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(&outer)
+        .output()
+        .unwrap();
+    assert!(inside.status.success());
+    assert_eq!(String::from_utf8_lossy(&inside.stdout).trim(), "true");
+
+    // Creating a package inside an existing Git repo skips `git init`.
+    succeeds(&outer, &["new", "member"]);
+    let member = outer.join("member");
+    assert!(member.join("plenty.toml").is_file());
+    assert!(member.join(".gitignore").is_file());
+    assert!(!member.join(".git").exists());
+
+    // A worktree-style `.git` file in an ancestor also counts as an enclosing repo.
+    let worktree = dir.path().join("worktree");
+    let nested = worktree.join("subpkg");
+    std::fs::create_dir_all(&nested).unwrap();
+    write(&worktree.join(".git"), "gitdir: /nonexistent\n");
+    succeeds(&nested, &["init"]);
+    assert!(nested.join("plenty.toml").is_file());
+    assert!(!nested.join(".git").exists());
+
+    // Missing `git` on PATH warns without preventing package creation.
+    let output = isolate_git(&mut Command::new(env!("CARGO_BIN_EXE_plenty")))
+        .args(["new", "offline_git"])
+        .current_dir(dir.path())
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("warning: could not initialize git repository") && stderr.contains("PATH"),
+        "{stderr}"
+    );
+    let no_git = dir.path().join("offline_git");
+    assert!(no_git.join("plenty.toml").is_file());
+    assert!(no_git.join("src/main.plenty").is_file());
+    assert!(no_git.join(".gitignore").is_file());
+    assert!(!no_git.join(".git").exists());
 }
 
 #[test]

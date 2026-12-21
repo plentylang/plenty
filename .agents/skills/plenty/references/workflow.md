@@ -29,7 +29,8 @@ cache, not beside the source. Use `--lockfile PATH` for a durable lock and
 
 A package is a directory containing `plenty.toml`. `plenty new NAME` creates
 an application (`src/main.plenty`); `plenty new NAME --lib` creates a library
-(`src/lib.plenty`). `plenty init` does the same in the current directory.
+(`src/lib.plenty`). `plenty init` does the same in the current directory. Both
+initialize a Git repository unless already inside one.
 
 Source target paths may use `.p` in place of `.plenty`, including inferred
 `src/main.p` and `src/lib.p`. Interfaces may use `.pi` in place of `.plentyi`.
