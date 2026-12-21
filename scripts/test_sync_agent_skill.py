@@ -100,11 +100,21 @@ class BuildTests(unittest.TestCase):
     def test_discovery_and_editor_contract_links_survive_publication(self):
         pages = sync_agent_skill.published_pages()
         for source, targets in {
+            ".agents/skills/plenty/SKILL.md": (
+                "book/src/design/facilities/04-interop/index.md",
+                "book/src/design/toolchain/01-building/warnings.md",
+            ),
+            ".agents/skills/plenty/references/c-to-plenty.md": (
+                "book/src/design/facilities/04-interop/raw-host-interfaces.md",
+            ),
             ".agents/skills/plenty/references/discovery.md": (
                 "book/src/design/facilities/03-concurrency/cancellation.md",
                 "book/src/design/facilities/03-concurrency/effects.md",
+                "book/src/design/facilities/04-interop/trusted-declarations.md",
+                "book/src/design/facilities/04-interop/borrowing-text.md",
             ),
             ".agents/skills/plenty/references/workflow.md": (
+                "book/src/design/toolchain/01-building/warnings.md",
                 "book/src/design/toolchain/01-building/language-server.md",
                 "book/src/design/toolchain/01-building/neovim.md",
             ),
@@ -115,7 +125,7 @@ class BuildTests(unittest.TestCase):
                 output = self.out / pages[target]
                 self.assertTrue(output.is_file())
                 rewritten = os.path.relpath(output, (self.out / pages[source]).parent)
-                self.assertIn(f"]({rewritten})", published)
+                self.assertIn(f"]({rewritten}", published)
 
     def test_version_is_stamped_everywhere(self):
         for path in self.out.rglob("*"):

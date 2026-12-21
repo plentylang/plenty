@@ -66,8 +66,8 @@ The script refuses to replace a directory that is not a skills tree, keeps
 
 - copies `.agents/skills/plenty/` to `skills/plenty/`, naming the compiler
   version from `Cargo.toml` (`--version` overrides it);
-- copies the cheat sheet, language reference, package and script pages, every standard library page, and
-  the builtins, I/O, concurrency and editor-setup pages into `skills/plenty/references/`;
+- copies the cheat sheet, language reference, package, script and warnings pages, every standard library page, and
+  the builtins, I/O, concurrency, interop and editor-setup pages into `skills/plenty/references/`;
 - rewrites links between copied pages, and reduces links to other pages to
   their text, until the book has a published URL;
 - drops issue notes and contributor-only passages;

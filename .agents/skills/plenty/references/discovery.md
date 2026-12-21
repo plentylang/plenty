@@ -16,6 +16,8 @@ summarizes each module’s purpose and links to its API reference.
 | Preserve a partial I/O failure | [std.io](../../../../book/src/design/stdlib/io.md): `Partial` records completed work and the cause; it can be a member of an error union. [Typed streams](../../../../book/src/design/stdlib/io-typed.md) preserve a caller-chosen cause type. |
 | Stop a worker or bounded wait | [Cancellation](../../../../book/src/design/facilities/03-concurrency/cancellation.md), [std.sync](../../../../book/src/design/stdlib/sync.md) deadline waits (`recv_before`, `select_recv_before`) and [std.ready](../../../../book/src/design/stdlib/ready.md) handle readiness. Channel, selection and future `_timeout_ms` waits take no token. A token does not interrupt arbitrary blocking calls. |
 | Call native code from a worker | [Worker effects](../../../../book/src/design/facilities/03-concurrency/effects.md): a reachable foreign call, including from a destructor, is rejected unless its `extern def` is [`@thread_safe`](../../../../book/src/design/facilities/04-interop/trusted-declarations.md#worker-threads); an opaque pointer needs [`@thread_movable` or `@thread_shareable`](../../../../book/src/design/facilities/04-interop/trusted-declarations.md#opaque-types-on-worker-threads) on its type. Standard helpers also undergo certification; they have no blanket exemption. |
+| Customize HTTP 404/405/trailing-slash routing | [HTTP routing](../../../../book/src/design/stdlib/http-server.md#routing): keep the typed `Router[R]` and use `set_fallback(Some(route))`, `set_method_not_allowed(Some(route))` (adding `Allow` from `exchange.allowed_methods`), and `set_trailing_slash(TrailingSlash.Redirect)`. |
+| Pass string vectors or read `errno` across C FFI | [Foreign adapters](../../../../book/src/design/facilities/04-interop/borrowing-text.md): use `&list[str] as c_strings` (call-scoped NUL-terminated pointer table, `CStrError`) and `&mut i32 as errno` (Plenty-only output parameter capturing thread-local C `errno` immediately after return). |
 
 ## Verify the report
 
@@ -106,9 +108,9 @@ channels and futures, use the `std.sync` waits `recv_before`, `send_before`,
 the `_before` methods. They return `WaitError.Cancelled` after `cancel()`. Do
 not pick `recv_timeout_ms`, `send_timeout_ms`, `select_recv_timeout_ms` or a
 future's `wait_timeout_ms` for such a loop: these low-level waits take no token,
-so a long budget delays shutdown by that long. The
-[signal lesson](../../../../book/src/tutorial/11-concurrency/stop-on-signal.md#stop-a-long-wait-on-a-signal)
-stops a long selection on `SIGTERM`. Never assume cancellation releases
+so a long budget delays shutdown by that long. Use [std.signal](../../../../book/src/design/stdlib/signal.md)
+(see the [signal lesson](../../../../book/src/tutorial/11-concurrency/stop-on-signal.md#stop-a-long-wait-on-a-signal))
+to stop a long wait or selection on `SIGTERM`. Never assume cancellation releases
 an unbounded child wait or foreign call.
 
 For a pool scheduler that must keep receiving completions, use the
@@ -154,20 +156,3 @@ a field of a moved owner that `copy(x)` rejects) or `@thread_shareable` (crosses
 any form; no declared call may write through it, so build values on a movable
 type first); every `extern def` taking a marked type must be `@thread_safe`.
 `std.dataframe` and `std.linalg` values work on workers.
-
-For worker HTTP server routing policy, keep the typed `Router[R]` and handler.
-`set_fallback(Some(route))` and `set_method_not_allowed(Some(route))` select
-ordinary `R` values; `Nothing` restores the built-in response. A custom 405
-handler adds `Allow` from `exchange.allowed_methods`. Enable
-`TrailingSlash.Redirect` explicitly for method-preserving 308 redirects after
-an exact miss; exact routes and exact wrong-method responses win. `find` stays
-an exact matcher. See [HTTP routing](../../../../book/src/design/stdlib/http-server.md#routing).
-
-For trusted C bindings, `&list[str] as c_strings` creates a read-only call-scoped
-null-terminated string-pointer vector; it shares `c_string`'s `CStrError`
-allocation/NUL contract. `&mut i32 as errno` is a Plenty-only output parameter,
-omitted from C arguments, which captures thread-local C errno immediately after
-native return and before cleanup. Interpret the snapshot only when the native
-return contract says it is meaningful; conversion failure leaves it unchanged.
-Neither adapter permits retaining temporary pointers or bypasses worker checks.
-See [foreign adapters](../../../../book/src/design/facilities/04-interop/borrowing-text.md).

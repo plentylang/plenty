@@ -4,11 +4,11 @@
 The `plenty` skill is developed in `.agents/skills/plenty/`, where its links
 point at book pages in this checkout. Publishing copies it to
 `skills/plenty/` with copies of the book pages it relies on (the syntax cheat
-sheet, language reference, every std module page, builtins, I/O and packages)
-under `references/`, so the published tree is self-contained and matches one
-compiler version. The marketplace and plugin manifests and the README exist
-only in the published repository; their sources are in
-`scripts/agent_skill_repo/`.
+sheet, language reference, every std module page, builtins, I/O, concurrency,
+interop, packages, scripts, warnings, and editor-setup pages) under `references/`,
+so the published tree is self-contained and matches one compiler version. The
+marketplace and plugin manifests and the README exist only in the published
+repository; their sources are in `scripts/agent_skill_repo/`.
 
 While copying, links to bundled pages become relative links inside OUT_DIR;
 links to other pages keep only their text, since the published tree must not
@@ -44,6 +44,8 @@ BUNDLE = {
     "book/src/design/facilities/01-builtins": f"{REFERENCES}/builtins",
     "book/src/design/facilities/02-io": f"{REFERENCES}/io",
     "book/src/design/facilities/03-concurrency": f"{REFERENCES}/concurrency",
+    "book/src/design/facilities/04-interop": f"{REFERENCES}/interop",
+    "book/src/design/toolchain/01-building/warnings.md": f"{REFERENCES}/warnings.md",
     "book/src/design/toolchain/01-building/language-server.md": f"{REFERENCES}/language-server.md",
     "book/src/design/toolchain/01-building/neovim.md": f"{REFERENCES}/neovim.md",
 }

@@ -26,14 +26,16 @@ Similar indentation does not imply the same types, ownership or failure model.
 | Python | Plenty |
 |---|---|
 | Module-level execution | Put executable statements in `main`. |
-| `None`, `Optional[T]` | `Nothing`, `Option[T]`; unwrap with `match`, or `.ok_or(error)?` in a `Result` function. |
+| `None`, `Optional[T]` | `Nothing`, `Option[T]`; unwrap with `match`, `if Some(x) = opt:` / `while Some(x) = q.pop():`, or `.ok_or(error)?` in a `Result` function. |
 | Exceptions | `Result[T, E]`; `?` propagates, `match` recovers. An `Err` from `main` reports failure and exits with status 1. |
-| Implicit list/dict/string allocation | Handle literal construction, `append`, `insert`, copies, owned slices and f-strings with `?`. `print` also returns a `Result`. |
+| Implicit list/dict/string allocation | Handle literal construction, `append`, `insert`, copies, owned slices and f-strings with `?`. `print` also returns a `Result` (direct f-strings in `print(f"...")?` share the outer `?`). Raw strings `r"..."` work as in Python. |
 | `b = a` for a list | Moves the owner. Borrow it, or use `copy(a)?` if two independent owners are required. `str` and `bytes` values copy implicitly. |
 | `d[k] = value` | `d.insert(k, value)?`; for mutation use `d.get_mut(k)` or `get_or_insert`. |
 | `if xs`, `a < b < c`, `x ** n` | `if len(xs) > 0`, `a < b and b < c`, `x.pow(n)`. |
 | `lambda` / `map` / `filter` | Typed inline `def(...) -> T: ...` and `iter(source).map(f).filter(p)`, or a clear loop. |
 | `xs[a:b]` | `xs[a:b]?` makes an owning copy; `&xs[a:b]` lends a view without allocation. |
+| `xs.sort(key=f)` | `xs.sort_by_cached_key(f)?` (one key per element, stable) or `xs.sort_by_key(f)`. |
+| Reassigning a `for` variable | `for mut x in xs:` allows reassigning the local `x`. |
 | A name assigned inside a branch, read afterward | Use `name = if condition:` with a value in each suite, or declare a `mut` binding outside the branch. |
 
 Fixed-width arithmetic may propagate `OverflowError[T]`; variable division and

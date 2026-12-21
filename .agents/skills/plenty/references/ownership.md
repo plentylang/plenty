@@ -138,10 +138,13 @@ Rules:
 - A function returning `&T` borrows the result from its first reference
   parameter; it cannot return a reference to a local or an owned parameter.
   When in doubt, return an owned value.
-- Prefer `&strview` for read-only text and `&list[T]` for borrowed lists.
-  Use ordinary `&str` for generic reference interfaces or access to a whole
-  owning string handle, and `str` when retaining an owning value. A view that
-  must become owned requires an explicit text copy, `view[:]?`.
+- Prefer `&strview` for read-only text and `&[T]` for read-only sequence
+  inputs (accepting whole lists, subranges, `FixedList`, and `StaticList`
+  without copying); use `&list[T]` when list-specific operations or generic
+  `&T` require it. Use ordinary `&str` for generic reference interfaces or
+  access to a whole owning string handle, and `str` when retaining an owning
+  value. A view that must become owned requires an explicit text copy,
+  `view.to_str()?` or `view[:]?`.
 
 ## Classes
 
@@ -176,7 +179,11 @@ Anything that may allocate returns `Result[_, AllocError]`: displays,
 comprehensions, `append`, `insert`, `add`, `reserve`, `copy`, string building
 (`+`, `join`, `split`, `strip`, `upper`), and f-strings
 (`Result[str, AllocError]`; `AllocError | FormatError` when a field runs a
-`display`/`debug` method or a spec is computed). Reserve when the size is known:
+`display`/`debug` method or a spec is computed; direct f-strings inside
+`print(f"...")?` propagate through the outer `?`). To route allocations in a
+block to a custom provider or temporary arena, use `with use(&provider):` or
+`with scratch(size)?:` ([scoped selection](../../../../book/src/design/stdlib/alloc.md#scoped-selection)).
+Reserve when the size is known:
 
 ```plenty
 def squares(count: i64) -> Result[list[i64], AllocError | OverflowError[i64]]:
