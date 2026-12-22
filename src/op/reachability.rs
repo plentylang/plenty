@@ -69,7 +69,10 @@ pub(crate) fn dead_definitions(
     clippy::mutable_key_type,
     reason = "nominal identities exclude definition cells"
 )]
-fn generator_references(function: &crate::op::CompiledFn, require: &mut impl FnMut(&str)) {
+pub(crate) fn generator_references(
+    function: &crate::op::CompiledFn,
+    require: &mut impl FnMut(&str),
+) {
     let mut pending: Vec<_> = function
         .sig
         .inputs

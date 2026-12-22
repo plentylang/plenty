@@ -331,9 +331,10 @@ fn byte_block_operations_and_layout_import_preserve_actor_exclusion() {
             "{call}: {error}"
         );
     }
-    // The deliberately whole-lowered-program gate also sees unused handle
-    // bodies when only the pure Layout factory is called (same module).
-    let error = support::check_error(
+    // Pure Layout validation allocates nothing and emits no retained-allocator
+    // marker; with lazy std lowering (issue #1112), unused handle bodies in
+    // `std.alloc` are not lowered when only `layout()` is called.
+    support::check_source(
         r#"import std.alloc as alloc
 import std.actor as actors
 
@@ -342,11 +343,8 @@ def main() -> ():
     drop(actors.heaps_live())
     drop(request.size())
 "#,
-    );
-    assert!(
-        error.contains("retained allocator use cannot be combined"),
-        "{error}"
-    );
+    )
+    .unwrap();
 }
 
 #[cfg(feature = "runtime-checks")]

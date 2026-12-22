@@ -25,28 +25,33 @@ of generic functions, and a compilation allows 65,536. Type nesting is still
 bounded separately.
 
 A generic class or enum instance records its methods without lowering them
-(issue #515). Lowering a body queues each instance method it names through a
-call, function address, callable adapter, worker, or destructor, which is the
-set native reachability follows. A protocol bound queues the methods it
-matched, and `__del__` is queued with the instance. Methods never queued are
-neither checked nor emitted, so they create no instances, strings, or cache
-entries. `--check-all-methods`, accepted only by check modes, queues every
-method still unqueued of a type declared outside `std` and dependencies once
-the queue empties, repeating while those bodies
+(issue #515). Concrete functions and concrete class or enum methods from
+embedded `std` sources follow the same on-demand rule (issue #1112): their
+signatures and AST-derived `returned_fields` are registered up front, and their
+bodies are parked until lowered code references them. Lowering a body queues
+each unlowered instance method or parked `std` body it names through a call,
+function address, callable or protocol adapter, worker, sort key, format hook,
+armed destructor, or concrete generator type—the same edges native reachability
+follows. A protocol bound queues the generic instance methods it matched, and a
+generic instance's `__del__` is queued with the instance. Bodies never queued
+are neither lowered, ownership-checked, nor emitted, so they create no
+instances, strings, or cache entries. `--check-all-methods`, accepted only by
+check modes, queues every method still unqueued of a type declared outside
+`std` and dependencies once the queue empties, repeating while those bodies
 create instances (issue #517).
 
-Before native preparation, emission prunes unreachable definitions from the
-embedded standard library (issue #400) while keeping every body checked by the
-frontend and ownership passes:
+Before native preparation, emission prunes unreachable definitions (issue #400):
 
 - **Traversal:** Follows direct/tail calls, function addresses, closure and boxed-callable adapters, thread/executor workers, and sort-key adapters through nested operations. A standard class's `__del__` is retained only when a retained body arms the class after construction (issue #506); descriptors for unarmed classes carry no hook. Standard-library provenance comes from the embedded-module loader (preserved on generated foreign-call wrappers so unused engine imports do not leak into COFF linkers, issue #688).
-- **Executable builds:** Root only on entry operations and C exports (plus live generator types in signatures and locals), before native stack budgeting so unused helpers cannot add allocator callbacks to reachable decoders. Unreachable user helpers, generators, and their exclusive native imports are omitted in both fast-compile and optimized builds (also preventing unresolved COFF imports from discarded Windows sections, issue #690). Reached foreign calls keep their real imports with no fallback definition.
-- **Objects, libraries, and `--dump`:** `--emit-object`, library objects, and `--dump` retain all user definitions and generators as roots for inspection and external linking; external COFF consumers must supply all their native imports, including from unused helpers.
+- **Executable builds:** Root only on entry operations and C exports (plus live generator types in signatures and locals), before native stack budgeting so unused helpers cannot add allocator callbacks to reachable decoders. Unreachable user helpers, generators, and any `std` definitions or native imports reached only through them are omitted in both fast-compile and optimized builds (also preventing unresolved COFF imports from discarded Windows sections, issue #690). Reached foreign calls keep their real imports with no fallback definition.
+- **Objects, libraries, and `--dump`:** `--emit-object`, library objects, and `--dump` retain all user definitions and lowered generators as roots for inspection and external linking while pruning unreached `std` helpers (such as default-argument validators); external COFF consumers must supply all their native imports, including from unused helpers.
 
-Retained definitions keep their declaration order. All frontend and ownership checks run before this
-step, including checks of bodies subsequently omitted. This saves native work
-and object space; it does not avoid parsing or lowering imported modules.
-See the [edit-build measurements](../../../development/module-edits-emission-results.md).
+Retained definitions keep their declaration order. All lowered bodies pass
+frontend and ownership checks before this step, including user helpers
+subsequently omitted in executable builds. Parsing and signature registration
+still run for imported modules; lowering and ownership checking skip unreached
+embedded `std` bodies. See the
+[edit-build measurements](../../../development/module-edits-emission-results.md).
 
 Each function's trap records are merged into one read-only source-site table.
 On AArch64, functions after the table's first record address their own base

@@ -7,6 +7,35 @@ an optimization queue. Workloads, methods and current measurements belong to
 [profiling](../development/profiling.md); remaining B19/B23/B74 scope belongs
 only to the [backlog](../backlog.md).
 
+## Lazy embedded std lowering (issue #1112)
+
+Concrete functions and concrete class or enum methods from embedded `std`
+sources now register their signatures, defaults, ceilings, constants, foreign
+boundaries and AST-derived `returned_fields` up front, then park their bodies
+until lowered code references them along any reachability edge (or ahead of the
+queue when resolving an inferred generator return). Compiled definitions are
+sorted back into declaration order after the lowering queue drains, and a unit
+test eagerly checks all concrete bodies across every embedded `std` module.
+
+Measured across 7 interleaved runs on x86-64 Linux (release compiler,
+2026-12-22):
+
+- **12-module `std`-heavy probe** (`std.http.server`, `std.http.client`,
+  `std.db.sqlite`, `std.json`, `std.csv`, `std.toml`, `std.markdown`,
+  `std.xml`, `std.url`, `std.regex`, `std.time`, `std.text`): `--check`
+  median fell from 206.6 ms to 88.4 ms (-57.2%; peak RSS 73.2 to 49.6 MiB),
+  and `--no-cache --compile` fell from 254.5 ms to 135.5 ms (-46.8%; peak RSS
+  94.9 to 72.7 MiB) with a byte-identical 145,888-byte executable. Under
+  `PLENTY_PROFILE=1`, `frontend::lower` fell from 147.9 ms to 41.7 ms
+  (`lower_function`: 2,372 calls / 101.5 ms to single-digit calls;
+  `ownership::check`: 2,381 calls / 38.8 ms to single-digit calls).
+- **Multi-module edits** (`scripts/bench_module_edits.py`, 10 modules × 100
+  functions, `import std.http.server`): uncached `--emit-object` fell from
+  95.0 ms to 57.0 ms (-40.0%) and body/interface/generic edit rebuilds fell
+  from 96.0–96.9 ms to 59.0–60.9 ms (-36.6% to -39.1%; peak RSS ~52.3 to
+  45.5 MiB). The scalar control (`--import-std ""`) showed no regression
+  (26.1 to 25.8 ms uncached; 27.0 to 26.4 ms body edit).
+
 ## B19 — Borrowed dictionary probes
 
 [Dictionary lookup](../design/facilities/01-builtins/dictionaries.md#lookup-and-removal)

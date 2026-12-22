@@ -78,6 +78,19 @@ instances, and infers returned fields in tables shared by every body. Generic
 preparation resolves each concrete function's parameter and return types once;
 registering the function's signature reuses them.
 
+Concrete functions and concrete class or enum methods from embedded `std`
+sources are registered up front (signatures, defaults, ceilings, constants,
+foreign boundary checks, and AST-derived `returned_fields`), then parked rather
+than queued for lowering (issue #1112). Lowering queues a parked `std` body on
+demand whenever a compiled body references it through any reachability edge
+(calls, addresses, closures, callable or protocol adapters, workers, sort keys,
+format hooks, armed destructors, or concrete generator types) or ahead of the
+queue when a caller resolves an inferred generator return. After the lowering
+queue drains, compiled definitions are restored to declaration order before
+frame validation, tail-call validation, and ownership/borrow checking. The
+compiler test suite eagerly lowers and checks all concrete bodies across every
+embedded `std` module so unused standard-library definitions cannot regress.
+
 Three ways to run these phases on several threads were measured and not
 adopted. Each gained little and raised peak memory, because each thread's
 allocator keeps its own free memory:

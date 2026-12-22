@@ -254,11 +254,12 @@ Final release uses the existing provider callback and managed-cleanup boundaries
 
 Every runtime block-binding intrinsic emits `AllocatorUse` and rejects ambient
 actor/arena contexts before inspecting operands. Pure Plenty `layout()` validation
-allocates nothing and needs no marker, but importing `std.alloc` still lowers
-other marked bodies, so using only layouts does not bypass actor exclusion.
-Private fields prevent direct construction, extraction or mutation of either
-representation. `Allocator.block()` obtains fresh backing; `split_off()` creates
-a disjoint owner of existing backing.
+allocates nothing and emits no `AllocatorUse` marker; because embedded `std`
+bodies are lowered lazily on demand, using only `Layout` does not pull in
+retained-allocator handle bodies, whereas any `ByteBlock` or `Allocator`
+operation still triggers actor exclusion. Private fields prevent direct
+construction, extraction or mutation of either representation. `Allocator.block()`
+obtains fresh backing; `split_off()` creates a disjoint owner of existing backing.
 
 ## Native hash-table storage
 

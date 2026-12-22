@@ -5425,6 +5425,16 @@ pub(crate) fn compile(source: &str, heap: &mut Heap) -> Result<Program> {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn compile_eager_std(source: &str, heap: &mut Heap) -> Result<Program> {
+    lower_with_std_mode(
+        modules::single(source)?,
+        heap,
+        crate::CheckOptions::default(),
+        true,
+    )
+}
+
 /// [`compile`] with the checks `check` adds.
 pub(crate) fn check(source: &str, heap: &mut Heap, check: crate::CheckOptions) -> Result<Program> {
     lower(modules::single(source)?, heap, check)
@@ -6378,6 +6388,15 @@ fn lower(
     heap: &mut Heap,
     check: crate::CheckOptions,
 ) -> Result<Program> {
+    lower_with_std_mode(resolved, heap, check, false)
+}
+
+fn lower_with_std_mode(
+    resolved: modules::Resolved,
+    heap: &mut Heap,
+    check: crate::CheckOptions,
+    eager_std: bool,
+) -> Result<Program> {
     ide::declare_program(&resolved);
     let modules::Resolved {
         warnings: import_warnings,
@@ -6425,14 +6444,20 @@ fn lower(
         .chain(generic_classes.iter().flat_map(|c| &c.methods))
         .collect();
     let text_view_escapes = lints::text_view_escapes(&functions, &kept, &standard_sources);
-    let (mut generics, prepared) =
-        generics::prepare(functions, &aliases, protocols, &kept, &mut sigs)?;
+    let (mut generics, prepared) = generics::prepare(
+        functions,
+        &aliases,
+        protocols,
+        &kept,
+        standard_sources,
+        &mut sigs,
+    )?;
     drop(kept);
     drop((generic_enums, generic_classes));
     generics.source_root = source_root;
-    generics.standard_sources = standard_sources;
-    // Queued functions are registered below, in queue order; unused data
-    // methods are not queued, so they are registered after them.
+    // Remember how many concrete functions `prepare` queued so we only resolve
+    // freshly expanded data methods (such as generic destructors) below.
+    let expanded_start = generics.pending.len();
     let mut unused_methods = Vec::new();
     loop {
         let functions = generics.expand_data(&aliases, &mut sigs)?;
@@ -6452,27 +6477,33 @@ fn lower(
     // so the checks below visit only the functions they concern (issue #57).
     let mut boundary = Vec::new();
     let mut generator_parameters = false;
-    // `prepare` resolved the types of the functions it queued, in queue
-    // order. Those `expand_data` queued after them are resolved here.
-    let mut prepared = prepared.into_iter();
-    for (symbol, f) in &generics.pending {
-        let sig = register_resolved(*symbol, f, prepared.next(), &aliases, &mut sigs)?;
+    // `prepare` resolved the types of all concrete functions (queued and
+    // deferred) in declaration order. Any bodies `expand_data` queued after
+    // them are resolved next.
+    for (symbol, f, signature) in prepared {
+        let sig = register_resolved(symbol, &f, Some(signature), &aliases, &mut sigs)?;
         generator_parameters |= sig.inputs.iter().any(|(_, t)| t.unresolved_generator());
         if f.foreign.is_some() || f.export.is_some() {
-            boundary.push(f.as_ref());
+            boundary.push(f);
         }
     }
-    // The emptied list is released before lowering, which sets peak memory.
-    drop(prepared);
+    for (symbol, f) in generics.pending.iter().skip(expanded_start) {
+        let sig = register_resolved(*symbol, f, None, &aliases, &mut sigs)?;
+        generator_parameters |= sig.inputs.iter().any(|(_, t)| t.unresolved_generator());
+        if f.foreign.is_some() || f.export.is_some() {
+            boundary.push(Arc::clone(f));
+        }
+    }
     for f in unused_methods {
         register_signature(&f, &aliases, &mut sigs)?;
     }
     let text_view_warnings = lints::text_view_parameters(&generics, &sigs, &text_view_escapes);
     generics.warnings.extend(text_view_warnings);
-    foreign::check_symbols(boundary.iter().copied(), &sigs)?;
+    let boundary_refs: Vec<&Function> = boundary.iter().map(Arc::as_ref).collect();
+    foreign::check_symbols(boundary_refs.iter().copied(), &sigs)?;
     let mut exports = Vec::new();
     let mut symbols = HashSet::default();
-    let imported_symbols: HashSet<_> = boundary
+    let imported_symbols: HashSet<_> = boundary_refs
         .iter()
         .filter_map(|f| {
             f.foreign
@@ -6482,7 +6513,7 @@ fn lower(
         })
         .collect();
     let mut interface_names = HashSet::default();
-    for f in &boundary {
+    for f in &boundary_refs {
         if let Some(symbol) = &f.export {
             let exact = f.export_exact;
             let name = f.name.rsplit('.').next().unwrap().to_owned();
@@ -6510,8 +6541,8 @@ fn lower(
         }
     }
     exports.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-    foreign_objects::check(&boundary, &exports, &imported_symbols)?;
-    for f in &boundary {
+    foreign_objects::check(&boundary_refs, &exports, &imported_symbols)?;
+    for f in &boundary_refs {
         if let Some(crate::foreign::Declaration {
             target: crate::foreign::Target::Intrinsic(intrinsic),
             ..
@@ -6524,6 +6555,8 @@ fn lower(
             )));
         }
     }
+    drop(boundary_refs);
+    drop(boundary);
     let returns_status = if require_main {
         const MAIN_RETURN_TYPES: &str = "(), i32, Result[(), E], or Result[i32, E]";
         let (yields, entry) = sigs
@@ -6620,6 +6653,12 @@ fn lower(
                 .any(|(_, t)| t.unresolved_generator())
         });
     }
+    #[cfg(test)]
+    if eager_std {
+        generics.demand_all_std(&mut sigs);
+    }
+    #[cfg(not(test))]
+    let _ = eager_std;
     loop {
         // Resolving a specialized return type can introduce data instances even
         // when its body only returns Err. Drain those methods before finishing.
@@ -6644,7 +6683,7 @@ fn lower(
             continue;
         }
         let lowered = lower_function(symbol, f, heap, &mut sigs, &mut generics, &aliases, &access);
-        generics.demand_references();
+        generics.demand_references(&mut sigs);
         ops.append(&mut generics.compiled);
         if let Err(error) = lowered {
             // An editor check reports the error and goes on to the next
@@ -6655,6 +6694,13 @@ fn lower(
             generics.active.clear();
         }
     }
+    // Restore declaration order for concrete functions (and creation order for
+    // specializations) so downstream checking, symbol numbering, and identical
+    // code folding match eager lowering regardless of demand order (issue #1112).
+    ops.sort_by_key(|op| match op {
+        Op::DefineFn(name, _) => sigs.symbol(name),
+        _ => None,
+    });
     validate_frames(&ops).map_err(|message| at.error(message))?;
     tail_calls::validate(&ops, &generics, &sigs)?;
     crate::threading::check_exports(&ops, &mut exports)?;

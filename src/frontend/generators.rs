@@ -740,6 +740,7 @@ impl Lower<'_> {
             let outer = self.generics.required.get(&self.symbol).cloned();
             self.generics
                 .demand_method(name, || Some(at.position()), outer.as_ref());
+            self.generics.claim_deferred_std(symbol, self.sigs);
             lower_function(
                 symbol,
                 f,
