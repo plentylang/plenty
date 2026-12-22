@@ -41,7 +41,8 @@ Project commands (run inside a directory containing plenty.toml or below it):
        plenty cache (stats | clean)
        plenty lsp
 
-new / init: create a package with src/main.plenty (or src/lib.plenty with --lib).
+new / init: create a package with src/main.plenty (or src/lib.plenty with --lib)
+and initialize a Git repository unless already inside one.
 check: type-check every target and warn about .plenty/.p files under src/ that no
 target imports; --check-all-methods also checks every method
 of every generic instance, including methods nothing calls; --tests also checks
