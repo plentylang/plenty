@@ -157,8 +157,9 @@ while cutting per-thread `mimalloc` heap RSS growth roughly in half. Under
 cross-heap AST locality cost (+12.0 ms in `frontend::lower`) was roughly a
 quarter of the parse savings (-46.9 ms).
 
-Paired alternating release medians (`PLENTY_CACHE=off`, byte-identical `.o`
-artifacts verified across all runs):
+Paired alternating release medians (`PLENTY_CACHE=off` except for the warm
+edit row; byte-identical emitted artifacts verified across all emission/compile
+runs):
 
 | Workload | Threads | Baseline wall | Parallel wall | Wall Δ | Baseline RSS | Parallel RSS | RSS Δ |
 |---|---|---:|---:|---:|---:|---:|---:|

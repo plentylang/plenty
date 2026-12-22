@@ -180,8 +180,8 @@ mod tests {
 
     #[test]
     fn imported_module_parsing_does_not_depend_on_the_worker_count() {
-        // 1. Multiple broken sibling/transitive modules: DFS error order must
-        // match serial parsing for every worker count.
+        // 1. Multiple broken wave-1 siblings: DFS error order must match serial
+        // parsing for every worker count.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(
@@ -211,7 +211,85 @@ mod tests {
             }
         }
 
-        // 2. Transitive cycle alongside a broken sibling: cycle in earlier DFS
+        // 2. Wave-2 error in an earlier DFS branch must beat a wave-1 error in
+        // a later DFS branch.
+        let deep = tempfile::tempdir().unwrap();
+        let droot = deep.path();
+        std::fs::write(
+            droot.join("main.plenty"),
+            "import good\nimport bad_sibling\ndef main() -> ():\n    pass\n",
+        )
+        .unwrap();
+        std::fs::write(
+            droot.join("good.plenty"),
+            "import bad_leaf\npub def ok() -> i64:\n    bad_leaf.val()\n",
+        )
+        .unwrap();
+        std::fs::write(
+            droot.join("bad_leaf.plenty"),
+            "pub def val( -> i64:\n    1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            droot.join("bad_sibling.plenty"),
+            "pub def other( -> i64:\n    2\n",
+        )
+        .unwrap();
+        let dentry = droot.join("main.plenty");
+        let check_deep = |workers| {
+            super::with_workers(workers, || crate::check_file(&dentry, Some(droot)))
+                .unwrap_err()
+                .to_string()
+        };
+        let serial_deep = check_deep(1);
+        assert!(serial_deep.contains("bad_leaf.plenty"), "{serial_deep}");
+        for _ in 0..8 {
+            for workers in [2, 4, 8] {
+                assert_eq!(
+                    check_deep(workers),
+                    serial_deep,
+                    "{workers} workers (wave-2 beats wave-1)"
+                );
+            }
+        }
+
+        // 3. Imported module with an embedded script manifest reports the exact
+        // same diagnostic across worker counts.
+        let manifest_dir = tempfile::tempdir().unwrap();
+        let mroot = manifest_dir.path();
+        std::fs::write(
+            mroot.join("main.plenty"),
+            "import helper\nimport bad_manifest\ndef main() -> ():\n    pass\n",
+        )
+        .unwrap();
+        std::fs::write(mroot.join("helper.plenty"), "pub def ok() -> i64:\n    1\n").unwrap();
+        std::fs::write(
+            mroot.join("bad_manifest.plenty"),
+            "---plenty\n[package]\nname = \"x\"\n---\npub def bad() -> i64:\n    1\n",
+        )
+        .unwrap();
+        let mentry = mroot.join("main.plenty");
+        let check_manifest = |workers| {
+            super::with_workers(workers, || crate::check_file(&mentry, Some(mroot)))
+                .unwrap_err()
+                .to_string()
+        };
+        let serial_manifest = check_manifest(1);
+        assert!(
+            serial_manifest.contains("imported modules cannot carry script manifests"),
+            "{serial_manifest}"
+        );
+        for _ in 0..4 {
+            for workers in [2, 4, 8] {
+                assert_eq!(
+                    check_manifest(workers),
+                    serial_manifest,
+                    "{workers} workers (manifest)"
+                );
+            }
+        }
+
+        // 4. Transitive cycle alongside a broken sibling: cycle in earlier DFS
         // branch must win over later syntax error.
         let cyc = tempfile::tempdir().unwrap();
         let croot = cyc.path();
@@ -241,8 +319,17 @@ mod tests {
             }
         }
 
-        // 3. Valid multi-module + stdlib graph compiles cleanly for all worker
-        // counts.
+        // 5. Source-only compilation with multiple std imports (`modules::single`
+        // with empty package list) succeeds for all worker counts.
+        let std_source =
+            "import std.json\nimport std.csv\nimport std.url\ndef main() -> ():\n    pass\n";
+        for workers in [1, 2, 4, 8] {
+            super::with_workers(workers, || crate::check_source(std_source))
+                .unwrap_or_else(|e| panic!("{workers} workers check_source failed: {e}"));
+        }
+
+        // 6. Valid multi-module + stdlib graph produces byte-identical object
+        // artifacts across worker counts.
         let ok_dir = tempfile::tempdir().unwrap();
         let ok_root = ok_dir.path();
         for i in 0..6 {
@@ -258,9 +345,27 @@ mod tests {
         )
         .unwrap();
         let ok_entry = ok_root.join("main.plenty");
-        for workers in [1, 2, 4, 8] {
-            super::with_workers(workers, || crate::check_file(&ok_entry, Some(ok_root)))
-                .unwrap_or_else(|e| panic!("{workers} workers failed: {e}"));
+        let options = crate::CompileOptions {
+            cache: crate::cache::CacheMode::Off,
+            program_cache: false,
+            ..crate::CompileOptions::default()
+        };
+        let emit = |workers| {
+            let out = ok_root.join(format!("out_{workers}.o"));
+            super::with_workers(workers, || {
+                crate::codegen::compile_file_to_object_with_options(
+                    &ok_entry,
+                    &out,
+                    Some(ok_root),
+                    &options,
+                )
+            })
+            .unwrap_or_else(|e| panic!("{workers} workers emit failed: {e}"));
+            std::fs::read(&out).unwrap()
+        };
+        let serial_obj = emit(1);
+        for workers in [2, 4, 8] {
+            assert_eq!(emit(workers), serial_obj, "{workers} workers object bytes");
         }
     }
 }

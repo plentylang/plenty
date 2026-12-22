@@ -1489,6 +1489,23 @@ fn prefetch_key(source: &ModuleSource, owner: usize) -> (ModuleSource, usize) {
     }
 }
 
+fn parse_source(source: &ModuleSource, text: &str, name: String) -> Result<(Module, Token)> {
+    let (mut module, at) = parse_module(
+        text,
+        Some(&source.path()),
+        name,
+        matches!(source, ModuleSource::Standard("std.actor.blocking")),
+    )?;
+    if let ModuleSource::Standard(name) = source {
+        module.actor_blocking_consumer = *name == "std.actor";
+        module.facility_exports = facility_exports(name);
+        if *name == "std.actor.http.server" {
+            module.http_worker_consumer = at.file;
+        }
+    }
+    Ok((module, at))
+}
+
 fn parse_imported(source: &ModuleSource, package: usize, name: String) -> PrefetchedResult {
     let text = source.read().map_err(sendable)?;
     let input = match source {
@@ -1507,20 +1524,7 @@ fn parse_imported(source: &ModuleSource, package: usize, name: String) -> Prefet
             ));
         }
     }
-    let (mut module, at) = parse_module(
-        &text,
-        Some(&source.path()),
-        name,
-        matches!(source, ModuleSource::Standard("std.actor.blocking")),
-    )
-    .map_err(sendable)?;
-    if let ModuleSource::Standard(name) = source {
-        module.actor_blocking_consumer = *name == "std.actor";
-        module.facility_exports = facility_exports(name);
-        if *name == "std.actor.http.server" {
-            module.http_worker_consumer = at.file;
-        }
-    }
+    let (module, at) = parse_source(source, &text, name).map_err(sendable)?;
     Ok(ParsedModule { module, at, input })
 }
 
@@ -1608,7 +1612,8 @@ impl Loader {
         if workers <= 1 {
             return;
         }
-        let mut budget = 4096usize.saturating_sub(self.modules.len() + self.prefetched.len());
+        let mut budget = 4096usize
+            .saturating_sub(self.modules.len() + self.active.len() + self.prefetched.len());
         let max_waves = 128usize.saturating_sub(self.active.len());
         let mut seen = HashSet::default();
         let mut wave = Vec::new();
@@ -1803,19 +1808,7 @@ impl Loader {
                     matches!(source, ModuleSource::Standard(_)),
                     &text,
                 );
-                let (mut module, at) = parse_module(
-                    &text,
-                    Some(&source.path()),
-                    name,
-                    matches!(source, ModuleSource::Standard("std.actor.blocking")),
-                )?;
-                if let ModuleSource::Standard(name) = &source {
-                    module.actor_blocking_consumer = *name == "std.actor";
-                    module.facility_exports = facility_exports(name);
-                    if *name == "std.actor.http.server" {
-                        module.http_worker_consumer = at.file;
-                    }
-                }
+                let (module, at) = parse_source(&source, &text, name)?;
                 (module, at, input, false)
             };
         if let ModuleSource::File(path) = &source {
