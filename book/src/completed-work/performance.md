@@ -22,7 +22,8 @@ independent of the worker count. Speculative parallel body lowering
 [Compilation timings](../development/profiling-compilation-results.md#2026-12-22--parallel-imported-module-parsing-under-mimalloc-issue-1114)).
 
 Measured in paired alternating runs on x86-64 Linux (release compiler,
-8 physical cores, 2026-12-22, byte-identical `.o` artifacts):
+8 physical cores unless noted, 2026-12-22, byte-identical emitted artifacts on
+emission/compile runs):
 
 - **12-module `std`-heavy probe** (36 transitive modules, 28,857 lines):
   `--check` 86.0 → 68.5 ms (-20.4%, RSS +6.0%), `--emit-object` 86.0 → 68.7 ms
