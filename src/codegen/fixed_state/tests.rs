@@ -150,7 +150,7 @@ fn multiple_borrowed_roots_and_resize_are_not_promoted() {
 
 #[test]
 fn moved_owned_scratch_keeps_the_destination_root() {
-    let types = vec![Ty::List(Arc::new(Ty::F64)); 2];
+    let types = vec![Ty::List(Ty::arc(Ty::F64)); 2];
     let hints = HashMap::default();
     let simd = Simd::default();
     let mut prefix = Eval::new(&types, &hints, &simd);

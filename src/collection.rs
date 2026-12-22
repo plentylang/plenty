@@ -122,7 +122,7 @@ pub(crate) fn allocator_handle() -> Ty {
 
 impl KeySort {
     /// The sorted rows' element type.
-    pub fn element(&self) -> Option<&Arc<Ty>> {
+    pub fn element(&self) -> Option<&crate::op::TyArc> {
         match &self.list {
             Ty::List(element) | Ty::View(element, true) => Some(element),
             _ => None,
@@ -133,7 +133,7 @@ impl KeySort {
     pub fn receiver(&self) -> Ty {
         match &self.list {
             Ty::View(..) => self.list.clone(),
-            list => Ty::Ref(Arc::new(list.clone()), true),
+            list => Ty::Ref(Ty::arc(list.clone()), true),
         }
     }
 }
@@ -200,7 +200,7 @@ impl Query {
     }
 
     pub fn inputs(self) -> Vec<Ty> {
-        let operand = Ty::Ref(Arc::new(self.operand()), matches!(self, Self::BytesRowsMut));
+        let operand = Ty::Ref(Ty::arc(self.operand()), matches!(self, Self::BytesRowsMut));
         match self {
             Self::TextAt | Self::TextAtByte | Self::TextNextByte | Self::TextPrevByte => {
                 vec![operand, Ty::I64]
@@ -772,15 +772,15 @@ impl CollectionOp {
                 (inputs, formatted.widen(&output))
             }
             DictView(t, values) => (
-                vec![Ty::Ref(Arc::new(t.clone()), false)],
-                Ty::DictView(Arc::new(t.clone()), *values),
+                vec![Ty::Ref(Ty::arc(t.clone()), false)],
+                Ty::DictView(Ty::arc(t.clone()), *values),
             ),
             ReservedRow(list, action) => {
                 use crate::collection::ReservedRow as R;
-                let mut inputs = vec![Ty::Ref(Arc::new(list.clone()), true)];
+                let mut inputs = vec![Ty::Ref(Ty::arc(list.clone()), true)];
                 match action {
                     R::Text | R::Bytes => {
-                        inputs.extend([Ty::Ref(Arc::new(Ty::SqliteHandle), false), Ty::I64]);
+                        inputs.extend([Ty::Ref(Ty::arc(Ty::SqliteHandle), false), Ty::I64]);
                         let ty = if matches!(action, R::Text) {
                             Ty::Str
                         } else {
@@ -804,7 +804,7 @@ impl CollectionOp {
             KeyView(t) => {
                 let Ty::Dict(key, _) = t else { unreachable!() };
                 (
-                    vec![Ty::Ref(Arc::new(t.clone()), false)],
+                    vec![Ty::Ref(Ty::arc(t.clone()), false)],
                     Ty::KeyView(key.clone()),
                 )
             }
@@ -812,14 +812,14 @@ impl CollectionOp {
             KeyViewToSet(t) => (
                 vec![t.clone()],
                 crate::sum::result(
-                    Ty::Set(Arc::new(t.element().unwrap())),
+                    Ty::Set(Ty::arc(t.element().unwrap())),
                     crate::sum::alloc_error(),
                 ),
             ),
             KeySetAlgebra(op) => (
                 vec![op.left.clone(), op.right.clone()],
                 crate::sum::result(
-                    Ty::Set(Arc::new(op.left.element().unwrap())),
+                    Ty::Set(Ty::arc(op.left.element().unwrap())),
                     crate::sum::alloc_error(),
                 ),
             ),
@@ -865,13 +865,10 @@ impl CollectionOp {
             ),
             FileReadLines => (
                 vec![Ty::File],
-                crate::sum::result(
-                    Ty::List(std::sync::Arc::new(Ty::Str)),
-                    crate::sum::io_error(),
-                ),
+                crate::sum::result(Ty::List(Ty::arc(Ty::Str)), crate::sum::io_error()),
             ),
             FileWriteLines => (
-                vec![Ty::File, Ty::List(std::sync::Arc::new(Ty::Str))],
+                vec![Ty::File, Ty::List(Ty::arc(Ty::Str))],
                 crate::sum::result(Ty::Unit, crate::sum::io_error()),
             ),
             FileTruncateSized => (
@@ -904,31 +901,28 @@ impl CollectionOp {
             ),
             Args => (
                 vec![],
-                crate::sum::result(
-                    Ty::List(std::sync::Arc::new(Ty::Str)),
-                    crate::sum::io_error(),
-                ),
+                crate::sum::result(Ty::List(Ty::arc(Ty::Str)), crate::sum::io_error()),
             ),
             ArgsBytes => (
                 vec![],
                 crate::sum::result(
-                    Ty::List(Arc::new(Ty::List(Arc::new(Ty::U8)))),
+                    Ty::List(Ty::arc(Ty::List(Ty::arc(Ty::U8)))),
                     crate::sum::io_error(),
                 ),
             ),
             InputBytes => (
                 vec![Ty::U8],
                 crate::sum::result(
-                    crate::sum::option(Ty::List(Arc::new(Ty::U8))),
+                    crate::sum::option(Ty::List(Ty::arc(Ty::U8))),
                     crate::sum::io_error(),
                 ),
             ),
             EncodeUtf8 => (
                 vec![crate::frontend::text_view()],
-                crate::sum::result(Ty::List(Arc::new(Ty::U8)), crate::sum::io_error()),
+                crate::sum::result(Ty::List(Ty::arc(Ty::U8)), crate::sum::io_error()),
             ),
             DecodeUtf8 => (
-                vec![Ty::List(Arc::new(Ty::U8))],
+                vec![Ty::List(Ty::arc(Ty::U8))],
                 crate::sum::result(Ty::Str, crate::sum::io_error()),
             ),
             // Read-only output sources are `&[u8]` views (B90), so `Bytes`,
@@ -938,11 +932,11 @@ impl CollectionOp {
                 crate::sum::result(Ty::I64, crate::sum::io_error()),
             ),
             ReadBytes => (
-                vec![Ty::List(Arc::new(Ty::U8))],
-                crate::sum::result(Ty::List(Arc::new(Ty::U8)), crate::sum::io_error()),
+                vec![Ty::List(Ty::arc(Ty::U8))],
+                crate::sum::result(Ty::List(Ty::arc(Ty::U8)), crate::sum::io_error()),
             ),
             WriteBytes => (
-                vec![Ty::List(Arc::new(Ty::U8)), crate::bytes::byte_view()],
+                vec![Ty::List(Ty::arc(Ty::U8)), crate::bytes::byte_view()],
                 crate::sum::result(Ty::I64, crate::sum::io_error()),
             ),
             Input => (
@@ -969,12 +963,12 @@ impl CollectionOp {
             ),
             ElementRefView(t, mutable) => (
                 vec![
-                    Ty::Ref(std::sync::Arc::new(t.clone()), *mutable),
+                    Ty::Ref(Ty::arc(t.clone()), *mutable),
                     Ty::I64,
                     Ty::I64,
                     Ty::I64,
                 ],
-                Ty::Ref(std::sync::Arc::new(t.element().unwrap()), *mutable),
+                Ty::Ref(Ty::arc(t.element().unwrap()), *mutable),
             ),
             ElementRef(t, mutable) => {
                 let (key, value) = match t {
@@ -983,8 +977,8 @@ impl CollectionOp {
                     _ => unreachable!("element reference collection"),
                 };
                 (
-                    vec![Ty::Ref(std::sync::Arc::new(t.clone()), *mutable), key],
-                    Ty::Ref(std::sync::Arc::new(value), *mutable),
+                    vec![Ty::Ref(Ty::arc(t.clone()), *mutable), key],
+                    Ty::Ref(Ty::arc(value), *mutable),
                 )
             }
             TryPrint(t) => (
@@ -1055,21 +1049,15 @@ impl CollectionOp {
             ),
             TextTrySplit => (
                 vec![Ty::Str, Ty::Str],
-                crate::sum::result(
-                    Ty::List(std::sync::Arc::new(Ty::Str)),
-                    crate::sum::alloc_error(),
-                ),
+                crate::sum::result(Ty::List(Ty::arc(Ty::Str)), crate::sum::alloc_error()),
             ),
             TextTrySplitWhitespace => (
                 vec![Ty::Str],
-                crate::sum::result(Ty::List(Arc::new(Ty::Str)), crate::sum::alloc_error()),
+                crate::sum::result(Ty::List(Ty::arc(Ty::Str)), crate::sum::alloc_error()),
             ),
             TextTrySplitLines => (
                 vec![Ty::Str, Ty::Bool],
-                crate::sum::result(
-                    Ty::List(std::sync::Arc::new(Ty::Str)),
-                    crate::sum::alloc_error(),
-                ),
+                crate::sum::result(Ty::List(Ty::arc(Ty::Str)), crate::sum::alloc_error()),
             ),
             TextGet => (vec![Ty::Str, Ty::I64], crate::sum::option(Ty::Str)),
             TextTrySlice => (
@@ -1143,7 +1131,7 @@ impl CollectionOp {
                     DictProbe::Contains => (vec![view, t.clone()], Ty::Bool),
                     DictProbe::Get => (vec![t.clone(), view], crate::sum::option((**v).clone())),
                     DictProbe::Borrow(mutable) => (
-                        vec![Ty::Ref(Arc::new(t.clone()), *mutable), view],
+                        vec![Ty::Ref(Ty::arc(t.clone()), *mutable), view],
                         crate::sum::option(Ty::Ref(v.clone(), *mutable)),
                     ),
                 }
@@ -1158,21 +1146,21 @@ impl CollectionOp {
             DictGetRef(t, mutable) => {
                 let Ty::Dict(k, v) = t else { unreachable!() };
                 (
-                    vec![Ty::Ref(Arc::new(t.clone()), *mutable), (**k).clone()],
+                    vec![Ty::Ref(Ty::arc(t.clone()), *mutable), (**k).clone()],
                     crate::sum::option(Ty::Ref(v.clone(), *mutable)),
                 )
             }
             ListGetRef(t, mutable) => {
                 let Ty::List(element) = t else { unreachable!() };
                 (
-                    vec![Ty::Ref(Arc::new(t.clone()), *mutable), Ty::I64],
+                    vec![Ty::Ref(Ty::arc(t.clone()), *mutable), Ty::I64],
                     crate::sum::option(Ty::Ref(element.clone(), *mutable)),
                 )
             }
             DictLazyProbe(t) => {
                 let Ty::Dict(k, _) = t else { unreachable!() };
                 (
-                    vec![Ty::Ref(Arc::new(t.clone()), true), (**k).clone()],
+                    vec![Ty::Ref(Ty::arc(t.clone()), true), (**k).clone()],
                     crate::sum::tuple(vec![Ty::U64; 4]),
                 )
             }
@@ -1187,7 +1175,7 @@ impl CollectionOp {
                 let Ty::Dict(k, v) = t else { unreachable!() };
                 (
                     vec![
-                        Ty::Ref(Arc::new(t.clone()), true),
+                        Ty::Ref(Ty::arc(t.clone()), true),
                         (**k).clone(),
                         (**v).clone(),
                         crate::sum::tuple(vec![Ty::U64; 4]),
@@ -1199,7 +1187,7 @@ impl CollectionOp {
                 let Ty::Dict(k, v) = t else { unreachable!() };
                 (
                     vec![
-                        Ty::Ref(Arc::new(t.clone()), true),
+                        Ty::Ref(Ty::arc(t.clone()), true),
                         (**k).clone(),
                         (**v).clone(),
                     ],
@@ -1210,7 +1198,7 @@ impl CollectionOp {
                 let Ty::Dict(_, v) = t else { unreachable!() };
                 (
                     vec![
-                        Ty::Ref(Arc::new(t.clone()), true),
+                        Ty::Ref(Ty::arc(t.clone()), true),
                         crate::bytes::byte_view(),
                         (**v).clone(),
                     ],
@@ -1240,18 +1228,18 @@ impl CollectionOp {
             ListSwap(t) => (vec![t.clone(), Ty::I64, Ty::I64], Ty::Unit),
             Len(t) | ListCapacity(t) | HashIterFirst(t) => (vec![t.clone()], Ty::I64),
             ListLenRef(t) | HashLenRef(t) | ListRowsRef(t) | ListRowBytesRef(t) => {
-                (vec![Ty::Ref(Arc::new(t.clone()), false)], Ty::I64)
+                (vec![Ty::Ref(Ty::arc(t.clone()), false)], Ty::I64)
             }
             ListRowRef(t, mutable) => (
                 vec![Ty::I64, Ty::I64, Ty::I64],
-                Ty::Ref(Arc::new(t.element().unwrap()), *mutable),
+                Ty::Ref(Ty::arc(t.element().unwrap()), *mutable),
             ),
             ListRowTake(t) => (vec![Ty::I64, Ty::I64, Ty::I64], t.element().unwrap()),
             SlotsGrow(t) | SlotsShrink(t) | SlotsTruncate(t) => {
                 let Ty::Slots(element, _) = t else {
                     unreachable!("a store operation on {t}")
                 };
-                let store = Ty::Ref(Arc::new(t.clone()), true);
+                let store = Ty::Ref(Ty::arc(t.clone()), true);
                 match self {
                     SlotsGrow(_) => (vec![(**element).clone(), store], Ty::Unit),
                     SlotsTruncate(_) => (vec![Ty::I64, store], Ty::Unit),
@@ -1262,12 +1250,9 @@ impl CollectionOp {
                 let (owner, element) = match source {
                     Ty::View(element, _) => (Ty::View(element.clone(), *mutable), element.clone()),
                     Ty::List(element) | Ty::Slots(element, _) => {
-                        (Ty::Ref(Arc::new(source.clone()), *mutable), element.clone())
+                        (Ty::Ref(Ty::arc(source.clone()), *mutable), element.clone())
                     }
-                    _ => (
-                        Ty::Ref(Arc::new(source.clone()), *mutable),
-                        Arc::new(Ty::U8),
-                    ),
+                    _ => (Ty::Ref(Ty::arc(source.clone()), *mutable), Ty::arc(Ty::U8)),
                 };
                 (
                     vec![owner, Ty::I64, Ty::I64, Ty::I64],
@@ -1299,12 +1284,12 @@ impl CollectionOp {
             ViewSort(view) => (vec![view.clone(), Ty::Bool], Ty::Unit),
             QueryRef(query) => (query.inputs(), query.output()),
             ListScalarGetRef(t) => (
-                vec![Ty::Ref(Arc::new(t.clone()), false), Ty::I64],
+                vec![Ty::Ref(Ty::arc(t.clone()), false), Ty::I64],
                 t.element().unwrap(),
             ),
             ListScalarGetView(t) => (
                 vec![
-                    Ty::Ref(Arc::new(t.clone()), false),
+                    Ty::Ref(Ty::arc(t.clone()), false),
                     Ty::I64,
                     Ty::I64,
                     Ty::I64,
@@ -1313,7 +1298,7 @@ impl CollectionOp {
             ),
             ListScalarSetView(t) => (
                 vec![
-                    Ty::Ref(Arc::new(t.clone()), true),
+                    Ty::Ref(Ty::arc(t.clone()), true),
                     Ty::I64,
                     t.element().unwrap(),
                     Ty::I64,
@@ -1323,7 +1308,7 @@ impl CollectionOp {
             ),
             BytesGetView(t) => (
                 vec![
-                    Ty::Ref(Arc::new(t.clone()), false),
+                    Ty::Ref(Ty::arc(t.clone()), false),
                     Ty::I64,
                     Ty::I64,
                     Ty::I64,
@@ -1332,7 +1317,7 @@ impl CollectionOp {
             ),
             BytesSetView(t) => (
                 vec![
-                    Ty::Ref(Arc::new(t.clone()), true),
+                    Ty::Ref(Ty::arc(t.clone()), true),
                     Ty::I64,
                     Ty::U8,
                     Ty::I64,
@@ -1349,14 +1334,14 @@ impl CollectionOp {
             ),
             ListScalarSetRef(t) => (
                 vec![
-                    Ty::Ref(Arc::new(t.clone()), true),
+                    Ty::Ref(Ty::arc(t.clone()), true),
                     Ty::I64,
                     t.element().unwrap(),
                 ],
                 Ty::Unit,
             ),
             ListScalarSwapRef(t) => (
-                vec![Ty::Ref(Arc::new(t.clone()), true), Ty::I64, Ty::I64],
+                vec![Ty::Ref(Ty::arc(t.clone()), true), Ty::I64, Ty::I64],
                 Ty::Unit,
             ),
             DictIterValue(t) => {
@@ -1367,8 +1352,8 @@ impl CollectionOp {
             }
             HashIterNext(t) => (vec![t.clone(), Ty::I64], Ty::I64),
             HashIterKeyRef(t) => (
-                vec![Ty::Ref(Arc::new(t.clone()), false), Ty::I64],
-                Ty::Ref(Arc::new(t.element().unwrap()), false),
+                vec![Ty::Ref(Ty::arc(t.clone()), false), Ty::I64],
+                Ty::Ref(Ty::arc(t.element().unwrap()), false),
             ),
             IterGet(t) | IterTake(t) | HashIterGet(t) => {
                 (vec![t.clone(), Ty::I64], t.element().unwrap())
@@ -1386,7 +1371,7 @@ impl CollectionOp {
             ),
             Range(t) => (
                 vec![t.clone(), t.clone(), Ty::I64],
-                Ty::Range(Arc::new(t.clone())),
+                Ty::Range(Ty::arc(t.clone())),
             ),
             TryKeys(t) | TryValues(t) => {
                 let Ty::Dict(k, v) = t else { unreachable!() };

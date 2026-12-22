@@ -271,7 +271,7 @@ impl Lowerer<'_, '_> {
             body @ ..,
         ] = call
         {
-            let reference = Ty::Ref(Arc::new(ty.clone()), false);
+            let reference = Ty::Ref(Ty::arc(ty.clone()), false);
             if *arg != *item
                 || body.len() > 48
                 || slots.contains(parameter)

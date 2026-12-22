@@ -251,7 +251,7 @@ pub fn refine(pattern: &Ty, actual: &Ty) -> Option<Ty> {
         }
         // A `&mut Iter[T]` parameter takes the lent plan's identity.
         (Ty::Iter(a, usize::MAX), Ty::Iter(b, _)) if a == b => Some(actual.clone()),
-        (Ty::Ref(a, am), Ty::Ref(b, bm)) if am == bm => Some(Ty::Ref(Arc::new(refine(a, b)?), *am)),
+        (Ty::Ref(a, am), Ty::Ref(b, bm)) if am == bm => Some(Ty::Ref(Ty::arc(refine(a, b)?), *am)),
         // Member order follows identity names, which change as producers
         // resolve; pair members by refinement instead of position.
         (Ty::Enum(a), Ty::Enum(b)) if a.anonymous() && b.anonymous() => {
@@ -808,17 +808,17 @@ mod tests {
         for (element, count, payload, storage) in [
             (Ty::U8, 3, 3, 16),
             (Ty::I64, 3, 24, 32),
-            (Ty::Array(Arc::new(Ty::U8), 3), 2, 6, 16),
-            (Ty::Array(Arc::new(Ty::U8), 3), 0, 0, 0),
+            (Ty::Array(Ty::arc(Ty::U8), 3), 2, 6, 16),
+            (Ty::Array(Ty::arc(Ty::U8), 3), 0, 0, 0),
         ] {
-            let array = Ty::Array(Arc::new(element), count);
+            let array = Ty::Array(Ty::arc(element), count);
             assert_eq!(layout(&array, &mut vec![]).unwrap(), storage);
             assert_eq!(array.payload_bytes(), payload);
             assert_eq!(array.field_bytes(), storage);
             assert_eq!(array.slot_bytes(), storage + 16);
         }
-        let oversized = Ty::Array(Arc::new(Ty::U8), usize::MAX);
-        assert!(layout(&Ty::Array(Arc::new(oversized), 0), &mut vec![]).is_err());
+        let oversized = Ty::Array(Ty::arc(Ty::U8), usize::MAX);
+        assert!(layout(&Ty::Array(Ty::arc(oversized), 0), &mut vec![]).is_err());
     }
 
     /// Generators `g0` to `g70`, each holding two of the next, so a frame

@@ -1030,7 +1030,7 @@ impl Lowerer<'_, '_> {
                 let content = &inputs[0];
                 let (handle, _) = self.pop_typed(inputs[1].clone())?;
                 let (operand, _) = self.pop_typed(content.clone())?;
-                let boxed = Ty::Box(std::sync::Arc::new(content.clone()));
+                let boxed = Ty::Box(Ty::arc(content.clone()));
                 let value = self.pack(operand, content);
                 let result = self.collection_call(
                     crate::collection_opcodes::ALLOCATOR_BOX,
@@ -1060,7 +1060,7 @@ impl Lowerer<'_, '_> {
                 // The runtime moves the value into the box, or drops it on failure.
                 let (operand, _) = self.pop_typed(t.clone())?;
                 let value = self.pack(operand, t);
-                let boxed = Ty::Box(std::sync::Arc::new(t.clone()));
+                let boxed = Ty::Box(Ty::arc(t.clone()));
                 self.collection_call(119, &[value], Some(&boxed))?
             }
             BoxOp::Take(t) => {
@@ -1082,7 +1082,7 @@ impl Lowerer<'_, '_> {
                 let value = self.snapshot_inline(value, t);
                 // A plain box has no descriptor word, so the runtime needs
                 // the box type's to clear the content's storage.
-                let boxed = Ty::Box(std::sync::Arc::new(t.clone()));
+                let boxed = Ty::Box(Ty::arc(t.clone()));
                 self.collection_call(120, &[operand], Some(&boxed))?;
                 self.pack(value, t)
             }

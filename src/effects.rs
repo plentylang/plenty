@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn reserved_row_payload_reads_have_handle_effects() {
         use crate::collection::ReservedRow as Row;
-        let list = crate::op::Ty::List(std::sync::Arc::new(crate::op::Ty::I64));
+        let list = crate::op::Ty::List(crate::op::Ty::arc(crate::op::Ty::I64));
         for action in [Row::Text, Row::Bytes] {
             assert_eq!(
                 CollectionOp::ReservedRow(list.clone(), action).effect(),

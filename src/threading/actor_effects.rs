@@ -527,10 +527,7 @@ mod tests {
 
     #[test]
     fn missing_indirect_target_retains_the_call_chain() {
-        let sig = Arc::new(CallableSig {
-            inputs: vec![],
-            output: None,
-        });
+        let sig = Arc::new(CallableSig::new(vec![], None));
         let program = [
             body("handler", vec![Op::Call("helper".into())], vec![]),
             body("helper", vec![Op::CallIndirect(sig)], vec![]),
@@ -545,10 +542,7 @@ mod tests {
 
     #[test]
     fn fixed_binding_and_conservative_candidates_are_distinguished() {
-        let sig = Arc::new(CallableSig {
-            inputs: vec![],
-            output: None,
-        });
+        let sig = Arc::new(CallableSig::new(vec![], None));
         let address = |n: &str| Op::FunctionAddress(n.into(), sig.clone());
         let local = Ty::Callable(sig.clone());
         let program = [

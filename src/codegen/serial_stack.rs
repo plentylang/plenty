@@ -653,7 +653,7 @@ impl<'a> Graph<'a> {
             }
             // Both a final handle and a last text owner may destroy boxed state.
             if !*alloc {
-                self.release(&Ty::Box(Arc::new(provider.state.clone())));
+                self.release(&Ty::Box(Ty::arc(provider.state.clone())));
             }
         }
     }
@@ -1143,10 +1143,10 @@ mod tests {
             ProviderEffects::default(),
             &lists,
         );
-        graph.body(&[Op::CallIndirect(Arc::new(crate::op::CallableSig {
-            inputs: vec![],
-            output: None,
-        }))]);
+        graph.body(&[Op::CallIndirect(Arc::new(crate::op::CallableSig::new(
+            vec![],
+            None,
+        )))]);
         assert_eq!(
             graph.unbounded,
             Some("unknown callback target for indirect call")

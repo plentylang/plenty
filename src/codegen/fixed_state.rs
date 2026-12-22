@@ -446,7 +446,7 @@ impl<'a> Eval<'a> {
                 self.stack.push(Val::Root(*i))
             }
             Op::BorrowLocal(i, false) if self.vector(&self.types[*i as usize]) => {
-                let ty = Ty::Ref(Arc::new(self.types[*i as usize].clone()), false);
+                let ty = Ty::Ref(Ty::arc(self.types[*i as usize].clone()), false);
                 self.stack.push(Val::Code(vec![op.clone()], ty));
             }
             // A vector is a copy of lanes; nothing is released.

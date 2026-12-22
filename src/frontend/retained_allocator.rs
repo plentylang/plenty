@@ -12,16 +12,16 @@ impl Lower<'_> {
     ) -> Result<Type> {
         use crate::collection_opcodes as code;
         let handle = crate::collection::allocator_handle();
-        let storage = Ty::Array(Arc::new(Ty::U64), 3);
-        let shared = Ty::Ref(Arc::new(storage.clone()), false);
-        let exclusive = Ty::Ref(Arc::new(storage.clone()), true);
+        let storage = Ty::Array(Ty::arc(Ty::U64), 3);
+        let shared = Ty::Ref(Ty::arc(storage.clone()), false);
+        let exclusive = Ty::Ref(Ty::arc(storage.clone()), true);
         let (opcode, inputs, output, descriptor) = match name {
             "$scoped.read" => {
                 let owner = self.sigs["$scoped.current"].outputs[0].clone();
                 (
                     code::ALLOCATOR_READ,
                     vec![],
-                    Some(Ty::Ref(Arc::new(owner), false)),
+                    Some(Ty::Ref(Ty::arc(owner), false)),
                     None,
                 )
             }
@@ -114,7 +114,7 @@ impl Lower<'_> {
                 Self::check_explicit_copy(&element, at)?;
                 (
                     copy,
-                    vec![handle, Ty::Ref(Arc::new(element.clone()), false)],
+                    vec![handle, Ty::Ref(Ty::arc(element.clone()), false)],
                     Some(crate::sum::result(
                         element.clone(),
                         crate::sum::alloc_error(),
@@ -130,16 +130,16 @@ impl Lower<'_> {
                 if !element.heap_storable() || crate::boxed::erasure_barrier(&element) {
                     return Err(at.error(format!("allocator boxes cannot store `{element}`: borrowed or hidden task/channel ownership is unsupported")));
                 }
-                let boxed = Ty::Box(Arc::new(element.clone()));
+                let boxed = Ty::Box(Ty::arc(element.clone()));
                 (
                     code::ALLOCATOR_BOX,
-                    vec![handle, Ty::Ref(Arc::new(element), true)],
+                    vec![handle, Ty::Ref(Ty::arc(element), true)],
                     Some(crate::sum::result(boxed.clone(), crate::sum::alloc_error())),
                     Some(boxed),
                 )
             }
             "__allocator_text_replace" => {
-                let view = Ty::View(Arc::new(Ty::Text), false);
+                let view = Ty::View(Ty::arc(Ty::Text), false);
                 (
                     code::ALLOCATOR_TEXT_REPLACE,
                     vec![handle, view.clone(), view.clone(), view],
@@ -153,10 +153,10 @@ impl Lower<'_> {
                 };
                 let element = element.resolve(self.aliases)?.unwrap_or(Ty::Unit);
                 let (source, descriptor) = if name == "__allocator_view_field_repr" {
-                    let view = Ty::View(Arc::new(element), false);
+                    let view = Ty::View(Ty::arc(element), false);
                     (view.clone(), view)
                 } else {
-                    (Ty::Ref(Arc::new(element.clone()), false), element)
+                    (Ty::Ref(Ty::arc(element.clone()), false), element)
                 };
                 if let Some(message) = collections::repr_rejection(&descriptor) {
                     return Err(at.error(message));
@@ -187,13 +187,13 @@ impl Lower<'_> {
             }
             "__allocator_text_quote" => (
                 code::ALLOCATOR_TEXT_QUOTE,
-                vec![handle, Ty::View(Arc::new(Ty::Text), false)],
+                vec![handle, Ty::View(Ty::arc(Ty::Text), false)],
                 Some(crate::sum::result(Ty::Str, crate::sum::alloc_error())),
                 None,
             ),
             "__allocator_sqlite_text" => (
                 code::ALLOCATOR_SQLITE_TEXT,
-                vec![handle, Ty::Ref(Arc::new(Ty::SqliteHandle), false), Ty::I64],
+                vec![handle, Ty::Ref(Ty::arc(Ty::SqliteHandle), false), Ty::I64],
                 Some(crate::sum::result(Ty::Str, Ty::I64)),
                 None,
             ),
@@ -207,14 +207,14 @@ impl Lower<'_> {
                 code::ALLOCATOR_TEXT_JOIN,
                 vec![
                     handle,
-                    Ty::View(Arc::new(Ty::Text), false),
-                    Ty::View(Arc::new(Ty::Str), false),
+                    Ty::View(Ty::arc(Ty::Text), false),
+                    Ty::View(Ty::arc(Ty::Str), false),
                 ],
                 Some(crate::sum::result(Ty::Str, crate::sum::alloc_error())),
                 Some(Ty::Str),
             ),
             "__allocator_text_concat" => {
-                let view = Ty::View(Arc::new(Ty::Text), false);
+                let view = Ty::View(Ty::arc(Ty::Text), false);
                 (
                     code::ALLOCATOR_TEXT_CONCAT,
                     vec![handle, view.clone(), view],
@@ -226,7 +226,7 @@ impl Lower<'_> {
                 let (opcode, source, result) = if name == "__allocator_text_slice" {
                     (
                         code::ALLOCATOR_TEXT_SLICE,
-                        Ty::View(Arc::new(Ty::Text), false),
+                        Ty::View(Ty::arc(Ty::Text), false),
                         Ty::Str,
                     )
                 } else {
@@ -254,7 +254,7 @@ impl Lower<'_> {
                         "Allocator.slice result cannot carry a loan: `{element}`"
                     )));
                 }
-                let element = Arc::new(element);
+                let element = Ty::arc(element);
                 let list = Ty::List(element.clone());
                 self.check_slice_element(&list, &element, at)?;
                 let source = Ty::View(element, false);
@@ -274,7 +274,7 @@ impl Lower<'_> {
                 if !element.heap_storable() || crate::boxed::erasure_barrier(&element) {
                     return Err(at.error(format!("allocator lists cannot store `{element}`: borrowed or hidden task/channel ownership is unsupported")));
                 }
-                let list = Ty::List(Arc::new(element));
+                let list = Ty::List(Ty::arc(element));
                 (
                     code::ALLOCATOR_LIST,
                     vec![handle, Ty::I64],

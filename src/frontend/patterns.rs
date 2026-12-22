@@ -1688,7 +1688,7 @@ impl Lower<'_> {
         let start = bound.len();
         let mut checked = self.check_pattern(pattern, referent, root, bound)?;
         for (_, ty) in &mut bound[start..] {
-            *ty = Ty::Ref(Arc::new(ty.clone()), mutable);
+            *ty = Ty::Ref(Ty::arc(ty.clone()), mutable);
         }
         match &mut checked {
             Checked::Variant { boxes, .. }
@@ -2180,7 +2180,7 @@ impl Lower<'_> {
             let mut slots = HashMap::default();
             for (name, ty) in bound {
                 let ty = match subject.borrowed {
-                    Some((_, mutable)) => Ty::Ref(Arc::new(ty.clone()), mutable),
+                    Some((_, mutable)) => Ty::Ref(Ty::arc(ty.clone()), mutable),
                     None => ty.clone(),
                 };
                 let slot = self.slot(ty.clone(), &case.at)?;

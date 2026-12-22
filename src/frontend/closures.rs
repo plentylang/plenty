@@ -161,7 +161,7 @@ impl Lower<'_> {
             let parameter = if function.once || capture.borrowed {
                 ty.clone()
             } else {
-                Ty::Ref(Arc::new(ty.clone()), capture.mutable)
+                Ty::Ref(Ty::arc(ty.clone()), capture.mutable)
             };
             hidden.push((
                 capture.name.clone(),
@@ -175,14 +175,14 @@ impl Lower<'_> {
             ));
             captures.push((capture.name.clone(), ty));
         }
-        let signature = CallableSig {
-            inputs: function
+        let signature = CallableSig::new(
+            function
                 .inputs
                 .iter()
                 .map(|(_, t)| Ok(t.resolve(self.aliases)?.unwrap_or(Ty::Unit)))
                 .collect::<Result<_>>()?,
-            output: function.output.resolve(self.aliases)?,
-        };
+            function.output.resolve(self.aliases)?,
+        );
         callables::validate(&signature, at)?;
         if signature.output.as_ref().is_some_and(Ty::carries_loan)
             || generators::yields(&function.body)

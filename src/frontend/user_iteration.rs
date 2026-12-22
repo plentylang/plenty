@@ -107,7 +107,7 @@ impl Lower<'_> {
                 .error("reversed is not supported for user iterators"));
         }
         let stored = if borrowed {
-            Ty::Ref(Arc::new(ty.clone()), true)
+            Ty::Ref(Ty::arc(ty.clone()), true)
         } else {
             ty.clone()
         };

@@ -744,7 +744,7 @@ impl Lower<'_> {
             state.clone(),
             method.clone(),
         )));
-        let reference = Ty::Ref(Arc::new(state), true);
+        let reference = Ty::Ref(Ty::arc(state), true);
         let slot = self.slot(reference.clone(), at)?;
         self.bind_reference(slot, origin, false, ops);
         let name = format!("<actor operation {slot}>");

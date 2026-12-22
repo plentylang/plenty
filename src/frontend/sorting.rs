@@ -251,7 +251,7 @@ impl Lower<'_> {
             let items = if view.is_some() {
                 list.clone()
             } else {
-                Ty::Ref(Arc::new(list.clone()), true)
+                Ty::Ref(Ty::arc(list.clone()), true)
             };
             let sig = Arc::new(crate::op::FnSig {
                 inputs: [

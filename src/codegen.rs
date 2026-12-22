@@ -3217,7 +3217,7 @@ impl Lowerer<'_, '_> {
                     debug_assert!(!mutable);
                     self.stack.push((
                         reference,
-                        Ty::Ref(Arc::new(self.locals[*i as usize].1.clone()), false),
+                        Ty::Ref(Ty::arc(self.locals[*i as usize].1.clone()), false),
                     ));
                     return Ok(());
                 }
@@ -3228,7 +3228,7 @@ impl Lowerer<'_, '_> {
                 self.stack.push((
                     ptr,
                     Ty::Ref(
-                        std::sync::Arc::new(self.locals[*i as usize].1.clone()),
+                        crate::op::Ty::arc(self.locals[*i as usize].1.clone()),
                         *mutable,
                     ),
                 ));

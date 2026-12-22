@@ -2,7 +2,6 @@
 //! pipe draining, status decoding and reaping policy live in `std.env` and
 //! `std.process`; each primitive here is one OS request.
 use crate::{op::Ty, sum};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ProcessOp {
@@ -42,10 +41,10 @@ impl ProcessOp {
     }
 
     pub fn signature(self) -> (Vec<Ty>, Ty) {
-        let bytes = || Ty::List(Arc::new(Ty::U8));
+        let bytes = || Ty::List(Ty::arc(Ty::U8));
         let (inputs, output) = match self {
             Self::EnvGet => (vec![crate::bytes::byte_view()], sum::option(bytes())),
-            Self::EnvVars => (vec![], Ty::List(Arc::new(bytes()))),
+            Self::EnvVars => (vec![], Ty::List(Ty::arc(bytes()))),
             Self::CurrentDir => (vec![], bytes()),
             Self::ChangeDir => (vec![bytes()], Ty::Unit),
             // The request, its argument count, stream codes and flags, and
@@ -55,8 +54,8 @@ impl ProcessOp {
                     bytes(),
                     Ty::I64,
                     Ty::I64,
-                    Ty::List(Arc::new(Ty::File)),
-                    Ty::List(Arc::new(Ty::File)),
+                    Ty::List(Ty::arc(Ty::File)),
+                    Ty::List(Ty::arc(Ty::File)),
                 ],
                 if self == Self::Exec {
                     Ty::Unit

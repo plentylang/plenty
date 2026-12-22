@@ -727,7 +727,7 @@ impl Lowerer<'_, '_> {
         ];
         let site = self.trap_site()?;
         let range = CollectionOp::Range(element.clone());
-        let descriptor = Ty::Range(Arc::new(element.clone()));
+        let descriptor = Ty::Range(Ty::arc(element.clone()));
         self.collection_call_at(range.opcode(), &arguments, Some(&descriptor), Some(site))?;
         self.bcx.ins().trap(TrapCode::unwrap_user(3));
         self.bcx.switch_to_block(after);
@@ -742,7 +742,7 @@ impl Lowerer<'_, '_> {
     /// `start` holds the element's bits, so truncating it restores a narrow
     /// element.
     pub(super) fn lower_range_parts(&mut self, element: &Ty) -> Result<()> {
-        let (range, _) = self.pop_typed(Ty::Range(Arc::new(element.clone())))?;
+        let (range, _) = self.pop_typed(Ty::Range(Ty::arc(element.clone())))?;
         let flags = cranelift_codegen::ir::MemFlagsData::trusted();
         let b = &mut self.bcx;
         let start = b.ins().load(types::I64, flags, range, 0);
@@ -950,7 +950,7 @@ impl Lowerer<'_, '_> {
         }
         if let CollectionOp::ElementRef(ty @ Ty::Array(element, count), mutable) = operation {
             let (index, _) = self.pop_typed(Ty::I64)?;
-            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), *mutable))?;
+            let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), *mutable))?;
             let (slot, _) = self.split_reference(receiver);
             let rows = self.referenced_record(slot);
             let length = self.bcx.ins().iconst(types::I64, *count as i64);
@@ -1049,12 +1049,12 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         if let CollectionOp::DictView(owner, _) = operation {
-            let (reference, _) = self.pop_typed(Ty::Ref(Arc::new(owner.clone()), false))?;
+            let (reference, _) = self.pop_typed(Ty::Ref(Ty::arc(owner.clone()), false))?;
             self.stack.push((reference, operation.signature().1));
             return Ok(());
         }
         if let CollectionOp::KeyView(owner) = operation {
-            let (reference, _) = self.pop_typed(Ty::Ref(Arc::new(owner.clone()), false))?;
+            let (reference, _) = self.pop_typed(Ty::Ref(Ty::arc(owner.clone()), false))?;
             let value = self.reference_word(reference);
             self.stack.push((value, operation.signature().1));
             return Ok(());
@@ -1127,7 +1127,7 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         if let CollectionOp::HashLenRef(ty) = operation {
-            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), false))?;
+            let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), false))?;
             let owner = self.reference_word(receiver);
             let function = self
                 .module
@@ -1137,7 +1137,7 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         if let CollectionOp::ListLenRef(ty) = operation {
-            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), false))?;
+            let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), false))?;
             let owner = self.reference_word(receiver);
             let row_bytes = metadata::list_row_bytes(&ty.element().unwrap()) as i64;
             let length = self.dense_list_len(owner, row_bytes);
@@ -1152,7 +1152,7 @@ impl Lowerer<'_, '_> {
         // A list's rows are dense, `list_row_bytes` apart, so its row-0
         // address and row size need no runtime call.
         if let CollectionOp::ListRowsRef(ty) | CollectionOp::ListRowBytesRef(ty) = operation {
-            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), false))?;
+            let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), false))?;
             let value = if matches!(operation, CollectionOp::ListRowsRef(_)) {
                 let owner = self.reference_word(receiver);
                 let flags = cranelift_codegen::ir::MemFlagsData::trusted();
@@ -1170,7 +1170,7 @@ impl Lowerer<'_, '_> {
         {
             let cached = self.cached_rows(operation)?;
             let (index, _) = self.pop_typed(Ty::I64)?;
-            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), false))?;
+            let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), false))?;
             let (rows, length) = self.dense_rows(cached, receiver, ty);
             let element = ty.element().unwrap();
             let result = self
@@ -1185,7 +1185,7 @@ impl Lowerer<'_, '_> {
             let element = ty.element().unwrap();
             let (value, _) = self.pop_typed(element.clone())?;
             let (index, _) = self.pop_typed(Ty::I64)?;
-            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), true))?;
+            let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), true))?;
             let (rows, length) = self.dense_rows(cached, receiver, ty);
             self.scalar_row_access(rows, length, index, &element, Some(value))?;
             let unit = self.bcx.ins().iconst(types::I64, 0);
@@ -1197,7 +1197,7 @@ impl Lowerer<'_, '_> {
             let element = ty.element().unwrap();
             let (second, _) = self.pop_typed(Ty::I64)?;
             let (first, _) = self.pop_typed(Ty::I64)?;
-            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), true))?;
+            let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), true))?;
             let owner = self.reference_word(receiver);
             // The header is read once for both rows.
             let flags = cranelift_codegen::ir::MemFlagsData::trusted();
@@ -1368,7 +1368,7 @@ impl Lowerer<'_, '_> {
             let reference = self.bcx.ins().uextend(types::I128, address);
             let element = ty.element().unwrap();
             self.stack
-                .push((reference, Ty::Ref(Arc::new(element), *mutable)));
+                .push((reference, Ty::Ref(Ty::arc(element), *mutable)));
             return Ok(());
         }
         if let CollectionOp::ListRowTake(ty) = operation {
@@ -1389,7 +1389,7 @@ impl Lowerer<'_, '_> {
         {
             let cached = self.cached_rows(operation)?;
             let (index, _) = self.pop_typed(Ty::I64)?;
-            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), *mutable))?;
+            let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), *mutable))?;
             let (rows, length) = self.dense_rows(cached, receiver, ty);
             let row_bytes = metadata::list_row_bytes(element) as i64;
             let address = self.checked_row(rows, length, index, row_bytes)?;
@@ -1598,8 +1598,8 @@ impl Lowerer<'_, '_> {
             other => other,
         };
         let key_set = match native {
-            CollectionOp::KeySetAlgebra(op) => Some(Ty::Set(Arc::new(op.left.element().unwrap()))),
-            CollectionOp::KeyViewToSet(t) => Some(Ty::Set(Arc::new(t.element().unwrap()))),
+            CollectionOp::KeySetAlgebra(op) => Some(Ty::Set(Ty::arc(op.left.element().unwrap()))),
+            CollectionOp::KeyViewToSet(t) => Some(Ty::Set(Ty::arc(t.element().unwrap()))),
             _ => None,
         };
         let descriptor_operation = match native {

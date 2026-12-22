@@ -287,7 +287,7 @@ impl Lowerer<'_, '_> {
     /// runtime walking the content's descriptor to copy it.
     pub(super) fn box_in_place(&mut self, value: NativeValue, content: &Ty) -> Result<NativeValue> {
         let packed = self.pack(value, content);
-        let boxed = Ty::Box(std::sync::Arc::new(content.clone()));
+        let boxed = Ty::Box(Ty::arc(content.clone()));
         let result = self.collection_call(137, &[packed], Some(&boxed))?;
         let (word, tags) = enums::split(self.bcx, result);
         let failed = self.bcx.ins().band_imm_s(tags, 1);

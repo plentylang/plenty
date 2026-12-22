@@ -68,11 +68,11 @@ impl Lowerer<'_, '_> {
                 // A row is a top-level slot: no inline-sum tag is projected.
                 let reference = self.bcx.ins().uextend(types::I128, address);
                 self.stack
-                    .push((reference, Ty::Ref(Arc::new(element), *mutable)));
+                    .push((reference, Ty::Ref(Ty::arc(element), *mutable)));
             }
             CollectionOp::ViewGetRef(view, mutable) => {
                 let element = view_element(view);
-                let output = crate::sum::option(Ty::Ref(Arc::new(element.clone()), *mutable));
+                let output = crate::sum::option(Ty::Ref(Ty::arc(element.clone()), *mutable));
                 let (index, _) = self.pop_typed(Ty::I64)?;
                 let (value, _) = self.pop_typed(view.clone())?;
                 let (rows, count) = self.split_view(value);

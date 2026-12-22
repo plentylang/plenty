@@ -363,7 +363,7 @@ impl Lower<'_> {
         self.expression_temps.push(slot);
         let loan = self.new_loan(slot, false, None, ops);
         ops.push(Op::BorrowLocal(slot, false));
-        Ok((Ty::Ref(Arc::new(ty), false), loan))
+        Ok((Ty::Ref(Ty::arc(ty), false), loan))
     }
 
     pub(super) fn check_stored_reference(&self, loan: usize, at: &Token) -> Result<()> {
@@ -384,7 +384,7 @@ impl Lower<'_> {
         let plan = self.pipeline(value, ops);
         self.pipeline.binding = outer;
         let plan = plan?;
-        let item = Arc::new(plan.item.ty.clone());
+        let item = Ty::arc(plan.item.ty.clone());
         let id = self.pipeline.plans.len();
         self.pipeline.plans.push(plan);
         self.pipeline.origins.insert(id, origin);
@@ -1525,7 +1525,7 @@ impl Lower<'_> {
         }
         let loans = ops.split_off(read);
         ops.pop();
-        ops.push(Op::Reborrow(Ty::Ref(Arc::new(operand), false)));
+        ops.push(Op::Reborrow(Ty::Ref(Ty::arc(operand), false)));
         ops.push(borrowed);
         ops.extend(loans);
         true
@@ -1771,7 +1771,7 @@ impl Lower<'_> {
                     index,
                     mutable,
                 )));
-                return Ok((Ty::Ref(Arc::new(field), mutable), loan));
+                return Ok((Ty::Ref(Ty::arc(field), mutable), loan));
             }
             if collection == text_view() {
                 return Err(e.at.error(
@@ -1965,7 +1965,7 @@ impl Lower<'_> {
                 }
                 return Ok((result, loan));
             }
-            let result = Ty::Ref(Arc::new(field), mutable);
+            let result = Ty::Ref(Ty::arc(field), mutable);
             ops.push(Op::Class(crate::record::ClassOp::FieldRef(
                 class.clone(),
                 index,
@@ -2040,7 +2040,7 @@ impl Lower<'_> {
             let parent = self.reference_locals[&local.slot];
             let loan = self.new_loan(self.loans[parent].root, false, Some(parent), ops);
             ops.push(Op::BorrowLocal(local.slot, false));
-            return Ok((Ty::Ref(Arc::new(local.ty), false), loan));
+            return Ok((Ty::Ref(Ty::arc(local.ty), false), loan));
         }
         let (ty, root, parent) = if let Ty::Ref(ty, writable) = &local.ty {
             if mutable && !writable {
@@ -2080,11 +2080,11 @@ impl Lower<'_> {
         let id = self.new_loan(root, mutable, parent, ops);
         if parent.is_some() {
             ops.push(Op::LoadLocal(local.slot));
-            ops.push(Op::Reborrow(Ty::Ref(Arc::new(ty.clone()), mutable)));
+            ops.push(Op::Reborrow(Ty::Ref(Ty::arc(ty.clone()), mutable)));
         } else {
             ops.push(Op::BorrowLocal(local.slot, mutable));
         }
-        Ok((Ty::Ref(Arc::new(ty), mutable), id))
+        Ok((Ty::Ref(Ty::arc(ty), mutable), id))
     }
 
     pub(super) fn is_function_place(&self, e: &Expr) -> bool {

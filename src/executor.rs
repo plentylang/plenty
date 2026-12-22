@@ -53,7 +53,7 @@ impl ExecutorOp {
             Self::Submit(job, _) => (
                 vec![Ty::Executor, job.input.clone()],
                 crate::sum::result(
-                    Ty::Future(Arc::new(job.output.clone())),
+                    Ty::Future(Ty::arc(job.output.clone())),
                     crate::sum::submit_error(job.input.clone()),
                 ),
             ),
@@ -67,12 +67,12 @@ impl ExecutorOp {
                         unreachable!()
                     };
                     crate::sum::result(
-                        Ty::List(Arc::new(result.get().variants[0].fields[0].clone())),
+                        Ty::List(Ty::arc(result.get().variants[0].fields[0].clone())),
                         crate::sum::parallel_error(result.get().variants[1].fields[0].clone()),
                     )
                 } else {
                     crate::sum::result(
-                        Ty::List(Arc::new(job.output.clone())),
+                        Ty::List(Ty::arc(job.output.clone())),
                         crate::sum::pool_map_error(),
                     )
                 },
@@ -96,11 +96,11 @@ impl ExecutorOp {
                 ),
             ),
             Self::Result(t) => (
-                vec![Ty::Future(Arc::new(t.clone()))],
+                vec![Ty::Future(Ty::arc(t.clone()))],
                 crate::sum::result(t.clone(), crate::sum::future_error()),
             ),
-            Self::Done(t) | Self::Cancel(t) => (vec![Ty::Future(Arc::new(t.clone()))], Ty::Bool),
-            Self::WaitTimeout(t) => (vec![Ty::Future(Arc::new(t.clone())), Ty::U64], Ty::Bool),
+            Self::Done(t) | Self::Cancel(t) => (vec![Ty::Future(Ty::arc(t.clone()))], Ty::Bool),
+            Self::WaitTimeout(t) => (vec![Ty::Future(Ty::arc(t.clone())), Ty::U64], Ty::Bool),
             Self::Shutdown => (vec![Ty::Executor, Ty::Bool], Ty::Unit),
             Self::CancelPending => (vec![Ty::Executor], Ty::Unit),
             Self::Workers => (vec![Ty::Executor], Ty::I64),

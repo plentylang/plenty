@@ -11,7 +11,6 @@
 //! network order. That is 7 or 23 bytes.
 use crate::effects::Effect;
 use crate::{op::Ty, sum};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NetOp {
@@ -63,7 +62,7 @@ impl NetOp {
     }
 
     pub fn signature(self) -> (Vec<Ty>, Ty) {
-        let address = || Ty::List(Arc::new(Ty::U8));
+        let address = || Ty::List(Ty::arc(Ty::U8));
         let range = || vec![Ty::ByteStorage, Ty::I64, Ty::I64, Ty::File];
         let (inputs, output) = match self {
             // Address, socket kind, listen backlog.

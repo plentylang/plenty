@@ -915,7 +915,7 @@ impl Lower<'_> {
     ) -> Result<()> {
         let (ty, loan) = self.returned_reference(target, call, ops)?;
         if self.aliases.quantity(&ty).is_some() {
-            let reference = Ty::Ref(Arc::new(ty), true);
+            let reference = Ty::Ref(Ty::arc(ty), true);
             let slot = self.slot(reference.clone(), &target.at)?;
             ops.push(Op::StoreLocal(slot));
             self.bind_reference(slot, loan, false, ops);
@@ -1169,7 +1169,7 @@ impl Lower<'_> {
                     "`{name}` is already bound; unpacking a tuple reference binds new names"
                 )));
             }
-            let ty = Ty::Ref(Arc::new(field.clone()), exclusive);
+            let ty = Ty::Ref(Ty::arc(field.clone()), exclusive);
             let loan = if let Some((source, loan)) = shared {
                 ops.extend([
                     Op::LoadLocal(source),
@@ -1265,7 +1265,7 @@ impl Lower<'_> {
             fields
                 .iter()
                 .all(|field| field == first)
-                .then(|| Ty::List(Arc::new(first.clone())))
+                .then(|| Ty::List(Ty::arc(first.clone())))
         } else {
             expected
         }
@@ -2324,16 +2324,16 @@ impl Lower<'_> {
                     .at
                     .error(k.key_type_error("dictionary keys must satisfy KeyType")));
             }
-            Ty::Dict(Arc::new(k), Arc::new(v))
+            Ty::Dict(Ty::arc(k), Ty::arc(v))
         } else if kind == "set" {
             if !k.hashable() {
                 return Err(key
                     .at
                     .error(k.key_type_error("set elements must satisfy KeyType")));
             }
-            Ty::Set(Arc::new(k))
+            Ty::Set(Ty::arc(k))
         } else {
-            Ty::List(Arc::new(k))
+            Ty::List(Ty::arc(k))
         };
         if let Some(expected) = ty {
             self.same(Some(inferred.clone()), Some(expected.clone()), &key.at)?;
@@ -2436,7 +2436,10 @@ impl Lower<'_> {
         Ok(Some(output))
     }
 
-    pub(super) fn dictionary_projection_type(&self, expression: &Expr) -> Option<(Arc<Ty>, bool)> {
+    pub(super) fn dictionary_projection_type(
+        &self,
+        expression: &Expr,
+    ) -> Option<(crate::op::TyArc, bool)> {
         let expression = match &ungroup(expression).kind {
             Expression::Unary(op, base) if op == "&" => base,
             _ => expression,
@@ -2724,7 +2727,7 @@ impl Lower<'_> {
             if matches!(&ungroup(iterable).kind, Expression::Try(_)) {
                 let target = self.propagation_target(iterable)?;
                 let Ty::Enum(source) =
-                    crate::sum::result(Ty::List(Arc::new(Ty::I64)), crate::sum::alloc_error())
+                    crate::sum::result(Ty::List(Ty::arc(Ty::I64)), crate::sum::alloc_error())
                 else {
                     unreachable!()
                 };
@@ -2845,10 +2848,10 @@ impl Lower<'_> {
             mutable = matches!(view, Ty::View(_, true));
             (view, vec![loan])
         } else if let Some((_, element)) = &counted {
-            (Ty::Range(Arc::new(element.clone())), vec![])
+            (Ty::Range(Ty::arc(element.clone())), vec![])
         } else if let Some(element) = range_element {
             (
-                self.expr_expected(iterable, Some(Ty::Range(Arc::new(element))), ops)?
+                self.expr_expected(iterable, Some(Ty::Range(Ty::arc(element))), ops)?
                     .ok_or_else(|| iterable.at.error("expected a range value"))?,
                 vec![],
             )
@@ -3068,7 +3071,7 @@ impl Lower<'_> {
             // reference points to an iteration-local slot, not into the source.
             let value_slot = plan.target;
             let reference_slot = self.slot(
-                Ty::Ref(Arc::new(element.clone().unwrap()), false),
+                Ty::Ref(Ty::arc(element.clone().unwrap()), false),
                 &iterable.at,
             )?;
             let loan = self.new_loan(value_slot, false, None, &mut plan.body);
@@ -3098,7 +3101,7 @@ impl Lower<'_> {
             Local {
                 slot: plan.target,
                 ty: if borrowed {
-                    Ty::Ref(Arc::new(element.unwrap()), mutable)
+                    Ty::Ref(Ty::arc(element.unwrap()), mutable)
                 } else {
                     element.unwrap()
                 },
@@ -3180,8 +3183,8 @@ impl Lower<'_> {
                 kind => kind,
             };
             let hint = match literal {
-                Expression::Collection { kind: "list", .. } => Some(Ty::List(Arc::new(Ty::Str))),
-                Expression::Collection { kind: "set", .. } => Some(Ty::Set(Arc::new(Ty::Str))),
+                Expression::Collection { kind: "list", .. } => Some(Ty::List(Ty::arc(Ty::Str))),
+                Expression::Collection { kind: "set", .. } => Some(Ty::Set(Ty::arc(Ty::Str))),
                 _ => None,
             };
             self.observe_expected(argument, hint, ops)?
@@ -3222,14 +3225,14 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Iteration> {
-        let source = self.slot(Ty::Ref(Arc::new(ty.clone()), mutable), at)?;
+        let source = self.slot(Ty::Ref(Ty::arc(ty.clone()), mutable), at)?;
         let length = self.slot(Ty::I64, at)?;
         let rows = self.slot(Ty::I64, at)?;
         let row_bytes = self.slot(Ty::I64, at)?;
         let index = self.slot(Ty::I64, at)?;
-        let target = self.slot(Ty::Ref(Arc::new(ty.element().unwrap()), mutable), at)?;
+        let target = self.slot(Ty::Ref(Ty::arc(ty.element().unwrap()), mutable), at)?;
         ops.push(Op::StoreLocal(source));
-        let shared = Ty::Ref(Arc::new(ty.clone()), false);
+        let shared = Ty::Ref(Ty::arc(ty.clone()), false);
         for (operation, slot) in [
             (CollectionOp::ListLenRef(ty.clone()), length),
             (CollectionOp::ListRowsRef(ty.clone()), rows),
@@ -3316,7 +3319,7 @@ impl Lower<'_> {
         let index = self.slot(Ty::I64, at)?;
         ops.extend([Op::PushInt(Value::I64(0)), Op::StoreLocal(index)]);
         let item = if borrowed {
-            Ty::Ref(Arc::new(element.clone()), false)
+            Ty::Ref(Ty::arc(element.clone()), false)
         } else {
             element.clone()
         };
@@ -3385,7 +3388,7 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Iteration> {
         let source = self.slot(ty.clone(), at)?;
-        let target = self.slot(Ty::Ref(Arc::new(ty.element().unwrap()), false), at)?;
+        let target = self.slot(Ty::Ref(Ty::arc(ty.element().unwrap()), false), at)?;
         let index = self.slot(Ty::I64, at)?;
         ops.extend([
             Op::StoreLocal(source),
@@ -3487,7 +3490,7 @@ impl Lower<'_> {
         let element = generator
             .element()
             .expect("a generator has an element type");
-        let reference = self.slot(Ty::Ref(Arc::new(generator.clone()), true), at)?;
+        let reference = self.slot(Ty::Ref(Ty::arc(generator.clone()), true), at)?;
         let target = self.slot(element.clone(), at)?;
         ops.push(Op::StoreLocal(reference));
         let option = crate::sum::option(element.clone());
@@ -5851,7 +5854,7 @@ impl Lower<'_> {
             }
             let argument = &args[0];
             let expected = if matches!(ty, Ty::KeyView(_)) {
-                Ty::Set(Arc::new(ty.element().unwrap()))
+                Ty::Set(Ty::arc(ty.element().unwrap()))
             } else {
                 ty.clone()
             };
@@ -6641,7 +6644,7 @@ impl Lower<'_> {
     ) -> Result<Ty> {
         self.range_operands(args, &element, at, ops)?;
         ops.push(Op::Collection(CollectionOp::Range(element.clone())));
-        Ok(Ty::Range(Arc::new(element)))
+        Ok(Ty::Range(Ty::arc(element)))
     }
 
     /// Push `start stop step` for `range(args)`, filling the defaults, and
@@ -7137,8 +7140,8 @@ impl Lower<'_> {
             return Err(at.error(barrier.message("collections")));
         }
         let out = match name {
-            "list" => Ty::List(Arc::new(element)),
-            "set" if element.hashable() => Ty::Set(Arc::new(element)),
+            "list" => Ty::List(Ty::arc(element)),
+            "set" if element.hashable() => Ty::Set(Ty::arc(element)),
             "dict" if matches!(ty, Ty::Dict(_, _)) => {
                 let Ty::Enum(result) = crate::sum::result(ty, crate::sum::alloc_error()) else {
                     unreachable!()
@@ -8099,7 +8102,7 @@ impl Lower<'_> {
         let Ty::Array(element, count) = &ty else {
             unreachable!()
         };
-        let source = self.slot(Ty::Ref(Arc::new(ty.clone()), mutable), at)?;
+        let source = self.slot(Ty::Ref(Ty::arc(ty.clone()), mutable), at)?;
         let index = self.slot(Ty::I64, at)?;
         let target = self.slot(Ty::Ref(element.clone(), mutable), at)?;
         ops.extend([

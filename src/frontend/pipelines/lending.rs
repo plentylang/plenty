@@ -46,7 +46,7 @@ impl Lent {
     pub(in crate::frontend) fn hidden(&self) -> impl Iterator<Item = Ty> + '_ {
         self.owned
             .iter()
-            .map(|slot| Ty::Ref(Arc::new(self.types[slot].clone()), true))
+            .map(|slot| Ty::Ref(Ty::arc(self.types[slot].clone()), true))
             .chain(self.shared.iter().map(|slot| self.types[slot].clone()))
     }
 }
@@ -433,7 +433,7 @@ impl Lower<'_> {
             return None;
         };
         match &self.names[name].ty {
-            ty @ Ty::Iter(..) => Some(Ty::Ref(Arc::new(ty.clone()), true)),
+            ty @ Ty::Iter(..) => Some(Ty::Ref(Ty::arc(ty.clone()), true)),
             ty => Some(ty.clone()),
         }
     }
@@ -540,7 +540,7 @@ impl Lower<'_> {
         }
         after.extend(plan.loans.iter().copied());
         Ok((
-            Ty::Ref(Arc::new(Ty::Iter(item.clone(), LENT_BASE + id)), true),
+            Ty::Ref(Ty::arc(Ty::Iter(item.clone(), LENT_BASE + id)), true),
             loan,
         ))
     }

@@ -47,7 +47,7 @@ pub(super) fn emit(
         // Allocate a returned instance's handle before calling Plenty, so an
         // allocation failure has no construction side effects.
         let returned_handle = if let Some((ok @ Ty::Class(_), _)) = result {
-            let boxed = Ty::Box(std::sync::Arc::new(ok.clone()));
+            let boxed = Ty::Box(Ty::arc(ok.clone()));
             let handle = collection(&mut b, module, runtime, 121, &[], Some(&boxed))?;
             let tags = enums::high_word(&mut b, handle);
             let failed = b.ins().band_imm_s(tags, 1);
@@ -108,7 +108,7 @@ pub(super) fn emit(
                     )
                 };
                 let value = collection(&mut b, module, runtime, 117, &[value, storage], Some(ty))?;
-                let boxed = Ty::Box(std::sync::Arc::new(ty.clone()));
+                let boxed = Ty::Box(Ty::arc(ty.clone()));
                 collection(&mut b, module, runtime, 120, &[*argument], Some(&boxed))?;
                 *argument = value;
                 continue;

@@ -233,10 +233,10 @@ impl Lower<'_> {
             .collect::<Result<Vec<_>>>()?;
         let output = function.output.resolve(self.aliases)?;
         callables::validate(
-            &crate::op::CallableSig {
-                inputs: inputs.iter().map(|(_, ty)| ty.clone()).collect(),
-                output: output.clone(),
-            },
+            &crate::op::CallableSig::new(
+                inputs.iter().map(|(_, ty)| ty.clone()).collect(),
+                output.clone(),
+            ),
             at,
         )?;
         if output.as_ref().is_some_and(Ty::carries_loan) {
@@ -328,7 +328,7 @@ impl Lower<'_> {
                     }
                 }
                 Capture::Owned { mutable } => {
-                    let ty = Ty::Ref(Arc::new(env.ty.clone()), mutable);
+                    let ty = Ty::Ref(Ty::arc(env.ty.clone()), mutable);
                     let slot = self.slot(ty.clone(), &splice.at)?;
                     loans.push(self.new_loan(env.slot, mutable, None, ops));
                     ops.extend([Op::BorrowLocal(env.slot, mutable), Op::StoreLocal(slot)]);

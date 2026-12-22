@@ -91,7 +91,7 @@ impl ClosureType {
         if self.once || matches!(ty, Ty::Ref(..)) {
             ty.clone()
         } else {
-            Ty::Ref(std::sync::Arc::new(ty.clone()), self.writable[index])
+            Ty::Ref(Ty::arc(ty.clone()), self.writable[index])
         }
     }
     pub fn bytes(&self) -> usize {

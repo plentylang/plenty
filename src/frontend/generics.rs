@@ -1741,14 +1741,14 @@ impl Lower<'_> {
             .iter()
             .map(|(_, ty)| Some(resolve(ty)?.unwrap_or(Ty::Unit)))
             .collect::<Option<_>>()?;
-        Some(crate::op::CallableSig {
+        Some(crate::op::CallableSig::new(
             inputs,
-            output: if template.name == pipelines::MATH_SUM {
+            if template.name == pipelines::MATH_SUM {
                 Some(pipelines::sum_output(actual.first()?.as_type()?, self.aliases, at).ok()?)
             } else {
                 resolve(&template.output)?
             },
-        })
+        ))
     }
 
     pub(super) fn infer_function_value(
@@ -2219,7 +2219,7 @@ impl Lower<'_> {
                     self.expression_temps.push(slot);
                     let loan = self.new_loan(slot, mutable, None, ops);
                     ops.push(Op::BorrowLocal(slot, mutable));
-                    (Ty::Ref(Arc::new(ty), mutable), loan)
+                    (Ty::Ref(Ty::arc(ty), mutable), loan)
                 } else {
                     self.call_borrow(arg, mutable, None, ops)?
                 };
@@ -2368,7 +2368,7 @@ fn declared_lent(lent: &Ty) -> Option<Ty> {
     let Ty::Iter(item, _) = &**inner else {
         return None;
     };
-    Some(Ty::Ref(Arc::new(Ty::Iter(item.clone(), usize::MAX)), true))
+    Some(Ty::Ref(Ty::arc(Ty::Iter(item.clone(), usize::MAX)), true))
 }
 
 /// `name[types]`, as diagnostics name an instance.
@@ -3803,7 +3803,7 @@ impl Lower<'_> {
                 .at
                 .error("type nesting exceeds the implementation limit of 64"));
         }
-        let ty = Ty::Array(Arc::new(element.clone()), entries.len());
+        let ty = Ty::Array(Ty::arc(element.clone()), entries.len());
         crate::generator::layout(&ty, &mut vec![]).map_err(|m| e.at.error(m))?;
         let owner = self.slot(ty.clone(), &e.at)?;
         ops.extend([

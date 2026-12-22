@@ -1,13 +1,56 @@
 //! Concrete nominal sum types and their checked operations.
 use crate::op::Ty;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
 
 /// Structural sums keep concrete producer symbols in nominal identity while
 /// their display spelling describes the same payloads using source origins.
 fn structural(mut ty: EnumType, identity: String) -> Ty {
     let display_name = std::mem::replace(&mut ty.name, identity);
     Ty::Enum(crate::nominal::Nominal::new(ty).with_display_name(display_name))
+}
+
+fn builtin_enum(name: &str, variants: Vec<Variant>) -> Ty {
+    Ty::Enum(crate::nominal::Nominal::new(EnumType {
+        copy: true,
+        restricted_storage: false,
+        redacted: false,
+        name: name.into(),
+        variants,
+        facts: std::sync::OnceLock::new(),
+        managed: false,
+        inline_range: false,
+        payload_bytes: std::sync::OnceLock::new(),
+        by_name: std::sync::OnceLock::new(),
+        storage: std::sync::OnceLock::new(),
+        managed_fields: std::sync::OnceLock::new(),
+    }))
+}
+
+fn structural_enum(
+    display: String,
+    identity: String,
+    copy: bool,
+    restricted_storage: bool,
+    inline_range: bool,
+    variants: Vec<Variant>,
+) -> Ty {
+    structural(
+        EnumType {
+            copy,
+            restricted_storage,
+            redacted: false,
+            name: display,
+            variants,
+            facts: std::sync::OnceLock::new(),
+            managed: true,
+            inline_range,
+            payload_bytes: std::sync::OnceLock::new(),
+            by_name: std::sync::OnceLock::new(),
+            storage: std::sync::OnceLock::new(),
+            managed_fields: std::sync::OnceLock::new(),
+        },
+        identity,
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -253,82 +296,71 @@ pub fn producer_conflict(target: &Ty, source: &Ty) -> Option<Ty> {
 
 /// A payload-free marker for callers that deliberately discard error details.
 pub fn failure() -> Ty {
-    Ty::Enum(crate::nominal::Nominal::new(EnumType {
-        copy: true,
-        restricted_storage: false,
-        redacted: false,
-        name: "Failure".into(),
-        variants: vec![Variant {
-            name: "Unspecified".into(),
-            fields: vec![],
-        }],
-        facts: std::sync::OnceLock::new(),
-        managed: false,
-        inline_range: false,
-        payload_bytes: std::sync::OnceLock::new(),
-        by_name: std::sync::OnceLock::new(),
-        storage: std::sync::OnceLock::new(),
-        managed_fields: std::sync::OnceLock::new(),
-    }))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "Failure",
+            vec![Variant {
+                name: "Unspecified".into(),
+                fields: vec![],
+            }],
+        )
+    })
+    .clone()
 }
 
 /// An allocation error must itself be constructible without allocating.
 pub fn alloc_error() -> Ty {
-    Ty::Enum(crate::nominal::Nominal::new(EnumType {
-        copy: true,
-        restricted_storage: false,
-        redacted: false,
-        name: "AllocError".into(),
-        variants: ["OutOfMemory", "CapacityOverflow"]
-            .into_iter()
-            .map(|name| Variant {
-                name: name.into(),
-                fields: vec![],
-            })
-            .collect(),
-        facts: std::sync::OnceLock::new(),
-        managed: false,
-        inline_range: false,
-        payload_bytes: std::sync::OnceLock::new(),
-        by_name: std::sync::OnceLock::new(),
-        storage: std::sync::OnceLock::new(),
-        managed_fields: std::sync::OnceLock::new(),
-    }))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "AllocError",
+            ["OutOfMemory", "CapacityOverflow"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    fields: vec![],
+                })
+                .collect(),
+        )
+    })
+    .clone()
 }
 
 pub fn allocation_result() -> Ty {
-    result(Ty::Unit, alloc_error())
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| result(Ty::Unit, alloc_error())).clone()
 }
 
 /// The error of an `__actor_run` whose handler trapped. Not nameable in
 /// source; std.actor matches it with a wildcard.
 pub fn trapped() -> Ty {
-    let Ty::Enum(template) = alloc_error() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.facts = std::sync::OnceLock::new();
-    ty.name = "Trapped".into();
-    ty.variants = vec![Variant {
-        name: "Trap".into(),
-        fields: vec![],
-    }];
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "Trapped",
+            vec![Variant {
+                name: "Trap".into(),
+                fields: vec![],
+            }],
+        )
+    })
+    .clone()
 }
 
 /// Native creation errors are represented inline, even under memory pressure.
 pub fn thread_error() -> Ty {
-    let Ty::Enum(template) = alloc_error() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.facts = std::sync::OnceLock::new();
-    ty.name = "ThreadError".into();
-    ty.variants = vec![Variant {
-        name: "System".into(),
-        fields: vec![Ty::I32],
-    }];
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "ThreadError",
+            vec![Variant {
+                name: "System".into(),
+                fields: vec![Ty::I32],
+            }],
+        )
+    })
+    .clone()
 }
 
 /// A failed owned start returns the complete job and the native start code,
@@ -337,48 +369,65 @@ pub fn thread_error() -> Ty {
 /// return a moved input. Borrowed starts report `SpawnError[()]`: a loan cannot
 /// be returned in an error.
 pub fn spawn_error(job: Ty) -> Ty {
-    let Ty::Enum(template) = option(job.clone()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("SpawnError[{job}]");
-    ty.variants = vec![Variant {
-        name: "Unavailable".into(),
-        fields: vec![job.clone(), Ty::I32],
-    }];
-    structural(ty, format!("SpawnError[{}]", job.identity_name()))
+    let display = format!("SpawnError[{job}]");
+    let identity = format!("SpawnError[{}]", job.identity_name());
+    let restricted = job.restricted_storage();
+    let inline_range = job.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        true,
+        restricted,
+        inline_range,
+        vec![Variant {
+            name: "Unavailable".into(),
+            fields: vec![job, Ty::I32],
+        }],
+    )
 }
 
 pub fn send_error(value: Ty) -> Ty {
-    let Ty::Enum(template) = spawn_error(value.clone()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("SendError[{value}]");
-    ty.variants = ["Full", "Disconnected"]
-        .into_iter()
-        .map(|name| Variant {
-            name: name.into(),
-            fields: vec![value.clone()],
-        })
-        .collect();
-    structural(ty, format!("SendError[{}]", value.identity_name()))
+    let display = format!("SendError[{value}]");
+    let identity = format!("SendError[{}]", value.identity_name());
+    let restricted = value.restricted_storage();
+    let inline_range = value.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        true,
+        restricted,
+        inline_range,
+        vec![
+            Variant {
+                name: "Full".into(),
+                fields: vec![value.clone()],
+            },
+            Variant {
+                name: "Disconnected".into(),
+                fields: vec![value],
+            },
+        ],
+    )
 }
 
 /// All three list families return the rejected element on an invalid index.
 /// Preserve the original move-only contract of std.alloc.IndexError.
 pub fn index_error(value: Ty) -> Ty {
-    let Ty::Enum(template) = option(value.clone()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("IndexError[{value}]");
-    ty.copy = false;
-    ty.variants = vec![Variant {
-        name: "OutOfRange".into(),
-        fields: vec![value.clone()],
-    }];
-    structural(ty, format!("IndexError[{}]", value.identity_name()))
+    let display = format!("IndexError[{value}]");
+    let identity = format!("IndexError[{}]", value.identity_name());
+    let restricted = value.restricted_storage();
+    let inline_range = value.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        false,
+        restricted,
+        inline_range,
+        vec![Variant {
+            name: "OutOfRange".into(),
+            fields: vec![value],
+        }],
+    )
 }
 
 pub fn list_insert_result(element: Ty) -> Ty {
@@ -390,251 +439,344 @@ pub fn list_insert_result(element: Ty) -> Ty {
 
 /// Failed columnar append retains the complete submitted row.
 pub fn append_error(value: Ty) -> Ty {
-    let Ty::Enum(template) = send_error(value.clone()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("AppendError[{value}]");
-    ty.variants[0].name = "OutOfMemory".into();
-    ty.variants[1].name = "CapacityOverflow".into();
-    structural(ty, format!("AppendError[{}]", value.identity_name()))
+    let display = format!("AppendError[{value}]");
+    let identity = format!("AppendError[{}]", value.identity_name());
+    let restricted = value.restricted_storage();
+    let inline_range = value.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        true,
+        restricted,
+        inline_range,
+        vec![
+            Variant {
+                name: "OutOfMemory".into(),
+                fields: vec![value.clone()],
+            },
+            Variant {
+                name: "CapacityOverflow".into(),
+                fields: vec![value],
+            },
+        ],
+    )
 }
 
 /// Lazy dictionary initialization keeps arbitrary factory failures distinct
 /// from the dictionary's own reservation failure.
 pub fn dict_init_error(error: Ty) -> Ty {
-    let Ty::Enum(template) = send_error(error.clone()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("DictInitError[{error}]");
-    ty.variants = vec![
-        Variant {
-            name: "Factory".into(),
-            fields: vec![error.clone()],
-        },
-        Variant {
-            name: "Allocation".into(),
-            fields: vec![alloc_error()],
-        },
-    ];
-    structural(ty, format!("DictInitError[{}]", error.identity_name()))
+    let display = format!("DictInitError[{error}]");
+    let identity = format!("DictInitError[{}]", error.identity_name());
+    let restricted = error.restricted_storage();
+    let inline_range = error.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        true,
+        restricted,
+        inline_range,
+        vec![
+            Variant {
+                name: "Factory".into(),
+                fields: vec![error],
+            },
+            Variant {
+                name: "Allocation".into(),
+                fields: vec![alloc_error()],
+            },
+        ],
+    )
 }
 
 pub fn recv_error() -> Ty {
-    let Ty::Enum(template) = alloc_error() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = "RecvError".into();
-    ty.variants[0].name = "Empty".into();
-    ty.variants[1].name = "Disconnected".into();
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "RecvError",
+            ["Empty", "Disconnected"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    fields: vec![],
+                })
+                .collect(),
+        )
+    })
+    .clone()
 }
 
 pub fn send_timeout_error(value: Ty) -> Ty {
-    let Ty::Enum(template) = send_error(value.clone()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("SendTimeoutError[{value}]");
-    ty.variants[0].name = "Disconnected".into();
-    ty.variants[1].name = "TimedOut".into();
-    structural(ty, format!("SendTimeoutError[{}]", value.identity_name()))
+    let display = format!("SendTimeoutError[{value}]");
+    let identity = format!("SendTimeoutError[{}]", value.identity_name());
+    let restricted = value.restricted_storage();
+    let inline_range = value.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        true,
+        restricted,
+        inline_range,
+        vec![
+            Variant {
+                name: "Disconnected".into(),
+                fields: vec![value.clone()],
+            },
+            Variant {
+                name: "TimedOut".into(),
+                fields: vec![value],
+            },
+        ],
+    )
 }
 
 pub fn recv_timeout_error() -> Ty {
-    let Ty::Enum(template) = recv_error() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = "RecvTimeoutError".into();
-    ty.variants[0].name = "Disconnected".into();
-    ty.variants[1].name = "TimedOut".into();
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "RecvTimeoutError",
+            ["Disconnected", "TimedOut"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    fields: vec![],
+                })
+                .collect(),
+        )
+    })
+    .clone()
 }
 
 /// Both alternatives carry one owned value in caller-provided inline storage.
 pub fn selected(first: Ty, second: Ty) -> Ty {
-    let Ty::Enum(template) = result(first.clone(), second.clone()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("Selected[{first}, {second}]");
-    ty.variants[0].name = "First".into();
-    ty.variants[1].name = "Second".into();
-    structural(
-        ty,
-        format!(
-            "Selected[{}, {}]",
-            first.identity_name(),
-            second.identity_name()
-        ),
+    let display = format!("Selected[{first}, {second}]");
+    let identity = format!(
+        "Selected[{}, {}]",
+        first.identity_name(),
+        second.identity_name()
+    );
+    let restricted = first.restricted_storage() || second.restricted_storage();
+    let inline_range = first.has_inline_range() || second.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        true,
+        restricted,
+        inline_range,
+        vec![
+            Variant {
+                name: "First".into(),
+                fields: vec![first],
+            },
+            Variant {
+                name: "Second".into(),
+                fields: vec![second],
+            },
+        ],
     )
 }
 
 pub fn select_error() -> Ty {
-    let Ty::Enum(template) = recv_error() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = "SelectError".into();
-    ty.variants.push(Variant {
-        name: "TimedOut".into(),
-        fields: vec![],
-    });
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "SelectError",
+            ["Empty", "Disconnected", "TimedOut"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    fields: vec![],
+                })
+                .collect(),
+        )
+    })
+    .clone()
 }
 
 pub fn pool_error() -> Ty {
-    let Ty::Enum(template) = result(Ty::Unit, alloc_error()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = "PoolError".into();
-    ty.variants = vec![
-        Variant {
-            name: "Allocation".into(),
-            fields: vec![alloc_error()],
-        },
-        Variant {
-            name: "Thread".into(),
-            fields: vec![thread_error()],
-        },
-    ];
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "PoolError",
+            vec![
+                Variant {
+                    name: "Allocation".into(),
+                    fields: vec![alloc_error()],
+                },
+                Variant {
+                    name: "Thread".into(),
+                    fields: vec![thread_error()],
+                },
+            ],
+        )
+    })
+    .clone()
 }
 
 pub fn submit_error(job: Ty) -> Ty {
-    let Ty::Enum(template) = spawn_error(job.clone()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("SubmitError[{job}]");
-    ty.variants = ["Full", "Shutdown", "OutOfMemory", "CapacityOverflow"]
-        .into_iter()
-        .map(|name| Variant {
-            name: name.into(),
-            fields: vec![job.clone()],
-        })
-        .collect();
-    structural(ty, format!("SubmitError[{}]", job.identity_name()))
+    let display = format!("SubmitError[{job}]");
+    let identity = format!("SubmitError[{}]", job.identity_name());
+    let restricted = job.restricted_storage();
+    let inline_range = job.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        true,
+        restricted,
+        inline_range,
+        ["Full", "Shutdown", "OutOfMemory", "CapacityOverflow"]
+            .into_iter()
+            .map(|name| Variant {
+                name: name.into(),
+                fields: vec![job.clone()],
+            })
+            .collect(),
+    )
 }
 
 /// The job-free form of a start error that retains its job: the same
 /// variants with `()` payloads. One such member covers every job, so a
 /// function can propagate several distinct closures through it.
 pub fn job_free(error: &Ty) -> Option<Ty> {
+    static SPAWN_UNIT: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    static SUBMIT_UNIT: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
     let Ty::Enum(t) = error else { return None };
     if t.name.starts_with("SpawnError[") {
-        Some(spawn_error(Ty::Unit))
+        Some(SPAWN_UNIT.get_or_init(|| spawn_error(Ty::Unit)).clone())
     } else if t.name.starts_with("SubmitError[") {
-        Some(submit_error(Ty::Unit))
+        Some(SUBMIT_UNIT.get_or_init(|| submit_error(Ty::Unit)).clone())
     } else {
         None
     }
 }
 
 pub fn future_error() -> Ty {
-    let Ty::Enum(template) = failure() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = "FutureError".into();
-    ty.variants[0].name = "Cancelled".into();
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "FutureError",
+            vec![Variant {
+                name: "Cancelled".into(),
+                fields: vec![],
+            }],
+        )
+    })
+    .clone()
 }
 
 pub fn pool_map_error() -> Ty {
-    let Ty::Enum(template) = result(alloc_error(), Ty::Unit) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = "PoolMapError".into();
-    ty.variants[0].name = "Allocation".into();
-    ty.variants[1] = Variant {
-        name: "Shutdown".into(),
-        fields: vec![],
-    };
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "PoolMapError",
+            vec![
+                Variant {
+                    name: "Allocation".into(),
+                    fields: vec![alloc_error()],
+                },
+                Variant {
+                    name: "Shutdown".into(),
+                    fields: vec![],
+                },
+            ],
+        )
+    })
+    .clone()
 }
 
 /// Preserve a worker's concrete error without allocating an error wrapper.
 pub fn parallel_error(error: Ty) -> Ty {
+    let display = format!("ParallelError[{error}]");
     let identity = format!("ParallelError[{}]", error.identity_name());
-    let Ty::Enum(template) = result(error.clone(), alloc_error()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = format!("ParallelError[{error}]");
-    ty.variants = vec![
-        Variant {
-            name: "Allocation".into(),
-            fields: vec![alloc_error()],
-        },
-        Variant {
-            name: "Shutdown".into(),
-            fields: vec![],
-        },
-        Variant {
-            name: "Worker".into(),
-            fields: vec![error],
-        },
-    ];
-    structural(ty, identity)
+    let restricted = error.restricted_storage();
+    let inline_range = error.has_inline_range();
+    structural_enum(
+        display,
+        identity,
+        true,
+        restricted,
+        inline_range,
+        vec![
+            Variant {
+                name: "Allocation".into(),
+                fields: vec![alloc_error()],
+            },
+            Variant {
+                name: "Shutdown".into(),
+                fields: vec![],
+            },
+            Variant {
+                name: "Worker".into(),
+                fields: vec![error],
+            },
+        ],
+    )
 }
 
 /// Loader failures are fieldless markers with a three-bit inline discriminant.
 pub fn load_error() -> Ty {
-    let Ty::Enum(template) = alloc_error() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.facts = std::sync::OnceLock::new();
-    ty.name = "LoadError".into();
-    ty.variants = [
-        "OutOfMemory",
-        "CapacityOverflow",
-        "InvalidPath",
-        "OpenFailed",
-        "InvalidSymbol",
-        "MissingSymbol",
-        "IncompatibleContract",
-    ]
-    .into_iter()
-    .map(|name| Variant {
-        name: name.into(),
-        fields: vec![],
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "LoadError",
+            [
+                "OutOfMemory",
+                "CapacityOverflow",
+                "InvalidPath",
+                "OpenFailed",
+                "InvalidSymbol",
+                "MissingSymbol",
+                "IncompatibleContract",
+            ]
+            .into_iter()
+            .map(|name| Variant {
+                name: name.into(),
+                fields: vec![],
+            })
+            .collect(),
+        )
     })
-    .collect();
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    .clone()
 }
 
 pub fn data_error() -> Ty {
-    let Ty::Enum(template) = result(Ty::Unit, alloc_error()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.facts = std::sync::OnceLock::new();
-    ty.name = "DataError".into();
-    ty.variants[0] = Variant {
-        name: "InvalidUtf8".into(),
-        fields: vec![],
-    };
-    ty.variants[1].name = "Allocation".into();
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "DataError",
+            vec![
+                Variant {
+                    name: "InvalidUtf8".into(),
+                    fields: vec![],
+                },
+                Variant {
+                    name: "Allocation".into(),
+                    fields: vec![alloc_error()],
+                },
+            ],
+        )
+    })
+    .clone()
 }
 
 /// Conversion failures before a native C-string call. These errors allocate nothing.
 pub fn c_str_error() -> Ty {
-    let Ty::Enum(template) = data_error() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.facts = std::sync::OnceLock::new();
-    ty.name = "CStrError".into();
-    ty.variants[0].name = "EmbeddedNul".into();
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "CStrError",
+            vec![
+                Variant {
+                    name: "EmbeddedNul".into(),
+                    fields: vec![],
+                },
+                Variant {
+                    name: "Allocation".into(),
+                    fields: vec![alloc_error()],
+                },
+            ],
+        )
+    })
+    .clone()
 }
 
 /// `System` carries the operating system's code. The payload-free variants
@@ -642,54 +784,69 @@ pub fn c_str_error() -> Ty {
 /// runtime builds these values by tag: keep the order in step with its
 /// `text_io::Kind` and the count with `io::IO_ERROR_TAG_BITS`.
 pub fn io_error() -> Ty {
-    let Ty::Enum(template) = result(Ty::I32, data_error()) else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.facts = std::sync::OnceLock::new();
-    ty.name = "IoError".into();
-    ty.variants[0].name = "System".into();
-    ty.variants[1].name = "Data".into();
-    ty.variants.extend(
-        [
-            "InvalidMode",
-            "Closed",
-            "NotReadable",
-            "NotWritable",
-            "InvalidInput",
-            "Unsupported",
-            "Other",
-        ]
-        .map(|name| Variant {
-            name: name.into(),
-            fields: vec![],
-        }),
-    );
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        let mut variants = vec![
+            Variant {
+                name: "System".into(),
+                fields: vec![Ty::I32],
+            },
+            Variant {
+                name: "Data".into(),
+                fields: vec![data_error()],
+            },
+        ];
+        variants.extend(
+            [
+                "InvalidMode",
+                "Closed",
+                "NotReadable",
+                "NotWritable",
+                "InvalidInput",
+                "Unsupported",
+                "Other",
+            ]
+            .map(|name| Variant {
+                name: name.into(),
+                fields: vec![],
+            }),
+        );
+        builtin_enum("IoError", variants)
+    })
+    .clone()
 }
 
 pub fn parse_error() -> Ty {
-    let Ty::Enum(template) = alloc_error() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.facts = std::sync::OnceLock::new();
-    ty.name = "ParseError".into();
-    ty.variants[0].name = "Invalid".into();
-    ty.variants[1].name = "OutOfRange".into();
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "ParseError",
+            ["Invalid", "OutOfRange"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    fields: vec![],
+                })
+                .collect(),
+        )
+    })
+    .clone()
 }
 
 /// Integer conversion checks only representability, so matching its error
 /// needs no arm for malformed text.
 pub fn range_error() -> Ty {
-    let Ty::Enum(template) = failure() else {
-        unreachable!()
-    };
-    let mut ty = (*template.get()).clone();
-    ty.name = "RangeError".into();
-    ty.variants[0].name = "OutOfRange".into();
-    Ty::Enum(crate::nominal::Nominal::new(ty))
+    static TY: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+    TY.get_or_init(|| {
+        builtin_enum(
+            "RangeError",
+            vec![Variant {
+                name: "OutOfRange".into(),
+                fields: vec![],
+            }],
+        )
+    })
+    .clone()
 }
 #[derive(Clone, Debug)]
 pub struct Variant {
@@ -843,13 +1000,13 @@ impl EnumOp {
             ),
             Self::Tag(t) => (vec![Ty::Enum(t.clone())], Ty::I64),
             Self::TagRef(t, mutable) => (
-                vec![Ty::Ref(Arc::new(Ty::Enum(t.clone())), *mutable)],
+                vec![Ty::Ref(Ty::arc(Ty::Enum(t.clone())), *mutable)],
                 Ty::I64,
             ),
             Self::FieldRef(t, tag, field, mutable) => (
-                vec![Ty::Ref(Arc::new(Ty::Enum(t.clone())), *mutable)],
+                vec![Ty::Ref(Ty::arc(Ty::Enum(t.clone())), *mutable)],
                 Ty::Ref(
-                    Arc::new(t.get().variants.get(*tag)?.fields.get(*field)?.clone()),
+                    Ty::arc(t.get().variants.get(*tag)?.fields.get(*field)?.clone()),
                     *mutable,
                 ),
             ),
@@ -866,18 +1023,26 @@ mod tests {
     use super::*;
 
     fn named(names: &[String]) -> EnumType {
-        let Ty::Enum(template) = failure() else {
-            unreachable!()
-        };
-        let mut ty = (*template.get()).clone();
-        ty.variants = names
-            .iter()
-            .map(|name| Variant {
-                name: name.clone(),
-                fields: vec![],
-            })
-            .collect();
-        ty
+        EnumType {
+            copy: true,
+            restricted_storage: false,
+            redacted: false,
+            name: "Named".into(),
+            variants: names
+                .iter()
+                .map(|name| Variant {
+                    name: name.clone(),
+                    fields: vec![],
+                })
+                .collect(),
+            facts: std::sync::OnceLock::new(),
+            managed: false,
+            inline_range: false,
+            payload_bytes: std::sync::OnceLock::new(),
+            by_name: std::sync::OnceLock::new(),
+            storage: std::sync::OnceLock::new(),
+            managed_fields: std::sync::OnceLock::new(),
+        }
     }
 
     /// Small enums are searched in declaration order and large ones through
@@ -895,6 +1060,46 @@ mod tests {
             for unknown in ["", "V", "U9", "V00", "W", &format!("V{count}")] {
                 assert_eq!(ty.tag(unknown), None, "{unknown} of {count}");
             }
+        }
+    }
+
+    #[test]
+    fn parameterless_builtin_sums_share_cached_definitions_and_facts() {
+        type BuiltinCase = (&'static str, usize, fn() -> Ty);
+        let builtins: &[BuiltinCase] = &[
+            ("Failure", 1, failure),
+            ("AllocError", 2, alloc_error),
+            ("Result[(), AllocError]", 2, allocation_result),
+            ("Trapped", 1, trapped),
+            ("ThreadError", 1, thread_error),
+            ("RecvError", 2, recv_error),
+            ("RecvTimeoutError", 2, recv_timeout_error),
+            ("SelectError", 3, select_error),
+            ("PoolError", 2, pool_error),
+            ("FutureError", 1, future_error),
+            ("PoolMapError", 2, pool_map_error),
+            ("LoadError", 7, load_error),
+            ("DataError", 2, data_error),
+            ("CStrError", 2, c_str_error),
+            ("IoError", 9, io_error),
+            ("ParseError", 2, parse_error),
+            ("RangeError", 1, range_error),
+        ];
+        for &(name, variants, build) in builtins {
+            let first = build();
+            let second = build();
+            assert_eq!(first, second);
+            assert!(!first.managed(), "{name} should not need managed cleanup");
+            assert!(first.facts().copyable, "{name} should be copyable");
+            let (Ty::Enum(a), Ty::Enum(b)) = (&first, &second) else {
+                unreachable!()
+            };
+            assert_eq!(&*a.name, name);
+            assert_eq!(a.get().variants.len(), variants, "{name}");
+            assert!(
+                std::sync::Arc::ptr_eq(&a.get(), &b.get()),
+                "{name} should reuse cached EnumType"
+            );
         }
     }
 }

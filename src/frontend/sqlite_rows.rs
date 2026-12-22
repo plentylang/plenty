@@ -34,7 +34,7 @@ impl Lower<'_> {
             "abort" => R::Abort,
             index => R::Put(index.parse()?),
         };
-        let op = CollectionOp::ReservedRow(Ty::List(Arc::new(row)), action);
+        let op = CollectionOp::ReservedRow(Ty::List(Ty::arc(row)), action);
         let (inputs, output) = op.signature();
         if args.len() != inputs.len() {
             return Err(at.error("unexpected reserved row operands"));

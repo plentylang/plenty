@@ -132,18 +132,15 @@ impl ClassOp {
                 definition.bounds?;
                 (vec![definition.fields[0].1.clone()], Ty::Class(t.clone()))
             }
-            Self::ArmDrop(t) => (
-                vec![Ty::Ref(Arc::new(Ty::Class(t.clone())), true)],
-                Ty::Unit,
-            ),
+            Self::ArmDrop(t) => (vec![Ty::Ref(Ty::arc(Ty::Class(t.clone())), true)], Ty::Unit),
             Self::New(t) => (vec![], Ty::Class(t.clone())),
             Self::Field(t, i) => (
                 vec![Ty::Class(t.clone())],
                 t.get().fields.get(*i)?.1.clone(),
             ),
             Self::FieldRef(t, i, mutable) => (
-                vec![Ty::Ref(Arc::new(Ty::Class(t.clone())), *mutable)],
-                Ty::Ref(Arc::new(t.get().fields.get(*i)?.1.clone()), *mutable),
+                vec![Ty::Ref(Ty::arc(Ty::Class(t.clone())), *mutable)],
+                Ty::Ref(Ty::arc(t.get().fields.get(*i)?.1.clone()), *mutable),
             ),
         })
     }
@@ -155,7 +152,7 @@ mod view_layout_tests {
 
     #[test]
     fn borrowed_newtypes_keep_complete_descriptors_outside_sum_tags() {
-        let view = Ty::View(Arc::new(Ty::I64), false);
+        let view = Ty::View(Ty::arc(Ty::I64), false);
         let class = crate::nominal::Nominal::new(ClassType {
             name: "BorrowedLayout".into(),
             fields: vec![("data".into(), view)],

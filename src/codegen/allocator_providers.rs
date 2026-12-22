@@ -139,8 +139,8 @@ pub(super) fn build_adapter(
     let reference = lower.bcx.ins().uextend(types::I128, slot);
     lower
         .stack
-        .push((reference, Ty::Ref(Arc::new(provider.state.clone()), true)));
-    let storage = Ty::Array(Arc::new(Ty::U64), 3);
+        .push((reference, Ty::Ref(Ty::arc(provider.state.clone()), true)));
+    let storage = Ty::Array(Ty::arc(Ty::U64), 3);
     if allocate {
         lower.stack.push((params[1], Ty::I64));
         lower.stack.push((params[2], Ty::I64));
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn absence_of_list_backing_requires_a_closed_program() {
         use crate::collection::{CollectionOp, ReservedRow};
-        let list = Ty::List(Arc::new(Ty::I64));
+        let list = Ty::List(Ty::arc(Ty::I64));
         let reads = [ReservedRow::Text, ReservedRow::Bytes]
             .map(|r| Op::Collection(CollectionOp::ReservedRow(list.clone(), r)));
         for closed in [false, true] {

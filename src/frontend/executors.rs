@@ -269,10 +269,7 @@ impl Lower<'_> {
             crate::closure::ClosureType::new(
                 worker,
                 Some(at.location().into()),
-                crate::op::CallableSig {
-                    inputs: vec![],
-                    output,
-                },
+                crate::op::CallableSig::new(vec![], output),
                 captures.clone(),
                 vec![false; captures.len()],
                 true,
@@ -424,10 +421,7 @@ impl Lower<'_> {
                 crate::closure::ClosureType::new(
                     worker.clone(),
                     Some(at.location().into()),
-                    crate::op::CallableSig {
-                        inputs: vec![],
-                        output: Some(output.clone()),
-                    },
+                    crate::op::CallableSig::new(vec![], Some(output.clone())),
                     captures,
                     vec![false; 2],
                     true,

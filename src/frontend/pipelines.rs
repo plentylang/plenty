@@ -1706,7 +1706,7 @@ impl Lower<'_> {
                     }
                     _ => argument,
                 };
-                let shared = Ty::Ref(Arc::new(target.clone()), false);
+                let shared = Ty::Ref(Ty::arc(target.clone()), false);
                 let by_reference = borrowed
                     && (matches!(&ungroup(value).kind, Expression::Unary(op, _) if op == "&")
                         || matches!(self.expression_type_hint(value), Some(Ty::Ref(..))));

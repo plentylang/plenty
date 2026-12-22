@@ -1,7 +1,6 @@
 //! Primitive column storage operations. Column iteration reads scalar values:
 //! ordinary Plenty references address tagged slots, not packed native words.
 use crate::op::Ty;
-use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClistOp {
@@ -74,7 +73,7 @@ impl ClistOp {
             return (vec![Ty::I64, Ty::I64], ty.clone());
         }
         let owner = self.owner();
-        let reference = |mutable| Ty::Ref(Arc::new(owner.clone()), mutable);
+        let reference = |mutable| Ty::Ref(Ty::arc(owner.clone()), mutable);
         match self {
             Self::New(t) => (vec![], t.clone()),
             Self::WithCapacity(t) => (

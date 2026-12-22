@@ -162,10 +162,10 @@ impl Lower<'_> {
                     vec![]
                 };
                 let hint = output.clone().map(|output| {
-                    Ty::Callable(Arc::new(crate::op::CallableSig {
-                        inputs: inputs.clone(),
-                        output: (output != Ty::Unit).then_some(output),
-                    }))
+                    Ty::Callable(Arc::new(crate::op::CallableSig::new(
+                        inputs.clone(),
+                        (output != Ty::Unit).then_some(output),
+                    )))
                 });
                 // Context identifies constructor functions such as Ok; it must
                 // not coerce a captured closure into a code-pointer Callable.
@@ -368,10 +368,10 @@ impl Lower<'_> {
                     expected.clone()
                 };
                 output.map(|output| {
-                    Ty::Callable(Arc::new(crate::op::CallableSig {
+                    Ty::Callable(Arc::new(crate::op::CallableSig::new(
                         inputs,
-                        output: (output != Ty::Unit).then_some(output),
-                    }))
+                        (output != Ty::Unit).then_some(output),
+                    )))
                 })
             };
             let ty = self

@@ -7,6 +7,38 @@ an optimization queue. Workloads, methods and current measurements belong to
 [profiling](../development/profiling.md); remaining B19/B23/B74 scope belongs
 only to the [backlog](../backlog.md).
 
+## Cached builtin sums and compact `Nominal` / `Ty::clone` (issue #1113)
+
+Parameterless builtin sums (`Failure`, `AllocError`, `Result[(), AllocError]`,
+`Trapped`, `ThreadError`, `RecvError`, `RecvTimeoutError`, `SelectError`,
+`PoolError`, `FutureError`, `PoolMapError`, `LoadError`, `DataError`,
+`CStrError`, `IoError`, `ParseError`, `RangeError`) are cached in `OnceLock<Ty>`
+so callers share each `EnumType` and its populated layout/fact caches;
+parameterized builtin error constructors also build their `EnumType` directly
+without cloning temporary template sums. `Nominal<T>` moved to a single 8-byte
+`Arc`-backed entry (down from 56 bytes, shrinking `Ty` from 64 to 24 bytes and
+cutting nominal clone/drop to one atomic refcount update; `Owned` entries hold
+the slot `Arc` directly and cache their weakened entry in `OnceLock`). Structural
+children (`TyArc`, `CallableSig`, `ProtocolType`) track `has_weak` in O(1) so
+strong `Ty::clone` shares storage without recursive tree scans, and local sums
+with no table edges stay shared across `weaken()`.
+
+Measured in interleaved runs on x86-64 Linux (release compiler, 2026-12-22):
+
+- **`compile_bench --workload check`** (1,000 units / 40,003 lines, 5×5
+  interleaved): median fell from 262.2 ms to 244.2 ms (-6.9%), peak RSS fell
+  from 107.2 to 96.3 MiB (-10.2%), and `perf stat` recorded -4.4% instructions,
+  -3.8% cycles, -5.6% branch misses, and -9.9% L1 data-cache load misses.
+- **`compile_bench --workload scale`** (4,000 units / 160,003 lines, 3×3
+  interleaved): median fell from 1,215.2 ms to 1,148.6 ms (-5.5%), peak RSS
+  fell from 347.6 to 321.4 MiB (-7.5%).
+- **`compile_bench --workload aot`** (1,000 units, `PLENTY_CACHE=off`, 3×3
+  interleaved): median fell from 326.9 ms to 313.9 ms (-4.0%), peak RSS fell
+  from 125.6 to 119.3 MiB (-5.0%).
+- **12-module `std`-heavy probe (`--check`)**: `perf stat` recorded -5.9%
+  instructions, -12.7% cycles, -11.3% L1 data-cache load misses, and -1.9% peak
+  RSS (49.3 to 48.4 MiB), with byte-identical `--no-cache --compile` output.
+
 ## Lazy embedded std lowering (issue #1112)
 
 Concrete functions and concrete class or enum methods from embedded `std`

@@ -13,10 +13,10 @@ impl Lowerer<'_, '_> {
         &mut self,
         operation: &CollectionOp,
         ty: &Ty,
-        element: &Arc<Ty>,
+        element: &crate::op::TyArc,
         count: usize,
     ) -> Result<()> {
-        let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), true))?;
+        let (receiver, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), true))?;
         let value = match operation {
             CollectionOp::SlotsGrow(_) => Some(self.pop_typed((**element).clone())?.0),
             CollectionOp::SlotsTruncate(_) => Some(self.pop_typed(Ty::I64)?.0),
