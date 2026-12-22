@@ -366,7 +366,7 @@ fn check_thread(
             if stack.pop() != Some(Ty::I64) {
                 return Err("invalid resident actor heap".into());
             }
-            stack.push(Ty::Ref(std::sync::Arc::new(ty.clone()), *mutable));
+            stack.push(Ty::Ref(Ty::arc(ty.clone()), *mutable));
         }
         ThreadOp::Admit => {
             if !(0..6).all(|_| stack.pop() == Some(Ty::I64)) {
@@ -378,7 +378,7 @@ fn check_thread(
             if stack.pop() != Some(crate::threading::stage_witness(state)) {
                 return Err("invalid stage access witness".into());
             }
-            stack.push(Ty::Ref(std::sync::Arc::new(state.clone()), true));
+            stack.push(Ty::Ref(Ty::arc(state.clone()), true));
         }
         ThreadOp::Run(task) | ThreadOp::Dispatch(task, ..) => {
             for ty in task.inputs.iter().rev() {
@@ -533,7 +533,7 @@ fn step(
         | Op::CallerReferent(_) => {}
         Op::BorrowLocal(i, mutable) => {
             let ty = locals.get(*i as usize).ok_or("invalid borrowed place")?;
-            stack.push(Ty::Ref(Arc::new(ty.clone()), *mutable));
+            stack.push(Ty::Ref(Ty::arc(ty.clone()), *mutable));
         }
         Op::ReadRef(ty) => {
             if !matches!(stack.pop(), Some(Ty::Ref(t, _)) if t.as_ref() == ty) {
@@ -560,7 +560,7 @@ fn step(
             stack.push(target.clone());
         }
         Op::WriteRef(ty) | Op::FillRef(ty) | Op::ReplaceRef(ty) => {
-            if stack.pop() != Some(Ty::Ref(Arc::new(ty.clone()), true))
+            if stack.pop() != Some(Ty::Ref(Ty::arc(ty.clone()), true))
                 || stack.pop().as_ref() != Some(ty)
             {
                 return Err("invalid reference write".into());
@@ -1099,7 +1099,7 @@ fn step(
             let expected = if t.once {
                 Ty::Closure(t.clone())
             } else {
-                Ty::Ref(Arc::new(Ty::Closure(t.clone())), t.mutable)
+                Ty::Ref(Ty::arc(Ty::Closure(t.clone())), t.mutable)
             };
             if stack.pop() != Some(expected) {
                 return Err("closure call environment ownership mismatch".into());
@@ -1132,7 +1132,7 @@ fn step(
                     0,
                     (
                         "self".into(),
-                        Ty::Ref(Arc::new((**source).clone()), method.mutable),
+                        Ty::Ref(Ty::arc((**source).clone()), method.mutable),
                     ),
                 );
                 if sigs.get(adapter.as_str()).copied() != Some(&expected) {
@@ -1164,7 +1164,7 @@ fn step(
             }
             if stack.pop()
                 != Some(Ty::Ref(
-                    Arc::new(Ty::BoxedProtocol(protocol.clone())),
+                    Ty::arc(Ty::BoxedProtocol(protocol.clone())),
                     method.mutable,
                 ))
             {
@@ -1210,8 +1210,8 @@ fn step(
             }
             let owner = Ty::BoxedCallable(signature.clone(), *mode);
             let expected = match mode {
-                crate::op::BoxedMode::Shared => Ty::Ref(Arc::new(owner), false),
-                crate::op::BoxedMode::Mut => Ty::Ref(Arc::new(owner), true),
+                crate::op::BoxedMode::Shared => Ty::Ref(Ty::arc(owner), false),
+                crate::op::BoxedMode::Mut => Ty::Ref(Ty::arc(owner), true),
                 crate::op::BoxedMode::Once => owner,
             };
             if stack.pop() != Some(expected) {
@@ -1355,7 +1355,7 @@ fn step(
         }
         Op::RangeParts(element) => {
             let range = stack.pop();
-            if !element.is_int() || range != Some(Ty::Range(Arc::new(element.clone()))) {
+            if !element.is_int() || range != Some(Ty::Range(Ty::arc(element.clone()))) {
                 return Err(format!("range parts requires range[{element}]").into());
             }
             stack.extend([element.clone(), Ty::I64, Ty::I64]);
@@ -1703,12 +1703,12 @@ mod tests {
     fn array_construction_rejects_invalid_storage_and_layout() {
         use crate::collection::CollectionOp;
         for (ty, valid) in [
-            (Ty::Array(Arc::new(Ty::U8), 3), true),
+            (Ty::Array(Ty::arc(Ty::U8), 3), true),
             (
-                Ty::Array(Arc::new(Ty::Ref(Arc::new(Ty::I64), false)), 0),
+                Ty::Array(Ty::arc(Ty::Ref(Ty::arc(Ty::I64), false)), 0),
                 false,
             ),
-            (Ty::Array(Arc::new(Ty::I64), usize::MAX), false),
+            (Ty::Array(Ty::arc(Ty::I64), usize::MAX), false),
             (Ty::I64, false),
         ] {
             let mut stack = vec![];
@@ -1729,10 +1729,10 @@ mod tests {
     fn window_spans_require_shared_view_descriptors() {
         use crate::collection::CollectionOp;
         for (ty, valid) in [
-            (Ty::View(Arc::new(Ty::I64), false), true),
-            (Ty::View(Arc::new(Ty::Text), false), true),
-            (Ty::View(Arc::new(Ty::I64), true), false),
-            (Ty::List(Arc::new(Ty::I64)), false),
+            (Ty::View(Ty::arc(Ty::I64), false), true),
+            (Ty::View(Ty::arc(Ty::Text), false), true),
+            (Ty::View(Ty::arc(Ty::I64), true), false),
+            (Ty::List(Ty::arc(Ty::I64)), false),
             (Ty::I64, false),
         ] {
             let operation = CollectionOp::ViewSpan(ty);
@@ -1867,7 +1867,7 @@ mod tests {
             )
         };
         for (query, mutable) in [(Query::BytesRows, false), (Query::BytesRowsMut, true)] {
-            let reference = |mutable| Ty::Ref(Arc::new(Ty::ByteStorage), mutable);
+            let reference = |mutable| Ty::Ref(Ty::arc(Ty::ByteStorage), mutable);
             assert!(check(CollectionOp::QueryRef(query), vec![reference(mutable)]).is_ok());
             assert!(check(CollectionOp::QueryRef(query), vec![reference(!mutable)]).is_err());
         }
@@ -1943,34 +1943,31 @@ mod tests {
 
     #[test]
     fn protocol_calls_validate_index_arguments_identity_and_exclusivity() {
-        let protocol = Arc::new(crate::boxed::ProtocolType {
-            name: "P".into(),
-            arguments: vec![],
-            methods: vec![crate::boxed::ProtocolMethod {
+        let protocol = Arc::new(crate::boxed::ProtocolType::new(
+            "P".into(),
+            vec![],
+            vec![crate::boxed::ProtocolMethod {
                 name: "set".into(),
                 mutable: true,
-                signature: CallableSig {
-                    inputs: vec![Ty::I64],
-                    output: None,
-                },
+                signature: CallableSig::new(vec![Ty::I64], None),
             }],
-        });
+        ));
         let owner = Ty::BoxedProtocol(protocol.clone());
         for (index, stack, expected) in [
             (1, vec![], "index"),
             (
                 0,
-                vec![Ty::Ref(Arc::new(owner.clone()), true), Ty::Bool],
+                vec![Ty::Ref(Ty::arc(owner.clone()), true), Ty::Bool],
                 "argument",
             ),
             (
                 0,
-                vec![Ty::Ref(Arc::new(owner.clone()), false), Ty::I64],
+                vec![Ty::Ref(Ty::arc(owner.clone()), false), Ty::I64],
                 "ownership",
             ),
             (
                 0,
-                vec![Ty::Ref(Arc::new(Ty::I64), true), Ty::I64],
+                vec![Ty::Ref(Ty::arc(Ty::I64), true), Ty::I64],
                 "ownership",
             ),
         ] {
@@ -1987,7 +1984,7 @@ mod tests {
             .expect("invalid protocol call must be rejected");
             assert!(error.to_string().contains(expected), "{error}");
         }
-        let mut stack = vec![Ty::Ref(Arc::new(owner), true), Ty::I64];
+        let mut stack = vec![Ty::Ref(Ty::arc(owner), true), Ty::I64];
         step(
             &Op::ProtocolBoxCall(protocol, 0),
             &mut stack,

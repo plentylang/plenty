@@ -425,7 +425,7 @@ mod tests {
             assert!(!collection_allowed(&operation), "{operation:?}");
         }
         assert!(collection_allowed(&CollectionOp::TryNew(Ty::List(
-            std::sync::Arc::new(Ty::I64)
+            crate::op::Ty::arc(Ty::I64)
         ))));
     }
 }

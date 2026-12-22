@@ -100,7 +100,7 @@ pub(super) fn build_adapter(
             let reference = lower.bcx.ins().uextend(types::I128, shared);
             lower.stack.push((
                 reference,
-                Ty::Ref(Arc::new(Ty::Closure(closure.clone())), false),
+                Ty::Ref(Ty::arc(Ty::Closure(closure.clone())), false),
             ));
             lower.stack.push((value, job.input.clone()));
             lower.lower_closure_call(closure)?;
@@ -111,7 +111,7 @@ pub(super) fn build_adapter(
                 let reference = lower.bcx.ins().uextend(types::I128, input);
                 lower.stack.push((
                     reference,
-                    Ty::Ref(Arc::new(job.input.clone()), closure.mutable),
+                    Ty::Ref(Ty::arc(job.input.clone()), closure.mutable),
                 ));
             }
             lower.lower_closure_call(closure)?;

@@ -267,8 +267,8 @@ mod tests {
             Ty::Unit,
             Ty::I64,
             Ty::F64,
-            Ty::Box(Arc::new(Ty::Bool)),
-            Ty::List(Arc::new(Ty::Bool)),
+            Ty::Box(Ty::arc(Ty::Bool)),
+            Ty::List(Ty::arc(Ty::Bool)),
             crate::sum::anonymous(vec![Ty::Bool, crate::sum::failure()]),
         ] {
             assert!(Domain::of(&ty).is_none());
@@ -282,7 +282,7 @@ mod tests {
         };
         let mut definition = (*template.get()).clone();
         definition.name = "Node".into();
-        definition.variants[0].fields = vec![Ty::Box(Arc::new(ty.clone()))];
+        definition.variants[0].fields = vec![Ty::Box(Ty::arc(ty.clone()))];
         node.define(definition);
         assert!(Domain::of(&ty).is_none());
         let Ty::Enum(template) = crate::sum::failure() else {

@@ -13,7 +13,7 @@ pub(super) fn validate_class(
     aliases: &TypeAliases,
     at: &Token,
 ) -> Result<()> {
-    let shared = Ty::Ref(Arc::new(owner.clone()), false);
+    let shared = Ty::Ref(Ty::arc(owner.clone()), false);
     for (name, inputs) in [
         ("is_zero", std::slice::from_ref(&shared)),
         ("__neg__", std::slice::from_ref(&shared)),

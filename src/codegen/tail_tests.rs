@@ -5,9 +5,9 @@ use super::*;
 
 #[test]
 fn approved_reference_and_result_addresses_are_forwarded_without_snapshots() {
-    let range = Ty::Range(Arc::new(Ty::I64));
+    let range = Ty::Range(Ty::arc(Ty::I64));
     let sig = Arc::new(FnSig {
-        inputs: vec![("external".into(), Ty::Ref(Arc::new(range.clone()), false))],
+        inputs: vec![("external".into(), Ty::Ref(Ty::arc(range.clone()), false))],
         outputs: vec![range],
     });
     let builder = cranelift_object::ObjectBuilder::new(

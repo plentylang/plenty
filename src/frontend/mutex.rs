@@ -266,7 +266,7 @@ impl Lower<'_> {
             if self.names.contains_key(name) {
                 return Err(manager.at.error(format!("duplicate binding `{name}`")));
             }
-            let ty = Ty::Ref(Arc::new(element.clone()), true);
+            let ty = Ty::Ref(Ty::arc(element.clone()), true);
             let target = self.slot(ty.clone(), &manager.at)?;
             ops.push(Op::StoreLocal(target));
             self.bind_reference(target, value_loan, false, ops);

@@ -3,14 +3,53 @@
 //! the same counted heap record with several owners, so it never moves its
 //! content out and never lends it mutably.
 use crate::op::Ty;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Fully resolved public interface; signatures exclude the erased receiver.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// `has_weak` is cached at construction; callers must only construct weakened
+/// instances via `ProtocolType::new`.
 pub struct ProtocolType {
     pub name: String,
     pub arguments: Vec<Ty>,
     pub methods: Vec<ProtocolMethod>,
+    has_weak: bool,
+}
+impl Clone for ProtocolType {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            arguments: self.arguments.clone(),
+            methods: self.methods.clone(),
+            // Cloning promotes every weak edge in arguments and method signatures.
+            has_weak: false,
+        }
+    }
+}
+impl std::fmt::Debug for ProtocolType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProtocolType")
+            .field("name", &self.name)
+            .field("arguments", &self.arguments)
+            .field("methods", &self.methods)
+            .finish()
+    }
+}
+impl PartialEq for ProtocolType {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.arguments == other.arguments
+            && self.methods == other.methods
+    }
+}
+impl Eq for ProtocolType {}
+impl Hash for ProtocolType {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+        self.arguments.hash(state);
+        self.methods.hash(state);
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProtocolMethod {
@@ -19,6 +58,20 @@ pub struct ProtocolMethod {
     pub signature: crate::op::CallableSig,
 }
 impl ProtocolType {
+    pub fn new(name: String, arguments: Vec<Ty>, methods: Vec<ProtocolMethod>) -> Self {
+        let has_weak = arguments.iter().any(Ty::has_weak)
+            || methods.iter().any(|method| method.signature.has_weak());
+        Self {
+            name,
+            arguments,
+            methods,
+            has_weak,
+        }
+    }
+    #[inline]
+    pub(crate) fn has_weak(&self) -> bool {
+        self.has_weak
+    }
     pub fn types(&self) -> impl Iterator<Item = &Ty> {
         self.arguments
             .iter()
@@ -29,24 +82,6 @@ impl ProtocolType {
                     .iter()
                     .chain(method.signature.output.iter())
             }))
-    }
-    pub(crate) fn map_types(&self, mut map: impl FnMut(&Ty) -> Ty) -> Self {
-        Self {
-            name: self.name.clone(),
-            arguments: self.arguments.iter().map(&mut map).collect(),
-            methods: self
-                .methods
-                .iter()
-                .map(|method| ProtocolMethod {
-                    name: method.name.clone(),
-                    mutable: method.mutable,
-                    signature: crate::op::CallableSig {
-                        inputs: method.signature.inputs.iter().map(&mut map).collect(),
-                        output: method.signature.output.as_ref().map(&mut map),
-                    },
-                })
-                .collect(),
-        }
     }
     pub fn identity_name(&self) -> String {
         if self.arguments.is_empty() {
@@ -106,20 +141,20 @@ impl BoxOp {
             }
             Self::New(t) => (
                 vec![t.clone()],
-                crate::sum::result(Ty::Box(Arc::new(t.clone())), crate::sum::alloc_error()),
+                crate::sum::result(Ty::Box(Ty::arc(t.clone())), crate::sum::alloc_error()),
             ),
-            Self::Take(t) => (vec![Ty::Box(Arc::new(t.clone()))], t.clone()),
+            Self::Take(t) => (vec![Ty::Box(Ty::arc(t.clone()))], t.clone()),
             Self::Ref(t, mutable) => (
-                vec![Ty::Ref(Arc::new(Ty::Box(Arc::new(t.clone()))), *mutable)],
-                Ty::Ref(Arc::new(t.clone()), *mutable),
+                vec![Ty::Ref(Ty::arc(Ty::Box(Ty::arc(t.clone()))), *mutable)],
+                Ty::Ref(Ty::arc(t.clone()), *mutable),
             ),
             Self::Share(t) => (
                 vec![t.clone()],
-                crate::sum::result(Ty::Shared(Arc::new(t.clone())), crate::sum::alloc_error()),
+                crate::sum::result(Ty::Shared(Ty::arc(t.clone())), crate::sum::alloc_error()),
             ),
             Self::SharedRef(t) => (
-                vec![Ty::Ref(Arc::new(Ty::Shared(Arc::new(t.clone()))), false)],
-                Ty::Ref(Arc::new(t.clone()), false),
+                vec![Ty::Ref(Ty::arc(Ty::Shared(Ty::arc(t.clone()))), false)],
+                Ty::Ref(Ty::arc(t.clone()), false),
             ),
         }
     }

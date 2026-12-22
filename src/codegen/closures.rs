@@ -22,7 +22,7 @@ impl Lowerer<'_, '_> {
             .declare_func_in_func(self.user_fns[adapter].id, self.bcx.func);
         let code = self.bcx.ins().func_addr(PTR_TY, function);
         let code = self.bcx.ins().uextend(types::I128, code);
-        let descriptor = Ty::Box(Arc::new(source.clone()));
+        let descriptor = Ty::Box(Ty::arc(source.clone()));
         let packed = self.collection_call(128, &[value, code], Some(&descriptor))?;
         let output = crate::sum::result(
             Ty::BoxedCallable(signature.clone(), mode),
@@ -55,7 +55,7 @@ impl Lowerer<'_, '_> {
             let boxed = self.bcx.ins().load(PTR_TY, MemFlagsData::trusted(), raw, 0);
             let slot = self.bcx.ins().iadd_imm_s(boxed, ADAPTED_BOX_CONTENT);
             let slot = self.bcx.ins().uextend(types::I128, slot);
-            (boxed, slot, Ty::Ref(Arc::new(Ty::Unit), false))
+            (boxed, slot, Ty::Ref(Ty::arc(Ty::Unit), false))
         };
         let code = self
             .bcx
@@ -194,7 +194,7 @@ impl Lowerer<'_, '_> {
         let table = self.module.declare_data_in_func(table, self.bcx.func);
         let pointer = self.bcx.ins().symbol_value(PTR_TY, table);
         let pointer = self.bcx.ins().uextend(types::I128, pointer);
-        let descriptor = Ty::Box(Arc::new(source.clone()));
+        let descriptor = Ty::Box(Ty::arc(source.clone()));
         let packed = self.collection_call(128, &[value, pointer], Some(&descriptor))?;
         let output = crate::sum::result(
             Ty::BoxedProtocol(protocol.clone()),
@@ -235,7 +235,7 @@ impl Lowerer<'_, '_> {
         );
         let slot = self.bcx.ins().iadd_imm_s(boxed, 32);
         let environment = self.bcx.ins().uextend(types::I128, slot);
-        let receiver = Ty::Ref(Arc::new(Ty::Unit), method.mutable);
+        let receiver = Ty::Ref(Ty::arc(Ty::Unit), method.mutable);
         let mut adapted = method.signature.clone();
         adapted.inputs.insert(0, receiver.clone());
         let adapted = Arc::new(adapted);

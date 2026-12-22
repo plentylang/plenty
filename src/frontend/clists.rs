@@ -255,7 +255,7 @@ impl Lower<'_> {
         modules::check_member(self.access, &class.name, name_field, &selector.at)?;
         let element = class.get().fields[field].1.clone();
         let (_, loan) = self.borrow(base, false, ops)?;
-        let receiver = self.slot(Ty::Ref(Arc::new(ty.clone()), false), &base.at)?;
+        let receiver = self.slot(Ty::Ref(Ty::arc(ty.clone()), false), &base.at)?;
         let length = self.slot(Ty::I64, &base.at)?;
         let address = self.slot(Ty::I64, &base.at)?;
         let index = self.slot(Ty::I64, &base.at)?;

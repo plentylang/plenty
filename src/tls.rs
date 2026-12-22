@@ -76,13 +76,13 @@ impl TlsOp {
     /// return a byte count.
     pub fn signature(self) -> (Vec<Ty>, Ty) {
         let handle = || Ty::ByteStorage;
-        let session = || Ty::Ref(std::sync::Arc::new(handle()), false);
+        let session = || Ty::Ref(Ty::arc(handle()), false);
         let opened = || sum::result(handle(), Ty::I64);
         let range = || vec![handle(), handle(), Ty::I64, Ty::I64];
         match self {
             Self::SystemRoots => (vec![], opened()),
             Self::SendNow => (
-                vec![session(), Ty::Ref(std::sync::Arc::new(Ty::File), false)],
+                vec![session(), Ty::Ref(Ty::arc(Ty::File), false)],
                 sum::result(Ty::I64, sum::io_error()),
             ),
             // PEM text.
@@ -93,10 +93,7 @@ impl TlsOp {
             // Construction can trap on an actor heap's allocation limit. A
             // borrowed handle avoids an abandoned retained configuration
             // temporary in the caller when recovery skips that call frame.
-            Self::Server => (
-                vec![Ty::Ref(std::sync::Arc::new(handle()), false)],
-                opened(),
-            ),
+            Self::Server => (vec![Ty::Ref(Ty::arc(handle()), false)], opened()),
             // 1 for a server builder, 0 for a client's.
             Self::Builder => (vec![Ty::I64], opened()),
             // Builder, roots, and whether clients must present a certificate.
@@ -126,7 +123,7 @@ impl TlsOp {
             // Configuration and server name.
             Self::Client => (
                 vec![
-                    Ty::Ref(std::sync::Arc::new(handle()), false),
+                    Ty::Ref(Ty::arc(handle()), false),
                     crate::frontend::text_view(),
                 ],
                 opened(),

@@ -34,7 +34,7 @@ pub fn element(class: &Nominal<ClassType>) -> Ty {
 }
 
 fn word() -> Ty {
-    Ty::Ref(Arc::new(crate::atomic::ty(Ty::U32)), false)
+    Ty::Ref(Ty::arc(crate::atomic::ty(Ty::U32)), false)
 }
 
 /// Lock and unlock address the state word, and unlock and wait the sequence
@@ -80,8 +80,8 @@ impl MutexOp {
             Self::LockNow(_) => (vec![word()], Ty::Bool),
             Self::Wait(..) => (vec![word(), word(), Ty::U64], Ty::Bool),
             Self::Exclusive(t) => (
-                vec![Ty::Ref(Arc::new(t.clone()), false)],
-                Ty::Ref(Arc::new(t.clone()), true),
+                vec![Ty::Ref(Ty::arc(t.clone()), false)],
+                Ty::Ref(Ty::arc(t.clone()), true),
             ),
             Self::IntoInner(class) => (vec![Ty::Class(class.clone())], element(class)),
         }

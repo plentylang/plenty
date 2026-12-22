@@ -168,7 +168,7 @@ pub(super) fn build_adapter(
                 let reference = lower.bcx.ins().uextend(types::I128, slot);
                 lower.stack.push((
                     reference,
-                    Ty::Ref(Arc::new(Ty::Closure(closure.clone())), closure.mutable),
+                    Ty::Ref(Ty::arc(Ty::Closure(closure.clone())), closure.mutable),
                 ));
             }
             lower.lower_closure_call(closure)?;
@@ -325,7 +325,7 @@ impl Lowerer<'_, '_> {
                 let pointer = self.actor_native("plenty_actor_resident", &[heap, size, tag])?;
                 let reference = self.bcx.ins().uextend(types::I128, pointer);
                 self.stack
-                    .push((reference, Ty::Ref(Arc::new(ty.clone()), *mutable)));
+                    .push((reference, Ty::Ref(Ty::arc(ty.clone()), *mutable)));
             }
             ThreadOp::Admit => {
                 let (resident, _) = self.pop_typed(Ty::I64)?;
@@ -347,7 +347,7 @@ impl Lowerer<'_, '_> {
                 let pointer = self.actor_native("plenty_actor_access", &[tag])?;
                 let reference = self.bcx.ins().uextend(types::I128, pointer);
                 self.stack
-                    .push((reference, Ty::Ref(Arc::new(state.clone()), true)));
+                    .push((reference, Ty::Ref(Ty::arc(state.clone()), true)));
             }
             ThreadOp::EndStageAccess => {
                 let op = self.bcx.ins().iconst(PTR_TY, 11); // END_ACCESS

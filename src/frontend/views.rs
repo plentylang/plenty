@@ -55,7 +55,7 @@ impl Lower<'_> {
         let Ty::View(element, _) = &view else {
             unreachable!()
         };
-        let expected = Ty::Ref(Arc::new(inner.clone()), mutable);
+        let expected = Ty::Ref(Ty::arc(inner.clone()), mutable);
         let owner_view = match inner {
             Ty::Str if text => text_view(),
             Ty::List(wanted) if !text && wanted == element => Ty::View(element.clone(), mutable),
@@ -152,7 +152,7 @@ impl Lower<'_> {
             Ty::List(element) | Ty::View(element, _) | Ty::Slots(element, _) => {
                 Some(Ty::View(element, mutable))
             }
-            Ty::ByteStr if !mutable => Some(Ty::View(Arc::new(Ty::U8), false)),
+            Ty::ByteStr if !mutable => Some(Ty::View(Ty::arc(Ty::U8), false)),
             ref owner
                 if let Some(class) = storage::projected_storage(owner)
                     && storage::static_keyed(owner).is_none() =>
@@ -162,13 +162,13 @@ impl Lower<'_> {
                         Some(Ty::View(element.clone(), mutable))
                     }
                     field if byte_buffers::byte_buffer(field).is_some() => {
-                        Some(Ty::View(Arc::new(Ty::U8), mutable))
+                        Some(Ty::View(Ty::arc(Ty::U8), mutable))
                     }
                     _ => None,
                 }
             }
             ref owner if byte_buffers::byte_buffer(owner).is_some() => {
-                Some(Ty::View(Arc::new(Ty::U8), mutable))
+                Some(Ty::View(Ty::arc(Ty::U8), mutable))
             }
             _ => None,
         }
@@ -305,7 +305,7 @@ impl Lower<'_> {
         ops.extend(operands);
         ops.push(Op::PushInt(Value::I64(flags)));
         ops.push(Op::Collection(CollectionOp::ViewNew(source, mutable)));
-        Ok((Ty::View(Arc::new(element), mutable), loan))
+        Ok((Ty::View(Ty::arc(element), mutable), loan))
     }
 
     /// A view bound as its loan path records it (issue #593). A non-`mut`
@@ -557,7 +557,7 @@ impl Lower<'_> {
         &mut self,
         arg: &Expr,
         coerce_str: bool,
-        element: Option<&Arc<Ty>>,
+        element: Option<&crate::op::TyArc>,
         ops: &mut Vec<Op>,
     ) -> Result<Option<Expr>> {
         let Expression::Unary(op, inner) = &ungroup(arg).kind else {
@@ -843,7 +843,7 @@ impl Lower<'_> {
         mutable: bool,
         text: bool,
         coerce_str: bool,
-        element: Option<&Arc<Ty>>,
+        element: Option<&crate::op::TyArc>,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, usize)> {
         if self.text_bytes_receiver(arg).is_some() {
@@ -925,7 +925,7 @@ impl Lower<'_> {
             // A whole string lends the same place (or full-expression temporary)
             // as a `&str` argument. Convert that loan to a byte-range view;
             // copying the string value here would retain it unnecessarily.
-            let expected = Ty::Ref(Arc::new(Ty::Str), false);
+            let expected = Ty::Ref(Ty::arc(Ty::Str), false);
             let projected = coerce_str
                 .then(|| self.project_newtype_place(arg, &expected))
                 .flatten();

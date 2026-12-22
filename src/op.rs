@@ -2,8 +2,10 @@
 //! [`check`] verifies it independently.
 
 use crate::hash::HashMap;
+pub use crate::nominal::TyArc;
 use std::error::Error;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::value::{StrId, Value};
@@ -49,20 +51,20 @@ pub enum Ty {
     /// A compile-time kind with no values; legal only as a dimension argument.
     Dimension(Arc<crate::dimension::Dimension>),
     /// Affine token for a frontend-local fused plan; its state lives in local slots.
-    Iter(Arc<Ty>, usize),
+    Iter(TyArc, usize),
     /// Lexical join token: only direct `.join()` consumes a source task.
     Task(Arc<crate::threading::Task>),
     /// Shared channel core, with affine sender (true) or receiver (false) handles.
-    Channel(Arc<Ty>, bool),
+    Channel(TyArc, bool),
     CancellationToken,
     /// `std.atomic.Atomic[T]`: an inline integer or bool slot accessed only
     /// through atomic instructions.
-    Atomic(Arc<Ty>),
+    Atomic(TyArc),
     Executor,
     /// A transferable, nonblocking submission handle to a pool: it keeps the
     /// pool's queue alive but never owns, shuts down, or waits for the pool.
     Submitter,
-    Future(Arc<Ty>),
+    Future(TyArc),
     Closure(Arc<crate::closure::ClosureType>),
     Callable(Arc<CallableSig>),
     /// An explicitly allocated, owned callback environment with structural
@@ -101,9 +103,9 @@ pub enum Ty {
     /// thread contract is fixed by the one declaration of the name.
     ForeignPtr(Arc<str>, crate::foreign::Threads),
     Bool,
-    List(Arc<Ty>),
+    List(TyArc),
     /// Fixed-length, owner-local homogeneous storage (B83).
-    Array(Arc<Ty>, usize),
+    Array(TyArc, usize),
     /// `__Slots[T, N]`, the std-only store behind the static collections
     /// (B13): a live count in a 16-byte header, then `N` rows laid out as a
     /// list's rows, so a view of the live prefix is an ordinary `&[T]`.
@@ -111,38 +113,38 @@ pub enum Ty {
     /// word (its payload bytes are stale), so every walk visits only live
     /// rows. A place of this type borrows as a view. See
     /// book/src/design/toolchain/02-architecture/values.md.
-    Slots(Arc<Ty>, usize),
+    Slots(TyArc, usize),
     /// Dense native-width columns for a primitive-field class.
-    Clist(Arc<Ty>),
-    Set(Arc<Ty>),
+    Clist(TyArc),
+    Set(TyArc),
     /// Local-only shared dictionary-key projection. The owner carries its
     /// complete row descriptor; the view never owns or retains that owner.
-    KeyView(Arc<Ty>),
+    KeyView(TyArc),
     /// Shared local dictionary projection; true selects values, false selects pairs.
-    DictView(Arc<Ty>, bool),
+    DictView(TyArc, bool),
     /// `&[T]` (false) or `&mut [T]` (true): a borrowed run of contiguous
     /// list or byte rows, made by `&xs[a:b]`. Its value is the first row's
     /// address and the row count; the frontend keeps the owner's loan live
     /// for as long as the view is used. Returns follow the first-reference
     /// origin rule; storage remains restricted (backlog B11). See
     /// book/src/design/language/04-expressions/slices.md.
-    View(Arc<Ty>, bool),
+    View(TyArc, bool),
     /// The element marker of `&strview`, `View(Text, false)`: a borrowed run
     /// of UTF-8 bytes inside a `str` (issue #595). It appears only inside a
     /// view; its value is the first byte's address and the byte count.
     Text,
-    Dict(Arc<Ty>, Arc<Ty>),
+    Dict(TyArc, TyArc),
     /// One owned heap value; recursive types reach themselves through boxes.
-    Box(Arc<Ty>),
+    Box(TyArc),
     /// `Shared[T]`: one atomically counted heap value with several affine
     /// owners. It reuses the box layout and gives only shared access; see
     /// book/src/design/facilities/01-builtins/shared.md.
-    Shared(Arc<Ty>),
-    Range(Arc<Ty>),
+    Shared(TyArc),
+    Range(TyArc),
     Enum(crate::nominal::Nominal<crate::sum::EnumType>),
     Class(crate::nominal::Nominal<crate::record::ClassType>),
     Generator(Arc<crate::generator::GeneratorType>),
-    Ref(Arc<Ty>, bool),
+    Ref(TyArc, bool),
 }
 
 /// Why a type cannot enter heap storage; see `Ty::storage_barrier`.
@@ -1179,7 +1181,7 @@ impl BoxedMode {
         match self {
             Self::Once => Ty::BoxedCallable(signature.clone(), self),
             _ => Ty::Ref(
-                Arc::new(source.clone()),
+                Ty::arc(source.clone()),
                 matches!(source, Ty::Closure(t) if t.mutable),
             ),
         }
@@ -1187,12 +1189,57 @@ impl BoxedMode {
 }
 
 /// Structural signature of a capture-free Plenty function value.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// `has_weak` is cached at construction; callers must only mutate `inputs` or
+/// `output` on already-promoted values using strong `Ty`s.
 pub struct CallableSig {
     pub inputs: Vec<Ty>,
     pub output: Option<Ty>,
+    has_weak: bool,
+}
+impl Clone for CallableSig {
+    fn clone(&self) -> Self {
+        Self {
+            inputs: self.inputs.clone(),
+            output: self.output.clone(),
+            // Cloning promotes every weak edge in inputs and output.
+            has_weak: false,
+        }
+    }
+}
+impl fmt::Debug for CallableSig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CallableSig")
+            .field("inputs", &self.inputs)
+            .field("output", &self.output)
+            .finish()
+    }
+}
+impl PartialEq for CallableSig {
+    fn eq(&self, other: &Self) -> bool {
+        self.inputs == other.inputs && self.output == other.output
+    }
+}
+impl Eq for CallableSig {}
+impl Hash for CallableSig {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.inputs.hash(state);
+        self.output.hash(state);
+    }
 }
 impl CallableSig {
+    pub fn new(inputs: Vec<Ty>, output: Option<Ty>) -> Self {
+        let has_weak = inputs.iter().any(Ty::has_weak) || output.as_ref().is_some_and(Ty::has_weak);
+        Self {
+            inputs,
+            output,
+            has_weak,
+        }
+    }
+    #[inline]
+    pub(crate) fn has_weak(&self) -> bool {
+        self.has_weak
+    }
     fn identity_name(&self) -> String {
         format!(
             "Callable[[{}], {}]",
@@ -1208,10 +1255,10 @@ impl CallableSig {
         )
     }
     pub fn from_function(sig: &FnSig) -> Self {
-        Self {
-            inputs: sig.inputs.iter().map(|(_, ty)| ty.clone()).collect(),
-            output: sig.outputs.first().cloned(),
-        }
+        Self::new(
+            sig.inputs.iter().map(|(_, ty)| ty.clone()).collect(),
+            sig.outputs.first().cloned(),
+        )
     }
     pub fn function(&self) -> FnSig {
         FnSig {
@@ -1471,7 +1518,7 @@ pub enum Op {
         ty: Ty,
     },
     PushUnit,
-    PipelineToken(Arc<Ty>, usize),
+    PipelineToken(TyArc, usize),
     FloatNeg,
     /// Push a string literal — already stored in the heap — onto the stack.
     PushStr(StrId),
@@ -1873,6 +1920,9 @@ def main() -> ():
     /// payload that would raise this bound.
     #[test]
     fn operations_stay_small() {
+        assert!(std::mem::size_of::<crate::nominal::Nominal<crate::record::ClassType>>() <= 8);
+        assert!(std::mem::size_of::<crate::nominal::Nominal<crate::sum::EnumType>>() <= 8);
+        assert!(std::mem::size_of::<Ty>() <= 24);
         assert!(std::mem::size_of::<Op>() <= 96);
     }
 }

@@ -337,7 +337,7 @@ impl Lower<'_> {
             && matches!(op, "==" | "!=")
             && list_display(right).is_none()
         {
-            self.observe_expected(right, Some(Ty::Set(Arc::new(a.element().unwrap()))), rhs)
+            self.observe_expected(right, Some(Ty::Set(Ty::arc(a.element().unwrap()))), rhs)
         } else {
             self.observe(right, rhs)
         }
@@ -584,7 +584,7 @@ impl Lower<'_> {
                     && !self.sigs.contains_key(name)
                     && !self.generics.templates.contains_key(name) =>
             {
-                Some(Ty::Range(Arc::new(self.range_element_type(args))))
+                Some(Ty::Range(Ty::arc(self.range_element_type(args))))
             }
             Expression::Text(_) => Some(Ty::Str),
             Expression::Bytes(_) => Some(Ty::ByteStr),
@@ -1218,7 +1218,7 @@ impl Lower<'_> {
             self.expression_temps.push(owner);
             loan = Some(self.new_loan(owner, false, None, ops));
             ops.push(Op::BorrowLocal(owner, false));
-            ty = Ty::Ref(Arc::new(ty), false);
+            ty = Ty::Ref(Ty::arc(ty), false);
         }
         let slot = self.slot(ty.clone(), &e.at)?;
         // An inferred generic result can be an integer. Retrying dispatch

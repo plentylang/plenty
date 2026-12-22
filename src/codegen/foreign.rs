@@ -141,7 +141,7 @@ impl Lowerer<'_, '_> {
                     let reference = self.module.declare_func_in_func(id, self.bcx.func);
                     args.push(self.bcx.ins().func_addr(PTR_TY, reference));
                 }
-                let descriptor = Ty::Box(Arc::new(provider.state.clone()));
+                let descriptor = Ty::Box(Ty::arc(provider.state.clone()));
                 let value = self.collection_call(
                     crate::collection_opcodes::ALLOCATOR_REGISTER,
                     &args,

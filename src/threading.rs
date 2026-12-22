@@ -71,7 +71,7 @@ pub struct ActorBindings {
 /// is supplied by the current dispatch and checked against its type tag.
 pub(crate) fn stage_witness(state: &Ty) -> Ty {
     Ty::Ref(
-        Arc::new(crate::sum::option(Ty::Box(Arc::new(state.clone())))),
+        Ty::arc(crate::sum::option(Ty::Box(Ty::arc(state.clone())))),
         true,
     )
 }

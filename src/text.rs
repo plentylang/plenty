@@ -24,7 +24,7 @@ impl TextOp {
     }
 
     pub fn signature(self) -> (Vec<Ty>, Ty) {
-        let shared = |ty| Ty::Ref(Arc::new(ty), false);
+        let shared = |ty| Ty::Ref(Ty::arc(ty), false);
         match self {
             // Whether both texts are ASCII and equal ignoring ASCII case.
             Self::AsciiEqualFolded => (vec![Ty::Str, Ty::Str], Ty::Bool),
@@ -124,7 +124,7 @@ impl TextViewOp {
     }
 
     pub fn signature(&self) -> (Vec<Ty>, Ty) {
-        let view = Ty::View(Arc::new(Ty::Text), false);
+        let view = Ty::View(Ty::arc(Ty::Text), false);
         let operand = |text: bool| if text { Ty::Str } else { view.clone() };
         match self {
             Self::Apply(operation) => {
@@ -138,7 +138,7 @@ impl TextViewOp {
                 )
             }
             Self::OfStr => (
-                vec![Ty::Ref(Arc::new(Ty::Str), false), Ty::I64, Ty::I64, Ty::I64],
+                vec![Ty::Ref(Ty::arc(Ty::Str), false), Ty::I64, Ty::I64, Ty::I64],
                 view,
             ),
             Self::Subview => (vec![view.clone(), Ty::I64, Ty::I64, Ty::I64], view),
@@ -200,7 +200,7 @@ mod tests {
         let operations = [
             CollectionOp::TextTryConcat,
             CollectionOp::TextTryJoin(Ty::Str),
-            CollectionOp::TextTryJoin(Ty::List(Arc::new(Ty::Str))),
+            CollectionOp::TextTryJoin(Ty::List(Ty::arc(Ty::Str))),
             CollectionOp::TextTrySplit,
             CollectionOp::TextGet,
             CollectionOp::TextTryReplace,

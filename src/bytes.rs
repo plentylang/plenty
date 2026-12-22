@@ -2,7 +2,6 @@
 //! error policy, and the public API live in `std.bytes`; the runtime repeats
 //! each bound check and stops the process if a caller skipped one.
 use crate::{op::Ty, sum};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BytesOp {
@@ -106,8 +105,8 @@ impl BytesOp {
         // Read-only byte operands are `&[u8]` views: one address and length
         // for a buffer, a literal or part of either (B90).
         let view = byte_view;
-        let storage_ref = |mutable| Ty::Ref(Arc::new(Ty::ByteStorage), mutable);
-        let list = || Ty::List(Arc::new(Ty::U8));
+        let storage_ref = |mutable| Ty::Ref(Ty::arc(Ty::ByteStorage), mutable);
+        let list = || Ty::List(Ty::arc(Ty::U8));
         let (inputs, output) = match self {
             Self::Len | Self::Capacity => return (vec![storage()], Ty::I64),
             Self::Get => return (vec![storage(), Ty::I64], Ty::U8),
@@ -212,5 +211,5 @@ impl BytesOp {
 /// The type of a read-only byte operand: a shared `&[u8]` view, passed to the
 /// runtime as its address and length.
 pub fn byte_view() -> Ty {
-    Ty::View(Arc::new(Ty::U8), false)
+    Ty::View(Ty::arc(Ty::U8), false)
 }

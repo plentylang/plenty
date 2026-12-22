@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn result_plan_records_capacity_alignment_offsets_and_every_native_component() {
-        let range = Ty::Range(Arc::new(Ty::I64));
+        let range = Ty::Range(Ty::arc(Ty::I64));
         let caller = sig(vec![], vec![Ty::I8, range.clone(), Ty::F64, range.clone()]);
         let callee = sig(vec![Ty::I64; 20], caller.outputs.clone());
         let plan = classify(&caller, &callee).unwrap();
@@ -377,10 +377,10 @@ mod tests {
 
     #[test]
     fn external_reference_layout_is_independent_of_owned_referent_layout() {
-        let range = Ty::Range(Arc::new(Ty::I64));
+        let range = Ty::Range(Ty::arc(Ty::I64));
         let caller = sig(vec![], vec![Ty::I64]);
         let borrowed = sig(
-            vec![Ty::Ref(Arc::new(range.clone()), false)],
+            vec![Ty::Ref(Ty::arc(range.clone()), false)],
             caller.outputs.clone(),
         );
         assert_eq!(

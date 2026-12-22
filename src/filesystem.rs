@@ -1,6 +1,5 @@
 //! Narrow native primitives; public path/metadata/walking policy lives in std.
 use crate::{op::Ty, sum};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FsOp {
@@ -104,7 +103,7 @@ impl FsOp {
     }
 
     pub fn signature(self) -> (Vec<Ty>, Ty) {
-        let bytes = || Ty::List(Arc::new(Ty::U8));
+        let bytes = || Ty::List(Ty::arc(Ty::U8));
         let (inputs, output) = match self {
             Self::MakeDirPath | Self::CreateWindowsDirs => (vec![bytes(), Ty::U32], Ty::Unit),
             Self::CheckDirPath => (vec![bytes()], Ty::Unit),
@@ -124,7 +123,7 @@ impl FsOp {
             Self::Symlink => (vec![bytes(), bytes()], Ty::Unit),
             Self::Join => (vec![bytes(), bytes()], bytes()),
             Self::Lexical => (vec![bytes(), Ty::U8], sum::option(bytes())),
-            Self::Components => (vec![bytes()], Ty::List(Arc::new(bytes()))),
+            Self::Components => (vec![bytes()], Ty::List(Ty::arc(bytes()))),
             Self::Display => (vec![bytes()], Ty::Str),
             Self::Root => (vec![bytes()], Ty::File),
             Self::Child | Self::ReadFile | Self::MakeTemporaryDir => {

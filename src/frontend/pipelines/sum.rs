@@ -80,7 +80,7 @@ impl Lower<'_> {
         let Some(item) = explicit else {
             return self.pipeline_source(source, ops);
         };
-        let list = Ty::List(Arc::new(item.clone()));
+        let list = Ty::List(Ty::arc(item.clone()));
         if list_display(value).is_none() {
             if self.place_type(value).is_some()
                 || self.is_pipeline(value)

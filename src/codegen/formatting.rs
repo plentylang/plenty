@@ -109,7 +109,7 @@ pub(super) fn build_adapter(
     let reference = lower.bcx.ins().uextend(types::I128, params[0]);
     lower
         .stack
-        .push((reference, Ty::Ref(Arc::new(hook.ty.clone()), false)));
+        .push((reference, Ty::Ref(Ty::arc(hook.ty.clone()), false)));
     if hook.mode == HookMode::SelectedDebug {
         let allocator = lower.bcx.ins().uextend(types::I128, params[2]);
         lower

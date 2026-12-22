@@ -425,16 +425,16 @@ mod tests {
     use std::sync::OnceLock;
 
     fn list(t: &Ty) -> Ty {
-        Ty::List(Arc::new(t.clone()))
+        Ty::List(Ty::arc(t.clone()))
     }
     fn set(t: &Ty) -> Ty {
-        Ty::Set(Arc::new(t.clone()))
+        Ty::Set(Ty::arc(t.clone()))
     }
     fn boxed(t: &Ty) -> Ty {
-        Ty::Box(Arc::new(t.clone()))
+        Ty::Box(Ty::arc(t.clone()))
     }
     fn dict(k: &Ty, v: &Ty) -> Ty {
-        Ty::Dict(Arc::new(k.clone()), Arc::new(v.clone()))
+        Ty::Dict(Ty::arc(k.clone()), Ty::arc(v.clone()))
     }
     fn class(name: &str, fields: Vec<Ty>, destructor: bool) -> ClassType {
         ClassType {
@@ -482,10 +482,7 @@ mod tests {
     }
 
     fn leaves() -> Vec<Ty> {
-        let signature = crate::op::CallableSig {
-            inputs: vec![Ty::I64],
-            output: Some(Ty::Bool),
-        };
+        let signature = crate::op::CallableSig::new(vec![Ty::I64], Some(Ty::Bool));
         let closure = crate::closure::ClosureType::new(
             "environment".into(),
             None,
@@ -506,10 +503,10 @@ mod tests {
             Ty::Submitter,
             Ty::CancellationToken,
             Ty::ForeignPtr("handle".into(), crate::foreign::Threads::None),
-            Ty::Range(Arc::new(Ty::I64)),
-            Ty::Ref(Arc::new(Ty::I64), false),
-            Ty::Channel(Arc::new(Ty::I64), true),
-            Ty::Future(Arc::new(Ty::I64)),
+            Ty::Range(Ty::arc(Ty::I64)),
+            Ty::Ref(Ty::arc(Ty::I64), false),
+            Ty::Channel(Ty::arc(Ty::I64), true),
+            Ty::Future(Ty::arc(Ty::I64)),
             Ty::Callable(Arc::new(signature.clone())),
             Ty::BoxedCallable(Arc::new(signature), crate::op::BoxedMode::Shared),
             Ty::Closure(Arc::new(closure)),

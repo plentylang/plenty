@@ -800,15 +800,15 @@ mod tests {
     use crate::op::{BoxedMode, FnSig};
 
     fn signature(inputs: Vec<Ty>, output: Option<Ty>) -> Arc<CallableSig> {
-        Arc::new(CallableSig { inputs, output })
+        Arc::new(CallableSig::new(inputs, output))
     }
 
     #[test]
     fn callable_shutdown_capabilities_include_inputs_and_results() {
         for ty in [
             Ty::Executor,
-            Ty::Ref(Arc::new(Ty::Executor), false),
-            Ty::List(Arc::new(Ty::Channel(Arc::new(Ty::I64), true))),
+            Ty::Ref(Ty::arc(Ty::Executor), false),
+            Ty::List(Ty::arc(Ty::Channel(Ty::arc(Ty::I64), true))),
             Ty::BoxedCallable(signature(vec![], None), BoxedMode::Shared),
             Ty::ForeignPtr("Opaque".into(), crate::foreign::Threads::None),
         ] {
@@ -818,7 +818,7 @@ mod tests {
         for ty in [
             Ty::I64,
             Ty::Submitter,
-            Ty::Ref(Arc::new(Ty::List(Arc::new(Ty::Str))), false),
+            Ty::Ref(Ty::arc(Ty::List(Ty::arc(Ty::Str))), false),
         ] {
             assert!(!callable_may_shut_down(&signature(vec![ty.clone()], None)));
             assert!(!callable_may_shut_down(&signature(vec![], Some(ty))));
@@ -1087,10 +1087,7 @@ mod tests {
                 "unresolved closure call",
             ),
             (
-                Op::CallIndirect(signature(
-                    vec![Ty::Ref(Arc::new(Ty::Executor), false)],
-                    None,
-                )),
+                Op::CallIndirect(signature(vec![Ty::Ref(Ty::arc(Ty::Executor), false)], None)),
                 "indirect Callable call",
             ),
             (

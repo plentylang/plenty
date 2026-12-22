@@ -6,7 +6,7 @@ pub(super) fn factory_result(name: &str) -> Type {
     Some(match name {
         "to_str" | "concat" | "repeat" | "replace" | "removeprefix" | "removesuffix" | "lower"
         | "upper" | "strip" | "lstrip" | "rstrip" | "slice" | "join" => Ty::Str,
-        "split" | "splitlines" => Ty::List(Arc::new(Ty::Str)),
+        "split" | "splitlines" => Ty::List(Ty::arc(Ty::Str)),
         _ => return None,
     })
 }

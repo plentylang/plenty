@@ -1892,7 +1892,7 @@ impl Lower<'_> {
             .clone();
         function.name = callee.into();
         function.inputs[0].1 =
-            generics::type_ref(&Ty::Ref(Arc::new(ty.clone()), false), &protocol.at);
+            generics::type_ref(&Ty::Ref(Ty::arc(ty.clone()), false), &protocol.at);
         let name = |name: &str| Expr {
             at: protocol.at.clone(),
             kind: Expression::Name(name.into()),

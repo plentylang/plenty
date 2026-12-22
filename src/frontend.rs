@@ -259,13 +259,13 @@ impl TypeRef {
                 self.at
                     .error("use Callable[[parameter types], return type]")
             })?;
-            let signature = crate::op::CallableSig {
-                inputs: inputs
+            let signature = crate::op::CallableSig::new(
+                inputs
                     .iter()
                     .map(|t| Ok(t.resolve(aliases)?.unwrap_or(Ty::Unit)))
                     .collect::<Result<_>>()?,
-                output: output.resolve(aliases)?,
-            };
+                output.resolve(aliases)?,
+            );
             callables::validate(&signature, &self.at)?;
             let boxed = crate::op::BoxedMode::from_name(name);
             if boxed.is_some() && signature.output.as_ref().is_some_and(Ty::carries_loan) {
@@ -306,7 +306,7 @@ impl TypeRef {
                 self.at
                     .error("a static collection's capacity must be nonnegative")
             })?;
-            let index = Ty::Array(Arc::new(Ty::U32), buckets(capacity));
+            let index = Ty::Array(Ty::arc(Ty::U32), buckets(capacity));
             aliases.check_array_layout(&index, &self.at)?;
             return Ok(Some(index));
         }
@@ -332,13 +332,13 @@ impl TypeRef {
                     self.at
                         .error("a static collection's capacity must be nonnegative")
                 })?;
-                let slots = Ty::Slots(Arc::new(element.clone()), capacity);
+                let slots = Ty::Slots(Ty::arc(element.clone()), capacity);
                 aliases.check_array_layout(&slots, &self.at)?;
                 return Ok(Some(slots));
             }
             let count = usize::try_from(count.value)
                 .map_err(|_| self.at.error("array length must be nonnegative"))?;
-            let array = Ty::Array(Arc::new(element.clone()), count);
+            let array = Ty::Array(Ty::arc(element.clone()), count);
             aliases.check_array_layout(&array, &self.at)?;
             return Ok(Some(array));
         }
@@ -371,7 +371,7 @@ impl TypeRef {
             if !ty.is_int() {
                 return Err(self.at.error("range requires an integer type"));
             }
-            return Ok(Some(Ty::Range(Arc::new(ty))));
+            return Ok(Some(Ty::Range(Ty::arc(ty))));
         }
         if matches!(name.as_str(), VIEW_TYPE | MUT_VIEW_TYPE) {
             let element = self.args[0].resolve(aliases)?.unwrap_or(Ty::Unit);
@@ -400,7 +400,7 @@ impl TypeRef {
                     "a slice view is already a borrow; write `&[T]` or `&mut [T]` without another `&`",
                 ));
             }
-            return Ok(Some(Ty::Ref(Arc::new(inner), name == "&mut")));
+            return Ok(Some(Ty::Ref(Ty::arc(inner), name == "&mut")));
         }
         if name == crate::atomic::ATOMIC {
             let [element] = self.args.as_slice() else {
@@ -417,7 +417,7 @@ impl TypeRef {
                 return Err(self.at.error("Iter requires one item type"));
             };
             let element = element.resolve(aliases)?.unwrap_or(Ty::Unit);
-            return Ok(Some(Ty::Iter(Arc::new(element), usize::MAX)));
+            return Ok(Some(Ty::Iter(Ty::arc(element), usize::MAX)));
         }
         if name == "Generator" {
             if self.args.len() != 1 {
@@ -456,7 +456,7 @@ impl TypeRef {
             if let Some(barrier) = content.storage_barrier() {
                 return Err(self.at.error(barrier.message("a box")));
             }
-            return Ok(Some(Ty::Box(Arc::new(content))));
+            return Ok(Some(Ty::Box(Ty::arc(content))));
         }
         if name == "Shared" {
             if self.args.len() != 1 {
@@ -466,7 +466,7 @@ impl TypeRef {
             if let Some(barrier) = content.storage_barrier() {
                 return Err(self.at.error(barrier.message("a shared owner")));
             }
-            return Ok(Some(Ty::Shared(Arc::new(content))));
+            return Ok(Some(Ty::Shared(Ty::arc(content))));
         }
         if name == "Future" {
             if self.args.len() != 1 {
@@ -478,7 +478,7 @@ impl TypeRef {
                     .at
                     .error("future results require a concrete wholly owned type"));
             }
-            return Ok(Some(Ty::Future(Arc::new(output))));
+            return Ok(Some(Ty::Future(Ty::arc(output))));
         }
         if matches!(name.as_str(), "Sender" | "Receiver") {
             if self.args.len() != 1 {
@@ -489,7 +489,7 @@ impl TypeRef {
             if !message.heap_storable() {
                 return Err(self.at.error("channel messages require a concrete wholly owned type without references or generator frames"));
             }
-            return Ok(Some(Ty::Channel(Arc::new(message), name == "Sender")));
+            return Ok(Some(Ty::Channel(Ty::arc(message), name == "Sender")));
         }
         // The constructor's arity fixes how many type arguments the name takes.
         enum SumCtor {
@@ -590,7 +590,7 @@ impl TypeRef {
                     .at
                     .error(key.key_type_error("KeyView requires a hashable key type")));
             }
-            return Ok(Some(Ty::KeyView(Arc::new(key))));
+            return Ok(Some(Ty::KeyView(Ty::arc(key))));
         }
         if matches!(name.as_str(), "list" | "dict" | "set") {
             let count = if name == "dict" { 2 } else { 1 };
@@ -608,14 +608,14 @@ impl TypeRef {
                 return Err(self.at.error(barrier.message("collections")));
             }
             return Ok(Some(match name.as_str() {
-                "list" => Ty::List(Arc::new(args[0].clone())),
+                "list" => Ty::List(Ty::arc(args[0].clone())),
                 "set" => {
                     if !args[0].hashable() {
                         return Err(self
                             .at
                             .error(args[0].key_type_error("set elements must satisfy KeyType")));
                     }
-                    Ty::Set(Arc::new(args[0].clone()))
+                    Ty::Set(Ty::arc(args[0].clone()))
                 }
                 _ => {
                     if !args[0].hashable() {
@@ -623,7 +623,7 @@ impl TypeRef {
                             args[0].key_type_error("dictionary keys must satisfy KeyType"),
                         ));
                     }
-                    Ty::Dict(Arc::new(args[0].clone()), Arc::new(args[1].clone()))
+                    Ty::Dict(Ty::arc(args[0].clone()), Ty::arc(args[1].clone()))
                 }
             }));
         }
@@ -656,7 +656,7 @@ fn named_type(name: &str) -> Type {
         "FsMetadata" => Ty::FsMetadata,
         "ByteStorage" => Ty::ByteStorage,
         "__sqlite_handle" => Ty::SqliteHandle,
-        "range" => Ty::Range(Arc::new(Ty::I64)),
+        "range" => Ty::Range(Ty::arc(Ty::I64)),
         "AllocError" => crate::sum::alloc_error(),
         "ParseError" => crate::sum::parse_error(),
         "RangeError" => crate::sum::range_error(),
@@ -3757,7 +3757,7 @@ impl Lower<'_> {
                 ops.push(Op::StoreLocal(slot));
                 let loan = self.new_loan(slot, true, None, ops);
                 ops.push(Op::BorrowLocal(slot, true));
-                return Ok((Ty::Ref(Arc::new(ty), true), loan));
+                return Ok((Ty::Ref(Ty::arc(ty), true), loan));
             }
             self.borrow(base, true, ops)
         } else {
@@ -5151,7 +5151,7 @@ pub(crate) const SUBSTR: &str = "substr";
 
 /// `&strview`: a shared view of a run of a string's scalars.
 pub(crate) fn text_view() -> Ty {
-    Ty::View(Arc::new(Ty::Text), false)
+    Ty::View(Ty::arc(Ty::Text), false)
 }
 
 pub(crate) const VIEW_TYPE: &str = "&[]";
@@ -5190,7 +5190,7 @@ fn view_type(element: Ty, mutable: bool, at: &Token) -> Result<Ty> {
             "a slice view's elements are list elements, and {element} cannot be stored in a list"
         )));
     }
-    Ok(Ty::View(Arc::new(element), mutable))
+    Ok(Ty::View(Ty::arc(element), mutable))
 }
 
 /// `&xs[a:b]?` would propagate an error that a view cannot produce.

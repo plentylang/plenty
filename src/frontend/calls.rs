@@ -148,7 +148,7 @@ impl Lower<'_> {
         {
             self.project_loan(loan, 0, ops);
             ops.push(Op::Class(crate::record::ClassOp::FieldRef(class, 0, false)));
-            return Ty::Ref(Arc::new(target.clone()), false);
+            return Ty::Ref(Ty::arc(target.clone()), false);
         }
         ty
     }

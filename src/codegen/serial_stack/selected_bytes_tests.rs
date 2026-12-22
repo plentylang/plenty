@@ -133,8 +133,8 @@ fn reference_operations_distinguish_owned_temporaries_from_loans() {
     let lists = SelectedLists::default();
     let functions = HashMap::default();
     let targets = HashMap::default();
-    let owned = crate::sum::option(Ty::Box(Arc::new(Ty::ByteStorage)));
-    let loan = crate::sum::option(Ty::Ref(Arc::new(Ty::ByteStorage), true));
+    let owned = crate::sum::option(Ty::Box(Ty::arc(Ty::ByteStorage)));
+    let loan = crate::sum::option(Ty::Ref(Ty::arc(Ty::ByteStorage), true));
     for operation in [Op::ReadRef, Op::ReplaceRef, Op::WriteRef] {
         for (mixed, ty, unknown) in [
             (true, &owned, true),
@@ -244,7 +244,7 @@ fn selected_text_reads_lend_but_replacement_can_release() {
     ]);
     graph.release(&Ty::ByteStorage);
     assert!(graph.unbounded.is_none());
-    let nested = crate::sum::option(Ty::Box(Arc::new(Ty::Str)));
+    let nested = crate::sum::option(Ty::Box(Ty::arc(Ty::Str)));
     graph.body(&[Op::WriteRef(nested.clone())]);
     assert!(graph.unbounded.is_some());
     let mut graph = Graph::new(&functions, &[], &targets, effects, &lists);

@@ -1027,7 +1027,7 @@ impl TypeAliases {
                 super::clists::check_row(&row, at)?;
             }
         }
-        Ok(Ty::Clist(Arc::new(row)))
+        Ok(Ty::Clist(Ty::arc(row)))
     }
 
     fn resolve_enum(&self, declaration: &enums::EnumDecl) -> Result<Ty> {

@@ -276,7 +276,7 @@ impl Lower<'_> {
             }
         };
         let (element, borrowed) = match &kind {
-            Source::List(element, true) => (Ty::Ref(Arc::new(element.clone()), false), true),
+            Source::List(element, true) => (Ty::Ref(Ty::arc(element.clone()), false), true),
             Source::List(element, false) => (element.clone(), false),
             Source::Range => (Ty::I64, false),
         };
@@ -543,14 +543,14 @@ impl Lower<'_> {
                 };
             }
             (
-                crate::sum::tuple(vec![Ty::I64, Ty::List(Arc::new(element))]),
+                crate::sum::tuple(vec![Ty::I64, Ty::List(Ty::arc(element))]),
                 vec![rows.to_owned()],
                 items,
             )
         } else if range_parts.is_some() {
             let items = "__plenty_par_items";
             (
-                crate::sum::tuple(vec![Ty::I64, Ty::Range(Arc::new(Ty::I64))]),
+                crate::sum::tuple(vec![Ty::I64, Ty::Range(Ty::arc(Ty::I64))]),
                 vec![items.to_string()],
                 name_expr(&at, items),
             )
@@ -722,7 +722,7 @@ impl Lower<'_> {
             "merge" | "merge_unordered" | "collect" => {
                 chain = method(&at, chain, "collect", vec![]);
                 (
-                    crate::sum::result(Ty::List(Arc::new(item.clone())), crate::sum::alloc_error()),
+                    crate::sum::result(Ty::List(Ty::arc(item.clone())), crate::sum::alloc_error()),
                     "collect",
                 )
             }
@@ -739,7 +739,7 @@ impl Lower<'_> {
                 ]);
                 chain = method(&at, chain, "try_collect", vec![]);
                 (
-                    crate::sum::result(Ty::List(Arc::new(value)), error),
+                    crate::sum::result(Ty::List(Ty::arc(value)), error),
                     "try_collect",
                 )
             }
@@ -779,7 +779,7 @@ impl Lower<'_> {
                             at: at.clone(),
                             inputs: vec![(
                                 number.into(),
-                                typed(Ty::Ref(Arc::new(item.clone()), false)),
+                                typed(Ty::Ref(Ty::arc(item.clone()), false)),
                             )],
                             defaults: vec![],
                             input_at: Vec::new(),
@@ -807,7 +807,7 @@ impl Lower<'_> {
                     chain = method(&at, chain, "collect", vec![]);
                     (
                         crate::sum::result(
-                            Ty::List(Arc::new(item.clone())),
+                            Ty::List(Ty::arc(item.clone())),
                             crate::sum::alloc_error(),
                         ),
                         "integer_sum",

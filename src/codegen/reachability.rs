@@ -180,10 +180,7 @@ mod tests {
 
     #[test]
     fn follows_indirect_callbacks_and_adapter_calls_inside_control_flow() {
-        let signature = Arc::new(CallableSig {
-            inputs: vec![],
-            output: None,
-        });
+        let signature = Arc::new(CallableSig::new(vec![], None));
         let job = Arc::new(crate::executor::Job {
             adapter: "executor_adapter".into(),
             worker: "std.job".into(),
@@ -430,10 +427,7 @@ def main() -> Result[(), IoError | std.fs.FsError | std.text.TextError]:
 
     #[test]
     fn executable_roots_keep_callbacks_droppers_and_concrete_generators() {
-        let signature = Arc::new(CallableSig {
-            inputs: vec![],
-            output: None,
-        });
+        let signature = Arc::new(CallableSig::new(vec![], None));
         let mut root = definition(
             "main",
             false,

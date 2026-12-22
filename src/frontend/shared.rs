@@ -27,7 +27,7 @@ pub(super) fn content(base: &Expr) -> Expr {
     reason = "nominal identities exclude definition cells"
 )]
 fn rejection(content: &Ty) -> Option<String> {
-    let shared = Ty::Shared(Arc::new(content.clone()));
+    let shared = Ty::Shared(Ty::arc(content.clone()));
     // The mutex class's qualified name is internal; source spells `Mutex[T]`.
     let shown = |ty: &Ty| ty.to_string().replace("std.sync.Mutex[", "Mutex[");
     // A type is visited at most twice: before and after a mutable edge.

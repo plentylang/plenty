@@ -31,12 +31,12 @@ fn program(state: Ty, allocation: Vec<Op>, release: Vec<Op>) -> Vec<Op> {
     vec![
         function(
             "allocate",
-            Some(Ty::Ref(Arc::new(state.clone()), true)),
+            Some(Ty::Ref(Ty::arc(state.clone()), true)),
             allocation,
         ),
         function(
             "release",
-            Some(Ty::Ref(Arc::new(state.clone()), true)),
+            Some(Ty::Ref(Ty::arc(state.clone()), true)),
             release,
         ),
         marker(state),
@@ -106,8 +106,8 @@ fn callbacks_are_required_and_mutably_borrow_exact_state() {
     for bad in [
         None,
         Some(Ty::I64),
-        Some(Ty::Ref(Arc::new(Ty::I64), false)),
-        Some(Ty::Ref(Arc::new(Ty::U64), true)),
+        Some(Ty::Ref(Ty::arc(Ty::I64), false)),
+        Some(Ty::Ref(Ty::arc(Ty::U64), true)),
     ] {
         ops[0] = function("allocate", bad, vec![]);
         denied(&ops, "must take `&mut i64`");
@@ -117,8 +117,8 @@ fn callbacks_are_required_and_mutably_borrow_exact_state() {
 #[test]
 fn state_rejects_borrowed_hidden_channel_and_uncertified_pointer_fields() {
     for state in [
-        Ty::Ref(Arc::new(Ty::I64), false),
-        owner(Ty::Channel(Arc::new(Ty::I64), true), false),
+        Ty::Ref(Ty::arc(Ty::I64), false),
+        owner(Ty::Channel(Ty::arc(Ty::I64), true), false),
     ] {
         denied(&program(state, vec![], vec![]), "cannot retain");
     }
@@ -138,7 +138,7 @@ fn movable_state_requires_an_affine_owner_but_not_sync() {
     let mut ops = program(state.clone(), vec![], vec![]);
     ops.push(function(
         "destroy",
-        Some(Ty::Ref(Arc::new(state), true)),
+        Some(Ty::Ref(Ty::arc(state), true)),
         vec![],
     ));
     check(&ops).unwrap();
@@ -158,7 +158,7 @@ fn state_destructors_and_transitive_callback_helpers_are_checked() {
     let mut ops = program(state.clone(), vec![], vec![]);
     ops.push(function(
         "destroy",
-        Some(Ty::Ref(Arc::new(state), true)),
+        Some(Ty::Ref(Ty::arc(state), true)),
         vec![Op::Call("helper".into())],
     ));
     ops.push(function("helper", None, vec![foreign(false, false)]));
@@ -170,10 +170,7 @@ fn state_destructors_and_transitive_callback_helpers_are_checked() {
 
 #[test]
 fn indirect_targets_cannot_hide_unsafe_effects() {
-    let signature = Arc::new(CallableSig {
-        inputs: vec![],
-        output: None,
-    });
+    let signature = Arc::new(CallableSig::new(vec![], None));
     let mut ops = program(Ty::I64, vec![Op::CallIndirect(signature.clone())], vec![]);
     denied(&ops, "no statically known targets");
     ops.extend([
@@ -219,19 +216,19 @@ fn provider_and_worker_roots_still_obey_program_wide_actor_exclusion() {
 fn fixed_array_elements_are_checked_for_existing_workers_and_providers() {
     for count in [0, 1, 4] {
         let state = Ty::Array(
-            Arc::new(Ty::ForeignPtr("Handle".into(), Threads::None)),
+            Ty::arc(Ty::ForeignPtr("Handle".into(), Threads::None)),
             count,
         );
         assert!(check(&[Op::Thread(ThreadOp::Rows(state.clone(), false))]).is_err());
         denied(&program(state, vec![], vec![]), "no thread contract");
         let hidden = Ty::Array(
-            Arc::new(Ty::Array(Arc::new(Ty::Channel(Arc::new(Ty::I64), true)), 1)),
+            Ty::arc(Ty::Array(Ty::arc(Ty::Channel(Ty::arc(Ty::I64), true)), 1)),
             count,
         );
         assert!(crate::boxed::erasure_barrier(&hidden));
         denied(&program(hidden, vec![], vec![]), "cannot retain");
     }
-    let state = Ty::Array(Arc::new(owner(Ty::I64, true)), 2);
+    let state = Ty::Array(Ty::arc(owner(Ty::I64, true)), 2);
     let ops = vec![
         Op::Thread(ThreadOp::Rows(state, false)),
         function("destroy", None, vec![foreign(false, false)]),
@@ -377,7 +374,7 @@ fn marker_keeps_both_callback_bodies_reachable() {
 fn key_view_argument_cannot_enter_worker_under_the_std_signature_exception() {
     // Check the lowered dispatch boundary independently of surface syntax for
     // selecting a job. KeyView[K] lacks the source's value-type evidence.
-    let view = Ty::KeyView(Arc::new(Ty::I64));
+    let view = Ty::KeyView(Ty::arc(Ty::I64));
     let task = Arc::new(Task {
         adapter: "unused".into(),
         worker: "convert".into(),

@@ -580,10 +580,10 @@ fn builtin_missing(actual: &Ty, protocol: &str, name: &str) -> String {
 /// copy a non-copyable value. Observed arguments (`discard`, `pop(key)`,
 /// `get(key)`) are offered borrowed. See the protocols reference.
 fn builtin_methods(ty: &Ty) -> Option<Vec<(&'static str, generics::Signature)>> {
-    let reading = Ty::Ref(Arc::new(ty.clone()), false);
-    let writing = Ty::Ref(Arc::new(ty.clone()), true);
+    let reading = Ty::Ref(Ty::arc(ty.clone()), false);
+    let writing = Ty::Ref(Ty::arc(ty.clone()), true);
     let fallible = |ok: Ty| Some(crate::sum::result(ok, crate::sum::alloc_error()));
-    let borrowed = |t: &Arc<Ty>| Ty::Ref(t.clone(), false);
+    let borrowed = |t: &crate::op::TyArc| Ty::Ref(t.clone(), false);
     let mut offered = vec![("len", (vec![reading.clone()], Some(Ty::I64)))];
     let common = |offered: &mut Vec<_>| {
         offered.extend([
@@ -1144,10 +1144,7 @@ fn resolve_boxed_type(
         if inputs.len() > 256 {
             return Err(invalid("exceeds the 255 argument limit"));
         }
-        let signature = crate::op::CallableSig {
-            inputs: inputs[1..].to_vec(),
-            output,
-        };
+        let signature = crate::op::CallableSig::new(inputs[1..].to_vec(), output);
         callables::validate(&signature, &reference.at)?;
         methods.push(crate::boxed::ProtocolMethod {
             name: method.name.clone(),
@@ -1155,15 +1152,15 @@ fn resolve_boxed_type(
             signature,
         });
     }
-    Ok(Some(Arc::new(crate::boxed::ProtocolType {
-        name: protocol.name,
-        arguments: reference
+    Ok(Some(Arc::new(crate::boxed::ProtocolType::new(
+        protocol.name,
+        reference
             .args
             .iter()
             .map(|arg| arg.resolve(aliases).map(Option::unwrap))
             .collect::<Result<_>>()?,
         methods,
-    })))
+    ))))
 }
 
 impl Lower<'_> {
@@ -1236,7 +1233,7 @@ impl Lower<'_> {
                     0,
                     (
                         "self".into(),
-                        Ty::Ref(Arc::new(source.clone()), method.mutable),
+                        Ty::Ref(Ty::arc(source.clone()), method.mutable),
                     ),
                 );
                 let mut body = vec![Op::LoadLocal(0)];
@@ -1317,10 +1314,7 @@ impl Lower<'_> {
             0,
             (
                 "self".into(),
-                Ty::Ref(
-                    Arc::new(Ty::BoxedProtocol(protocol.clone())),
-                    method.mutable,
-                ),
+                Ty::Ref(Ty::arc(Ty::BoxedProtocol(protocol.clone())), method.mutable),
             ),
         );
         let start = ops.len();

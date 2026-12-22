@@ -169,7 +169,7 @@ impl Lower<'_> {
             }
             (
                 Intrinsic::AllocatorBlockTake,
-                Some(Ty::Array(Arc::new(Ty::U64), 3)),
+                Some(Ty::Array(Ty::arc(Ty::U64), 3)),
             )
         } else {
             let [state] = types else {
@@ -187,7 +187,7 @@ impl Lower<'_> {
                 self.same(Some(inputs[0].1.clone()), Some(handle.clone()), at)?;
                 self.same(
                     Some(inputs[1].1.clone()),
-                    Some(Ty::Ref(Arc::new(state.clone()), true)),
+                    Some(Ty::Ref(Ty::arc(state.clone()), true)),
                     at,
                 )?;
                 let allocate = self.specialize(

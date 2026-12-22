@@ -3,7 +3,6 @@
 //! payload word of the value's slot; none allocates or calls the runtime.
 //! See book/src/design/stdlib/atomic.md.
 use crate::op::Ty;
-use std::sync::Arc;
 
 /// Resolved spellings of the module's compiler-provided exports. They contain
 /// dots, so source code reaches them only through an import of `std.atomic`.
@@ -18,7 +17,7 @@ pub fn supported(ty: &Ty) -> bool {
 }
 
 pub fn ty(element: Ty) -> Ty {
-    Ty::Atomic(Arc::new(element))
+    Ty::Atomic(Ty::arc(element))
 }
 
 /// One `Ordering` variant. Lowering currently strengthens every ordering to
@@ -97,7 +96,7 @@ pub enum AtomicOp {
 
 impl AtomicOp {
     pub fn signature(&self) -> (Vec<Ty>, Ty) {
-        let shared = |t: &Ty| Ty::Ref(Arc::new(ty(t.clone())), false);
+        let shared = |t: &Ty| Ty::Ref(Ty::arc(ty(t.clone())), false);
         match self {
             Self::New(t) => (vec![t.clone()], ty(t.clone())),
             Self::IntoInner(t) => (vec![ty(t.clone())], t.clone()),
