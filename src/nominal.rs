@@ -505,6 +505,53 @@ impl Ty {
         Arc::new((**proto).clone())
     }
 
+    fn share_sig(sig: &crate::op::CallableSig) -> crate::op::CallableSig {
+        crate::op::CallableSig::new(
+            sig.inputs.iter().map(Self::share).collect(),
+            sig.output.as_ref().map(Self::share),
+        )
+    }
+
+    fn share_method(method: &crate::boxed::ProtocolMethod) -> crate::boxed::ProtocolMethod {
+        crate::boxed::ProtocolMethod {
+            name: method.name.clone(),
+            mutable: method.mutable,
+            signature: Self::share_sig(&method.signature),
+        }
+    }
+
+    /// Shallow copy that preserves weak handles without promoting them.
+    fn share(&self) -> Self {
+        if !self.has_weak() {
+            return self.clone();
+        }
+        match self {
+            Self::Class(t) => Self::Class(Nominal(Arc::clone(&t.0))),
+            Self::Enum(t) => Self::Enum(Nominal(Arc::clone(&t.0))),
+            Self::Iter(t, id) => Self::Iter(t.share(), *id),
+            Self::Atomic(t) => Self::Atomic(t.share()),
+            Self::Range(t) => Self::Range(t.share()),
+            Self::List(t) => Self::List(t.share()),
+            Self::Array(t, n) => Self::Array(t.share(), *n),
+            Self::Slots(t, n) => Self::Slots(t.share(), *n),
+            Self::Clist(t) => Self::Clist(t.share()),
+            Self::Set(t) => Self::Set(t.share()),
+            Self::KeyView(t) => Self::KeyView(t.share()),
+            Self::DictView(t, values) => Self::DictView(t.share(), *values),
+            Self::View(t, mutable) => Self::View(t.share(), *mutable),
+            Self::Box(t) => Self::Box(t.share()),
+            Self::Shared(t) => Self::Shared(t.share()),
+            Self::Future(t) => Self::Future(t.share()),
+            Self::Channel(t, sender) => Self::Channel(t.share(), *sender),
+            Self::Ref(t, mutable) => Self::Ref(t.share(), *mutable),
+            Self::Dict(k, v) => Self::Dict(k.share(), v.share()),
+            Self::Callable(sig) => Self::Callable(Arc::clone(sig)),
+            Self::BoxedCallable(sig, mode) => Self::BoxedCallable(Arc::clone(sig), *mode),
+            Self::BoxedProtocol(p) => Self::BoxedProtocol(Arc::clone(p)),
+            _ => self.clone(),
+        }
+    }
+
     fn weaken_sig(sig: &crate::op::CallableSig) -> Option<crate::op::CallableSig> {
         let first = sig
             .inputs
@@ -518,16 +565,16 @@ impl Ty {
         let inputs = match first {
             Some((i, weakened)) => {
                 let mut inputs = Vec::with_capacity(sig.inputs.len());
-                inputs.extend(sig.inputs[..i].iter().cloned());
+                inputs.extend(sig.inputs[..i].iter().map(Self::share));
                 inputs.push(weakened);
                 inputs.extend(sig.inputs[i + 1..].iter().map(Self::weaken));
                 inputs
             }
-            None => sig.inputs.to_vec(),
+            None => sig.inputs.iter().map(Self::share).collect(),
         };
         Some(crate::op::CallableSig::new(
             inputs,
-            output.or_else(|| sig.output.clone()),
+            output.or_else(|| sig.output.as_ref().map(Self::share)),
         ))
     }
 
@@ -548,17 +595,17 @@ impl Ty {
         let arguments = match arg_first {
             Some((i, weakened)) => {
                 let mut arguments = Vec::with_capacity(proto.arguments.len());
-                arguments.extend(proto.arguments[..i].iter().cloned());
+                arguments.extend(proto.arguments[..i].iter().map(Self::share));
                 arguments.push(weakened);
                 arguments.extend(proto.arguments[i + 1..].iter().map(Self::weaken));
                 arguments
             }
-            None => proto.arguments.clone(),
+            None => proto.arguments.iter().map(Self::share).collect(),
         };
         let methods = match method_first {
             Some((i, weakened)) => {
                 let mut methods = Vec::with_capacity(proto.methods.len());
-                methods.extend(proto.methods[..i].iter().cloned());
+                methods.extend(proto.methods[..i].iter().map(Self::share_method));
                 methods.push(crate::boxed::ProtocolMethod {
                     name: proto.methods[i].name.clone(),
                     mutable: proto.methods[i].mutable,
@@ -569,12 +616,12 @@ impl Ty {
                         name: m.name.clone(),
                         mutable: m.mutable,
                         signature: Self::weaken_sig(&m.signature)
-                            .unwrap_or_else(|| m.signature.clone()),
+                            .unwrap_or_else(|| Self::share_sig(&m.signature)),
                     }
                 }));
                 methods
             }
-            None => proto.methods.clone(),
+            None => proto.methods.iter().map(Self::share_method).collect(),
         };
         Some(crate::boxed::ProtocolType::new(
             proto.name.clone(),
@@ -584,7 +631,7 @@ impl Ty {
     }
 
     fn weaken(&self) -> Self {
-        self.weaken_opt().unwrap_or_else(|| self.clone())
+        self.weaken_opt().unwrap_or_else(|| self.share())
     }
 
     /// Single-pass weakening: returns `Some` only when a descendant converted

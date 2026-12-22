@@ -348,3 +348,57 @@ fn weakened_and_promoted_types_have_identical_equality_and_hashes() {
         assert_eq!(hash_of(&promoted), hash_of(original));
     }
 }
+
+#[test]
+fn weakening_mixed_weak_and_owned_callables_and_protocols_does_not_leak() {
+    let owner = Arc::new(Types::default());
+    let witness = Arc::downgrade(&owner);
+    let node = owner.class("Node");
+    let weak_first = Ty::Callable(Arc::new(crate::op::CallableSig::new(
+        vec![Ty::Class(node.weaken()), Ty::Class(node.clone())],
+        Some(Ty::Class(node.weaken())),
+    )));
+    let owned_first = Ty::Callable(Arc::new(crate::op::CallableSig::new(
+        vec![Ty::Class(node.clone()), Ty::Class(node.weaken())],
+        None,
+    )));
+    let mixed_proto = Ty::BoxedProtocol(Arc::new(crate::boxed::ProtocolType::new(
+        "Mix".into(),
+        vec![Ty::Class(node.weaken()), Ty::Class(node.clone())],
+        vec![
+            crate::boxed::ProtocolMethod {
+                name: "already_weak".into(),
+                mutable: false,
+                signature: crate::op::CallableSig::new(vec![Ty::Class(node.weaken())], None),
+            },
+            crate::boxed::ProtocolMethod {
+                name: "owned".into(),
+                mutable: false,
+                signature: crate::op::CallableSig::new(vec![Ty::Class(node.clone())], None),
+            },
+            crate::boxed::ProtocolMethod {
+                name: "trailing_weak".into(),
+                mutable: false,
+                signature: crate::op::CallableSig::new(vec![], Some(Ty::Class(node.weaken()))),
+            },
+        ],
+    )));
+    node.define(definition(
+        "Node",
+        vec![
+            ("a".into(), weak_first),
+            ("b".into(), owned_first),
+            ("c".into(), mixed_proto),
+        ],
+    ));
+    let escaped: Vec<Ty> = node.get().fields.iter().map(|(_, t)| t.clone()).collect();
+    drop(node);
+    drop(owner);
+    assert!(witness.upgrade().is_some());
+    assert!(escaped.iter().all(|t| !t.has_weak()));
+    drop(escaped);
+    assert!(
+        witness.upgrade().is_none(),
+        "weakening mixed weak/owned signatures must not promote siblings"
+    );
+}
