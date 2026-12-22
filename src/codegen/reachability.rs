@@ -1,8 +1,9 @@
 //! Omit unused definitions according to the native artifact contract.
 //!
-//! Checking has already visited every body. Objects, libraries and dumps keep
-//! user definitions and generators as roots, preserving their inspection/debug
-//! contract without reconstructing implicit type-driven generator references.
+//! Checking has already visited every lowered body. Objects, libraries and
+//! dumps keep user definitions and lowered generators as roots, preserving
+//! their inspection/debug contract without reconstructing implicit type-driven
+//! generator references.
 //! Temporary executable objects start at entry operations and C exports so
 //! unused definitions contribute neither provider effects nor native imports.
 //!
@@ -323,6 +324,108 @@ def main() -> Result[(), AllocError | IoError]:
             super::super::object_bytes(eager.ops, &eager_heap, Some(true), &[], None, 1, build)
                 .unwrap();
         assert_eq!(lazy_bytes, eager_bytes);
+    }
+
+    #[test]
+    fn lazy_std_lowering_covers_generators_destructors_defaults_and_function_values() {
+        let source = r#"import std.cli.fileinput as fileinput
+import std.fs
+import std.math
+import std.tempfile
+import std.text
+
+def apply(f: Callable[[u64, u64], u64], a: u64, b: u64) -> u64:
+    f(a, b)
+
+def use_lines() -> Result[i64, IoError]:
+    mut count = 0
+    for item in fileinput.lines()?:
+        drop(item)
+        unchecked:
+            count += 1
+    Ok(count)
+
+def main() -> Result[(), IoError | std.fs.FsError | std.text.TextError]:
+    wrapper = std.text.text_wrapper()
+    drop(wrapper)
+    dir = std.tempfile.directory()?
+    drop(dir)
+    print(apply(std.math.gcd, 48u64, 18u64))?
+    if False:
+        drop(use_lines()?)
+    Ok(())
+"#;
+        let build = Build {
+            prune_user: true,
+            ..Build::default()
+        };
+        let mut lazy_heap = Heap::default();
+        let lazy = crate::frontend::compile(source, &mut lazy_heap).unwrap();
+        lazy.check().unwrap();
+        let mut eager_heap = Heap::default();
+        let eager = crate::frontend::compile_eager_std(source, &mut eager_heap).unwrap();
+        eager.check().unwrap();
+        assert!(names(&lazy.ops).len() < names(&eager.ops).len());
+        let lazy_names = names(&lazy.ops);
+        assert!(lazy_names.contains(&"std.cli.fileinput.lines"));
+        assert!(lazy_names.contains(&"std.cli.fileinput.files"));
+        assert!(lazy_names.contains(&"std.math.gcd"));
+        assert!(
+            lazy_names
+                .iter()
+                .any(|name| name.ends_with("std.tempfile.TemporaryDirectory.__del__"))
+        );
+        let mut lazy_ops = lazy.ops;
+        prune_for_emission(&mut lazy_ops, &lazy.exports, true);
+        let mut eager_ops = eager.ops;
+        prune_for_emission(&mut eager_ops, &eager.exports, true);
+        // Synthesized `__plenty_generic_N` / `__plenty_call_wrapper_N` indices
+        // shift when unreached `std` bodies no longer consume counter slots,
+        // so compare the exact pruned definition count, exact concrete symbol
+        // list (in order), and determinism across worker counts.
+        assert_eq!(names(&lazy_ops).len(), names(&eager_ops).len());
+        fn declared_concrete(ops: &[Op]) -> Vec<&str> {
+            names(ops)
+                .into_iter()
+                .filter(|name| {
+                    !name.starts_with("__plenty_generic_")
+                        && !name.starts_with("__plenty_call_wrapper_")
+                        && !name.starts_with("__plenty_frame_call_")
+                        && !name.starts_with("__plenty_variant_")
+                        && !name.starts_with("__plenty_genexpr_")
+                })
+                .collect()
+        }
+        assert_eq!(declared_concrete(&lazy_ops), declared_concrete(&eager_ops));
+        let mut lazy_synth: Vec<_> = names(&lazy_ops)
+            .into_iter()
+            .filter(|name| {
+                name.starts_with("__plenty_variant_") || name.starts_with("__plenty_genexpr_")
+            })
+            .collect();
+        let mut eager_synth: Vec<_> = names(&eager_ops)
+            .into_iter()
+            .filter(|name| {
+                name.starts_with("__plenty_variant_") || name.starts_with("__plenty_genexpr_")
+            })
+            .collect();
+        lazy_synth.sort_unstable();
+        eager_synth.sort_unstable();
+        assert_eq!(lazy_synth, eager_synth);
+        let serial = super::super::object_bytes(
+            lazy_ops.clone(),
+            &lazy_heap,
+            Some(true),
+            &[],
+            None,
+            1,
+            build.clone(),
+        )
+        .unwrap();
+        let parallel =
+            super::super::object_bytes(lazy_ops, &lazy_heap, Some(true), &[], None, 8, build)
+                .unwrap();
+        assert_eq!(serial, parallel);
     }
 
     #[test]

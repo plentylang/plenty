@@ -1050,10 +1050,11 @@ A [budget](#budgets-and-pools) cannot report its remaining bytes, and a
 [pool](#budgets-and-pools) cannot rejoin released blocks.
 
 Retained allocator use cannot coexist with actor execution, abandonment or heap
-operations anywhere in the same lowered program, including unrelated lowered
-functions. Importing allocator and actor modules together can therefore be
-rejected even without calls from `main`, including programs that only call the
-pure `layout` factory. Private runtime binding entry points also reject ambient
+operations anywhere in the same lowered program, including unrelated user
+functions. Any `Allocator` or `ByteBlock` operation therefore triggers actor
+exclusion even without calls from `main`, whereas pure `layout()` validation
+and `Layout` values allocate nothing and do not pull in retained-allocator
+handle bodies. Private runtime binding entry points also reject ambient
 actor/arena contexts before allocating or transferring ownership. Trusted separately compiled hosts
 must keep retained owners out of actor/arena invocations; the binding checks do
 not establish arbitrary foreign provenance or escaping lifetimes.
