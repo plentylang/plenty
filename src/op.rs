@@ -1189,6 +1189,9 @@ impl BoxedMode {
 }
 
 /// Structural signature of a capture-free Plenty function value.
+///
+/// `has_weak` is cached at construction; callers must only mutate `inputs` or
+/// `output` on already-promoted values using strong `Ty`s.
 pub struct CallableSig {
     pub inputs: Vec<Ty>,
     pub output: Option<Ty>,

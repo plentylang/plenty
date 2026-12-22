@@ -7,6 +7,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Fully resolved public interface; signatures exclude the erased receiver.
+///
+/// `has_weak` is cached at construction; callers must only construct weakened
+/// instances via `ProtocolType::new`.
 pub struct ProtocolType {
     pub name: String,
     pub arguments: Vec<Ty>,
@@ -79,23 +82,6 @@ impl ProtocolType {
                     .iter()
                     .chain(method.signature.output.iter())
             }))
-    }
-    pub(crate) fn map_types(&self, mut map: impl FnMut(&Ty) -> Ty) -> Self {
-        Self::new(
-            self.name.clone(),
-            self.arguments.iter().map(&mut map).collect(),
-            self.methods
-                .iter()
-                .map(|method| ProtocolMethod {
-                    name: method.name.clone(),
-                    mutable: method.mutable,
-                    signature: crate::op::CallableSig::new(
-                        method.signature.inputs.iter().map(&mut map).collect(),
-                        method.signature.output.as_ref().map(&mut map),
-                    ),
-                })
-                .collect(),
-        )
     }
     pub fn identity_name(&self) -> String {
         if self.arguments.is_empty() {

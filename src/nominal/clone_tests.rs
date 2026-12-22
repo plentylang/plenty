@@ -42,6 +42,12 @@ fn owned_structural_subtrees_share_storage() {
 fn cloning_stored_fields_promotes_all_structural_paths() {
     let wrappers: &[fn(Ty) -> Ty] = &[
         |t| Ty::List(Ty::arc(t)),
+        |t| Ty::Array(Ty::arc(t), 4),
+        |t| Ty::Slots(Ty::arc(t), 4),
+        |t| Ty::Clist(Ty::arc(t)),
+        |t| Ty::Iter(Ty::arc(t), 0),
+        |t| Ty::Atomic(Ty::arc(t)),
+        |t| Ty::Range(Ty::arc(t)),
         |t| Ty::Set(Ty::arc(t)),
         |t| Ty::Box(Ty::arc(t)),
         |t| Ty::Shared(Ty::arc(t)),
@@ -275,5 +281,70 @@ fn local_sums_without_table_edges_stay_shared_across_weaken_and_clone() {
             unreachable!()
         };
         assert!(Arc::ptr_eq(&orig_nom.0, &cloned_nom.0));
+    }
+}
+
+#[test]
+fn with_display_name_updates_or_clears_cached_weak_entry() {
+    let owner = Arc::new(Types::default());
+    let node = owner.class("m__Node");
+    // Prime the cached weak entry while `node` is uniquely owned.
+    assert_eq!(node.weaken().display_name(), "m__Node");
+    let renamed = node.with_display_name("Node".into());
+    assert_eq!(renamed.display_name(), "Node");
+    assert_eq!(renamed.weaken().display_name(), "Node");
+    assert_eq!(renamed.weaken().clone().display_name(), "Node");
+
+    // Passing the canonical name clears the display override on both strong and weak handles.
+    let cleared = renamed.with_display_name("m__Node".into());
+    assert_eq!(cleared.display_name(), "m__Node");
+    assert_eq!(cleared.weaken().display_name(), "m__Node");
+}
+
+#[test]
+fn weakened_and_promoted_types_have_identical_equality_and_hashes() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let hash_of = |ty: &Ty| {
+        let mut h = DefaultHasher::new();
+        ty.hash(&mut h);
+        h.finish()
+    };
+
+    let owner = Arc::new(Types::default());
+    let node = owner.class("Node");
+    let cases = [
+        Ty::Class(node.clone()),
+        Ty::List(Ty::arc(Ty::Class(node.clone()))),
+        crate::sum::option(Ty::Class(node.clone())),
+        Ty::Callable(Arc::new(crate::op::CallableSig::new(
+            vec![Ty::Class(node.clone())],
+            Some(Ty::List(Ty::arc(Ty::Class(node.clone())))),
+        ))),
+        Ty::BoxedProtocol(Arc::new(crate::boxed::ProtocolType::new(
+            "P".into(),
+            vec![Ty::Class(node.clone())],
+            vec![crate::boxed::ProtocolMethod {
+                name: "f".into(),
+                mutable: false,
+                signature: crate::op::CallableSig::new(vec![Ty::Class(node.clone())], None),
+            }],
+        ))),
+    ];
+    let fields = cases
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| (format!("f{i}"), ty.clone()))
+        .collect();
+    node.define(definition("Node", fields));
+    let stored = node.get();
+    for (original, (_, weak)) in cases.iter().zip(&stored.fields) {
+        assert!(weak.has_weak());
+        assert_eq!(weak, original);
+        assert_eq!(hash_of(weak), hash_of(original));
+        let promoted = weak.clone();
+        assert!(!promoted.has_weak());
+        assert_eq!(&promoted, original);
+        assert_eq!(hash_of(&promoted), hash_of(original));
     }
 }

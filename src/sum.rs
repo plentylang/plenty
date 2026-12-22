@@ -369,21 +369,28 @@ pub fn thread_error() -> Ty {
 /// return a moved input. Borrowed starts report `SpawnError[()]`: a loan cannot
 /// be returned in an error.
 pub fn spawn_error(job: Ty) -> Ty {
-    let display = format!("SpawnError[{job}]");
-    let identity = format!("SpawnError[{}]", job.identity_name());
-    let restricted = job.restricted_storage();
-    let inline_range = job.has_inline_range();
-    structural_enum(
-        display,
-        identity,
-        true,
-        restricted,
-        inline_range,
-        vec![Variant {
-            name: "Unavailable".into(),
-            fields: vec![job, Ty::I32],
-        }],
-    )
+    let build = |job: Ty| {
+        let display = format!("SpawnError[{job}]");
+        let identity = format!("SpawnError[{}]", job.identity_name());
+        let restricted = job.restricted_storage();
+        let inline_range = job.has_inline_range();
+        structural_enum(
+            display,
+            identity,
+            true,
+            restricted,
+            inline_range,
+            vec![Variant {
+                name: "Unavailable".into(),
+                fields: vec![job, Ty::I32],
+            }],
+        )
+    };
+    if job == Ty::Unit {
+        static UNIT: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+        return UNIT.get_or_init(|| build(Ty::Unit)).clone();
+    }
+    build(job)
 }
 
 pub fn send_error(value: Ty) -> Ty {
@@ -613,37 +620,42 @@ pub fn pool_error() -> Ty {
 }
 
 pub fn submit_error(job: Ty) -> Ty {
-    let display = format!("SubmitError[{job}]");
-    let identity = format!("SubmitError[{}]", job.identity_name());
-    let restricted = job.restricted_storage();
-    let inline_range = job.has_inline_range();
-    structural_enum(
-        display,
-        identity,
-        true,
-        restricted,
-        inline_range,
-        ["Full", "Shutdown", "OutOfMemory", "CapacityOverflow"]
-            .into_iter()
-            .map(|name| Variant {
-                name: name.into(),
-                fields: vec![job.clone()],
-            })
-            .collect(),
-    )
+    let build = |job: Ty| {
+        let display = format!("SubmitError[{job}]");
+        let identity = format!("SubmitError[{}]", job.identity_name());
+        let restricted = job.restricted_storage();
+        let inline_range = job.has_inline_range();
+        structural_enum(
+            display,
+            identity,
+            true,
+            restricted,
+            inline_range,
+            ["Full", "Shutdown", "OutOfMemory", "CapacityOverflow"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    fields: vec![job.clone()],
+                })
+                .collect(),
+        )
+    };
+    if job == Ty::Unit {
+        static UNIT: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
+        return UNIT.get_or_init(|| build(Ty::Unit)).clone();
+    }
+    build(job)
 }
 
 /// The job-free form of a start error that retains its job: the same
 /// variants with `()` payloads. One such member covers every job, so a
 /// function can propagate several distinct closures through it.
 pub fn job_free(error: &Ty) -> Option<Ty> {
-    static SPAWN_UNIT: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
-    static SUBMIT_UNIT: std::sync::OnceLock<Ty> = std::sync::OnceLock::new();
     let Ty::Enum(t) = error else { return None };
     if t.name.starts_with("SpawnError[") {
-        Some(SPAWN_UNIT.get_or_init(|| spawn_error(Ty::Unit)).clone())
+        Some(spawn_error(Ty::Unit))
     } else if t.name.starts_with("SubmitError[") {
-        Some(SUBMIT_UNIT.get_or_init(|| submit_error(Ty::Unit)).clone())
+        Some(submit_error(Ty::Unit))
     } else {
         None
     }
@@ -1101,5 +1113,22 @@ mod tests {
                 "{name} should reuse cached EnumType"
             );
         }
+    }
+
+    #[test]
+    fn job_free_and_unit_start_errors_share_cached_definitions() {
+        for (direct, concrete) in [
+            (spawn_error(Ty::Unit), spawn_error(Ty::I64)),
+            (submit_error(Ty::Unit), submit_error(Ty::I64)),
+        ] {
+            let free = job_free(&concrete).expect("job-free start error");
+            assert_eq!(direct, free);
+            let (Ty::Enum(a), Ty::Enum(b)) = (&direct, &free) else {
+                unreachable!()
+            };
+            assert!(std::sync::Arc::ptr_eq(&a.get(), &b.get()));
+        }
+        assert_eq!(job_free(&alloc_error()), None);
+        assert_eq!(job_free(&Ty::I64), None);
     }
 }

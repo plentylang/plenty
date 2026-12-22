@@ -60,7 +60,7 @@ impl<T> Deref for Nominal<T> {
 pub trait Definition: Clone {
     fn name(&self) -> &str;
     fn weaken(&mut self);
-    fn has_table_link(&self) -> bool;
+    fn weaken_opt(&self) -> Option<Self>;
     fn cached_facts(&self) -> Option<crate::type_facts::Facts> {
         None
     }
@@ -79,12 +79,15 @@ impl<T: Definition> Nominal<T> {
         }))
     }
     pub fn with_display_name(mut self, name: String) -> Self {
-        if *name == *self.0.meta.name {
+        let display = (*name != *self.0.meta.name).then(|| Arc::from(name));
+        if self.0.meta.display_name == display {
             return self;
         }
-        let display = Some(Arc::from(name));
         if let Some(entry) = Arc::get_mut(&mut self.0) {
             entry.meta.display_name = display;
+            if let Link::Owned { weak, .. } = &mut entry.link {
+                weak.take();
+            }
         } else {
             let link = match &self.0.link {
                 Link::Local(t) => Link::Local(t.clone()),
@@ -180,13 +183,7 @@ impl<T: Definition> Nominal<T> {
                 .insert(self.0.meta.name.clone(), facts);
         });
     }
-    fn has_table_link(&self) -> bool {
-        match &self.0.link {
-            Link::Owned { .. } | Link::Weak { .. } | Link::Stored(_) => true,
-            Link::Local(value) => value.has_table_link(),
-        }
-    }
-    fn weaken(&self) -> Self {
+    fn weaken_opt(&self) -> Option<Self> {
         match &self.0.link {
             Link::Owned { owner, slot, weak } => {
                 let entry = weak.get_or_init(|| {
@@ -198,21 +195,21 @@ impl<T: Definition> Nominal<T> {
                         },
                     })
                 });
-                Self(Arc::clone(entry))
+                Some(Self(Arc::clone(entry)))
             }
-            Link::Weak { .. } | Link::Stored(_) => Self(Arc::clone(&self.0)),
-            Link::Local(value) => {
-                if !value.has_table_link() {
-                    return Self(Arc::clone(&self.0));
-                }
-                let mut value = (**value).clone();
-                value.weaken();
+            Link::Weak { .. } | Link::Stored(_) => None,
+            Link::Local(value) => value.weaken_opt().map(|weakened| {
                 Self(Arc::new(Entry {
                     meta: self.0.meta.clone(),
-                    link: Link::Stored(Arc::new(value)),
+                    link: Link::Stored(Arc::new(weakened)),
                 }))
-            }
+            }),
         }
+    }
+    #[cfg(test)]
+    fn weaken(&self) -> Self {
+        self.weaken_opt()
+            .unwrap_or_else(|| Self(Arc::clone(&self.0)))
     }
 }
 impl<T: Definition> Clone for Nominal<T> {
@@ -292,11 +289,25 @@ impl Definition for ClassType {
     }
     fn weaken(&mut self) {
         for (_, t) in &mut self.fields {
-            *t = t.weaken();
+            if let Some(weakened) = t.weaken_opt() {
+                *t = weakened;
+            }
         }
     }
-    fn has_table_link(&self) -> bool {
-        self.fields.iter().any(|(_, t)| t.has_table_link())
+    fn weaken_opt(&self) -> Option<Self> {
+        let (index, first) = self.fields.iter().enumerate().find_map(|(i, (_, t))| {
+            t.weaken_opt()
+                .map(|w| (i, Some(w)))
+                .or_else(|| t.has_weak().then_some((i, None)))
+        })?;
+        let mut cloned = self.clone();
+        cloned.fields[index].1 = first.unwrap_or_else(|| cloned.fields[index].1.weaken());
+        for (_, t) in &mut cloned.fields[index + 1..] {
+            if let Some(w) = t.weaken_opt() {
+                *t = w;
+            }
+        }
+        Some(cloned)
     }
 }
 impl Definition for EnumType {
@@ -306,14 +317,36 @@ impl Definition for EnumType {
     fn weaken(&mut self) {
         for v in &mut self.variants {
             for t in &mut v.fields {
-                *t = t.weaken();
+                if let Some(weakened) = t.weaken_opt() {
+                    *t = weakened;
+                }
             }
         }
     }
-    fn has_table_link(&self) -> bool {
-        self.variants
-            .iter()
-            .any(|v| v.fields.iter().any(Ty::has_table_link))
+    fn weaken_opt(&self) -> Option<Self> {
+        let (vi, fi, first) = self.variants.iter().enumerate().find_map(|(vi, v)| {
+            v.fields.iter().enumerate().find_map(|(fi, t)| {
+                t.weaken_opt()
+                    .map(|w| (vi, fi, Some(w)))
+                    .or_else(|| t.has_weak().then_some((vi, fi, None)))
+            })
+        })?;
+        let mut cloned = self.clone();
+        cloned.variants[vi].fields[fi] =
+            first.unwrap_or_else(|| cloned.variants[vi].fields[fi].weaken());
+        for t in &mut cloned.variants[vi].fields[fi + 1..] {
+            if let Some(w) = t.weaken_opt() {
+                *t = w;
+            }
+        }
+        for v in &mut cloned.variants[vi + 1..] {
+            for t in &mut v.fields {
+                if let Some(w) = t.weaken_opt() {
+                    *t = w;
+                }
+            }
+        }
+        Some(cloned)
     }
     fn cached_facts(&self) -> Option<crate::type_facts::Facts> {
         self.facts.get().copied()
@@ -354,11 +387,8 @@ impl TyArc {
         Self(Arc::clone(&self.0))
     }
 
-    fn weaken(&self) -> Self {
-        if !self.0.ty.has_table_link() {
-            return self.share();
-        }
-        Self::new(self.0.ty.weaken())
+    fn weaken_opt(&self) -> Option<Self> {
+        self.0.ty.weaken_opt().map(Self::new)
     }
 }
 
@@ -436,7 +466,10 @@ impl Ty {
         match self {
             Self::Class(t) => matches!(t.0.link, Link::Weak { .. } | Link::Stored(_)),
             Self::Enum(t) => matches!(t.0.link, Link::Weak { .. } | Link::Stored(_)),
-            Self::List(t)
+            Self::Iter(t, _)
+            | Self::Atomic(t)
+            | Self::Range(t)
+            | Self::List(t)
             | Self::Array(t, _)
             | Self::Slots(t, _)
             | Self::Clist(t)
@@ -456,42 +489,12 @@ impl Ty {
         }
     }
 
-    fn has_table_link(&self) -> bool {
-        match self {
-            Self::Class(t) => t.has_table_link(),
-            Self::Enum(t) => t.has_table_link(),
-            Self::List(t)
-            | Self::Array(t, _)
-            | Self::Slots(t, _)
-            | Self::Clist(t)
-            | Self::Set(t)
-            | Self::KeyView(t)
-            | Self::DictView(t, _)
-            | Self::View(t, _)
-            | Self::Box(t)
-            | Self::Shared(t)
-            | Self::Future(t)
-            | Self::Channel(t, _)
-            | Self::Ref(t, _) => t.has_table_link(),
-            Self::Dict(k, v) => k.has_table_link() || v.has_table_link(),
-            Self::Callable(sig) | Self::BoxedCallable(sig, _) => {
-                sig.inputs.iter().any(Self::has_table_link)
-                    || sig.output.as_ref().is_some_and(Self::has_table_link)
-            }
-            Self::BoxedProtocol(p) => p.types().any(Self::has_table_link),
-            _ => false,
-        }
-    }
-
     #[inline]
     fn clone_sig(sig: &Arc<crate::op::CallableSig>) -> Arc<crate::op::CallableSig> {
         if !sig.has_weak() {
             return Arc::clone(sig);
         }
-        Arc::new(crate::op::CallableSig::new(
-            sig.inputs.to_vec(),
-            sig.output.clone(),
-        ))
+        Arc::new((**sig).clone())
     }
 
     #[inline]
@@ -499,43 +502,128 @@ impl Ty {
         if !proto.has_weak() {
             return Arc::clone(proto);
         }
-        Arc::new(proto.map_types(Ty::clone))
+        Arc::new((**proto).clone())
+    }
+
+    fn weaken_sig(sig: &crate::op::CallableSig) -> Option<crate::op::CallableSig> {
+        let first = sig
+            .inputs
+            .iter()
+            .enumerate()
+            .find_map(|(i, t)| t.weaken_opt().map(|w| (i, w)));
+        let output = sig.output.as_ref().and_then(Self::weaken_opt);
+        if first.is_none() && output.is_none() {
+            return None;
+        }
+        let inputs = match first {
+            Some((i, weakened)) => {
+                let mut inputs = Vec::with_capacity(sig.inputs.len());
+                inputs.extend(sig.inputs[..i].iter().cloned());
+                inputs.push(weakened);
+                inputs.extend(sig.inputs[i + 1..].iter().map(Self::weaken));
+                inputs
+            }
+            None => sig.inputs.to_vec(),
+        };
+        Some(crate::op::CallableSig::new(
+            inputs,
+            output.or_else(|| sig.output.clone()),
+        ))
+    }
+
+    fn weaken_protocol(proto: &crate::boxed::ProtocolType) -> Option<crate::boxed::ProtocolType> {
+        let arg_first = proto
+            .arguments
+            .iter()
+            .enumerate()
+            .find_map(|(i, t)| t.weaken_opt().map(|w| (i, w)));
+        let method_first = proto
+            .methods
+            .iter()
+            .enumerate()
+            .find_map(|(i, m)| Self::weaken_sig(&m.signature).map(|s| (i, s)));
+        if arg_first.is_none() && method_first.is_none() {
+            return None;
+        }
+        let arguments = match arg_first {
+            Some((i, weakened)) => {
+                let mut arguments = Vec::with_capacity(proto.arguments.len());
+                arguments.extend(proto.arguments[..i].iter().cloned());
+                arguments.push(weakened);
+                arguments.extend(proto.arguments[i + 1..].iter().map(Self::weaken));
+                arguments
+            }
+            None => proto.arguments.clone(),
+        };
+        let methods = match method_first {
+            Some((i, weakened)) => {
+                let mut methods = Vec::with_capacity(proto.methods.len());
+                methods.extend(proto.methods[..i].iter().cloned());
+                methods.push(crate::boxed::ProtocolMethod {
+                    name: proto.methods[i].name.clone(),
+                    mutable: proto.methods[i].mutable,
+                    signature: weakened,
+                });
+                methods.extend(proto.methods[i + 1..].iter().map(|m| {
+                    crate::boxed::ProtocolMethod {
+                        name: m.name.clone(),
+                        mutable: m.mutable,
+                        signature: Self::weaken_sig(&m.signature)
+                            .unwrap_or_else(|| m.signature.clone()),
+                    }
+                }));
+                methods
+            }
+            None => proto.methods.clone(),
+        };
+        Some(crate::boxed::ProtocolType::new(
+            proto.name.clone(),
+            arguments,
+            methods,
+        ))
     }
 
     fn weaken(&self) -> Self {
-        if !self.has_table_link() {
-            return self.clone();
-        }
+        self.weaken_opt().unwrap_or_else(|| self.clone())
+    }
+
+    /// Single-pass weakening: returns `Some` only when a descendant converted
+    /// a table-owned handle to weak, sharing every untouched subtree.
+    fn weaken_opt(&self) -> Option<Self> {
         match self {
-            Self::BoxedProtocol(p) => Self::BoxedProtocol(Arc::new(p.map_types(Ty::weaken))),
-            Self::Class(t) => Self::Class(t.weaken()),
-            Self::Enum(t) => Self::Enum(t.weaken()),
-            Self::List(t) => Self::List(t.weaken()),
-            Self::Array(t, n) => Self::Array(t.weaken(), *n),
-            Self::Slots(t, n) => Self::Slots(t.weaken(), *n),
-            Self::Clist(t) => Self::Clist(t.weaken()),
-            Self::KeyView(t) => Self::KeyView(t.weaken()),
-            Self::DictView(t, values) => Self::DictView(t.weaken(), *values),
-            Self::View(t, mutable) => Self::View(t.weaken(), *mutable),
-            Self::Channel(t, sender) => Self::Channel(t.weaken(), *sender),
-            Self::Future(t) => Self::Future(t.weaken()),
-            Self::Set(t) => Self::Set(t.weaken()),
-            Self::Box(t) => Self::Box(t.weaken()),
-            Self::Shared(t) => Self::Shared(t.weaken()),
-            Self::Dict(k, v) => Self::Dict(k.weaken(), v.weaken()),
-            Self::Ref(t, m) => Self::Ref(t.weaken(), *m),
-            Self::Callable(t) => Self::Callable(Arc::new(crate::op::CallableSig::new(
-                t.inputs.iter().map(Ty::weaken).collect(),
-                t.output.as_ref().map(Ty::weaken),
-            ))),
-            Self::BoxedCallable(t, mode) => Self::BoxedCallable(
-                Arc::new(crate::op::CallableSig::new(
-                    t.inputs.iter().map(Ty::weaken).collect(),
-                    t.output.as_ref().map(Ty::weaken),
+            Self::Class(t) => t.weaken_opt().map(Self::Class),
+            Self::Enum(t) => t.weaken_opt().map(Self::Enum),
+            Self::Iter(t, id) => t.weaken_opt().map(|t| Self::Iter(t, *id)),
+            Self::Atomic(t) => t.weaken_opt().map(Self::Atomic),
+            Self::Range(t) => t.weaken_opt().map(Self::Range),
+            Self::List(t) => t.weaken_opt().map(Self::List),
+            Self::Array(t, n) => t.weaken_opt().map(|t| Self::Array(t, *n)),
+            Self::Slots(t, n) => t.weaken_opt().map(|t| Self::Slots(t, *n)),
+            Self::Clist(t) => t.weaken_opt().map(Self::Clist),
+            Self::KeyView(t) => t.weaken_opt().map(Self::KeyView),
+            Self::DictView(t, values) => t.weaken_opt().map(|t| Self::DictView(t, *values)),
+            Self::View(t, mutable) => t.weaken_opt().map(|t| Self::View(t, *mutable)),
+            Self::Channel(t, sender) => t.weaken_opt().map(|t| Self::Channel(t, *sender)),
+            Self::Future(t) => t.weaken_opt().map(Self::Future),
+            Self::Set(t) => t.weaken_opt().map(Self::Set),
+            Self::Box(t) => t.weaken_opt().map(Self::Box),
+            Self::Shared(t) => t.weaken_opt().map(Self::Shared),
+            Self::Ref(t, m) => t.weaken_opt().map(|t| Self::Ref(t, *m)),
+            Self::Dict(k, v) => match (k.weaken_opt(), v.weaken_opt()) {
+                (None, None) => None,
+                (wk, wv) => Some(Self::Dict(
+                    wk.unwrap_or_else(|| k.share()),
+                    wv.unwrap_or_else(|| v.share()),
                 )),
-                *mode,
-            ),
-            _ => self.clone(),
+            },
+            Self::Callable(t) => Self::weaken_sig(t).map(|s| Self::Callable(Arc::new(s))),
+            Self::BoxedCallable(t, mode) => {
+                Self::weaken_sig(t).map(|s| Self::BoxedCallable(Arc::new(s), *mode))
+            }
+            Self::BoxedProtocol(p) => {
+                Self::weaken_protocol(p).map(|p| Self::BoxedProtocol(Arc::new(p)))
+            }
+            _ => None,
         }
     }
 }
