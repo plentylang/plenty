@@ -116,18 +116,23 @@ pub(super) fn check_callable_bound(
 
 /// The parameter and return types of a function, resolved.
 pub(super) type Signature = (Vec<Ty>, Type);
+/// A concrete function declared by `prepare`, with its resolved signature.
+pub(super) type Prepared = (functions::Symbol, Arc<Function>, Signature);
 
-/// Declares every function and validates every protocol. Also returns the
-/// resolved types of the functions queued in `Engine::pending`, in queue
-/// order, so that registering their signatures does not resolve them again.
+/// Declares every function and validates every protocol. Concrete functions
+/// from embedded `std` sources are recorded and parked until lowered code
+/// references them (issue #1112). Returns the resolved signatures of all
+/// concrete functions from `functions`, in declaration order, so registering
+/// their signatures does not resolve them again.
 #[cfg_attr(feature = "profile", hotpath::measure)]
 pub(super) fn prepare(
     mut functions: Vec<Function>,
     aliases: &TypeAliases,
     protocols: Vec<protocols::Protocol>,
     kept: &[&Function],
+    standard_sources: HashSet<Arc<str>>,
     table: &mut functions::Functions,
-) -> Result<(Engine, Vec<Signature>)> {
+) -> Result<(Engine, Vec<Prepared>)> {
     aliases.validate_data_bounds()?;
     functions.extend(aliases.data.factories(aliases)?);
     let mut retention = retention::Retention::new(&functions, aliases);
@@ -188,7 +193,7 @@ pub(super) fn prepare(
         // Every signature is resolved here, so its errors are reported
         // first, but only a method's can satisfy a protocol. A program-wide
         // table would cost a name copy and a cache miss per function
-        // (issue #57); the list kept for registration is in queue order.
+        // (issue #57); the list kept for registration is in declaration order.
         let signature = protocols::signature(f, aliases)?;
         if crate::record::is_method(&f.name) {
             methods.insert(f.name.clone(), signature.clone());
@@ -208,15 +213,15 @@ pub(super) fn prepare(
         serial_stack: HashMap::default(),
         deferred_reporting: HashMap::default(),
         unused_methods: HashMap::default(),
+        deferred_std: 0,
+        deferred_std_generators: 0,
         cache: HashMap::default(),
         template_ids: HashMap::default(),
         instantiated: Vec::new(),
         instances: 0,
         specializable: 0,
         specialization_depths: HashMap::default(),
-        // One entry per function: sized up front, these are not rehashed
-        // key by key at every doubling (issue #57).
-        pending: VecDeque::with_capacity(functions.len()),
+        pending: VecDeque::new(),
         compiled: Vec::new(),
         tail_candidates: HashMap::default(),
         active: HashSet::default(),
@@ -233,11 +238,13 @@ pub(super) fn prepare(
         protocol_instances: HashSet::default(),
         sum_bounds: HashMap::default(),
         source_root: None,
-        standard_sources: HashSet::default(),
+        standard_sources,
         source_facts: None,
         retention,
         warnings: Vec::new(),
     };
+    let mut prepared = Vec::with_capacity(signatures.len());
+    let mut signatures = signatures.into_iter();
     for f in functions {
         if f.name == "main" {
             engine.entry_format_at = Some(f.at.clone());
@@ -252,7 +259,20 @@ pub(super) fn prepare(
             )));
         }
         if f.type_params.is_empty() {
-            engine.declare(f, table);
+            let signature = signatures
+                .next()
+                .expect("every concrete function resolved a signature");
+            let defer = f.name != "main"
+                && f.export.is_none()
+                && f.at
+                    .source()
+                    .is_some_and(|source| engine.standard_sources.contains(&source));
+            let (symbol, f) = if defer {
+                engine.defer_std(f, table)
+            } else {
+                engine.declare_concrete(f, table)
+            };
+            prepared.push((symbol, f, signature));
         } else {
             if f.name == "main" {
                 return Err(f.at.error("main cannot have type parameters"));
@@ -281,7 +301,7 @@ pub(super) fn prepare(
     {
         return Err(conflict(protocol));
     }
-    Ok((engine, signatures))
+    Ok((engine, prepared))
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -313,6 +333,12 @@ pub(super) struct Engine {
     /// by function name. Their signatures are registered; their bodies are
     /// checked only once a use queues them (`demand_method`).
     unused_methods: HashMap<String, UnusedMethod>,
+    /// Concrete functions from embedded `std` sources parked in `Functions`
+    /// with `Declared::deferred == true` until lowered code references them.
+    deferred_std: usize,
+    /// Subset of `deferred_std` whose bodies `yield`, so `demand_references`
+    /// skips type-driven `generator_references` walks when none are parked.
+    deferred_std_generators: usize,
     /// Function instance symbols by template (its index in `instantiated`)
     /// and type arguments.
     cache: HashMap<(u32, Vec<Argument>), String>,
@@ -397,6 +423,9 @@ pub(super) struct Declared {
     /// Whether the function is lowered. Kept here, not in a table of its own:
     /// each whole-program table costs a cache miss per function (issue #57).
     pub(super) lowered: bool,
+    /// Whether this concrete embedded `std` function is waiting on demand
+    /// rather than queued in `Engine::pending` (issue #1112).
+    pub(super) deferred: bool,
 }
 
 /// A method of a generic data instance, declared but not queued.
@@ -555,27 +584,139 @@ impl Engine {
         !unused.is_empty()
     }
 
-    /// Queues the unused instance methods named by the bodies just compiled.
-    /// Within one function, the earliest use in source order is reported.
-    pub(super) fn demand_references(&mut self) {
-        if self.unused_methods.is_empty() {
+    /// Clears `Declared::deferred` on `symbol` and updates the parked counts,
+    /// returning `(lowered, function)` if it was parked.
+    fn take_deferred_std(
+        &mut self,
+        symbol: functions::Symbol,
+        table: &mut functions::Functions,
+    ) -> Option<(bool, Option<Arc<Function>>)> {
+        if self.deferred_std == 0 {
+            return None;
+        }
+        let declared = table.declared_at(symbol)?;
+        if !declared.deferred {
+            return None;
+        }
+        let yields = declared.yields;
+        let lowered = declared.lowered;
+        let function = declared.function.clone();
+        table
+            .declared_mut(symbol)
+            .expect("a deferred std function is declared")
+            .deferred = false;
+        self.deferred_std -= 1;
+        if yields {
+            self.deferred_std_generators -= 1;
+        }
+        Some((lowered, function))
+    }
+
+    /// Unparks `symbol` and pushes it onto `pending` unless already lowered or
+    /// specialized per call via generator parameters.
+    fn queue_deferred_std(&mut self, symbol: functions::Symbol, table: &mut functions::Functions) {
+        let Some((lowered, function)) = self.take_deferred_std(symbol, table) else {
+            return;
+        };
+        let generator_input = table
+            .sig(symbol)
+            .is_some_and(|sig| sig.inputs.iter().any(|(_, t)| t.unresolved_generator()));
+        if !lowered
+            && !generator_input
+            && let Some(function) = function
+        {
+            self.pending.push_back((symbol, function));
+        }
+    }
+
+    /// Queues `name` if it is a parked concrete embedded `std` function.
+    pub(super) fn demand_std(&mut self, name: &str, table: &mut functions::Functions) {
+        if self.deferred_std == 0 {
+            return;
+        }
+        if let Some(symbol) = table.symbol(name) {
+            self.queue_deferred_std(symbol, table);
+        }
+    }
+
+    /// Marks `symbol` no longer deferred when it is lowered ahead of the queue
+    /// (for example by `ensure_concrete_output`).
+    pub(super) fn claim_deferred_std(
+        &mut self,
+        symbol: functions::Symbol,
+        table: &mut functions::Functions,
+    ) {
+        let _ = self.take_deferred_std(symbol, table);
+    }
+
+    /// Queues every remaining parked concrete `std` function in declaration
+    /// order so tests can check the entire embedded standard library eagerly
+    /// and compare lazy vs. eager emission.
+    #[cfg(test)]
+    pub(super) fn demand_all_std(&mut self, table: &mut functions::Functions) {
+        if self.deferred_std == 0 {
+            return;
+        }
+        for symbol in table.deferred_symbols() {
+            self.queue_deferred_std(symbol, table);
+        }
+    }
+
+    /// Queues the unused instance methods and parked concrete embedded `std`
+    /// functions named by the bodies just compiled. Within one function, the
+    /// earliest use in source order is reported for unused instance methods.
+    pub(super) fn demand_references(&mut self, table: &mut functions::Functions) {
+        if self.unused_methods.is_empty() && self.deferred_std == 0 {
             return;
         }
         let mut uses = Vec::new();
+        let mut std_uses = Vec::new();
+        let check_methods = !self.unused_methods.is_empty();
+        let check_std = self.deferred_std > 0;
+        let check_std_generators = self.deferred_std_generators > 0;
         for op in &self.compiled {
             let Op::DefineFn(_, f) = op else {
                 continue;
             };
-            let first = uses.len();
-            crate::threading::walk_sited(&f.body, &mut |op, site| {
-                crate::threading::function_references(op, &mut |name| {
-                    if self.unused_methods.contains_key(name) {
-                        uses.push((site.map(|s| (s.line, s.column)), name.to_owned(), f));
+            if check_methods {
+                let first = uses.len();
+                crate::threading::walk_sited(&f.body, &mut |op, site| {
+                    crate::threading::function_references(op, &mut |name| {
+                        if self.unused_methods.contains_key(name) {
+                            uses.push((site.map(|s| (s.line, s.column)), name.to_owned(), f));
+                        } else if check_std
+                            && table
+                                .declared(name)
+                                .is_some_and(|declared| declared.deferred)
+                        {
+                            std_uses.push(name.to_owned());
+                        }
+                    });
+                });
+                // Positionless uses sort first and report the function itself.
+                uses[first..].sort_by_key(|(site, ..)| *site);
+            } else {
+                crate::threading::walk(&f.body, &mut |op| {
+                    crate::threading::function_references(op, &mut |name| {
+                        if table
+                            .declared(name)
+                            .is_some_and(|declared| declared.deferred)
+                        {
+                            std_uses.push(name.to_owned());
+                        }
+                    });
+                });
+            }
+            if check_std_generators {
+                crate::op::reachability::generator_references(f, &mut |name| {
+                    if table
+                        .declared(name)
+                        .is_some_and(|declared| declared.deferred)
+                    {
+                        std_uses.push(name.to_owned());
                     }
                 });
-            });
-            // Positionless uses sort first and report the function itself.
-            uses[first..].sort_by_key(|(site, ..)| *site);
+            }
         }
         let uses: Vec<_> = uses
             .into_iter()
@@ -593,6 +734,9 @@ impl Engine {
             .collect();
         for (name, at, outer) in uses {
             self.demand_method(&name, || at, outer.as_ref());
+        }
+        for name in std_uses {
+            self.demand_std(&name, table);
         }
     }
 
@@ -638,16 +782,55 @@ impl Engine {
                 yields: generators::yields(&f.body),
                 function: Some(Arc::clone(f)),
                 lowered: false,
+                deferred: false,
             },
         );
         symbol
     }
 
-    /// Adds a concrete function to the table and to the lowering queue.
-    pub(super) fn declare(&mut self, f: Function, table: &mut functions::Functions) {
+    /// Parks a concrete embedded `std` function in the table without queueing
+    /// its body. Lowering queues it on demand when reachable code names it.
+    fn defer_std(
+        &mut self,
+        f: Function,
+        table: &mut functions::Functions,
+    ) -> (functions::Symbol, Arc<Function>) {
+        let f = Arc::new(f);
+        self.record_defaults(&f);
+        let symbol = table.intern(&f.name);
+        let yields = generators::yields(&f.body);
+        table.declare(
+            symbol,
+            Declared {
+                yields,
+                function: Some(Arc::clone(&f)),
+                lowered: false,
+                deferred: true,
+            },
+        );
+        self.deferred_std += 1;
+        if yields {
+            self.deferred_std_generators += 1;
+        }
+        (symbol, f)
+    }
+
+    /// Adds a concrete function to the table and to the lowering queue,
+    /// returning its symbol and shared handle.
+    fn declare_concrete(
+        &mut self,
+        f: Function,
+        table: &mut functions::Functions,
+    ) -> (functions::Symbol, Arc<Function>) {
         let f = Arc::new(f);
         let symbol = self.record(&f, table);
-        self.pending.push_back((symbol, f));
+        self.pending.push_back((symbol, Arc::clone(&f)));
+        (symbol, f)
+    }
+
+    /// Adds a concrete function to the table and to the lowering queue.
+    pub(super) fn declare(&mut self, f: Function, table: &mut functions::Functions) {
+        self.declare_concrete(f, table);
     }
 
     /// `source` relative to the source root (unchanged without a root), and
@@ -3086,6 +3269,7 @@ impl Engine {
                 yields: generators::yields(&template.body),
                 function: Some(Arc::clone(&f)),
                 lowered: false,
+                deferred: false,
             },
         );
         self.unsubstituted.insert(symbol, (template, replacements));

@@ -4557,4 +4557,31 @@ mod tests {
             Some(Ok(vec!["f/1/1".into(), "g/0/1".into()]))
         );
     }
+
+    #[test]
+    fn every_embedded_standard_module_checks_all_concrete_bodies() {
+        // Because ordinary builds lower embedded `std` functions lazily on
+        // demand (issue #1112), eagerly lower and check every concrete body
+        // across all embedded `std` modules here so regressions cannot hide.
+        // Retained-allocator modules are checked separately from actor modules
+        // because the whole-program allocator/actor exclusion forbids combining
+        // them in one program.
+        let (alloc_modules, other_modules): (Vec<_>, Vec<_>) = STANDARD_MODULES
+            .iter()
+            .map(|(name, _)| *name)
+            .partition(|name| *name == "std.alloc" || *name == "std.experimental.alloc");
+        for group in [&alloc_modules, &other_modules] {
+            let mut source = String::new();
+            for (index, module) in group.iter().enumerate() {
+                source.push_str(&format!("import {module} as m{index}\n"));
+            }
+            source.push_str("\ndef main() -> ():\n    pass\n");
+            let mut heap = Heap::default();
+            let program = crate::frontend::compile_eager_std(&source, &mut heap)
+                .unwrap_or_else(|error| panic!("eager std lowering failed: {error}"));
+            program
+                .check()
+                .unwrap_or_else(|error| panic!("eager std IR/ownership check failed: {error}"));
+        }
+    }
 }

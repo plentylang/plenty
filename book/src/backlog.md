@@ -220,9 +220,11 @@ code-size growth.
   full syntax/operation sets across phase boundaries (issue #54).
 - **Caching and lowering:** imported-interface lowering with explicit outputs,
   serialized operations/types, body-derived invalidation and per-function
-  granularity for one-module programs (issue #317). Separately evaluate lowering
-  only reachable `std` functions. A trusted opt-in remote cache waits on a local
-  per-module contract; prove fresh-environment replay using
+  granularity for one-module programs (issue #317). Embedded `std` bodies now
+  lower lazily on demand
+  ([completed record](completed-work/performance.md#lazy-embedded-std-lowering-issue-1112)).
+  A trusted opt-in remote cache waits on a local per-module contract; prove
+  fresh-environment replay using
   [explicit module outputs](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring/module-results.md)
   before persistence. See [deferrals](#deliberate-deferrals).
 - **Upstream gates:** report/fix regalloc2's quadratic block-parameter handling

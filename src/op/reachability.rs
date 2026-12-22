@@ -2,8 +2,8 @@
 use super::{Op, Ty};
 use crate::hash::{HashMap, HashSet};
 
-/// With `executable` false, all user bodies and generators are roots. Unused
-/// standard methods are still lowered for checking, but cannot create owners.
+/// With `executable` false, all user bodies and lowered generators are roots;
+/// unreached standard helpers (such as default validators) are still pruned.
 pub(crate) fn dead_definitions(
     ops: &[Op],
     exports: &[crate::exports::Export],
@@ -69,7 +69,10 @@ pub(crate) fn dead_definitions(
     clippy::mutable_key_type,
     reason = "nominal identities exclude definition cells"
 )]
-fn generator_references(function: &crate::op::CompiledFn, require: &mut impl FnMut(&str)) {
+pub(crate) fn generator_references(
+    function: &crate::op::CompiledFn,
+    require: &mut impl FnMut(&str),
+) {
     let mut pending: Vec<_> = function
         .sig
         .inputs

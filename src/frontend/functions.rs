@@ -168,6 +168,21 @@ impl Functions {
     pub(super) fn set_returned_fields(&mut self, symbol: Symbol, fields: Vec<usize>) {
         self.returned_fields.insert(symbol, fields);
     }
+
+    #[cfg(test)]
+    pub(super) fn deferred_symbols(&self) -> Vec<Symbol> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                entry
+                    .declared
+                    .as_ref()
+                    .is_some_and(|declared| declared.deferred)
+                    .then_some(Symbol(index as u32))
+            })
+            .collect()
+    }
 }
 
 impl<Q: AsRef<str> + ?Sized> std::ops::Index<&Q> for Functions {
