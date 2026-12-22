@@ -70,13 +70,22 @@ cannot hide the nesting limit of 64; otherwise the type is measured again. Each
 function's layout error is therefore the same whichever thread measured a type
 first (issue #126).
 
-Parsing, the rest of name resolution, type resolution, class expansion,
-generic preparation, signatures, and lowering bodies to operations run on one
-thread (issue #59). Type resolution can create generic data instances in a
-table shared by every module, and lowering interns strings, records generic
-instances, and infers returned fields in tables shared by every body. Generic
-preparation resolves each concrete function's parameter and return types once;
-registering the function's signature reuses them.
+Imported modules are read and parsed in breadth-first waves on up to four
+worker threads (scheduling known-large standard modules first and reading
+embedded standard sources without copying), while the serial depth-first walk
+consumes pre-parsed modules in source order. Module order, program-cache
+inputs, cycle and limit checks, and diagnostics are therefore identical for
+any worker count; editor analysis (`ide::active()`) stays serial. Capping
+parsing at four workers avoids per-thread allocator RSS and cross-heap AST
+locality overhead on high-core-count machines (issue #1114).
+
+Single-module parsing, the rest of name resolution, type resolution, class
+expansion, generic preparation, signatures, and lowering bodies to operations
+run on one thread (issue #59). Type resolution can create generic data
+instances in a table shared by every module, and lowering interns strings,
+records generic instances, and infers returned fields in tables shared by
+every body. Generic preparation resolves each concrete function's parameter
+and return types once; registering the function's signature reuses them.
 
 Concrete functions and concrete class or enum methods from embedded `std`
 sources are registered up front (signatures, defaults, ceilings, constants,
@@ -91,20 +100,21 @@ frame validation, tail-call validation, and ownership/borrow checking. The
 compiler test suite eagerly lowers and checks all concrete bodies across every
 embedded `std` module so unused standard-library definitions cannot regress.
 
-Three ways to run these phases on several threads were measured and not
-adopted. Each gained little and raised peak memory, because each thread's
-allocator keeps its own free memory:
+Two other ways to run frontend phases on several threads were measured and not
+adopted:
 
-- Parsing one module in pieces: for 5,000 units, parsing took 0.09 s instead
-  of 0.21 s, lowering took 0.06 s longer, and peak memory rose from 417 MB to
-  538 MB.
-- Parsing imported modules in parallel, a level of imports at a time: for a
-  program whose imports load 21 standard modules (12,549 lines), parsing took
-  9 ms instead of 23 ms and lowering 5 ms longer; the check was no faster, and
-  peak memory rose from 28 MB to 35 MB.
+- Parsing one module in pieces: under glibc malloc for 5,000 units, parsing
+  took 0.09 s instead of 0.21 s, lowering took 0.06 s longer, and peak memory
+  rose from 417 MB to 538 MB.
 - Lowering bodies speculatively on all cores and keeping them in queue order:
-  checking 5,000 units was about 9% faster and object emission no faster, and
-  peak memory rose 12–14%.
+  under glibc malloc, checking 5,000 units was about 9% faster and object
+  emission no faster, with peak memory +12–14% and no gain on closure-heavy
+  programs. Re-evaluating after `mimalloc` and lazy `std` lowering (issue
+  #1114) kept it unadopted: `frontend::lower_function` is only 0.2–4.6% of
+  `std`-heavy and incremental multi-module builds, while synchronizing the
+  frontend's shared mutable tables (`DataTypes`, `TypeAliases`, `Functions`,
+  `consts`, `operand_probe`) would add lock overhead on the serial path and
+  still abandon on closures, generics, and lazy `std` demand.
 
 [Measuring compilation](emission.md#measuring-compilation) gives the time each
 phase takes.

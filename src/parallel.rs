@@ -177,4 +177,90 @@ mod tests {
         }
         assert!(super::map(0, 8, |i| i).is_empty());
     }
+
+    #[test]
+    fn imported_module_parsing_does_not_depend_on_the_worker_count() {
+        // 1. Multiple broken sibling/transitive modules: DFS error order must
+        // match serial parsing for every worker count.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("main.plenty"),
+            "import good\nimport bad_a\nimport bad_b\ndef main() -> ():\n    pass\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("good.plenty"),
+            "import leaf\npub def ok() -> i64:\n    leaf.val()\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("leaf.plenty"), "pub def val() -> i64:\n    1\n").unwrap();
+        std::fs::write(root.join("bad_a.plenty"), "pub def f( -> i64:\n    1\n").unwrap();
+        std::fs::write(root.join("bad_b.plenty"), "pub def g( -> i64:\n    2\n").unwrap();
+        let entry = root.join("main.plenty");
+        let check = |workers| {
+            super::with_workers(workers, || crate::check_file(&entry, Some(root)))
+                .unwrap_err()
+                .to_string()
+        };
+        let serial = check(1);
+        assert!(serial.contains("bad_a.plenty"), "{serial}");
+        for _ in 0..8 {
+            for workers in [2, 4, 8] {
+                assert_eq!(check(workers), serial, "{workers} workers (multi-error)");
+            }
+        }
+
+        // 2. Transitive cycle alongside a broken sibling: cycle in earlier DFS
+        // branch must win over later syntax error.
+        let cyc = tempfile::tempdir().unwrap();
+        let croot = cyc.path();
+        std::fs::write(
+            croot.join("main.plenty"),
+            "import a\nimport broken\ndef main() -> ():\n    pass\n",
+        )
+        .unwrap();
+        std::fs::write(croot.join("a.plenty"), "import b\n").unwrap();
+        std::fs::write(croot.join("b.plenty"), "import a\n").unwrap();
+        std::fs::write(croot.join("broken.plenty"), "def (:\n").unwrap();
+        let centry = croot.join("main.plenty");
+        let check_cycle = |workers| {
+            super::with_workers(workers, || crate::check_file(&centry, Some(croot)))
+                .unwrap_err()
+                .to_string()
+        };
+        let serial_cycle = check_cycle(1);
+        assert!(serial_cycle.contains("circular import"), "{serial_cycle}");
+        for _ in 0..8 {
+            for workers in [2, 4, 8] {
+                assert_eq!(
+                    check_cycle(workers),
+                    serial_cycle,
+                    "{workers} workers (cycle)"
+                );
+            }
+        }
+
+        // 3. Valid multi-module + stdlib graph compiles cleanly for all worker
+        // counts.
+        let ok_dir = tempfile::tempdir().unwrap();
+        let ok_root = ok_dir.path();
+        for i in 0..6 {
+            std::fs::write(
+                ok_root.join(format!("m{i}.plenty")),
+                format!("pub def f() -> i64:\n    {i}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            ok_root.join("main.plenty"),
+            "import std.json\nimport std.csv\nimport m0\nimport m1\nimport m2\nimport m3\nimport m4\nimport m5\ndef main() -> ():\n    unchecked:\n        total = m0.f() + m1.f() + m2.f() + m3.f() + m4.f() + m5.f()\n        _ = total\n",
+        )
+        .unwrap();
+        let ok_entry = ok_root.join("main.plenty");
+        for workers in [1, 2, 4, 8] {
+            super::with_workers(workers, || crate::check_file(&ok_entry, Some(ok_root)))
+                .unwrap_or_else(|e| panic!("{workers} workers failed: {e}"));
+        }
+    }
 }

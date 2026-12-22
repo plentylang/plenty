@@ -340,21 +340,35 @@ impl ModuleSource {
         }
     }
 
-    fn read(&self) -> Result<String> {
+    fn standard_source(name: &str) -> &'static str {
+        STANDARD_MODULES
+            .iter()
+            .find(|(standard, _)| *standard == name)
+            .map(|(_, text)| *text)
+            .expect("validated standard module")
+    }
+
+    fn read(&self) -> Result<std::borrow::Cow<'static, str>> {
         match self {
-            Self::Standard(name) => Ok(STANDARD_MODULES
-                .iter()
-                .find(|(standard, _)| standard == name)
-                .map(|(_, text)| *text)
-                .expect("validated standard module")
-                .into()),
+            Self::Standard(name) => Ok(std::borrow::Cow::Borrowed(Self::standard_source(name))),
             Self::File(path) if super::ide::active() => match super::ide::overlay(path) {
-                Some(text) => Ok(text),
+                Some(text) => Ok(std::borrow::Cow::Owned(text)),
                 None => std::fs::read_to_string(path)
+                    .map(std::borrow::Cow::Owned)
                     .map_err(|e| format!("reading {}: {e}", path.display()).into()),
             },
             Self::File(path) => std::fs::read_to_string(path)
+                .map(std::borrow::Cow::Owned)
                 .map_err(|e| format!("reading {}: {e}", path.display()).into()),
+        }
+    }
+
+    /// Static source length for scheduling large standard modules first; file
+    /// modules use zero so no extra filesystem stat is needed.
+    fn known_len(&self) -> usize {
+        match self {
+            Self::Standard(name) => Self::standard_source(name).len(),
+            Self::File(_) => 0,
         }
     }
 }
@@ -699,11 +713,11 @@ impl Parser {
 /// than the first token of the next item, where it reports a missing block.
 const LOOKAHEAD: usize = 1;
 
-#[cfg_attr(feature = "profile", hotpath::measure)]
 fn parse(source: &str, path: Option<&Path>, name: String) -> Result<(Module, Token)> {
     parse_module(source, path, name, false)
 }
 
+#[cfg_attr(feature = "profile", hotpath::measure(label = "modules::parse"))]
 fn parse_module(
     source: &str,
     path: Option<&Path>,
@@ -1261,6 +1275,7 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
         packages: vec![],
         active: vec![],
         loaded: HashMap::default(),
+        prefetched: HashMap::default(),
         modules: vec![],
         dependencies: vec![],
         owners: vec![],
@@ -1269,6 +1284,7 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
         script: false,
         namespaces: Default::default(),
     };
+    loader.prefetch_from(&module.imports, 0);
     let entry = loader.standard_imports(&module)?;
     loader.modules.push(module);
     loader.dependencies.push(entry);
@@ -1453,10 +1469,69 @@ fn namespace(root: &Path, directory: &Path) -> Namespace {
     Namespace::Absent
 }
 
+/// Cap parallel module parsing at four threads: larger worker counts add
+/// per-thread mimalloc heap RSS and cross-heap AST locality overhead without
+/// improving wave wall time (issue #1114).
+const MAX_PARSE_WORKERS: usize = 4;
+
+struct ParsedModule {
+    module: Module,
+    at: Token,
+    input: Option<inputs::File>,
+}
+
+type PrefetchedResult = std::result::Result<ParsedModule, Box<dyn Error + Send + Sync>>;
+
+fn prefetch_key(source: &ModuleSource, owner: usize) -> (ModuleSource, usize) {
+    match source {
+        ModuleSource::Standard(_) => (source.clone(), 0),
+        ModuleSource::File(_) => (source.clone(), owner),
+    }
+}
+
+fn parse_imported(source: &ModuleSource, package: usize, name: String) -> PrefetchedResult {
+    let text = source.read().map_err(sendable)?;
+    let input = match source {
+        ModuleSource::File(path) => Some(inputs::File::new(path, package, text.as_bytes())),
+        ModuleSource::Standard(_) => None,
+    };
+    if let ModuleSource::File(path) = source {
+        let header = crate::script::header(&text, &path.display().to_string()).map_err(sendable)?;
+        if header.manifest.is_some() {
+            return Err(sendable(
+                format!(
+                    "{}: imported modules cannot carry script manifests",
+                    path.display()
+                )
+                .into(),
+            ));
+        }
+    }
+    let (mut module, at) = parse_module(
+        &text,
+        Some(&source.path()),
+        name,
+        matches!(source, ModuleSource::Standard("std.actor.blocking")),
+    )
+    .map_err(sendable)?;
+    if let ModuleSource::Standard(name) = source {
+        module.actor_blocking_consumer = *name == "std.actor";
+        module.facility_exports = facility_exports(name);
+        if *name == "std.actor.http.server" {
+            module.http_worker_consumer = at.file;
+        }
+    }
+    Ok(ParsedModule { module, at, input })
+}
+
 pub(super) struct Loader {
     packages: Vec<crate::project::SourcePackage>,
     active: Vec<ModuleSource>,
     loaded: HashMap<ModuleSource, usize>,
+    /// Modules parsed ahead of the serial DFS walk, one import level at a time.
+    /// DFS still consumes them in source order, so module order, inputs, cycle
+    /// checks, and diagnostics are identical for any worker count.
+    prefetched: HashMap<(ModuleSource, usize), PrefetchedResult>,
     modules: Vec<Module>,
     dependencies: Vec<Vec<usize>>,
     /// The package of each module, to resolve its imports again on an error
@@ -1474,6 +1549,112 @@ pub(super) struct Loader {
     namespaces: std::cell::RefCell<HashMap<PathBuf, Namespace>>,
 }
 impl Loader {
+    fn module_identity(&self, dependency: &ModuleSource, owner: usize) -> String {
+        match dependency {
+            ModuleSource::Standard(name) => (*name).into(),
+            ModuleSource::File(path) => {
+                let package = &self.packages[owner];
+                let relative = module_path_of(path.strip_prefix(&package.root).unwrap()).unwrap();
+                // `::` cannot occur in a source module path, so
+                // dependency modules never share a key with entry
+                // package modules.
+                if owner == 0 {
+                    relative
+                } else {
+                    format!("{}::{relative}", package.identity)
+                }
+            }
+        }
+    }
+
+    fn collect_wave(
+        &self,
+        imports: &[Import],
+        package: usize,
+        seen: &mut HashSet<(ModuleSource, usize)>,
+        budget: &mut usize,
+        wave: &mut Vec<(ModuleSource, usize, String)>,
+    ) {
+        for import in imports {
+            if *budget == 0 {
+                break;
+            }
+            let Ok((dependency, owner)) = self.import_path(import, package) else {
+                // Stop scanning this module's imports so DFS reaches the same
+                // resolution error without doing wasted work past it.
+                break;
+            };
+            if self.loaded.contains_key(&dependency) || self.active.contains(&dependency) {
+                continue;
+            }
+            let key = prefetch_key(&dependency, owner);
+            if self.prefetched.contains_key(&key) || !seen.insert(key) {
+                continue;
+            }
+            let identity = self.module_identity(&dependency, owner);
+            *budget -= 1;
+            wave.push((dependency, owner, identity));
+        }
+    }
+
+    /// Reads and parses reachable imported modules in breadth-first waves on
+    /// worker threads so the subsequent DFS walk consumes pre-parsed ASTs in
+    /// exact source order.
+    fn prefetch_from(&mut self, imports: &[Import], package: usize) {
+        if super::ide::active() || imports.is_empty() {
+            return;
+        }
+        let workers = crate::parallel::workers().min(MAX_PARSE_WORKERS);
+        if workers <= 1 {
+            return;
+        }
+        let mut budget = 4096usize.saturating_sub(self.modules.len() + self.prefetched.len());
+        let max_waves = 128usize.saturating_sub(self.active.len());
+        let mut seen = HashSet::default();
+        let mut wave = Vec::new();
+        self.collect_wave(imports, package, &mut seen, &mut budget, &mut wave);
+        let mut depth = 0usize;
+        while !wave.is_empty() && depth < max_waves {
+            depth += 1;
+            let parsed = if wave.len() == 1 {
+                let (ref source, owner, ref identity) = wave[0];
+                vec![parse_imported(source, owner, identity.clone())]
+            } else {
+                // Schedule known-large modules first so a long parse does not
+                // start at the tail of a wave; results are still consumed in
+                // exact wave order below.
+                let mut order: Vec<usize> = (0..wave.len()).collect();
+                order.sort_by(|&a, &b| wave[b].0.known_len().cmp(&wave[a].0.known_len()));
+                let dispatched = crate::parallel::map(order.len(), workers, |slot| {
+                    let i = order[slot];
+                    let (ref source, owner, ref identity) = wave[i];
+                    (i, parse_imported(source, owner, identity.clone()))
+                });
+                let mut ordered: Vec<Option<PrefetchedResult>> =
+                    (0..wave.len()).map(|_| None).collect();
+                for (i, result) in dispatched {
+                    ordered[i] = Some(result);
+                }
+                ordered.into_iter().map(Option::unwrap).collect()
+            };
+            let mut next_wave = Vec::new();
+            for ((source, owner, _), result) in wave.into_iter().zip(parsed) {
+                if depth < max_waves
+                    && let Ok(ref parsed) = result
+                {
+                    self.collect_wave(
+                        &parsed.module.imports,
+                        owner,
+                        &mut seen,
+                        &mut budget,
+                        &mut next_wave,
+                    );
+                }
+                self.prefetched.insert(prefetch_key(&source, owner), result);
+            }
+            wave = next_wave;
+        }
+    }
     /// Generated and in-memory modules have no package directory.
     fn standard_imports(&mut self, module: &Module) -> Result<Vec<usize>> {
         let mut deps = vec![];
@@ -1566,66 +1747,82 @@ impl Loader {
             );
         }
         self.active.push(source.clone());
-        let mut text = source.read()?;
-        let input = match &source {
-            ModuleSource::File(path) => {
-                self.inputs
-                    .push(inputs::File::new(path, package, text.as_bytes()));
-                Some(self.inputs.len() - 1)
-            }
-            ModuleSource::Standard(_) => None,
-        };
-        if let ModuleSource::File(path) = &source {
-            let header = crate::script::header(&text, &path.display().to_string())?;
-            if header.manifest.is_some() {
-                let entry = self.active.len() == 1;
-                if !entry {
-                    return Err(format!(
-                        "{}: imported modules cannot carry script manifests",
-                        path.display()
-                    )
-                    .into());
+        let (mut module, at, input, from_prefetch) =
+            if let Some(prefetched) = self.prefetched.remove(&prefetch_key(&source, package)) {
+                let parsed = prefetched.map_err(|e| e as Box<dyn Error>)?;
+                let input = parsed.input.map(|file| {
+                    self.inputs.push(file);
+                    self.inputs.len() - 1
+                });
+                (parsed.module, parsed.at, input, true)
+            } else {
+                let mut text = source.read()?;
+                let input = match &source {
+                    ModuleSource::File(path) => {
+                        self.inputs
+                            .push(inputs::File::new(path, package, text.as_bytes()));
+                        Some(self.inputs.len() - 1)
+                    }
+                    ModuleSource::Standard(_) => None,
+                };
+                if let ModuleSource::File(path) = &source {
+                    let header = crate::script::header(&text, &path.display().to_string())?;
+                    if header.manifest.is_some() {
+                        let entry = self.active.len() == 1;
+                        if !entry {
+                            return Err(format!(
+                                "{}: imported modules cannot carry script manifests",
+                                path.display()
+                            )
+                            .into());
+                        }
+                        if !self.script && !super::ide::active() {
+                            return Err(format!(
+                                "{}: embedded manifest requires `plenty script`",
+                                path.display()
+                            )
+                            .into());
+                        }
+                        if super::ide::active() {
+                            crate::project::manifest::parse_script(
+                                header.manifest.as_deref().unwrap(),
+                                &path.display().to_string(),
+                                path,
+                            )?;
+                        }
+                        text = std::borrow::Cow::Owned(
+                            header.source.expect("a manifest has masked source"),
+                        );
+                    }
                 }
-                if !self.script && !super::ide::active() {
-                    return Err(format!(
-                        "{}: embedded manifest requires `plenty script`",
-                        path.display()
-                    )
-                    .into());
+                if let Some(appendix) = self.appendix.take() {
+                    text.to_mut().push_str(&appendix);
                 }
-                if super::ide::active() {
-                    crate::project::manifest::parse_script(
-                        header.manifest.as_deref().unwrap(),
-                        &path.display().to_string(),
-                        path,
-                    )?;
+                super::ide::loaded(
+                    &source.path(),
+                    matches!(source, ModuleSource::Standard(_)),
+                    &text,
+                );
+                let (mut module, at) = parse_module(
+                    &text,
+                    Some(&source.path()),
+                    name,
+                    matches!(source, ModuleSource::Standard("std.actor.blocking")),
+                )?;
+                if let ModuleSource::Standard(name) = &source {
+                    module.actor_blocking_consumer = *name == "std.actor";
+                    module.facility_exports = facility_exports(name);
+                    if *name == "std.actor.http.server" {
+                        module.http_worker_consumer = at.file;
+                    }
                 }
-                text = header.source.expect("a manifest has masked source");
-            }
-        }
-        if let Some(appendix) = self.appendix.take() {
-            text.push_str(&appendix);
-        }
-        super::ide::loaded(
-            &source.path(),
-            matches!(source, ModuleSource::Standard(_)),
-            &text,
-        );
-        let (mut module, at) = parse_module(
-            &text,
-            Some(&source.path()),
-            name,
-            matches!(source, ModuleSource::Standard("std.actor.blocking")),
-        )?;
-        if let ModuleSource::Standard(name) = &source {
-            module.actor_blocking_consumer = *name == "std.actor";
-            module.facility_exports = facility_exports(name);
-            if *name == "std.actor.http.server" {
-                module.http_worker_consumer = at.file;
-            }
-        }
+                (module, at, input, false)
+            };
         if let ModuleSource::File(path) = &source {
             self.embed(path, package, &mut module)?;
+        }
+        if !from_prefetch {
+            self.prefetch_from(&module.imports, package);
         }
         let mut deps = Vec::new();
         for import in &module.imports {
@@ -1646,22 +1843,7 @@ impl Loader {
                 *index
             } else {
                 // Canonical relative paths make alternate spellings refer to one module.
-                let identity = match &dependency {
-                    ModuleSource::Standard(name) => (*name).into(),
-                    ModuleSource::File(path) => {
-                        let package = &self.packages[owner];
-                        let relative =
-                            module_path_of(path.strip_prefix(&package.root).unwrap()).unwrap();
-                        // `::` cannot occur in a source module path, so
-                        // dependency modules never share a key with entry
-                        // package modules.
-                        if owner == 0 {
-                            relative
-                        } else {
-                            format!("{}::{relative}", package.identity)
-                        }
-                    }
-                };
+                let identity = self.module_identity(&dependency, owner);
                 self.file(dependency, owner, identity)
                     .map_err(|e| import.at.error(e))?
                     .0
@@ -1919,6 +2101,7 @@ pub(super) fn read_graph(
         packages,
         active: vec![],
         loaded: HashMap::default(),
+        prefetched: HashMap::default(),
         modules: vec![],
         dependencies: vec![],
         owners: vec![],

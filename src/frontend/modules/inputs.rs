@@ -106,6 +106,7 @@ impl Inputs {
             packages,
             active: vec![],
             loaded: HashMap::default(),
+            prefetched: HashMap::default(),
             modules: vec![],
             dependencies: vec![],
             owners: vec![],
