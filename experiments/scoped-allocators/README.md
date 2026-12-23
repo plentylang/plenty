@@ -1,9 +1,9 @@
 # Scoped allocator experiment
 
 Can two parts of one program use different custom allocators while
-sharing ordinary Plenty code? The [proposal](../../book/src/proposals/scoped-allocators.md)
+sharing ordinary Plenty code? The [proposal](https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators.md)
 separates choosing a default from reclaiming a scratch arena. The
-[evidence](../../book/src/proposals/scoped-allocators/evidence.md) records
+[evidence](https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators/evidence.md) records
 the supported cases, conservative rejections and measured costs. The regular compiler supports
 `use`, `system`, `current`, `scratch`, `scratch_space` and `promote`.
 The developer driver adds example providers and permits comparisons
@@ -171,7 +171,7 @@ test checks each role separately.
 Each output row gives the source of storage, the number of selected
 requests and their cumulative bytes. The explicit control follows
 `/` when available. `mixed` means at least one request reached the
-provider and the call also needed the system. The [measured cases](../../book/src/proposals/scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider)
+provider and the call also needed the system. The [measured cases](https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider)
 explain how the SQLite owners work and why three request sequences differ.
 
 ### Compare library versions
@@ -197,7 +197,7 @@ but the provider gets no requests and the refusal check fails.
 
 ### Test a smaller public API
 
-Run the [migration trials](../../book/src/proposals/scoped-allocators/migration.md)
+Run the [migration trials](https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators/migration.md)
 from revision `1d50aea02`, before the APIs and their frontend rules
 were removed. The historical comparison scripts require both sets of calls. Allow space for a separate
 release build under `$CARGO_TARGET_DIR/scoped-alloc-removal`.

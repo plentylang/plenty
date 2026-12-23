@@ -52,7 +52,7 @@ own lifetime and cleanup rules. Explicit destination choices take precedence.
 A budget limits requests made through that provider. It cannot cap all
 memory used by a program. Some native operations and combinations with
 custom storage, implicit method hooks or foreign declarations are
-unsupported. See the [coverage notes](../../proposals/scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider).
+unsupported. See the [coverage notes](https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider).
 
 ## Isolated scratch storage
 

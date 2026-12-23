@@ -146,7 +146,7 @@ floating-point order, ownership, aliasing, traps and cleanup. Use explicit
 fixed-size types or proven/guarded lengths; do not globally special-case n-body
 or assume every dynamic list has five rows.
 
-The accepted [inline-array design](../../book/src/proposals/value-generics.md)
+The accepted [inline-array design](https://github.com/plentylang/completed-proposals/blob/main/value-generics.md)
 provides useful syntax for exposing fixed size. **Array syntax or compact
 allocation alone is not enough.** Current aggregate lowering in
 `src/codegen/inline.rs` and `enums.rs` represents many records by storage addresses;
