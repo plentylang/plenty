@@ -15,7 +15,7 @@ use cranelift_object::{
 use std::{collections::BTreeSet, fmt::Write, path::Path, process::Command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Backend {
+pub enum Backend {
     Llvm,
     Gcc,
 }
@@ -67,9 +67,9 @@ fn compile(
     let _timer = options.time_phase("build total");
     let workspace = tempfile::tempdir()?;
     let object = workspace.path().join("program.o");
-    emit_object(
-        path, &object, root, options, &workspace, executable, backend,
-    )?;
+    let unit = lower(path, root, options, executable, backend)?;
+    unit.validate_output(output)?;
+    emit_object(unit, &object, options, &workspace, backend)?;
     if !executable {
         std::fs::copy(object, output)?;
         return Ok(());
@@ -91,7 +91,7 @@ pub fn llvm_ir(
     root: Option<&Path>,
     options: &crate::CompileOptions,
 ) -> Result<String> {
-    lower(path, root, options, true, Backend::Llvm).map(|unit| unit.source)
+    Backend::Llvm.source(path, root, options)
 }
 
 /// Inspect the GNU C translation unit without invoking GCC.
@@ -100,10 +100,37 @@ pub fn c_source(
     root: Option<&Path>,
     options: &crate::CompileOptions,
 ) -> Result<String> {
-    lower(path, root, options, true, Backend::Gcc).map(|unit| unit.source)
+    Backend::Gcc.source(path, root, options)
+}
+
+impl Backend {
+    /// Generate the translation unit without running the native driver.
+    pub fn source(
+        self,
+        path: &Path,
+        root: Option<&Path>,
+        options: &crate::CompileOptions,
+    ) -> Result<String> {
+        lower(path, root, options, true, self).map(|unit| unit.source)
+    }
+
+    /// Write generated source while protecting the entry file and its imports.
+    pub fn write_source(
+        self,
+        path: &Path,
+        output: &Path,
+        root: Option<&Path>,
+        options: &crate::CompileOptions,
+    ) -> Result<()> {
+        let unit = lower(path, root, options, true, self)?;
+        unit.validate_output(output)?;
+        std::fs::write(output, unit.source)?;
+        Ok(())
+    }
 }
 
 struct Translation {
+    inputs: Vec<std::path::PathBuf>,
     source: String,
     out: super::output::Output,
     functions: Vec<(FuncId, String)>,
@@ -169,6 +196,7 @@ fn lower(
     }
     source.push_str(&unit.body);
     Ok(Translation {
+        inputs: program.source_paths,
         source,
         out,
         functions: unit.functions,
@@ -178,6 +206,28 @@ fn lower(
 }
 
 impl Translation {
+    fn validate_output(&self, output: &Path) -> Result<()> {
+        crate::library::publication::validate(&[output], &self.inputs)?;
+        // Canonical paths do not identify hard links to the same inode.
+        #[cfg(unix)]
+        if let Ok(dest) = std::fs::metadata(output) {
+            use std::os::unix::fs::MetadataExt;
+            if dest.nlink() > 1 {
+                for input in &self.inputs {
+                    let source = input.metadata()?;
+                    if (source.dev(), source.ino()) == (dest.dev(), dest.ino()) {
+                        return Err(format!(
+                            "artifact destination {} would overwrite an input source",
+                            output.display()
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn emit_data(self) -> Result<Vec<u8>> {
         let mut product = self.out.finish()?;
         // ObjectModule requires definitions for local functions. Replace their
@@ -202,15 +252,12 @@ impl Translation {
 }
 
 fn emit_object(
-    path: &Path,
+    mut unit: Translation,
     object: &Path,
-    root: Option<&Path>,
     options: &crate::CompileOptions,
     workspace: &tempfile::TempDir,
-    prune_user: bool,
     backend: Backend,
 ) -> Result<()> {
-    let mut unit = lower(path, root, options, prune_user, backend)?;
     let data = workspace.path().join("data.o");
     let (driver, file, label) = match backend {
         Backend::Llvm => ("clang", "program.ll", "LLVM"),
@@ -225,6 +272,7 @@ fn emit_object(
         Backend::Llvm => command.arg("-Wno-override-module"),
         Backend::Gcc => command.args([
             "-std=gnu11",
+            "-fstack-clash-protection",
             "-fno-strict-aliasing",
             "-fwrapv",
             "-ffp-contract=off",
@@ -423,9 +471,11 @@ impl Lower<'_> {
             .map(|&v| self.typed(v))
             .collect::<Result<Vec<_>>>()?
             .join(", ");
+        // Probe each page of a large frame, including on worker and actor
+        // stacks with a single guard page. Clang takes this from the IR.
         writeln!(
             s,
-            "define hidden {} @\"{name}\"({params}){} {{",
+            "define hidden {} @\"{name}\"({params}){} \"probe-stack\"=\"inline-asm\" {{",
             returns(&f.signature)?,
             if self.measure_stack {
                 " noinline noredzone"

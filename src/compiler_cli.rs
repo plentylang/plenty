@@ -368,10 +368,12 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         options.strip = false;
     }
     let mut selected = None;
-    while let Some(index) = args
-        .iter()
-        .position(|a| matches!(a.as_str(), "--llvm" | "--backend"))
-    {
+    // A selector-shaped output filename is an operand, even when a real
+    // selector follows the output pair.
+    while let Some(index) = (0..args.len()).find(|&i| {
+        matches!(args[i].as_str(), "--llvm" | "--backend")
+            && (i == 0 || !matches!(args[i - 1].as_str(), "-o" | "--output"))
+    }) {
         if selected.is_some() {
             return Err("select only one backend".into());
         }
@@ -639,16 +641,18 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
             if matches!(flag.as_str(), "--emit-llvm" | "--emit-c")
                 && (option == "-o" || option == "--output") =>
         {
-            let inspect = if flag == "--emit-c" {
-                plenty::c_source
+            let source = Path::new(source);
+            let root = root.as_deref();
+            let backend = if flag == "--emit-c" {
+                plenty::ExternalBackend::Gcc
             } else {
-                plenty::llvm_ir
+                plenty::ExternalBackend::Llvm
             };
-            let ir = inspect(Path::new(source), root.as_deref(), &options)?;
             if output == "-" {
+                let ir = backend.source(source, root, &options)?;
                 std::io::Write::write_all(&mut std::io::stdout().lock(), ir.as_bytes())?;
             } else {
-                std::fs::write(output, ir)?;
+                backend.write_source(source, Path::new(output), root, &options)?;
             }
         }
         [flag, source, option, output]

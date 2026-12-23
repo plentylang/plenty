@@ -49,6 +49,61 @@ def main() -> i32:
 ";
 
     #[test]
+    fn selector_names_are_valid_output_operands() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("fib.p"), FIB).unwrap();
+        for dest in ["--backend", "--llvm"] {
+            let output = compiler()
+                .current_dir(dir.path())
+                .args(["--emit-c", "fib.p", "-o", dest, "--backend", "gcc"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                std::fs::read_to_string(dir.path().join(dest))
+                    .unwrap()
+                    .contains("plenty_main")
+            );
+        }
+    }
+
+    #[test]
+    fn external_outputs_cannot_overwrite_the_entry_or_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("entry.plenty");
+        let module = dir.path().join("helper.plenty");
+        let alias = dir.path().join("alias");
+        let source = "from helper import number\ndef main() -> i32:\n    number()\n";
+        let helper = "pub def number() -> i32:\n    42\n";
+        std::fs::write(&entry, source).unwrap();
+        std::fs::write(&module, helper).unwrap();
+        std::fs::hard_link(&module, &alias).unwrap();
+        for args in [
+            &["--emit-c"][..],
+            &["--emit-llvm"],
+            &["--backend", "llvm", "--compile"],
+            &["--backend", "gcc", "--emit-object"],
+        ] {
+            for path in [&entry, &module, &alias] {
+                let output = compiler()
+                    .args(args)
+                    .arg(&entry)
+                    .arg("-o")
+                    .arg(path)
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success());
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("overwrite an input"),
+                    "{output:?}"
+                );
+                assert_eq!(std::fs::read_to_string(&entry).unwrap(), source);
+                assert_eq!(std::fs::read_to_string(&module).unwrap(), helper);
+            }
+        }
+    }
+
+    #[test]
     fn missing_driver_is_reported_without_fallback() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("fib.p");

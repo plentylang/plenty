@@ -117,8 +117,8 @@ mod external;
 mod fixed_state;
 mod inline_calls;
 pub use external::{
-    c_source, compile_file_to_object_with_gcc, compile_file_to_object_with_llvm,
-    compile_file_with_gcc, compile_file_with_llvm, llvm_ir,
+    Backend as ExternalBackend, c_source, compile_file_to_object_with_gcc,
+    compile_file_to_object_with_llvm, compile_file_with_gcc, compile_file_with_llvm, llvm_ir,
 };
 mod leaf_calls;
 mod packed;
