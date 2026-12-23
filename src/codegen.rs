@@ -512,6 +512,7 @@ fn link_object(
     let cache_dir = options.cache.directory();
     let runtime = crate::toolchain::RuntimeInput::bundled(
         &rt_path,
+        "libplenty_runtime.a",
         RUNTIME_ARCHIVE,
         RUNTIME_ARCHIVE_SHA256,
         cache_dir.as_deref(),
@@ -5452,7 +5453,8 @@ mod executable_cache_tests {
         .unwrap();
         let cached_runtime = cache
             .join(crate::toolchain::RUNTIME_DIRECTORY)
-            .join(format!("libplenty_runtime_{RUNTIME_ARCHIVE_SHA256}.a"));
+            .join(RUNTIME_ARCHIVE_SHA256)
+            .join("libplenty_runtime.a");
         link_object(&workspace, &object, &output, &options, false).unwrap();
         assert!(
             cached_runtime.is_file(),

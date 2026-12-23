@@ -237,7 +237,7 @@ consulted; `--verbose` prints a link command only when linking actually runs.
 | `--no-program-cache` | Reuse compiled functions, but not [program objects](#program-objects) or executables |
 | `PLENTY_CACHE_LIMIT=SIZE` | Keep at most `SIZE` bytes (`512M`, `2G`, or a byte count); the default is 1 GiB |
 | `--cache-stats` | Print whether the program hit, function hits and misses, bytes read and written, and an estimate of the time saved |
-| `plenty cache stats` | Print the directory, its entry count (functions, programs and executables) and size, and the limit |
+| `plenty cache stats` | Print the directory, its entry count (functions, programs, executables, extracted runtimes, and script state) and size, and the limit |
 | `plenty cache clean` | Remove every entry |
 
 The same directory also holds extracted runtime archives under `DIR/runtime/`

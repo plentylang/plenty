@@ -266,6 +266,7 @@ pub fn compile_file_to_library(
                 &object,
                 crate::toolchain::RuntimeInput::bundled(
                     &runtime,
+                    "libplenty_library_runtime.a",
                     RUNTIME,
                     RUNTIME_SHA256,
                     cache_dir.as_deref(),

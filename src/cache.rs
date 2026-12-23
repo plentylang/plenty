@@ -566,20 +566,73 @@ fn runtime_files(directory: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(directory.join(crate::toolchain::RUNTIME_DIRECTORY)) else {
         return Vec::new();
     };
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "a"))
-        .collect()
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if ft.is_dir() {
+            let Ok(children) = fs::read_dir(&path) else {
+                continue;
+            };
+            for child in children.flatten() {
+                if child.file_type().is_ok_and(|cft| cft.is_file()) {
+                    let child_path = child.path();
+                    if child_path.extension().is_some_and(|ext| ext == "a") {
+                        found.push(child_path);
+                    }
+                }
+            }
+        } else if ft.is_file() && path.extension().is_some_and(|ext| ext == "a") {
+            found.push(path);
+        }
+    }
+    found
 }
 
 fn clean_runtime(directory: &Path) -> (u64, u64) {
+    let root = directory.join(crate::toolchain::RUNTIME_DIRECTORY);
+    let Ok(entries) = fs::read_dir(&root) else {
+        return (0, 0);
+    };
     let (mut count, mut bytes) = (0, 0);
-    for path in runtime_files(directory) {
-        let len = fs::metadata(&path).map_or(0, |m| m.len());
-        if fs::remove_file(&path).is_ok() {
-            count += 1;
-            bytes += len;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if ft.is_dir() {
+            if let Ok(children) = fs::read_dir(&path) {
+                for child in children.flatten() {
+                    if !child.file_type().is_ok_and(|cft| cft.is_file()) {
+                        continue;
+                    }
+                    let child_path = child.path();
+                    if !child_path
+                        .extension()
+                        .is_some_and(|ext| ext == "a" || ext == "tmp")
+                    {
+                        continue;
+                    }
+                    let len = child.metadata().map_or(0, |m| m.len());
+                    if fs::remove_file(&child_path).is_ok() {
+                        count += 1;
+                        bytes += len;
+                    }
+                }
+            }
+            let _ = fs::remove_dir(&path);
+        } else if ft.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext == "a" || ext == "tmp")
+        {
+            let len = entry.metadata().map_or(0, |m| m.len());
+            if fs::remove_file(&path).is_ok() {
+                count += 1;
+                bytes += len;
+            }
         }
     }
     (count, bytes)

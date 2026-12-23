@@ -305,6 +305,10 @@ pub fn run(args: Vec<OsString>) -> Result<ExitCode> {
     options.build.executable_cache = true;
     options.build.temporary_output = !options.compile;
     if options.compile {
+        let built = workspace
+            .path()
+            .join(format!("script{}", std::env::consts::EXE_SUFFIX));
+        crate::codegen::compile_script_to_executable(&path, &graph, &built, &options.build)?;
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -314,7 +318,7 @@ pub fn run(args: Vec<OsString>) -> Result<ExitCode> {
             .suffix(std::env::consts::EXE_SUFFIX)
             .tempfile_in(parent)?
             .into_temp_path();
-        crate::codegen::compile_script_to_executable(&path, &graph, &staged, &options.build)?;
+        fs::copy(&built, &staged)?;
         staged.persist(&output)?;
         return Ok(ExitCode::SUCCESS);
     }

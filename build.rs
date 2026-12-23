@@ -812,20 +812,44 @@ fn runtime_stripper() -> &'static RuntimeStripper {
         for key in &env_keys {
             println!("cargo:rerun-if-env-changed={key}");
         }
-        let mut candidates: Vec<PathBuf> = env_keys
+        let explicit: Vec<(String, PathBuf)> = env_keys
             .iter()
-            .filter_map(std::env::var_os)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
+            .filter_map(|key| {
+                let value = std::env::var_os(key)?;
+                (!value.is_empty()).then(|| (key.clone(), PathBuf::from(value)))
+            })
             .collect();
-        if candidates.is_empty() {
-            if target != host {
-                candidates.push(PathBuf::from(format!("{arch}-linux-gnu-objcopy")));
-                candidates.push(PathBuf::from("llvm-objcopy"));
-            } else {
-                candidates.push(PathBuf::from("llvm-objcopy"));
-                candidates.push(PathBuf::from("objcopy"));
+        if let Some((key, tool)) = explicit.into_iter().next() {
+            let output = Command::new(&tool)
+                .arg("--version")
+                .output()
+                .unwrap_or_else(|error| {
+                    panic!("{key}={} could not be executed: {error}", tool.display())
+                });
+            assert!(
+                output.status.success(),
+                "{key}={} --version failed ({}):\n{}",
+                tool.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let identity = stripper_identity(&tool, &output.stdout);
+            return RuntimeStripper {
+                tool: Some(tool),
+                identity,
+            };
+        }
+        let mut candidates = Vec::new();
+        if target != host {
+            candidates.push(PathBuf::from(format!("{target}-objcopy")));
+            let abi = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+            if !abi.is_empty() {
+                candidates.push(PathBuf::from(format!("{arch}-linux-{abi}-objcopy")));
             }
+            candidates.push(PathBuf::from("llvm-objcopy"));
+        } else {
+            candidates.push(PathBuf::from("llvm-objcopy"));
+            candidates.push(PathBuf::from("objcopy"));
         }
         for candidate in candidates {
             let Ok(output) = Command::new(&candidate).arg("--version").output() else {
@@ -834,12 +858,7 @@ fn runtime_stripper() -> &'static RuntimeStripper {
             if !output.status.success() {
                 continue;
             }
-            let version = String::from_utf8_lossy(&output.stdout);
-            let identity = format!(
-                "{}:{}",
-                candidate.display(),
-                version.lines().next().unwrap_or("").trim()
-            );
+            let identity = stripper_identity(&candidate, &output.stdout);
             return RuntimeStripper {
                 tool: Some(candidate),
                 identity,
@@ -852,7 +871,38 @@ fn runtime_stripper() -> &'static RuntimeStripper {
     })
 }
 
+fn stripper_identity(tool: &Path, version_stdout: &[u8]) -> String {
+    let resolved = if tool.is_file() {
+        tool.canonicalize().ok()
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(tool))
+            .find(|path| path.is_file())
+            .and_then(|path| path.canonicalize().ok())
+    };
+    let stamp = resolved.as_deref().and_then(|path| {
+        let meta = std::fs::metadata(path).ok()?;
+        let modified = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .ok()?;
+        Some(format!(
+            "{}:{}:{}",
+            path.display(),
+            meta.len(),
+            modified.as_nanos()
+        ))
+    });
+    format!(
+        "{}\n{}",
+        stamp.unwrap_or_else(|| tool.display().to_string()),
+        String::from_utf8_lossy(version_stdout).trim()
+    )
+}
+
 fn strip_runtime_archive(archive: &Path) {
+    use std::io::Read;
     let Some(tool) = &runtime_stripper().tool else {
         return;
     };
@@ -874,14 +924,12 @@ fn strip_runtime_archive(archive: &Path) {
         tool.display(),
         String::from_utf8_lossy(&output.stderr)
     );
-    let header = std::fs::read(&stripped)
-        .expect("read stripped runtime archive")
-        .into_iter()
-        .take(8)
-        .collect::<Vec<_>>();
+    let mut header = [0u8; 8];
+    std::fs::File::open(&stripped)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .expect("read stripped runtime archive header");
     assert_eq!(
-        header.as_slice(),
-        b"!<arch>\n",
+        &header, b"!<arch>\n",
         "stripped runtime archive must remain a GNU ar archive"
     );
     std::fs::rename(&stripped, archive).expect("replace runtime archive with stripped version");

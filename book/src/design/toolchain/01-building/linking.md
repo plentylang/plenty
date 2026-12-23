@@ -36,11 +36,14 @@ directory under `DIR/linker-probe/`, so later processes skip probing. A
 record's key covers `PATH`, `COMPILER_PATH`, and the resolved path, size and
 modification time of `cc` and of each `ld.mold` and `ld.lld` found on `PATH`:
 installing, removing, upgrading or touching any of them causes a fresh probe,
-and driver configuration files reported by Clang are checked for edits. The
-directory keeps the 64 newest records. With the cache off (`PLENTY_CACHE=off`,
-`--no-cache`), each process probes again. A linker that `cc` finds elsewhere
-than `PATH`, such as its own installation directory, is checked before direct
-replay; after changing a driver outside `PATH`, remove `DIR/linker-probe/`.
+and startup objects and driver configuration files referenced by the template
+are checked for edits. The directory keeps the 64 newest records. With the
+cache off (`PLENTY_CACHE=off`, `--no-cache`), or when toolchain-redirection
+variables (`GCC_EXEC_PREFIX`, `LIBRARY_PATH`, `LD_PRELOAD`, `LD_AUDIT`) or
+relative `COMPILER_PATH` entries are set, probe caching and direct replay are
+bypassed. Private GCC tool directories and `specs` files are checked before
+direct replay; after replacing a private linker or driver helper outside
+`PATH`, remove `DIR/linker-probe/` if needed.
 
 `PLENTY_LINKER_THREADS=N` limits the automatically selected linker to `N`
 threads: it adds `-Wl,--thread-count=N` for mold and `-Wl,--threads=N` for

@@ -76,14 +76,12 @@ pub(crate) enum RuntimeInput<'a> {
 impl<'a> RuntimeInput<'a> {
     pub(crate) fn bundled(
         fallback: &'a Path,
+        filename: &str,
         bytes: &'static [u8],
         sha256: &'static str,
         cache_dir: Option<&Path>,
     ) -> Self {
-        let cached = cache_dir.map(|dir| {
-            dir.join(RUNTIME_DIRECTORY)
-                .join(format!("libplenty_runtime_{sha256}.a"))
-        });
+        let cached = cache_dir.map(|dir| dir.join(RUNTIME_DIRECTORY).join(sha256).join(filename));
         Self::Bundled {
             fallback,
             cached,
@@ -103,9 +101,7 @@ impl<'a> RuntimeInput<'a> {
                 bytes,
             } => {
                 if let Some(path) = cached {
-                    if std::fs::metadata(path)
-                        .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
-                    {
+                    if valid_cached_runtime(path, bytes.len() as u64) {
                         return Ok(std::borrow::Cow::Borrowed(path));
                     }
                     if write_cached_runtime(path, bytes).is_ok() {
@@ -117,40 +113,96 @@ impl<'a> RuntimeInput<'a> {
             }
         }
     }
+
+    /// If linking failed against a cached runtime archive whose contents are
+    /// corrupted on disk, evict it so the next link re-extracts cleanly.
+    fn evict_if_corrupt(&self, used_path: &Path) {
+        if let Self::Bundled {
+            cached: Some(cached_path),
+            bytes,
+            ..
+        } = self
+            && used_path == cached_path
+            && std::fs::read(cached_path).is_ok_and(|disk| disk.as_slice() != *bytes)
+        {
+            let _ = std::fs::remove_file(cached_path);
+        }
+    }
+}
+
+fn valid_cached_runtime(path: &Path, expected_len: u64) -> bool {
+    use std::io::Read;
+    // Reject symlinks and truncated or non-archive files without paging in the
+    // embedded archive slice.
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() != expected_len {
+        return false;
+    }
+    let mut magic = [0u8; 8];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok()
+        && &magic == b"!<arch>\n"
 }
 
 fn write_cached_runtime(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let directory = path.parent().expect("cached runtime path has parent");
-    std::fs::create_dir_all(directory)?;
+    const STALE_TMP: Duration = Duration::from_secs(60 * 60);
+    let entry_dir = path.parent().expect("cached runtime path has hash dir");
+    let root_dir = entry_dir
+        .parent()
+        .expect("cached runtime hash dir has root");
+    std::fs::create_dir_all(entry_dir)?;
     let name = path.file_name().unwrap().to_string_lossy();
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = directory.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let temporary = entry_dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let written = (|| {
         std::fs::write(&temporary, bytes)?;
         std::fs::rename(&temporary, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
+        if valid_cached_runtime(path, bytes.len() as u64) {
+            return Ok(());
+        }
     }
     written?;
-    let mut records: Vec<_> = std::fs::read_dir(directory)?
+    if let Ok(entries) = std::fs::read_dir(entry_dir) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry.file_type().is_ok_and(|ft| ft.is_file())
+                && entry_path.extension().is_some_and(|ext| ext == "tmp")
+                && entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > STALE_TMP)
+            {
+                let _ = std::fs::remove_file(&entry_path);
+            }
+        }
+    }
+    let mut records: Vec<_> = std::fs::read_dir(root_dir)?
         .flatten()
         .filter_map(|entry| {
-            let entry_path = entry.path();
-            if entry_path.extension().is_none_or(|ext| ext != "a") {
+            let dir_path = entry.path();
+            if !entry.file_type().ok()?.is_dir() {
                 return None;
             }
             let modified = entry.metadata().ok()?.modified().ok()?;
-            Some((modified, entry_path))
+            Some((modified, dir_path))
         })
         .collect();
     if records.len() > RUNTIME_RECORDS {
         records.sort_by_key(|record| std::cmp::Reverse(record.0));
         for (_, old) in &records[RUNTIME_RECORDS..] {
-            if old != path {
-                let _ = std::fs::remove_file(old);
+            if old != entry_dir {
+                let _ = std::fs::remove_dir_all(old);
             }
         }
     }
@@ -490,6 +542,7 @@ pub(crate) fn link(
     } else {
         None
     };
+    let used_direct = direct_command.is_some();
     let mut command = match direct_command {
         Some(direct) => direct,
         None => {
@@ -512,6 +565,12 @@ pub(crate) fn link(
     if options.verbose {
         eprintln!("link: {command:?}");
     }
+    let tool_kind = if used_direct {
+        "linker"
+    } else {
+        "linker driver"
+    };
+    let tool_name = Path::new(command.get_program()).display().to_string();
     let result = {
         let _timer = options.time_phase("linker");
         command.output()
@@ -525,15 +584,12 @@ pub(crate) fn link(
         } else {
             "; select a cc-compatible driver with --linker"
         };
-        format!(
-            "failed to invoke linker driver `{}`: {error}{hint}",
-            options.linker.display()
-        )
+        format!("failed to invoke {tool_kind} `{tool_name}`: {error}{hint}")
     })?;
     if !result.status.success() {
+        runtime.evict_if_corrupt(&runtime_path);
         return Err(format!(
-            "linker driver `{}` failed ({}); command: {command:?}\n{}{}",
-            options.linker.display(),
+            "{tool_kind} `{tool_name}` failed ({}); command: {command:?}\n{}{}",
             result.status,
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)

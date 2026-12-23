@@ -134,6 +134,10 @@ impl Executable {
         }));
         watched.sort();
         watched.dedup();
+        let supports_depfile = probe
+            .and_then(|p| p.depfile.as_ref())
+            .filter(|dp| dp.matches(&selected))
+            .map(|dp| dp.supported);
         let key = crate::hash_hex::encode(&hash.finalize());
         Some(Self {
             path: cache.dir.join(EXECUTABLES).join(&key[..2]).join(key),
@@ -143,7 +147,7 @@ impl Executable {
             watched,
             started: Instant::now(),
             linker: selected,
-            supports_depfile: probe.and_then(|p| p.supports_depfile),
+            supports_depfile,
         })
     }
 
@@ -255,13 +259,10 @@ fn write_executable(output: &Path, bytes: &[u8], temporary_output: bool) -> std:
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let name = output
-        .file_name()
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_else(|| std::borrow::Cow::Borrowed("output"));
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let staged = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    // Keep a fixed short staging name so long output basenames cannot exceed NAME_MAX.
+    let staged = parent.join(format!(".plenty-exe.{}.{seq}.tmp", std::process::id()));
     let written = (|| {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -316,8 +317,12 @@ fn decode(payload: &[u8]) -> Option<(Manifest, &[u8])> {
 
 #[cfg(unix)]
 fn identity(path: &Path) -> Option<String> {
+    identity_with_metadata(path, &path.metadata().ok()?)
+}
+
+#[cfg(unix)]
+fn identity_with_metadata(path: &Path, m: &std::fs::Metadata) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
-    let m = path.metadata().ok()?;
     Some(format!(
         "{:?} {} {} {} {} {} {} {} {}",
         path.canonicalize().ok()?,
@@ -334,7 +339,11 @@ fn identity(path: &Path) -> Option<String> {
 
 #[cfg(not(unix))]
 fn identity(path: &Path) -> Option<String> {
-    let metadata = path.metadata().ok()?;
+    identity_with_metadata(path, &path.metadata().ok()?)
+}
+
+#[cfg(not(unix))]
+fn identity_with_metadata(path: &Path, metadata: &std::fs::Metadata) -> Option<String> {
     Some(format!(
         "{:?} {} {:?}",
         path.canonicalize().ok()?,
@@ -354,7 +363,7 @@ fn snapshot_with(path: &Path, dir_hashes: &mut DirHashCache) -> Option<String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some("absent".into()),
         Err(_) => return None,
     };
-    let mut snapshot = identity(path)?;
+    let mut snapshot = identity_with_metadata(path, &metadata)?;
     if metadata.is_dir() {
         // Adding a search candidate can leave directory timestamps unchanged
         // when both operations land in one filesystem clock tick. Memoize the

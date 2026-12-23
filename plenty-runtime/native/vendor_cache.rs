@@ -261,6 +261,9 @@ mod tests {
         inputs.recipe = "different compiler/flags/target/recipe";
         assert_ne!(original, inputs.key().unwrap());
         inputs.recipe = "toolchain/recipe";
+        inputs.stripper = "gnu-objcopy-2.47";
+        assert_ne!(original, inputs.key().unwrap());
+        inputs.stripper = "llvm-objcopy";
         fs::write(vendor.join("temporary.o"), "not linked into runtime").unwrap();
         assert_eq!(original, inputs.key().unwrap());
         fs::write(vendor.join("additional.a"), "new linked archive").unwrap();

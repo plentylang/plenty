@@ -2,22 +2,24 @@
 //! search-directory metadata.
 //!
 //! Probing runs at most once per toolchain state and is recorded under
-//! `CACHE_DIR/linker-probe/`. On Linux with a native `cc` driver and `ld.mold`
-//! or `ld.lld`, Plenty parses `cc -###` once to capture the driver's startup
-//! objects, library search paths and default flags, then invokes the linker
-//! directly to skip `cc` -> `collect2` -> LTO plugin startup (~3.5 ms/link).
-//! Wrappers, custom drivers, explicit `--link-arg`s, shared libraries and any
-//! unrecognized flags fall back to `cc`.
+//! `CACHE_DIR/linker-probe/`. On Linux with a native `gcc` or `clang` driver
+//! and `ld.mold` or `ld.lld`, Plenty parses `cc -###` once to capture the
+//! driver's startup objects, library search paths and default flags, then
+//! invokes the linker directly to skip `cc` -> `collect2` -> LTO plugin startup
+//! (~3.5 ms/link). Wrappers, custom drivers, explicit `--link-arg`s, shared
+//! libraries, toolchain redirection environment variables, custom GCC specs, and
+//! any unrecognized flags fall back to `cc`.
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Automatic linker candidates, in order of preference.
 pub(crate) const LINKERS: [&str; 2] = ["mold", "lld"];
 /// The directory below the cache directory holding probe results (issue #410),
 /// one file per toolchain state, named by its key.
 pub(crate) const PROBE_DIRECTORY: &str = "linker-probe";
-const PROBE_HEADER: &str = "plenty linker probe 2";
+const PROBE_HEADER: &str = "plenty linker probe 3";
 /// Records kept, newest first. Tests with fake toolchains add records to the
 /// shared cache directory; an evicted record costs one probe.
 const PROBE_RECORDS: usize = 64;
@@ -27,8 +29,28 @@ pub(crate) struct LinkerProbe {
     pub(crate) linker: Option<&'static str>,
     pub(crate) direct: Option<DirectLinkTemplate>,
     pub(crate) gcc_search_dirs: Option<GccSearchDirs>,
-    /// Whether the selected native linker accepts `--dependency-file`.
-    pub(crate) supports_depfile: Option<bool>,
+    /// Cached `--dependency-file` probe, bound to the exact canonical linker
+    /// binary and metadata stamp that were probed.
+    pub(crate) depfile: Option<DepfileProbe>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DepfileProbe {
+    pub(crate) linker: PathBuf,
+    pub(crate) len: u64,
+    pub(crate) mtime: u128,
+    pub(crate) supported: bool,
+}
+
+impl DepfileProbe {
+    pub(crate) fn matches(&self, selected: &Path) -> bool {
+        let Ok(resolved) = selected.canonicalize() else {
+            return false;
+        };
+        resolved == self.linker
+            && file_stamp(&resolved)
+                .is_some_and(|(len, mtime)| len == self.len && mtime == self.mtime)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,9 +58,9 @@ pub(crate) struct DirectLinkTemplate {
     pub(crate) linker: PathBuf,
     pub(crate) prefix: Vec<String>,
     pub(crate) suffix: Vec<String>,
-    /// Driver configuration files (such as Clang's `.cfg` file) whose size and
-    /// modification time must still match when reusing a cached template.
-    pub(crate) configs: Vec<(PathBuf, u64, u128)>,
+    /// Tracked toolchain files (Clang `.cfg` files and absolute startup objects
+    /// referenced by `prefix`/`suffix`) whose size and mtime must still match.
+    pub(crate) stamps: Vec<(PathBuf, u64, u128)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,9 +69,30 @@ pub(crate) struct GccSearchDirs {
     pub(crate) libraries: Vec<PathBuf>,
 }
 
+/// Environment variables that alter driver tool/library discovery or inject
+/// arbitrary runtime behavior; when set, probe caching and direct replay are
+/// bypassed so tainted driver output is neither reused nor published.
+const REDIRECT_ENV_VARS: [&str; 4] = ["GCC_EXEC_PREFIX", "LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"];
+
+fn env_redirects_driver() -> bool {
+    if REDIRECT_ENV_VARS
+        .iter()
+        .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()))
+    {
+        return true;
+    }
+    // Relative COMPILER_PATH entries depend on cwd, which is outside probe_key.
+    if let Some(cp) = std::env::var_os("COMPILER_PATH").filter(|v| !v.is_empty())
+        && std::env::split_paths(&cp).any(|dir| !dir.is_absolute())
+    {
+        return true;
+    }
+    false
+}
+
 impl DirectLinkTemplate {
-    fn configs_current(&self) -> bool {
-        self.configs.iter().all(|(path, len, mtime)| {
+    fn stamps_current(&self) -> bool {
+        self.stamps.iter().all(|(path, len, mtime)| {
             file_stamp(path)
                 .is_some_and(|(cur_len, cur_mtime)| cur_len == *len && cur_mtime == *mtime)
         })
@@ -63,32 +106,38 @@ impl DirectLinkTemplate {
         output: &Path,
         driver_args: &[OsString],
     ) -> Option<Command> {
-        if !cfg!(target_os = "linux") {
-            return None;
-        }
-        // Environment variables that alter GCC's search directories or specs
-        // bypass cached direct replay (COMPILER_PATH is in probe_key).
-        if ["GCC_EXEC_PREFIX", "LIBRARY_PATH"]
-            .iter()
-            .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()))
-        {
+        if !cfg!(target_os = "linux") || env_redirects_driver() {
             return None;
         }
         let path_env = std::env::var_os("PATH").unwrap_or_default();
         let tool = format!("ld.{linker_name}");
-        // Verify a higher-priority linker (such as a newly added private wrapper)
-        // has not shadowed the probed linker since the probe was recorded.
+        // Verify private GCC tool directories still contain no wrappers, no
+        // real-ld/collect-ld override, no custom specs file, and that the
+        // selected linker still resolves to the probed native binary.
         let resolved = if let Some(dirs) = gcc_search_dirs {
             let mut search = Vec::new();
-            if let Some(cp) = std::env::var_os("COMPILER_PATH") {
+            if let Some(cp) = std::env::var_os("COMPILER_PATH").filter(|v| !v.is_empty()) {
                 search.extend(std::env::split_paths(&cp));
             }
             search.extend(dirs.programs.iter().cloned());
+            for dir in &search {
+                if !private_tools_native(dir) || dir.join("specs").exists() {
+                    return None;
+                }
+                if dir.join("real-ld").exists() || dir.join("collect-ld").exists() {
+                    return None;
+                }
+            }
+            for dir in &dirs.libraries {
+                if dir.join("specs").exists() {
+                    return None;
+                }
+            }
             resolve_in_dirs(&search, &path_env, &tool)?
         } else {
             self.linker.clone()
         };
-        if resolved != self.linker || !native_elf(&self.linker) {
+        if resolved != self.linker || !self.linker.is_absolute() || !native_elf(&self.linker) {
             return None;
         }
         let translated = translate_driver_args(driver_args)?;
@@ -110,9 +159,22 @@ pub(crate) fn detect_linker(cache: Option<&Path>) -> LinkerProbe {
         .into_iter()
         .filter_map(|name| find_on_path(&path, &format!("ld.{name}")).map(|found| (name, found)))
         .collect();
+    // Never read or write shared probe records when toolchain-redirection
+    // variables are set: tainted `-###` / `-print-search-dirs` output would
+    // poison clean builds sharing the same cache directory.
+    if env_redirects_driver() {
+        let chosen = probe_chosen_linker(&installed);
+        return LinkerProbe {
+            linker: chosen,
+            direct: None,
+            gcc_search_dirs: None,
+            depfile: None,
+        };
+    }
     let cc = find_on_path(&path, "cc");
-    let cc_is_native = cc.as_deref().is_some_and(native_elf);
-    if installed.is_empty() && !cc_is_native {
+    let cc_is_gcc = cc.as_deref().is_some_and(gcc_driver);
+    let cc_is_known_driver = cc_is_gcc || cc.as_deref().is_some_and(clang_driver);
+    if installed.is_empty() && !cc_is_gcc {
         return LinkerProbe::default();
     }
     let record = cache.and_then(|dir| {
@@ -128,31 +190,34 @@ pub(crate) fn detect_linker(cache: Option<&Path>) -> LinkerProbe {
     {
         return found;
     }
-    // A name on PATH alone is insufficient: the driver might not support
-    // -fuse-ld, or its tool search may find a broken linker.
-    let chosen = installed.iter().map(|(name, _)| *name).find(|name| {
-        Command::new("cc")
-            .arg(format!("-fuse-ld={name}"))
-            .args(["-Wl,--version", "-o", "/dev/null"])
-            .output()
-            .is_ok_and(|output| output.status.success())
-    });
-    // Never probe -### or -print-search-dirs on wrapper scripts: wrappers can
-    // log invocations or apply custom behavior that direct replay must not bypass.
+    let chosen = probe_chosen_linker(&installed);
+    // Only probe `-###` / `-print-search-dirs` on recognized native GCC/Clang
+    // drivers: shell wrappers and ELF masquerades (`ccache`, `sccache`, etc.)
+    // must never be bypassed by direct replay.
     let gcc_search_dirs = cc
         .as_deref()
-        .filter(|driver| gcc_driver(driver))
+        .filter(|_| cc_is_gcc)
         .and_then(probe_gcc_search_dirs);
-    let direct = if cc_is_native && let (Some(driver), Some(name)) = (cc.as_deref(), chosen) {
+    let direct = if cc_is_known_driver && let (Some(driver), Some(name)) = (cc.as_deref(), chosen) {
         probe_direct_link(driver, name, &path)
     } else {
         None
     };
-    let supports_depfile = if cc_is_native && let Some(dirs) = &gcc_search_dirs {
+    let depfile = if cc_is_gcc && let Some(dirs) = &gcc_search_dirs {
         let tool = chosen.map_or_else(|| "ld".to_owned(), |name| format!("ld.{name}"));
         resolve_in_dirs(&dirs.programs, &path, &tool)
             .filter(|linker| native_elf(linker))
-            .map(|linker| probe_depfile_support(&linker))
+            .and_then(|linker| {
+                let resolved = linker.canonicalize().ok()?;
+                let (len, mtime) = file_stamp(&resolved)?;
+                let supported = probe_depfile_support(&resolved);
+                Some(DepfileProbe {
+                    linker: resolved,
+                    len,
+                    mtime,
+                    supported,
+                })
+            })
     } else {
         None
     };
@@ -160,13 +225,25 @@ pub(crate) fn detect_linker(cache: Option<&Path>) -> LinkerProbe {
         linker: chosen,
         direct,
         gcc_search_dirs,
-        supports_depfile,
+        depfile,
     };
     if let Some((directory, key)) = &record {
         // Failing to record the result only costs the next process a probe.
         let _ = write_probe(directory, key, &probe);
     }
     probe
+}
+
+fn probe_chosen_linker(installed: &[(&'static str, PathBuf)]) -> Option<&'static str> {
+    // A name on PATH alone is insufficient: the driver might not support
+    // -fuse-ld, or its tool search may find a broken linker.
+    installed.iter().map(|(name, _)| *name).find(|name| {
+        Command::new("cc")
+            .arg(format!("-fuse-ld={name}"))
+            .args(["-Wl,--version", "-o", "/dev/null"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
 }
 
 pub(crate) fn probe_depfile_support(linker: &Path) -> bool {
@@ -256,7 +333,7 @@ fn parse_cc_triple_hash(
     is_native_elf: impl Fn(&Path) -> bool,
 ) -> Option<DirectLinkTemplate> {
     let mut compiler_path: Option<Vec<PathBuf>> = None;
-    let mut configs = Vec::new();
+    let mut stamps = Vec::new();
     let mut link_argv: Option<Vec<String>> = None;
     for line in stderr.lines() {
         // Custom GCC specs files can alter link behavior outside built-in specs.
@@ -270,7 +347,7 @@ fn parse_cc_triple_hash(
         if let Some(cfg) = line.strip_prefix("Configuration file: ") {
             let path = PathBuf::from(cfg.trim());
             let (len, mtime) = file_stamp(&path)?;
-            configs.push((path, len, mtime));
+            stamps.push((path, len, mtime));
             continue;
         }
         if !line.starts_with(' ') {
@@ -295,11 +372,21 @@ fn parse_cc_triple_hash(
     let program_name = program.file_name()?.to_str()?;
     let expected_tool = format!("ld.{expected_linker}");
     let expected_fuse = format!("-fuse-ld={expected_linker}");
-    let linker = if program_name == "collect2" {
+    let is_collect2 = program_name == "collect2";
+    let linker = if is_collect2 {
+        // Reject collect2 wrapper scripts and private real-ld/collect-ld overrides.
+        if !program.is_absolute() || !is_native_elf(program) {
+            return None;
+        }
         if !argv[1..].iter().any(|arg| arg == &expected_fuse) {
             return None;
         }
         let search_dirs = compiler_path.as_deref().unwrap_or(&[]);
+        if search_dirs.iter().any(|dir| {
+            !dir.is_absolute() || dir.join("real-ld").exists() || dir.join("collect-ld").exists()
+        }) {
+            return None;
+        }
         resolve_in_dirs(search_dirs, path_env, &expected_tool)?
     } else if program_name == expected_tool {
         if program.is_absolute() {
@@ -310,7 +397,7 @@ fn parse_cc_triple_hash(
     } else {
         return None;
     };
-    if !is_native_elf(&linker) {
+    if !linker.is_absolute() || !is_native_elf(&linker) {
         return None;
     }
     let mut prefix = Vec::new();
@@ -332,6 +419,15 @@ fn parse_cc_triple_hash(
         if arg.starts_with("-plugin-opt=") || arg.starts_with("-fuse-ld=") {
             index += 1;
             continue;
+        }
+        // Reject unrecognized collect2-only flags rather than passing them to ld.
+        if is_collect2
+            && (arg.starts_with("-plugin")
+                || arg.starts_with("-f")
+                || arg == "-debug"
+                || arg == "-save-temps")
+        {
+            return None;
         }
         if arg == "-o" && argv.get(index + 1).map(String::as_str) == Some(sentinel_out) {
             if seen_output {
@@ -363,11 +459,25 @@ fn parse_cc_triple_hash(
     if !seen_input || !seen_output {
         return None;
     }
+    // Stamp startup objects and other absolute files referenced by the template
+    // (such as GCC's versioned crtbegin.o/crtend.o used by Clang on Linux) so
+    // an OS compiler upgrade automatically invalidates the cached template.
+    for arg in prefix.iter().chain(suffix.iter()) {
+        if arg.starts_with('/') {
+            let path = PathBuf::from(arg);
+            if path.is_file()
+                && let Some((len, mtime)) = file_stamp(&path)
+                && !stamps.iter().any(|(existing, _, _)| existing == &path)
+            {
+                stamps.push((path, len, mtime));
+            }
+        }
+    }
     Some(DirectLinkTemplate {
         linker,
         prefix,
         suffix,
-        configs,
+        stamps,
     })
 }
 
@@ -496,7 +606,7 @@ pub(crate) fn probe_key(
     Some(crate::hash_hex::encode(&hash.finalize()))
 }
 
-fn file_stamp(path: &Path) -> Option<(u64, u128)> {
+pub(crate) fn file_stamp(path: &Path) -> Option<(u64, u128)> {
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata
         .modified()
@@ -508,17 +618,18 @@ fn file_stamp(path: &Path) -> Option<(u64, u128)> {
 
 type SerializedTemplate = (String, Vec<String>, Vec<String>, Vec<(String, u64, u128)>);
 type SerializedSearchDirs = (Vec<String>, Vec<String>);
+type SerializedDepfile = (String, u64, u128, bool);
 type ProbeRecord = (
     String,
     Option<String>,
     Option<SerializedTemplate>,
     Option<SerializedSearchDirs>,
-    Option<bool>,
+    Option<SerializedDepfile>,
 );
 
 fn read_probe(directory: &Path, key: &str) -> Option<LinkerProbe> {
     let bytes = std::fs::read(directory.join(key)).ok()?;
-    let (header, chosen, direct, search_dirs, supports_depfile): ProbeRecord =
+    let (header, chosen, direct, search_dirs, depfile): ProbeRecord =
         serde_json::from_slice(&bytes).ok()?;
     if header != PROBE_HEADER {
         return None;
@@ -529,17 +640,17 @@ fn read_probe(directory: &Path, key: &str) -> Option<LinkerProbe> {
     };
     let direct = match direct {
         None => None,
-        Some((linker_path, prefix, suffix, configs)) => {
+        Some((linker_path, prefix, suffix, stamps)) => {
             let template = DirectLinkTemplate {
                 linker: PathBuf::from(linker_path),
                 prefix,
                 suffix,
-                configs: configs
+                stamps: stamps
                     .into_iter()
                     .map(|(p, l, m)| (PathBuf::from(p), l, m))
                     .collect(),
             };
-            if !template.configs_current() {
+            if !template.stamps_current() {
                 return None;
             }
             Some(template)
@@ -549,18 +660,25 @@ fn read_probe(directory: &Path, key: &str) -> Option<LinkerProbe> {
         programs: programs.into_iter().map(PathBuf::from).collect(),
         libraries: libraries.into_iter().map(PathBuf::from).collect(),
     });
+    let depfile = depfile.map(|(linker, len, mtime, supported)| DepfileProbe {
+        linker: PathBuf::from(linker),
+        len,
+        mtime,
+        supported,
+    });
     Some(LinkerProbe {
         linker,
         direct,
         gcc_search_dirs,
-        supports_depfile,
+        depfile,
     })
 }
 
 fn write_probe(directory: &Path, key: &str, probe: &LinkerProbe) -> std::io::Result<()> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let direct = probe.direct.as_ref().and_then(|template| {
-        let configs = template
-            .configs
+        let stamps = template
+            .stamps
             .iter()
             .map(|(p, l, m)| Some((p.to_str()?.to_owned(), *l, *m)))
             .collect::<Option<Vec<_>>>()?;
@@ -568,7 +686,7 @@ fn write_probe(directory: &Path, key: &str, probe: &LinkerProbe) -> std::io::Res
             template.linker.to_str()?.to_owned(),
             template.prefix.clone(),
             template.suffix.clone(),
-            configs,
+            stamps,
         ))
     });
     let search_dirs = probe.gcc_search_dirs.as_ref().and_then(|dirs| {
@@ -584,23 +702,33 @@ fn write_probe(directory: &Path, key: &str, probe: &LinkerProbe) -> std::io::Res
             .collect::<Option<Vec<_>>>()?;
         Some((programs, libraries))
     });
+    let depfile = probe
+        .depfile
+        .as_ref()
+        .and_then(|d| Some((d.linker.to_str()?.to_owned(), d.len, d.mtime, d.supported)));
     let record: ProbeRecord = (
         PROBE_HEADER.to_owned(),
         probe.linker.map(str::to_owned),
         direct,
         search_dirs,
-        probe.supports_depfile,
+        depfile,
     );
     let encoded = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
     std::fs::create_dir_all(directory)?;
-    let temporary = directory.join(format!(".{key}.{}.tmp", std::process::id()));
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!(".{key}.{}.{seq}.tmp", std::process::id()));
+    let destination = directory.join(key);
     std::fs::write(&temporary, encoded)?;
-    std::fs::rename(&temporary, directory.join(key)).inspect_err(|_| {
+    std::fs::rename(&temporary, &destination).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })?;
     let mut records: Vec<_> = std::fs::read_dir(directory)?
         .flatten()
         .filter_map(|entry| {
+            let name = entry.file_name();
+            if name.as_encoded_bytes().starts_with(b".") {
+                return None;
+            }
             let modified = entry.metadata().ok()?.modified().ok()?;
             Some((modified, entry.path()))
         })
@@ -608,7 +736,9 @@ fn write_probe(directory: &Path, key: &str, probe: &LinkerProbe) -> std::io::Res
     if records.len() > PROBE_RECORDS {
         records.sort_by_key(|record| std::cmp::Reverse(record.0));
         for (_, path) in &records[PROBE_RECORDS..] {
-            let _ = std::fs::remove_file(path);
+            if path != &destination {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
     Ok(())
@@ -649,7 +779,7 @@ pub(crate) fn native_elf(path: &Path) -> bool {
         && magic == *b"\x7fELF"
 }
 
-pub(crate) fn gcc_driver(path: &Path) -> bool {
+fn driver_has_token(path: &Path, expected: &str) -> bool {
     let Some(name) = path.canonicalize().ok().and_then(|path| {
         path.file_name()
             .and_then(|name| name.to_str())
@@ -657,10 +787,37 @@ pub(crate) fn gcc_driver(path: &Path) -> bool {
     }) else {
         return false;
     };
-    if !name.split('-').any(|part| part == "gcc") {
-        return false;
+    name.split('-').any(|part| part == expected) && native_elf(path)
+}
+
+pub(crate) fn gcc_driver(path: &Path) -> bool {
+    driver_has_token(path, "gcc")
+}
+
+pub(crate) fn clang_driver(path: &Path) -> bool {
+    driver_has_token(path, "clang")
+}
+
+/// Verify no private linker helper in `directory` is a non-native wrapper.
+fn private_tools_native(directory: &Path) -> bool {
+    for name in [
+        "collect2",
+        "ld",
+        "ld.mold",
+        "ld.lld",
+        "ld.bfd",
+        "ld.gold",
+        "real-ld",
+        "collect-ld",
+    ] {
+        let file = directory.join(name);
+        match file.try_exists() {
+            Ok(true) if !native_elf(&file) => return false,
+            Err(_) => return false,
+            _ => {}
+        }
     }
-    native_elf(path)
+    true
 }
 
 #[cfg(test)]
@@ -742,14 +899,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn parses_gcc_and_clang_triple_hash_and_rejects_custom_specs() {
+    fn parses_gcc_and_clang_triple_hash_and_rejects_wrappers_specs_and_unknown_flags() {
         let temp = tempfile::tempdir().unwrap();
         let bin = temp.path().join("bin");
         let priv_dir = temp.path().join("priv");
+        let lib = temp.path().join("lib");
         std::fs::create_dir(&bin).unwrap();
         std::fs::create_dir(&priv_dir).unwrap();
+        std::fs::create_dir(&lib).unwrap();
         let mold = bin.join("ld.mold");
+        let collect2 = priv_dir.join("collect2");
+        let crt1 = lib.join("crt1.o");
+        let crtn = lib.join("crtn.o");
         write_fake_elf(&mold);
+        write_fake_elf(&collect2);
+        std::fs::write(&crt1, b"crt1").unwrap();
+        std::fs::write(&crtn, b"crtn").unwrap();
         let probe_root = temp.path().join("probe");
         let sentinel_in = probe_root.join("plenty_probe_input.o");
         let sentinel_out = probe_root.join("plenty_probe_output");
@@ -757,13 +922,17 @@ mod tests {
         let gcc_stderr = format!(
             "Using built-in specs.\n\
              COMPILER_PATH={priv}:{bin}\n \
-             /usr/libexec/gcc/collect2 -plugin /usr/lib/liblto_plugin.so \
+             {collect2} -plugin /usr/lib/liblto_plugin.so \
              \"-plugin-opt=-fresolution=/tmp/cc.res\" --build-id -m elf_x86_64 \
-             \"-fuse-ld=mold\" -o {out} /lib/crt1.o -L/lib {inp} -lgcc -lc /lib/crtn.o\n",
+             \"-fuse-ld=mold\" -o {out} {crt1} -L{lib} {inp} -lgcc -lc {crtn}\n",
             priv = priv_dir.display(),
             bin = bin.display(),
+            collect2 = collect2.display(),
             out = sentinel_out.display(),
+            crt1 = crt1.display(),
+            lib = lib.display(),
             inp = sentinel_in.display(),
+            crtn = crtn.display(),
         );
         let template = parse_cc_triple_hash(
             &gcc_stderr,
@@ -778,10 +947,20 @@ mod tests {
         assert_eq!(template.linker, mold);
         assert_eq!(
             template.prefix,
-            ["--build-id", "-m", "elf_x86_64", "/lib/crt1.o", "-L/lib"]
+            [
+                "--build-id",
+                "-m",
+                "elf_x86_64",
+                crt1.to_str().unwrap(),
+                &format!("-L{}", lib.display())
+            ]
         );
-        assert_eq!(template.suffix, ["-lgcc", "-lc", "/lib/crtn.o"]);
-        assert!(template.configs.is_empty());
+        assert_eq!(template.suffix, ["-lgcc", "-lc", crtn.to_str().unwrap()]);
+        assert_eq!(template.stamps.len(), 2);
+        assert!(template.stamps_current());
+        // Removing or replacing a CRT file invalidates the template.
+        std::fs::write(&crt1, b"crt1-upgraded").unwrap();
+        assert!(!template.stamps_current());
 
         // Custom specs disable direct replay.
         let custom_specs =
@@ -799,17 +978,66 @@ mod tests {
             .is_none()
         );
 
+        // Unrecognized collect2-only flags disable direct replay.
+        let unknown_flag = gcc_stderr.replace("--build-id", "--build-id -flto=auto");
+        assert!(
+            parse_cc_triple_hash(
+                &unknown_flag,
+                "mold",
+                sentinel_in.to_str().unwrap(),
+                sentinel_out.to_str().unwrap(),
+                probe_root.to_str().unwrap(),
+                bin.as_os_str(),
+                native_elf,
+            )
+            .is_none()
+        );
+
+        // Non-native collect2 wrapper disables direct replay.
+        std::fs::write(&collect2, b"#!/bin/sh\nexec /bin/collect2 \"$@\"\n").unwrap();
+        assert!(
+            parse_cc_triple_hash(
+                &gcc_stderr,
+                "mold",
+                sentinel_in.to_str().unwrap(),
+                sentinel_out.to_str().unwrap(),
+                probe_root.to_str().unwrap(),
+                bin.as_os_str(),
+                native_elf,
+            )
+            .is_none()
+        );
+        write_fake_elf(&collect2);
+
+        // Presence of real-ld in COMPILER_PATH disables direct replay.
+        write_fake_elf(&priv_dir.join("real-ld"));
+        assert!(
+            parse_cc_triple_hash(
+                &gcc_stderr,
+                "mold",
+                sentinel_in.to_str().unwrap(),
+                sentinel_out.to_str().unwrap(),
+                probe_root.to_str().unwrap(),
+                bin.as_os_str(),
+                native_elf,
+            )
+            .is_none()
+        );
+        std::fs::remove_file(priv_dir.join("real-ld")).unwrap();
+
         // Clang reports the linker path directly plus any configuration file.
         let cfg = temp.path().join("clang.cfg");
         std::fs::write(&cfg, "--target=x86_64-unknown-linux-gnu\n").unwrap();
         let clang_stderr = format!(
             "clang version 23.1.8\n\
              Configuration file: {cfg}\n \
-             \"{mold}\" \"--build-id\" \"-o\" \"{out}\" \"/lib/crt1.o\" \"{inp}\" \"-lc\" \"/lib/crtn.o\"\n",
+             \"{mold}\" \"--build-id\" \"-o\" \"{out}\" \"{crt1}\" \"{inp}\" \"-lc\" \"{crtn}\"\n",
             cfg = cfg.display(),
             mold = mold.display(),
             out = sentinel_out.display(),
+            crt1 = crt1.display(),
             inp = sentinel_in.display(),
+            crtn = crtn.display(),
         );
         let clang_template = parse_cc_triple_hash(
             &clang_stderr,
@@ -822,12 +1050,53 @@ mod tests {
         )
         .unwrap();
         assert_eq!(clang_template.linker, mold);
-        assert_eq!(clang_template.prefix, ["--build-id", "/lib/crt1.o"]);
-        assert_eq!(clang_template.suffix, ["-lc", "/lib/crtn.o"]);
-        assert_eq!(clang_template.configs.len(), 1);
-        assert!(clang_template.configs_current());
+        assert_eq!(
+            clang_template.prefix,
+            ["--build-id", crt1.to_str().unwrap()]
+        );
+        assert_eq!(clang_template.suffix, ["-lc", crtn.to_str().unwrap()]);
+        assert_eq!(clang_template.stamps.len(), 3);
+        assert!(clang_template.stamps_current());
         std::fs::write(&cfg, "--target=x86_64-unknown-linux-gnu\n-pie\n").unwrap();
-        assert!(!clang_template.configs_current());
+        assert!(!clang_template.stamps_current());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_masquerades_are_not_recognized_as_gcc_or_clang() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["ccache", "sccache", "wrapper"] {
+            let bin = temp.path().join(name);
+            write_fake_elf(&bin);
+            let cc = temp.path().join(format!("cc-{name}"));
+            symlink(&bin, &cc).unwrap();
+            assert!(!gcc_driver(&cc));
+            assert!(!clang_driver(&cc));
+        }
+        let clang = temp.path().join("clang-23");
+        write_fake_elf(&clang);
+        assert!(clang_driver(&clang));
+        assert!(!gcc_driver(&clang));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn depfile_probe_matches_only_identical_linker_stamp() {
+        let temp = tempfile::tempdir().unwrap();
+        let ld = temp.path().join("ld");
+        write_fake_elf(&ld);
+        let resolved = ld.canonicalize().unwrap();
+        let (len, mtime) = file_stamp(&resolved).unwrap();
+        let probe = DepfileProbe {
+            linker: resolved,
+            len,
+            mtime,
+            supported: true,
+        };
+        assert!(probe.matches(&ld));
+        std::fs::write(&ld, b"\x7fELF-changed").unwrap();
+        assert!(!probe.matches(&ld));
     }
 
     #[cfg(unix)]
@@ -842,13 +1111,18 @@ mod tests {
                 linker: PathBuf::from("/usr/bin/ld.mold"),
                 prefix: vec!["--build-id".into()],
                 suffix: vec!["-lc".into()],
-                configs: vec![],
+                stamps: vec![],
             }),
             gcc_search_dirs: Some(GccSearchDirs {
                 programs: vec![PathBuf::from("/usr/libexec/gcc")],
                 libraries: vec![PathBuf::from("/usr/lib64")],
             }),
-            supports_depfile: Some(true),
+            depfile: Some(DepfileProbe {
+                linker: PathBuf::from("/usr/bin/ld.mold"),
+                len: 1234,
+                mtime: 5678,
+                supported: true,
+            }),
         };
         write_probe(&directory, "a", &probe).unwrap();
         assert_eq!(read_probe(&directory, "a"), Some(probe.clone()));
