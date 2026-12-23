@@ -9,6 +9,7 @@
 | `plenty script [OPTIONS] FILE [ARGS...]` | Run with arguments and optional embedded dependencies |
 | `plenty --compile FILE -o OUT` | Write a native executable |
 | `plenty --fast-compile FILE` | Skip optimization for shorter edit-run cycles |
+| `plenty --backend llvm FILE`, `plenty --backend gcc FILE` | Experimental: compile through Clang 15+ or GCC 12+ on Linux x86-64; see [prerequisites](../../../../book/src/design/toolchain/01-building/backends.md) |
 
 Import warnings concern bindings, not executable reachability. An unused import
 still loads and checks its module; retain intentional validation imports.

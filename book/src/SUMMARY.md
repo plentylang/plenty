@@ -620,6 +620,7 @@
             - [Single-file scripts](design/toolchain/01-building/scripts.md)
             - [Packages and project commands](design/toolchain/01-building/packages.md)
             - [Application exit and error reports](design/toolchain/01-building/entry-report.md)
+            - [LLVM and GCC backends](design/toolchain/01-building/backends.md)
             - [Native linking and targets](design/toolchain/01-building/linking.md)
             - [Native engines](design/toolchain/01-building/engines.md)
             - [Application distributions](design/toolchain/01-building/distributions.md)

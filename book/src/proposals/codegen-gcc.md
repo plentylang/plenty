@@ -1,6 +1,6 @@
 # GCC backend (`plenty_codegen_gcc`)
 
-> **Proposed libgccjit design** (B20). The [GCC experiment](../design/toolchain/01-building/linking.md#experimental-backends)
+> **Proposed libgccjit design** (B20). The [GCC experiment](../design/toolchain/01-building/backends.md)
 > behind `--backend gcc` emits GNU C and invokes the GCC driver.
 > This proposal describes a separate libgccjit integration. API facts were checked
 > against the `gccjit` 7.1.0 crate source and the libgccjit 17 documentation on
