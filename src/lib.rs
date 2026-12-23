@@ -119,11 +119,12 @@ pub mod ide {
 #[doc(hidden)]
 pub use codegen::scoped_alloc_spike;
 pub use codegen::{
-    Dump, DumpOptions, DumpStage, compile_file_to_executable,
+    Dump, DumpOptions, DumpStage, ExternalBackend, c_source, compile_file_to_executable,
     compile_file_to_executable_with_options, compile_file_to_object,
-    compile_file_to_object_with_options, compile_package_to_executable,
-    compile_source_to_executable, compile_source_to_executable_with_options,
-    compile_source_to_object, dump_file,
+    compile_file_to_object_with_gcc, compile_file_to_object_with_llvm,
+    compile_file_to_object_with_options, compile_file_with_gcc, compile_file_with_llvm,
+    compile_package_to_executable, compile_source_to_executable,
+    compile_source_to_executable_with_options, compile_source_to_object, dump_file, llvm_ir,
 };
 pub use diagnostic::{Lint, Warning};
 pub use library::{

@@ -479,9 +479,9 @@ pub(super) fn resolve(
     function: FuncId,
     requests: &[Request],
     relocs: &mut [ModuleReloc],
-) -> Result<Vec<ModuleRelocTarget>> {
+) -> Result<(Vec<ModuleRelocTarget>, Vec<i64>)> {
     if requests.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut targets = Vec::with_capacity(requests.len());
     let mut addends = vec![0; requests.len()];
@@ -561,5 +561,5 @@ pub(super) fn resolve(
             reloc.addend += addends[index as usize];
         }
     }
-    Ok(targets)
+    Ok((targets, addends))
 }

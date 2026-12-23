@@ -14,6 +14,8 @@ Usage: {0} FILE
        {0} --compile FILE -o OUT
        {0} --compile FILE --dist DIR
        {0} --emit-object FILE -o OUT
+       {0} --emit-c FILE -o OUT
+       {0} --emit-llvm FILE -o OUT
        {0} --dump STAGES FILE -o DIR [--dump-std] [--dump-filter TEXT]
        {0} --fuzz FILE -o OUT [--libfuzzer PATH]
        {0} --shared-library FILE --library-name NAME -o OUT
@@ -38,11 +40,17 @@ Programs require main() returning (), i32, Result[(), E], or Result[i32, E].
   of every generic class and enum instance the program creates, including
   methods nothing calls. By default an instance's method is checked only
   where it is used.
---compile: emit a native executable with Cranelift.
+--compile: emit a native executable with Cranelift by default.
+--backend cranelift|llvm|gcc: select code generation for FILE, --compile or --emit-object.
+  LLVM and GCC are experimental (Linux x86-64, clang or gcc on PATH, no caches).
+--llvm: alias for --backend llvm.
 --dist DIR: publish a new application directory containing FILE's stem executable,
   reached native engines and their packaged notices. Uses application-local engine lookup.
   Requires --compile; excludes -o and --link-arg. Not a static build.
---emit-object: emit an application object without linking (requires main).
+--emit-object: emit a relocatable application object (requires main).
+--emit-llvm: write LLVM IR before Clang optimization (-o - for stdout).
+--emit-c: write GNU C before GCC optimization (-o - for stdout).
+  Data definitions live in a separate object. Use --emit-object to link.
 --executable-exports NAME: opt-in C callback adapters and NAME.h beside an
   application object/executable (--emit-object or --compile; baseline CPU only).
 --dump: write each function's compiler output as text to DIR (`-o -` prints
@@ -135,6 +143,8 @@ fn timings_flag(args: &[String], distribution: bool) -> Option<usize> {
         "--dump" => (2, true),
         "--compile" => (1, !distribution),
         "--emit-object"
+        | "--emit-llvm"
+        | "--emit-c"
         | "--fuzz"
         | "--shared-library"
         | "--static-library"
@@ -357,6 +367,33 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         args.remove(index);
         options.strip = false;
     }
+    let mut selected = None;
+    // A selector-shaped output filename is an operand, even when a real
+    // selector follows the output pair.
+    while let Some(index) = (0..args.len()).find(|&i| {
+        matches!(args[i].as_str(), "--llvm" | "--backend")
+            && (i == 0 || !matches!(args[i - 1].as_str(), "-o" | "--output"))
+    }) {
+        if selected.is_some() {
+            return Err("select only one backend".into());
+        }
+        let flag = args.remove(index);
+        let value = if flag == "--llvm" {
+            "llvm".to_string()
+        } else if index < args.len() {
+            args.remove(index)
+        } else {
+            String::new()
+        };
+        if !matches!(value.as_str(), "cranelift" | "llvm" | "gcc") {
+            return Err("--backend requires cranelift, llvm or gcc".into());
+        }
+        selected = Some((flag, value));
+    }
+    let choice = selected
+        .as_ref()
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("cranelift");
     if let Some(index) = timings_flag(&args, dist.is_some()) {
         args.remove(index);
         options.timings = true;
@@ -367,6 +404,26 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
     }
     // Validate modes only after removing standalone options, so their order
     // cannot hide the selected mode (issue #590).
+    if let Some((flag, _)) = &selected {
+        let valid = match args.as_slice() {
+            [source] => !source.starts_with('-'),
+            [mode, ..] => match mode.as_str() {
+                "--compile" | "--emit-object" => true,
+                "--emit-c" => choice == "gcc",
+                "--emit-llvm" => choice == "llvm",
+                _ => false,
+            },
+            _ => false,
+        };
+        if !valid || (choice != "cranelift" && (dist.is_some() || graph.is_some())) {
+            return Err(format!("{flag} requires FILE, --compile or --emit-object without --dist or --package-graph, or a matching inspection mode").into());
+        }
+    }
+    let backend = match choice {
+        "llvm" => plenty::compile_file_with_llvm,
+        "gcc" => plenty::compile_file_with_gcc,
+        _ => compile,
+    };
     if check.all_methods
         && !args
             .first()
@@ -384,6 +441,8 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
                 | "--fuzz"
                 | "--dump"
                 | "--emit-object"
+                | "--emit-llvm"
+                | "--emit-c"
                 | "--shared-library"
                 | "--static-library"
         ),
@@ -463,6 +522,8 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
                         | "--help"
                         | "-h"
                         | "--emit-object"
+                        | "--emit-llvm"
+                        | "--emit-c"
                         | "--dump"
                         | "--emit-runtime"
                         | "--extract-interface"
@@ -577,9 +638,32 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
             plenty::emit_runtime(Path::new(directory))?;
         }
         [flag, source, option, output]
+            if matches!(flag.as_str(), "--emit-llvm" | "--emit-c")
+                && (option == "-o" || option == "--output") =>
+        {
+            let source = Path::new(source);
+            let root = root.as_deref();
+            let backend = if flag == "--emit-c" {
+                plenty::ExternalBackend::Gcc
+            } else {
+                plenty::ExternalBackend::Llvm
+            };
+            if output == "-" {
+                let ir = backend.source(source, root, &options)?;
+                std::io::Write::write_all(&mut std::io::stdout().lock(), ir.as_bytes())?;
+            } else {
+                backend.write_source(source, Path::new(output), root, &options)?;
+            }
+        }
+        [flag, source, option, output]
             if flag == "--emit-object" && (option == "-o" || option == "--output") =>
         {
-            plenty::compile_file_to_object_with_options(
+            let emit = match choice {
+                "llvm" => plenty::compile_file_to_object_with_llvm,
+                "gcc" => plenty::compile_file_to_object_with_gcc,
+                _ => plenty::compile_file_to_object_with_options,
+            };
+            emit(
                 Path::new(source),
                 Path::new(output),
                 root.as_deref(),
@@ -628,7 +712,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         [flag, source, option, output]
             if flag == "--compile" && (option == "-o" || option == "--output") =>
         {
-            compile(
+            backend(
                 Path::new(source),
                 Path::new(output),
                 root.as_deref(),
@@ -640,7 +724,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
             let executable = workspace
                 .path()
                 .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-            compile(
+            backend(
                 Path::new(source),
                 &executable,
                 root.as_deref(),

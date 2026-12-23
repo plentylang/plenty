@@ -145,6 +145,38 @@ fn actor_guard_reports_overflow_after_resuming() {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn external_backends_probe_large_worker_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("wide.plenty");
+    let exe = dir.path().join("wide");
+    std::fs::write(
+        &source,
+        format!("{}{}", wide_depth(), on_scoped_worker(1_000_000)),
+    )
+    .unwrap();
+    for (backend, driver) in [("llvm", "clang"), ("gcc", "gcc")] {
+        if !Command::new(driver)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            continue;
+        }
+        // Keep the large locals. Optimizers can replace all of them with n.
+        let build = Command::new(env!("CARGO_BIN_EXE_plenty"))
+            .args(["--backend", backend, "--fast-compile", "--compile"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        assert_reported(&execute(&exe, Some(256)));
+    }
+}
+
 /// A frame wider than a page must still fault inside the stack: it probes each
 /// page, so it cannot step over a worker's one-page guard.
 #[rstest]

@@ -5,6 +5,17 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## B20 experimental backends
+
+The [single-file backends](../design/toolchain/01-building/linking.md#experimental-backends)
+translate lowered functions to LLVM IR for Clang or GNU C for GCC.
+Both produce native Linux x86-64 executables and relocatable objects,
+sharing the frontend, runtime data and linker with Cranelift. Both lower
+jump tables, atomics, floating-point operations and portable vector masks
+and conversions. Checked codecs use native stack measurements from the
+selected compiler. `--emit-llvm` and `--emit-c` expose the generated code.
+[Backend evaluation](../backlog.md#language-compiler-and-tooling) remains open.
+
 ## Imports and type aliases in blocks
 
 [Imports](../design/language/02-source/modules.md) and

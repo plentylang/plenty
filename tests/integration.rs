@@ -336,6 +336,8 @@ mod test_host_threads;
 
 #[path = "test_accessor_tail_inline.rs"]
 mod test_accessor_tail_inline;
+#[path = "test_backends.rs"]
+mod test_backends;
 #[path = "test_expected_results.rs"]
 mod test_expected_results;
 #[path = "test_expected_types.rs"]

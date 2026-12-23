@@ -231,7 +231,11 @@ def main() -> Result[(), IoError | SerialError[JsonError]]:
 ```
 
 An out-of-range port returns a typed error carrying its array index. For
-classes and enums, [decode configuration into classes](30-typed-configuration.md)
+nested values, decoding can return `Fault.StackLimit` before reaching the
+document depth limit. The [serialization stack check](../../design/stdlib/serial.md)
+accounts for the space each call needs on the current thread.
+
+For classes and enums, [decode configuration into classes](30-typed-configuration.md)
 with `@serial`, or write private hooks for a custom representation. See
 [typed JSON codecs](../../design/stdlib/json-codecs.md) for buffer encoding,
 direct tree conversion, bounded reader loading, unknown-field policy and limits.
