@@ -1168,21 +1168,19 @@ fn validate_assertion_expr(
             }
         }
         Expression::Method(base, method, args, _)
-            if method == "get"
-                && args.is_empty()
-                && matches!(
-                    &ungroup(base).kind,
-                    Expression::Call(name, call_args)
-                        if call_args.is_empty() && name.starts_with(GETTER)
-                ) =>
+            if (method == "get" && args.is_empty()) || (method == "to" && args.len() == 1) =>
         {
-            validate_assertion_expr(base, value_params, type_params, aliases)
+            validate_assertion_expr(base, value_params, type_params, aliases)?;
+            for arg in args {
+                validate_assertion_expr(arg, value_params, type_params, aliases)?;
+            }
+            Ok(())
         }
         Expression::Method(..) | Expression::GenericMethod(..) => Err(e.at.error(
             "static assertions cannot call methods; use only constants and value parameters",
         )),
         Expression::Member(base, member, _) => {
-            if let Expression::Name(name) = &ungroup(base).kind {
+            if let Expression::Name(name) = &base.kind {
                 if type_params.contains(name.as_str()) {
                     return Err(base.at.error(format!(
                         "static assertions cannot use type parameter `{name}`; use only constants and value parameters"
@@ -1208,14 +1206,75 @@ fn validate_assertion_expr(
             validate_assertion_expr(yes, value_params, type_params, aliases)?;
             validate_assertion_expr(no, value_params, type_params, aliases)
         }
-        Expression::GenericCall(..) | Expression::Invoke(..) | Expression::Constructor(..) => {
-            Err(e.at.error(
-                "static assertions cannot call functions; use only constants and value parameters",
-            ))
+        Expression::Constructor(ty, args) => {
+            if let Some(tp) = assertion_type_param(ty, type_params) {
+                return Err(ty.at.error(format!(
+                    "static assertions cannot use type parameter `{tp}`; use only constants and value parameters"
+                )));
+            }
+            if is_quantity_type_ref(ty, aliases) {
+                for arg in args {
+                    validate_assertion_expr(arg, value_params, type_params, aliases)?;
+                }
+                Ok(())
+            } else {
+                Err(e.at.error(
+                    "static assertions cannot call functions; use only constants and value parameters",
+                ))
+            }
         }
+        Expression::GenericCall(name, types, args) => {
+            if type_params.contains(name.as_str()) {
+                return Err(e.at.error(format!(
+                    "static assertions cannot use type parameter `{name}`; use only constants and value parameters"
+                )));
+            }
+            for ty in types {
+                if let Some(tp) = assertion_type_param(ty, type_params) {
+                    return Err(ty.at.error(format!(
+                        "static assertions cannot use type parameter `{tp}`; use only constants and value parameters"
+                    )));
+                }
+            }
+            if name == "Quantity" {
+                for arg in args {
+                    validate_assertion_expr(arg, value_params, type_params, aliases)?;
+                }
+                Ok(())
+            } else {
+                Err(e.at.error(
+                    "static assertions cannot call functions; use only constants and value parameters",
+                ))
+            }
+        }
+        Expression::Invoke(..) => Err(e.at.error(
+            "static assertions cannot call functions; use only constants and value parameters",
+        )),
         _ => Err(e
             .at
             .error("static assertions may use only constants and value parameters")),
+    }
+}
+
+fn assertion_type_param<'a>(ty: &'a TypeRef, type_params: &HashSet<&str>) -> Option<&'a str> {
+    if let Some(name) = ty.name.as_deref()
+        && type_params.contains(name)
+    {
+        return Some(name);
+    }
+    ty.args
+        .iter()
+        .find_map(|arg| assertion_type_param(arg, type_params))
+}
+
+fn is_quantity_type_ref(ty: &TypeRef, aliases: &TypeAliases) -> bool {
+    match ty.name.as_deref() {
+        Some("Quantity") => true,
+        Some(name) => aliases
+            .get(name)
+            .and_then(Option::as_ref)
+            .is_some_and(|resolved| aliases.quantity(resolved).is_some()),
+        None => false,
     }
 }
 

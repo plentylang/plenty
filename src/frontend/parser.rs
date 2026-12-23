@@ -1109,13 +1109,19 @@ impl Parser {
             return false;
         }
         match &next.kind {
+            Kind::Word(word) if &**word == "not" => !self
+                .token(self.pos + 2)
+                .is_some_and(|after| after.is("in") && after.line == next.line),
             Kind::Word(word) => !matches!(&**word, "and" | "or" | "in" | "if" | "else" | "is"),
             Kind::Number(_) | Kind::Text(_) | Kind::Bytes(_) => true,
             Kind::Symbol("~") => true,
             Kind::Symbol("(") => next.column > at.column + 6,
-            Kind::Symbol("-" | "+") => self
-                .token(self.pos + 2)
-                .is_some_and(|after| after.line == next.line && after.column == next.column + 1),
+            Kind::Symbol("-" | "+") => {
+                next.column > at.column + 6
+                    && self.token(self.pos + 2).is_some_and(|after| {
+                        after.line == next.line && after.column == next.column + 1
+                    })
+            }
             _ => false,
         }
     }
@@ -1313,7 +1319,18 @@ impl Parser {
             return None;
         };
         let next = self.token(self.pos + 1)?;
-        if !matches!(next.kind, Kind::Word(_)) || next.line != self.peek().line {
+        let Kind::Word(next_word) = &next.kind else {
+            return None;
+        };
+        if next.line != self.peek().line {
+            return None;
+        }
+        if matches!(&**next_word, "and" | "or" | "in" | "if" | "else" | "is")
+            || (&**next_word == "not"
+                && self
+                    .token(self.pos + 2)
+                    .is_some_and(|after| after.is("in") && after.line == next.line))
+        {
             return None;
         }
         Some(match &**word {

@@ -796,12 +796,29 @@ fn assertion_positions_and_assert_as_ordinary_name() {
         "at the start of an enum body",
     );
     check_error(
+        "enum E[const N: i64]:\n    A\n    assert (N > 0)\ndef main() -> ():\n    pass\n",
+        "at the start of an enum body",
+    );
+    check_error(
+        "enum E[const N: i64]:\n    pub assert (N > 0)\n    A\ndef main() -> ():\n    pass\n",
+        "cannot be pub",
+    );
+    check_error(
         "class C[const N: i64]:\n    pub assert N > 0\n    x: i64\ndef main() -> ():\n    pass\n",
         "cannot be pub",
     );
+    check_error(
+        "protocol P:\n    def f(self) -> ():\n        assert False\n        pass\ndef main() -> ():\n    pass\n",
+        "protocol methods cannot declare static assertions",
+    );
+    check_error(
+        "def f[const N: i64](xs: &list[i64]) -> i64:\n    assert xs[0] > 0\n    xs[0]\ndef main() -> ():\n    pass\n",
+        "cannot use parameter `xs`",
+    );
 
-    // `assert` remains an ordinary identifier as a field, enum variant, function
-    // call, local assignment, and expression (both first and later in a body).
+    // `assert` remains an ordinary identifier as a field, enum variant (unit
+    // or payload), function call, local assignment, and expression (including
+    // `not in` and unspaced binary `-`/`+`).
     runs(
         r#"
 def assert(x: bool) -> bool:
@@ -812,6 +829,10 @@ class Flag:
 
 enum Token:
     assert
+    Other
+
+enum PayloadFirst:
+    assert(i64)
     Other
 
 def call_first(x: bool) -> bool:
@@ -830,12 +851,27 @@ def later_name() -> i64:
     assert = x + 2
     assert
 
+def not_in_first(assert: i64, xs: &list[i64]) -> bool:
+    assert not in xs
+
+def unspaced_sub_first(assert: f64, x: f64) -> f64:
+    assert-x
+
+def unspaced_add_first(assert: f64) -> f64:
+    assert+1.0
+
 def unary_and_parens[const N: i64]() -> i64:
     assert (N > 0) and (-1 < N)
     assert -1 < N
+    assert -N < 0
     N
 
-def main() -> Result[(), IoError]:
+def min_values[const A: i8, const B: i64]() -> (i8, i64):
+    assert A == i8.MIN
+    assert B == i64.MIN
+    (A, B)
+
+def main() -> Result[(), AllocError | IoError]:
     f = Flag(3)
     t = Token.assert
     ok = match t:
@@ -843,9 +879,214 @@ def main() -> Result[(), IoError]:
             1
         case Token.Other:
             0
-    print(call_first(True), assign_first(), annotated_first(), later_name(), f.assert, ok, unary_and_parens[5]())?
+    p = PayloadFirst.assert(11)
+    pv = match p:
+        case PayloadFirst.assert(n):
+            n
+        case PayloadFirst.Other:
+            0
+    xs = [1, 2, 3]?
+    mins = min_values[-128, -9223372036854775808]()
+    print(call_first(True), assign_first(), annotated_first(), later_name(), f.assert, ok, pv, not_in_first(4, &xs), unspaced_sub_first(10.0, 3.0), unspaced_add_first(4.0), unary_and_parens[5](), mins)?
     Ok(())
 "#,
-        "True 7 9 3 3 1 5\n",
+        "True 7 9 3 3 1 11 True 7.0 5.0 5 (-128, -9223372036854775808)\n",
+    );
+}
+
+#[test]
+fn per_instance_assertions_support_quantity_and_chained_domain_constants() {
+    runs(
+        r#"
+dimension Length("m")
+const metre: Quantity[f64, Length] = Quantity[f64, Length](1.0)
+const km: Quantity[f64, Length] = 1000.0 * metre
+const DIST: Quantity[f64, Length] = 2.0 * km
+const Q: Quantity[Positive[i64], Length] = Quantity[Positive[i64], Length](5)
+
+def check_units[const N: i64]() -> i64:
+    assert DIST.to(metre) == 2000.0
+    assert DIST == Quantity[f64, Length](2000.0)
+    assert Q.get().get() <= N
+    assert (Q + Q).get() == 10
+    N
+
+def main() -> Result[(), IoError]:
+    print(check_units[8]())?
+    Ok(())
+"#,
+        "8\n",
+    );
+    check_error(
+        r#"
+dimension Length("m")
+def bad[T, const N: i64]() -> ():
+    assert Quantity[T, Length](1) == Quantity[T, Length](1)
+    pass
+def main() -> ():
+    pass
+"#,
+        "cannot use type parameter `T`",
+    );
+    // Forward-declared dimension and alias referenced by a class assertion when
+    // an earlier type alias instantiates that class.
+    plenty::check_source(
+        r#"
+type R = Ring[i64, 5]
+dimension Length("m")
+const LIMIT: Quantity[i64, Length] = Quantity[i64, Length](10)
+
+class Ring[T, const N: i64]:
+    assert N <= LIMIT.get()
+    x: T
+
+def main() -> ():
+    pass
+"#,
+    )
+    .unwrap();
+    // Even when a type alias instantiates a generic class before finish_types,
+    // declaration-time operand errors fire first.
+    check_error(
+        r#"
+type Bad = Ring[i64, 1]
+
+class Ring[T, const N: i64]:
+    assert T.MAX > 0
+    x: T
+
+def main() -> ():
+    pass
+"#,
+        "cannot use type parameter `T`",
+    );
+}
+
+#[test]
+fn ide_recovery_after_failed_per_instance_assertions_does_not_poison_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let class_file = dir.path().join("class_recovery.plenty");
+    let class_source = r#"
+class Ring[T, const N: i64]:
+    assert N > 0, "positive"
+    items: array[Option[T], N]
+
+def f1() -> ():
+    x: Option[Ring[i64, 0]] = Nothing
+
+def f2() -> i64:
+    x: Option[Ring[i64, 0]] = Nothing
+    match x:
+        case Some(r):
+            len(r.items)
+        case Nothing:
+            0
+"#;
+    std::fs::write(&class_file, class_source).unwrap();
+    let analysis = plenty::ide::analyze(&class_file, None, Default::default());
+    assert_eq!(
+        analysis.diagnostics.len(),
+        2,
+        "both f1 and f2 should report the failed Ring[i64, 0] assertion: {:?}",
+        analysis
+            .diagnostics
+            .iter()
+            .map(|d| &d.message)
+            .collect::<Vec<_>>()
+    );
+    for diag in &analysis.diagnostics {
+        assert!(
+            diag.message.contains("static assertion failed: positive"),
+            "unexpected diagnostic during IDE recovery: {}",
+            diag.message
+        );
+    }
+
+    // Nested instantiation failure (`Outer[0]` -> `Inner[0]`): enclosing
+    // `Outer[0]` must also be rolled back cleanly under per-body IDE recovery.
+    let nested_file = dir.path().join("nested_recovery.plenty");
+    let nested_source = r#"
+class Inner[const N: i64]:
+    assert N > 0, "inner positive"
+    x: i64
+
+class Outer[const N: i64]:
+    inner: Inner[N]
+
+def f1() -> ():
+    x: Option[Outer[0]] = Nothing
+
+def f2() -> i64:
+    x: Option[Outer[0]] = Nothing
+    match x:
+        case Some(o):
+            o.inner.x
+        case Nothing:
+            0
+"#;
+    std::fs::write(&nested_file, nested_source).unwrap();
+    let analysis = plenty::ide::analyze(&nested_file, None, Default::default());
+    assert_eq!(
+        analysis.diagnostics.len(),
+        2,
+        "both f1 and f2 should report the failed nested Outer[0] -> Inner[0] assertion: {:?}",
+        analysis
+            .diagnostics
+            .iter()
+            .map(|d| &d.message)
+            .collect::<Vec<_>>()
+    );
+    for diag in &analysis.diagnostics {
+        assert!(
+            diag.message
+                .contains("static assertion failed: inner positive"),
+            "unexpected diagnostic during nested IDE recovery: {}",
+            diag.message
+        );
+    }
+
+    let fn_file = dir.path().join("fn_recovery.plenty");
+    let fn_source = r#"
+protocol P:
+    def score(self) -> i64:
+        pass
+
+class Item:
+    n: i64
+    def score(self) -> i64:
+        self.n
+
+def bad[T: P, const N: i64](x: &T) -> i64:
+    assert N > 0, "bad N"
+    x.score() + N
+
+def good[T](x: T) -> T:
+    x
+
+def f1() -> i64:
+    item = Item(1)
+    bad[Item, 0](&item)
+
+def f2() -> i64:
+    good[i64](1)
+"#;
+    std::fs::write(&fn_file, fn_source).unwrap();
+    let analysis = plenty::ide::analyze(&fn_file, None, Default::default());
+    assert_eq!(
+        analysis.diagnostics.len(),
+        1,
+        "only f1 should fail, good[i64] must not inherit leaked state: {:?}",
+        analysis
+            .diagnostics
+            .iter()
+            .map(|d| &d.message)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        analysis.diagnostics[0]
+            .message
+            .contains("static assertion failed: bad N"),
+        "{}",
+        analysis.diagnostics[0].message
     );
 }

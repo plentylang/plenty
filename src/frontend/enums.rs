@@ -58,17 +58,20 @@ impl Parser {
         let mut public_members = HashSet::default();
         let mut declared = HashSet::default();
         while !matches!(self.peek().kind, Kind::Dedent | Kind::Eof) {
-            if self.peek().is("assert")
-                && !self
+            if self.peek().is("assert") {
+                let assert_at = self.peek();
+                let attached_call = self.token(self.pos + 1).is_some_and(|t| {
+                    t.is("(") && t.line == assert_at.line && t.column == assert_at.column + 6
+                });
+                let bare_name = self
                     .token(self.pos + 1)
-                    .is_some_and(|t| t.kind == Kind::Newline)
-            {
-                if variants.is_empty() && methods.is_empty() {
-                    asserts.push(self.static_assert_clause()?);
-                    continue;
-                }
-                if !self.token(self.pos + 1).is_some_and(|t| t.is("(")) {
-                    return Err(self.peek().error(
+                    .is_some_and(|t| t.kind == Kind::Newline);
+                if !bare_name && !attached_call {
+                    if variants.is_empty() && methods.is_empty() {
+                        asserts.push(self.static_assert_clause()?);
+                        continue;
+                    }
+                    return Err(assert_at.error(
                         "static assertions must appear at the start of an enum body, before variants and methods",
                     ));
                 }
@@ -76,13 +79,18 @@ impl Parser {
             let wire = self.wire_name()?;
             self.misplaced_annotations("enum members")?;
             let public = self.eat("pub");
-            if public
-                && self.peek().is("assert")
-                && !self
-                    .token(self.pos + 1)
-                    .is_some_and(|t| t.kind == Kind::Newline || t.is("("))
-            {
-                return Err(self.peek().error("static assertions cannot be pub"));
+            if public && self.peek().is("assert") {
+                let assert_at = self.peek();
+                let next = self.token(self.pos + 1);
+                let variant_form = next.is_some_and(|t| {
+                    t.kind == Kind::Newline
+                        || (t.is("(")
+                            && t.line == assert_at.line
+                            && t.column == assert_at.column + 6)
+                });
+                if !variant_form {
+                    return Err(assert_at.error("static assertions cannot be pub"));
+                }
             }
             if let Some(wire) = wire {
                 wire_names.push((variants.len(), wire));

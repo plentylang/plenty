@@ -2470,8 +2470,37 @@ fn reject_assertion_bindings(
             }
             Ok(())
         }
-        Expression::Ambiguous { generic, .. } => {
-            reject_assertion_bindings(generic, inputs, captures, scope)
+        Expression::GenericValue(name, _) if is_binding(name) => Err(e.at.error(format!(
+            "static assertions cannot use parameter `{name}`; use only constants and value parameters"
+        ))),
+        Expression::Slice(base, bounds) => {
+            reject_assertion_bindings(base, inputs, captures, scope)?;
+            for bound in bounds.iter() {
+                reject_assertion_bindings(bound, inputs, captures, scope)?;
+            }
+            Ok(())
+        }
+        Expression::Collection { entries, .. } => {
+            for (k, v) in entries {
+                reject_assertion_bindings(k, inputs, captures, scope)?;
+                if let Some(v) = v {
+                    reject_assertion_bindings(v, inputs, captures, scope)?;
+                }
+            }
+            Ok(())
+        }
+        Expression::Format(format) => {
+            for arg in format.operands() {
+                reject_assertion_bindings(arg, inputs, captures, scope)?;
+            }
+            Ok(())
+        }
+        Expression::Ambiguous { generic, index } => {
+            reject_assertion_bindings(generic, inputs, captures, scope)?;
+            if let Ok(index) = index {
+                reject_assertion_bindings(index, inputs, captures, scope)?;
+            }
+            Ok(())
         }
         _ => Ok(()),
     }
