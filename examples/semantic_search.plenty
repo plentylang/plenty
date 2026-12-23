@@ -70,14 +70,14 @@ def chunks_from_file(path: &str) -> Result[list[Chunk], SearchFailure]:
             for item in items:
                 match item:
                     case Json.Object(members):
-                        text_index = json.find(&members, "text").ok_or(SearchError.InvalidDocument)?
-                        vector_index = json.find(&members, "embedding").ok_or(SearchError.InvalidDocument)?
-                        text = match &members[text_index].value:
+                        text_member = json.find(&members, "text").ok_or(SearchError.InvalidDocument)?
+                        vector_member = json.find(&members, "embedding").ok_or(SearchError.InvalidDocument)?
+                        text = match &text_member.value:
                             case Json.Text(text):
                                 *text
                             case _:
                                 return Err(SearchError.InvalidDocument)
-                        vector = json.encode_text(&members[vector_index].value, &json.limits())?
+                        vector = json.encode_text(&vector_member.value, &json.limits())?
                         chunks.append(Chunk(text, vector))?
                     case _:
                         return Err(SearchError.InvalidDocument)

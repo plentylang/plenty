@@ -2861,6 +2861,112 @@ def main() -> Result[(), AllocError | IoError]:
     }
 }
 
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn find_on_reference_pipelines_returns_borrowed_options() {
+    output(
+        r#"
+class Item:
+    name: str
+    tags: list[str]
+
+def find_name(names: &list[str], min_len: i64) -> Option[&str]:
+    iter(names).find(def[min_len](s: &str) -> bool: len(s) >= min_len)
+
+def find_item(items: &list[Item], target: &str) -> Option[&Item]:
+    want = *target
+    iter(items).find(def[want](item: &Item) -> bool: item.name == want)
+
+def find_item_mut(items: &mut list[Item], target: &str) -> Option[&mut Item]:
+    want = *target
+    iter(items).find(def[want](item: &Item) -> bool: item.name == want)
+
+def lent_find_len(p: &mut Iter[&str]) -> i64:
+    match p.find(def(s: &str) -> bool: len(s) > 2):
+        case Some(s):
+            len(s)
+        case Nothing:
+            0
+
+def main() -> Result[(), AllocError | IoError]:
+    mut names = ["a", "bb", "ccc", "dddd"]?
+    print(find_name(&names, 2))?
+    print(find_name(&names, 9))?
+    mut p = iter(&names)
+    drop(next(p))
+    found = p.find(def(s: &str) -> bool: len(s) >= 2)
+    print(found)?
+    mut q = iter(&names)
+    print(lent_find_len(&mut q))?
+    extra = ["eeeee"]?
+    chained = iter(&names).chain(&extra).find(def(s: &str) -> bool: len(s) == 5)
+    print(chained)?
+    names.append("ffff")?
+
+    mut items = [Item("ada", ["x"]?), Item("bob", ["y", "z"]?)]?
+    match find_item(&items, "bob"):
+        case Some(item):
+            print(item.name, item.tags)?
+        case Nothing:
+            print("missing")?
+    match find_item_mut(&mut items, "ada"):
+        case Some(item):
+            item.tags.append("w")?
+        case Nothing:
+            pass
+    print(items[0].tags)?
+    Ok(())
+"#,
+        "Option[&str].Some(\"bb\")\nOption[&str].Nothing\nOption[&str].Some(\"bb\")\n3\n\
+         Option[&str].Some(\"eeeee\")\nbob [\"y\", \"z\"]\n[\"x\", \"w\"]\n",
+    );
+    for (source, expected) in [
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    mut names = [\"a\", \"bb\"]?\n    found = iter(&names).find(def(s: &str) -> bool: len(s) == 2)\n    names.append(\"c\")?\n    print(found)?\n    Ok(())\n",
+            "cannot modify or exclusively borrow `names` while it is borrowed",
+        ),
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    mut xs = [1, 2]?\n    found = iter(&mut xs).find(def(n: &i64) -> bool: *n == 2)\n    match found:\n        case Some(n):\n            print(found)?\n            *n = 5\n        case Nothing:\n            pass\n    Ok(())\n",
+            "cannot read `xs` (through `found`) while it is exclusively borrowed",
+        ),
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    mut a = [\"x\"]?\n    mut b = [\"yy\"]?\n    found = iter(&a).chain(&b).find(def(s: &str) -> bool: len(s) == 2)\n    b.append(\"z\")?\n    print(found)?\n    Ok(())\n",
+            "cannot modify or exclusively borrow `b` while it is borrowed",
+        ),
+        (
+            "def bad(a: &list[str], b: &list[str]) -> Option[&str]:\n    iter(b).find(def(s: &str) -> bool: True)\n",
+            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+        ),
+        (
+            "def bad(a: &list[str], b: &list[str]) -> Option[&str]:\n    iter(a).chain(b).find(def(s: &str) -> bool: True)\n",
+            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+        ),
+        (
+            "def bad(a: &list[str], b: &list[str]) -> Option[&str]:\n    mut p = iter(a).chain(b)\n    next(p)\n",
+            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+        ),
+        (
+            "def bad(a: &list[str]) -> Result[Option[&str], AllocError]:\n    local = [\"x\"]?\n    Ok(iter(a).chain(&local).find(def(s: &str) -> bool: True))\n",
+            "returned reference must originate from the first reference parameter, `a`",
+        ),
+        (
+            "def bad(p: &mut Iter[&str]) -> Option[&str]:\n    p.find(def(s: &str) -> bool: True)\ndef main() -> Result[(), AllocError]:\n    names = [\"a\"]?\n    mut p = iter(&names)\n    drop(bad(&mut p))\n    Ok(())\n",
+            "an item of a lent pipeline cannot be returned",
+        ),
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    xs = [1, 2]?\n    drop(iter(&xs).enumerate().find(def(i: &i64, n: &i64) -> bool: *i == 1))\n    Ok(())\n",
+            "find returns `Option[&T]` only for an item that is itself a reference",
+        ),
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    found = iter(&[1, 2]?).find(def(n: &i64) -> bool: *n == 2)\n    print(found)?\n    Ok(())\n",
+            "temporary value",
+        ),
+    ] {
+        let error = support::check_source(source).expect_err(source).to_string();
+        assert!(error.contains(expected), "{source}\n{error}");
+    }
+}
+
 #[test]
 fn next_partial_pipelines_release_owned_state() {
     support::assert_visible_stdout(

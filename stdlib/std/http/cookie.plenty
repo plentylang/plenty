@@ -151,11 +151,11 @@ pub def cookies(headers: &[Header], limit: i64) -> Result[list[Cookie], CookieEr
             split_pairs(&headers[index].value, &mut found, limit)?
     Ok(found)
 
-# The index of the first cookie named `name`.
-pub def find(cookies: &[Cookie], name: &strview) -> Option[i64]:
+# The first cookie named `name`.
+pub def find(cookies: &[Cookie], name: &strview) -> Option[&Cookie]:
     for index in range(len(cookies)):
         if cookies[index].name == name:
-            return Some(index)
+            return Some(&cookies[index])
     Nothing
 
 @copy

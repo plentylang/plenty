@@ -38,15 +38,15 @@ pub class Site:
                 match std.http.body.read_form(exchange, &self.forms):
                     case Ok(fields):
                         match std.http.body.find(&fields, "name"):
-                            case Some(index):
-                                name = &fields[index].value
+                            case Some(found):
+                                name = &found.value
                                 mut head = std.http.response(200, "OK")?
                                 std.http.cookie.add(&mut head, &std.http.cookie.set_cookie("user", name)?)?
                                 head.add("Content-Type", "text/plain")?
                                 mut text = f"welcome {name}"?
                                 match std.http.body.find(&fields, "city"):
                                     case Some(city):
-                                        text = f"{text} from {fields[city].value}"?
+                                        text = f"{text} from {city.value}"?
                                     case Nothing:
                                         pass
                                 exchange.respond(head, &std.bytes.from_text(&text)?)?
@@ -60,8 +60,8 @@ pub class Site:
                 address = std.net.format_ip(client.address)?
                 mut who = "nobody"
                 match std.http.cookie.find(&cookies, "user"):
-                    case Some(index):
-                        who = cookies[index].value
+                    case Some(cookie):
+                        who = cookie.value
                     case Nothing:
                         pass
                 exchange.send_text(200, &f"{address} is {who}"?)?

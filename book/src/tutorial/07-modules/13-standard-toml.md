@@ -40,7 +40,7 @@ def main() -> Result[(), AllocError | IoError | std.toml.TomlError]:
     match &value:
         case Toml.Table(root):
             show(root, "")?
-            print(std.toml.find(root, "server"), std.toml.find(root, "client"))?
+            print(std.toml.find(root, "server").is_some(), std.toml.find(root, "client").is_some())?
         case _:
             print("a document is always a table")?
     Ok(())
@@ -55,13 +55,13 @@ server:
 backend has 2 items
 release:
   date is a date in 2026
-Option[i64].Some(1) Option[i64].Nothing
+True False
 ```
 
 A document is always a `Toml.Table`: a `list[Entry]` in source order, where
 each entry has a `key` and a `value`. `[server]` and `[server.tls]` become
 nested tables, and each `[[backend]]` adds one table to the array `backend`.
-`find` returns the index of the first entry with a key.
+`find` borrows the first entry with a key (`Option[&Entry]`).
 
 `Toml` has one variant per TOML type: `Bool`, `Int`, `Float`, `Text`,
 `DateTime`, `Array`, and `Table`. Integers are `i64`. A `DateTime` holds the

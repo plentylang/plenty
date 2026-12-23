@@ -60,8 +60,8 @@ def watch(port: u16, stop: CancellationToken) -> Result[(), WatchError]:
         client = std.http.client.client(std.http.client.config()?)?
         reply = client.get(&f"http://127.0.0.1:{port}/clock"?, &after(5000)?, &never)?
         match std.http.find(&reply.head.headers, "content-type"):
-            case Some(index):
-                print(reply.status, reply.head.headers[index].value)?
+            case Some(header):
+                print(reply.status, header.value)?
             case Nothing:
                 print(reply.status)?
         print(reply.body.to_text()?.strip()?)?

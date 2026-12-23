@@ -166,8 +166,8 @@ pub class App:
                 match std.http.body.parse_form_text(&exchange.query, &self.form):
                     case Ok(pairs):
                         match std.http.body.find(&pairs, "q"):
-                            case Some(index):
-                                exchange.send_text(200, &pairs[index].value)?
+                            case Some(pair):
+                                exchange.send_text(200, &pair.value)?
                             case Nothing:
                                 exchange.send_text(200, "none")?
                     case Err(error):

@@ -921,16 +921,16 @@ print(std.toml.encode_text(&value, &bounds)? == text)?
 match &value:
     case Toml.Table(root):
         match std.toml.find(root, "dependencies"):
-            case Some(index):
-                match &root[index].value:
+            case Some(entry):
+                match &entry.value:
                     case Toml.Table(dependencies):
                         for dependency in dependencies:
                             match &dependency.value:
                                 case Toml.Table(fields):
                                     for name in ["git", "path", "tag", "rev"]?:
                                         match std.toml.find(fields, &name):
-                                            case Some(at):
-                                                print(dependency.key, name, show(&fields[at].value)?)?
+                                            case Some(field):
+                                                print(dependency.key, name, show(&field.value)?)?
                                             case Nothing:
                                                 pass
                                 case _:
@@ -1472,10 +1472,10 @@ print(doc.text()? == "word='café 🙂'\n")?
 name = "!word!"
 match value:
     case Toml.Table(entries):
-        print(std.toml.find(&entries, &name[1:-1]).unwrap())?
+        print(std.toml.find(&entries, &name[1:-1]).unwrap().key)?
     case _:
         print("wrong")?
 "#,
-        "True\nTrue\n0",
+        "True\nTrue\nword",
     );
 }

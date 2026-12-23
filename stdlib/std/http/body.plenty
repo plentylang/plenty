@@ -284,8 +284,8 @@ def parameter(params: &Parameters, name: &strview) -> Option[i64]:
 # UnsupportedMediaType.
 def content_type(headers: &list[Header]) -> Result[Parameters, BodyError]:
     match std.http.find(headers, "content-type"):
-        case Some(index):
-            match parameters(&headers[index].value):
+        case Some(header):
+            match parameters(&header.value):
                 case Ok(found):
                     Ok(found)
                 case Err(BodyError.Allocation(cause)):
@@ -310,8 +310,8 @@ def decimal_extent(size: i64, number: i64) -> Result[i64, BodyError]:
 # Fails before reading when Content-Length exceeds the limit.
 def declared_within(headers: &list[Header], limit: i64) -> Result[(), BodyError]:
     match std.http.find(headers, "content-length"):
-        case Some(index):
-            value = &headers[index].value
+        case Some(header):
+            value = &header.value
             mut size = 0
             for scalar in value:
                 match ord(scalar):
@@ -421,11 +421,11 @@ pub def parse_form_text(text: &strview, limits: &FormLimits) -> Result[list[Pair
     source = text.as_bytes()
     parse_form(source, limits)
 
-# The index of the first pair named `key`.
-pub def find(pairs: &[Pair], key: &strview) -> Option[i64]:
+# The first pair named `key`.
+pub def find(pairs: &[Pair], key: &strview) -> Option[&Pair]:
     for index in range(len(pairs)):
         if pairs[index].key == key:
-            return Some(index)
+            return Some(&pairs[index])
     Nothing
 
 # Reads a request whose Content-Type is application/x-www-form-urlencoded.

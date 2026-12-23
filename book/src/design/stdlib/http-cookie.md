@@ -35,7 +35,7 @@ lang=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax
 |---|---|
 | `Cookie(name, value)` | One cookie a client sent |
 | `cookies(&headers, limit)` | `Result[list[Cookie], CookieError]`: every valid cookie in the `Cookie` fields, in order |
-| `find(&cookies, name)` | `Option[i64]`: index of the first cookie named `name` |
+| `find(&cookies, name)` | `Option[&Cookie]`: first cookie named `name` |
 
 A pair whose name is not a token or whose value has a byte outside RFC
 6265's cookie-octets (control bytes, space, `"`, `,`, `;`, `\`) is skipped,

@@ -318,7 +318,7 @@ pub class Member:
 | `encode(value: &Json, bounds)` | `Result[Bytes, JsonError]` | Compact encoding |
 | `encode_text(value: &Json, bounds)` | `Result[str, JsonError]` | The same, as a `str` |
 | `write_value[W: Writer](writer: &mut W, value: &Json, bounds)` | `Result[(), JsonError]` | Encode the whole value, then write it; no flush |
-| `find(members: &[Member], key: &strview)` | `Option[i64]` | Index of the first member named `key` |
+| `find(members: &[Member], key: &strview)` | `Option[&Member]` | First member named `key` |
 
 A number without a fraction or exponent becomes `Int` and must fit `i64`;
 otherwise the document is rejected with `NumberOutOfRange`, never rounded. Any

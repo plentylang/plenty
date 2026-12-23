@@ -93,11 +93,11 @@ pub def request(method: str, target: str) -> Result[RequestHead, HttpError]:
 pub def response(status: i64, reason: str) -> Result[ResponseHead, HttpError]:
     Ok(ResponseHead(1, status, reason, listed(list[Header].new())?))
 
-# The index of the first field named `name`, ignoring ASCII case.
-pub def find(headers: &[Header], name: &strview) -> Option[i64]:
+# The first field named `name`, ignoring ASCII case.
+pub def find(headers: &[Header], name: &strview) -> Option[&Header]:
     for index in range(len(headers)):
         if same_name(headers[index].name, name):
-            return Some(index)
+            return Some(&headers[index])
     Nothing
 
 const tab: u8 = 9u8

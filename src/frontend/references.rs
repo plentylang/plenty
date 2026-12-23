@@ -609,6 +609,11 @@ impl Lower<'_> {
             if self.pipeline.lent_item_loans.contains(&loan) {
                 return false;
             }
+            if let Some(extra) = self.pipeline.chained_item_origins.get(&loan)
+                && !extra.iter().all(|&origin| self.yielded_loan_sound(origin))
+            {
+                return false;
+            }
             if self.generator_items.contains(&loan) {
                 return self.borrows_only_parameters(loan);
             }
@@ -1348,6 +1353,11 @@ impl Lower<'_> {
                 return Err(at.error(
                     "an item of a lent pipeline cannot be returned: it borrows the caller's source only for this call; return an owned copy",
                 ));
+            }
+            if let Some(extra) = self.pipeline.chained_item_origins.get(&loan) {
+                for &origin in extra {
+                    self.check_returned_loan(origin, at)?;
+                }
             }
             ancestor = self.loans[loan].parent;
         }

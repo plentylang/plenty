@@ -157,8 +157,8 @@ check("$HS256_RFC", &key, &rules)?
 token = std.jwt.verify("$HS256_RFC", &key, &rules)?
 print(token.header.token_type)?
 match std.json.find(&token.claims, "iss"):
-    case Some(index):
-        match &token.claims[index].value:
+    case Some(member):
+        match &member.value:
             case Json.Text(issuer):
                 print(issuer)?
             case _:

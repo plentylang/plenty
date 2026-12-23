@@ -27,7 +27,16 @@ def main() -> Result[(), AllocError | IoError | std.json.JsonError]:
                         print(member.key, "has", len(items), "items")?
                     case _:
                         print(member.key, "is something else")?
-            print(std.json.find(members, "age"), std.json.find(members, "email"))?
+            match std.json.find(members, "age"):
+                case Some(member):
+                    match &member.value:
+                        case Json.Int(age):
+                            print("found age:", *age)?
+                        case _:
+                            pass
+                case Nothing:
+                    pass
+            print(std.json.find(members, "email").is_none())?
         case _:
             print("not an object")?
     print(std.json.encode_text(&value, &bounds)?)?
@@ -38,7 +47,8 @@ name is the text Ada
 tags has 2 items
 age is the integer 36
 ratio is the float 0.5
-Option[i64].Some(2) Option[i64].Nothing
+found age: 36
+True
 {"name":"Ada","tags":["x","y"],"age":36,"ratio":0.5}
 ```
 
@@ -47,7 +57,7 @@ Option[i64].Some(2) Option[i64].Nothing
 fraction or exponent is `Json.Int`; any other number is `Json.Float`.
 
 An object is a `list[Member]` in source order, where each member has a `key` and
-a `value`. `find` returns the index of the first member with a key. Output is
+a `value`. `find` borrows the first member with a key (`Option[&Member]`). Output is
 compact by default: no spaces or line breaks, and members stay in the order
 of the list. For readable exports, pass `indent=Some(2)`; indentation counts
 against the same output limit.

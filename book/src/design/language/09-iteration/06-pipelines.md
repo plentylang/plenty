@@ -454,9 +454,12 @@ the pipeline is dropped. Inner items are owned, so `flat_map` adds no loan.
 | `try_collect()` | Collect `Result[T, E]` items, returning `Result[Collection, E | AllocError]` |
 | `generator()` | Transfer an eligible plan into a lazy `Generator[Item]` |
 
-There are no free `any` or `all` functions. `find` and `reduce` copy a borrowed
-`&T`/`&mut T` item when `T` is copyable (as `sum`, `min`, and `max` do); map
-non-copyable borrowed items to owned values first.
+There are no free `any` or `all` functions. On a pipeline of references,
+`find` returns `Option[&T]` or `Option[&mut T]` borrowing the pipeline's source
+(with the same rules as `next`, rejecting items that carry a reference inside
+other data such as `(i64, &T)`). `reduce` copies a borrowed `&T`/`&mut T` item
+when `T` is copyable (as `sum`, `min`, and `max` do); map non-copyable borrowed
+items to owned values first.
 
 `sum`, `min`, and `max` read borrowed `&T` or `&mut T` items by value
 (`*item`) and add no allocation; pairs, tuples, and unsupported types are

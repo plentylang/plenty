@@ -1214,11 +1214,11 @@ pub def read_value[R: Reader](reader: &mut R, bounds: &Limits) -> Result[Toml, T
                         return Err(TomlError(TomlFault.Stream(cause), have, 0, 0))
     run(data, bounds)
 
-# The index of the first entry named `key`.
-pub def find(entries: &[Entry], key: &strview) -> Option[i64]:
+# The first entry named `key`.
+pub def find(entries: &[Entry], key: &strview) -> Option[&Entry]:
     for index in range(len(entries)):
         if entries[index].key == key:
-            return Some(index)
+            return Some(&entries[index])
     Nothing
 
 # Values that need their own `[table]` or `[[array]]` section: tables, and

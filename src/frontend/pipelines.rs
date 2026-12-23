@@ -22,7 +22,7 @@ fn read_through(e: Expr) -> Expr {
     }
 }
 
-/// The value type a `find` or `reduce` result copies out of a borrowed item
+/// The value type a `reduce` result copies out of a borrowed item
 /// `&T` whose `T` copies; `None` for owned items and pairs.
 fn copied_item(plan: &Pipeline) -> Option<Ty> {
     match &plan.item.ty {
@@ -80,6 +80,9 @@ pub(super) struct State {
     pub(super) callbacks: HashMap<u8, (Token, Option<String>)>,
     /// Loans of the reference items of lent pipelines this borrower received.
     pub(super) lent_item_loans: HashSet<usize>,
+    /// Additional item origins of a `chain` loan beyond its first source, so
+    /// return and yield origin checks verify every chained branch.
+    pub(super) chained_item_origins: HashMap<usize, Vec<usize>>,
     /// Strict receiver-bound items from structural user iterators, including
     /// branch-local item joins that retain their selected receiver loan.
     pub(super) streaming_items: HashSet<usize>,
@@ -1329,10 +1332,17 @@ impl Lower<'_> {
                 let (root, mutable) = (self.loans[first].root, self.loans[first].mutable);
                 let loan = self.new_loan(root, mutable, Some(first), &mut marker);
                 self.loans[loan].precise = false;
+                let mut extra_origins = Vec::new();
                 for origin in origins.into_iter().skip(1) {
+                    extra_origins.push(origin);
                     let inherited = self.loans[origin].dependencies.clone();
                     self.loans[loan].dependencies.push(origin);
                     self.loans[loan].dependencies.extend(inherited);
+                }
+                if !extra_origins.is_empty() {
+                    self.pipeline
+                        .chained_item_origins
+                        .insert(loan, extra_origins);
                 }
                 let Some(Op::Loan(fact)) = marker.last_mut() else {
                     unreachable!()
@@ -1894,10 +1904,38 @@ impl Lower<'_> {
         ops.extend(plan.resume.iter().cloned());
         ops.extend(plan.iteration.cleanup.iter().cloned());
         ops.extend(plan.loans.iter().copied().map(Op::UseLoan));
+        self.drop_pipeline_resources(plan, ops);
+    }
+
+    fn drop_pipeline_resources(&self, plan: &Pipeline, ops: &mut Vec<Op>) {
         for &slot in plan.resources.iter().rev() {
             if self.locals[slot as usize - self.parameters].managed() {
                 ops.push(Op::DropLocal(slot));
             }
+        }
+    }
+
+    /// Loan for a reference item returned in `Option[&T]` or `Option[&mut T]`
+    /// by `next` or `find`: borrows the pipeline's source, not the pipeline.
+    fn pipeline_item_loan(&self, plan: &Pipeline) -> Option<usize> {
+        match &plan.item.ty {
+            Ty::Ref(inner, _) if inner.storage_barrier().is_none() => self
+                .reference_locals
+                .get(&plan.item.slot)
+                .copied()
+                .or_else(|| plan.loans.last().copied()),
+            _ => None,
+        }
+    }
+
+    /// Derive the returned option's loan from a borrowed item's loan so the
+    /// source stays borrowed past pipeline teardown.
+    fn emit_pipeline_item_loan(&mut self, item: usize, ops: &mut Vec<Op>) {
+        let (root, mutable) = (self.loans[item].root, self.loans[item].mutable);
+        let loan = self.new_loan(root, mutable, Some(item), ops);
+        self.loans[loan].precise = false;
+        if let Some(Op::Loan(fact)) = ops.last_mut() {
+            *fact = self.loans[loan].clone();
         }
     }
 
@@ -1950,14 +1988,7 @@ impl Lower<'_> {
         // option derives its loan from the item's, so it keeps the source
         // borrowed, and a lent pipeline's item stays inside the call
         // (issue #872).
-        let item_loan = match &plan.item.ty {
-            Ty::Ref(inner, _) if inner.storage_barrier().is_none() => self
-                .reference_locals
-                .get(&plan.item.slot)
-                .copied()
-                .or_else(|| plan.loans.last().copied()),
-            _ => None,
-        };
+        let item_loan = self.pipeline_item_loan(&plan);
         if item_loan.is_none()
             && let Some(barrier) = plan.item.ty.storage_barrier()
         {
@@ -1999,12 +2030,7 @@ impl Lower<'_> {
         });
         ops.extend(plan.loans.iter().chain(&loans).copied().map(Op::UseLoan));
         if let Some(item) = item_loan {
-            let (root, mutable) = (self.loans[item].root, self.loans[item].mutable);
-            let loan = self.new_loan(root, mutable, Some(item), ops);
-            self.loans[loan].precise = false;
-            if let Some(Op::Loan(fact)) = ops.last_mut() {
-                *fact = self.loans[loan].clone();
-            }
+            self.emit_pipeline_item_loan(item, ops);
         }
         ops.push(Op::MoveLocal(result));
         Ok(ty)
@@ -2118,6 +2144,7 @@ impl Lower<'_> {
         let plan = self.pipeline_source(base, ops)?;
         let items = self.pipeline_arguments(&plan, &base.at);
         let mut body = plan.iteration.body.clone();
+        let mut result_loan = None;
         let output = match (name, args) {
             ("fold", [initial, callback]) => {
                 let ty = self.value(initial, ops)?;
@@ -2279,16 +2306,22 @@ impl Lower<'_> {
                 let callback = self.pipeline_callback(callback, ops)?;
                 body.extend(self.pipeline_predicate(&plan, &callback, &base.at)?);
                 if name == "find" {
-                    let copied = copied_item(&plan);
-                    if copied.is_none()
+                    let item_loan = self.pipeline_item_loan(&plan);
+                    if item_loan.is_none()
                         && let Some(barrier) = plan.item.ty.storage_barrier()
                     {
+                        if barrier == crate::op::StorageBarrier::Reference {
+                            return Err(base.at.error(format!(
+                                "find returns `Option[&T]` only for an item that is itself a reference; this item is {}, which holds a reference inside it; map to an owned value first, or unpack a pair in a `for` loop",
+                                type_name(Some(plan.item.ty.clone()))
+                            )));
+                        }
                         return Err(base
                             .at
                             .error(barrier.message("a find result; map to an owned value first")));
                     }
-                    let found_ty = copied.clone().unwrap_or_else(|| plan.item.ty.clone());
-                    let ty = crate::sum::option(found_ty);
+                    result_loan = item_loan;
+                    let ty = crate::sum::option(plan.item.ty.clone());
                     let Ty::Enum(option) = &ty else {
                         unreachable!()
                     };
@@ -2297,13 +2330,7 @@ impl Lower<'_> {
                         Op::Enum(crate::sum::EnumOp::New(option.clone(), 0)),
                         Op::StoreLocal(slot),
                     ]);
-                    let mut found = if copied.is_some() {
-                        let mut found = Vec::new();
-                        self.expr(&read_through(items[0].clone()), &mut found)?;
-                        found
-                    } else {
-                        self.pipeline_value_ops(&plan)
-                    };
+                    let mut found = self.pipeline_value_ops(&plan);
                     found.extend([
                         Op::Enum(crate::sum::EnumOp::New(option.clone(), 1)),
                         Op::StoreLocal(slot),
@@ -2410,7 +2437,17 @@ impl Lower<'_> {
                 Op::LoadLocal(*slot)
             });
         }
-        self.finish_pipeline(&plan, ops);
+        // Derive the returned option's loan after using the pipeline's loans
+        // (avoiding a parent/child conflict for `&mut` pipelines) and before
+        // dropping temporary pipeline resources (so borrowing a temporary is
+        // rejected).
+        ops.extend(plan.resume.iter().cloned());
+        ops.extend(plan.iteration.cleanup.iter().cloned());
+        ops.extend(plan.loans.iter().copied().map(Op::UseLoan));
+        if let Some(item) = result_loan {
+            self.emit_pipeline_item_loan(item, ops);
+        }
+        self.drop_pipeline_resources(&plan, ops);
         self.cleanup(start, ops);
         self.names = saved;
         Ok(output.map(|(ty, _)| ty))
