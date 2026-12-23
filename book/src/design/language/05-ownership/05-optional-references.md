@@ -536,5 +536,3 @@ it first and store an owned copy or an index instead.
 - A returned reference from a temporary argument follows the
   [returned-reference rule](04-returned-references.md): the result cannot be
   bound to a local.
-- Standard library lookups such as `dict.get` still return copies or trap;
-  borrowed optional lookup methods are planned work.

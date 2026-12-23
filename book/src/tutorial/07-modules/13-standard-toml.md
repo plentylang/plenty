@@ -40,7 +40,16 @@ def main() -> Result[(), AllocError | IoError | std.toml.TomlError]:
     match &value:
         case Toml.Table(root):
             show(root, "")?
-            print(std.toml.find(root, "server").is_some(), std.toml.find(root, "client").is_some())?
+            match std.toml.find(root, "title"):
+                case Some(entry):
+                    match &entry.value:
+                        case Toml.Text(title):
+                            print("found title:", title)?
+                        case _:
+                            pass
+                case Nothing:
+                    pass
+            print(std.toml.find(root, "client").is_none())?
         case _:
             print("a document is always a table")?
     Ok(())
@@ -55,7 +64,8 @@ server:
 backend has 2 items
 release:
   date is a date in 2026
-True False
+found title: cache
+True
 ```
 
 A document is always a `Toml.Table`: a `list[Entry]` in source order, where

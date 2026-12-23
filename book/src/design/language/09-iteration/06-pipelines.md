@@ -248,7 +248,7 @@ Costs and limits:
   are read-only in the borrower; the lender's loans cover them.
 - A pipeline of references (`&mut Iter[&T]`) keeps the lender's source borrowed
   for the whole call. Items cannot leave the call (including `Option[&T]` from
-  `next(p)`), and generic borrowers require a concrete `T` because type
+  `next(p)` or `p.find(...)`), and generic borrowers require a concrete `T` because type
   arguments cannot be references.
 - A pipeline holding a reference inside stored state (such as a closure with
   borrowed captures bound to a local first) cannot be lent; write the closure

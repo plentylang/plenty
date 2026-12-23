@@ -2320,6 +2320,16 @@ impl Lower<'_> {
                             .at
                             .error(barrier.message("a find result; map to an owned value first")));
                     }
+                    if let Some(origin) = item_loan
+                        && self.any_item_origin(origin, |id| {
+                            !self.absent_referents.contains(&self.loans[id].root)
+                                && plan.resources.contains(&self.loans[id].root)
+                        })
+                    {
+                        return Err(base.at.error(
+                            "find cannot return a reference to temporary pipeline state; bind the source to a local, iterate owned values with `iter(source)`, or map to an owned value first",
+                        ));
+                    }
                     result_loan = item_loan;
                     let ty = crate::sum::option(plan.item.ty.clone());
                     let Ty::Enum(option) = &ty else {
@@ -2429,7 +2439,23 @@ impl Lower<'_> {
             }
         };
         body.extend(plan.iteration.step.clone());
-        pipeline_loop(plan.iteration.condition.clone(), plan.split, body, ops);
+        // Inside a generator body, a borrowing generator's item loan is placed
+        // in `plan.iteration.body`, which the 0-iteration path skips. Emit it
+        // right before `find`'s loop (after any earlier `yield`) so the
+        // returned option's parent loan is always initialized.
+        if let Some(item) = result_loan
+            && self.generator_items.contains(&item)
+        {
+            ops.push(Op::Loan(self.loans[item].clone()));
+        }
+        // Keep `chain_item_join` in a single loop so its `Op::Loan` in
+        // `condition` runs on every static path before `emit_pipeline_item_loan`.
+        let split = if result_loan.is_some_and(|id| self.pipeline.streaming_items.contains(&id)) {
+            None
+        } else {
+            plan.split
+        };
+        pipeline_loop(plan.iteration.condition.clone(), split, body, ops);
         if let Some((ty, slot)) = &output {
             ops.push(if ty.affine() {
                 Op::MoveLocal(*slot)
@@ -2448,7 +2474,7 @@ impl Lower<'_> {
             self.emit_pipeline_item_loan(item, ops);
         }
         self.drop_pipeline_resources(&plan, ops);
-        self.cleanup(start, ops);
+        self.cleanup_locals(start, ops, result_loan.is_some());
         self.names = saved;
         Ok(output.map(|(ty, _)| ty))
     }

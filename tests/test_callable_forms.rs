@@ -138,7 +138,7 @@ fn shared_callback_diagnostic_names_the_mut_capture() {
 }
 
 #[test]
-fn find_and_reduce_copy_copyable_borrowed_items() {
+fn find_borrows_and_reduce_copies_copyable_borrowed_items() {
     assert_stdout(
         r#"
 def big(x: &i64) -> bool:

@@ -2959,12 +2959,123 @@ def main() -> Result[(), AllocError | IoError]:
         ),
         (
             "def main() -> Result[(), AllocError | IoError]:\n    found = iter(&[1, 2]?).find(def(n: &i64) -> bool: *n == 2)\n    print(found)?\n    Ok(())\n",
-            "temporary value",
+            "find cannot return a reference to temporary pipeline state",
+        ),
+        (
+            "def bad(a: &list[str], b: &list[str], flag: bool) -> Option[&str]:\n    first = a if flag else a\n    iter(first).chain(b).find(def(s: &str) -> bool: True)\n",
+            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+        ),
+        (
+            "def bad(a: &list[str], b: &list[str], flag: bool) -> Option[&str]:\n    second = a if flag else b\n    iter(a).chain(second).find(def(s: &str) -> bool: True)\n",
+            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+        ),
+        (
+            "def gen(a: &list[i64], flag: bool) -> Generator[&i64]:\n    first = a if flag else a\n    local: array[i64, 2] = [10, 20]\n    for x in iter(first).chain(&local):\n        yield x\n",
+            "a yielded reference must borrow through the generator's shared reference",
+        ),
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    mut a = [\"x\"]?\n    mut b = [\"yy\"]?\n    mut found = iter(&a).find(def(s: &str) -> bool: len(s) == 1)\n    found = iter(&a).chain(&b).find(def(s: &str) -> bool: len(s) == 2)\n    drop(b)\n    print(found)?\n    Ok(())\n",
+            "to choose between owners, start it empty",
+        ),
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    s = \"abc\"\n    drop(iter(&s).find(def(c: &str) -> bool: *c == \"b\"))\n    Ok(())\n",
+            "find cannot return a reference to temporary pipeline state",
+        ),
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    r = range(0, 5)\n    drop(iter(&r).find(def(n: &i64) -> bool: *n == 2))\n    Ok(())\n",
+            "find cannot return a reference to temporary pipeline state",
+        ),
+        (
+            "def make_array() -> array[i64, 2]:\n    [1, 2]\ndef main() -> Result[(), AllocError | IoError]:\n    drop(iter(&make_array()).find(def(n: &i64) -> bool: *n == 2))\n    Ok(())\n",
+            "find cannot return a reference to temporary pipeline state",
+        ),
+        (
+            "class Cursor:\n    data: list[str]\n    at: i64\n    pub def next(self: &mut Cursor) -> Option[&str]:\n        if self.at >= len(self.data):\n            return Nothing\n        i = self.at\n        unchecked:\n            self.at += 1\n        Some(&self.data[i])\ndef main() -> Result[(), AllocError | IoError]:\n    c = Cursor([\"a\", \"bb\"]?, 0)\n    drop(iter(c).find(def(s: &str) -> bool: len(s) == 2))\n    Ok(())\n",
+            "find cannot return a reference to temporary pipeline state",
+        ),
+        (
+            "class Cursor:\n    data: list[str]\n    at: i64\n    pub def next(self: &mut Cursor) -> Option[&str]:\n        if self.at >= len(self.data):\n            return Nothing\n        i = self.at\n        unchecked:\n            self.at += 1\n        Some(&self.data[i])\ndef main() -> Result[(), AllocError | IoError]:\n    mut c = Cursor([\"a\"]?, 0)\n    mut d = Cursor([\"bb\", \"ccc\"]?, 0)\n    found = iter(&mut c).chain(&mut d).find(def(s: &str) -> bool: len(s) == 2)\n    d.data.clear()\n    print(found)?\n    Ok(())\n",
+            "cannot modify or exclusively borrow `d.data` while `d` is borrowed",
+        ),
+        (
+            "def main() -> Result[(), AllocError | IoError]:\n    xs = [\"a\", \"bb\"]?\n    found = with scratch(4096)?:\n        iter(&xs).find(def(s: &str) -> bool: len(s) == 2)\n    print(found)?\n    Ok(())\n",
+            "scratch result of type `Option[&str]`",
+        ),
+        (
+            "def inner(xs: &list[str]) -> Generator[&str]:\n    for s in xs:\n        yield s\ndef outer() -> Generator[i64]:\n    mut local = [\"a\", \"bb\"].unwrap()\n    found = iter(inner(&local)).find(def(s: &str) -> bool: len(s) == 2)\n    yield 1\n    match found:\n        case Some(s):\n            yield len(s)\n        case Nothing:\n            pass\n",
+            "cannot remain live across yield",
         ),
     ] {
         let error = support::check_source(source).expect_err(source).to_string();
         assert!(error.contains(expected), "{source}\n{error}");
     }
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn find_supports_holders_dicts_user_iterators_and_borrowing_generators() {
+    output(
+        r#"
+class Cursor:
+    data: list[str]
+    at: i64
+    pub def next(self: &mut Cursor) -> Option[&str]:
+        if self.at >= len(self.data):
+            return Nothing
+        i = self.at
+        unchecked:
+            self.at += 1
+        Some(&self.data[i])
+
+def ok_second_holder(a: &list[str], flag: bool) -> Option[&str]:
+    second = a if flag else a
+    iter(a).chain(second).find(def(s: &str) -> bool: len(s) == 2)
+
+def find_dict_value(d: &dict[str, list[i64]]) -> Option[&list[i64]]:
+    iter(d.values()).find(def(v: &list[i64]) -> bool: len(v) == 2)
+
+def inner(xs: &list[str]) -> Generator[&str]:
+    for s in xs:
+        yield s
+
+def outer(xs: &list[str], target: i64) -> Generator[&str]:
+    yield &xs[0]
+    match iter(inner(xs)).find(def[target](s: &str) -> bool: len(s) == target):
+        case Some(s):
+            yield s
+        case Nothing:
+            pass
+
+def main() -> Result[(), AllocError | IoError]:
+    a = ["x", "yy"]?
+    print(ok_second_holder(&a, True))?
+
+    mut d: dict[str, list[i64]] = {}?
+    d.insert("one", [1]?)?
+    d.insert("two", [2, 3]?)?
+    print(iter(d.keys()).find(def(k: &str) -> bool: len(k) == 3))?
+    print(find_dict_value(&d))?
+    match iter((&mut d).values()).find(def(v: &list[i64]) -> bool: len(v) == 2):
+        case Some(v):
+            v.append(4)?
+        case Nothing:
+            pass
+    print(d["two"])?
+
+    mut c = Cursor(["a"]?, 0)
+    mut c2 = Cursor(["bb", "ccc"]?, 0)
+    print(iter(&mut c).chain(&mut c2).find(def(s: &str) -> bool: len(s) == 2))?
+
+    mut items = ["a", "bb", "ccc"]?
+    for s in outer(&items, 2):
+        print(s)?
+    for s in outer(&items, 9):
+        print(s)?
+    Ok(())
+"#,
+        "Option[&str].Some(\"yy\")\nOption[&str].Some(\"one\")\nOption[&list[i64]].Some([2, 3])\n\
+         [2, 3, 4]\nOption[&str].Some(\"bb\")\na\nbb\na\n",
+    );
 }
 
 #[test]

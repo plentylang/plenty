@@ -598,12 +598,6 @@ impl Lower<'_> {
     }
 
     fn yielded_loan_sound(&self, id: usize) -> bool {
-        if let Some(holder) = self.holder_of(id).and_then(|decl| self.holders.get(&decl)) {
-            return holder
-                .assigned
-                .iter()
-                .all(|&loan| self.yielded_loan_sound(loan));
-        }
         let mut ancestor = Some(id);
         while let Some(loan) = ancestor {
             if self.pipeline.lent_item_loans.contains(&loan) {
@@ -614,13 +608,22 @@ impl Lower<'_> {
             {
                 return false;
             }
+            if let Some(holder) = self.holders.get(&loan) {
+                return holder
+                    .assigned
+                    .iter()
+                    .all(|&assigned| self.yielded_loan_sound(assigned))
+                    && self.loans[loan]
+                        .parent
+                        .is_none_or(|parent| self.yielded_loan_sound(parent));
+            }
             if self.generator_items.contains(&loan) {
                 return self.borrows_only_parameters(loan);
             }
+            if let Some(held) = self.held_origin(loan) {
+                return self.yielded_loan_sound(held);
+            }
             ancestor = self.loans[loan].parent;
-        }
-        if let Some(held) = self.held_origin(id) {
-            return self.yielded_loan_sound(held);
         }
         let root = self.loans[id].root;
         self.parameter_type(root)
@@ -655,11 +658,24 @@ impl Lower<'_> {
     fn borrows_only_parameters(&self, loan: usize) -> bool {
         let mut ancestor = Some(loan);
         while let Some(id) = ancestor {
-            if let Some(holder) = self.holder_of(id).and_then(|decl| self.holders.get(&decl)) {
+            if self.pipeline.lent_item_loans.contains(&id) {
+                return false;
+            }
+            if let Some(extra) = self.pipeline.chained_item_origins.get(&id)
+                && !extra
+                    .iter()
+                    .all(|&origin| self.borrows_only_parameters(origin))
+            {
+                return false;
+            }
+            if let Some(holder) = self.holders.get(&id) {
                 return holder
                     .assigned
                     .iter()
-                    .all(|&loan| self.borrows_only_parameters(loan));
+                    .all(|&assigned| self.borrows_only_parameters(assigned))
+                    && self.loans[id]
+                        .parent
+                        .is_none_or(|parent| self.borrows_only_parameters(parent));
             }
             if let Some(held) = self.held_origin(id) {
                 return self.borrows_only_parameters(held);
@@ -862,6 +878,11 @@ impl Lower<'_> {
         }
         let mut ancestor = Some(loan);
         while let Some(id) = ancestor {
+            if let Some(extra) = self.pipeline.chained_item_origins.get(&id) {
+                for &origin in extra {
+                    self.check_retargeted_reference(name, slot, origin, at)?;
+                }
+            }
             if id == held {
                 return Ok(false);
             }
@@ -1295,7 +1316,26 @@ impl Lower<'_> {
     /// can be any value assigned to it, before or after the `return` in a
     /// loop, so each is checked, and later ones as they are assigned.
     fn check_returned_value(&mut self, id: usize, at: &Token) -> Result<()> {
-        let Some(decl) = self.holder_of(id) else {
+        let mut ancestor = Some(id);
+        let mut decl = None;
+        while let Some(loan) = ancestor {
+            if self.pipeline.lent_item_loans.contains(&loan) {
+                return Err(at.error(
+                    "an item of a lent pipeline cannot be returned: it borrows the caller's source only for this call; return an owned copy",
+                ));
+            }
+            if let Some(extra) = self.pipeline.chained_item_origins.get(&loan).cloned() {
+                for origin in extra {
+                    self.check_returned_value(origin, at)?;
+                }
+            }
+            if self.holders.contains_key(&loan) {
+                decl = Some(loan);
+                break;
+            }
+            ancestor = self.loans[loan].parent.or_else(|| self.held_origin(loan));
+        }
+        let Some(decl) = decl else {
             if self.absent_loan(id) {
                 // `Nothing` or `Err`: no reference exists.
                 return Ok(());
@@ -1353,11 +1393,6 @@ impl Lower<'_> {
                 return Err(at.error(
                     "an item of a lent pipeline cannot be returned: it borrows the caller's source only for this call; return an owned copy",
                 ));
-            }
-            if let Some(extra) = self.pipeline.chained_item_origins.get(&loan) {
-                for &origin in extra {
-                    self.check_returned_loan(origin, at)?;
-                }
             }
             ancestor = self.loans[loan].parent;
         }
