@@ -150,6 +150,24 @@ def main() -> Result[(), IoError | SpawnError[()]]:
     }
 
     #[test]
+    fn checked_serialization_measures_frames_and_rejects_unbounded_callbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("codec.p");
+        let source = include_str!("fixtures/serial_list_growth.plenty");
+        std::fs::write(&file, source).unwrap();
+        assert_execution(&file, "1\n2\n3\n2\n-1\n-1\n-1\n");
+
+        // Growing the list inside the codec would enter a recursive allocator.
+        // Its stack use cannot be bounded even with every native frame known.
+        std::fs::write(
+            &file,
+            source.replace("self.rows.reverse()", "self.rows.reserve(1).unwrap()"),
+        )
+        .unwrap();
+        assert_execution(&file, "1\n2\n3\nstd.serial.Fault.StackLimit\n-1\n-1\n-1\n");
+    }
+
+    #[test]
     fn rotations_and_widening_column_counts() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("counts.p");

@@ -80,6 +80,10 @@ and GCC 16). The driver compiles at `-O2` by default or `-O0` with
 runtime. Use `--verbose` to see the commands. Both experiments bypass
 compilation caches.
 
+For [checked serialization](../../stdlib/serial.md), both backends require
+the driver's `-fstack-usage` report. Plenty uses the frame sizes from the
+object it links. Missing or unbounded measurements stop the build.
+
 The experiments cover dense matches, atomic operations and a subset of
 portable vectors. Unsupported instructions fail compilation without a
 Cranelift retry. Tail calls may consume stack. Use Cranelift for package

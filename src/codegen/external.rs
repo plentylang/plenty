@@ -2,6 +2,7 @@
 //! then emit one translation unit for Clang or GCC.
 mod c;
 mod instructions;
+mod stack;
 mod vectors;
 
 use super::{Build, Heap, Result, Sources, link_object, object_module};
@@ -90,7 +91,7 @@ pub fn llvm_ir(
     root: Option<&Path>,
     options: &crate::CompileOptions,
 ) -> Result<String> {
-    lower(path, root, options, true, Backend::Llvm).map(|(ir, _)| ir)
+    lower(path, root, options, true, Backend::Llvm).map(|unit| unit.source)
 }
 
 /// Inspect the GNU C translation unit without invoking GCC.
@@ -99,7 +100,15 @@ pub fn c_source(
     root: Option<&Path>,
     options: &crate::CompileOptions,
 ) -> Result<String> {
-    lower(path, root, options, true, Backend::Gcc).map(|(source, _)| source)
+    lower(path, root, options, true, Backend::Gcc).map(|unit| unit.source)
+}
+
+struct Translation {
+    source: String,
+    out: super::output::Output,
+    functions: Vec<(FuncId, String)>,
+    data: BTreeSet<DataId>,
+    measure_stack: bool,
 }
 
 fn lower(
@@ -108,7 +117,7 @@ fn lower(
     options: &crate::CompileOptions,
     prune_user: bool,
     backend: Backend,
-) -> Result<(String, cranelift_object::ObjectProduct)> {
+) -> Result<Translation> {
     let _timer = options.time_phase(match backend {
         Backend::Llvm => "LLVM IR",
         Backend::Gcc => "C source",
@@ -144,16 +153,6 @@ fn lower(
         build,
     )?;
     let unit = out.external.take().unwrap();
-    let mut product = out.finish()?;
-    // ObjectModule requires definitions for local functions. Replace their
-    // empty reservations with references to the external translation unit so
-    // data relocations (including function pointers) keep their identity.
-    for (id, name) in unit.functions {
-        let symbol = product.object.symbol_mut(product.function_symbol(id));
-        symbol.name = name.into_bytes();
-        symbol.section = SymbolSection::Undefined;
-        symbol.scope = SymbolScope::Linkage;
-    }
     let mut source = match backend {
         Backend::Llvm => format!("target triple = \"{}\"\n", crate::native_target()),
         Backend::Gcc => c::HEADER.to_owned(),
@@ -161,21 +160,45 @@ fn lower(
     for declaration in unit.declarations {
         writeln!(source, "{declaration}")?;
     }
-    for id in unit.data {
-        let symbol = product.object.symbol_mut(product.data_symbol(id));
-        if symbol.section == SymbolSection::Undefined {
-            return Err("external backend does not support imported data".into());
-        }
+    for id in &unit.data {
         let name = format!("__plenty_external_data_{}", id.as_u32());
         match backend {
             Backend::Llvm => writeln!(source, "@{name} = external hidden global i8")?,
             Backend::Gcc => writeln!(source, "extern unsigned char {name}[];")?,
         }
-        symbol.name = name.into_bytes();
-        symbol.scope = SymbolScope::Linkage;
     }
     source.push_str(&unit.body);
-    Ok((source, product))
+    Ok(Translation {
+        source,
+        out,
+        functions: unit.functions,
+        data: unit.data,
+        measure_stack: unit.measure_stack,
+    })
+}
+
+impl Translation {
+    fn emit_data(self) -> Result<Vec<u8>> {
+        let mut product = self.out.finish()?;
+        // ObjectModule requires definitions for local functions. Replace their
+        // empty reservations with references to the external translation unit so
+        // data relocations (including function pointers) keep their identity.
+        for (id, name) in self.functions {
+            let symbol = product.object.symbol_mut(product.function_symbol(id));
+            symbol.name = name.into_bytes();
+            symbol.section = SymbolSection::Undefined;
+            symbol.scope = SymbolScope::Linkage;
+        }
+        for id in self.data {
+            let symbol = product.object.symbol_mut(product.data_symbol(id));
+            if symbol.section == SymbolSection::Undefined {
+                return Err("external backend does not support imported data".into());
+            }
+            symbol.name = format!("__plenty_external_data_{}", id.as_u32()).into_bytes();
+            symbol.scope = SymbolScope::Linkage;
+        }
+        Ok(product.emit()?)
+    }
 }
 
 fn emit_object(
@@ -187,15 +210,14 @@ fn emit_object(
     prune_user: bool,
     backend: Backend,
 ) -> Result<()> {
-    let (source, product) = lower(path, root, options, prune_user, backend)?;
+    let mut unit = lower(path, root, options, prune_user, backend)?;
     let data = workspace.path().join("data.o");
     let (driver, file, label) = match backend {
         Backend::Llvm => ("clang", "program.ll", "LLVM"),
         Backend::Gcc => ("gcc", "program.c", "GCC"),
     };
     let ir = workspace.path().join(file);
-    std::fs::write(&ir, source)?;
-    std::fs::write(&data, product.emit()?)?;
+    std::fs::write(&ir, &unit.source)?;
     // Keep engine reachability analysis and runtime link ordering identical
     // to other builds by presenting the linker with one relocatable object.
     let mut command = Command::new(driver);
@@ -209,22 +231,46 @@ fn emit_object(
             "-fvisibility=hidden",
         ]),
     };
+    command.args([
+        "-fPIC",
+        "-ffunction-sections",
+        if options.optimize { "-O2" } else { "-O0" },
+    ]);
+    let _timer = options.time_phase(driver);
+    if unit.measure_stack {
+        // Finalize the budget data only after measuring the exact code object
+        // we will link. Recompiling after measurement could change its frames.
+        let code = workspace.path().join("code.o");
+        command
+            .args(["-c", "-fstack-usage", "-mno-red-zone"])
+            .arg(ir)
+            .arg("-o")
+            .arg(&code);
+        run(&mut command, label, driver, options)?;
+        unit.measure_frames(backend, &code.with_extension("su"))?;
+        command = Command::new(driver);
+        command.arg(code);
+    } else {
+        command.arg(ir);
+    }
+    std::fs::write(&data, unit.emit_data()?)?;
     command
-        .args([
-            "-nostdlib",
-            "-r",
-            "-fPIC",
-            "-ffunction-sections",
-            if options.optimize { "-O2" } else { "-O0" },
-        ])
-        .arg(ir)
+        .args(["-nostdlib", "-r"])
         .arg(data)
         .arg("-o")
         .arg(object);
+    run(&mut command, label, driver, options)
+}
+
+fn run(
+    command: &mut Command,
+    label: &str,
+    driver: &str,
+    options: &crate::CompileOptions,
+) -> Result<()> {
     if options.verbose {
         eprintln!("{label}: {command:?}");
     }
-    let _timer = options.time_phase(driver);
     let result = command
         .output()
         .map_err(|e| format!("{label} backend requires {driver} on PATH: {e}"))?;
@@ -239,6 +285,7 @@ fn emit_object(
 }
 
 pub(super) struct Module {
+    measure_stack: bool,
     backend: Backend,
     body: String,
     declarations: BTreeSet<String>,
@@ -286,6 +333,7 @@ fn name(module: &ObjectModule, id: FuncId) -> String {
 }
 
 struct Lower<'a> {
+    measure_stack: bool,
     f: &'a Function,
     module: &'a ObjectModule,
     targets: &'a [ModuleRelocTarget],
@@ -295,8 +343,9 @@ struct Lower<'a> {
 }
 
 impl Module {
-    pub(super) fn new(backend: Backend) -> Self {
+    pub(super) fn new(backend: Backend, measure_stack: bool) -> Self {
         Self {
+            measure_stack,
             backend,
             body: String::new(),
             declarations: BTreeSet::new(),
@@ -315,6 +364,7 @@ impl Module {
         let name = name(module, id);
         let original = module.declarations().get_function_decl(id).linkage_name(id);
         let mut lower = Lower {
+            measure_stack: self.measure_stack,
             f,
             module,
             targets,
@@ -375,8 +425,13 @@ impl Lower<'_> {
             .join(", ");
         writeln!(
             s,
-            "define hidden {} @\"{name}\"({params}) {{",
-            returns(&f.signature)?
+            "define hidden {} @\"{name}\"({params}){} {{",
+            returns(&f.signature)?,
+            if self.measure_stack {
+                " noinline noredzone"
+            } else {
+                ""
+            }
         )?;
         // A separate label per edge also handles a brif passing different
         // arguments to the same successor on its two arms.

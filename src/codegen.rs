@@ -905,7 +905,6 @@ fn object_module(
     let targets = build.targets(opt_level)?;
     let mut out = Output::new(targets, build.cache.clone())?;
     out.coverage = build.coverage;
-    out.external = build.external.map(external::Module::new);
 
     let mut runtime = declare_runtime(&mut out.module, build.test_hooks)?;
     // Executable C callbacks are native-linker roots, not unconditional roots.
@@ -944,6 +943,9 @@ fn object_module(
     let mut bodies = Vec::new();
     collect_user_fns(&ops, &mut out.module, &mut user_fns, &mut bodies)?;
     let protected = serial_stack::Budgets::protected_names(&ops);
+    out.external = build
+        .external
+        .map(|backend| external::Module::new(backend, !protected.is_empty()));
     out.serial_stack.requests = Arc::clone(&runtime.serial_stack_budgets);
     for name in &protected {
         out.address_taken(user_fns[name].id);

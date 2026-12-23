@@ -111,6 +111,9 @@ impl Lower<'_> {
             .map(|&v| decl(v))
             .collect::<Result<Vec<_>>>()?
             .join(", ");
+        if self.measure_stack {
+            writeln!(s, "__attribute__((noipa))")?;
+        }
         writeln!(
             s,
             "{} {ident}({}) {{",

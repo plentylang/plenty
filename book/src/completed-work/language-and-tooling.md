@@ -12,7 +12,8 @@ translate lowered functions to LLVM IR for Clang or GNU C for GCC.
 Both produce native Linux x86-64 executables and relocatable objects,
 sharing the frontend, runtime data and linker with Cranelift. Both lower
 jump tables, atomics, floating-point operations and portable vector masks
-and conversions. `--emit-llvm` and `--emit-c` expose the generated code.
+and conversions. Checked codecs use native stack measurements from the
+selected compiler. `--emit-llvm` and `--emit-c` expose the generated code.
 [Backend evaluation](../backlog.md#language-compiler-and-tooling) remains open.
 
 ## Imports and type aliases in blocks
