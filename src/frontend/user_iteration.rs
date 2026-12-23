@@ -22,7 +22,7 @@ impl Lower<'_> {
             let loan = &self.loans[id];
             pending.extend(loan.parent);
             pending.extend(loan.dependencies.iter().copied());
-            if let Some(extra) = self.pipeline.chained_item_origins.get(&id) {
+            if let Some(extra) = self.pipeline.extra_item_origins.get(&id) {
                 pending.extend(extra.iter().copied());
             }
             if let Some(holder) = self.holders.get(&id) {

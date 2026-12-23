@@ -80,9 +80,10 @@ pub(super) struct State {
     pub(super) callbacks: HashMap<u8, (Token, Option<String>)>,
     /// Loans of the reference items of lent pipelines this borrower received.
     pub(super) lent_item_loans: HashSet<usize>,
-    /// Additional item origins of a `chain` loan beyond its first source, so
-    /// return and yield origin checks verify every chained branch.
-    pub(super) chained_item_origins: HashMap<usize, Vec<usize>>,
+    /// Additional item origins of a multi-source loan (`chain` or multi-source
+    /// borrowing generator frame) beyond its first source, so return, yield,
+    /// and retarget checks verify every branch.
+    pub(super) extra_item_origins: HashMap<usize, Vec<usize>>,
     /// Strict receiver-bound items from structural user iterators, including
     /// branch-local item joins that retain their selected receiver loan.
     pub(super) streaming_items: HashSet<usize>,
@@ -1340,14 +1341,15 @@ impl Lower<'_> {
                     self.loans[loan].dependencies.extend(inherited);
                 }
                 if !extra_origins.is_empty() {
-                    self.pipeline
-                        .chained_item_origins
-                        .insert(loan, extra_origins);
+                    self.pipeline.extra_item_origins.insert(loan, extra_origins);
                 }
                 let Some(Op::Loan(fact)) = marker.last_mut() else {
                     unreachable!()
                 };
                 *fact = self.loans[loan].clone();
+                if self.yield_type.is_some() {
+                    self.emit_generator_item_loans(loan, ops);
+                }
                 ops.extend(marker);
                 chained_loans.push(loan);
                 self.reference_locals.insert(slot, loan);
@@ -1939,6 +1941,37 @@ impl Lower<'_> {
         }
     }
 
+    /// Emit `Op::Loan` for every `generator_items` loan reachable from
+    /// `origin` (walking `parent`, `extra_item_origins`, and `holders`) so
+    /// 0-iteration paths through `find` inside a generator body never leave a
+    /// generator item's loan uninitialized before an earlier `yield`.
+    fn emit_generator_item_loans(&self, origin: usize, ops: &mut Vec<Op>) {
+        let mut pending = vec![origin];
+        let mut seen = HashSet::default();
+        let mut emitted = Vec::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if self.generator_items.contains(&id) {
+                emitted.push(id);
+            }
+            if let Some(parent) = self.loans[id].parent {
+                pending.push(parent);
+            }
+            if let Some(extra) = self.pipeline.extra_item_origins.get(&id) {
+                pending.extend(extra.iter().copied());
+            }
+            if let Some(holder) = self.holders.get(&id) {
+                pending.extend(holder.assigned.iter().copied());
+            }
+        }
+        emitted.sort_unstable();
+        for id in emitted {
+            ops.push(Op::Loan(self.loans[id].clone()));
+        }
+    }
+
     /// A flag recording that an adapter has stopped for good. See `guard_end`.
     fn pipeline_end(&mut self, at: &Token, ops: &mut Vec<Op>) -> Result<u8> {
         let ended = self.slot(Ty::Bool, at)?;
@@ -2440,13 +2473,13 @@ impl Lower<'_> {
         };
         body.extend(plan.iteration.step.clone());
         // Inside a generator body, a borrowing generator's item loan is placed
-        // in `plan.iteration.body`, which the 0-iteration path skips. Emit it
-        // right before `find`'s loop (after any earlier `yield`) so the
-        // returned option's parent loan is always initialized.
+        // in `plan.iteration.body`, which the 0-iteration path skips. Emit every
+        // reachable generator item loan right before `find`'s loop (after any
+        // earlier `yield`) so the returned option's ancestors are initialized.
         if let Some(item) = result_loan
-            && self.generator_items.contains(&item)
+            && self.yield_type.is_some()
         {
-            ops.push(Op::Loan(self.loans[item].clone()));
+            self.emit_generator_item_loans(item, ops);
         }
         // Keep `chain_item_join` in a single loop so its `Op::Loan` in
         // `condition` runs on every static path before `emit_pipeline_item_loan`.

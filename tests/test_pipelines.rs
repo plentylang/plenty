@@ -3005,6 +3005,18 @@ def main() -> Result[(), AllocError | IoError]:
             "def inner(xs: &list[str]) -> Generator[&str]:\n    for s in xs:\n        yield s\ndef outer() -> Generator[i64]:\n    mut local = [\"a\", \"bb\"].unwrap()\n    found = iter(inner(&local)).find(def(s: &str) -> bool: len(s) == 2)\n    yield 1\n    match found:\n        case Some(s):\n            yield len(s)\n        case Nothing:\n            pass\n",
             "cannot remain live across yield",
         ),
+        (
+            "def bad(d: &dict[str, list[str]]) -> Generator[&str]:\n    first = &d[\"a\"]\n    local = [\"dead\"].unwrap()\n    match iter(first).chain(&local).find(def(s: &str) -> bool: len(s) == 4):\n        case Some(s):\n            yield s\n        case Nothing:\n            pass\n",
+            "a yielded reference must borrow through the generator's shared reference",
+        ),
+        (
+            "def both(a: &list[str], b: &list[str]) -> Generator[&str]:\n    for s in a:\n        yield s\n    for s in b:\n        yield s\ndef bad(a: &list[str], b: &list[str]) -> Option[&str]:\n    both(a, b).find(def(s: &str) -> bool: len(s) == 4)\n",
+            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+        ),
+        (
+            "def both(a: &list[str], b: &list[str]) -> Generator[&str]:\n    for s in a:\n        yield s\n    for s in b:\n        yield s\ndef main() -> Result[(), AllocError | IoError]:\n    mut a = [\"x\"]?\n    mut b = [\"yy\"]?\n    mut found = iter(&a).find(def(s: &str) -> bool: len(s) == 1)\n    found = both(&a, &b).find(def(s: &str) -> bool: len(s) == 2)\n    drop(b)\n    print(found)?\n    Ok(())\n",
+            "to choose between owners, start it empty",
+        ),
     ] {
         let error = support::check_source(source).expect_err(source).to_string();
         assert!(error.contains(expected), "{source}\n{error}");
@@ -3046,6 +3058,23 @@ def outer(xs: &list[str], target: i64) -> Generator[&str]:
         case Nothing:
             pass
 
+def outer_chained(g: Generator[&str], xs: &list[str], target: i64) -> Generator[&str]:
+    yield &xs[0]
+    mut src = g
+    match iter(&mut src).chain(xs).find(def[target](s: &str) -> bool: len(s) == target):
+        case Some(s):
+            yield s
+        case Nothing:
+            pass
+
+def outer_held(d: &dict[str, list[str]], xs: &list[str]) -> Generator[&str]:
+    first = &d["a"]
+    match iter(first).chain(xs).find(def(s: &str) -> bool: len(s) == 3):
+        case Some(s):
+            yield s
+        case Nothing:
+            pass
+
 def main() -> Result[(), AllocError | IoError]:
     a = ["x", "yy"]?
     print(ok_second_holder(&a, True))?
@@ -3071,10 +3100,18 @@ def main() -> Result[(), AllocError | IoError]:
         print(s)?
     for s in outer(&items, 9):
         print(s)?
+    for s in outer_chained(inner(&items), &items, 2):
+        print(s)?
+    for s in outer_chained(inner(&items), &items, 9):
+        print(s)?
+    mut by_key: dict[str, list[str]] = {}?
+    by_key.insert("a", ["x"]?)?
+    for s in outer_held(&by_key, &items):
+        print(s)?
     Ok(())
 "#,
         "Option[&str].Some(\"yy\")\nOption[&str].Some(\"one\")\nOption[&list[i64]].Some([2, 3])\n\
-         [2, 3, 4]\nOption[&str].Some(\"bb\")\na\nbb\na\n",
+         [2, 3, 4]\nOption[&str].Some(\"bb\")\na\nbb\na\na\nbb\na\nccc\n",
     );
 }
 

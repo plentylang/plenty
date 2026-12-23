@@ -599,11 +599,13 @@ impl Lower<'_> {
 
     fn yielded_loan_sound(&self, id: usize) -> bool {
         let mut ancestor = Some(id);
+        let mut last = id;
         while let Some(loan) = ancestor {
+            last = loan;
             if self.pipeline.lent_item_loans.contains(&loan) {
                 return false;
             }
-            if let Some(extra) = self.pipeline.chained_item_origins.get(&loan)
+            if let Some(extra) = self.pipeline.extra_item_origins.get(&loan)
                 && !extra.iter().all(|&origin| self.yielded_loan_sound(origin))
             {
                 return false;
@@ -620,15 +622,15 @@ impl Lower<'_> {
             if self.generator_items.contains(&loan) {
                 return self.borrows_only_parameters(loan);
             }
-            if let Some(held) = self.held_origin(loan) {
-                return self.yielded_loan_sound(held);
-            }
-            ancestor = self.loans[loan].parent;
+            // Only step through `held_origin` after walking the full `parent`
+            // chain, so descendants of a `root_held` borrow still check every
+            // intermediate `chain` or `lent` ancestor.
+            ancestor = self.loans[loan].parent.or_else(|| self.held_origin(loan));
         }
-        let root = self.loans[id].root;
+        let root = self.loans[last].root;
         self.parameter_type(root)
             .is_some_and(|ty| matches!(ty, Ty::Ref(_, false) | Ty::View(_, false)))
-            || self.shared_carried(id)
+            || self.shared_carried(last)
     }
 
     /// Whether `loan` and its ancestors borrow through the referent of a
@@ -661,7 +663,7 @@ impl Lower<'_> {
             if self.pipeline.lent_item_loans.contains(&id) {
                 return false;
             }
-            if let Some(extra) = self.pipeline.chained_item_origins.get(&id)
+            if let Some(extra) = self.pipeline.extra_item_origins.get(&id)
                 && !extra
                     .iter()
                     .all(|&origin| self.borrows_only_parameters(origin))
@@ -677,10 +679,23 @@ impl Lower<'_> {
                         .parent
                         .is_none_or(|parent| self.borrows_only_parameters(parent));
             }
-            if let Some(held) = self.held_origin(id) {
-                return self.borrows_only_parameters(held);
-            }
             let fact = &self.loans[id];
+            if !fact
+                .dependencies
+                .iter()
+                .all(|&d| self.borrows_only_parameters(d))
+            {
+                return false;
+            }
+            if let Some(held) = self.held_origin(id) {
+                // Keep walking `parent` first so intermediate multi-origin or
+                // lent ancestors are checked before stepping into `held`.
+                if fact.parent.is_none() {
+                    return self.borrows_only_parameters(held);
+                }
+                ancestor = fact.parent;
+                continue;
+            }
             // A `&mut` parameter's data stays writable by this frame while
             // the caller holds the item, so only shared borrows and the
             // caller's generators qualify (writes through a `&mut
@@ -692,12 +707,7 @@ impl Lower<'_> {
                     Ty::Ref(_, mutable) | Ty::View(_, mutable) => !mutable,
                     ty => ty.lends_frame(),
                 });
-            if !external
-                || !fact
-                    .dependencies
-                    .iter()
-                    .all(|&d| self.borrows_only_parameters(d))
-            {
+            if !external {
                 return false;
             }
             ancestor = fact.parent;
@@ -876,11 +886,12 @@ impl Lower<'_> {
                 "reference `{name}` was not declared as a `mut` reference binding and cannot be reassigned"
             )));
         }
+        let mut ends = true;
         let mut ancestor = Some(loan);
         while let Some(id) = ancestor {
-            if let Some(extra) = self.pipeline.chained_item_origins.get(&id) {
+            if let Some(extra) = self.pipeline.extra_item_origins.get(&id) {
                 for &origin in extra {
-                    self.check_retargeted_reference(name, slot, origin, at)?;
+                    ends &= self.check_retargeted_reference(name, slot, origin, at)?;
                 }
             }
             if id == held {
@@ -917,7 +928,7 @@ impl Lower<'_> {
                 "reference binding `{name}` can be reassigned only to a reference within the place it first borrowed"
             )));
         }
-        Ok(true)
+        Ok(ends)
     }
 
     /// A generator binding keeps the loans of the frame it first held, so it
@@ -1324,7 +1335,7 @@ impl Lower<'_> {
                     "an item of a lent pipeline cannot be returned: it borrows the caller's source only for this call; return an owned copy",
                 ));
             }
-            if let Some(extra) = self.pipeline.chained_item_origins.get(&loan).cloned() {
+            if let Some(extra) = self.pipeline.extra_item_origins.get(&loan).cloned() {
                 for origin in extra {
                     self.check_returned_value(origin, at)?;
                 }
@@ -1494,6 +1505,9 @@ impl Lower<'_> {
             let inherited = self.loans[other].dependencies.clone();
             self.loans[id].dependencies.push(other);
             self.loans[id].dependencies.extend(inherited);
+        }
+        if !rest.is_empty() {
+            self.pipeline.extra_item_origins.insert(id, rest.to_vec());
         }
         if let Some(Op::Loan(fact)) = ops.last_mut() {
             *fact = self.loans[id].clone();
