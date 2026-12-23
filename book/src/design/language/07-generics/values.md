@@ -78,6 +78,7 @@ Each distinct argument combination uses the existing specialization cache and
 [instance limits](../../toolchain/02-architecture/emission.md). Value argument
 expressions cannot grow recursively because bracket arithmetic is rejected.
 
-[`Bounded[T, lo, hi]`](../03-types/bounded.md) is the first built-in consumer.
-Inline arrays, derived sizes in signatures, and general per-instance static
-assertions are not implemented; [B83](../../../backlog.md) tracks that scope.
+Built-in consumers are [`Bounded[T, lo, hi]`](../03-types/bounded.md) and
+[fixed inline arrays](../03-types/arrays.md) (`array[T, N]`). Derived sizes in
+signatures and general per-instance static assertions are not implemented;
+[B83](../../../backlog.md) tracks that scope.
