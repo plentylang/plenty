@@ -1,6 +1,6 @@
 # Building and running programs
 
-Plenty compiles ahead of time through Cranelift. Checking needs no native linker;
+Plenty compiles ahead of time, through Cranelift by default. Checking needs no native linker;
 running and executable builds use a `cc`-compatible driver and the runtime archive
 embedded in the compiler. Program builds invoke neither Cargo nor rustc.
 
@@ -16,6 +16,8 @@ embedded in the compiler. Program builds invoke neither Cargo nor rustc.
 - [Packages](packages.md): `plenty.toml`, path dependencies, `plenty.lock`,
   profiles, and the `plenty build`, `run`, `check`, and `test` commands.
 - [Application exits](entry-report.md): statuses and returned-error reports.
+- [LLVM and GCC backends](backends.md): experimental single-file builds through
+  Clang or GCC, and their prerequisites.
 - [Native linking and targets](linking.md): driver arguments, object output,
   runtime extraction, and supported platforms.
 - [Native engines](engines.md): when a large native library ships as a

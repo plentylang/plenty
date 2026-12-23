@@ -294,6 +294,8 @@
         - [Report errors through an exported function](tutorial/12-c-libraries/export-result-contracts.md)
         - [Export owned objects](tutorial/12-c-libraries/export-owned-objects.md)
         - [Load a library at runtime](tutorial/12-c-libraries/runtime-loading.md)
+    - [Using the compiler (optional)](tutorial/13-using-the-compiler/index.md)
+        - [Compile with LLVM or GCC](tutorial/13-using-the-compiler/compile-with-llvm-or-gcc.md)
     - [Where the language goes next](tutorial/next-steps.md)
 
 # Reference
@@ -620,6 +622,7 @@
             - [Single-file scripts](design/toolchain/01-building/scripts.md)
             - [Packages and project commands](design/toolchain/01-building/packages.md)
             - [Application exit and error reports](design/toolchain/01-building/entry-report.md)
+            - [LLVM and GCC backends](design/toolchain/01-building/backends.md)
             - [Native linking and targets](design/toolchain/01-building/linking.md)
             - [Native engines](design/toolchain/01-building/engines.md)
             - [Application distributions](design/toolchain/01-building/distributions.md)

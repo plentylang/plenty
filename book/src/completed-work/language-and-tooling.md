@@ -7,7 +7,7 @@ own current contracts; extensions of a mixed B item stay in the backlog.
 
 ## B20 experimental backends
 
-The [single-file backends](../design/toolchain/01-building/linking.md#experimental-backends)
+The [single-file backends](../design/toolchain/01-building/backends.md)
 translate lowered functions to LLVM IR for Clang or GNU C for GCC.
 Both produce native Linux x86-64 executables and relocatable objects,
 sharing the frontend, runtime data and linker with Cranelift. Both lower

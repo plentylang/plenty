@@ -52,43 +52,6 @@ drivers and nonempty `link_args` also disable discovery. `verbose` reports the
 command. The caller must explicitly disable `auto_linker` when selecting `cc`
 itself, since assigning that default value cannot record an explicit override.
 
-## Experimental backends
-
-Cranelift is the production default. On Linux x86-64 at the baseline CPU
-level, use `--backend cranelift`, `--backend llvm` or `--backend gcc` to
-choose a backend for one file. `--llvm` is shorthand for `--backend llvm`.
-
-| Command | Output |
-|---|---|
-| `plenty --backend gcc hello.plenty` | Compile and run |
-| `plenty --backend llvm --compile hello.plenty -o hello` | Native executable |
-| `plenty --backend gcc --emit-object hello.plenty -o hello.o` | Relocatable [application object](#external-build-systems) including Plenty data |
-| `plenty --emit-llvm hello.plenty -o hello.ll` | LLVM IR before Clang optimization |
-| `plenty --emit-c hello.plenty -o hello.c` | GNU C before GCC optimization |
-
-Both experiments translate reachable Cranelift IR blocks. Inspect the
-generated code without installing either compiler. Use `-o -` for standard
-output. Check the files with `opt -passes=verify -disable-output hello.ll`
-or `gcc -std=gnu11 -fsyntax-only hello.c`. The code references symbols
-in a separate data object. Use `--emit-object` with the chosen backend
-to get both code and data for external linking.
-
-Native output requires `clang` with opaque-pointer LLVM IR support or
-`gcc` with GNU C11 and vector builtins on `PATH` (tested with Clang 23
-and GCC 16). The driver compiles at `-O2` by default or `-O0` with
-`--fast-compile`. Plenty links the combined object with the packaged
-runtime. Use `--verbose` to see the commands. Both experiments bypass
-compilation caches.
-
-For [checked serialization](../../stdlib/serial.md), both backends require
-the driver's `-fstack-usage` report. Plenty uses the frame sizes from the
-object it links. Missing or unbounded measurements stop the build.
-
-The experiments cover dense matches, atomic operations and a subset of
-portable vectors. Unsupported instructions fail compilation without a
-Cranelift retry. Tail calls may consume stack. Use Cranelift for package
-graphs, distribution builds, test hooks, C exports, libraries and `--dump`.
-
 ## CPU levels
 
 `--cpu LEVEL` selects the x86-64 instruction set an executable's generated code
@@ -284,7 +247,7 @@ target support. Failures report its identity, status, and diagnostics.
 ## External build systems
 
 `--emit-object` exports `plenty_main`. The default Cranelift backend needs no
-linker for this step. Normally link one
+linker for this step; the [LLVM and GCC backends](backends.md) run their compiler. Normally link one
 application object, followed by the runtime archive extracted from the same
 compiler build and its native arguments, one per line in `link-args.txt`. The
 first argument is `-Wl,--gc-sections`. The object puts each function and data

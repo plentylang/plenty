@@ -60,6 +60,9 @@ sudo dnf install gcc tar gzip
 sudo pacman -Syu --needed gcc
 ```
 
+The optional [LLVM and GCC backends](backends.md#prerequisites) need Clang 15 or
+GCC 12, or later.
+
 Release checks run these commands in clean AlmaLinux 8.10 (glibc 2.28),
 Debian 12 and 13, Ubuntu 24.04, Fedora 44, and Arch Linux containers for
 x86-64, and AlmaLinux 8.10 and Debian 13 for ARM64, then compile and run
