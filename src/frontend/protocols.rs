@@ -100,6 +100,11 @@ impl Parser {
                     .error("lifecycle hooks cannot be protocol requirements"));
             }
             super::operators::reject_unsupported_hook(&f)?;
+            if let Some(assertion) = f.asserts.first() {
+                return Err(assertion
+                    .at
+                    .error("protocol methods cannot declare static assertions"));
+            }
             if !matches!(
                 f.body.as_slice(),
                 [Stmt {

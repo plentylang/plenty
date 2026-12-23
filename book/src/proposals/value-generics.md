@@ -1,13 +1,14 @@
 # Value generic parameters
 
 **Status: Partly implemented.** [Value parameters](../design/language/07-generics/values.md),
+[per-instance static assertions](../design/language/07-generics/values.md#per-instance-static-assertions),
 [`Bounded[T, lo, hi]`](../design/language/03-types/bounded.md), and
 [fixed inline arrays](../design/language/03-types/arrays.md) are implemented,
-and their reference pages own their current contracts. General per-instance
-assertions and the measured internal `std.simd` rewrite remain accepted design;
-derived sizes in signatures remain deferred. [B83/B96](../backlog.md) track
-remaining scope. The original investigation used local `main` at `1b5b96b1`
-on 2026-10-27. Module-scope assertions from local PR #628 are implemented.
+and their reference pages own their current contracts. The measured internal
+`std.simd` rewrite remains optional accepted design; derived sizes in signatures
+remain deferred. [B83/B96](../backlog.md) track remaining scope. The original
+investigation used local `main` at `1b5b96b1` on 2026-10-27. Module-scope
+assertions from local PR #628 are implemented.
 
 The implementation sequence was revised to serve bounded integers first. Const
 parameters can name a preceding `T: IntType`, so bounds retain its exact width

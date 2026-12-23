@@ -4,6 +4,13 @@
 use super::*;
 
 #[derive(Clone)]
+pub(super) struct StaticAssert {
+    pub(super) at: Token,
+    pub(super) condition: Expr,
+    pub(super) message: Option<Expr>,
+}
+
+#[derive(Clone)]
 pub(super) struct Function {
     pub(super) once: bool,
     pub(super) captures: Vec<Capture>,
@@ -25,6 +32,7 @@ pub(super) struct Function {
     pub(super) doc: String,
     /// Where the docstring was written, for diagnostics about a body that is only a docstring.
     pub(super) doc_at: Option<Token>,
+    pub(super) asserts: Vec<StaticAssert>,
     pub(super) body: Vec<Stmt>,
 }
 

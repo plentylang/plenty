@@ -208,8 +208,11 @@ def main() -> Result[(), IoError]:
 ```
 
 Module-scope `assert` uses the spelling of a Python `assert` statement, which
-the compiler checks once instead of at run time. Plenty has no run-time
-`assert` statement; inside a function, `assert` is an ordinary name.
+the compiler checks once instead of at run time. Class, enum, function and
+method bodies also accept leading
+[per-instance static assertions](../07-generics/values.md#per-instance-static-assertions).
+Plenty has no run-time `assert` statement; elsewhere in a function, `assert` is
+an ordinary name.
 
 ### Included files
 

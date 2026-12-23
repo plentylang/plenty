@@ -76,7 +76,7 @@ does not imply an implementation commitment.
 
 | Proposal | Shipped | Remaining |
 | --- | --- | --- |
-| [Value generic parameters](value-generics.md) | [Value parameters](../design/language/07-generics/values.md), [`Bounded`](../design/language/03-types/bounded.md), and [inline arrays](../design/language/03-types/arrays.md) | B83 per-instance assertions; B96 std adoption |
+| [Value generic parameters](value-generics.md) | [Value parameters](../design/language/07-generics/values.md), [per-instance static assertions](../design/language/07-generics/values.md#per-instance-static-assertions), [`Bounded`](../design/language/03-types/bounded.md), and [inline arrays](../design/language/03-types/arrays.md) | B83 measured internal `std.simd` rewrite (B23); B96 std adoption |
 | [Recursive owned data](recursive-data.md) | [Recursive storage](../design/language/03-types/recursive-data.md) through `Box[T]` | B11, B33 |
 | [Typed ranges, generic calls, and expression-local inference](typed-ranges-and-expression-inference.md) | [Typed ranges](../design/facilities/01-builtins/ranges.md), contextual literals, explicit type arguments | B12, B16, B32 |
 | [C interop and dynamic libraries](ffi-and-dynamic-libraries.md) | [Imports, linking, exports, and resident loading](../design/facilities/04-interop/index.md) | B18, B27, B28 |

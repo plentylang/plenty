@@ -688,6 +688,7 @@ impl Lower<'_> {
                         output: typed(output.clone()),
                         doc: String::new(),
                         doc_at: None,
+                        asserts: Vec::new(),
                         body: vec![expr_stmt(call(
                             &at,
                             &helper,
@@ -786,6 +787,7 @@ impl Lower<'_> {
                             output: typed(item.clone()),
                             doc: String::new(),
                             doc_at: None,
+                            asserts: Vec::new(),
                             body: vec![expr_stmt(Expr {
                                 at: at.clone(),
                                 kind: Expression::Unary(
@@ -859,6 +861,7 @@ impl Lower<'_> {
             output: typed(output),
             doc: String::new(),
             doc_at: None,
+            asserts: Vec::new(),
             body: vec![Stmt {
                 at: at.clone(),
                 kind: Statement::Unpack {

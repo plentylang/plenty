@@ -305,6 +305,7 @@ impl DataTypes {
                     output,
                     doc: String::new(),
                     doc_at: None,
+                    asserts: Vec::new(),
                     body: vec![Stmt {
                         at: at.clone(),
                         kind: Statement::Expr(Expr {
@@ -761,11 +762,13 @@ impl TypeAliases {
     pub(super) fn finish_types(&self) -> Result<()> {
         self.data.deferred.set(true);
         let attributed = self.data.requiring.borrow().clone();
+        let pending_len = self.data.pending.borrow().len();
+        let pending_enums_len = self.data.pending_enums.borrow().len();
+        // Instances defined by earlier calls were checked then, and their
+        // layouts cannot change: rechecking every instance made checking
+        // quadratic in the number of instances (issue #430).
+        let mut defined = Vec::new();
         let result = (|| {
-            // Instances defined by earlier calls were checked then, and their
-            // layouts cannot change: rechecking every instance made checking
-            // quadratic in the number of instances (issue #430).
-            let mut defined = Vec::new();
             loop {
                 let next = self.data.pending_types.borrow_mut().pop_front();
                 let Some(DefinitionJob {
@@ -833,8 +836,19 @@ impl TypeAliases {
                     if actual.is_empty() {
                         return Ok((
                             match self.data.enums.get(&name) {
-                                Some(declaration) => self.resolve_enum(declaration)?,
-                                None => self.data.classes[&name].resolve(self)?,
+                                Some(declaration) => {
+                                    if !self.data.shapes_only {
+                                        consts::eval_assertions(&declaration.asserts, self, None)?;
+                                    }
+                                    self.resolve_enum(declaration)?
+                                }
+                                None => {
+                                    let declaration = &self.data.classes[&name];
+                                    if !self.data.shapes_only {
+                                        consts::eval_assertions(&declaration.asserts, self, None)?;
+                                    }
+                                    declaration.resolve(self)?
+                                }
                             },
                             None,
                         ));
@@ -843,6 +857,16 @@ impl TypeAliases {
                         let mut declaration = template.clone();
                         declaration.name = concrete_name.clone();
                         declaration.type_params.clear();
+                        for assertion in &mut declaration.asserts {
+                            generics::substitute_expr(&mut assertion.condition, &substitutions)?;
+                            if let Some(message) = &mut assertion.message {
+                                generics::substitute_expr(message, &substitutions)?;
+                            }
+                        }
+                        if !self.data.shapes_only {
+                            consts::eval_assertions(&declaration.asserts, self, Some(&required))?;
+                        }
+                        declaration.asserts.clear();
                         for (_, fields) in &mut declaration.variants {
                             for field in fields {
                                 generics::substitute(field, &substitutions)?;
@@ -862,6 +886,16 @@ impl TypeAliases {
                         let mut declaration = self.data.classes[&name].clone();
                         declaration.name = concrete_name.clone();
                         declaration.type_params.clear();
+                        for assertion in &mut declaration.asserts {
+                            generics::substitute_expr(&mut assertion.condition, &substitutions)?;
+                            if let Some(message) = &mut assertion.message {
+                                generics::substitute_expr(message, &substitutions)?;
+                            }
+                        }
+                        if !self.data.shapes_only {
+                            consts::eval_assertions(&declaration.asserts, self, Some(&required))?;
+                        }
+                        declaration.asserts.clear();
                         for (_, field) in &mut declaration.fields {
                             generics::substitute(field, &substitutions)?;
                         }
@@ -984,6 +1018,40 @@ impl TypeAliases {
             }
             Ok(())
         })();
+        if result.is_err() {
+            // Roll back every nominal created in this failed batch (including
+            // outer types whose fields referenced a failing inner type) so
+            // editor recovery never observes a cached handle with an
+            // unfinalized dependency.
+            let mut instances = self.data.instances.borrow_mut();
+            let mut named = self.data.named.borrow_mut();
+            let mut arguments = self.data.arguments.borrow_mut();
+            let mut required = self.data.required.borrow_mut();
+            let mut forget = |name: String, actual: Vec<Argument>, ty: Option<Ty>| {
+                let key = (name, actual);
+                let Some(ty) = ty.or_else(|| instances.get(&key).cloned()) else {
+                    return;
+                };
+                let concrete = ty.identity_name();
+                instances.remove(&key);
+                named.remove(&concrete);
+                arguments.remove(&concrete);
+                required.remove(&concrete);
+            };
+            for (name, ty, actual) in defined {
+                forget(name, actual, Some(ty));
+            }
+            for job in self.data.pending_types.borrow_mut().drain(..) {
+                forget(job.name, job.actual, None);
+            }
+            self.data.pending.borrow_mut().truncate(pending_len);
+            self.data
+                .pending_enums
+                .borrow_mut()
+                .truncate(pending_enums_len);
+            self.data.pending_clists.borrow_mut().clear();
+            self.data.pending_arrays.borrow_mut().clear();
+        }
         self.data.deferred.set(false);
         self.data.depth.set(0);
         *self.data.requirer.borrow_mut() = None;
@@ -1119,6 +1187,12 @@ fn substitute_method(method: &mut Function, substitutions: &generics::Substituti
     generics::substitute(&mut method.output, substitutions)?;
     for default in method.defaults.iter_mut().flatten() {
         generics::substitute_expr(default, substitutions)?;
+    }
+    for assertion in &mut method.asserts {
+        generics::substitute_expr(&mut assertion.condition, substitutions)?;
+        if let Some(message) = &mut assertion.message {
+            generics::substitute_expr(message, substitutions)?;
+        }
     }
     generics::substitute_block(&mut method.body, substitutions)
 }

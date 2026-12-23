@@ -1211,6 +1211,7 @@ fn method_function(symbol: &str, method_name: &str, output: HookOutput, at: &Tok
         ),
         doc: String::new(),
         doc_at: None,
+        asserts: Vec::new(),
         body,
     }
 }
@@ -2220,6 +2221,7 @@ fn format_function(
         ),
         doc: String::new(),
         doc_at: None,
+        asserts: Vec::new(),
         body,
     }
 }

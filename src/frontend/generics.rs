@@ -3137,6 +3137,41 @@ impl Engine {
                 "total generic function specialization budget of {MAX_FUNCTION_INSTANCES} exceeded"
             )));
         }
+        let display = instance_name(name, actual);
+        let short: Arc<str> = crate::record::method_display(&display).into();
+        let parameters: Arc<[(Arc<str>, Ty)]> = template
+            .type_params
+            .iter()
+            .map(|(parameter, _)| Arc::from(parameter.as_str()))
+            .zip(key.1.iter())
+            .filter_map(|(n, a)| a.as_type().cloned().map(|t| (n, t)))
+            .collect();
+        // Evaluate per-instance assertions before recording any state under the
+        // new symbol so a rejected instance never leaks onto a later symbol.
+        if !template.asserts.is_empty() {
+            let mut asserts = template.asserts.clone();
+            for assertion in &mut asserts {
+                substitute_expr(&mut assertion.condition, &replacements)?;
+                if let Some(message) = &mut assertion.message {
+                    substitute_expr(message, &replacements)?;
+                }
+            }
+            let required = match self.required.get(&parent) {
+                Some(outer) => Instantiation {
+                    instance: Arc::clone(&short),
+                    parameters: Arc::clone(&parameters),
+                    ..(**outer).clone()
+                },
+                None => Instantiation {
+                    at: at.position(),
+                    requested: Arc::clone(&short),
+                    instance: Arc::clone(&short),
+                    parameters: Arc::clone(&parameters),
+                    unused_method: None,
+                },
+            };
+            consts::eval_assertions(&asserts, aliases, Some(&required))?;
+        }
         let mut symbol = String::with_capacity(24);
         write!(symbol, "__plenty_generic_{}", self.instances).unwrap();
         if !sum_bounds.is_empty() {
@@ -3171,6 +3206,7 @@ impl Engine {
             output: template.output.clone(),
             doc: template.doc.clone(),
             doc_at: template.doc_at.clone(),
+            asserts: Vec::new(),
             body: Vec::new(),
         };
         for (_, ty) in &mut f.inputs {
@@ -3183,8 +3219,6 @@ impl Engine {
         if let Some(guard) = serial_stack::identify(template, &f, actual, &replacements, aliases)? {
             self.serial_stack.insert(symbol.clone(), guard);
         }
-        let display = instance_name(name, actual);
-        let short: Arc<str> = crate::record::method_display(&display).into();
         self.display_names
             .insert(symbol.clone(), Arc::clone(&short));
         let display = match aliases.data.serial_field(at) {
@@ -3203,13 +3237,6 @@ impl Engine {
             }
         };
         self.instantiated[key.0 as usize].1 += 1;
-        let parameters = template
-            .type_params
-            .iter()
-            .map(|(parameter, _)| Arc::from(parameter.as_str()))
-            .zip(key.1.iter())
-            .filter_map(|(n, a)| a.as_type().cloned().map(|t| (n, t)))
-            .collect();
         // Cache before queueing the body, so recursive calls share this instance.
         self.cache.insert(key, symbol.clone());
         self.instances += 1;
