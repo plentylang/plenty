@@ -47,32 +47,202 @@ def main() -> i32:
         );
     }
 
+    const ATOMICS: &str = "from std.atomic import Atomic, Ordering, fence
+
+def work(total: &Atomic[i64]) -> ():
+    for _ in range(10000):
+        total.fetch_add(3, Ordering.Relaxed)
+        total.fetch_wrapping_sub(1, Ordering.Relaxed)
+
+def main() -> Result[(), IoError | SpawnError[()]]:
+    total = Atomic[i64](0)
+    with spawn(work, &total)?, spawn(work, &total)?:
+        pass
+    fence(Ordering.SeqCst)
+    print(total.load(Ordering.Acquire))?
+    x = Atomic[i8](-1)
+    print(x.fetch_max(1, Ordering.Relaxed))?
+    print(x.fetch_min(-100, Ordering.Relaxed))?
+    print(x.load(Ordering.Relaxed))?
+    x.store(0, Ordering.Release)
+    print(x.swap(1, Ordering.Relaxed))?
+    Ok(())
+";
+
+    fn has_clang() -> bool {
+        Command::new("clang")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn assert_execution(file: &std::path::Path, expected: &str) {
+        if !has_clang() {
+            return;
+        }
+        for flags in [&[][..], &["--fast-compile"][..]] {
+            let result = compiler()
+                .arg("--llvm")
+                .args(flags)
+                .arg(file)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(String::from_utf8_lossy(&result.stdout), expected);
+        }
+    }
+
     #[test]
-    fn unsupported_instruction_identifies_the_function() {
-        // B20: replace this rejection check when LLVM atomics land.
+    fn atomic_widths_and_checked_updates_under_contention() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("atomic.p");
+        std::fs::write(&file, ATOMICS).unwrap();
+        // Inspect the exact module sent to LLVM even on hosts without Clang.
+        let output = compiler()
+            .env("PATH", dir.path())
+            .arg("--emit-llvm")
+            .arg(&file)
+            .args(["-o", "-"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let ir = String::from_utf8(output.stdout).unwrap();
+        for token in [
+            "cmpxchg ptr",
+            "seq_cst seq_cst, align 8",
+            "atomicrmw sub",
+            "atomicrmw max",
+            "store atomic i8",
+            "fence seq_cst",
+        ] {
+            assert!(ir.contains(token), "missing {token}");
+        }
+        assert_execution(&file, "40000\n-1\n1\n-100\n0\n");
+    }
+
+    #[test]
+    fn dense_switch_preserves_default_and_first_and_last_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dense.p");
+        let mut source = String::from("def lookup(n: i32) -> i32:\n    match n:\n");
+        for i in 0..256 {
+            source.push_str(&format!(
+                "        case {i}:\n            {}\n",
+                i * 37 % 109
+            ));
+        }
+        source.push_str(
+            "        case _:
+            -1
+
+def main() -> Result[(), IoError]:
+    print(lookup(0), lookup(42), lookup(255), lookup(-1), lookup(256))?
+    Ok(())
+",
+        );
+        std::fs::write(&file, source).unwrap();
+        let ir = dir.path().join("dense.ll");
+        let output = compiler()
+            .arg("--emit-llvm")
+            .arg(&file)
+            .arg("-o")
+            .arg(&ir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(std::fs::read_to_string(&ir).unwrap().contains("switch i32"));
+        assert_execution(&file, "0 28 61 -1 -1\n");
+    }
+
+    #[test]
+    fn float_masks_vector_constants_and_rounding() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("math.p");
         std::fs::write(
             &file,
-            "from std.atomic import Atomic, Ordering
-def main() -> i32:
-    a = Atomic[i32](10)
-    a.load(Ordering.Relaxed)
+            "import std.math as math
+def main() -> Result[(), IoError | math.MathError]:
+    print(math.sqrt(9.0)?)?
+    print(math.round(2.5)?)?
+    print(math.round(-3.5)?)?
+    print((2.5f32).round())?
+    print((-3.5f32).round())?
+    print((0.0).copysign((-0.1).round()))?
+    print(math.floor(-1.25)?)?
+    Ok(())
 ",
         )
         .unwrap();
-        let output = compiler().arg("--llvm").arg(file).output().unwrap();
-        assert!(!output.status.success());
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            error.contains("__plenty_fn_main") && error.contains("atomic_load"),
-            "{error}"
+        assert_execution(&file, "3.0\n2\n-4\n2.0\n-4.0\n-0.0\n-2\n");
+    }
+
+    #[test]
+    fn integer_and_float_masks_and_half_width_conversions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("vector.p");
+        std::fs::write(
+            &file,
+            "import std.simd as s
+
+def main() -> ():
+    a = s.i32x4.Lanes(1i32, -2i32, 3i32, -4i32)
+    b = s.splat_i32x4(0)
+    print(a.simd_lt(b).select(a, b).to_tuple()).unwrap()
+    x = s.f32x4.Lanes(1.0f32, 20.0f32, 3.0f32, 40.0f32)
+    y = s.f32x4.Lanes(10.0f32, 2.0f32, 30.0f32, 4.0f32)
+    z = x.simd_lt(y).select(x, y)
+    print(z.to_f64x4().to_f32x4().to_tuple()).unwrap()
+    print(z.to_f64x2().to_f32x4().to_tuple()).unwrap()
+",
+        )
+        .unwrap();
+        assert_execution(
+            &file,
+            "(0, -2, 0, -4)\n(1.0, 2.0, 3.0, 4.0)\n(1.0, 2.0, 0.0, 0.0)\n",
+        );
+    }
+
+    #[test]
+    fn object_links_separately_with_runtime_and_data() {
+        if !has_clang() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let object = dir.path().join("classes.o");
+        let exe = dir.path().join("classes");
+        let build = compiler()
+            .args([
+                "--llvm",
+                "--timings",
+                "--emit-object",
+                "examples/classes.plenty",
+                "-o",
+            ])
+            .arg(&object)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let runtime = plenty::emit_runtime(&dir.path().join("runtime")).unwrap();
+        let link = Command::new("cc")
+            .arg(object)
+            .arg(runtime.archive)
+            .args(runtime.link_args)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(link.status.success(), "{link:?}");
+        let result = Command::new(exe).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            b"25\nPoint(x=4, y=5)\nResource(name=\"example\")\nrelease example\n"
         );
     }
 
     #[test]
     fn recursive_exit_status_and_runtime_examples() {
-        if Command::new("clang").arg("--version").output().is_err() {
+        if !has_clang() {
             eprintln!("skipping LLVM execution tests without clang");
             return;
         }

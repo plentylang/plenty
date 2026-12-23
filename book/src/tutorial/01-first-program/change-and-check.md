@@ -21,7 +21,9 @@ The executable can run without Plenty installed, on a compatible host system.
 
 On Linux x86-64 with Clang installed, you can also try
 `plenty --llvm hello.plenty`. The [experimental LLVM backend](../../design/toolchain/01-building/linking.md#experimental-llvm-backend)
-supports a subset of programs. The lessons use the default Cranelift backend.
+supports a subset of programs. To see the LLVM instructions without running
+the program, use `plenty --emit-llvm hello.plenty -o hello.ll`. This step
+needs no Clang installation. The lessons use the default Cranelift backend.
 
 To ship an application directory instead:
 

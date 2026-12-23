@@ -54,23 +54,33 @@ itself, since assigning that default value cannot record an explicit override.
 
 ## Experimental LLVM backend
 
-Cranelift is the default. On Linux x86-64, use `plenty --llvm hello.plenty`
-to compile and run one file, or keep the executable with
-`plenty --llvm --compile hello.plenty -o hello`. This requires `clang` on
-`PATH` with support for opaque-pointer LLVM IR (tested with Clang 23), plus
-the usual native linker. The executable uses the packaged Plenty runtime.
-Clang runs at `-O2` by default and `-O0` with `--fast-compile`.
+Cranelift is the default. On Linux x86-64, select LLVM for a single file
+at the baseline CPU level. Use Cranelift for production builds.
 
-The experiment shares Plenty's lowering to Cranelift IR, then translates
-reachable blocks to LLVM IR. LLVM generates the machine code. Neither
-compiled functions nor whole programs are cached. Unsupported instructions
-produce a compilation error without retrying with Cranelift.
+| Command | Output |
+|---|---|
+| `plenty --llvm hello.plenty` | Compile and run the program |
+| `plenty --llvm --compile hello.plenty -o hello` | Native executable |
+| `plenty --llvm --emit-object hello.plenty -o hello.o` | Relocatable [application object](#external-build-systems) including Plenty data |
+| `plenty --emit-llvm hello.plenty -o hello.ll` | LLVM IR for inspection before LLVM optimization. Use `-o -` for standard output |
 
-Use the baseline CPU and single-file executable modes only. Package graphs,
-distribution builds, test hooks, C exports, libraries, object emission and
-dumps are outside this experiment. Instruction coverage is partial, including
-limited vector support and no atomic operations. Tail calls may consume stack.
-Use Cranelift for production builds.
+Plenty translates reachable Cranelift IR blocks into LLVM IR. You can
+inspect the code module without installing Clang. To verify it with LLVM
+tools, run `opt -passes=verify -disable-output hello.ll`. The module refers
+to symbols in a separate Plenty data object. Use `--llvm --emit-object`
+when linking outside Plenty.
+
+Native output requires `clang` on `PATH` with opaque-pointer LLVM IR support
+(tested with Clang 23). Clang generates machine code at `-O2` by default
+or `-O0` with `--fast-compile`. It also invokes a relocatable link to combine
+code and data. Executables use the usual native linker and packaged runtime.
+`--verbose` shows the commands. LLVM builds bypass the compilation caches.
+
+The backend supports dense matches, atomic operations and a subset of
+portable vectors. Unsupported instructions fail compilation without a
+Cranelift retry. Tail calls may consume stack. Package graphs, distribution
+builds, test hooks, C exports, libraries and `--dump` are outside the
+experiment.
 
 ## CPU levels
 
@@ -266,7 +276,8 @@ target support. Failures report its identity, status, and diagnostics.
 
 ## External build systems
 
-`--emit-object` requires no linker and exports `plenty_main`. Normally link one
+`--emit-object` exports `plenty_main`. The default Cranelift backend needs no
+linker for this step. Normally link one
 application object, followed by the runtime archive extracted from the same
 compiler build and its native arguments, one per line in `link-args.txt`. The
 first argument is `-Wl,--gc-sections`. The object puts each function and data

@@ -116,7 +116,7 @@ mod allocator_providers;
 mod fixed_state;
 mod inline_calls;
 mod llvm;
-pub use llvm::compile_file_with_llvm;
+pub use llvm::{compile_file_to_object_with_llvm, compile_file_with_llvm, llvm_ir};
 mod leaf_calls;
 mod packed;
 mod reachability;
