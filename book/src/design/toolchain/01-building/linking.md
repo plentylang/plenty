@@ -21,16 +21,26 @@ choice. A failure linking the actual program is reported without retrying with
 a different linker.
 
 Discovery runs once per compiler process; set `PATH` and the driver's
-environment before starting it. The probe's result is also recorded in the
-[compile cache](../02-architecture/cache.md) directory, under
-`DIR/linker-probe/`, so later processes skip the probe. A record's key covers
-`PATH`, `COMPILER_PATH`, and the resolved path, size and modification time of
-`cc` and of each `ld.mold` and `ld.lld` found on `PATH`: installing, removing,
-upgrading or touching any of them causes a fresh probe. The directory keeps the
-64 newest records. With the cache off (`PLENTY_CACHE=off`, `--no-cache`), each
-process probes again. A linker that `cc` finds elsewhere than `PATH`, such as
-its own installation directory, is not part of the key; after changing one,
-remove `DIR/linker-probe/`.
+environment before starting it. When `cc` is a native driver and `mold` or
+`lld` is selected, Plenty also runs `cc -###` once to capture the driver's
+startup objects, library search directories, and default flags, then invokes
+`ld.mold` or `ld.lld` directly for ordinary executable links. Bypassing the
+`cc` → `collect2` → LTO-plugin chain saves a few milliseconds per link while
+producing the same executable bytes. Wrappers, custom GCC specs, shared
+libraries, `--fuzz`, `GCC_EXEC_PREFIX`/`LIBRARY_PATH`, explicit `--linker` or
+`--link-arg`, and unrecognized driver output fall back to `cc`.
+
+The probe's result—selected linker, direct-link template, and GCC search
+directories—is recorded in the [compile cache](../02-architecture/cache.md)
+directory under `DIR/linker-probe/`, so later processes skip probing. A
+record's key covers `PATH`, `COMPILER_PATH`, and the resolved path, size and
+modification time of `cc` and of each `ld.mold` and `ld.lld` found on `PATH`:
+installing, removing, upgrading or touching any of them causes a fresh probe,
+and driver configuration files reported by Clang are checked for edits. The
+directory keeps the 64 newest records. With the cache off (`PLENTY_CACHE=off`,
+`--no-cache`), each process probes again. A linker that `cc` finds elsewhere
+than `PATH`, such as its own installation directory, is checked before direct
+replay; after changing a driver outside `PATH`, remove `DIR/linker-probe/`.
 
 `PLENTY_LINKER_THREADS=N` limits the automatically selected linker to `N`
 threads: it adds `-Wl,--thread-count=N` for mold and `-Wl,--threads=N` for
@@ -166,17 +176,10 @@ target with the level; `--fast-compile` keeps the level.
 ## Symbols and debug information
 
 Executables and shared libraries are linked with `-Wl,--strip-all`, which
-drops the symbol table (`.symtab`, `.strtab`) and every `.debug_*` section.
-Generated code carries no debug information; these sections come from the Rust
-runtime archive and its precompiled standard library, and were about three
-quarters of a hello-world executable:
-
-| Program | Unstripped | Stripped |
-|---|---:|---:|
-| empty `main` | 2,727,008 bytes | 302,280 bytes |
-| `print("hello")` | 3,289,728 bytes | 789,776 bytes |
-
-Measured on x86-64 with mold. Stripping leaves the loaded segments unchanged (`size`
+drops the symbol table (`.symtab`, `.strtab`) and any `.debug_*` sections.
+Generated code carries no debug information, and on Linux the embedded runtime
+archives strip Rust standard-library debug sections and embedded LLVM bitcode
+at compiler build time. Stripping leaves the loaded segments unchanged (`size`
 reports the same `text`, `data` and `bss`), so it affects file size, not
 memory use or speed.
 
@@ -187,13 +190,15 @@ library keeps its dynamic symbol table (`.dynsym`), so its exports and
 `--verify-interface` are unaffected, and its embedded `.plenty.interface.*`
 metadata is not a debug section.
 
-`--no-strip` keeps both, for `--compile` and `--shared-library`; `plenty build`
-and `plenty run` accept it too. For single-file compilation with `plenty` or
-`plentyc`, `--fast-compile` and `--no-strip` may appear in either order before or
-after `--compile FILE`, including between the mode and filename.
-Use `--no-strip` to inspect an executable with `nm`,
-`perf`, or a debugger, or to split the debug information into a separate
-file:
+`--no-strip` omits `-Wl,--strip-all` for `--compile` and `--shared-library`;
+`plenty build` and `plenty run` accept it too. It keeps `.symtab`, `.strtab`,
+and any `.debug_*` sections supplied by additional linked native objects (pure
+Plenty builds on Linux have no runtime `.debug_*` sections). For single-file
+compilation with `plenty` or `plentyc`, `--fast-compile` and `--no-strip` may
+appear in either order before or after `--compile FILE`, including between the
+mode and filename. Use `--no-strip` to inspect an executable with `nm`,
+`perf`, or a debugger, or to split symbols and debug information into a
+separate file:
 
 ```text
 plenty --compile --no-strip app.plenty -o app

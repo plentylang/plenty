@@ -302,7 +302,7 @@ pub fn run(args: Vec<OsString>) -> Result<ExitCode> {
     if output.canonicalize().ok().as_ref() == Some(&path) {
         return Err("output must not overwrite the script source".into());
     }
-    options.build.executable_cache = !options.compile;
+    options.build.executable_cache = true;
     options.build.temporary_output = !options.compile;
     if options.compile {
         let parent = output

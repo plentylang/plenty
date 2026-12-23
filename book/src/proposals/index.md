@@ -91,6 +91,7 @@ does not imply an implementation commitment.
 | [An HTTP server on supervised actors](actor-http-server.md) | [`std.actor.http.server`](../design/stdlib/actor-http-server.md) whole-request and streaming servers | B85: performance, WebSocket/SSE, sustained load and AArch64 qualification |
 | [Multicore actors](multicore-actors.md) | [Parallel stages](../design/stdlib/actor.md#parallel-stages) and [parallel HTTP](../design/stdlib/actor-http-server.md#parallel-whole-requests) | B85: sustained load, AArch64 qualification, and remaining HTTP/TLS work |
 | [Blocking work for actors](actor-blocking-work.md) | [`std.actor.blocking`](../design/stdlib/actor-blocking.md) worker pools for whole-file reads and numeric plain HTTP GET | B85: TLS, DNS, and database worker qualification |
+| [Faster linking](faster-linking.md) | [Executable cache](../design/toolchain/02-architecture/cache.md#single-file-executables) for `--compile` and runs, cached extracted runtime archive, stripped embedded Linux runtime archives, and [direct `ld.mold`/`ld.lld` replay](../design/toolchain/01-building/linking.md) | B19: shared run-only runtime library (lever 5) and wild linker tracking (lever 6) remain unscheduled |
 
 ## Not implemented
 
@@ -113,7 +114,6 @@ does not imply an implementation commitment.
 | [GCC backend (`plenty_codegen_gcc`)](codegen-gcc.md) | B20 |
 | [User-defined ordering](user-type-ordering.md) — one three-way `__cmp__` hook | B37 |
 | [Go-style scoped tasks](stackful-tasks.md), with [runtime choices](stackful-tasks/runtime.md) and [native spike evidence](stackful-tasks/evidence.md) — exploratory fixed-stack alternative; no lightweight scheduler adopted | B22 investigation; implementation uncommitted |
-| [Faster linking](faster-linking.md) — measured link costs; caching the executable, running the linker directly and reusing the extracted runtime archive; object-format changes do not pay | B19; related B17 |
 | [Numerics core](numerics.md) — `std.numeric` in Plenty over `std.linalg`; a scoped SciPy subset in three milestones; `basin` and `numeris` not adopted | B38 |
 | [Value-dependent types for check elimination](value-dependent-types.md) — `Index[v]` tied to an immutable view binding, after constant `Bounded` facts and a measurement gate; solver refinements and full dependent types rejected | B83 |
 

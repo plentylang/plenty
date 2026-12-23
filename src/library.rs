@@ -6,7 +6,8 @@ use std::process::Command;
 pub(crate) mod publication;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libplenty_library_runtime.a"));
+static RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libplenty_library_runtime.a"));
+const RUNTIME_SHA256: &str = env!("PLENTY_LIBRARY_RUNTIME_ARCHIVE_SHA256");
 const NATIVE_ARGS: &str = include_str!(concat!(env!("OUT_DIR"), "/library-runtime-link-args.txt"));
 
 /// Generate a typed runtime-loading module from the same checked export source
@@ -237,7 +238,6 @@ pub fn compile_file_to_library(
         }
         LibraryKind::Shared => {
             let runtime = workspace.path().join("runtime.a");
-            std::fs::write(&runtime, RUNTIME)?;
             let script = workspace.path().join("exports.map");
             let symbols = program
                 .exports
@@ -261,9 +261,15 @@ pub fn compile_file_to_library(
                 OsString::from("-Xlinker"),
                 script.into_os_string(),
             ];
+            let cache_dir = options.compile.cache.directory();
             crate::toolchain::link(
                 &object,
-                crate::toolchain::RuntimeInput::Existing(&runtime),
+                crate::toolchain::RuntimeInput::bundled(
+                    &runtime,
+                    RUNTIME,
+                    RUNTIME_SHA256,
+                    cache_dir.as_deref(),
+                ),
                 NATIVE_ARGS,
                 &built,
                 &options.compile,

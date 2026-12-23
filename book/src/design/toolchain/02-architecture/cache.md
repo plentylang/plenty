@@ -12,8 +12,9 @@ Reusing functions still runs the frontend and builds every function's IR:
 with every function cached, these were 45% of a warm build of a large program
 (issue #304). The cache therefore also keeps each program's
 [object](#program-objects), which a build whose sources have not changed uses
-without running the frontend or code generation. Single-file runs also keep
-[linked executables](#single-file-executables), avoiding repeated linking.
+without running the frontend or code generation. Single-file runs and
+`--compile` builds also keep [linked executables](#single-file-executables),
+avoiding repeated linking.
 
 ## What is cached
 
@@ -146,7 +147,8 @@ The frontend and code generation are a function of these inputs: no phase
 reads the environment, the clock, or any file other than the modules it
 loads, and the object is the same for any number of cores. A program hit
 therefore writes the bytes a build would. Only a successful build stores an
-entry, so a program hit never hides a diagnostic. Linking still runs on an object hit unless a single-file run also hits the
+entry, so a program hit never hides a diagnostic. Linking still runs on an
+object hit unless the build also hits the
 [executable cache](#single-file-executables).
 
 Every edit to a module the program reads misses, including a change to a
@@ -163,13 +165,13 @@ function hits or misses.
 
 ## Single-file executables
 
-`plenty FILE` and `plentyc FILE`, including Unix hashbang launches such as
-`#!/usr/bin/env plenty`, cache their linked executable by default.
-`plenty script`, including `#!/usr/bin/env -S plenty script`, uses the same
-executable reuse contract. No extra
-flag is needed. The first successful link stores an entry; an unchanged run
-can reuse it immediately. The object/function caches still run before this
-lookup, so this avoids linking, not the object cache's initial warm-up.
+`plenty FILE`, `plentyc FILE` (including Unix hashbang launches such as
+`#!/usr/bin/env plenty`), `plenty --compile`, `plentyc --compile`, and
+`plenty script` (both run and `--compile`) cache their linked executable by
+default. No extra flag is needed. The first successful link stores an entry;
+an unchanged run or rebuild can reuse it immediately. The object/function
+caches still run before this lookup, so this avoids linking, not the object
+cache's initial warm-up.
 
 The executable key covers the object bytes, compiler/runtime identity, working
 directory, complete environment, effective link arguments, and the selected
@@ -185,39 +187,46 @@ Deliberate filesystem tampering remains outside the cache's guarantees.
 Environment changes conservatively miss even when they would only affect the
 running program.
 
-A hit verifies the checksummed entry, validates native inputs, and writes a
-private executable with owner-only execute permissions in the run's temporary
-directory. It does not execute the shared cache file: concurrent replacement,
-eviction, or a cache filesystem mounted `noexec` cannot disrupt a running
-program. Publication uses the cache's temporary-file/rename protocol. Failed
-links never publish an entry; missing, damaged or unwritable entries fall back
-to linking. The program always runs again; output and runtime data are not
-cached. Streams, working directory, environment and exit status are unchanged.
+A hit verifies the checksummed entry, validates native inputs, and materializes
+a copy at the output path rather than executing the shared cache file:
+concurrent replacement, eviction, or a cache filesystem mounted `noexec` cannot
+disrupt a running program. Temporary runs receive owner-only `0o700`
+permissions; explicit `--compile` outputs are staged beside the destination
+with umask-masked executable permissions and renamed atomically into place.
+Publication uses the cache's temporary-file/rename protocol. Failed links never
+publish an entry; missing, damaged or unwritable entries fall back to linking.
+A run command always executes the program again; output and runtime data are
+not cached. Streams, working directory, environment and exit status are
+unchanged.
 
-The bundled runtime archive is extracted only when linking runs, after this
-lookup misses or is bypassed. Its bytes are already covered by the compiler
-identity, so a hit needs no temporary runtime archive. The object and private
-executable are still restored, and toolchain/native-input checks still run.
-See the [warm startup measurements](../../../development/script-startup.md)
-for the attributed cost and reproducible comparison (issue #699).
+The bundled runtime archive is prepared only when linking runs, after this
+lookup misses or is bypassed. When the cache is enabled, the archive is
+extracted once under `DIR/runtime/`, keyed by its build-time SHA-256, and
+reused across subsequent links without rewriting or paging the embedded archive
+into compiler memory (keeping the 8 newest archives; temporary extraction is
+retained when the cache is off or unwritable). Its bytes are already covered by
+the compiler identity, so a hit needs no runtime extraction. See the
+[warm startup measurements](../../../development/script-startup.md) for the
+attributed cost and reproducible comparison (issue #699).
 
 Executable reuse currently supports Linux's default GCC-based `cc` driver
 (a native ELF binary whose resolved name identifies GCC) with mold, lld or
 GNU ld when the selected linker supports `--dependency-file`. Before looking
-up an executable, Plenty asks GCC to resolve the selected linker and requires
-it to be a native ELF binary. It also rejects non-native private linker
-candidates and `collect2` helpers in GCC's search directories. A shell wrapper
-cannot serve cache hits merely by forwarding `--help` or `--version`: its
-external configuration and delegated tools are not depfile inputs (issue #676).
-Clang, wrapper drivers and wrapper linkers bypass executable reuse and link
-normally because their implicit inputs are not tracked.
-Explicit drivers/link arguments, non-Linux hosts, test-hook and
-fuzz builds, and redirected/injected toolchains (`COMPILER_PATH`,
-`GCC_EXEC_PREFIX`, `LIBRARY_PATH`, `LD_PRELOAD`, `LD_AUDIT`) retain ordinary
-linking. Explicit `--compile` outputs and project `plenty run` do not use this
-layer. `--no-cache`, `PLENTY_CACHE=off` and `--no-program-cache` disable it.
-`--cache-stats` adds an `executable cache: hit` or `miss` line when consulted;
-`--verbose` prints a link command only when linking actually runs.
+up an executable, Plenty resolves the selected linker through GCC's program
+search directories (cached in `DIR/linker-probe/`) and requires it to be a
+native ELF binary. It also rejects non-native private linker candidates and
+`collect2` helpers in GCC's search directories. A shell wrapper cannot serve
+cache hits merely by forwarding `--help` or `--version`: its external
+configuration and delegated tools are not depfile inputs (issue #676). Clang,
+wrapper drivers and wrapper linkers bypass executable reuse and link normally
+because their implicit inputs are not tracked. Explicit drivers/link arguments,
+non-Linux hosts, distribution builds, shared libraries, test-hook and fuzz
+builds, and redirected/injected toolchains (`COMPILER_PATH`, `GCC_EXEC_PREFIX`,
+`LIBRARY_PATH`, `LD_PRELOAD`, `LD_AUDIT`) retain ordinary linking. Project
+`plenty build` and `plenty run` rely on their own package build fingerprints.
+`--no-cache`, `PLENTY_CACHE=off` and `--no-program-cache` disable executable
+reuse. `--cache-stats` adds an `executable cache: hit` or `miss` line when
+consulted; `--verbose` prints a link command only when linking actually runs.
 
 ## Location and controls
 
@@ -231,9 +240,11 @@ layer. `--no-cache`, `PLENTY_CACHE=off` and `--no-program-cache` disable it.
 | `plenty cache stats` | Print the directory, its entry count (functions, programs and executables) and size, and the limit |
 | `plenty cache clean` | Remove every entry |
 
-The same directory also holds the automatic linker probe's results under
-`DIR/linker-probe/` ([Native linking](../01-building/linking.md)); they are not
-cache entries, and `plenty cache clean` leaves them.
+The same directory also holds extracted runtime archives under `DIR/runtime/`
+(counted by `plenty cache stats` and removed by `plenty cache clean`) and the
+automatic linker probe's results under `DIR/linker-probe/`
+([Native linking](../01-building/linking.md)); probe records are not cache
+entries, and `plenty cache clean` leaves them.
 
 Function entries live under `DIR/fn/`, program entries under
 `DIR/program/`, and executable entries under `DIR/executable/`, sharded by the first byte of the hash. Each is written to a

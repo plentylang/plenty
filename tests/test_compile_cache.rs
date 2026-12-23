@@ -1104,6 +1104,94 @@ fn native_mold_lld_and_gnu_linkers_still_reuse_executables() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compile_mode_reuses_executables_and_caches_extracted_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let source = root.join("hello.plenty");
+    let output = root.join("hello");
+    std::fs::write(&source, "def main() -> i32:\n    19i32\n").unwrap();
+    let compile = |extra: &[&str]| {
+        plenty()
+            .env_remove("COMPILER_PATH")
+            .env("PLENTY_CACHE_DIR", &cache)
+            .current_dir(root)
+            .args(["--compile", "--cache-stats", "--verbose"])
+            .args(extra)
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let cold = compile(&[]);
+    assert!(
+        cold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(19));
+
+    // Lever 3: the extracted runtime archive is cached once under CACHE_DIR/runtime/.
+    let runtime_entries: Vec<_> = std::fs::read_dir(cache.join("runtime"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(runtime_entries.len(), 1, "{runtime_entries:?}");
+    let runtime_mtime = runtime_entries[0].metadata().unwrap().modified().unwrap();
+
+    if host_supports_executable_cache() {
+        let cold_bytes = std::fs::read(&output).unwrap();
+        let warm = compile(&["--timings"]);
+        let stderr = String::from_utf8_lossy(&warm.stderr);
+        assert!(warm.status.success(), "{stderr}");
+        assert!(stderr.contains("executable cache: hit"), "{stderr}");
+        assert!(
+            stderr.contains("timing: linker skipped (executable cache hit)"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("link: "), "{stderr}");
+        assert_eq!(std::fs::read(&output).unwrap(), cold_bytes);
+        assert_eq!(Command::new(&output).status().unwrap().code(), Some(19));
+
+        // `--no-strip` uses a distinct key from the stripped build.
+        let unstripped = compile(&["--no-strip"]);
+        let stderr = String::from_utf8_lossy(&unstripped.stderr);
+        assert!(unstripped.status.success(), "{stderr}");
+        assert!(stderr.contains("executable cache: miss"), "{stderr}");
+        let unstripped_warm = compile(&["--no-strip"]);
+        assert!(String::from_utf8_lossy(&unstripped_warm.stderr).contains("executable cache: hit"));
+    }
+
+    // Editing the source misses the executable cache, relinks, and reuses the
+    // already-extracted runtime archive without rewriting it.
+    std::fs::write(&source, "def main() -> i32:\n    29i32\n").unwrap();
+    let edited = compile(&[]);
+    assert!(
+        edited.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(29));
+    assert_eq!(
+        runtime_entries[0].metadata().unwrap().modified().unwrap(),
+        runtime_mtime,
+        "cached runtime archive should be reused without rewriting"
+    );
+
+    // `plenty cache clean` removes cached runtime archives too.
+    let clean = plenty()
+        .args(["cache", "clean"])
+        .env("PLENTY_CACHE_DIR", &cache)
+        .output()
+        .unwrap();
+    assert!(clean.status.success());
+    assert!(!runtime_entries[0].exists());
+}
+
 // ---- The program cache (issue #317) ----
 
 const MAIN: &str = "import util

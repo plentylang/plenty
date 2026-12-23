@@ -508,6 +508,14 @@ impl std::fmt::Display for Summary {
 pub fn summary(mode: &CacheMode) -> Option<Summary> {
     let directory = mode.directory()?;
     let mut entries = entries(&directory);
+    entries.extend(runtime_files(&directory).into_iter().filter_map(|path| {
+        let metadata = fs::metadata(&path).ok()?;
+        Some(Entry {
+            path,
+            bytes: metadata.len(),
+            used: SystemTime::UNIX_EPOCH,
+        })
+    }));
     entries.extend(
         crate::script::cache_files(&directory)
             .into_iter()
@@ -536,13 +544,45 @@ pub fn clean(mode: &CacheMode) -> io::Result<Option<(u64, u64)>> {
     };
     let (script_count, script_bytes) =
         crate::script::clean_cache(&directory).map_err(|e| io::Error::other(e.to_string()))?;
+    let (runtime_count, runtime_bytes) = clean_runtime(&directory);
     if ![ENTRIES, PROGRAMS, EXECUTABLES]
         .iter()
         .any(|kind| directory.join(kind).exists())
     {
-        return Ok(Some((script_count, script_bytes)));
+        return Ok(Some((
+            script_count + runtime_count,
+            script_bytes + runtime_bytes,
+        )));
     }
-    trim(&directory, 0).map(|(count, bytes)| Some((count + script_count, bytes + script_bytes)))
+    trim(&directory, 0).map(|(count, bytes)| {
+        Some((
+            count + script_count + runtime_count,
+            bytes + script_bytes + runtime_bytes,
+        ))
+    })
+}
+
+fn runtime_files(directory: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(directory.join(crate::toolchain::RUNTIME_DIRECTORY)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "a"))
+        .collect()
+}
+
+fn clean_runtime(directory: &Path) -> (u64, u64) {
+    let (mut count, mut bytes) = (0, 0);
+    for path in runtime_files(directory) {
+        let len = fs::metadata(&path).map_or(0, |m| m.len());
+        if fs::remove_file(&path).is_ok() {
+            count += 1;
+            bytes += len;
+        }
+    }
+    (count, bytes)
 }
 
 #[cfg(test)]

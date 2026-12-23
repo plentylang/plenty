@@ -257,6 +257,16 @@ fn main() {
     });
     build_cached_runtime(&out, &vendor, true);
     build_cached_runtime(&out, &vendor, false);
+    println!(
+        "cargo:rustc-env=PLENTY_RUNTIME_ARCHIVE_SHA256={}",
+        runtime_vendor_cache::sha256_file(&out.join("libplenty_runtime.a"))
+            .expect("hash embedded application runtime archive")
+    );
+    println!(
+        "cargo:rustc-env=PLENTY_LIBRARY_RUNTIME_ARCHIVE_SHA256={}",
+        runtime_vendor_cache::sha256_file(&out.join("libplenty_library_runtime.a"))
+            .expect("hash embedded library runtime archive")
+    );
     // These objects implement GNU ld --wrap interposition; target admission
     // rejects their use on other hosts before linking.
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
@@ -643,12 +653,14 @@ fn build_cached_runtime(out: &Path, vendor: &Path, application: bool) {
             return;
         }
     };
+    let stripper = runtime_stripper();
     let key = match (runtime_vendor_cache::ArchiveInputs {
         recipe: &recipe,
         source: Path::new("plenty-runtime/src"),
         manifest: Path::new("plenty-runtime/Cargo.toml"),
         vendor,
         target_os: &std::env::var("CARGO_CFG_TARGET_OS").unwrap(),
+        stripper: &stripper.identity,
         application,
         checked: std::env::var_os("CARGO_FEATURE_RUNTIME_CHECKS").is_some(),
     })
@@ -742,6 +754,7 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool) {
         output.status.success(),
         "building plenty-runtime failed:\n{diagnostics}"
     );
+    strip_runtime_archive(&archive);
     let libs = diagnostics
         .lines()
         .find_map(|line| line.strip_prefix("note: native-static-libs: "))
@@ -769,4 +782,107 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool) {
         libs,
     )
     .unwrap();
+}
+
+struct RuntimeStripper {
+    tool: Option<PathBuf>,
+    identity: String,
+}
+
+/// Find a target-compatible ELF `objcopy` to drop debug sections and embedded
+/// LLVM bitcode from the packaged Linux runtime archives. Neither is used by
+/// linking or execution; stripping shrinks the compiler binary by ~15 MB.
+fn runtime_stripper() -> &'static RuntimeStripper {
+    static STRIPPER: std::sync::OnceLock<RuntimeStripper> = std::sync::OnceLock::new();
+    STRIPPER.get_or_init(|| {
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+            return RuntimeStripper {
+                tool: None,
+                identity: "none".to_owned(),
+            };
+        }
+        let target = std::env::var("TARGET").unwrap();
+        let host = std::env::var("HOST").unwrap();
+        let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+        let env_keys = [
+            format!("OBJCOPY_{}", target.replace('-', "_")),
+            format!("OBJCOPY_{target}"),
+            "OBJCOPY".to_owned(),
+        ];
+        for key in &env_keys {
+            println!("cargo:rerun-if-env-changed={key}");
+        }
+        let mut candidates: Vec<PathBuf> = env_keys
+            .iter()
+            .filter_map(std::env::var_os)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if candidates.is_empty() {
+            if target != host {
+                candidates.push(PathBuf::from(format!("{arch}-linux-gnu-objcopy")));
+                candidates.push(PathBuf::from("llvm-objcopy"));
+            } else {
+                candidates.push(PathBuf::from("llvm-objcopy"));
+                candidates.push(PathBuf::from("objcopy"));
+            }
+        }
+        for candidate in candidates {
+            let Ok(output) = Command::new(&candidate).arg("--version").output() else {
+                continue;
+            };
+            if !output.status.success() {
+                continue;
+            }
+            let version = String::from_utf8_lossy(&output.stdout);
+            let identity = format!(
+                "{}:{}",
+                candidate.display(),
+                version.lines().next().unwrap_or("").trim()
+            );
+            return RuntimeStripper {
+                tool: Some(candidate),
+                identity,
+            };
+        }
+        RuntimeStripper {
+            tool: None,
+            identity: "none".to_owned(),
+        }
+    })
+}
+
+fn strip_runtime_archive(archive: &Path) {
+    let Some(tool) = &runtime_stripper().tool else {
+        return;
+    };
+    let stripped = archive.with_extension("a.stripped");
+    let output = Command::new(tool)
+        .args([
+            "-D",
+            "--strip-debug",
+            "--remove-section=.llvmbc",
+            "--remove-section=.llvmcmd",
+        ])
+        .arg(archive)
+        .arg(&stripped)
+        .output()
+        .expect("invoke objcopy on embedded runtime archive");
+    assert!(
+        output.status.success(),
+        "stripping embedded runtime archive with {} failed:\n{}",
+        tool.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let header = std::fs::read(&stripped)
+        .expect("read stripped runtime archive")
+        .into_iter()
+        .take(8)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        header.as_slice(),
+        b"!<arch>\n",
+        "stripped runtime archive must remain a GNU ar archive"
+    );
+    std::fs::rename(&stripped, archive).expect("replace runtime archive with stripped version");
 }

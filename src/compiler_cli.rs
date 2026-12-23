@@ -716,7 +716,10 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
                 Path::new(source),
                 Path::new(output),
                 root.as_deref(),
-                &options,
+                &plenty::CompileOptions {
+                    executable_cache: true,
+                    ..options.clone()
+                },
             )?;
         }
         [source] if !source.starts_with('-') => {
@@ -776,7 +779,10 @@ fn with_graph(
                 Path::new(source),
                 &graph,
                 Path::new(output),
-                options,
+                &plenty::CompileOptions {
+                    executable_cache: true,
+                    ..options.clone()
+                },
             )?;
         }
         [source] if !source.starts_with('-') => {

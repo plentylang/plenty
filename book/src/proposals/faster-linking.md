@@ -1,11 +1,12 @@
 # Faster linking
 
-> **Status: Not implemented.** This page records a measured study of what the
-> compiler can do to make linking faster, and the levers it recommends.
+> **Status: Partly implemented (levers 1–4 delivered; levers 5–6 remain
+> unscheduled).** This page records the measured study of what the compiler can
+> do to make linking faster, and the levers it recommended.
 > [Linking](../design/toolchain/01-building/linking.md) and the
 > [compilation cache](../design/toolchain/02-architecture/cache.md) own the
-> current contract. Compile and link latency is tracked under
-> [B19](../backlog.md); no levers here are scheduled.
+> implemented contract. Remaining link latency is tracked under
+> [B19](../backlog.md).
 
 ## Summary
 
