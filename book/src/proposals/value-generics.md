@@ -1,9 +1,11 @@
 # Value generic parameters
 
-**Status: Partly implemented.** [Value parameters](../design/language/07-generics/values.md)
-and [`Bounded[T, lo, hi]`](../design/language/03-types/bounded.md) are implemented.
-The references own their current contracts; the array and general per-instance
-assertion sections below remain accepted design. [B83/B96](../backlog.md) track
+**Status: Partly implemented.** [Value parameters](../design/language/07-generics/values.md),
+[`Bounded[T, lo, hi]`](../design/language/03-types/bounded.md), and
+[fixed inline arrays](../design/language/03-types/arrays.md) are implemented,
+and their reference pages own their current contracts. General per-instance
+assertions and the measured internal `std.simd` rewrite remain accepted design;
+derived sizes in signatures remain deferred. [B83/B96](../backlog.md) track
 remaining scope. The original investigation used local `main` at `1b5b96b1`
 on 2026-10-27. Module-scope assertions from local PR #628 are implemented.
 
