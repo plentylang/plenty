@@ -141,8 +141,7 @@ fn other_values_move() {
     assert!(error.contains("use of moved binding `add`"), "{error}");
 }
 
-/// `@copy` is a class annotation today; accepting it on enums is phase 2 of
-/// rule 1 (B88). Delete this phase guard when that lands.
+/// `@copy` applies to enums as well as classes.
 #[test]
 fn copy_annotation_accepts_enums() {
     check_source("@copy\nenum Shape:\n    Dot(i64)\n").unwrap();

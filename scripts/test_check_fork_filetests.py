@@ -22,7 +22,7 @@ class ForkCheckTests(unittest.TestCase):
             (repo / 'file').write_text('committed')
             git('add', 'file')
             git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-                'commit', '-qm', 'fixture')
+                '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
             revision = git('rev-parse', 'HEAD').strip()
             (repo / 'file').write_text('dirty')
             check.snapshot(repo, revision, root / 'snapshot')
