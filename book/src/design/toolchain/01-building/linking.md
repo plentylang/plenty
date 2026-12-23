@@ -52,6 +52,26 @@ drivers and nonempty `link_args` also disable discovery. `verbose` reports the
 command. The caller must explicitly disable `auto_linker` when selecting `cc`
 itself, since assigning that default value cannot record an explicit override.
 
+## Experimental LLVM backend
+
+Cranelift is the default. On Linux x86-64, use `plenty --llvm hello.plenty`
+to compile and run one file, or keep the executable with
+`plenty --llvm --compile hello.plenty -o hello`. This requires `clang` on
+`PATH` with support for opaque-pointer LLVM IR (tested with Clang 23), plus
+the usual native linker. The executable uses the packaged Plenty runtime.
+Clang runs at `-O2` by default and `-O0` with `--fast-compile`.
+
+The experiment shares Plenty's lowering to Cranelift IR, then translates
+reachable blocks to LLVM IR. LLVM generates the machine code. Neither
+compiled functions nor whole programs are cached. Unsupported instructions
+produce a compilation error without retrying with Cranelift.
+
+Use the baseline CPU and single-file executable modes only. Package graphs,
+distribution builds, test hooks, C exports, libraries, object emission and
+dumps are outside this experiment. Instruction coverage is partial, including
+limited vector support and no atomic operations. Tail calls may consume stack.
+Use Cranelift for production builds.
+
 ## CPU levels
 
 `--cpu LEVEL` selects the x86-64 instruction set an executable's generated code

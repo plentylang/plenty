@@ -75,6 +75,7 @@ fn branch_arguments(func: &Function) -> usize {
 pub(super) struct Output {
     pub(super) serial_stack: super::serial_stack::Budgets,
     pub module: ObjectModule,
+    pub(super) llvm: Option<super::llvm::Module>,
     /// Scratch storage for building a function on the calling thread;
     /// `finalize` empties it for the next.
     pub builder: FunctionBuilderContext,
@@ -125,9 +126,14 @@ impl CodeBytes {
 type Compiled = std::result::Result<Code, String>;
 
 /// A function compiled by a worker, waiting to be placed in the object.
+enum Body {
+    Native(Compiled),
+    Llvm(Box<Function>),
+}
+
 struct Built {
     id: FuncId,
-    code: Compiled,
+    code: Body,
     requests: Vec<Request>,
     checks: traps::Checks,
     capture: Option<Box<Capture>>,
@@ -159,6 +165,7 @@ impl Output {
         Ok(Self {
             serial_stack: Default::default(),
             module: ObjectModule::new(builder),
+            llvm: None,
             builder: FunctionBuilderContext::new(),
             targets,
             context: Context::new(),
@@ -206,6 +213,9 @@ impl Output {
         super::known::fold_constant_branches(&mut func);
         super::threading::thread_branches(&mut func);
         super::extending_loads::fuse_extending_loads(&mut func);
+        if let Some(llvm) = &mut self.llvm {
+            return llvm.define(&mut self.module, id, &func, &[], &[]);
+        }
         symbols::colocate(&self.module, &mut func);
         let mut capture = self
             .dump
@@ -286,6 +296,7 @@ impl Output {
         let (finished, results) = mpsc::channel::<Batch>();
         let targets = self.targets.clone();
         let cache = self.cache.clone();
+        let llvm = self.llvm.is_some();
         let coverage = self.coverage;
         let dump = self.dump.clone();
         std::thread::scope(|scope| {
@@ -303,6 +314,7 @@ impl Output {
                             cache.clone(),
                             coverage,
                         );
+                        worker.llvm = llvm;
                         worker.dump = dump.clone();
                         work(queue, stop, build, &mut worker, &finished);
                     });
@@ -318,6 +330,7 @@ impl Output {
                     cache.clone(),
                     coverage,
                 );
+                worker.llvm = llvm;
                 worker.dump = dump.clone();
                 work(&queue, &stop, &build, &mut worker, &finished);
             }
@@ -350,13 +363,35 @@ impl Output {
                 early.extend(batch);
             };
             for built in finished? {
+                let code = match built.code {
+                    Body::Native(code) => code,
+                    Body::Llvm(func) => {
+                        let (targets, addends) = symbols::resolve(
+                            &mut self.module,
+                            &mut self.sites,
+                            &mut self.coverage_tables,
+                            runtime,
+                            built.id,
+                            &built.requests,
+                            &mut [],
+                        )?;
+                        self.llvm.as_mut().unwrap().define(
+                            &mut self.module,
+                            built.id,
+                            &func,
+                            &targets,
+                            &addends,
+                        )?;
+                        continue;
+                    }
+                };
                 self.place(
                     built.id,
-                    built.code,
+                    code,
                     (&built.requests, &built.checks),
                     built.capture,
                     |module, sites, coverage, relocs| {
-                        let targets = symbols::resolve(
+                        let (targets, _) = symbols::resolve(
                             module,
                             sites,
                             coverage,
@@ -563,6 +598,7 @@ pub(super) struct Worker {
     cache: Option<Arc<Cache>>,
     coverage: bool,
     dump: Option<Arc<Plan>>,
+    llvm: bool,
     built: Vec<Built>,
     /// The function whose 256-bit form `define` just rejected; its rebuild
     /// is marked in `--dump`.
@@ -584,6 +620,7 @@ impl Worker {
             cache,
             coverage,
             dump: None,
+            llvm: false,
             built: Vec::new(),
             rejected_wide: None,
         }
@@ -622,6 +659,17 @@ impl Worker {
         if self.coverage {
             super::coverage::instrument(&mut func, &mut symbols);
         }
+        if self.llvm {
+            let (requests, checks) = symbols.finish();
+            self.built.push(Built {
+                id,
+                code: Body::Llvm(Box::new(func)),
+                requests,
+                checks,
+                capture: None,
+            });
+            return true;
+        }
         let mut capture = self
             .dump
             .as_ref()
@@ -650,7 +698,7 @@ impl Worker {
         let (requests, checks) = symbols.finish();
         self.built.push(Built {
             id,
-            code,
+            code: Body::Native(code),
             requests,
             checks,
             capture,
@@ -1122,15 +1170,10 @@ mod tests {
         let mut worker = Worker::new(targets.clone(), Arc::new(declared), None, false);
         let symbols = worker.symbols();
         worker.define(FuncId::from_u32(0), func.clone(), symbols);
-        worker
-            .built
-            .pop()
-            .unwrap()
-            .code
-            .unwrap()
-            .bytes
-            .as_slice()
-            .to_vec()
+        let Body::Native(code) = worker.built.pop().unwrap().code else {
+            unreachable!()
+        };
+        code.unwrap().bytes.as_slice().to_vec()
     }
 
     /// The backtracking allocator's time is quadratic in a function's branch

@@ -38,7 +38,9 @@ Programs require main() returning (), i32, Result[(), E], or Result[i32, E].
   of every generic class and enum instance the program creates, including
   methods nothing calls. By default an instance's method is checked only
   where it is used.
---compile: emit a native executable with Cranelift.
+--compile: emit a native executable with Cranelift by default.
+--llvm: experimental LLVM backend for FILE or --compile (Linux x86-64,
+  requires clang on PATH, bypasses caches, limited instruction support).
 --dist DIR: publish a new application directory containing FILE's stem executable,
   reached native engines and their packaged notices. Uses application-local engine lookup.
   Requires --compile; excludes -o and --link-arg. Not a static build.
@@ -367,6 +369,24 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
     }
     // Validate modes only after removing standalone options, so their order
     // cannot hide the selected mode (issue #590).
+    let llvm = args.iter().position(|a| a == "--llvm");
+    if let Some(index) = llvm {
+        args.remove(index);
+        if dist.is_some()
+            || graph.is_some()
+            || !(matches!(args.as_slice(), [source] if !source.starts_with('-'))
+                || matches!(args.as_slice(), [flag, _, _, _] if flag == "--compile"))
+        {
+            return Err(
+                "--llvm requires FILE or --compile without --dist or --package-graph".into(),
+            );
+        }
+    }
+    let backend = if llvm.is_some() {
+        plenty::compile_file_with_llvm
+    } else {
+        compile
+    };
     if check.all_methods
         && !args
             .first()
@@ -628,7 +648,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         [flag, source, option, output]
             if flag == "--compile" && (option == "-o" || option == "--output") =>
         {
-            compile(
+            backend(
                 Path::new(source),
                 Path::new(output),
                 root.as_deref(),
@@ -640,7 +660,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
             let executable = workspace
                 .path()
                 .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-            compile(
+            backend(
                 Path::new(source),
                 &executable,
                 root.as_deref(),

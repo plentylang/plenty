@@ -418,6 +418,8 @@ mod test_list_queries;
 mod test_list_removal;
 #[path = "test_literal_forms.rs"]
 mod test_literal_forms;
+#[path = "test_llvm.rs"]
+mod test_llvm;
 #[path = "test_loop_counter_ranges.rs"]
 mod test_loop_counter_ranges;
 #[path = "test_loops.rs"]

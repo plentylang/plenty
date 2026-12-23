@@ -18,6 +18,11 @@ plenty --compile hello.plenty -o /tmp/hello-plenty
 ```
 
 The executable can run without Plenty installed, on a compatible host system.
+
+On Linux x86-64 with Clang installed, you can also try
+`plenty --llvm hello.plenty`. The [experimental LLVM backend](../../design/toolchain/01-building/linking.md#experimental-llvm-backend)
+supports a subset of programs. The lessons use the default Cranelift backend.
+
 To ship an application directory instead:
 
 ```sh
