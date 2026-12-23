@@ -21,20 +21,20 @@ import time
 def sources(root, modules, functions, variant):
     """One edited dependency, a caller and otherwise unchanged modules."""
     extra = ", step: i64" if variant == "interface" else ""
-    body = "x + step" if variant == "interface" else f"x + {2 if variant == 'body' else 1}"
-    generic = "x + x" if variant == "generic" else "x"
+    body = "unchecked:\n        x + step" if variant == "interface" else f"unchecked:\n        x + {2 if variant == 'body' else 1}"
+    generic = "unchecked:\n        x + x" if variant == "generic" else "x"
     for module in range(modules):
         text = ""
         if module == 0:
             text = (f"pub def value(x: i64{extra}) -> i64:\n    {body}\n\n"
                     f"pub def identity[T: IntType](x: T) -> T:\n    {generic}\n\n")
         for function in range(functions):
-            text += f"pub def f_{function}(x: i64) -> i64:\n    x + {function}\n\n"
+            text += f"pub def f_{function}(x: i64) -> i64:\n    unchecked:\n        x + {function}\n\n"
         (root / f"part{module}.plenty").write_text(text)
     arg = "40, 3" if variant == "interface" else "40"
     (root / "caller.plenty").write_text(
         "import part0\n\npub def answer() -> i64:\n"
-        f"    part0.value({arg}) + part0.identity[i64](1)\n")
+        f"    unchecked:\n        part0.value({arg}) + part0.identity[i64](1)\n")
 
 
 def run(compiler, root, cache, cache_off=False, output="program.o", profile=False, release=False):

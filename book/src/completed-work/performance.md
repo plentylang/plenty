@@ -7,6 +7,38 @@ an optimization queue. Workloads, methods and current measurements belong to
 [profiling](../development/profiling.md); remaining B19/B23/B74 scope belongs
 only to the [backlog](../backlog.md).
 
+## Parallel imported-module parsing (issue #1114)
+
+Re-measuring the frontend under `mimalloc` after lazy embedded `std` lowering
+showed imported-module reading and parsing taking 32–37% of `std`-heavy and
+multi-module builds, with the glibc-era lowering slowdown gone on `std`-heavy
+programs. `Loader` now prefetches reachable imported modules in breadth-first
+waves on up to four worker threads (`MAX_PARSE_WORKERS = 4`), scheduling
+known-large standard modules first and borrowing embedded `std` sources without
+copying, while the serial DFS walk consumes pre-parsed ASTs in exact source
+order so module order, program-cache inputs, cycle checks, and diagnostics are
+independent of the worker count. Speculative parallel body lowering
+(`claude/issue-59-lowering`) remains unadopted (see
+[Compilation timings](../development/profiling-compilation-results.md#2026-12-22--parallel-imported-module-parsing-under-mimalloc-issue-1114)).
+
+Measured in paired alternating runs on x86-64 Linux (release compiler,
+8 physical cores unless noted, 2026-12-22, byte-identical emitted artifacts on
+emission/compile runs):
+
+- **12-module `std`-heavy probe** (36 transitive modules, 28,857 lines):
+  `--check` 86.0 → 68.5 ms (-20.4%, RSS +6.0%), `--emit-object` 86.0 → 68.7 ms
+  (-20.1%, RSS +3.0%), `--compile` 121.2 → 105.9 ms (-12.6%, RSS +2.2%).
+- **Single broad import (`std.http.server`)**: `--check` 33.5 → 30.8 ms
+  (-8.0%, RSS +5.7%), `--emit-object` 35.6 → 31.1 ms (-12.6%, RSS -0.2%).
+- **Multi-module edits** (`scripts/bench_module_edits.py`, 10 modules × 100
+  functions + `std.http.server`): uncached `--emit-object` 51.3 → 46.4 ms
+  (-9.6%, RSS +0.8%); warm `body`/`interface`/`generic` edits -8.9% to -12.7%
+  (RSS +1.1% to +2.5%).
+- **20-module user program** (80,000 lines, all bodies lowered): `--check`
+  420.2 → 375.7 ms (-10.6%, RSS +1.3%), `--emit-object` 711.1 → 674.6 ms
+  (-5.1%, RSS +3.9%; on 16 hardware threads 679.8 → 645.8 ms, -5.0%,
+  RSS +1.8%).
+
 ## Cached builtin sums and compact `Nominal` / `Ty::clone` (issue #1113)
 
 Parameterless builtin sums (`Failure`, `AllocError`, `Result[(), AllocError]`,
