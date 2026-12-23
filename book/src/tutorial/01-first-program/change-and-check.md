@@ -19,11 +19,12 @@ plenty --compile hello.plenty -o /tmp/hello-plenty
 
 The executable can run without Plenty installed, on a compatible host system.
 
-On Linux x86-64 with Clang installed, you can also try
-`plenty --llvm hello.plenty`. The [experimental LLVM backend](../../design/toolchain/01-building/linking.md#experimental-llvm-backend)
-supports a subset of programs. To see the LLVM instructions without running
-the program, use `plenty --emit-llvm hello.plenty -o hello.ll`. This step
-needs no Clang installation. The lessons use the default Cranelift backend.
+The lessons use Cranelift. On Linux x86-64 you can also try the
+[experimental backends](../../design/toolchain/01-building/linking.md#experimental-backends).
+Run `plenty --backend gcc hello.plenty` with GCC installed or
+`plenty --backend llvm hello.plenty` with Clang. To inspect the generated
+code without either compiler, use `plenty --emit-c hello.plenty -o hello.c`
+or `plenty --emit-llvm hello.plenty -o hello.ll`.
 
 To ship an application directory instead:
 

@@ -5,15 +5,15 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
-## B20 experimental LLVM backend
+## B20 experimental backends
 
-The [single-file LLVM experiment](../design/toolchain/01-building/linking.md#experimental-llvm-backend)
-translates Plenty's lowered functions to LLVM IR and invokes Clang to produce
-native Linux x86-64 executables and relocatable objects. It shares the
-frontend, runtime data and linker with Cranelift. The backend lowers jump
-tables, atomics, floating-point operations and portable vector masks and
-conversions. `--emit-llvm` exposes the code module for verification. [Backend evaluation](../backlog.md#language-compiler-and-tooling)
-remains open.
+The [single-file backends](../design/toolchain/01-building/linking.md#experimental-backends)
+translate lowered functions to LLVM IR for Clang or GNU C for GCC.
+Both produce native Linux x86-64 executables and relocatable objects,
+sharing the frontend, runtime data and linker with Cranelift. Both lower
+jump tables, atomics, floating-point operations and portable vector masks
+and conversions. `--emit-llvm` and `--emit-c` expose the generated code.
+[Backend evaluation](../backlog.md#language-compiler-and-tooling) remains open.
 
 ## Imports and type aliases in blocks
 

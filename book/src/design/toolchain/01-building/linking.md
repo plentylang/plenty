@@ -52,35 +52,38 @@ drivers and nonempty `link_args` also disable discovery. `verbose` reports the
 command. The caller must explicitly disable `auto_linker` when selecting `cc`
 itself, since assigning that default value cannot record an explicit override.
 
-## Experimental LLVM backend
+## Experimental backends
 
-Cranelift is the default. On Linux x86-64, select LLVM for a single file
-at the baseline CPU level. Use Cranelift for production builds.
+Cranelift is the production default. On Linux x86-64 at the baseline CPU
+level, use `--backend cranelift`, `--backend llvm` or `--backend gcc` to
+choose a backend for one file. `--llvm` is shorthand for `--backend llvm`.
 
 | Command | Output |
 |---|---|
-| `plenty --llvm hello.plenty` | Compile and run the program |
-| `plenty --llvm --compile hello.plenty -o hello` | Native executable |
-| `plenty --llvm --emit-object hello.plenty -o hello.o` | Relocatable [application object](#external-build-systems) including Plenty data |
-| `plenty --emit-llvm hello.plenty -o hello.ll` | LLVM IR for inspection before LLVM optimization. Use `-o -` for standard output |
+| `plenty --backend gcc hello.plenty` | Compile and run |
+| `plenty --backend llvm --compile hello.plenty -o hello` | Native executable |
+| `plenty --backend gcc --emit-object hello.plenty -o hello.o` | Relocatable [application object](#external-build-systems) including Plenty data |
+| `plenty --emit-llvm hello.plenty -o hello.ll` | LLVM IR before Clang optimization |
+| `plenty --emit-c hello.plenty -o hello.c` | GNU C before GCC optimization |
 
-Plenty translates reachable Cranelift IR blocks into LLVM IR. You can
-inspect the code module without installing Clang. To verify it with LLVM
-tools, run `opt -passes=verify -disable-output hello.ll`. The module refers
-to symbols in a separate Plenty data object. Use `--llvm --emit-object`
-when linking outside Plenty.
+Both experiments translate reachable Cranelift IR blocks. Inspect the
+generated code without installing either compiler. Use `-o -` for standard
+output. Check the files with `opt -passes=verify -disable-output hello.ll`
+or `gcc -std=gnu11 -fsyntax-only hello.c`. The code references symbols
+in a separate data object. Use `--emit-object` with the chosen backend
+to get both code and data for external linking.
 
-Native output requires `clang` on `PATH` with opaque-pointer LLVM IR support
-(tested with Clang 23). Clang generates machine code at `-O2` by default
-or `-O0` with `--fast-compile`. It also invokes a relocatable link to combine
-code and data. Executables use the usual native linker and packaged runtime.
-`--verbose` shows the commands. LLVM builds bypass the compilation caches.
+Native output requires `clang` with opaque-pointer LLVM IR support or
+`gcc` with GNU C11 and vector builtins on `PATH` (tested with Clang 23
+and GCC 16). The driver compiles at `-O2` by default or `-O0` with
+`--fast-compile`. Plenty links the combined object with the packaged
+runtime. Use `--verbose` to see the commands. Both experiments bypass
+compilation caches.
 
-The backend supports dense matches, atomic operations and a subset of
+The experiments cover dense matches, atomic operations and a subset of
 portable vectors. Unsupported instructions fail compilation without a
-Cranelift retry. Tail calls may consume stack. Package graphs, distribution
-builds, test hooks, C exports, libraries and `--dump` are outside the
-experiment.
+Cranelift retry. Tail calls may consume stack. Use Cranelift for package
+graphs, distribution builds, test hooks, C exports, libraries and `--dump`.
 
 ## CPU levels
 

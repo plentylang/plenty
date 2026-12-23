@@ -336,6 +336,8 @@ mod test_host_threads;
 
 #[path = "test_accessor_tail_inline.rs"]
 mod test_accessor_tail_inline;
+#[path = "test_backends.rs"]
+mod test_backends;
 #[path = "test_expected_results.rs"]
 mod test_expected_results;
 #[path = "test_expected_types.rs"]
@@ -418,8 +420,6 @@ mod test_list_queries;
 mod test_list_removal;
 #[path = "test_literal_forms.rs"]
 mod test_literal_forms;
-#[path = "test_llvm.rs"]
-mod test_llvm;
 #[path = "test_loop_counter_ranges.rs"]
 mod test_loop_counter_ranges;
 #[path = "test_loops.rs"]

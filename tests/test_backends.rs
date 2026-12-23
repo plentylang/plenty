@@ -1,4 +1,4 @@
-//! Single-file LLVM backend acceptance tests. Clang is optional for Plenty.
+//! Single-file backend acceptance tests. Clang and GCC are optional.
 use std::process::Command;
 
 fn compiler() -> Command {
@@ -13,6 +13,25 @@ fn rejects_other_modes() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--llvm requires FILE"));
+}
+
+#[test]
+fn rejects_unknown_conflicting_and_mismatched_selectors() {
+    for args in [
+        &["--backend"][..],
+        &["--backend", "other", "missing.p"],
+        &["--backend", "llvm", "--backend", "gcc", "missing.p"],
+        &["--llvm", "--backend", "gcc", "missing.p"],
+        &["--backend", "llvm", "--emit-c", "missing.p", "-o", "-"],
+        &["--backend", "gcc", "--check", "missing.p"],
+    ] {
+        let output = compiler().args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("backend"),
+            "{output:?}"
+        );
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -30,21 +49,55 @@ def main() -> i32:
 ";
 
     #[test]
-    fn missing_clang_is_reported_without_fallback() {
+    fn missing_driver_is_reported_without_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fib.p");
+        std::fs::write(&file, FIB).unwrap();
+        for (backend, driver) in [("gcc", "gcc"), ("llvm", "clang")] {
+            let output = compiler()
+                .env("PATH", dir.path())
+                .args(["--backend", backend])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains(&format!("requires {driver} on PATH")),
+                "{output:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn emit_c_needs_no_driver() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("fib.p");
         std::fs::write(&file, FIB).unwrap();
         let output = compiler()
             .env("PATH", dir.path())
-            .arg("--llvm")
-            .arg(file)
+            .arg("--emit-c")
+            .arg(&file)
+            .args(["-o", "-"])
             .output()
             .unwrap();
-        assert!(!output.status.success());
+        assert!(output.status.success(), "{output:?}");
+        let c = String::from_utf8(output.stdout).unwrap();
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("requires clang on PATH"),
-            "{output:?}"
+            c.contains("plenty_main") && c.contains("__plenty_fn_fib") && c.contains("goto block")
         );
+        let dest = dir.path().join("fib.c");
+        let output = compiler()
+            .env("PATH", dir.path())
+            .args(["--backend", "gcc", "--emit-c"])
+            .arg(file)
+            .arg("-o")
+            .arg(&dest)
+            .arg("--timings")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(dest).unwrap(), c);
     }
 
     const ATOMICS: &str = "from std.atomic import Atomic, Ordering, fence
@@ -69,26 +122,30 @@ def main() -> Result[(), IoError | SpawnError[()]]:
     Ok(())
 ";
 
-    fn has_clang() -> bool {
-        Command::new("clang")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
+    fn available() -> impl Iterator<Item = &'static str> {
+        [("llvm", "clang"), ("gcc", "gcc")]
+            .into_iter()
+            .filter_map(|(backend, driver)| {
+                Command::new(driver)
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+                    .then_some(backend)
+            })
     }
 
     fn assert_execution(file: &std::path::Path, expected: &str) {
-        if !has_clang() {
-            return;
-        }
-        for flags in [&[][..], &["--fast-compile"][..]] {
-            let result = compiler()
-                .arg("--llvm")
-                .args(flags)
-                .arg(file)
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "{result:?}");
-            assert_eq!(String::from_utf8_lossy(&result.stdout), expected);
+        for backend in available() {
+            for flags in [&[][..], &["--fast-compile"][..]] {
+                let result = compiler()
+                    .args(["--backend", backend])
+                    .args(flags)
+                    .arg(file)
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+                assert_eq!(String::from_utf8_lossy(&result.stdout), expected);
+            }
         }
     }
 
@@ -204,64 +261,61 @@ def main() -> ():
 
     #[test]
     fn object_links_separately_with_runtime_and_data() {
-        if !has_clang() {
-            return;
+        for backend in available() {
+            let dir = tempfile::tempdir().unwrap();
+            let object = dir.path().join("classes.o");
+            let exe = dir.path().join("classes");
+            let build = compiler()
+                .args([
+                    "--backend",
+                    backend,
+                    "--timings",
+                    "--emit-object",
+                    "examples/classes.plenty",
+                    "-o",
+                ])
+                .arg(&object)
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "{build:?}");
+            let runtime = plenty::emit_runtime(&dir.path().join("runtime")).unwrap();
+            let link = Command::new("cc")
+                .arg(object)
+                .arg(runtime.archive)
+                .args(runtime.link_args)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(link.status.success(), "{link:?}");
+            let result = Command::new(exe).output().unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                result.stdout,
+                b"25\nPoint(x=4, y=5)\nResource(name=\"example\")\nrelease example\n"
+            );
         }
-        let dir = tempfile::tempdir().unwrap();
-        let object = dir.path().join("classes.o");
-        let exe = dir.path().join("classes");
-        let build = compiler()
-            .args([
-                "--llvm",
-                "--timings",
-                "--emit-object",
-                "examples/classes.plenty",
-                "-o",
-            ])
-            .arg(&object)
-            .output()
-            .unwrap();
-        assert!(build.status.success(), "{build:?}");
-        let runtime = plenty::emit_runtime(&dir.path().join("runtime")).unwrap();
-        let link = Command::new("cc")
-            .arg(object)
-            .arg(runtime.archive)
-            .args(runtime.link_args)
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(link.status.success(), "{link:?}");
-        let result = Command::new(exe).output().unwrap();
-        assert!(result.status.success(), "{result:?}");
-        assert_eq!(
-            result.stdout,
-            b"25\nPoint(x=4, y=5)\nResource(name=\"example\")\nrelease example\n"
-        );
     }
 
     #[test]
     fn recursive_exit_status_and_runtime_examples() {
-        if !has_clang() {
-            eprintln!("skipping LLVM execution tests without clang");
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("fib.p");
         std::fs::write(&file, FIB).unwrap();
-        for flags in [&[][..], &["--fast-compile"][..]] {
-            let result = compiler()
-                .arg("--llvm")
-                .args(flags)
-                .arg(&file)
-                .output()
-                .unwrap();
-            assert_eq!(result.status.code(), Some(21), "{result:?}");
-        }
-        let checked = dir.path().join("checked.p");
-        std::fs::write(
-            &checked,
-            "def add(n: i64) -> Result[i64, OverflowError[i64]]:
+        for backend in available() {
+            for flags in [&[][..], &["--fast-compile"][..]] {
+                let result = compiler()
+                    .args(["--backend", backend])
+                    .args(flags)
+                    .arg(&file)
+                    .output()
+                    .unwrap();
+                assert_eq!(result.status.code(), Some(21), "{result:?}");
+            }
+            let checked = dir.path().join("checked.p");
+            std::fs::write(
+                &checked,
+                "def add(n: i64) -> Result[i64, OverflowError[i64]]:
     Ok(n + 1)
 
 def main() -> i32:
@@ -271,17 +325,22 @@ def main() -> i32:
         case Ok(_):
             1
 ",
-        )
-        .unwrap();
-        let result = compiler().arg("--llvm").arg(checked).output().unwrap();
-        assert_eq!(result.status.code(), Some(42), "{result:?}");
+            )
+            .unwrap();
+            let result = compiler()
+                .args(["--backend", backend])
+                .arg(checked)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(42), "{result:?}");
+        }
         for example in ["classes", "collections", "callback_registry", "countbytes"] {
             let path = format!("examples/{example}.plenty");
             let exe = dir.path().join(example);
             let mut reference = None;
-            for flags in [&[][..], &["--llvm"][..]] {
+            for backend in std::iter::once("cranelift").chain(available()) {
                 let build = compiler()
-                    .args(flags)
+                    .args(["--backend", backend])
                     .args(["--compile", &path, "-o"])
                     .arg(&exe)
                     .output()

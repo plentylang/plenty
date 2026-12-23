@@ -1,5 +1,6 @@
 //! Experimental native backend. Share Plenty's lowering to unlegalized CLIF,
-//! then give LLVM the whole program for optimization and instruction selection.
+//! then emit one translation unit for Clang or GCC.
+mod c;
 mod instructions;
 mod vectors;
 
@@ -12,6 +13,12 @@ use cranelift_object::{
 };
 use std::{collections::BTreeSet, fmt::Write, path::Path, process::Command};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Backend {
+    Llvm,
+    Gcc,
+}
+
 /// Compile a single file through the experimental LLVM backend, without caches.
 pub fn compile_file_with_llvm(
     path: &Path,
@@ -19,10 +26,53 @@ pub fn compile_file_with_llvm(
     root: Option<&Path>,
     options: &crate::CompileOptions,
 ) -> Result<()> {
+    compile(path, output, root, options, Backend::Llvm, true)
+}
+/// Write a relocatable LLVM-built application object including Plenty data.
+pub fn compile_file_to_object_with_llvm(
+    path: &Path,
+    output: &Path,
+    root: Option<&Path>,
+    options: &crate::CompileOptions,
+) -> Result<()> {
+    compile(path, output, root, options, Backend::Llvm, false)
+}
+/// Compile a single file through the experimental GCC backend, without caches.
+pub fn compile_file_with_gcc(
+    path: &Path,
+    output: &Path,
+    root: Option<&Path>,
+    options: &crate::CompileOptions,
+) -> Result<()> {
+    compile(path, output, root, options, Backend::Gcc, true)
+}
+/// Write a relocatable GCC-built application object including Plenty data.
+pub fn compile_file_to_object_with_gcc(
+    path: &Path,
+    output: &Path,
+    root: Option<&Path>,
+    options: &crate::CompileOptions,
+) -> Result<()> {
+    compile(path, output, root, options, Backend::Gcc, false)
+}
+fn compile(
+    path: &Path,
+    output: &Path,
+    root: Option<&Path>,
+    options: &crate::CompileOptions,
+    backend: Backend,
+    executable: bool,
+) -> Result<()> {
     let _timer = options.time_phase("build total");
     let workspace = tempfile::tempdir()?;
     let object = workspace.path().join("program.o");
-    emit_object(path, &object, root, options, &workspace, true)?;
+    emit_object(
+        path, &object, root, options, &workspace, executable, backend,
+    )?;
+    if !executable {
+        std::fs::copy(object, output)?;
+        return Ok(());
+    }
     // Bare FILE normally enables the executable cache in the CLI. Keep
     // external compiler builds independent of the Cranelift cache policy.
     let options = crate::CompileOptions {
@@ -33,20 +83,6 @@ pub fn compile_file_with_llvm(
     link_object(&workspace, &object, output, &options, false)
 }
 
-/// Write a relocatable LLVM-built application object including Plenty data.
-pub fn compile_file_to_object_with_llvm(
-    path: &Path,
-    output: &Path,
-    root: Option<&Path>,
-    options: &crate::CompileOptions,
-) -> Result<()> {
-    let workspace = tempfile::tempdir()?;
-    let object = workspace.path().join("program.o");
-    emit_object(path, &object, root, options, &workspace, false)?;
-    std::fs::copy(object, output)?;
-    Ok(())
-}
-
 /// Return the code module before LLVM optimization. Data symbols refer to
 /// the separate Plenty data object. No Clang installation is required.
 pub fn llvm_ir(
@@ -54,7 +90,16 @@ pub fn llvm_ir(
     root: Option<&Path>,
     options: &crate::CompileOptions,
 ) -> Result<String> {
-    lower(path, root, options, true).map(|(ir, _)| ir)
+    lower(path, root, options, true, Backend::Llvm).map(|(ir, _)| ir)
+}
+
+/// Inspect the GNU C translation unit without invoking GCC.
+pub fn c_source(
+    path: &Path,
+    root: Option<&Path>,
+    options: &crate::CompileOptions,
+) -> Result<String> {
+    lower(path, root, options, true, Backend::Gcc).map(|(source, _)| source)
 }
 
 fn lower(
@@ -62,11 +107,15 @@ fn lower(
     root: Option<&Path>,
     options: &crate::CompileOptions,
     prune_user: bool,
+    backend: Backend,
 ) -> Result<(String, cranelift_object::ObjectProduct)> {
-    let _timer = options.time_phase("LLVM IR");
+    let _timer = options.time_phase(match backend {
+        Backend::Llvm => "LLVM IR",
+        Backend::Gcc => "C source",
+    });
     crate::validate_target(options.target.as_deref())?;
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return Err("--llvm requires Linux x86-64".into());
+        return Err("external backend requires Linux x86-64".into());
     }
     if options.cpu != crate::CpuLevel::Baseline
         || options.test_hooks
@@ -74,13 +123,13 @@ fn lower(
         || options.fuzz.is_some()
         || options.distribution
     {
-        return Err("--llvm requires baseline CPU and excludes test hooks, exports, fuzzing and distribution builds".into());
+        return Err("external backend requires baseline CPU and excludes test hooks, exports, fuzzing and distribution builds".into());
     }
     let mut heap = Heap::default();
     let program = Sources::file(path, root)?.compile(&mut heap)?;
     program.check()?;
     let build = Build {
-        llvm: true,
+        external: Some(backend),
         prune_user,
         optimize: options.optimize,
         ..Build::default()
@@ -94,31 +143,38 @@ fn lower(
         crate::parallel::workers(),
         build,
     )?;
-    let llvm = out.llvm.take().unwrap();
+    let unit = out.external.take().unwrap();
     let mut product = out.finish()?;
     // ObjectModule requires definitions for local functions. Replace their
-    // empty reservations with references to the LLVM translation unit so
+    // empty reservations with references to the external translation unit so
     // data relocations (including function pointers) keep their identity.
-    for (id, name) in llvm.functions {
+    for (id, name) in unit.functions {
         let symbol = product.object.symbol_mut(product.function_symbol(id));
         symbol.name = name.into_bytes();
         symbol.section = SymbolSection::Undefined;
         symbol.scope = SymbolScope::Linkage;
     }
-    let mut source = llvm.body;
-    for declaration in llvm.declarations {
+    let mut source = match backend {
+        Backend::Llvm => format!("target triple = \"{}\"\n", crate::native_target()),
+        Backend::Gcc => c::HEADER.to_owned(),
+    };
+    for declaration in unit.declarations {
         writeln!(source, "{declaration}")?;
     }
-    for id in llvm.data {
+    for id in unit.data {
         let symbol = product.object.symbol_mut(product.data_symbol(id));
         if symbol.section == SymbolSection::Undefined {
-            return Err("LLVM backend does not support imported data".into());
+            return Err("external backend does not support imported data".into());
         }
-        let name = format!("__plenty_llvm_data_{}", id.as_u32());
-        writeln!(source, "@{name} = external hidden global i8")?;
+        let name = format!("__plenty_external_data_{}", id.as_u32());
+        match backend {
+            Backend::Llvm => writeln!(source, "@{name} = external hidden global i8")?,
+            Backend::Gcc => writeln!(source, "extern unsigned char {name}[];")?,
+        }
         symbol.name = name.into_bytes();
         symbol.scope = SymbolScope::Linkage;
     }
+    source.push_str(&unit.body);
     Ok((source, product))
 }
 
@@ -129,22 +185,36 @@ fn emit_object(
     options: &crate::CompileOptions,
     workspace: &tempfile::TempDir,
     prune_user: bool,
+    backend: Backend,
 ) -> Result<()> {
-    let (source, product) = lower(path, root, options, prune_user)?;
+    let (source, product) = lower(path, root, options, prune_user, backend)?;
     let data = workspace.path().join("data.o");
-    let ir = workspace.path().join("program.ll");
+    let (driver, file, label) = match backend {
+        Backend::Llvm => ("clang", "program.ll", "LLVM"),
+        Backend::Gcc => ("gcc", "program.c", "GCC"),
+    };
+    let ir = workspace.path().join(file);
     std::fs::write(&ir, source)?;
     std::fs::write(&data, product.emit()?)?;
     // Keep engine reachability analysis and runtime link ordering identical
     // to other builds by presenting the linker with one relocatable object.
-    let mut command = Command::new("clang");
+    let mut command = Command::new(driver);
+    match backend {
+        Backend::Llvm => command.arg("-Wno-override-module"),
+        Backend::Gcc => command.args([
+            "-std=gnu11",
+            "-fno-strict-aliasing",
+            "-fwrapv",
+            "-ffp-contract=off",
+            "-fvisibility=hidden",
+        ]),
+    };
     command
         .args([
             "-nostdlib",
             "-r",
             "-fPIC",
             "-ffunction-sections",
-            "-Wno-override-module",
             if options.optimize { "-O2" } else { "-O0" },
         ])
         .arg(ir)
@@ -152,15 +222,15 @@ fn emit_object(
         .arg("-o")
         .arg(object);
     if options.verbose {
-        eprintln!("LLVM: {command:?}");
+        eprintln!("{label}: {command:?}");
     }
-    let _timer = options.time_phase("clang");
+    let _timer = options.time_phase(driver);
     let result = command
         .output()
-        .map_err(|e| format!("LLVM backend requires clang on PATH: {e}"))?;
+        .map_err(|e| format!("{label} backend requires {driver} on PATH: {e}"))?;
     if !result.status.success() {
         return Err(format!(
-            "LLVM compilation failed: {}",
+            "{label} compilation failed: {}",
             String::from_utf8_lossy(&result.stderr)
         )
         .into());
@@ -168,8 +238,8 @@ fn emit_object(
     Ok(())
 }
 
-#[derive(Default)]
 pub(super) struct Module {
+    backend: Backend,
     body: String,
     declarations: BTreeSet<String>,
     functions: Vec<(FuncId, String)>,
@@ -208,7 +278,7 @@ fn returns(sig: &ir::Signature) -> Result<&'static str> {
 fn name(module: &ObjectModule, id: FuncId) -> String {
     let decl = module.declarations().get_function_decl(id);
     if decl.linkage == Linkage::Local {
-        format!("__plenty_llvm_fn_{}", id.as_u32())
+        format!("__plenty_external_fn_{}", id.as_u32())
     } else {
         decl.linkage_name(id).into_owned()
     }
@@ -224,6 +294,15 @@ struct Lower<'a> {
 }
 
 impl Module {
+    pub(super) fn new(backend: Backend) -> Self {
+        Self {
+            backend,
+            body: String::new(),
+            declarations: BTreeSet::new(),
+            functions: Vec::new(),
+            data: BTreeSet::new(),
+        }
+    }
     pub(super) fn define(
         &mut self,
         module: &mut ObjectModule,
@@ -232,27 +311,29 @@ impl Module {
         targets: &[ModuleRelocTarget],
         addends: &[i64],
     ) -> Result<()> {
-        if self.functions.is_empty() {
-            writeln!(self.body, "target triple = \"{}\"", crate::native_target())?;
-        }
         let name = name(module, id);
         let original = module.declarations().get_function_decl(id).linkage_name(id);
-        writeln!(self.body, "\n; {}", original.escape_debug())?;
-        Lower {
+        let mut lower = Lower {
             f,
             module,
             targets,
             addends,
             declarations: &mut self.declarations,
             data: &mut self.data,
+        };
+        match self.backend {
+            Backend::Llvm => {
+                writeln!(self.body, "\n; {}", original.escape_debug())?;
+                lower.function(&mut self.body, &name)
+            }
+            Backend::Gcc => {
+                // Keep source names searchable without making them C identifiers.
+                let label = original.escape_debug().to_string().replace("*/", "* /");
+                writeln!(self.body, "\n/* {label} */")?;
+                lower.c_function(&mut self.body, id, &name)
+            }
         }
-        .function(&mut self.body, &name)
-        .map_err(|e| {
-            format!(
-                "LLVM backend compiling {}: {e}",
-                module.declarations().get_function_decl(id).linkage_name(id)
-            )
-        })?;
+        .map_err(|e| format!("{:?} backend compiling {}: {e}", self.backend, original))?;
         module.define_function_bytes(id, 1, &[], &[])?;
         self.functions.push((id, name));
         Ok(())
@@ -358,9 +439,9 @@ impl Lower<'_> {
         writeln!(s, "}}")?;
         Ok(())
     }
-    fn callee(&mut self, reference: ir::FuncRef) -> Result<(String, ir::SigRef)> {
+    fn resolve_function(&self, reference: ir::FuncRef) -> Result<(String, bool, ir::SigRef)> {
         let external = &self.f.dfg.ext_funcs[reference];
-        let sig = &self.f.dfg.signatures[external.signature];
+
         let (name, import) = match external.name {
             ir::ExternalName::LibCall(ir::LibCall::Memmove) => ("memmove".to_string(), true),
             ir::ExternalName::LibCall(ir::LibCall::Memcpy) => ("memcpy".to_string(), true),
@@ -377,8 +458,13 @@ impl Lower<'_> {
             }
         };
         if name.contains(['"', '\\', '\n', '\r']) {
-            return Err("unsupported LLVM symbol name".into());
+            return Err("unsupported external symbol name".into());
         }
+        Ok((name, import, external.signature))
+    }
+    fn callee(&mut self, reference: ir::FuncRef) -> Result<(String, ir::SigRef)> {
+        let (name, import, signature) = self.resolve_function(reference)?;
+        let sig = &self.f.dfg.signatures[signature];
         let symbol = format!("@\"{name}\"");
         if import {
             let types = sig
@@ -390,6 +476,6 @@ impl Lower<'_> {
             self.declarations
                 .insert(format!("declare {} {symbol}({types})", returns(sig)?));
         }
-        Ok((symbol, external.signature))
+        Ok((symbol, signature))
     }
 }

@@ -75,7 +75,7 @@ fn branch_arguments(func: &Function) -> usize {
 pub(super) struct Output {
     pub(super) serial_stack: super::serial_stack::Budgets,
     pub module: ObjectModule,
-    pub(super) llvm: Option<super::llvm::Module>,
+    pub(super) external: Option<super::external::Module>,
     /// Scratch storage for building a function on the calling thread;
     /// `finalize` empties it for the next.
     pub builder: FunctionBuilderContext,
@@ -128,7 +128,7 @@ type Compiled = std::result::Result<Code, String>;
 /// A function compiled by a worker, waiting to be placed in the object.
 enum Body {
     Native(Compiled),
-    Llvm(Box<Function>),
+    Ir(Box<Function>),
 }
 
 struct Built {
@@ -165,7 +165,7 @@ impl Output {
         Ok(Self {
             serial_stack: Default::default(),
             module: ObjectModule::new(builder),
-            llvm: None,
+            external: None,
             builder: FunctionBuilderContext::new(),
             targets,
             context: Context::new(),
@@ -213,8 +213,8 @@ impl Output {
         super::known::fold_constant_branches(&mut func);
         super::threading::thread_branches(&mut func);
         super::extending_loads::fuse_extending_loads(&mut func);
-        if let Some(llvm) = &mut self.llvm {
-            return llvm.define(&mut self.module, id, &func, &[], &[]);
+        if let Some(external) = &mut self.external {
+            return external.define(&mut self.module, id, &func, &[], &[]);
         }
         symbols::colocate(&self.module, &mut func);
         let mut capture = self
@@ -296,7 +296,7 @@ impl Output {
         let (finished, results) = mpsc::channel::<Batch>();
         let targets = self.targets.clone();
         let cache = self.cache.clone();
-        let llvm = self.llvm.is_some();
+        let external = self.external.is_some();
         let coverage = self.coverage;
         let dump = self.dump.clone();
         std::thread::scope(|scope| {
@@ -314,7 +314,7 @@ impl Output {
                             cache.clone(),
                             coverage,
                         );
-                        worker.llvm = llvm;
+                        worker.external = external;
                         worker.dump = dump.clone();
                         work(queue, stop, build, &mut worker, &finished);
                     });
@@ -330,7 +330,7 @@ impl Output {
                     cache.clone(),
                     coverage,
                 );
-                worker.llvm = llvm;
+                worker.external = external;
                 worker.dump = dump.clone();
                 work(&queue, &stop, &build, &mut worker, &finished);
             }
@@ -365,7 +365,7 @@ impl Output {
             for built in finished? {
                 let code = match built.code {
                     Body::Native(code) => code,
-                    Body::Llvm(func) => {
+                    Body::Ir(func) => {
                         let (targets, addends) = symbols::resolve(
                             &mut self.module,
                             &mut self.sites,
@@ -375,7 +375,7 @@ impl Output {
                             &built.requests,
                             &mut [],
                         )?;
-                        self.llvm.as_mut().unwrap().define(
+                        self.external.as_mut().unwrap().define(
                             &mut self.module,
                             built.id,
                             &func,
@@ -598,7 +598,7 @@ pub(super) struct Worker {
     cache: Option<Arc<Cache>>,
     coverage: bool,
     dump: Option<Arc<Plan>>,
-    llvm: bool,
+    external: bool,
     built: Vec<Built>,
     /// The function whose 256-bit form `define` just rejected; its rebuild
     /// is marked in `--dump`.
@@ -620,7 +620,7 @@ impl Worker {
             cache,
             coverage,
             dump: None,
-            llvm: false,
+            external: false,
             built: Vec::new(),
             rejected_wide: None,
         }
@@ -659,11 +659,11 @@ impl Worker {
         if self.coverage {
             super::coverage::instrument(&mut func, &mut symbols);
         }
-        if self.llvm {
+        if self.external {
             let (requests, checks) = symbols.finish();
             self.built.push(Built {
                 id,
-                code: Body::Llvm(Box::new(func)),
+                code: Body::Ir(Box::new(func)),
                 requests,
                 checks,
                 capture: None,

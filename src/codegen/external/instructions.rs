@@ -405,7 +405,7 @@ impl Lower<'_> {
                     self.data.insert(DataId::from_u32(index));
                     writeln!(
                         s,
-                        "%base{inst} = ptrtoint ptr @__plenty_llvm_data_{index} to i64\n{r} = add i64 %base{inst}, {}",
+                        "%base{inst} = ptrtoint ptr @__plenty_external_data_{index} to i64\n{r} = add i64 %base{inst}, {}",
                         offset.bits() + addend
                     )?;
                 }

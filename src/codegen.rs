@@ -113,10 +113,13 @@ mod relax;
 pub(crate) use output::describe_error;
 pub(crate) use relax::relax_local_addresses;
 mod allocator_providers;
+mod external;
 mod fixed_state;
 mod inline_calls;
-mod llvm;
-pub use llvm::{compile_file_to_object_with_llvm, compile_file_with_llvm, llvm_ir};
+pub use external::{
+    c_source, compile_file_to_object_with_gcc, compile_file_to_object_with_llvm,
+    compile_file_with_gcc, compile_file_with_llvm, llvm_ir,
+};
 mod leaf_calls;
 mod packed;
 mod reachability;
@@ -569,7 +572,7 @@ fn link_object(
 /// Code generation choices that do not change the program's meaning.
 #[derive(Clone, Default)]
 struct Build {
-    llvm: bool,
+    external: Option<external::Backend>,
     /// Temporary executable objects omit unreachable user functions.
     /// Inspectable objects, libraries and dumps preserve all user definitions.
     prune_user: bool,
@@ -599,7 +602,7 @@ struct Build {
 impl Build {
     fn new(options: &crate::CompileOptions, test_hooks: bool) -> Self {
         Self {
-            llvm: false,
+            external: None,
             optimize: options.optimize,
             cpu: options.cpu,
             prune_user: false,
@@ -902,13 +905,13 @@ fn object_module(
     let targets = build.targets(opt_level)?;
     let mut out = Output::new(targets, build.cache.clone())?;
     out.coverage = build.coverage;
-    out.llvm = build.llvm.then(Default::default);
+    out.external = build.external.map(external::Module::new);
 
     let mut runtime = declare_runtime(&mut out.module, build.test_hooks)?;
     // Executable C callbacks are native-linker roots, not unconditional roots.
     // Reuse library helper checks: a startup check table would retain private
     // callback/destructor bodies even after their unused adapters are collected.
-    if entry.is_some() && interface.is_none() && !build.coverage && !build.llvm {
+    if entry.is_some() && interface.is_none() && !build.coverage && build.external.is_none() {
         let table = out.declare_traps()?;
         let register = out
             .module
@@ -1082,7 +1085,7 @@ fn object_module(
         &mut bodies,
         &user_fns,
         exports,
-        build.optimize && out.dump.is_none() && !build.llvm,
+        build.optimize && out.dump.is_none() && build.external.is_none(),
     );
     let mut jobs: Vec<Job> = threads
         .into_iter()
