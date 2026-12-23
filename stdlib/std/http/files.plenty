@@ -295,10 +295,10 @@ def unchanged(headers: &list[Header], tag: &Option[Bytes], modified: Option[i64]
     if asked:
         return Ok(False)
     match std.http.find(headers, "if-modified-since"):
-        case Some(index):
+        case Some(header):
             match modified:
                 case Some(seconds):
-                    match parse_http_date(&headers[index].value)?:
+                    match parse_http_date(&header.value)?:
                         case Some(since):
                             return Ok(seconds <= since.seconds)
                         case Nothing:

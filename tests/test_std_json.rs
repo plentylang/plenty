@@ -651,7 +651,19 @@ bounds.duplicate_keys = DuplicateKeys.Keep
 value = std.json.parse_text("{\"a\":1,\"b\":2,\"a\":3}", &bounds)?
 match &value:
     case Json.Object(members):
-        print(len(members), std.json.find(members, "a"), std.json.find(members, "b"), std.json.find(members, "c"))?
+        a_member = std.json.find(members, "a").unwrap()
+        first_a = match &a_member.value:
+            case Json.Int(n):
+                *n
+            case _:
+                -1
+        b_member = std.json.find(members, "b").unwrap()
+        first_b = match &b_member.value:
+            case Json.Int(n):
+                *n
+            case _:
+                -1
+        print(len(members), first_a, first_b, std.json.find(members, "c").is_none())?
     case _:
         print("not an object")?
 strict = std.json.limits()
@@ -659,7 +671,7 @@ source = std.bytes.from_text("{\"a\":1,\"a\":2}")?
 print(events(&source, &strict, 0)?)?
 "#,
         r#"
-3 Option[i64].Some(0) Option[i64].Some(1) Option[i64].Nothing
+3 1 2 True
 StartObject Key("a") Number("1") Key("a") Number("2") EndObject
 "#,
     );
@@ -2285,7 +2297,7 @@ def main() -> Result[(), AllocError | IoError | std.json.JsonError | std.bytes.B
     print(matches)?
     name = "!key!"
     members = [Member("key", Json.Int(1))]?
-    print(std.json.find(&members, &name[1:-1]).unwrap())?
+    print(std.json.find(&members, &name[1:-1]).unwrap().key)?
     number = "!1.25e2!"
     mut out = std.json.encoder(&bounds)?
     out.number(&number[1:-1])?
@@ -2293,7 +2305,7 @@ def main() -> Result[(), AllocError | IoError | std.json.JsonError | std.bytes.B
     Ok(())
 "#
         ),
-        "True\n0\nTrue"
+        "True\nkey\nTrue"
     );
 }
 

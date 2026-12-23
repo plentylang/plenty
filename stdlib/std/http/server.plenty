@@ -1639,8 +1639,8 @@ def wants_continue(head: &RequestHead) -> bool:
     if head.minor != 1:
         return False
     match std.http.find(&head.headers, "expect"):
-        case Some(index):
-            match head.headers[index].value.lower():
+        case Some(header):
+            match header.value.lower():
                 case Ok(value):
                     value == "100-continue"
                 case Err(_):

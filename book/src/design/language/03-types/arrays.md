@@ -45,7 +45,7 @@ as evidence for `N` and its element type as evidence for `T`. This shape
 propagates through references, tuples, and nested array elements. Unsuffixed
 integer elements default to `i64` when `T` is unknown. Bare type parameters
 and other nominal wrappers do not supply array shape. See the
-[accepted literal design](../../../proposals/value-generics.md#literals-at-generic-parameters).
+[accepted literal design](https://github.com/plentylang/completed-proposals/blob/main/value-generics.md#literals-at-generic-parameters).
 
 ## Access and ownership
 

@@ -28,7 +28,7 @@ def main() -> Result[(), AllocError | IoError]:
     print(iter(&xs).any(big), iter(&xs).all(big), iter(&xs).find(big))?
     Ok(())
 "#,
-        "2 2\n60 Option[i64].Some(60)\nTrue False Option[i64].Some(2)\n",
+        "2 2\n60 Option[i64].Some(60)\nTrue False Option[&i64].Some(2)\n",
     );
 }
 
@@ -138,7 +138,7 @@ fn shared_callback_diagnostic_names_the_mut_capture() {
 }
 
 #[test]
-fn find_and_reduce_copy_copyable_borrowed_items() {
+fn find_borrows_and_reduce_copies_copyable_borrowed_items() {
     assert_stdout(
         r#"
 def big(x: &i64) -> bool:
@@ -167,17 +167,26 @@ def main() -> Result[(), AllocError | IoError]:
     print(iter(&mut ys).reduce(add))?
     Ok(())
 "#,
-        "Option[i64].Some(2) Option[i64].Nothing\nOption[i64].Some(6) Option[i64].Nothing\nOption[str].Some(\"ccc\") Option[str].Some(\"bb\")\nOption[i64].Some(9)\n",
+        "Option[&i64].Some(2) Option[&i64].Nothing\nOption[i64].Some(6) Option[i64].Nothing\nOption[str].Some(\"ccc\") Option[&str].Some(\"bb\")\nOption[i64].Some(9)\n",
     );
 }
 
 #[test]
-fn find_still_rejects_borrowed_affine_items() {
+fn find_borrows_affine_items_and_rejects_nested_references() {
+    assert_stdout(
+        r#"
+def main() -> Result[(), AllocError | IoError]:
+    rows = [[1, 2]?, [3]?]?
+    print(iter(&rows).find(def(r: &list[i64]) -> bool: len(r) == 1))?
+    Ok(())
+"#,
+        "Option[&list[i64]].Some([3])\n",
+    );
     let error = check_diagnostic(
-        "rows = [[1].unwrap()].unwrap()\nprint(iter(&rows).find(def(r: &list[i64]) -> bool: True)).unwrap()",
+        "rows = [[1].unwrap()].unwrap()\nprint(iter(&rows).enumerate().find(def(i: &i64, r: &list[i64]) -> bool: *i == 0)).unwrap()",
     );
     assert!(
-        error.contains("references cannot be stored in a find result"),
+        error.contains("find returns `Option[&T]` only for an item that is itself a reference"),
         "{error}"
     );
 }

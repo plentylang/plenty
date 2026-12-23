@@ -959,8 +959,8 @@ pub class Client[T, C]:
                 status = head.status
                 if self._config.redirects > 0 and (status == 301 or status == 302 or status == 303 or status == 307 or status == 308):
                     match std.http.find(&head.headers, "location"):
-                        case Some(index):
-                            location = Some(head.headers[index].value)
+                        case Some(header):
+                            location = Some(header.value)
                         case Nothing:
                             pass
                 dropped = bodiless(status, &current.method)
@@ -1573,10 +1573,10 @@ def numeric_fetch(url: &strview, proxy: &Option[std.net.SocketAddress], limits: 
                 continue
             if status == 301 or status == 302 or status == 303 or status == 307 or status == 308:
                 match std.http.find(&head.headers, "location"):
-                    case Some(index):
+                    case Some(header):
                         if remaining == 0:
                             return Err(ClientError.TooManyRedirects)
-                        next = resolved(&target, &head.headers[index].value)?
+                        next = resolved(&target, &header.value)?
                         target = target_of(&next)?
                         unchecked:
                             remaining -= 1

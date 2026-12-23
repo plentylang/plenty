@@ -133,7 +133,7 @@ first appeared in the text, including keys added later by a header, so
 | `encode(value: &Toml, bounds)` | `Result[Bytes, TomlError]` | TOML text for a table |
 | `encode_text(value: &Toml, bounds)` | `Result[str, TomlError]` | The same, as a `str` |
 | `write_value[W: Writer](writer: &mut W, value: &Toml, bounds)` | `Result[(), TomlError]` | Encode the whole value, then write it; no flush |
-| `find(entries: &[Entry], key: &strview)` | `Option[i64]` | Index of the first entry named `key` |
+| `find(entries: &[Entry], key: &strview)` | `Option[&Entry]` | First entry named `key` |
 
 `read_value` reads chunks of up to 4096 bytes, retries `Interrupted`, and
 treats a zero-length read as end of input. It reads at most one byte past

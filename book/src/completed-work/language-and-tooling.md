@@ -143,7 +143,7 @@ remaining migration and audit scope stays in
 over several constant ranges can reserve the full result in advance.
 [Scoped allocator selection](../design/stdlib/alloc.md#scoped-selection)
 follows ordinary calls and worker jobs. Existing owners retain their storage
-policy. The [migration](../proposals/scoped-allocators/migration.md) replaced
+policy. The [migration](https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators/migration.md) replaced
 36 allocator methods and 18 codec overloads with ordinary calls inside
 `with use(&out):`. Separate destinations and retry paths retain explicit APIs.
 [Scratch scopes](../design/stdlib/alloc.md#isolated-scratch-storage) isolate
@@ -861,7 +861,10 @@ lets a loop re-evaluate an `if`/`match` value while an earlier copy is live.
 `dict.get_mut` replaced dictionary indexed assignment
 (issue #580, local PR #696); `dict.get_ref` and `list.get_ref`/`get_mut`
 followed with the same whole-collection loan (issue #869); heap and graph
-reference getters shipped (local PR #629).
+reference getters shipped (local PR #629). Borrowed pipeline `find` returns
+`Option[&T]` or `Option[&mut T]` borrowing the pipeline's source (matching
+`next`), and `find` in `std.http`, `std.http.cookie`, `std.http.body`,
+`std.json`, and `std.toml` returns `Option[&T]` directly rather than an index.
 
 Local dictionary key/value views (issue #396), list/byte slice views
 (issue #581), mutable Bytes loops (issue #594), proven disjoint slice/loop-field

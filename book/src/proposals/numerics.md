@@ -230,7 +230,7 @@ and its own scope under B38.
   public domain, so ports are allowed with attribution.
 - **Fixed-size problems.** Small, fixed-dimension problems (3-vectors,
   quaternions, Kalman filters) would avoid heap allocation with
-  [value generics](value-generics.md) (B83). The list-based API does not
+  [value generics](https://github.com/plentylang/completed-proposals/blob/main/value-generics.md) (B83). The list-based API does not
   preclude adding fixed-size variants later.
 - **FFT speed.** A Plenty FFT may need [`std.simd`](../design/stdlib/simd.md)
   or a native kernel to be competitive. Measure first.

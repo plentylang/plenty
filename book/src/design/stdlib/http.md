@@ -56,7 +56,7 @@ POST /notes hello
 | `ResponseHead(minor, status: i64, reason: str, headers)` | |
 | `request(method, target)`, `response(status, reason)` | `Result` with a head using HTTP/1.1 and no fields; fails only when allocating the field list fails |
 | `head.add(name, value)` | `Result[(), HttpError]`: append a field |
-| `find(headers: &[Header], name: &strview)` | `Option[i64]`: index of the first field named `name`, ignoring ASCII case |
+| `find(headers: &[Header], name: &strview)` | `Option[&Header]`: first field named `name`, ignoring ASCII case |
 | `same_name(left: &strview, right: &strview)` | `bool`: whether two names are equal ignoring ASCII case; never allocates, and non-ASCII text never matches |
 
 Parsed names keep the case they arrived in. Values have surrounding spaces

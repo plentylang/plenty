@@ -18,8 +18,8 @@ def main() -> Result[(), BodyError | IoError]:
     for pair in &pairs:
         print(pair.key, pair.value)?
     match std.http.body.find(&pairs, "name"):
-        case Some(index):
-            print(pairs[index].value)?
+        case Some(pair):
+            print(pair.value)?
         case Nothing:
             print("no name")?
     match std.http.body.parse_form_text("bad=%zz", &limits):
@@ -65,7 +65,7 @@ instead of returning the error.
 | `read_form(exchange, &limits)` | `Result[list[Pair], BodyError]`: read an `application/x-www-form-urlencoded` body |
 | `parse_form(&bytes, &limits)` | Decode a form already in memory |
 | `parse_form_text(&text, &limits)` | Decode text, such as `exchange.query` |
-| `find(&pairs, key)` | `Option[i64]`: index of the first pair named `key` |
+| `find(&pairs, key)` | `Option[&Pair]`: first pair named `key` |
 
 `Pair(key, value)` is [`std.url`](url.md)'s. Pairs keep their order and
 duplicates. `+` decodes to a space and `%hh` to a byte; a `%` without two

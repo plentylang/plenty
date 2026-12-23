@@ -1471,7 +1471,7 @@ def main() -> Result[(), AllocError | IoError | std.http.cookie.CookieError | st
     name = "!content-type!"
     other = "!CONTENT-TYPE!"
     headers = [Header("Content-Type", "text/plain")]?
-    print(std.http.find(&headers, &name[1:-1]).unwrap(), std.http.same_name(&name[1:-1], &other[1:-1]))?
+    print(std.http.find(&headers, &name[1:-1]).unwrap().value, std.http.same_name(&name[1:-1], &other[1:-1]))?
     mut key = "!session!"
     mut value = "!abc!"
     owned_key = key[1:-1]?
@@ -1488,7 +1488,7 @@ def main() -> Result[(), AllocError | IoError | std.http.cookie.CookieError | st
 "#;
     assert_eq!(
         support::run_file_stdout(source),
-        "0 True\nTrue True\nTrue\nTrue"
+        "text/plain True\nTrue True\nTrue\nTrue"
     );
 }
 

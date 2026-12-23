@@ -517,8 +517,8 @@ def numeric_date(claims: &list[Member], name: &str, claim: Claim, down: bool) ->
     match std.json.find(claims, name):
         case Nothing:
             Ok(Nothing)
-        case Some(index):
-            match &claims[index].value:
+        case Some(member):
+            match &member.value:
                 case Json.Int(seconds):
                     Ok(Some(*seconds))
                 case Json.Float(seconds):
@@ -598,8 +598,8 @@ def check_claims(claims: &list[Member], rules: &Validation) -> Result[(), JwtErr
     match &rules.issuer:
         case Some(expected):
             match std.json.find(claims, "iss"):
-                case Some(index):
-                    match &claims[index].value:
+                case Some(member):
+                    match &member.value:
                         case Json.Text(issuer):
                             if *issuer != *expected:
                                 return Err(JwtError.WrongIssuer)
@@ -611,10 +611,10 @@ def check_claims(claims: &list[Member], rules: &Validation) -> Result[(), JwtErr
             pass
     # RFC 7519 section 4.1.3: a recipient not named in `aud` rejects the token.
     match std.json.find(claims, "aud"):
-        case Some(index):
+        case Some(member):
             match &rules.audience:
                 case Some(expected):
-                    if not audience_contains(&claims[index].value, expected)?:
+                    if not audience_contains(&member.value, expected)?:
                         return Err(JwtError.WrongAudience)
                 case Nothing:
                     return Err(JwtError.WrongAudience)

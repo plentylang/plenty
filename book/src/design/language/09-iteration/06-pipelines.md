@@ -248,7 +248,7 @@ Costs and limits:
   are read-only in the borrower; the lender's loans cover them.
 - A pipeline of references (`&mut Iter[&T]`) keeps the lender's source borrowed
   for the whole call. Items cannot leave the call (including `Option[&T]` from
-  `next(p)`), and generic borrowers require a concrete `T` because type
+  `next(p)` or `p.find(...)`), and generic borrowers require a concrete `T` because type
   arguments cannot be references.
 - A pipeline holding a reference inside stored state (such as a closure with
   borrowed captures bound to a local first) cannot be lent; write the closure
@@ -454,9 +454,12 @@ the pipeline is dropped. Inner items are owned, so `flat_map` adds no loan.
 | `try_collect()` | Collect `Result[T, E]` items, returning `Result[Collection, E | AllocError]` |
 | `generator()` | Transfer an eligible plan into a lazy `Generator[Item]` |
 
-There are no free `any` or `all` functions. `find` and `reduce` copy a borrowed
-`&T`/`&mut T` item when `T` is copyable (as `sum`, `min`, and `max` do); map
-non-copyable borrowed items to owned values first.
+There are no free `any` or `all` functions. On a pipeline of references,
+`find` returns `Option[&T]` or `Option[&mut T]` borrowing the pipeline's source
+(with the same rules as `next`, rejecting items that carry a reference inside
+other data such as `(i64, &T)`). `reduce` copies a borrowed `&T`/`&mut T` item
+when `T` is copyable (as `sum`, `min`, and `max` do); map non-copyable borrowed
+items to owned values first.
 
 `sum`, `min`, and `max` read borrowed `&T` or `&mut T` items by value
 (`*item`) and add no allocation; pairs, tuples, and unsupported types are

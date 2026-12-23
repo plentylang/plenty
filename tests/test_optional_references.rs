@@ -472,7 +472,7 @@ print(kept.is_some()).unwrap()
         "class Item:\n    count: i64\ndef bad(value: Option[&Item]) -> Option[&mut Item]:\n    Nothing\n",
         "Option[&mut Item] requires the first reference parameter to be `&mut`",
     );
-    // A later phase of book/src/proposals/returned-reference-enums.md (B11).
+    // References to reference-carrying values remain B11 work.
     rejects(
         "def take(o: &Option[&str]) -> ():\n    pass\n",
         "parameter `o` cannot be &Option[&str]: pass the Option[&str] itself",

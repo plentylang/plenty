@@ -307,8 +307,8 @@ pub def accept_with[T: Transport](exchange: &mut Exchange[T], head: ResponseHead
         http_of(owned.add("Cache-Control", "no-cache"))?
     mut last: Option[str] = Nothing
     match std.http.find(&exchange.request.headers, "last-event-id"):
-        case Some(index):
-            last = Some(exchange.request.headers[index].value)
+        case Some(header):
+            last = Some(header.value)
         case Nothing:
             pass
     if exchange.request.method == "HEAD":

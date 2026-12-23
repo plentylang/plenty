@@ -166,8 +166,8 @@ pub class App:
                 match std.http.body.parse_form_text(&exchange.query, &self.form):
                     case Ok(pairs):
                         match std.http.body.find(&pairs, "q"):
-                            case Some(index):
-                                exchange.send_text(200, &pairs[index].value)?
+                            case Some(pair):
+                                exchange.send_text(200, &pair.value)?
                             case Nothing:
                                 exchange.send_text(200, "none")?
                     case Err(error):
@@ -1266,9 +1266,10 @@ def main() -> Result[(), AllocError | IoError | std.bytes.BytesError | std.http.
                 print(len(pairs))?
             case Err(error):
                 print(std.http.body.status(&error))?
-    headers = [Header("Cookie", ""), Header("Cookie", "a=; b=\"\"; bad name=x;" )]?
-    print(len(std.http.cookie.cookies(&headers, 2)?))?
-    print(std.http.cookie.cookies(&headers, 1).is_err())?
+    headers = [Header("Cookie", ""), Header("Cookie", "a=first; b=\"\"; a=second; bad name=x;" )]?
+    parsed = std.http.cookie.cookies(&headers, 3)?
+    print(len(parsed), std.http.cookie.find(&parsed, "a").unwrap().value, std.http.cookie.find(&parsed, "missing").is_none())?
+    print(std.http.cookie.cookies(&headers, 2).is_err())?
     mut cookie = std.http.cookie.set_cookie("id", "x")?
     cookie.max_age = Some(std.time.nanoseconds(u64.MAX))
     print("Max-Age=18446744074;" in cookie.to_string()?)?
@@ -1283,7 +1284,7 @@ def main() -> Result[(), AllocError | IoError | std.bytes.BytesError | std.http.
     for optimize in [false, true] {
         assert_eq!(
             checked_consumer_output(source, optimize),
-            "0\n1\n1\n400\n400\n1\n1\n2\nTrue\nTrue\nvalue\nTrue\nTrue\nTrue"
+            "0\n1\n1\n400\n400\n1\n1\n3 first True\nTrue\nTrue\nvalue\nTrue\nTrue\nTrue"
         );
     }
 }

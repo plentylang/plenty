@@ -82,8 +82,8 @@ pub class App:
 
 def field(exchange: &Exchange[TcpStream], name: &str) -> Result[str, AllocError]:
     match std.http.find(&exchange.request.headers, name):
-        case Some(index):
-            Ok(exchange.request.headers[index].value.concat("")?)
+        case Some(header):
+            Ok(header.value.concat("")?)
         case Nothing:
             Ok("-")
 

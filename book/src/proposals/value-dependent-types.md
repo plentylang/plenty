@@ -12,7 +12,7 @@ marked **verified** with their source; everything else is proposed.
 ## Question
 
 Bounds of `Bounded[T, lo, hi]` must be literals or module constants
-([value generics, option C](value-generics.md#recommendation)). A bound that is
+([value generics, option C](https://github.com/plentylang/completed-proposals/blob/main/value-generics.md#recommendation)). A bound that is
 a runtime value makes a type depend on a value: a dependent type. This page
 asks which checks such types would remove that the compiler does not already
 remove, what each form of dependency costs, and which form fits Plenty.
@@ -110,7 +110,7 @@ Two small extensions:
   module constants only, with no value parameter, evaluates to a number when
   the type is resolved, so identity stays a comparison of numbers and none of
   the unification problems that deferred
-  [derived sizes](value-generics.md#decisions) apply. Cost: the constant
+  [derived sizes](https://github.com/plentylang/completed-proposals/blob/main/value-generics.md#decisions) apply. Cost: the constant
   evaluator already exists for `const` initializers. Benefit: cosmetic; a named
   constant works today.
 - **Half-open bounds.** A second spelling (`Below[T, n]` for `0 <= v < n`)
@@ -290,7 +290,7 @@ existing advice to bind a call result before binding a view of it
 ([slices](../design/language/04-expressions/slices.md#slice-views)).
 The rule is mechanical: dependent arguments are bare names, as value
 arguments are bare literals and constants under
-[option C](value-generics.md#arguments).
+[option C](https://github.com/plentylang/completed-proposals/blob/main/value-generics.md#arguments).
 
 ### Failed proofs
 

@@ -5669,8 +5669,7 @@ fn immutable_origin(output: &Ty) -> String {
 }
 
 /// Rejects parameters that borrow a reference-carrying `Option` or `Result`.
-/// A borrow of a borrow-carrying holder is a later phase of
-/// book/src/proposals/returned-reference-enums.md; pass the holder itself.
+/// References to reference-carrying values remain B11 work; pass the holder itself.
 fn check_carried_parameters(f: &Function, inputs: &[(String, Ty)]) -> Result<()> {
     for ((name, ty), (_, written)) in inputs.iter().zip(&f.inputs) {
         if let Ty::Ref(inner, _) = ty
