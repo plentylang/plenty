@@ -202,6 +202,7 @@ impl Lower<'_> {
                 output: generics::type_ref(&crate::generator::ty(Ty::Unit, None), at),
                 doc: String::new(),
                 doc_at: None,
+                asserts: Vec::new(),
                 body,
             };
             register_signature(&function, self.aliases, self.sigs)?;

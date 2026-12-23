@@ -78,7 +78,59 @@ Each distinct argument combination uses the existing specialization cache and
 [instance limits](../../toolchain/02-architecture/emission.md). Value argument
 expressions cannot grow recursively because bracket arithmetic is rejected.
 
+## Per-instance static assertions
+
+Leading `assert CONDITION` or `assert CONDITION, MESSAGE` clauses are accepted
+at the start of class, enum, function and method bodies (after an optional
+docstring in a function or method). They follow the same constant-expression
+rules as [module-scope static assertions](../02-source/modules.md#static-assertions):
+
+```plenty
+class Ring[T, const N: i64]:
+    assert N > 0, "Ring needs a positive capacity"
+    items: array[Option[T], N]
+
+def best_window[const N: i64, const W: i64](xs: &array[i64, N]) -> i64:
+    assert 0 < W and W <= N, "window must fit the array"
+    W
+
+def main() -> Result[(), IoError]:
+    ring = Ring[i64, 4](array[Option[i64], 4].filled(Nothing))
+    xs: array[i64, 4] = [1, 2, 3, 4]
+    print(len(ring.items), best_window[4, 2](&xs))?
+    Ok(())
+```
+```output
+4 2
+```
+
+- **Position.** Assertions must come before any field, variant, method or
+  ordinary statement. Elsewhere in a function body, `assert` remains an
+  ordinary name, as does a call such as `assert(x)` or an assignment
+  `assert = 1`.
+- **Operands.** Conditions and messages may use only constants and value
+  parameters in scope—no locals, function parameters, fields, calls or type
+  parameters. Invalid operands are rejected once at declaration.
+- **When they run.** Generic assertions run once per instantiation after
+  substitution, including for types named only in a field, alias, binding or
+  signature with no method called. Assertions on nongeneric declarations run
+  once at compile time.
+- **Diagnostics.** A failed generic assertion is reported at the use that
+  required the instantiation, with a note pointing to the assertion:
+
+```plenty-error
+class Ring[T, const N: i64]:
+    assert N > 0, "Ring needs a positive capacity"
+    items: array[Option[T], N]
+
+def main() -> ():
+    x: Option[Ring[i64, 0]] = Nothing
+```
+```error
+cannot instantiate `Ring[i64, 0]`: static assertion failed: Ring needs a positive capacity
+```
+
 Built-in consumers are [`Bounded[T, lo, hi]`](../03-types/bounded.md) and
 [fixed inline arrays](../03-types/arrays.md) (`array[T, N]`). Derived sizes in
-signatures and general per-instance static assertions are not implemented;
-[B83](../../../backlog.md) tracks that scope.
+signatures remain deferred; [B83](../../../backlog.md) tracks remaining
+value-generic extensions.

@@ -11,6 +11,13 @@ pub(super) const MAX_NESTING: usize = 64;
 pub(super) const NESTING: &str =
     "block and expression nesting exceeds the implementation limit of 64";
 
+struct FunctionBody {
+    doc: String,
+    doc_at: Option<Token>,
+    asserts: Vec<StaticAssert>,
+    body: Vec<Stmt>,
+}
+
 pub(super) struct Parser {
     /// The item being parsed and the items buffered after it, behind the
     /// last token of the item before.
@@ -845,6 +852,7 @@ impl Parser {
                 output,
                 doc: String::new(),
                 doc_at: None,
+                asserts: Vec::new(),
                 body: vec![],
             });
         }
@@ -866,6 +874,7 @@ impl Parser {
                 output,
                 doc: String::new(),
                 doc_at: None,
+                asserts: Vec::new(),
                 body,
             });
         }
@@ -879,31 +888,20 @@ impl Parser {
                 "outside brackets an anonymous function needs an indented body on the next line; the one-expression body is only for brackets",
             ));
         }
-        let mut body = self.suite()?;
-        let (doc, doc_at) = if matches!(
-            body.first(),
-            Some(Stmt {
-                kind: Statement::Expr(Expr {
-                    kind: Expression::Text(_),
-                    ..
-                }),
-                ..
-            })
-        ) {
-            let Stmt {
-                kind:
-                    Statement::Expr(Expr {
-                        kind: Expression::Text(s),
-                        at,
-                    }),
-                ..
-            } = body.remove(0)
-            else {
-                unreachable!()
-            };
-            (s, Some(at))
+        let FunctionBody {
+            doc,
+            doc_at,
+            asserts,
+            body,
+        } = if anonymous {
+            FunctionBody {
+                doc: String::new(),
+                doc_at: None,
+                asserts: Vec::new(),
+                body: self.suite()?,
+            }
         } else {
-            (String::new(), None)
+            self.suite_with_asserts()?
         };
         Ok(Function {
             once,
@@ -921,6 +919,7 @@ impl Parser {
             output,
             doc,
             doc_at,
+            asserts,
             body,
         })
     }
@@ -1079,6 +1078,109 @@ impl Parser {
             kind: Statement::Expr(value),
         }])
     }
+    /// `assert CONDITION` or `assert CONDITION, MESSAGE` followed by a newline.
+    pub(super) fn static_assert_clause(&mut self) -> Result<StaticAssert> {
+        let at = self.take(); // assert
+        let condition = self.expr(0)?;
+        let message = if self.eat(",") {
+            Some(self.expr(0)?)
+        } else {
+            None
+        };
+        self.kind(Kind::Newline, "the end of the assertion")?;
+        Ok(StaticAssert {
+            at,
+            condition,
+            message,
+        })
+    }
+
+    /// Leading `assert COND` at the start of a function or method body, while
+    /// leaving `assert = ...`, `assert(x)`, `assert.m()`, etc. as ordinary names.
+    fn at_leading_assert(&self) -> bool {
+        if !self.peek().is("assert") {
+            return false;
+        }
+        let at = self.peek();
+        let Some(next) = self.token(self.pos + 1) else {
+            return false;
+        };
+        if next.line != at.line {
+            return false;
+        }
+        match &next.kind {
+            Kind::Word(word) => !matches!(&**word, "and" | "or" | "in" | "if" | "else" | "is"),
+            Kind::Number(_) | Kind::Text(_) | Kind::Bytes(_) => true,
+            Kind::Symbol("~") => true,
+            Kind::Symbol("(") => next.column > at.column + 6,
+            Kind::Symbol("-" | "+") => self
+                .token(self.pos + 2)
+                .is_some_and(|after| after.line == next.line && after.column == next.column + 1),
+            _ => false,
+        }
+    }
+
+    fn suite_with_asserts(&mut self) -> Result<FunctionBody> {
+        self.nested(Self::suite_with_asserts_inner)
+    }
+
+    fn suite_with_asserts_inner(&mut self) -> Result<FunctionBody> {
+        self.expect(":")?;
+        self.kind(Kind::Newline, "a newline after `:`")?;
+        self.kind(Kind::Indent, "an indented block")?;
+        let (doc, doc_at) = if matches!(self.peek().kind, Kind::Text(_))
+            && self
+                .token(self.pos + 1)
+                .is_some_and(|t| t.kind == Kind::Newline)
+        {
+            let token = self.take();
+            let Kind::Text(text) = &token.kind else {
+                unreachable!()
+            };
+            let doc = text.to_string();
+            self.kind(Kind::Newline, "the end of the docstring")?;
+            (doc, Some(token))
+        } else {
+            (String::new(), None)
+        };
+        let mut asserts = Vec::new();
+        while self.at_leading_assert() {
+            asserts.push(self.static_assert_clause()?);
+        }
+        let body = self.exact_list(
+            |parser| &mut parser.scratch_stmts,
+            |parser| {
+                while !matches!(parser.peek().kind, Kind::Dedent | Kind::Eof) {
+                    if parser.at_const_if() {
+                        let at = parser.peek().clone();
+                        let selected = parser.const_statements()?;
+                        if selected.is_empty() {
+                            parser.scratch_stmts.push(Stmt {
+                                at,
+                                kind: Statement::Pass,
+                            });
+                        }
+                        parser.scratch_stmts.extend(selected);
+                        continue;
+                    }
+                    let statement = parser.statement()?;
+                    parser.scratch_stmts.push(statement);
+                }
+                Ok(())
+            },
+        )?;
+        self.kind(Kind::Dedent, "the end of an indented block")?;
+        if body.is_empty() && asserts.is_empty() && doc_at.is_none() {
+            return Err(self.peek().error("empty block; use `pass`"));
+        }
+        Ok(FunctionBody {
+            doc,
+            doc_at,
+            asserts,
+            body,
+        })
+    }
+
     pub(super) fn suite(&mut self) -> Result<Vec<Stmt>> {
         self.nested(Self::suite_inner)
     }

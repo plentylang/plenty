@@ -1085,3 +1085,198 @@ pub(super) fn generic_value(
         _ => Err(e.at.error("value arguments must be integers or bool")),
     }
 }
+
+/// Declaration-time operand check for class, enum, function, and method static
+/// assertions: only constants and the declaration's value parameters may appear.
+pub(super) fn validate_assertions(
+    asserts: &[StaticAssert],
+    params: &[(String, Option<TypeRef>)],
+    aliases: &TypeAliases,
+) -> Result<()> {
+    if asserts.is_empty() {
+        return Ok(());
+    }
+    let mut value_params = HashSet::default();
+    let mut type_params = HashSet::default();
+    for (name, bound) in params {
+        if bound.as_ref().is_some_and(TypeRef::value_parameter) {
+            value_params.insert(name.as_str());
+        } else {
+            type_params.insert(name.as_str());
+        }
+    }
+    for assertion in asserts {
+        validate_assertion_expr(&assertion.condition, &value_params, &type_params, aliases)?;
+        if let Some(message) = &assertion.message {
+            validate_assertion_expr(message, &value_params, &type_params, aliases)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_assertion_expr(
+    e: &Expr,
+    value_params: &HashSet<&str>,
+    type_params: &HashSet<&str>,
+    aliases: &TypeAliases,
+) -> Result<()> {
+    match &e.kind {
+        Expression::Group(inner) | Expression::Unary(_, inner) => {
+            validate_assertion_expr(inner, value_params, type_params, aliases)
+        }
+        Expression::Number(_)
+        | Expression::Decimal(_)
+        | Expression::Text(_)
+        | Expression::Bytes(_)
+        | Expression::Bool(_) => Ok(()),
+        Expression::Name(name) => {
+            if value_params.contains(name.as_str()) {
+                return Ok(());
+            }
+            if type_params.contains(name.as_str()) {
+                return Err(e.at.error(format!(
+                    "static assertions cannot use type parameter `{name}`; use only constants and value parameters"
+                )));
+            }
+            let shown = name.rsplit('.').next().unwrap_or(name);
+            Err(e.at.error(format!(
+                "static assertions may use only constants and value parameters; found `{shown}`"
+            )))
+        }
+        Expression::Call(name, args) if args.is_empty() && name.starts_with(GETTER) => {
+            if aliases.constants.contains_key(name.as_str()) {
+                Ok(())
+            } else {
+                Err(e.at.error(format!("unknown constant `{}`", display(name))))
+            }
+        }
+        Expression::Call(name, args) => {
+            if type_params.contains(name.as_str()) {
+                return Err(e.at.error(format!(
+                    "static assertions cannot use type parameter `{name}`; use only constants and value parameters"
+                )));
+            }
+            if named_type(name).is_some_and(|t| t.is_int() || t.is_float()) {
+                if args.len() != 1 {
+                    return Err(e.at.error("a numeric cast takes one operand"));
+                }
+                validate_assertion_expr(&args[0], value_params, type_params, aliases)
+            } else {
+                Err(e.at.error(
+                    "static assertions cannot call functions; use only constants and value parameters",
+                ))
+            }
+        }
+        Expression::Method(base, method, args, _)
+            if method == "get"
+                && args.is_empty()
+                && matches!(
+                    &ungroup(base).kind,
+                    Expression::Call(name, call_args)
+                        if call_args.is_empty() && name.starts_with(GETTER)
+                ) =>
+        {
+            validate_assertion_expr(base, value_params, type_params, aliases)
+        }
+        Expression::Method(..) | Expression::GenericMethod(..) => Err(e.at.error(
+            "static assertions cannot call methods; use only constants and value parameters",
+        )),
+        Expression::Member(base, member, _) => {
+            if let Expression::Name(name) = &ungroup(base).kind {
+                if type_params.contains(name.as_str()) {
+                    return Err(base.at.error(format!(
+                        "static assertions cannot use type parameter `{name}`; use only constants and value parameters"
+                    )));
+                }
+                if let Some(ty) = named_type(name).filter(|t| t.is_int() || t.is_float()) {
+                    if super::numeric::constant(&ty, member).is_some() {
+                        return Ok(());
+                    }
+                    return Err(e.at.error(format!("unknown constant `{ty}.{member}`")));
+                }
+            }
+            Err(e.at.error(
+                "static assertions cannot access fields or members; use only constants and value parameters",
+            ))
+        }
+        Expression::Binary(_, a, b) => {
+            validate_assertion_expr(a, value_params, type_params, aliases)?;
+            validate_assertion_expr(b, value_params, type_params, aliases)
+        }
+        Expression::Conditional { condition, yes, no } => {
+            validate_assertion_expr(condition, value_params, type_params, aliases)?;
+            validate_assertion_expr(yes, value_params, type_params, aliases)?;
+            validate_assertion_expr(no, value_params, type_params, aliases)
+        }
+        Expression::GenericCall(..) | Expression::Invoke(..) | Expression::Constructor(..) => {
+            Err(e.at.error(
+                "static assertions cannot call functions; use only constants and value parameters",
+            ))
+        }
+        _ => Err(e
+            .at
+            .error("static assertions may use only constants and value parameters")),
+    }
+}
+
+/// Evaluates static assertions after substitution, attributing failures to the
+/// requiring instantiation when `required` is present.
+pub(super) fn eval_assertions(
+    asserts: &[StaticAssert],
+    aliases: &TypeAliases,
+    required: Option<&crate::ownership::Instantiation>,
+) -> Result<()> {
+    if asserts.is_empty() {
+        return Ok(());
+    }
+    let mut folder = Folder {
+        aliases,
+        getters: Getters::Shared(&aliases.constants),
+        values: HashMap::default(),
+        active: vec![],
+        unselected: 0,
+        domain_arguments: false,
+    };
+    for assertion in asserts {
+        let outcome = (|| -> Result<Option<String>> {
+            let holds = folder.typed(&assertion.condition, &Ty::Bool)?;
+            let message = assertion
+                .message
+                .as_ref()
+                .map(|m| folder.typed(m, &Ty::Str))
+                .transpose()?;
+            if matches!(holds, Value::Bool(true)) {
+                return Ok(None);
+            }
+            Ok(Some(match message {
+                Some(Value::Str(m)) => format!("static assertion failed: {m}"),
+                _ => "static assertion failed".into(),
+            }))
+        })();
+        match outcome {
+            Ok(None) => {}
+            Ok(Some(failure)) => {
+                return Err(match required {
+                    Some(inst) => {
+                        Box::new(inst.report_assertion(&assertion.at.position(), &failure))
+                    }
+                    None => assertion.at.error(failure),
+                });
+            }
+            Err(error) => {
+                return Err(match required {
+                    Some(inst) => {
+                        let diag = Diagnostic::from_boxed(error);
+                        if diag.attributed {
+                            diag
+                        } else {
+                            Box::new(inst.report(diag.position.as_ref(), &diag.message))
+                        }
+                    }
+                    None => error,
+                });
+            }
+        }
+    }
+    Ok(())
+}

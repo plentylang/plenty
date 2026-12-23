@@ -434,3 +434,418 @@ fn value_generic_checking_scale() {
         );
     }
 }
+
+#[test]
+fn per_instance_assertions_on_classes_enums_functions_and_methods() {
+    runs(
+        r#"
+const MIN_CAP: i64 = 1
+
+class Ring[T, const N: i64]:
+    assert N >= MIN_CAP, "Ring needs a positive capacity"
+    assert (N & (N - 1)) == 0, "Ring capacity must be a power of two"
+    items: array[Option[T], N]
+    count: i64
+
+    pub def take[const K: i64](self) -> i64:
+        assert K > 0 and K <= N, "take count must fit"
+        K
+
+    pub def non_empty(self) -> i64:
+        assert N > 0
+        N
+
+enum Mode[const N: i64]:
+    assert N >= 0, "Mode needs nonnegative N"
+    Zero
+    Count(i64)
+
+def best_window[const N: i64, const W: i64](xs: &array[i64, N]) -> i64:
+    "Return the window size when it fits."
+    assert 0 < W and W <= N, "window must fit the array"
+    W
+
+def dependent_span[T: IntType, const lo: T, const hi: T](value: &Bounded[T, lo, hi]) -> (T, T):
+    assert lo <= hi, "lo must not exceed hi"
+    (lo, hi)
+
+def only_assert[const N: i64]() -> ():
+    assert N > 0
+
+def main() -> Result[(), IoError]:
+    ring = Ring[i64, 4](array[Option[i64], 4].filled(Nothing), 0)
+    mode = Mode[2].Count(ring.take[2]())
+    xs: array[i64, 4] = [1, 2, 3, 4]
+    w = best_window[4, 3](&xs)
+    b: Bounded[u8, 1, 10] = 5
+    span = dependent_span(&b)
+    only_assert[1]()
+    out = match mode:
+        case Mode.Zero:
+            0
+        case Mode.Count(n):
+            n
+    print(ring.non_empty(), out, w, span)?
+    Ok(())
+"#,
+        "4 2 3 (1, 10)\n",
+    );
+}
+
+#[test]
+fn per_instance_assertion_failures_report_use_site_and_note() {
+    // Generic class: failing assertion reports custom message before array field error.
+    let error = plenty::check_source(
+        r#"
+class Ring[T, const N: i64]:
+    assert N > 0, "Ring needs a positive capacity"
+    items: array[Option[T], N]
+def main() -> ():
+    x = Ring[i64, 0](array[Option[i64], 0].filled(Nothing))
+"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("cannot instantiate `Ring[i64, 0]`: static assertion failed: Ring needs a positive capacity"),
+        "{error}"
+    );
+    assert!(
+        error.contains("3:5: note: in instantiation `Ring[i64, 0]`"),
+        "{error}"
+    );
+    // Negative N hits the class assertion before array's negative-length diagnostic.
+    check_error(
+        r#"
+class Ring[T, const N: i64]:
+    assert N > 0, "Ring needs a positive capacity"
+    items: array[Option[T], N]
+def main() -> ():
+    x: Option[Ring[i64, -1]] = Nothing
+"#,
+        "Ring needs a positive capacity",
+    );
+    // Generic enum failure (including without custom message).
+    let enum_error = plenty::check_source(
+        r#"
+enum Mode[const N: i64]:
+    assert N > 0
+    Active
+def main() -> ():
+    m = Mode[0].Active
+"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        enum_error.contains("cannot instantiate `Mode[0]`: static assertion failed"),
+        "{enum_error}"
+    );
+    assert!(
+        enum_error.contains("3:5: note: in instantiation `Mode[0]`"),
+        "{enum_error}"
+    );
+    // Generic function failure (both direct call and function value instantiation).
+    for usage in ["best_window[4, 5](&xs)", "f = best_window[4, 5]"] {
+        let error = plenty::check_source(&format!(
+            r#"
+def best_window[const N: i64, const W: i64](xs: &array[i64, N]) -> i64:
+    assert 0 < W and W <= N, "window must fit the array"
+    W
+def main() -> ():
+    xs: array[i64, 4] = [1, 2, 3, 4]
+    {usage}
+"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("cannot instantiate `best_window[4, 5]`: static assertion failed: window must fit the array"),
+            "{usage}: {error}"
+        );
+        assert!(
+            error.contains("3:5: note: in instantiation `best_window[4, 5]`"),
+            "{usage}: {error}"
+        );
+    }
+    // Generic method using class + method value parameters.
+    let method_error = plenty::check_source(
+        r#"
+class Boxed[const N: i64]:
+    pub def take[const K: i64](self) -> i64:
+        assert K <= N, "K exceeds N"
+        K
+def main() -> ():
+    b = Boxed[3]()
+    drop(b.take[4]())
+"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        method_error.contains("static assertion failed: K exceeds N"),
+        "{method_error}"
+    );
+    // Non-generic method on a generic class: unchecked when unused, fails when called.
+    plenty::check_source(
+        r#"
+class Boxed[const N: i64]:
+    pub def positive(self) -> i64:
+        assert N > 0, "positive needs N > 0"
+        N
+def main() -> ():
+    b = Boxed[0]()
+"#,
+    )
+    .unwrap();
+    let unused_turned_used = plenty::check_source(
+        r#"
+class Boxed[const N: i64]:
+    pub def positive(self) -> i64:
+        assert N > 0, "positive needs N > 0"
+        N
+def main() -> ():
+    b = Boxed[0]()
+    drop(b.positive())
+"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        unused_turned_used.contains(
+            "cannot instantiate `Boxed[0].positive`: static assertion failed: positive needs N > 0"
+        ),
+        "{unused_turned_used}"
+    );
+}
+
+#[test]
+fn data_only_and_indirect_instantiations_run_class_assertions() {
+    // Type used only in a field, binding, alias, or signature with no method ever called.
+    for usage in [
+        "type Bad = Ring[i64, 0]\ndef main() -> ():\n    pass\n",
+        "class Holder:\n    ring: Ring[i64, 0]\ndef main() -> ():\n    pass\n",
+        "enum Wrap:\n    Item(Ring[i64, 0])\ndef main() -> ():\n    pass\n",
+        "def accept(r: &Ring[i64, 0]) -> ():\n    pass\ndef main() -> ():\n    pass\n",
+        "def main() -> ():\n    x: Option[Ring[i64, 0]] = Nothing\n",
+        "class Outer[const M: i64]:\n    ring: Ring[i64, M]\ndef main() -> ():\n    x: Option[Outer[0]] = Nothing\n",
+    ] {
+        let source = format!(
+            "class Ring[T, const N: i64]:\n    assert N > 0, \"Ring needs a positive capacity\"\n    items: array[Option[T], N]\n{usage}"
+        );
+        let error = plenty::check_source(&source).unwrap_err().to_string();
+        assert!(
+            error.contains("static assertion failed: Ring needs a positive capacity"),
+            "{usage}\n{error}"
+        );
+        assert!(
+            error.contains("note: in instantiation `Ring[i64, 0]`"),
+            "{usage}\n{error}"
+        );
+    }
+}
+
+#[test]
+fn per_instance_assertions_work_across_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("ring.plenty"),
+        r#"const MIN_CAP: i64 = 2
+pub class Ring[T, const N: i64]:
+    assert N >= MIN_CAP, "Ring needs at least two slots"
+    pub items: array[Option[T], N]
+"#,
+    )
+    .unwrap();
+    let main = dir.path().join("main.plenty");
+    std::fs::write(
+        &main,
+        "from ring import Ring\ndef main() -> ():\n    r = Ring[i64, 2](array[Option[i64], 2].filled(Nothing))\n",
+    )
+    .unwrap();
+    plenty::check_file(&main, None).unwrap();
+
+    std::fs::write(
+        &main,
+        "from ring import Ring\ndef main() -> ():\n    r: Option[Ring[i64, 1]] = Nothing\n",
+    )
+    .unwrap();
+    let error = plenty::check_file(&main, None).unwrap_err().to_string();
+    assert!(
+        error.contains("main.plenty:3:"),
+        "expected error at main.plenty use site: {error}"
+    );
+    assert!(
+        error.contains("cannot instantiate `ring.Ring[i64, 1]`: static assertion failed: Ring needs at least two slots")
+            || error.contains("cannot instantiate `Ring[i64, 1]`: static assertion failed: Ring needs at least two slots"),
+        "{error}"
+    );
+    assert!(
+        error.contains("ring.plenty:3:5: note: in instantiation"),
+        "{error}"
+    );
+}
+
+#[test]
+fn nongeneric_declaration_assertions_run_once_even_when_unused() {
+    plenty::check_source(
+        r#"
+const LIMIT: i64 = 16
+class Fixed:
+    assert LIMIT > 0
+    value: i64
+    def method(self) -> i64:
+        assert LIMIT == 16
+        self.value
+enum Kind:
+    assert LIMIT >= 16
+    A
+def helper() -> ():
+    assert LIMIT % 8 == 0, "aligned"
+    pass
+def main() -> ():
+    pass
+"#,
+    )
+    .unwrap();
+
+    for (source, expected) in [
+        (
+            "class Fixed:\n    assert False, \"bad class\"\n    x: i64\ndef main() -> ():\n    pass\n",
+            "static assertion failed: bad class",
+        ),
+        (
+            "class Fixed:\n    x: i64\n    def unused(self) -> ():\n        assert False, \"bad method\"\n        pass\ndef main() -> ():\n    pass\n",
+            "static assertion failed: bad method",
+        ),
+        (
+            "enum Kind:\n    assert False, \"bad enum\"\n    A\ndef main() -> ():\n    pass\n",
+            "static assertion failed: bad enum",
+        ),
+        (
+            "def unused() -> ():\n    assert False, \"bad fn\"\n    pass\ndef main() -> ():\n    pass\n",
+            "static assertion failed: bad fn",
+        ),
+        (
+            "def bad_cond() -> ():\n    assert 1\n    pass\ndef main() -> ():\n    pass\n",
+            "expected bool, got i64",
+        ),
+        (
+            "def bad_msg() -> ():\n    assert True, 3\n    pass\ndef main() -> ():\n    pass\n",
+            "expected str, got i64",
+        ),
+    ] {
+        let error = plenty::check_source(source).unwrap_err().to_string();
+        assert!(error.contains(expected), "{source}\n{error}");
+    }
+}
+
+#[test]
+fn assertion_operands_are_rejected_at_declaration_without_instantiation() {
+    // None of these generic declarations are instantiated in main; every bad
+    // operand must still be rejected once at declaration time.
+    for (source, expected) in [
+        (
+            "def f[const N: i64](x: i64) -> i64:\n    assert x > 0\n    x\ndef main() -> ():\n    pass\n",
+            "cannot use parameter `x`",
+        ),
+        (
+            // Parameter shadowing a module constant must still be rejected as a parameter.
+            "const x: i64 = 10\ndef f[const N: i64](x: i64) -> i64:\n    assert x > 0\n    x\ndef main() -> ():\n    pass\n",
+            "cannot use parameter `x`",
+        ),
+        (
+            "class C[const N: i64]:\n    assert self.x > 0\n    x: i64\ndef main() -> ():\n    pass\n",
+            "cannot access fields or members",
+        ),
+        (
+            "class C[const N: i64]:\n    assert x > 0\n    x: i64\ndef main() -> ():\n    pass\n",
+            "only constants and value parameters",
+        ),
+        (
+            "def helper(n: i64) -> bool:\n    n > 0\ndef f[const N: i64]() -> ():\n    assert helper(N)\n    pass\ndef main() -> ():\n    pass\n",
+            "cannot call functions",
+        ),
+        (
+            "class C[T, const N: i64]:\n    assert T.MAX > 0\n    value: T\ndef main() -> ():\n    pass\n",
+            "cannot use type parameter `T`",
+        ),
+        (
+            "def f[T: IntType, const N: T]() -> ():\n    assert T(N) > 0\n    pass\ndef main() -> ():\n    pass\n",
+            "cannot use type parameter `T`",
+        ),
+        (
+            "class C[const N: i64]:\n    x: i64\n    def m(self) -> i64:\n        assert self.x > 0\n        self.x\ndef main() -> ():\n    pass\n",
+            "cannot use parameter `self`",
+        ),
+    ] {
+        let error = plenty::check_source(source).unwrap_err().to_string();
+        assert!(error.contains(expected), "{source}\n{error}");
+    }
+}
+
+#[test]
+fn assertion_positions_and_assert_as_ordinary_name() {
+    // Late static assertions in classes and enums are rejected cleanly.
+    check_error(
+        "class C[const N: i64]:\n    x: i64\n    assert N > 0\ndef main() -> ():\n    pass\n",
+        "at the start of a class body",
+    );
+    check_error(
+        "enum E[const N: i64]:\n    A\n    assert N > 0\ndef main() -> ():\n    pass\n",
+        "at the start of an enum body",
+    );
+    check_error(
+        "class C[const N: i64]:\n    pub assert N > 0\n    x: i64\ndef main() -> ():\n    pass\n",
+        "cannot be pub",
+    );
+
+    // `assert` remains an ordinary identifier as a field, enum variant, function
+    // call, local assignment, and expression (both first and later in a body).
+    runs(
+        r#"
+def assert(x: bool) -> bool:
+    x
+
+class Flag:
+    assert: i64
+
+enum Token:
+    assert
+    Other
+
+def call_first(x: bool) -> bool:
+    assert(x)
+
+def assign_first() -> i64:
+    assert = 7
+    assert
+
+def annotated_first() -> i64:
+    assert: i64 = 9
+    assert
+
+def later_name() -> i64:
+    x = 1
+    assert = x + 2
+    assert
+
+def unary_and_parens[const N: i64]() -> i64:
+    assert (N > 0) and (-1 < N)
+    assert -1 < N
+    N
+
+def main() -> Result[(), IoError]:
+    f = Flag(3)
+    t = Token.assert
+    ok = match t:
+        case Token.assert:
+            1
+        case Token.Other:
+            0
+    print(call_first(True), assign_first(), annotated_first(), later_name(), f.assert, ok, unary_and_parens[5]())?
+    Ok(())
+"#,
+        "True 7 9 3 3 1 5\n",
+    );
+}

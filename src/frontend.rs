@@ -5974,6 +5974,10 @@ fn lower_body(
                 ));
                 return Ok(());
             }
+            if !f.asserts.is_empty() {
+                let required = generics.required.get(&symbol).map(Arc::as_ref);
+                consts::eval_assertions(&f.asserts, aliases, required)?;
+            }
             let yield_type = if generators::yields(&f.body) {
                 let Some(Ty::Generator(element)) = sig.outputs.first() else {
                     return Err(f
@@ -6425,11 +6429,45 @@ fn lower_with_std_mode(
     )?;
     aliases.entry_file = at.file;
     consts::fold(&mut functions, &aliases)?;
+    for f in &mut functions {
+        if f.type_params.is_empty() && !f.asserts.is_empty() {
+            if let Err(error) = consts::eval_assertions(&f.asserts, &aliases, None)
+                && !ide::recover(&*error)
+            {
+                return Err(error);
+            }
+            f.asserts.clear();
+        }
+    }
     modules::check_api(&public_api, &aliases, &access)?;
-    let (concrete_enums, generic_enums): (Vec<_>, Vec<_>) =
+    let (mut concrete_enums, generic_enums): (Vec<_>, Vec<_>) =
         enums.into_iter().partition(|e| e.type_params.is_empty());
-    let (concrete_classes, generic_classes): (Vec<_>, Vec<_>) =
+    let (mut concrete_classes, generic_classes): (Vec<_>, Vec<_>) =
         classes.into_iter().partition(|c| c.type_params.is_empty());
+    for e in &mut concrete_enums {
+        for m in &mut e.methods {
+            if m.type_params.is_empty() && !m.asserts.is_empty() {
+                if let Err(error) = consts::eval_assertions(&m.asserts, &aliases, None)
+                    && !ide::recover(&*error)
+                {
+                    return Err(error);
+                }
+                m.asserts.clear();
+            }
+        }
+    }
+    for c in &mut concrete_classes {
+        for m in &mut c.methods {
+            if m.type_params.is_empty() && !m.asserts.is_empty() {
+                if let Err(error) = consts::eval_assertions(&m.asserts, &aliases, None)
+                    && !ide::recover(&*error)
+                {
+                    return Err(error);
+                }
+                m.asserts.clear();
+            }
+        }
+    }
     functions.extend(enums::expand(concrete_enums, &aliases)?);
     functions.extend(classes::expand(concrete_classes, &aliases)?);
     // One entry per function: sized up front, the table is not rehashed key by

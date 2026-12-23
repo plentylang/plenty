@@ -285,6 +285,7 @@ impl Lower<'_> {
                 output: generics::type_ref(signature.outputs.first().unwrap_or(&Ty::Unit), at),
                 doc: String::new(),
                 doc_at: None,
+                asserts: Vec::new(),
                 body,
             };
             // The experiment's omitted-argument wrapper receives the
@@ -511,6 +512,7 @@ impl Lower<'_> {
             output,
             doc: String::new(),
             doc_at: None,
+            asserts: Vec::new(),
             body,
         };
         if wrapper.type_params.is_empty() {

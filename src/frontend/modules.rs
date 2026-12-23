@@ -601,12 +601,12 @@ impl Parser {
     /// `assert CONDITION` or `assert CONDITION, MESSAGE` at module scope: a
     /// getter-shaped declaration that `consts::fold` evaluates and removes.
     fn static_assert(&mut self, index: usize) -> Result<Function> {
-        let at = self.take(); // assert
-        let mut body = vec![self.expr(0)?];
-        if self.eat(",") {
-            body.push(self.expr(0)?);
+        let assertion = self.static_assert_clause()?;
+        let at = assertion.at;
+        let mut body = vec![assertion.condition];
+        if let Some(message) = assertion.message {
+            body.push(message);
         }
-        self.kind(Kind::Newline, "the end of the assertion")?;
         let output = TypeRef {
             at: at.clone(),
             name: None,
@@ -645,6 +645,7 @@ impl Parser {
             output,
             doc: String::new(),
             doc_at: None,
+            asserts: Vec::new(),
             body: values
                 .into_iter()
                 .map(|value| Stmt {
@@ -2409,6 +2410,73 @@ struct Scope {
     dimension_shadows: Arc<std::sync::Mutex<dimension_diagnostics::Shadows>>,
 }
 
+/// Rejects references to a function's parameters or captures inside its leading
+/// static assertions before name resolution can bind them to module constants.
+fn reject_assertion_bindings(
+    e: &Expr,
+    inputs: &[(String, TypeRef)],
+    captures: &[Capture],
+    scope: &Scope,
+) -> Result<()> {
+    let is_binding = |name: &str| {
+        !scope.type_param(name)
+            && (inputs.iter().any(|(n, _)| n == name) || captures.iter().any(|c| c.name == name))
+    };
+    match &e.kind {
+        Expression::Name(name) if is_binding(name) => Err(e.at.error(format!(
+            "static assertions cannot use parameter `{name}`; use only constants and value parameters"
+        ))),
+        Expression::Group(inner)
+        | Expression::Unary(_, inner)
+        | Expression::Try(inner)
+        | Expression::NamedArgument(_, inner)
+        | Expression::Member(inner, _, _) => {
+            reject_assertion_bindings(inner, inputs, captures, scope)
+        }
+        Expression::Binary(_, a, b) | Expression::Index(a, b) => {
+            reject_assertion_bindings(a, inputs, captures, scope)?;
+            reject_assertion_bindings(b, inputs, captures, scope)
+        }
+        Expression::Conditional { condition, yes, no } => {
+            reject_assertion_bindings(condition, inputs, captures, scope)?;
+            reject_assertion_bindings(yes, inputs, captures, scope)?;
+            reject_assertion_bindings(no, inputs, captures, scope)
+        }
+        Expression::Call(name, args) => {
+            if is_binding(name) {
+                return Err(e.at.error(format!(
+                    "static assertions cannot use parameter `{name}`; use only constants and value parameters"
+                )));
+            }
+            for arg in args {
+                reject_assertion_bindings(arg, inputs, captures, scope)?;
+            }
+            Ok(())
+        }
+        Expression::Method(base, _, args, _)
+        | Expression::GenericMethod(base, _, _, args, _)
+        | Expression::Invoke(base, args) => {
+            reject_assertion_bindings(base, inputs, captures, scope)?;
+            for arg in args {
+                reject_assertion_bindings(arg, inputs, captures, scope)?;
+            }
+            Ok(())
+        }
+        Expression::Tuple(items)
+        | Expression::Constructor(_, items)
+        | Expression::GenericCall(_, _, items) => {
+            for item in items {
+                reject_assertion_bindings(item, inputs, captures, scope)?;
+            }
+            Ok(())
+        }
+        Expression::Ambiguous { generic, .. } => {
+            reject_assertion_bindings(generic, inputs, captures, scope)
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Scope {
     fn dimension_shadow(&self, at: &Token) {
         if self.type_params.is_empty() || self.dimension_bindings.is_empty() {
@@ -2646,7 +2714,7 @@ impl Scope {
         }
         Ok(())
     }
-    /// Resolves a class's bounds, fields, and methods, in that order.
+    /// Resolves a class's bounds, assertions, fields, and methods, in that order.
     fn class(&self, c: &mut classes::ClassDecl) -> Result<()> {
         let mut scope = self.clone();
         scope
@@ -2654,6 +2722,12 @@ impl Scope {
             .extend(c.type_params.iter().map(|(n, _)| n.clone()));
         for bound in c.type_params.iter_mut().filter_map(|(_, b)| b.as_mut()) {
             scope.ty(bound)?;
+        }
+        for assertion in &mut c.asserts {
+            scope.expr(&mut assertion.condition, &Locals::default())?;
+            if let Some(message) = &mut assertion.message {
+                scope.expr(message, &Locals::default())?;
+            }
         }
         for (_, t) in &mut c.fields {
             scope.ty(t)?;
@@ -2705,6 +2779,14 @@ impl Scope {
         scope.ty(&mut f.output)?;
         for default in f.defaults.iter_mut().flatten() {
             scope.expr(default, &Locals::default())?;
+        }
+        for assertion in &mut f.asserts {
+            reject_assertion_bindings(&assertion.condition, &f.inputs, &f.captures, &scope)?;
+            scope.expr(&mut assertion.condition, &Locals::default())?;
+            if let Some(message) = &mut assertion.message {
+                reject_assertion_bindings(message, &f.inputs, &f.captures, &scope)?;
+                scope.expr(message, &Locals::default())?;
+            }
         }
         let mut locals = Locals::default();
         for (name, ty) in &f.inputs {
@@ -4139,6 +4221,12 @@ fn resolve(
                 .extend(e.type_params.iter().map(|(n, _)| n.clone()));
             for bound in e.type_params.iter_mut().filter_map(|(_, b)| b.as_mut()) {
                 scope.ty(bound)?;
+            }
+            for assertion in &mut e.asserts {
+                scope.expr(&mut assertion.condition, &Locals::default())?;
+                if let Some(message) = &mut assertion.message {
+                    scope.expr(message, &Locals::default())?;
+                }
             }
             if public {
                 for bound in e.type_params.iter().filter_map(|(_, b)| b.as_ref()) {

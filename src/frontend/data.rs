@@ -305,6 +305,7 @@ impl DataTypes {
                     output,
                     doc: String::new(),
                     doc_at: None,
+                    asserts: Vec::new(),
                     body: vec![Stmt {
                         at: at.clone(),
                         kind: Statement::Expr(Expr {
@@ -833,8 +834,19 @@ impl TypeAliases {
                     if actual.is_empty() {
                         return Ok((
                             match self.data.enums.get(&name) {
-                                Some(declaration) => self.resolve_enum(declaration)?,
-                                None => self.data.classes[&name].resolve(self)?,
+                                Some(declaration) => {
+                                    if !self.data.shapes_only {
+                                        consts::eval_assertions(&declaration.asserts, self, None)?;
+                                    }
+                                    self.resolve_enum(declaration)?
+                                }
+                                None => {
+                                    let declaration = &self.data.classes[&name];
+                                    if !self.data.shapes_only {
+                                        consts::eval_assertions(&declaration.asserts, self, None)?;
+                                    }
+                                    declaration.resolve(self)?
+                                }
                             },
                             None,
                         ));
@@ -843,6 +855,16 @@ impl TypeAliases {
                         let mut declaration = template.clone();
                         declaration.name = concrete_name.clone();
                         declaration.type_params.clear();
+                        for assertion in &mut declaration.asserts {
+                            generics::substitute_expr(&mut assertion.condition, &substitutions)?;
+                            if let Some(message) = &mut assertion.message {
+                                generics::substitute_expr(message, &substitutions)?;
+                            }
+                        }
+                        if !self.data.shapes_only {
+                            consts::eval_assertions(&declaration.asserts, self, Some(&required))?;
+                        }
+                        declaration.asserts.clear();
                         for (_, fields) in &mut declaration.variants {
                             for field in fields {
                                 generics::substitute(field, &substitutions)?;
@@ -862,6 +884,16 @@ impl TypeAliases {
                         let mut declaration = self.data.classes[&name].clone();
                         declaration.name = concrete_name.clone();
                         declaration.type_params.clear();
+                        for assertion in &mut declaration.asserts {
+                            generics::substitute_expr(&mut assertion.condition, &substitutions)?;
+                            if let Some(message) = &mut assertion.message {
+                                generics::substitute_expr(message, &substitutions)?;
+                            }
+                        }
+                        if !self.data.shapes_only {
+                            consts::eval_assertions(&declaration.asserts, self, Some(&required))?;
+                        }
+                        declaration.asserts.clear();
                         for (_, field) in &mut declaration.fields {
                             generics::substitute(field, &substitutions)?;
                         }
@@ -1119,6 +1151,12 @@ fn substitute_method(method: &mut Function, substitutions: &generics::Substituti
     generics::substitute(&mut method.output, substitutions)?;
     for default in method.defaults.iter_mut().flatten() {
         generics::substitute_expr(default, substitutions)?;
+    }
+    for assertion in &mut method.asserts {
+        generics::substitute_expr(&mut assertion.condition, substitutions)?;
+        if let Some(message) = &mut assertion.message {
+            generics::substitute_expr(message, substitutions)?;
+        }
     }
     generics::substitute_block(&mut method.body, substitutions)
 }

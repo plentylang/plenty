@@ -2069,3 +2069,17 @@ The lowercase `d` suffix constructs a [decimal](../design/stdlib/decimal.md)
 directly from its source digits. It preserves trailing zeros and supports
 decimal exponents, digit separators, and typed module constants. The compiler
 reports out-of-range coefficients and scales at the literal.
+
+## B83 per-instance static assertions
+
+[Per-instance static assertions](../design/language/07-generics/values.md#per-instance-static-assertions)
+accept leading `assert CONDITION` and `assert CONDITION, MESSAGE` clauses in
+class, enum, function and method bodies (after an optional docstring in
+functions and methods). Operand rules reject locals, parameters, fields, calls
+and type parameters once at declaration; generic assertions evaluate once per
+instantiation—including data-only type uses with no methods called—and report
+failures at the requiring use with a note at the assertion. Nongeneric
+declarations evaluate once at compile time. `assert` remains an ordinary name
+elsewhere in function bodies, as a field or enum variant name, and in ordinary
+calls or assignments.
+[Remaining B83 scope](../backlog.md) stays in the backlog.

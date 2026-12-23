@@ -7,6 +7,7 @@ pub(super) struct EnumDecl {
     pub(super) copy: Option<Token>,
     pub(super) name: String,
     pub(super) type_params: Vec<(String, Option<TypeRef>)>,
+    pub(super) asserts: Vec<StaticAssert>,
     pub(super) variants: Vec<(String, Vec<TypeRef>)>,
     /// `@serial.name` wire names, by index into `variants`.
     pub(super) wire_names: Vec<(usize, annotations::WireName)>,
@@ -25,6 +26,7 @@ impl EnumDecl {
             copy: self.copy.clone(),
             name: self.name.clone(),
             type_params: Vec::new(),
+            asserts: self.asserts.clone(),
             variants: self.variants.clone(),
             wire_names: self.wire_names.clone(),
             methods: self.methods.iter().map(classes::header).collect(),
@@ -49,15 +51,39 @@ impl Parser {
         self.expect(":")?;
         self.kind(Kind::Newline, "a newline after `:`")?;
         self.kind(Kind::Indent, "an indented enum declaration")?;
+        let mut asserts = Vec::new();
         let mut variants = Vec::new();
         let mut wire_names = Vec::new();
         let mut methods = Vec::new();
         let mut public_members = HashSet::default();
         let mut declared = HashSet::default();
         while !matches!(self.peek().kind, Kind::Dedent | Kind::Eof) {
+            if self.peek().is("assert")
+                && !self
+                    .token(self.pos + 1)
+                    .is_some_and(|t| t.kind == Kind::Newline)
+            {
+                if variants.is_empty() && methods.is_empty() {
+                    asserts.push(self.static_assert_clause()?);
+                    continue;
+                }
+                if !self.token(self.pos + 1).is_some_and(|t| t.is("(")) {
+                    return Err(self.peek().error(
+                        "static assertions must appear at the start of an enum body, before variants and methods",
+                    ));
+                }
+            }
             let wire = self.wire_name()?;
             self.misplaced_annotations("enum members")?;
             let public = self.eat("pub");
+            if public
+                && self.peek().is("assert")
+                && !self
+                    .token(self.pos + 1)
+                    .is_some_and(|t| t.kind == Kind::Newline || t.is("("))
+            {
+                return Err(self.peek().error("static assertions cannot be pub"));
+            }
             if let Some(wire) = wire {
                 wire_names.push((variants.len(), wire));
             }
@@ -144,6 +170,7 @@ impl Parser {
             copy: None,
             name,
             type_params,
+            asserts,
             variants,
             wire_names,
             methods,
@@ -436,6 +463,29 @@ pub(super) fn resolve_types(
                 }
             }
         }
+    }
+    for c in classes {
+        consts::validate_assertions(&c.asserts, &c.type_params, &resolved)?;
+        for m in &c.methods {
+            if !m.asserts.is_empty() {
+                let mut params = c.type_params.clone();
+                params.extend(m.type_params.iter().cloned());
+                consts::validate_assertions(&m.asserts, &params, &resolved)?;
+            }
+        }
+    }
+    for e in enums {
+        consts::validate_assertions(&e.asserts, &e.type_params, &resolved)?;
+        for m in &e.methods {
+            if !m.asserts.is_empty() {
+                let mut params = e.type_params.clone();
+                params.extend(m.type_params.iter().cloned());
+                consts::validate_assertions(&m.asserts, &params, &resolved)?;
+            }
+        }
+    }
+    for f in functions {
+        consts::validate_assertions(&f.asserts, &f.type_params, &resolved)?;
     }
     resolved.finish_types()?;
     Ok(resolved)

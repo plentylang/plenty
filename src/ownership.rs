@@ -216,6 +216,25 @@ impl Instantiation {
         ))
     }
 
+    /// A failed per-instance static assertion at the requiring use.
+    pub fn report_assertion(&self, body: &Position, failure: &str) -> Diagnostic {
+        let requested = if internal(&self.requested) {
+            &self.instance
+        } else {
+            &self.requested
+        };
+        let note = format!(
+            "{}note: in instantiation `{}`: {failure}",
+            prefix(Some(body)),
+            short(&self.instance)
+        );
+        self.at(format!(
+            "cannot instantiate `{}`: {failure}\n  {note}{}",
+            short(requested),
+            self.unused_note()
+        ))
+    }
+
     /// An attributed diagnostic at the requiring use.
     fn at(&self, message: String) -> Diagnostic {
         Diagnostic {

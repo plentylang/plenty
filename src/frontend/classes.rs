@@ -7,6 +7,7 @@ pub(super) struct ClassDecl {
     pub(super) at: Token,
     pub(super) name: String,
     pub(super) type_params: Vec<(String, Option<TypeRef>)>,
+    pub(super) asserts: Vec<StaticAssert>,
     pub(super) fields: Vec<(String, TypeRef)>,
     /// `@serial.name` wire names, by index into `fields`.
     pub(super) wire_names: Vec<(usize, annotations::WireName)>,
@@ -46,6 +47,7 @@ impl ClassDecl {
             at: self.at.clone(),
             name: self.name.clone(),
             type_params: Vec::new(),
+            asserts: self.asserts.clone(),
             fields: self.fields.clone(),
             wire_names: self.wire_names.clone(),
             methods: self.methods.iter().map(header).collect(),
@@ -93,6 +95,7 @@ pub(super) fn header(method: &Function) -> Function {
         output: method.output.clone(),
         doc: method.doc.clone(),
         doc_at: method.doc_at.clone(),
+        asserts: Vec::new(),
         body: Vec::new(),
     }
 }
@@ -105,12 +108,23 @@ impl Parser {
         self.expect(":")?;
         self.kind(Kind::Newline, "a newline after `:`")?;
         self.kind(Kind::Indent, "an indented class declaration")?;
+        let mut asserts = Vec::new();
         let mut fields = Vec::new();
         let mut wire_names = Vec::new();
         let mut methods = Vec::new();
         let mut names = HashSet::default();
         let mut public_members = HashSet::default();
+        let mut saw_member = false;
         while !matches!(self.peek().kind, Kind::Dedent | Kind::Eof) {
+            if self.peek().is("assert") && !self.token(self.pos + 1).is_some_and(|t| t.is(":")) {
+                if saw_member {
+                    return Err(self.peek().error(
+                        "static assertions must appear at the start of a class body, before fields and methods",
+                    ));
+                }
+                asserts.push(self.static_assert_clause()?);
+                continue;
+            }
             let wire = self.wire_name()?;
             let arithmetic = if self.peek().is("@")
                 && self.token(self.pos + 1).is_some_and(|t| t.is("arithmetic"))
@@ -132,6 +146,12 @@ impl Parser {
                 false
             };
             let public = self.eat("pub");
+            if public
+                && self.peek().is("assert")
+                && !self.token(self.pos + 1).is_some_and(|t| t.is(":"))
+            {
+                return Err(self.peek().error("static assertions cannot be pub"));
+            }
             if arithmetic && (wire.is_some() || !self.peek().is("def")) {
                 return Err(at.error("`@arithmetic` applies only to class methods"));
             }
@@ -181,6 +201,7 @@ impl Parser {
                     return Err(at.error("pub requires a field or method declaration"));
                 }
                 self.kind(Kind::Newline, "the end of pass")?;
+                saw_member = true;
                 continue;
             } else {
                 let field = self.name()?;
@@ -193,6 +214,7 @@ impl Parser {
                 fields.push((field.clone(), ty));
                 field
             };
+            saw_member = true;
             if !names.insert(member.clone()) {
                 return Err(at.error(format!("duplicate class member `{member}`")));
             }
@@ -208,6 +230,7 @@ impl Parser {
             at,
             name,
             type_params,
+            asserts,
             fields,
             wire_names,
             methods,
@@ -564,6 +587,7 @@ pub(super) fn expand(classes: Vec<ClassDecl>, aliases: &TypeAliases) -> Result<V
                 },
                 doc: String::new(),
                 doc_at: None,
+                asserts: Vec::new(),
                 body,
             });
         }
@@ -671,6 +695,7 @@ pub(super) fn expand(classes: Vec<ClassDecl>, aliases: &TypeAliases) -> Result<V
                 output,
                 doc: String::new(),
                 doc_at: None,
+                asserts: Vec::new(),
                 body: vec![
                     statement(
                         at,
