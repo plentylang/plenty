@@ -26,7 +26,7 @@ impl Lower<'_> {
             Fence => writeln!(s, "fence seq_cst")?,
             AtomicLoad | AtomicStore | AtomicCas | AtomicRmw => self.atomic(s, inst)?,
             Vconst | ScalarToVector | Splat | Extractlane | Insertlane | Shuffle | FvpromoteLow
-            | Fvdemote | Bitselect => self.vector(s, inst)?,
+            | UwidenLow | UwidenHigh | Fvdemote | Bitselect => self.vector(s, inst)?,
             FcvtFromSint | FcvtFromUint | Fpromote | Fdemote => {
                 let cast = match op {
                     FcvtFromSint => "sitofp",
@@ -227,13 +227,8 @@ impl Lower<'_> {
             }
             Ineg => writeln!(s, "{r} = sub {rt} 0, %{}", args[0])?,
             Bnot => writeln!(s, "{r} = xor {}, -1", a(0)?)?,
-            Ishl | Ushr | Sshr => {
+            Ishl | Ushr | Sshr | Rotl | Rotr => {
                 let bits = f.dfg.value_type(args[0]).bits();
-                let shift = match op {
-                    Ishl => "shl",
-                    Ushr => "lshr",
-                    _ => "ashr",
-                };
                 let rhs = f.dfg.value_type(args[1]).bits();
                 let count = if rhs == bits {
                     format!("%{}", args[1])
@@ -241,6 +236,23 @@ impl Lower<'_> {
                     let cast = if rhs < bits { "zext" } else { "trunc" };
                     writeln!(s, "%count{inst} = {cast} {} to {rt}", a(1)?)?;
                     format!("%count{inst}")
+                };
+                if matches!(op, Rotl | Rotr) {
+                    let kind = if op == Rotl { "fshl" } else { "fshr" };
+                    let intrinsic = format!("@llvm.{kind}.{rt}");
+                    let value = a(0)?;
+                    self.declarations
+                        .insert(format!("declare {rt} {intrinsic}({rt}, {rt}, {rt})"));
+                    writeln!(
+                        s,
+                        "{r} = call {rt} {intrinsic}({value}, {value}, {rt} {count})"
+                    )?;
+                    return Ok(());
+                }
+                let shift = match op {
+                    Ishl => "shl",
+                    Ushr => "lshr",
+                    _ => "ashr",
                 };
                 // CLIF masks the count. Overshifts produce poison in LLVM.
                 writeln!(

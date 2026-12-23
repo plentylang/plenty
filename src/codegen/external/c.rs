@@ -7,9 +7,11 @@ typedef unsigned __int128 u128;
 typedef __int128 i128;
 typedef struct { uint64_t lo, hi; } pair;
 typedef uint8_t u8x16 __attribute__((vector_size(16)));
+typedef uint16_t u16x8 __attribute__((vector_size(16)));
 typedef uint32_t u32x4 __attribute__((vector_size(16)));
 typedef uint64_t u64x2 __attribute__((vector_size(16)));
 typedef int8_t i8x16 __attribute__((vector_size(16)));
+typedef int16_t i16x8 __attribute__((vector_size(16)));
 typedef int32_t i32x4 __attribute__((vector_size(16)));
 typedef int64_t i64x2 __attribute__((vector_size(16)));
 typedef float f32x4 __attribute__((vector_size(16)));
@@ -28,6 +30,7 @@ fn ctype(t: ir::Type) -> Result<&'static str> {
         F32 => "float",
         F64 => "double",
         I8X16 => "u8x16",
+        I16X8 => "u16x8",
         I32X4 => "u32x4",
         I64X2 => "u64x2",
         F32X4 => "f32x4",
@@ -44,6 +47,7 @@ fn signed(t: ir::Type) -> Result<&'static str> {
         I64 => "int64_t",
         I128 => "i128",
         I8X16 => "i8x16",
+        I16X8 => "i16x8",
         I32X4 => "i32x4",
         I64X2 => "i64x2",
         _ => return Err(format!("unsupported signed type {t}").into()),
@@ -240,6 +244,21 @@ impl Lower<'_> {
             }
             Iconcat => format!("{a} | (({rt}){b} << {})", input(0).bits()),
             Umulhi if t == ir::types::I64 => format!("((u128){a} * {b}) >> 64"),
+            Rotl | Rotr => {
+                // Both counts must stay below the width, even for a zero rotation.
+                let mask = t.bits() - 1;
+                let lhs = if t.bits() < 32 {
+                    format!("(unsigned){a}")
+                } else {
+                    a
+                };
+                let (first, second) = if op == Rotl {
+                    ("<<", ">>")
+                } else {
+                    (">>", "<<")
+                };
+                format!("({lhs} {first} ({b} & {mask})) | ({lhs} {second} ((0u - {b}) & {mask}))")
+            }
             Ishl | Sshr | Ushr => {
                 let lhs = match op {
                     Sshr => format!("({}){a}", signed(t)?),
@@ -595,6 +614,15 @@ impl Lower<'_> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ));
+            }
+            UwidenLow | UwidenHigh => {
+                let lanes = t.lane_count();
+                let start = if op == UwidenHigh { lanes } else { 0 };
+                let values = (start..start + lanes)
+                    .map(|i| format!("{a}[{i}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Ok(format!("({rt}){{{values}}}"));
             }
             FvpromoteLow | Fvdemote => return Ok(format!("({rt}){{{a}[0], {a}[1]}}")),
             _ => {}

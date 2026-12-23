@@ -36,6 +36,26 @@ impl Lower<'_> {
             )
         };
         match op {
+            UwidenLow | UwidenHigh => {
+                let lanes = result.lane_count();
+                let start = if op == UwidenHigh { lanes } else { 0 };
+                let mask = (start..start + lanes)
+                    .map(|i| format!("i32 {i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let input = f.dfg.value_type(args[0]);
+                writeln!(
+                    s,
+                    "%half{inst} = shufflevector {}, {} poison, <{lanes} x i32> <{mask}>",
+                    a(0)?,
+                    ty(input)?
+                )?;
+                writeln!(
+                    s,
+                    "{r} = zext <{lanes} x {}> %half{inst} to {rt}",
+                    input.lane_type()
+                )?;
+            }
             Vconst => {
                 let D::UnaryConst {
                     constant_handle, ..

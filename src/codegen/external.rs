@@ -257,6 +257,7 @@ fn ty(t: ir::Type) -> Result<&'static str> {
         I64X2 => "<2 x i64>",
         F64X2 => "<2 x double>",
         I8X16 => "<16 x i8>",
+        I16X8 => "<8 x i16>",
         I32X4 => "<4 x i32>",
         F32X4 => "<4 x float>",
         F32 => "float",

@@ -150,6 +150,30 @@ def main() -> Result[(), IoError | SpawnError[()]]:
     }
 
     #[test]
+    fn rotations_and_widening_column_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("counts.p");
+        std::fs::write(
+            &file,
+            "class Sample:
+    score: u8
+
+def main() -> Result[(), AppendError[Sample] | IoError]:
+    rot = 129u8
+    print(rot.rotate_left(1), rot.rotate_right(1), rot.rotate_left(8))?
+    mut samples = clist[Sample]()
+    for score in range(201):
+        samples.append(Sample(u8(score)))?
+    matches = samples.column(Sample.score).filter(def(x: &u8) -> bool: *x > 99u8).count()
+    print(matches)?
+    Ok(())
+",
+        )
+        .unwrap();
+        assert_execution(&file, "3 192 129\n101\n");
+    }
+
+    #[test]
     fn atomic_widths_and_checked_updates_under_contention() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("atomic.p");
