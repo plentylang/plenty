@@ -3,7 +3,8 @@
 Plenty generates machine code with Cranelift by default. Two experimental
 backends compile a single file through Clang or GCC instead. Use them to compare
 generated code and run time. Builds take longer because they run an external
-compiler and bypass the [compile cache](../02-architecture/cache.md).
+compiler and bypass the [compile cache](../02-architecture/cache.md). For a worked example, see
+[Compile with LLVM or GCC](../../../tutorial/08-resources/compile-with-llvm-or-gcc.md).
 
 ## Prerequisites
 

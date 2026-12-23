@@ -198,6 +198,7 @@
         - [Read and write HTTP messages](tutorial/08-resources/30-http-messages.md)
         - [Format into a reusable writer](tutorial/08-resources/formatting.md)
         - [Format a bounded report](tutorial/08-resources/report-formatting.md)
+        - [Compile with LLVM or GCC](tutorial/08-resources/compile-with-llvm-or-gcc.md)
     - [Generic code and protocols (optional)](tutorial/09-generics/index.md)
         - [Replace duplicated functions with a type parameter](tutorial/09-generics/generic-functions.md)
         - [Infer or choose a specialization](tutorial/09-generics/inference-and-specialization.md)
