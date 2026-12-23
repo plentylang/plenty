@@ -58,7 +58,8 @@ class Owner:
 ''')
         subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
         subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Search test",
-                        "-c", "user.email=search@example.invalid", "commit", "-qm", "fixture"], check=True)
+                        "-c", "user.email=search@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], check=True)
         self.issues = self.root / "issues.db"
         with sqlite3.connect(self.issues) as db:
             db.executescript("CREATE TABLE issues(number INTEGER PRIMARY KEY, title TEXT, details TEXT);"
