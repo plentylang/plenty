@@ -20,6 +20,7 @@ Choose an optional path to suit your program.
 - [Functions as values](10-functions/index.md) for callbacks that capture, store, or consume state.
 - [Concurrency and parallelism](11-concurrency/index.md) for coordinating workers, stopping work, and bounding waits.
 - [C libraries](12-c-libraries/index.md) for foreign calls, resources, and exports. This path is independent of concurrency.
+- [Using the compiler](13-using-the-compiler/index.md) for compiling with LLVM or GCC.
 
 Detailed docs are in the [Reference](../design/index.md) which includes the
 [Standard Library](../design/stdlib/index.md), or browse

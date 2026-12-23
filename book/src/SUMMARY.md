@@ -198,7 +198,6 @@
         - [Read and write HTTP messages](tutorial/08-resources/30-http-messages.md)
         - [Format into a reusable writer](tutorial/08-resources/formatting.md)
         - [Format a bounded report](tutorial/08-resources/report-formatting.md)
-        - [Compile with LLVM or GCC](tutorial/08-resources/compile-with-llvm-or-gcc.md)
     - [Generic code and protocols (optional)](tutorial/09-generics/index.md)
         - [Replace duplicated functions with a type parameter](tutorial/09-generics/generic-functions.md)
         - [Infer or choose a specialization](tutorial/09-generics/inference-and-specialization.md)
@@ -295,6 +294,8 @@
         - [Report errors through an exported function](tutorial/12-c-libraries/export-result-contracts.md)
         - [Export owned objects](tutorial/12-c-libraries/export-owned-objects.md)
         - [Load a library at runtime](tutorial/12-c-libraries/runtime-loading.md)
+    - [Using the compiler (optional)](tutorial/13-using-the-compiler/index.md)
+        - [Compile with LLVM or GCC](tutorial/13-using-the-compiler/compile-with-llvm-or-gcc.md)
     - [Where the language goes next](tutorial/next-steps.md)
 
 # Reference

@@ -20,7 +20,7 @@ plenty --compile hello.plenty -o /tmp/hello-plenty
 The executable can run without Plenty installed, on a compatible host system.
 
 The lessons use the default Cranelift backend. On Linux x86-64 you can later
-[compile with LLVM or GCC](../08-resources/compile-with-llvm-or-gcc.md) instead.
+[compile with LLVM or GCC](../13-using-the-compiler/compile-with-llvm-or-gcc.md) instead.
 
 To ship an application directory instead:
 
