@@ -765,3 +765,39 @@ mod every_tutorial_program_and_diagnostic_matches_the_language {
         shard_15: 15,
     }
 }
+
+#[test]
+fn formatter_preserves_runnable_book_sources() {
+    fn check(path: &Path, fence: &Fence) {
+        let first = plenty::format_source(path, &fence.body)
+            .unwrap_or_else(|e| panic!("{}: {e}", fence.line));
+        assert_eq!(
+            plenty::format_source(path, &first).unwrap(),
+            first,
+            "{}",
+            fence.line
+        );
+    }
+    let fences = tutorial_fences();
+    for job in jobs(&fences) {
+        let companions = match job {
+            Job::Example {
+                source, modules, ..
+            } => {
+                if source.language != "plenty-error" {
+                    check(Path::new("example.plenty"), source);
+                }
+                modules
+            }
+            Job::Project { files, .. } => files,
+        };
+        for (path, fence) in companions {
+            if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("plenty" | "p" | "plentyi" | "pi")
+            ) {
+                check(&path, fence);
+            }
+        }
+    }
+}

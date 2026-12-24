@@ -41,6 +41,10 @@ Project commands (run inside a directory containing plenty.toml or below it):
        plenty cache (stats | clean)
        plenty lsp
 
+Source formatting (no package required):
+       plenty fmt [--check | --diff] [PATH ...]
+       plenty fmt [--stdin-filename NAME] -
+
 new / init: create a package with src/main.plenty (or src/lib.plenty with --lib)
 and initialize a Git repository unless already inside one.
 check: type-check every target and warn about .plenty/.p files under src/ that no
@@ -65,7 +69,7 @@ In a workspace root these commands act on every member.
 cache: report or empty the compile/executable cache (PLENTY_CACHE_DIR,
 default ~/.cache/plenty; PLENTY_CACHE=off disables it).
 lsp: serve the Language Server Protocol on stdin and stdout for an editor:
-diagnostics, hover, go to definition, inlay hints, completion, and a code
+diagnostics, formatting, hover, go to definition, inlay hints, completion, and a code
 action that moves a declaration to another module.
 --cpu LEVEL: x86-64 (default), x86-64-v2 or x86-64-v3; overrides [build] cpu in
 plenty.toml. Above x86-64, executables check the CPU at startup (see plentyc --help).
@@ -85,6 +89,9 @@ fn main() -> ExitCode {
     let _profile = unsafe { plenty::profile::start() };
     let mut native = std::env::args_os().skip(1);
     let first = native.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("fmt")) {
+        return plenty::format_cli::run(native.collect());
+    }
     let result = if first.as_deref() == Some(std::ffi::OsStr::new("script")) {
         plenty::script::run(native.collect())
     } else {

@@ -1222,6 +1222,12 @@ Remaining inference/value candidates stay **B16** in the [backlog](../backlog.md
 
 ## B17: Tooling and packaging
 
+[Source formatting](../design/toolchain/01-building/formatting.md) shares a
+parser-backed formatter between `plenty fmt` and whole-document LSP requests.
+Both re-lex and parse the result to check token spellings, suite structure
+and comment attachment. Directory formatting, read-only checks, unified diffs
+and standard input are available outside packages.
+
 [Release automation](../development/releasing.md#release) checks the starting commit
 against GitHub main and successful CI before invoking cargo-release. Tag pushes
 build and publish versioned assets without repeating the CI suites.

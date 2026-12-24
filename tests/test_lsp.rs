@@ -64,6 +64,7 @@ impl Client {
                 .unwrap_or(json!("utf-16"))
         );
         assert_eq!(result["capabilities"]["hoverProvider"], true);
+        assert_eq!(result["capabilities"]["documentFormattingProvider"], true);
         client.notify("initialized", json!({}));
         client
     }
@@ -3006,4 +3007,37 @@ fn block_declarations_have_local_definitions() {
             .contains(&"Number".to_owned())
     );
     client.exit();
+}
+
+#[test]
+fn formatting_uses_unsaved_text_and_negotiated_end_positions() {
+    for (encoding, width) in [("utf-8", 6), ("utf-16", 4), ("utf-32", 3)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("entry.p");
+        std::fs::write(&path, "# disk\n").unwrap();
+        let mut client = Client::start_with_encodings(dir.path(), json!([encoding]));
+        client.open(&path);
+        let method = "textDocument/formatting";
+        let params =
+            json!({"textDocument":{"uri":uri(&path)},"options":{"tabSize":8,"insertSpaces":false}});
+        assert_eq!(client.request(method, params.clone()), json!([]));
+        let input = "def f()->():\n  pass\n# 😀";
+        client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri(&path),"version":2},"contentChanges":[{"text":input}]}));
+        let edits = client.request(method, params.clone());
+        assert_eq!(
+            edits,
+            json!([{"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":width}},"newText":"def f() -> ():\n    pass\n# 😀\n"}])
+        );
+        assert_eq!(
+            client.refused(
+                method,
+                json!({"textDocument":{"uri":uri(&path),"version":1}})
+            )["code"],
+            -32801
+        );
+        client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri(&path),"version":3},"contentChanges":[{"text":"def ("}]}));
+        assert_eq!(client.refused(method, params)["code"], -32803);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "# disk\n");
+        client.exit();
+    }
 }

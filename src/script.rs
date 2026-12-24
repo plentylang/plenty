@@ -28,6 +28,7 @@ Options precede FILE; everything after FILE is passed unchanged to the program.\
   -h, --help           Show this help\n";
 
 pub(crate) struct Header {
+    pub(crate) end: usize,
     pub(crate) manifest: Option<String>,
     pub(crate) source: Option<String>,
 }
@@ -35,8 +36,14 @@ pub(crate) struct Header {
 /// Blank metadata bytes rather than deleting them: both scalar and byte source
 /// locations after the header remain unchanged, including with CRLF input.
 pub(crate) fn header(text: &str, name: &str) -> Result<Header> {
+    let mut end = if text.starts_with("#!") {
+        text.find('\n').map_or(text.len(), |i| i + 1)
+    } else {
+        0
+    };
     if !text.contains("---") {
         return Ok(Header {
+            end,
             manifest: None,
             source: None,
         });
@@ -74,6 +81,7 @@ pub(crate) fn header(text: &str, name: &str) -> Result<Header> {
                 let mut padded = "\n".repeat(text[..begin].bytes().filter(|&b| b == b'\n').count());
                 padded.push_str(&text[begin..offset]);
                 manifest = Some(padded);
+                end = offset + raw.len();
             } else {
                 return Err(format!(
                     "{name}:{}: script manifest closer without ---plenty",
@@ -138,7 +146,11 @@ pub(crate) fn header(text: &str, name: &str) -> Result<Header> {
     } else {
         None
     };
-    Ok(Header { manifest, source })
+    Ok(Header {
+        end,
+        manifest,
+        source,
+    })
 }
 
 #[derive(Default)]
