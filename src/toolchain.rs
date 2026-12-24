@@ -11,6 +11,7 @@ mod engine_install;
 pub(crate) mod gui;
 #[cfg(any(target_os = "macos", test))]
 mod macho;
+pub(crate) mod probe;
 
 use crate::target::{native_target, target_description, validate_target};
 
@@ -54,26 +55,158 @@ pub struct RuntimeArtifacts {
     pub link_args: Vec<OsString>,
 }
 
+/// Cached extracted runtime archives live under `CACHE_DIR/runtime/`, keyed by
+/// the build-time SHA-256 of the embedded archive. Keeping a bounded set avoids
+/// rewriting 10 MB into a temporary directory on every link while preventing
+/// unbounded growth across compiler rebuilds.
+pub(crate) const RUNTIME_DIRECTORY: &str = "runtime";
+const RUNTIME_RECORDS: usize = 8;
+
 /// The bundled archive is needed only if linking runs. Its bytes are already
 /// covered by the compiler identity used by the executable cache.
 pub(crate) enum RuntimeInput<'a> {
     Existing(&'a Path),
-    Bundled(&'a Path),
+    Bundled {
+        fallback: &'a Path,
+        cached: Option<PathBuf>,
+        bytes: &'static [u8],
+    },
 }
 
-impl RuntimeInput<'_> {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Existing(path) | Self::Bundled(path) => path,
+impl<'a> RuntimeInput<'a> {
+    pub(crate) fn bundled(
+        fallback: &'a Path,
+        filename: &str,
+        bytes: &'static [u8],
+        sha256: &'static str,
+        cache_dir: Option<&Path>,
+    ) -> Self {
+        let cached = cache_dir.map(|dir| dir.join(RUNTIME_DIRECTORY).join(sha256).join(filename));
+        Self::Bundled {
+            fallback,
+            cached,
+            bytes,
         }
     }
 
-    fn prepare(&self) -> std::io::Result<()> {
-        if let Self::Bundled(path) = self {
-            std::fs::write(path, crate::codegen::RUNTIME_ARCHIVE)?;
+    /// Materialize the archive if needed and return the path to pass to the
+    /// linker. Reuses an intact cached copy without touching the embedded slice
+    /// (avoiding both disk writes and paging the archive into compiler RSS).
+    fn prepare(&self) -> std::io::Result<std::borrow::Cow<'_, Path>> {
+        match self {
+            Self::Existing(path) => Ok(std::borrow::Cow::Borrowed(path)),
+            Self::Bundled {
+                fallback,
+                cached,
+                bytes,
+            } => {
+                if let Some(path) = cached {
+                    if valid_cached_runtime(path, bytes.len() as u64) {
+                        return Ok(std::borrow::Cow::Borrowed(path));
+                    }
+                    if write_cached_runtime(path, bytes).is_ok() {
+                        return Ok(std::borrow::Cow::Borrowed(path));
+                    }
+                }
+                std::fs::write(fallback, bytes)?;
+                Ok(std::borrow::Cow::Borrowed(fallback))
+            }
         }
-        Ok(())
     }
+
+    /// If linking failed against a cached runtime archive whose contents are
+    /// corrupted on disk, evict it so the next link re-extracts cleanly.
+    fn evict_if_corrupt(&self, used_path: &Path) {
+        if let Self::Bundled {
+            cached: Some(cached_path),
+            bytes,
+            ..
+        } = self
+            && used_path == cached_path
+            && std::fs::read(cached_path).is_ok_and(|disk| disk.as_slice() != *bytes)
+        {
+            let _ = std::fs::remove_file(cached_path);
+        }
+    }
+}
+
+fn valid_cached_runtime(path: &Path, expected_len: u64) -> bool {
+    use std::io::Read;
+    // Reject symlinks and truncated or non-archive files without paging in the
+    // embedded archive slice.
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() != expected_len {
+        return false;
+    }
+    let mut magic = [0u8; 8];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok()
+        && &magic == b"!<arch>\n"
+}
+
+fn write_cached_runtime(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    const STALE_TMP: Duration = Duration::from_secs(60 * 60);
+    let entry_dir = path.parent().expect("cached runtime path has hash dir");
+    let root_dir = entry_dir
+        .parent()
+        .expect("cached runtime hash dir has root");
+    std::fs::create_dir_all(entry_dir)?;
+    let name = path.file_name().unwrap().to_string_lossy();
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = entry_dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let written = (|| {
+        std::fs::write(&temporary, bytes)?;
+        std::fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        if valid_cached_runtime(path, bytes.len() as u64) {
+            return Ok(());
+        }
+    }
+    written?;
+    if let Ok(entries) = std::fs::read_dir(entry_dir) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry.file_type().is_ok_and(|ft| ft.is_file())
+                && entry_path.extension().is_some_and(|ext| ext == "tmp")
+                && entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > STALE_TMP)
+            {
+                let _ = std::fs::remove_file(&entry_path);
+            }
+        }
+    }
+    let mut records: Vec<_> = std::fs::read_dir(root_dir)?
+        .flatten()
+        .filter_map(|entry| {
+            let dir_path = entry.path();
+            if !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, dir_path))
+        })
+        .collect();
+    if records.len() > RUNTIME_RECORDS {
+        records.sort_by_key(|record| std::cmp::Reverse(record.0));
+        for (_, old) in &records[RUNTIME_RECORDS..] {
+            if old != entry_dir {
+                let _ = std::fs::remove_dir_all(old);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Extract the packaged runtime for external linking. The directory is created
@@ -138,8 +271,8 @@ pub struct CompileOptions {
     /// sources changed. Off, a build reuses only compiled functions, so it
     /// still measures the frontend and code generation.
     pub program_cache: bool,
-    /// Reuse the linked executable for a single-file compile-and-run request.
-    /// The CLI enables this; explicit build outputs still link normally.
+    /// Reuse the linked executable for unchanged compilations and single-file runs.
+    /// The CLI enables this for `--compile`, `plenty FILE`, and `plenty script`.
     pub executable_cache: bool,
     /// Print the cache's hit and miss counts after compiling.
     pub cache_stats: bool,
@@ -226,7 +359,7 @@ impl CompileOptions {
         }
     }
 
-    pub(crate) fn automatic_linker(&self) -> Option<&'static str> {
+    pub(crate) fn linker_probe(&self) -> Option<&'static probe::LinkerProbe> {
         if !cfg!(target_os = "linux")
             || !self.auto_linker
             || self.linker != Path::new("cc")
@@ -234,146 +367,13 @@ impl CompileOptions {
         {
             return None;
         }
-        static LINKER: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-        *LINKER.get_or_init(|| detect_linker(self.cache.directory().as_deref()))
+        static PROBE: std::sync::OnceLock<probe::LinkerProbe> = std::sync::OnceLock::new();
+        Some(PROBE.get_or_init(|| probe::detect_linker(self.cache.directory().as_deref())))
     }
-}
 
-/// Automatic linker candidates, in order of preference.
-const LINKERS: [&str; 2] = ["mold", "lld"];
-/// The directory below the cache directory holding probe results (issue
-/// #410), one file per toolchain state, named by its key.
-const PROBE_DIRECTORY: &str = "linker-probe";
-const PROBE_HEADER: &str = "plenty linker probe 1";
-/// Records kept, newest first. Tests with fake toolchains add records to the
-/// shared cache directory; an evicted record costs one probe.
-const PROBE_RECORDS: usize = 64;
-
-/// Choose the automatic linker, reusing a probe recorded in the cache
-/// directory `cache` by an earlier process for the same toolchain. Without a
-/// usable cache directory every process probes once.
-fn detect_linker(cache: Option<&Path>) -> Option<&'static str> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let installed: Vec<(&'static str, PathBuf)> = LINKERS
-        .into_iter()
-        .filter_map(|name| find_on_path(&path, &format!("ld.{name}")).map(|found| (name, found)))
-        .collect();
-    if installed.is_empty() {
-        return None;
+    pub(crate) fn automatic_linker(&self) -> Option<&'static str> {
+        self.linker_probe().and_then(|probe| probe.linker)
     }
-    let record = cache.and_then(|dir| {
-        let key = probe_key(
-            &path,
-            std::env::var_os("COMPILER_PATH").as_deref(),
-            &installed,
-        )?;
-        Some((dir.join(PROBE_DIRECTORY), key))
-    });
-    if let Some((directory, key)) = &record
-        && let Some(found) = read_probe(directory, key)
-    {
-        return found;
-    }
-    // A name on PATH alone is insufficient: the driver might not support
-    // -fuse-ld, or its tool search may find a broken linker.
-    let found = installed.iter().map(|(name, _)| *name).find(|name| {
-        Command::new("cc")
-            .arg(format!("-fuse-ld={name}"))
-            .args(["-Wl,--version", "-o", "/dev/null"])
-            .output()
-            .is_ok_and(|output| output.status.success())
-    });
-    if let Some((directory, key)) = &record {
-        // Failing to record the result only costs the next process a probe.
-        let _ = write_probe(directory, key, found);
-    }
-    found
-}
-
-/// What the probe's outcome depends on: the search paths, and the identity
-/// (resolved path, size, modification time) of `cc` and of each candidate
-/// linker found on `PATH`. Installing, removing or upgrading any of them
-/// changes the key. `None` when `cc` is not on `PATH`.
-fn probe_key(
-    path: &std::ffi::OsStr,
-    compiler_path: Option<&std::ffi::OsStr>,
-    installed: &[(&str, PathBuf)],
-) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    let mut field = |bytes: &[u8]| {
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    };
-    field(PROBE_HEADER.as_bytes());
-    field(path.as_encoded_bytes());
-    field(compiler_path.unwrap_or_default().as_encoded_bytes());
-    let cc = find_on_path(path, "cc")?;
-    for (name, file) in std::iter::once(("cc", &cc)).chain(installed.iter().map(|(n, f)| (*n, f))) {
-        let resolved = std::fs::canonicalize(file).ok()?;
-        let metadata = std::fs::metadata(&resolved).ok()?;
-        let modified = metadata
-            .modified()
-            .ok()?
-            .duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .ok()?;
-        field(name.as_bytes());
-        field(file.as_os_str().as_encoded_bytes());
-        field(resolved.as_os_str().as_encoded_bytes());
-        field(&metadata.len().to_le_bytes());
-        field(&modified.as_nanos().to_le_bytes());
-    }
-    Some(crate::hash_hex::encode(&hash.finalize()))
-}
-
-/// The choice recorded for `key`: `Some(None)` records that no candidate
-/// works. `None` when nothing is recorded.
-fn read_probe(directory: &Path, key: &str) -> Option<Option<&'static str>> {
-    let text = std::fs::read_to_string(directory.join(key)).ok()?;
-    let mut lines = text.lines();
-    if lines.next()? != PROBE_HEADER {
-        return None;
-    }
-    match lines.next()? {
-        "none" => Some(None),
-        chosen => LINKERS.into_iter().find(|name| *name == chosen).map(Some),
-    }
-}
-
-/// Written to a temporary name and renamed, like cache entries, so a
-/// concurrent reader sees a whole record or none. Then the oldest records
-/// beyond [`PROBE_RECORDS`] are removed.
-fn write_probe(directory: &Path, key: &str, found: Option<&str>) -> std::io::Result<()> {
-    std::fs::create_dir_all(directory)?;
-    let temporary = directory.join(format!(".{key}.{}.tmp", std::process::id()));
-    std::fs::write(
-        &temporary,
-        format!("{PROBE_HEADER}\n{}\n", found.unwrap_or("none")),
-    )?;
-    std::fs::rename(&temporary, directory.join(key)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })?;
-    let mut records: Vec<_> = std::fs::read_dir(directory)?
-        .flatten()
-        .filter_map(|entry| {
-            let modified = entry.metadata().ok()?.modified().ok()?;
-            Some((modified, entry.path()))
-        })
-        .collect();
-    if records.len() > PROBE_RECORDS {
-        records.sort_by_key(|record| std::cmp::Reverse(record.0));
-        for (_, path) in &records[PROBE_RECORDS..] {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    Ok(())
-}
-
-/// The first executable `name` on `path`, as command lookup finds it.
-fn find_on_path(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| executable(candidate))
 }
 
 /// Driver arguments limiting the automatic linker's threads, from
@@ -393,17 +393,6 @@ fn thread_args(linker: &str, value: Option<&str>) -> Result<Option<String>, Stri
         "lld" => Some(format!("-Wl,--threads={count}")),
         _ => None,
     })
-}
-
-fn executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    path.is_file()
 }
 
 fn linker_command(options: &CompileOptions) -> Command {
@@ -440,46 +429,54 @@ pub(crate) fn link(
     let output = staged_output.as_deref().unwrap_or(output);
     let (engines, installs) =
         engine_link_args(object, options, bundle.as_ref().map(|b| b.path()), output)?;
-    let mut command = linker_command(options);
     let msvc = native_target().ends_with("-windows-msvc");
-    if let Some(linker) = options.automatic_linker() {
-        command.arg(format!("-fuse-ld={linker}"));
+    let probe = options.linker_probe();
+    let auto_linker = probe.and_then(|p| p.linker);
+    let thread_arg = if let Some(linker) = auto_linker {
         let threads = std::env::var("PLENTY_LINKER_THREADS").ok();
-        if let Some(arg) = thread_args(linker, threads.as_deref())? {
-            command.arg(arg);
+        thread_args(linker, threads.as_deref())?
+    } else {
+        None
+    };
+    // Canonical logical arguments independent of temporary paths, used as the
+    // executable-cache key before materializing the runtime archive or choosing
+    // between direct linker replay and `cc`.
+    let mut key_args: Vec<OsString> = Vec::new();
+    if let Some(linker) = auto_linker {
+        key_args.push(format!("-fuse-ld={linker}").into());
+        if let Some(arg) = &thread_arg {
+            key_args.push(arg.into());
         }
     }
-    command
-        .arg(object)
-        .arg(runtime.path())
-        .args(extra_args)
-        .args(&options.link_args)
-        .args(trailing_args)
-        .args(&engines)
-        .args(native_args.split_whitespace());
-    // Last before `-o`, so wrapper drivers still see the inputs first.
+    key_args.extend(extra_args.iter().cloned());
+    key_args.extend(options.link_args.iter().cloned());
+    key_args.extend(trailing_args.iter().cloned());
+    key_args.extend(engines.iter().cloned());
+    key_args.extend(native_args.split_whitespace().map(OsString::from));
     if msvc {
-        command.args(["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/OPT:REF"]);
-        let mut argument = OsString::from("/OUT:");
-        argument.push(output);
-        command.arg(argument);
+        key_args.extend(["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/OPT:REF"].map(OsString::from));
     } else {
         if cfg!(target_os = "macos") {
-            command.arg("-Wl,-dead_strip");
+            key_args.push("-Wl,-dead_strip".into());
         }
         if options.strip {
-            command.arg(if cfg!(target_os = "macos") {
-                "-Wl,-S,-x"
-            } else {
-                "-Wl,--strip-all"
-            });
+            key_args.push(
+                if cfg!(target_os = "macos") {
+                    "-Wl,-S,-x"
+                } else {
+                    "-Wl,--strip-all"
+                }
+                .into(),
+            );
         }
-        command.arg("-o").arg(output);
     }
-    let mut executable_cache =
-        crate::cache::Executable::new(options, &command, object, runtime.path(), &engines);
+    let mut executable_cache = if extra_args.is_empty() && trailing_args.is_empty() {
+        crate::cache::Executable::new(options, probe, &key_args, object, &engines)
+    } else {
+        None
+    };
     if let Some(cache) = &executable_cache {
-        if cache.load(output) {
+        if cache.load(output, options.temporary_output) {
             if options.timings {
                 report_timing(format_args!("linker skipped (executable cache hit)"));
             }
@@ -492,20 +489,88 @@ pub(crate) fn link(
         if options.cache_stats {
             eprintln!("executable cache: miss");
         }
-        if cache.supported() {
-            command
-                .arg("-Xlinker")
-                .arg("--dependency-file")
-                .arg("-Xlinker")
-                .arg(cache.dependencies());
-        } else {
+        if !cache.supported() {
             executable_cache = None;
         }
     }
+    let runtime_path = runtime.prepare()?;
+    let mut driver_args: Vec<OsString> = Vec::new();
+    if let Some(arg) = &thread_arg {
+        driver_args.push(arg.into());
+    }
+    driver_args.push(object.as_os_str().to_owned());
+    driver_args.push(runtime_path.as_os_str().to_owned());
+    driver_args.extend(extra_args.iter().cloned());
+    driver_args.extend(options.link_args.iter().cloned());
+    driver_args.extend(trailing_args.iter().cloned());
+    driver_args.extend(engines.iter().cloned());
+    driver_args.extend(native_args.split_whitespace().map(OsString::from));
+    if !msvc {
+        if cfg!(target_os = "macos") {
+            driver_args.push("-Wl,-dead_strip".into());
+        }
+        if options.strip {
+            driver_args.push(
+                if cfg!(target_os = "macos") {
+                    "-Wl,-S,-x"
+                } else {
+                    "-Wl,--strip-all"
+                }
+                .into(),
+            );
+        }
+        if let Some(cache) = &executable_cache {
+            driver_args.push("-Xlinker".into());
+            driver_args.push("--dependency-file".into());
+            driver_args.push("-Xlinker".into());
+            driver_args.push(cache.dependencies().as_os_str().to_owned());
+        }
+    }
+    // Prefer direct linker invocation from the cached `cc -###` template on
+    // Linux when eligible; fall back to `cc` for custom drivers, wrappers,
+    // explicit link arguments, fuzz targets, shared libraries or parse failures.
+    let direct_command = if options.fuzz.is_none()
+        && let Some(probe) = probe
+        && let (Some(linker_name), Some(template)) = (probe.linker, &probe.direct)
+    {
+        template.build_command(
+            linker_name,
+            probe.gcc_search_dirs.as_ref(),
+            output,
+            &driver_args,
+        )
+    } else {
+        None
+    };
+    let used_direct = direct_command.is_some();
+    let mut command = match direct_command {
+        Some(direct) => direct,
+        None => {
+            let mut command = linker_command(options);
+            if let Some(linker) = auto_linker {
+                command.arg(format!("-fuse-ld={linker}"));
+            }
+            command.args(&driver_args);
+            if msvc {
+                command.args(["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/OPT:REF"]);
+                let mut argument = OsString::from("/OUT:");
+                argument.push(output);
+                command.arg(argument);
+            } else {
+                command.arg("-o").arg(output);
+            }
+            command
+        }
+    };
     if options.verbose {
         eprintln!("link: {command:?}");
     }
-    runtime.prepare()?;
+    let tool_kind = if used_direct {
+        "linker"
+    } else {
+        "linker driver"
+    };
+    let tool_name = Path::new(command.get_program()).display().to_string();
     let result = {
         let _timer = options.time_phase("linker");
         command.output()
@@ -519,15 +584,12 @@ pub(crate) fn link(
         } else {
             "; select a cc-compatible driver with --linker"
         };
-        format!(
-            "failed to invoke linker driver `{}`: {error}{hint}",
-            options.linker.display()
-        )
+        format!("failed to invoke {tool_kind} `{tool_name}`: {error}{hint}")
     })?;
     if !result.status.success() {
+        runtime.evict_if_corrupt(&runtime_path);
         return Err(format!(
-            "linker driver `{}` failed ({}); command: {command:?}\n{}{}",
-            options.linker.display(),
+            "{tool_kind} `{tool_name}` failed ({}); command: {command:?}\n{}{}",
             result.status,
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
@@ -538,7 +600,7 @@ pub(crate) fn link(
     // engines consistent.
     install_engines(&installs, options)?;
     if let Some(cache) = executable_cache {
-        cache.store(output);
+        cache.store(output, &runtime_path);
     }
     if let Some(bundle) = bundle {
         distribution::validate_executable(output)?;
@@ -1052,14 +1114,14 @@ mod tests {
     fn linker_candidates_must_be_executable_files() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        assert!(!executable(temp.path()));
+        assert!(!probe::executable(temp.path()));
         let candidate = temp.path().join("ld.mold");
-        assert!(!executable(&candidate));
+        assert!(!probe::executable(&candidate));
         std::fs::write(&candidate, "fixture").unwrap();
         std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!executable(&candidate));
+        assert!(!probe::executable(&candidate));
         std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(executable(&candidate));
+        assert!(probe::executable(&candidate));
     }
 
     #[cfg(unix)]
@@ -1076,12 +1138,15 @@ mod tests {
         let (cc, mold) = (tool("cc"), tool("ld.mold"));
         let path = temp.path().as_os_str();
         let installed = [("mold", mold.clone())];
-        let key = probe_key(path, None, &installed).unwrap();
-        assert_eq!(probe_key(path, None, &installed).as_ref(), Some(&key));
+        let key = probe::probe_key(path, None, &installed).unwrap();
+        assert_eq!(
+            probe::probe_key(path, None, &installed).as_ref(),
+            Some(&key)
+        );
         // The linker is no longer found.
-        assert_ne!(probe_key(path, None, &[]).as_ref(), Some(&key));
+        assert_ne!(probe::probe_key(path, None, &[]).as_ref(), Some(&key));
         assert_ne!(
-            probe_key(path, Some("/usr/libexec/mold".as_ref()), &installed).as_ref(),
+            probe::probe_key(path, Some("/usr/libexec/mold".as_ref()), &installed).as_ref(),
             Some(&key)
         );
         // `cc` is replaced or touched.
@@ -1095,54 +1160,12 @@ mod tests {
                 .unwrap();
         };
         touch(&cc);
-        let touched = probe_key(path, None, &installed).unwrap();
+        let touched = probe::probe_key(path, None, &installed).unwrap();
         assert_ne!(touched, key);
         touch(&mold);
-        assert_ne!(probe_key(path, None, &installed).unwrap(), touched);
+        assert_ne!(probe::probe_key(path, None, &installed).unwrap(), touched);
         std::fs::remove_file(&cc).unwrap();
-        assert_eq!(probe_key(path, None, &installed), None);
-    }
-
-    #[test]
-    fn probe_records_are_reused_only_for_their_key() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("cache").join(PROBE_DIRECTORY);
-        assert_eq!(read_probe(&directory, "a"), None);
-        write_probe(&directory, "a", Some("mold")).unwrap();
-        assert_eq!(read_probe(&directory, "a"), Some(Some("mold")));
-        // A stale key misses, so the caller probes again.
-        assert_eq!(read_probe(&directory, "b"), None);
-        write_probe(&directory, "b", None).unwrap();
-        assert_eq!(read_probe(&directory, "b"), Some(None));
-        assert_eq!(read_probe(&directory, "a"), Some(Some("mold")));
-        std::fs::write(directory.join("b"), format!("{PROBE_HEADER}\nbfd\n")).unwrap();
-        assert_eq!(read_probe(&directory, "b"), None);
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn probe_records_are_bounded() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join(PROBE_DIRECTORY);
-        for i in 0..PROBE_RECORDS + 5 {
-            let key = format!("key{i}");
-            write_probe(&directory, &key, Some("lld")).unwrap();
-            // Distinct ages, in write order, whatever the clock's resolution.
-            let when = std::time::SystemTime::UNIX_EPOCH
-                + std::time::Duration::from_secs(1_000_000 + i as u64);
-            std::fs::File::options()
-                .write(true)
-                .open(directory.join(&key))
-                .unwrap()
-                .set_modified(when)
-                .unwrap();
-        }
-        assert_eq!(
-            std::fs::read_dir(&directory).unwrap().count(),
-            PROBE_RECORDS
-        );
-        assert_eq!(read_probe(&directory, "key4"), None);
-        assert_eq!(read_probe(&directory, "key5"), Some(Some("lld")));
+        assert_eq!(probe::probe_key(path, None, &installed), None);
     }
 
     #[test]

@@ -302,20 +302,44 @@ pub fn run(args: Vec<OsString>) -> Result<ExitCode> {
     if output.canonicalize().ok().as_ref() == Some(&path) {
         return Err("output must not overwrite the script source".into());
     }
-    options.build.executable_cache = !options.compile;
+    options.build.executable_cache = true;
     options.build.temporary_output = !options.compile;
     if options.compile {
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let staged = tempfile::Builder::new()
-            .prefix(".plenty-script-")
-            .suffix(std::env::consts::EXE_SUFFIX)
-            .tempfile_in(parent)?
-            .into_temp_path();
-        crate::codegen::compile_script_to_executable(&path, &graph, &staged, &options.build)?;
-        staged.persist(&output)?;
+        #[cfg(target_os = "linux")]
+        {
+            // Validate parent before compiling, and link inside the private
+            // workspace so random staging filenames do not mutate a watched
+            // working directory during executable-cache lookup/store. Linux
+            // uses ELF RUNPATH rather than sidecar engine copies beside output.
+            fs::metadata(parent)?;
+            let built = workspace
+                .path()
+                .join(format!("script{}", std::env::consts::EXE_SUFFIX));
+            crate::codegen::compile_script_to_executable(&path, &graph, &built, &options.build)?;
+            let staged = tempfile::Builder::new()
+                .prefix(".plenty-script-")
+                .suffix(std::env::consts::EXE_SUFFIX)
+                .tempfile_in(parent)?
+                .into_temp_path();
+            fs::copy(&built, &staged)?;
+            staged.persist(&output)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // macOS and Windows install reached engine sidecars beside `output`
+            // (and do not use the Linux executable cache), so link in `parent`.
+            let staged = tempfile::Builder::new()
+                .prefix(".plenty-script-")
+                .suffix(std::env::consts::EXE_SUFFIX)
+                .tempfile_in(parent)?
+                .into_temp_path();
+            crate::codegen::compile_script_to_executable(&path, &graph, &staged, &options.build)?;
+            staged.persist(&output)?;
+        }
         return Ok(ExitCode::SUCCESS);
     }
     crate::codegen::compile_script_to_executable(&path, &graph, &output, &options.build)?;

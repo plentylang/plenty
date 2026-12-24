@@ -77,9 +77,10 @@ contracts follow the [C interface rules](../../facilities/04-interop/index.md).
 Compile-and-run inherits standard streams, environment, and working directory.
 It propagates the child's exit code; Unix signal termination becomes 128 plus
 the signal number. Temporary objects and runtime files are removed on success
-and failure. On supported Linux toolchains, single-file runs also reuse a
+and failure. On supported Linux toolchains, single-file runs, `--compile`, and
+`plenty script` (both run and `--compile`) reuse a
 [cached executable](../02-architecture/cache.md#single-file-executables) by
-default, avoiding linking when its inputs match. Other runs link normally.
+default, avoiding linking when their inputs match. Other builds link normally.
 Unix scripts can use `#!/usr/bin/env plenty` as their first line and be made
 executable with `chmod +x FILE`; hashbang launches use the same caches.
 

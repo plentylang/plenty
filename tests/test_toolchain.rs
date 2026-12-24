@@ -13,6 +13,7 @@ fn default_linker_links_and_runs_without_cargos_compiler_path() {
     let output = success(
         Command::new(env!("CARGO_BIN_EXE_plenty"))
             .env_remove("COMPILER_PATH")
+            .env("PLENTY_CACHE_DIR", temp.path().join("cache"))
             .arg("--compile")
             .arg(source)
             .arg("-o")
@@ -553,9 +554,13 @@ fn sections(path: &std::path::Path) -> (Vec<String>, bool) {
 }
 
 /// Executables and shared libraries drop the symbol table and debug sections
-/// unless `--no-strip` asks to keep them (issue #500). Trap reports read the
-/// compiler's site tables, not symbols, so a stripped program still reports
-/// where it failed; shared libraries keep their dynamic exports.
+/// unless `--no-strip` asks to keep them (issue #500). The embedded Linux
+/// runtime archives strip Rust standard-library debug info and LLVM bitcode at
+/// compiler build time, so pure Plenty binaries carry no `.debug_*` sections
+/// either way; `--no-strip` keeps `.symtab` and any `.debug_*` sections from
+/// additional linked native objects. Trap reports read the compiler's site
+/// tables, not symbols, so a stripped program still reports where it failed;
+/// shared libraries keep their dynamic exports.
 #[test]
 fn outputs_are_stripped_unless_no_strip_is_given() {
     let temp = tempfile::tempdir().unwrap();
@@ -581,8 +586,13 @@ fn outputs_are_stripped_unless_no_strip_is_given() {
     ] {
         let program = build(args, if kept { "kept" } else { "stripped" });
         let (names, symbols) = sections(&program);
-        let debug = names.iter().any(|name| name.starts_with(".debug_"));
-        assert_eq!((debug, symbols), (kept, kept), "{args:?}: {names:?}");
+        assert_eq!(symbols, kept, "{args:?}: {names:?}");
+        if cfg!(target_os = "linux") {
+            assert!(
+                !names.iter().any(|name| name.starts_with(".debug_")),
+                "embedded Linux runtime must not add .debug_* sections: {args:?}: {names:?}"
+            );
+        }
         let output = Command::new(&program).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -591,14 +601,50 @@ fn outputs_are_stripped_unless_no_strip_is_given() {
             "{args:?}: {stderr}"
         );
     }
+    // Additional native objects with debug info keep `.debug_*` under `--no-strip`
+    // and lose them under default stripping.
+    #[cfg(target_os = "linux")]
+    {
+        let c_src = temp.path().join("extra.c");
+        let c_obj = temp.path().join("extra.o");
+        std::fs::write(
+            &c_src,
+            "int plenty_extra_debug_helper(void) { return 7; }\n",
+        )
+        .unwrap();
+        success(
+            Command::new("cc")
+                .args(["-c", "-g"])
+                .arg(&c_src)
+                .arg("-o")
+                .arg(&c_obj)
+                .output()
+                .unwrap(),
+        );
+        let obj_arg = c_obj.to_str().unwrap();
+        for (args, kept) in [
+            (&["--compile", "--link-arg", obj_arg][..], false),
+            (&["--compile", "--no-strip", "--link-arg", obj_arg], true),
+        ] {
+            let program = build(args, if kept { "kept-c" } else { "stripped-c" });
+            let (names, symbols) = sections(&program);
+            let debug = names.iter().any(|name| name.starts_with(".debug_"));
+            assert_eq!((debug, symbols), (kept, kept), "{args:?}: {names:?}");
+        }
+    }
     for (args, kept) in [
         (&["--shared-library"][..], false),
         (&["--shared-library", "--no-strip"], true),
     ] {
         let library = build(args, if kept { "kept.so" } else { "stripped.so" });
         let (names, symbols) = sections(&library);
-        let debug = names.iter().any(|name| name.starts_with(".debug_"));
-        assert_eq!((debug, symbols), (kept, kept), "{args:?}: {names:?}");
+        assert_eq!(symbols, kept, "{args:?}: {names:?}");
+        if cfg!(target_os = "linux") {
+            assert!(
+                !names.iter().any(|name| name.starts_with(".debug_")),
+                "embedded Linux library runtime must not add .debug_* sections: {args:?}: {names:?}"
+            );
+        }
         let exports = success(
             Command::new("nm")
                 .args(["-D", "--defined-only"])
@@ -751,4 +797,170 @@ def lists() -> Result[Cell[list[i64]], AllocError]:
         String::from_utf8_lossy(&help.stdout)
             .contains("plenty check [--tests] [--locked] [--offline] [--check-all-methods]")
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn embedded_runtime_archive_omits_debug_and_bitcode_sections() {
+    use object::{Object, ObjectSection};
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = plenty::emit_runtime(&temp.path().join("runtime")).unwrap();
+    let bytes = std::fs::read(&runtime.archive).unwrap();
+    let archive = object::read::archive::ArchiveFile::parse(bytes.as_slice()).unwrap();
+    let mut members = 0usize;
+    for member in archive.members() {
+        let member = member.unwrap();
+        let data = member.data(bytes.as_slice()).unwrap();
+        let Ok(file) = object::File::parse(data) else {
+            continue;
+        };
+        members += 1;
+        for section in file.sections() {
+            let Ok(name) = section.name() else { continue };
+            assert!(
+                !name.starts_with(".debug_")
+                    && !name.starts_with(".rela.debug_")
+                    && name != ".llvmbc"
+                    && name != ".llvmcmd",
+                "unexpected section `{name}` in {}",
+                String::from_utf8_lossy(member.name())
+            );
+        }
+    }
+    assert!(members > 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_linker_replay_produces_identical_executables_to_cc() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let find_exec = |name: &str| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|file| {
+                file.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+    };
+    let is_elf = |file: &std::path::Path| {
+        let mut magic = [0u8; 4];
+        std::fs::File::open(file)
+            .and_then(|mut f| f.read_exact(&mut magic))
+            .is_ok()
+            && magic == *b"\x7fELF"
+    };
+    let Some(cc) = find_exec("cc") else {
+        return;
+    };
+    let cc_name = cc
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        .unwrap_or_default();
+    if !is_elf(&cc)
+        || !cc_name
+            .split('-')
+            .any(|part| part == "gcc" || part == "clang")
+    {
+        eprintln!("cc is not a native gcc/clang driver ({cc_name}); skipping direct replay test");
+        return;
+    }
+    let chosen = ["mold", "lld"].into_iter().find(|name| {
+        find_exec(&format!("ld.{name}")).is_some_and(|p| is_elf(&p))
+            && Command::new("cc")
+                .env_remove("COMPILER_PATH")
+                .env_remove("GCC_EXEC_PREFIX")
+                .env_remove("LIBRARY_PATH")
+                .arg(format!("-fuse-ld={name}"))
+                .args(["-Wl,--version", "-o", "/dev/null"])
+                .output()
+                .is_ok_and(|o| o.status.success())
+    });
+    let Some(linker) = chosen else {
+        eprintln!("neither ld.mold nor ld.lld is installed; skipping direct replay parity test");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let probe_in = temp.path().join("probe.o");
+    std::fs::write(&probe_in, []).unwrap();
+    let probe_out = Command::new("cc")
+        .env_remove("COMPILER_PATH")
+        .env_remove("GCC_EXEC_PREFIX")
+        .env_remove("LIBRARY_PATH")
+        .arg(format!("-fuse-ld={linker}"))
+        .arg("-###")
+        .arg(&probe_in)
+        .arg("-o")
+        .arg(temp.path().join("probe"))
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&probe_out.stderr).contains("Reading specs from ") {
+        eprintln!("host gcc uses custom specs; skipping direct replay parity test");
+        return;
+    }
+    let cache = temp.path().join("cache");
+    let source = temp.path().join("main.plenty");
+    std::fs::write(
+        &source,
+        "def main() -> Result[(), IoError]:\n    print(\"direct\")?\n    Ok(())\n",
+    )
+    .unwrap();
+    for (label, extra) in [("stripped", &[][..]), ("unstripped", &["--no-strip"][..])] {
+        let direct_out = temp.path().join(format!("direct-{label}"));
+        let cc_out = temp.path().join(format!("cc-{label}"));
+        let direct = success(
+            Command::new(env!("CARGO_BIN_EXE_plenty"))
+                .env_remove("COMPILER_PATH")
+                .env_remove("GCC_EXEC_PREFIX")
+                .env_remove("LIBRARY_PATH")
+                .env_remove("LD_PRELOAD")
+                .env_remove("LD_AUDIT")
+                .env_remove("PLENTY_LINKER_THREADS")
+                .env("PLENTY_CACHE_DIR", &cache)
+                .args(["--compile", "--verbose", "--no-program-cache"])
+                .args(extra)
+                .arg(&source)
+                .arg("-o")
+                .arg(&direct_out)
+                .output()
+                .unwrap(),
+        );
+        let stderr = String::from_utf8_lossy(&direct.stderr);
+        assert!(
+            stderr.contains(&format!("ld.{linker}")),
+            "expected direct ld.{linker} replay in verbose output: {stderr}"
+        );
+        success(
+            Command::new(env!("CARGO_BIN_EXE_plenty"))
+                .env_remove("COMPILER_PATH")
+                .env_remove("GCC_EXEC_PREFIX")
+                .env_remove("LIBRARY_PATH")
+                .env_remove("LD_PRELOAD")
+                .env_remove("LD_AUDIT")
+                .env_remove("PLENTY_LINKER_THREADS")
+                .env("PLENTY_CACHE", "off")
+                .args([
+                    "--compile",
+                    "--linker",
+                    "cc",
+                    "--link-arg",
+                    &format!("-fuse-ld={linker}"),
+                ])
+                .args(extra)
+                .arg(&source)
+                .arg("-o")
+                .arg(&cc_out)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(
+            std::fs::read(&direct_out).unwrap(),
+            std::fs::read(&cc_out).unwrap(),
+            "direct ld.{linker} replay differed from cc -fuse-ld={linker} ({label})"
+        );
+        let run = success(Command::new(&direct_out).output().unwrap());
+        assert_eq!(run.stdout, b"direct\n");
+    }
 }

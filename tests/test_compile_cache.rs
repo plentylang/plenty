@@ -1104,6 +1104,214 @@ fn native_mold_lld_and_gnu_linkers_still_reuse_executables() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compile_mode_reuses_executables_and_caches_extracted_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let source = root.join("hello.plenty");
+    let output = root.join("hello");
+    std::fs::write(&source, "def main() -> i32:\n    19i32\n").unwrap();
+    let compile = |extra: &[&str]| {
+        plenty()
+            .env_remove("COMPILER_PATH")
+            .env("PLENTY_CACHE_DIR", &cache)
+            .current_dir(root)
+            .args(["--compile", "--cache-stats", "--verbose"])
+            .args(extra)
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let cold = compile(&[]);
+    assert!(
+        cold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(19));
+
+    // Lever 3: the extracted runtime archive is cached once under CACHE_DIR/runtime/<sha256>/libplenty_runtime.a.
+    let runtime_entries: Vec<_> = std::fs::read_dir(cache.join("runtime"))
+        .unwrap()
+        .flatten()
+        .flat_map(|dir| {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+        })
+        .collect();
+    assert_eq!(runtime_entries.len(), 1, "{runtime_entries:?}");
+    assert_eq!(
+        runtime_entries[0].file_name().and_then(|n| n.to_str()),
+        Some("libplenty_runtime.a")
+    );
+    let runtime_mtime = runtime_entries[0].metadata().unwrap().modified().unwrap();
+
+    if host_supports_executable_cache() {
+        let cold_bytes = std::fs::read(&output).unwrap();
+        let warm = compile(&["--timings"]);
+        let stderr = String::from_utf8_lossy(&warm.stderr);
+        assert!(warm.status.success(), "{stderr}");
+        assert!(stderr.contains("executable cache: hit"), "{stderr}");
+        assert!(
+            stderr.contains("timing: linker skipped (executable cache hit)"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("link: "), "{stderr}");
+        assert_eq!(std::fs::read(&output).unwrap(), cold_bytes);
+        assert_eq!(Command::new(&output).status().unwrap().code(), Some(19));
+
+        // `--no-strip` uses a distinct key from the stripped build.
+        let unstripped = compile(&["--no-strip"]);
+        let stderr = String::from_utf8_lossy(&unstripped.stderr);
+        assert!(unstripped.status.success(), "{stderr}");
+        assert!(stderr.contains("executable cache: miss"), "{stderr}");
+        let unstripped_warm = compile(&["--no-strip"]);
+        assert!(String::from_utf8_lossy(&unstripped_warm.stderr).contains("executable cache: hit"));
+    }
+
+    // Editing the source misses the executable cache, relinks, and reuses the
+    // already-extracted runtime archive without rewriting it.
+    std::fs::write(&source, "def main() -> i32:\n    29i32\n").unwrap();
+    let edited = compile(&[]);
+    assert!(
+        edited.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(29));
+    assert_eq!(
+        runtime_entries[0].metadata().unwrap().modified().unwrap(),
+        runtime_mtime,
+        "cached runtime archive should be reused without rewriting"
+    );
+
+    // `plenty cache clean` removes cached runtime archives and stale `.tmp` files too.
+    let stale_tmp = runtime_entries[0].parent().unwrap().join(".stale.tmp");
+    std::fs::write(&stale_tmp, b"partial").unwrap();
+    let clean = plenty()
+        .args(["cache", "clean"])
+        .env("PLENTY_CACHE_DIR", &cache)
+        .output()
+        .unwrap();
+    assert!(clean.status.success());
+    assert!(!runtime_entries[0].exists());
+    assert!(!stale_tmp.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn script_compile_reuses_executables_and_replaces_running_output() {
+    use std::os::unix::fs::PermissionsExt;
+    if !host_supports_executable_cache() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let out_dir = root.join("out");
+    std::fs::create_dir(&out_dir).unwrap();
+    let script = root.join("tool.plenty");
+    let output = out_dir.join("tool");
+    std::fs::write(
+        &script,
+        "import std.time\ndef main() -> i32:\n    std.time.sleep(&std.time.milliseconds(50u32))\n    17i32\n",
+    )
+    .unwrap();
+    let build = |extra: &[&str]| {
+        plenty()
+            .env_remove("COMPILER_PATH")
+            .env("PLENTY_CACHE_DIR", &cache)
+            .current_dir(root)
+            .args(["script", "--compile", "--cache-stats"])
+            .args(extra)
+            .arg("-o")
+            .arg(&output)
+            .arg(&script)
+            .output()
+            .unwrap()
+    };
+    let cold = build(&[]);
+    assert!(
+        cold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+    let cold_mode = output.metadata().unwrap().permissions().mode() & 0o777;
+    // Start the compiled binary so its inode is actively executing (`ETXTBSY`
+    // would fail an in-place overwrite), then rebuild via an executable cache hit.
+    let mut running = Command::new(&output).spawn().unwrap();
+    let warm = build(&[]);
+    let stderr = String::from_utf8_lossy(&warm.stderr);
+    assert!(warm.status.success(), "{stderr}");
+    assert!(stderr.contains("executable cache: hit"), "{stderr}");
+    assert_eq!(
+        output.metadata().unwrap().permissions().mode() & 0o777,
+        cold_mode,
+        "cached --compile output should match normal umask-masked executable permissions"
+    );
+    assert_eq!(running.wait().unwrap().code(), Some(17));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn redirected_toolchain_env_never_poisons_linker_probe_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let fake_lib = root.join("tainted-lib");
+    std::fs::create_dir(&fake_lib).unwrap();
+    let source = root.join("hello.plenty");
+    let output = root.join("hello");
+    std::fs::write(&source, "def main() -> i32:\n    5i32\n").unwrap();
+
+    // Cold build with LIBRARY_PATH must not write tainted search paths into linker-probe/.
+    let tainted = plenty()
+        .env_remove("COMPILER_PATH")
+        .env("LIBRARY_PATH", &fake_lib)
+        .env("PLENTY_CACHE_DIR", &cache)
+        .args(["--compile"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        tainted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tainted.stderr)
+    );
+    assert!(
+        !cache.join("linker-probe").exists(),
+        "LIBRARY_PATH must not populate shared linker-probe cache"
+    );
+
+    // A subsequent clean build probes cleanly and never references fake_lib.
+    let clean = plenty()
+        .env_remove("COMPILER_PATH")
+        .env_remove("LIBRARY_PATH")
+        .env_remove("GCC_EXEC_PREFIX")
+        .env("PLENTY_CACHE_DIR", &cache)
+        .args(["--compile", "--verbose", "--no-program-cache"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&clean.stderr);
+    assert!(clean.status.success(), "{stderr}");
+    assert!(
+        !stderr.contains(&fake_lib.display().to_string()),
+        "clean build used tainted LIBRARY_PATH: {stderr}"
+    );
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(5));
+}
+
 // ---- The program cache (issue #317) ----
 
 const MAIN: &str = "import util

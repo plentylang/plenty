@@ -950,9 +950,9 @@ fn changing_inlined_callback_invalidates_cached_caller() {
     let executable = dir.path().join("program");
     let cache_off = std::env::var_os("PLENTY_CACHE").is_some_and(|mode| mode == "off");
     let compile_and_run = |label: &str, expected: &str| {
-        // Explicit compilation avoids the executable cache; disable the program
-        // cache too so a warm hit proves compiled-function reuse. Only this
-        // fixture's temporary cache is used, respecting the caller's on/off mode.
+        // Disable the program and executable caches so a warm hit proves
+        // compiled-function reuse. Only this fixture's temporary cache is used,
+        // respecting the caller's on/off mode.
         let compiled = std::process::Command::new(env!("CARGO_BIN_EXE_plenty"))
             .args([
                 "--release",

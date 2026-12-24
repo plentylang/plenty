@@ -62,6 +62,12 @@ impl Fingerprint {
     }
 }
 
+#[allow(dead_code)]
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let bytes = fs::read(path)?;
+    Ok(hash_hex::encode(&Sha256::digest(bytes)))
+}
+
 /// Native archives are rebuilt or restored by the native toolchain first. Hash
 /// their actual contents rather than guessing their SDK/header dependencies.
 pub struct ArchiveInputs<'a> {
@@ -70,6 +76,7 @@ pub struct ArchiveInputs<'a> {
     pub manifest: &'a Path,
     pub vendor: &'a Path,
     pub target_os: &'a str,
+    pub stripper: &'a str,
     pub application: bool,
     pub checked: bool,
 }
@@ -77,11 +84,12 @@ pub struct ArchiveInputs<'a> {
 impl ArchiveInputs<'_> {
     pub fn key(&self) -> io::Result<String> {
         let mut key = Fingerprint::new();
-        key.field("plenty-runtime-archive-v1");
+        key.field("plenty-runtime-archive-v2");
         key.field(self.recipe);
         key.tree(self.source)?;
         key.tree(self.manifest)?;
         key.field(self.target_os);
+        key.field(self.stripper);
         key.field([u8::from(self.application), u8::from(self.checked)]);
         let mut artifacts = fs::read_dir(self.vendor)?.collect::<Result<Vec<_>, _>>()?;
         artifacts.sort_by_key(|entry| entry.file_name());
@@ -222,6 +230,7 @@ mod tests {
             manifest: &manifest,
             vendor: &vendor,
             target_os: "linux",
+            stripper: "llvm-objcopy",
             application: true,
             checked: false,
         };
@@ -252,6 +261,9 @@ mod tests {
         inputs.recipe = "different compiler/flags/target/recipe";
         assert_ne!(original, inputs.key().unwrap());
         inputs.recipe = "toolchain/recipe";
+        inputs.stripper = "gnu-objcopy-2.47";
+        assert_ne!(original, inputs.key().unwrap());
+        inputs.stripper = "llvm-objcopy";
         fs::write(vendor.join("temporary.o"), "not linked into runtime").unwrap();
         assert_eq!(original, inputs.key().unwrap());
         fs::write(vendor.join("additional.a"), "new linked archive").unwrap();

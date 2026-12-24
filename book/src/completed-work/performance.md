@@ -1189,6 +1189,20 @@ function; split placement is issue #939.
 
 ## B19: Compiler scale and caching
 
+- Faster linking levers 1–4 shipped ([proposal](../proposals/faster-linking.md)):
+  executable caching now covers `--compile` and `plenty script --compile` and
+  reuses cached GCC search directories and deduplicated directory hashing;
+  the embedded Linux runtime archives strip `.debug_*`, `.llvmbc`, and
+  `.llvmcmd` at build time (each 18.6 → 10.4 MB, compiler binary −13.0 MB) and
+  extract once into `DIR/runtime/` per build hash (cutting hello edit-loop peak
+  RSS from 36.8 to 16.0 MB); and native Linux `cc` with `ld.mold`/`ld.lld`
+  replays `cc -###` directly to the linker with byte-identical output and `cc`
+  fallback. Paired local release medians on x86-64 Linux with mold: hello warm
+  `--compile` 41.2 → 8.4 ms (−80%), hello edit loop 41.0 → 29.9 ms (−27%),
+  hello warm single-file run 17.0 → 9.6 ms (−44%), `semantic_search` warm
+  `--compile` 45.0 → 14.0 ms (−69%), and `semantic_search` edit loop 115.7 →
+  101.0 ms (−13%).
+
 - Warm single-file executable hits skip bundled-runtime extraction (issue #699).
   The measured no-op shebang median fell from 16.35 to 6.56 ms while preserving
   source/toolchain/native-input checks. See the

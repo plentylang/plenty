@@ -509,6 +509,14 @@ fn link_object(
         return Err("test fault injection and fuzzing require a Linux host".into());
     }
     let rt_path = workspace.path().join("libplenty_runtime.a");
+    let cache_dir = options.cache.directory();
+    let runtime = crate::toolchain::RuntimeInput::bundled(
+        &rt_path,
+        "libplenty_runtime.a",
+        RUNTIME_ARCHIVE,
+        RUNTIME_ARCHIVE_SHA256,
+        cache_dir.as_deref(),
+    );
     // Fuzz and `plenty test` executables are run and debugged where they are
     // built, never shipped, so they keep their symbols.
     let unstripped;
@@ -537,7 +545,7 @@ fn link_object(
         inputs.push("-lstdc++".into());
         return crate::toolchain::link(
             obj_path,
-            crate::toolchain::RuntimeInput::Bundled(&rt_path),
+            runtime,
             RUNTIME_LINK_ARGS,
             output,
             options,
@@ -548,7 +556,7 @@ fn link_object(
     if !test_hooks {
         return crate::toolchain::link(
             obj_path,
-            crate::toolchain::RuntimeInput::Bundled(&rt_path),
+            runtime,
             RUNTIME_LINK_ARGS,
             output,
             options,
@@ -560,7 +568,7 @@ fn link_object(
     std::fs::write(&hooks, TEST_HOOKS)?;
     crate::toolchain::link(
         obj_path,
-        crate::toolchain::RuntimeInput::Bundled(&rt_path),
+        runtime,
         RUNTIME_LINK_ARGS,
         output,
         options,
@@ -712,8 +720,10 @@ const TEST_HOOK_WRAPS: &str = "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--
 
 /// Prebuilt for the compiler's target and embedded so an installed or relocated
 /// Plenty binary never needs runtime source files, Cargo, or rustc at run time.
-pub(crate) const RUNTIME_ARCHIVE: &[u8] =
+/// `static` (not `const`) guarantees a single `.rodata` copy across codegen units.
+pub(crate) static RUNTIME_ARCHIVE: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/libplenty_runtime.a"));
+pub(crate) const RUNTIME_ARCHIVE_SHA256: &str = env!("PLENTY_RUNTIME_ARCHIVE_SHA256");
 pub(crate) const RUNTIME_LINK_ARGS: &str =
     include_str!(concat!(env!("OUT_DIR"), "/runtime-link-args.txt"));
 
@@ -5441,20 +5451,33 @@ mod executable_cache_tests {
             Build::new(&options, false).for_executable(),
         )
         .unwrap();
+        let cached_runtime = cache
+            .join(crate::toolchain::RUNTIME_DIRECTORY)
+            .join(RUNTIME_ARCHIVE_SHA256)
+            .join("libplenty_runtime.a");
         link_object(&workspace, &object, &output, &options, false).unwrap();
-        assert!(runtime.is_file(), "a cold link must prepare the runtime");
+        assert!(
+            cached_runtime.is_file(),
+            "a cold link with cache enabled must populate the cached runtime"
+        );
+        assert!(
+            !runtime.exists(),
+            "cached runtime avoids temporary workspace extraction"
+        );
         if !cache.join("executable").is_dir() {
             eprintln!(
                 "ineligible toolchain: executable reuse requires native GCC and linker depfiles"
             );
             return;
         }
-        std::fs::remove_file(&runtime).unwrap();
-        // A directory at the extraction path makes any attempted archive write
-        // fail, so success proves the real cache-hit path never materializes it.
+        std::fs::remove_file(&cached_runtime).unwrap();
+        // Directories at both the cached and fallback extraction paths make any
+        // attempted archive write fail, proving a cache hit never materializes it.
+        std::fs::create_dir(&cached_runtime).unwrap();
         std::fs::create_dir(&runtime).unwrap();
         std::fs::remove_file(&output).unwrap();
         link_object(&workspace, &object, &output, &options, false).unwrap();
+        assert!(cached_runtime.is_dir());
         assert!(runtime.is_dir());
         assert_eq!(Command::new(&output).status().unwrap().code(), Some(23));
 
