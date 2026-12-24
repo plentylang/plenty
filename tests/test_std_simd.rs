@@ -439,6 +439,192 @@ fn inlined_kernels_stay_packed() {
     }
 }
 
+/// Every operation of `vector`'s mask on every pair of lane patterns, with
+/// masks from a comparison and from `Lanes`, held in locals that loops and
+/// branches replace, and kept in borrows, options, tuples, lists and classes.
+/// `scalar` functions state each expected result on the pattern's bits.
+fn mask_patterns(vector: &str, lane: &str, mask: &str, lanes: usize) -> String {
+    let each = |item: &dyn Fn(usize) -> String| (0..lanes).map(item).collect::<Vec<_>>().join(", ");
+    let bits = each(&|i| format!("bit(p, {})", 1 << i));
+    let flags = each(&|i| format!("1{lane} if bit(p, {}) else 0{lane}", 1 << i));
+    let yes = each(&|i| format!("{}{lane}", 10 + i));
+    let no = each(&|i| format!("{}{lane}", 20 + i));
+    let picked = each(&|i| {
+        format!(
+            "{0}{lane} if bit(p, {2}) else {1}{lane}",
+            10 + i,
+            20 + i,
+            1 << i
+        )
+    });
+    let patterns = 1 << lanes;
+    let full = patterns - 1;
+    format!(
+        r#"import std.simd as s
+from std.test import check
+
+def bit(p: i64, weight: i64) -> bool:
+    p & weight != 0
+
+def built(p: i64) -> s.{mask}:
+    s.{mask}.Lanes({bits})
+
+def compared(p: i64) -> s.{mask}:
+    s.{vector}.Lanes({flags}).simd_eq(s.splat_{vector}(1{lane}))
+
+def ones(p: i64) -> i64:
+    unchecked:
+        mut total = 0
+        for i in range({lanes}):
+            total += p >> i & 1
+        total
+
+class Holder:
+    mask: s.{mask}
+
+def fill(target: &mut s.{mask}, p: i64) -> ():
+    *target = compared(p)
+
+def toggled(p: i64, times: i64) -> s.{mask}:
+    mut current = compared(p)
+    for i in range(times):
+        if i % 3 == 0:
+            current = current.xor_mask(built({full}))
+        else:
+            current = current.invert()
+    current
+
+def matching(xs: &[{lane}], limit: {lane}) -> i64:
+    limits = s.splat_{vector}(limit)
+    mut total = 0
+    for i in range(s.len_{vector}(xs)):
+        total = total.wrapping_add(s.get_{vector}(xs, i).simd_lt(limits).count())
+    total
+
+def main() -> ():
+    yes = s.{vector}.Lanes({yes})
+    no = s.{vector}.Lanes({no})
+    for p in range({patterns}):
+        a = built(p)
+        c = compared(p)
+        check(a == c, "comparison").unwrap()
+        for m in [a, c].unwrap():
+            check(m.any() == (p != 0), "any").unwrap()
+            check(m.all() == (p == {full}), "all").unwrap()
+            check(m.count() == ones(p), "count").unwrap()
+            check(m.invert() == built({full} ^ p), "invert").unwrap()
+        check(c.any() == (p != 0) and c.all() == (p == {full}), "direct summaries").unwrap()
+        check(c.count() == ones(p) and a.count() == ones(p), "direct count").unwrap()
+        expected = s.{vector}.Lanes({picked})
+        check(c.select(yes, no) == expected, "select compared").unwrap()
+        check(a.select(yes, no) == expected, "select built").unwrap()
+        check(c.invert().select(no, yes) == expected, "select inverted").unwrap()
+        match c:
+            case s.{mask}.Lanes({names}):
+                check(s.{mask}.Lanes({copies}) == a, "matched lanes").unwrap()
+        kept = Some(c)
+        check(kept.unwrap().count() == ones(p), "option").unwrap()
+        pair = (c, p)
+        check(pair[0] == a, "tuple").unwrap()
+        holder = Holder(c)
+        check(holder.mask.count() == ones(p), "class").unwrap()
+        mut target = built(0)
+        check(not target.any(), "before the write").unwrap()
+        fill(&mut target, p)
+        check(target.count() == ones(p) and target == a, "mutable borrow").unwrap()
+        for times in range(5):
+            wanted = p if times % 2 == 0 else {full} ^ p
+            check(toggled(p, times) == built(wanted), "loop").unwrap()
+        for q in range({patterns}):
+            b = built(q)
+            d = compared(q)
+            check(c.and_mask(d) == built(p & q), "and").unwrap()
+            check(c.or_mask(d) == built(p | q), "or").unwrap()
+            check(c.xor_mask(d) == built(p ^ q), "xor").unwrap()
+            check(a.and_mask(d).count() == ones(p & q), "mixed and").unwrap()
+            check(c.or_mask(b).all() == (p | q == {full}), "mixed or").unwrap()
+            check(a.xor_mask(b).any() == (p != q), "mixed xor").unwrap()
+    mut xs: list[{lane}] = [].unwrap()
+    for i in range(32):
+        xs.append({lane}(i)).unwrap()
+    for limit in range(33):
+        check(matching(&xs, {lane}(limit)) == limit, "counting loop").unwrap()
+    print("ok").unwrap()
+"#,
+        names = each(&|i| format!("l{i}")),
+        copies = each(&|i| format!("l{i}")),
+    )
+}
+
+#[rstest]
+fn masks_match_scalar_lanes_for_every_pattern(
+    #[values(
+        ("i32x4", "i32", "mask32x4", 4),
+        ("u32x4", "u32", "mask32x4", 4),
+        ("f32x4", "f32", "mask32x4", 4),
+        ("f64x2", "f64", "mask64x2", 2),
+        ("f64x4", "f64", "mask64x4", 4)
+    )]
+    shape: (&str, &str, &str, usize),
+    #[values((false, "x86-64"), (true, "x86-64"), (true, "x86-64-v3"))] build: (bool, &str),
+) {
+    let (vector, lane, mask, lanes) = shape;
+    passes_at(&mask_patterns(vector, lane, mask, lanes), build.0, build.1);
+}
+
+/// Issue #1117: masks between a comparison and its use stay in registers.
+#[rstest]
+#[case("x86-64")]
+#[case("x86-64-v3")]
+#[cfg(target_arch = "x86_64")]
+fn mask_loops_have_no_calls_or_lane_storage(#[case] cpu: &str) {
+    for (vector, lane) in [
+        ("i32x4", "i32"),
+        ("f32x4", "f32"),
+        ("f64x2", "f64"),
+        ("f64x4", "f64"),
+    ] {
+        let source = format!(
+            r#"import std.simd as s
+def kernel(xs: &[{lane}], low: {lane}, high: {lane}) -> i64:
+    lows = s.splat_{vector}(low)
+    highs = s.splat_{vector}(high)
+    mut total = 0
+    for i in range(s.len_{vector}(xs)):
+        x = s.get_{vector}(xs, i)
+        inside = x.simd_ge(lows).and_mask(x.simd_lt(highs))
+        if inside.any() and not inside.all():
+            total = total.wrapping_add(inside.invert().count())
+    total
+def main() -> ():
+    xs = [1{lane}, 2{lane}, 3{lane}, 4{lane}].unwrap()
+    print(kernel(&xs, 2{lane}, 4{lane})).unwrap()
+"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("masks.plenty");
+        std::fs::write(&path, source).unwrap();
+        let out = Command::new(support::plenty_bin())
+            .env("PLENTY_CACHE", "off")
+            .args(["--release", "--cpu", cpu])
+            .args(["--dump", "asm", "--dump-filter", "kernel"])
+            .arg(&path)
+            .args(["-o", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let dump = String::from_utf8_lossy(&out.stdout);
+        assert!(dump.contains("movmskp"), "{vector}: {dump}");
+        for operation in ["and_mask", "simd_", "invert", "count", ".any", ".all"] {
+            assert!(!dump.contains(operation), "{vector} {operation}: {dump}");
+        }
+    }
+}
+
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn optimized_operations_emit_vectors_while_checked_arithmetic_stays_scalar() {

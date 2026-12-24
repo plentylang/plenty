@@ -5,16 +5,21 @@ use super::*;
 use cranelift_codegen::ir::{Inst, MemFlagsData, Value as NativeValue};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub(super) enum Shape {
     I32,
     U32,
     F32,
     F64x2,
     F64x4,
+    /// Masks hold an all-ones or zero integer per logical lane, at the lane
+    /// width of the vectors they select. Tagged storage holds `bool` lanes.
+    Mask32x4,
+    Mask64x2,
+    Mask64x4,
 }
 
 impl Shape {
-    const ALL: [Self; 5] = [Self::I32, Self::U32, Self::F32, Self::F64x2, Self::F64x4];
+    const NUMERIC: [Self; 5] = [Self::I32, Self::U32, Self::F32, Self::F64x2, Self::F64x4];
 
     fn named(name: &str) -> Option<Self> {
         Some(match name {
@@ -23,6 +28,9 @@ impl Shape {
             "f32x4" => Self::F32,
             "f64x2" => Self::F64x2,
             "f64x4" => Self::F64x4,
+            "mask32x4" => Self::Mask32x4,
+            "mask64x2" => Self::Mask64x2,
+            "mask64x4" => Self::Mask64x4,
             _ => return None,
         })
     }
@@ -33,6 +41,7 @@ impl Shape {
             Self::U32 => Ty::U32,
             Self::F32 => Ty::F32,
             Self::F64x2 | Self::F64x4 => Ty::F64,
+            Self::Mask32x4 | Self::Mask64x2 | Self::Mask64x4 => Ty::Bool,
         }
     }
 
@@ -43,6 +52,9 @@ impl Shape {
             Self::F32 => types::F32X4,
             Self::F64x4 if width == Width::Wide => types::F64X4,
             Self::F64x2 | Self::F64x4 => types::F64X2,
+            Self::Mask32x4 => types::I32X4,
+            Self::Mask64x4 if width == Width::Wide => types::I64X4,
+            Self::Mask64x2 | Self::Mask64x4 => types::I64X2,
         }
     }
 
@@ -52,22 +64,24 @@ impl Shape {
         self.lanes() / self.part(width).lane_count() as usize
     }
 
-    /// The mask part matching [`Self::part`]: an all-ones or zero integer
-    /// lane of the same width per logical lane.
-    fn mask_part(self, width: Width) -> cranelift_codegen::ir::Type {
-        self.part(width).as_int()
-    }
-
-    fn mask(self) -> &'static str {
+    /// The shape of a comparison's result; a mask's own shape.
+    fn mask(self) -> Self {
         match self {
-            Self::F64x2 => "mask64x2",
-            Self::F64x4 => "mask64x4",
-            _ => "mask32x4",
+            Self::F64x2 | Self::Mask64x2 => Self::Mask64x2,
+            Self::F64x4 | Self::Mask64x4 => Self::Mask64x4,
+            _ => Self::Mask32x4,
         }
     }
 
+    fn is_mask(self) -> bool {
+        self.mask() == self
+    }
+
     fn lanes(self) -> usize {
-        if self == Self::F64x2 { 2 } else { 4 }
+        match self {
+            Self::F64x2 | Self::Mask64x2 => 2,
+            _ => 4,
+        }
     }
 }
 
@@ -140,7 +154,15 @@ enum Action {
     Convert(Shape),
     ToTuple,
     Compare(IntCC, FloatCC),
-    Select,
+    /// `yes.selected(mask, no)`, or `mask.select(yes, no)` when `true`.
+    Select(bool),
+    Any,
+    All,
+    Count,
+    Invert,
+    And,
+    Or,
+    Xor,
     WrappingSum,
     /// `load_*(values, offset)`: a guarded packed read of a view's rows.
     Load,
@@ -219,13 +241,16 @@ impl Operation {
             Action::Half(_) => Shape::F64x2,
             Action::Concat => Shape::F64x4,
             Action::Convert(to) => to,
+            Action::Compare(..) => self.shape.mask(),
             _ => self.shape,
         }
     }
 
-    /// Whether the operation takes or returns an `f64x4`.
+    /// Whether the operation takes or returns an `f64x4` or its mask.
     fn f64x4(&self) -> bool {
-        self.shape == Shape::F64x4 || self.result() == Shape::F64x4
+        [self.shape, self.result()]
+            .iter()
+            .any(|shape| matches!(shape, Shape::F64x4 | Shape::Mask64x4))
     }
 }
 
@@ -305,6 +330,13 @@ fn shape_of(ty: &Ty) -> Option<Shape> {
     logical_type(ty, name, &shape.lane(), shape.lanes()).then_some(shape)
 }
 
+fn borrowed_shape(ty: &Ty) -> Option<Shape> {
+    match ty {
+        Ty::Ref(vector, false) => shape_of(vector),
+        _ => None,
+    }
+}
+
 /// The vector type and shape inside `Option[Vector]`.
 fn option_shape(ty: &Ty) -> Option<(Ty, Shape)> {
     let Ty::Enum(t) = ty else { return None };
@@ -345,7 +377,7 @@ impl State {
         crate::threading::walk(body, &mut |op| {
             if let Op::Split(t, 0) = op {
                 let ty = Ty::Enum(t.clone());
-                for shape in Shape::ALL {
+                for shape in Shape::NUMERIC {
                     if ty == crate::sum::tuple(vec![shape.lane(); shape.lanes()])
                         && !tuples.iter().any(|(tuple, _)| tuple == &ty)
                     {
@@ -475,7 +507,61 @@ fn borrowed(ty: &Ty, name: &str, lane: &Ty, count: usize) -> bool {
 /// Capability table for the baseline host backend, checked before emitting any
 /// vector IR. Other hosts and unoptimized builds execute the scalar module.
 pub(super) fn operation(name: &str, decl: &UserFn, optimize: bool) -> Option<Operation> {
+    if let Some(shape) = decl.mask_select {
+        return Some(Operation {
+            shape,
+            action: Action::Select(true),
+            output: decl.sig.outputs[0].clone(),
+        });
+    }
     classify(name, &decl.sig, decl.standard_library, optimize)
+}
+
+/// Marks each instance of a mask's generic `select` over a vector of this
+/// module. An instance's symbol does not name its template, so it is known by
+/// its body: `yes.selected(self, no)` and nothing else. Other types run their
+/// own `selected`.
+pub(super) fn prepare(bodies: &[(String, Arc<[Op]>)], functions: &mut HashMap<String, UserFn>) {
+    for (name, body) in bodies {
+        let shape = mask_select(&functions[name], body, functions);
+        functions.get_mut(name).unwrap().mask_select = shape;
+    }
+}
+
+fn mask_select(decl: &UserFn, body: &[Op], functions: &HashMap<String, UserFn>) -> Option<Shape> {
+    let [(_, mask), (_, yes), (_, no)] = decl.sig.inputs.as_slice() else {
+        return None;
+    };
+    let shape = borrowed_shape(yes).filter(|shape| !shape.is_mask())?;
+    if !decl.standard_library || borrowed_shape(mask) != Some(shape.mask()) || no != yes {
+        return None;
+    }
+    let mut ops = body.iter().filter(|op| {
+        !matches!(
+            op,
+            Op::Site(_)
+                | Op::CallerSite(_)
+                | Op::Access(..)
+                | Op::Loan(_)
+                | Op::UseLoan(_)
+                | Op::EndLoan(_)
+                | Op::Reborrow(_)
+                | Op::ForwardsReferences
+        )
+    });
+    let mut next = || ops.next();
+    let (
+        Some(Op::LoadLocal(1)),
+        Some(Op::LoadLocal(0)),
+        Some(Op::LoadLocal(2)),
+        Some(Op::Call(callee) | Op::TailCall(callee)),
+        None,
+    ) = (next(), next(), next(), next(), next())
+    else {
+        return None;
+    };
+    let selected = operation(callee, functions.get(callee.as_str())?, true)?;
+    (selected.shape == shape && matches!(selected.action, Action::Select(false))).then_some(shape)
 }
 
 /// [`operation`] from a declaration's parts, for passes that run before
@@ -504,6 +590,9 @@ pub(super) fn classify(
             .split_once('.')?
     };
     let shape = Shape::named(name)?;
+    if shape.is_mask() {
+        return mask_operation(shape, method, sig);
+    }
     if matches!(method, "load" | "store") {
         return transfer(name, shape, method == "store", sig);
     }
@@ -587,7 +676,7 @@ pub(super) fn classify(
             },
             FloatCC::GreaterThanOrEqual,
         ),
-        "selected" => Action::Select,
+        "selected" => Action::Select(false),
         _ => return None,
     };
     let input = &sig.inputs;
@@ -634,26 +723,51 @@ pub(super) fn classify(
             output: output.clone(),
         });
     }
-    let selected = matches!(action, Action::Select);
+    let selected = matches!(action, Action::Select(_));
     let right = if selected { 2 } else { 1 };
     if input.len() != right + 1
         || !borrowed(&input[0].1, name, &shape.lane(), shape.lanes())
         || !borrowed(&input[right].1, name, &shape.lane(), shape.lanes())
-        || (selected && !borrowed(&input[1].1, shape.mask(), &Ty::Bool, shape.lanes()))
+        || (selected && borrowed_shape(&input[1].1) != Some(shape.mask()))
     {
         return None;
     }
-    let comparison = matches!(action, Action::Compare(..));
-    if !logical_type(
-        output,
-        if comparison { shape.mask() } else { name },
-        &if comparison { Ty::Bool } else { shape.lane() },
-        shape.lanes(),
-    ) {
-        return None;
-    }
-    Some(Operation {
+    let operation = Operation {
         shape,
+        action,
+        output: output.clone(),
+    };
+    (shape_of(output) == Some(operation.result())).then_some(operation)
+}
+
+/// A mask's methods, except the generic `select`; see [`prepare`].
+fn mask_operation(mask: Shape, method: &str, sig: &FnSig) -> Option<Operation> {
+    let inputs = sig
+        .inputs
+        .iter()
+        .map(|(_, ty)| borrowed_shape(ty))
+        .collect::<Option<Vec<_>>>()?;
+    let [output] = sig.outputs.as_slice() else {
+        return None;
+    };
+    let action = match (method, inputs.as_slice()) {
+        ("any", [this]) if *this == mask && *output == Ty::Bool => Action::Any,
+        ("all", [this]) if *this == mask && *output == Ty::Bool => Action::All,
+        ("count", [this]) if *this == mask && *output == Ty::I64 => Action::Count,
+        ("invert", [this]) if *this == mask && shape_of(output) == Some(mask) => Action::Invert,
+        ("and_mask" | "or_mask" | "xor_mask", [this, other])
+            if *this == mask && *other == mask && shape_of(output) == Some(mask) =>
+        {
+            match method {
+                "and_mask" => Action::And,
+                "or_mask" => Action::Or,
+                _ => Action::Xor,
+            }
+        }
+        _ => return None,
+    };
+    Some(Operation {
+        shape: mask,
         action,
         output: output.clone(),
     })
@@ -767,7 +881,7 @@ impl Lowerer<'_, '_> {
         if self.versioned_vector(index, view, shift) {
             return None;
         }
-        let source = set.then(|| self.simd_lanes(args[0], op.shape, false));
+        let source = set.then(|| self.simd_lanes(args[0], op.shape));
         let (_, count) = self.split_view(view);
         let vectors = self.bcx.ins().ushr_imm_u(count, i64::from(shift));
         let inside = self.bcx.ins().icmp(IntCC::UnsignedLessThan, index, vectors);
@@ -832,7 +946,7 @@ impl Lowerer<'_, '_> {
     /// The packed read or write of vector `index`, whose index is in range.
     pub(super) fn lower_simd_view(&mut self, op: &Operation, args: &[NativeValue]) {
         let set = matches!(op.action, Action::Set);
-        let source = set.then(|| self.simd_lanes(args[0], op.shape, false));
+        let source = set.then(|| self.simd_lanes(args[0], op.shape));
         let [view, index] = args[usize::from(set)..] else {
             unreachable!("view access signature checked by `operation`")
         };
@@ -893,6 +1007,28 @@ impl Lowerer<'_, '_> {
             index %= halves;
         }
         self.bcx.ins().extractlane(part, index as u8)
+    }
+
+    /// Lane `lane` of a native `shape`, as tagged storage holds it.
+    fn logical_lane(&mut self, vector: Native, shape: Shape, lane: usize) -> NativeValue {
+        let lane = self.native_lane(vector, lane);
+        if shape.is_mask() {
+            self.bcx.ins().icmp_imm_s(IntCC::NotEqual, lane, 0)
+        } else {
+            lane
+        }
+    }
+
+    /// A native vector of lanes as tagged storage holds them, in lane order.
+    fn native_from_logical_lanes(&mut self, shape: Shape, lanes: &mut [NativeValue]) -> Native {
+        let part = self.simd_part(shape);
+        if shape.is_mask() {
+            for lane in lanes.iter_mut() {
+                let wide = self.bcx.ins().uextend(part.lane_type(), *lane);
+                *lane = self.bcx.ins().ineg(wide);
+            }
+        }
+        self.native_from_lanes(shape, part, lanes)
     }
 
     /// A native vector of `lanes`, in lane order.
@@ -1009,7 +1145,7 @@ impl Lowerer<'_, '_> {
             .last_inst(self.bcx.current_block().unwrap());
         let storage = self.inline_storage(ty.inline_bytes());
         for index in 0..shape.lanes() {
-            let lane = self.native_lane(vector, index);
+            let lane = self.logical_lane(vector, shape, index);
             let slot = self.bcx.ins().iadd_imm_s(storage, (index * 16) as i64);
             self.store_slot(slot, lane, &shape.lane());
         }
@@ -1033,7 +1169,7 @@ impl Lowerer<'_, '_> {
             lanes.push(self.pop_typed(shape.lane())?.0);
         }
         lanes.reverse();
-        let vector = self.native_from_lanes(shape, self.simd_part(shape), &lanes);
+        let vector = self.native_from_logical_lanes(shape, &mut lanes);
         let value = self.materialize_simd(vector, shape, ty);
         self.stack.push((value, ty.clone()));
         Ok(true)
@@ -1046,15 +1182,20 @@ impl Lowerer<'_, '_> {
             return false;
         };
         let part = self.bcx.func.dfg.value_type(vector.low);
+        let mask = fields.iter().all(|ty| *ty == Ty::Bool);
         if fields.len() != part.lane_count() as usize * vector.iter().count()
-            || fields
-                .iter()
-                .any(|ty| clif_type(ty.clone()) != part.lane_type())
+            || !mask
+                && fields
+                    .iter()
+                    .any(|ty| clif_type(ty.clone()) != part.lane_type())
         {
             return false;
         }
         for (index, ty) in fields.iter().enumerate() {
-            let lane = self.native_lane(vector, index);
+            let mut lane = self.native_lane(vector, index);
+            if mask {
+                lane = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, lane, 0);
+            }
             self.stack.push((lane, ty.clone()));
         }
         true
@@ -1087,12 +1228,12 @@ impl Lowerer<'_, '_> {
     }
 
     fn zero_simd(&mut self, shape: Shape) -> Native {
-        let zero = match shape {
-            Shape::F32 => self.bcx.ins().f32const(0.0),
-            Shape::F64x2 | Shape::F64x4 => self.bcx.ins().f64const(0.0),
-            Shape::I32 | Shape::U32 => self.bcx.ins().iconst(types::I32, 0),
-        };
         let part = self.simd_part(shape);
+        let zero = match part.lane_type() {
+            types::F32 => self.bcx.ins().f32const(0.0),
+            types::F64 => self.bcx.ins().f64const(0.0),
+            lane => self.bcx.ins().iconst(lane, 0),
+        };
         Parts::new(self.simd_parts(shape), |_| self.bcx.ins().splat(part, zero))
     }
 
@@ -1135,7 +1276,7 @@ impl Lowerer<'_, '_> {
         self.bcx.ins().brif(tag, some, &[], nothing, &[]);
         self.bcx.switch_to_block(some);
         self.bcx.seal_block(some);
-        let vector = self.gather_simd_lanes(storage, shape, false);
+        let vector = self.gather_simd_lanes(storage, shape);
         let args = vector.iter().map(BlockArg::Value).collect::<Vec<_>>();
         self.bcx.ins().jump(done, &args);
         self.bcx.switch_to_block(nothing);
@@ -1187,7 +1328,7 @@ impl Lowerer<'_, '_> {
             vector
         } else {
             let storage = self.raw_word(value);
-            self.gather_simd_lanes(storage, shape, false)
+            self.gather_simd_lanes(storage, shape)
         };
         self.define_parts(variable, vector);
         true
@@ -1211,40 +1352,26 @@ impl Lowerer<'_, '_> {
         Some(reference)
     }
 
-    fn simd_lanes(&mut self, reference: NativeValue, shape: Shape, mask: bool) -> Native {
-        if !mask && let Some(&vector) = self.portable_simd.values.get(&reference) {
+    fn simd_lanes(&mut self, reference: NativeValue, shape: Shape) -> Native {
+        if let Some(&vector) = self.portable_simd.values.get(&reference) {
             return vector;
         }
         // References may project through enclosing Option/Result payloads. The
         // payload word still addresses the same inline multi-field storage.
         let storage = self.reference_word(reference);
-        self.gather_simd_lanes(storage, shape, mask)
+        self.gather_simd_lanes(storage, shape)
     }
 
-    fn gather_simd_lanes(&mut self, storage: NativeValue, shape: Shape, mask: bool) -> Native {
-        let scalar = if mask { Ty::Bool } else { shape.lane() };
-        let vector_ty = if mask {
-            shape.mask_part(self.portable_simd.width)
-        } else {
-            self.simd_part(shape)
-        };
-        let mut lanes = Vec::with_capacity(shape.lanes());
-        for index in 0..shape.lanes() {
-            let lane = self.bcx.ins().load(
-                clif_type(scalar.clone()),
-                MemFlagsData::trusted(),
-                storage,
-                (index * 16) as i32,
-            );
-            let lane = if mask {
-                let lane = self.bcx.ins().uextend(vector_ty.lane_type(), lane);
-                self.bcx.ins().ineg(lane)
-            } else {
-                lane
-            };
-            lanes.push(lane);
-        }
-        self.native_from_lanes(shape, vector_ty, &lanes)
+    fn gather_simd_lanes(&mut self, storage: NativeValue, shape: Shape) -> Native {
+        let lane = clif_type(shape.lane());
+        let mut lanes = (0..shape.lanes())
+            .map(|index| {
+                self.bcx
+                    .ins()
+                    .load(lane, MemFlagsData::trusted(), storage, (index * 16) as i32)
+            })
+            .collect::<Vec<_>>();
+        self.native_from_logical_lanes(shape, &mut lanes)
     }
 
     /// Reads or writes all lanes as one packed vector: a scalar view holds
@@ -1255,7 +1382,7 @@ impl Lowerer<'_, '_> {
     /// `Nothing` or `False`; neither path traps.
     fn lower_simd_transfer(&mut self, op: &Operation, args: &[NativeValue]) {
         let store = matches!(op.action, Action::Store);
-        let source = store.then(|| self.simd_lanes(args[0], op.shape, false));
+        let source = store.then(|| self.simd_lanes(args[0], op.shape));
         let [view, offset] = args[usize::from(store)..] else {
             unreachable!("transfer signature checked by `operation`")
         };
@@ -1355,7 +1482,26 @@ impl Lowerer<'_, '_> {
             self.stack.push((value, op.output.clone()));
             return;
         }
-        let left = self.simd_lanes(args[0], op.shape, false);
+        if let Action::Select(mask_first) = op.action {
+            let [yes, mask] = if mask_first { [1, 0] } else { [0, 1] };
+            let yes = self.simd_lanes(args[yes], op.shape);
+            let mask = self.simd_lanes(args[mask], op.shape.mask());
+            let no = self.simd_lanes(args[2], op.shape);
+            let result = mask.zip(yes.zip(no, |yes, no| (yes, no)), |mask, (yes, no)| {
+                let ty = self.bcx.func.dfg.value_type(yes);
+                let mask = self.bcx.ins().bitcast(ty, MemFlagsData::new(), mask);
+                self.bcx.ins().bitselect(mask, yes, no)
+            });
+            let value = self.materialize_simd(result, op.shape, &op.output);
+            self.stack.push((value, op.output.clone()));
+            return;
+        }
+        let left = self.simd_lanes(args[0], op.shape);
+        if matches!(op.action, Action::Any | Action::All | Action::Count) {
+            let result = self.summarize_mask(left, op);
+            self.stack.push((result, op.output.clone()));
+            return;
+        }
         if matches!(op.action, Action::WrappingSum) {
             // Keep the existing modular lane-order fold, without materializing
             // an enum and calling its scalar body. In particular, a subsequent
@@ -1373,7 +1519,7 @@ impl Lowerer<'_, '_> {
             self.stack.push((value, op.output.clone()));
             return;
         }
-        if matches!(op.action, Action::Sqrt | Action::Half(_)) {
+        if matches!(op.action, Action::Sqrt | Action::Invert | Action::Half(_)) {
             let result = match op.action {
                 Action::Half(high) if left.high.is_none() => Parts {
                     low: self
@@ -1386,6 +1532,7 @@ impl Lowerer<'_, '_> {
                     low: left.get(usize::from(high)),
                     high: None,
                 },
+                Action::Invert => left.map(|part| self.bcx.ins().bnot(part)),
                 _ => left.map(|part| self.bcx.ins().sqrt(part)),
             };
             let value = self.materialize_simd(result, op.result(), &op.output);
@@ -1447,18 +1594,8 @@ impl Lowerer<'_, '_> {
             self.stack.push((value, op.output.clone()));
             return;
         }
-        let right = self.simd_lanes(
-            args[if matches!(op.action, Action::Select) {
-                2
-            } else {
-                1
-            }],
-            op.shape,
-            false,
-        );
+        let right = self.simd_lanes(args[1], op.shape);
         let float = op.shape.lane().is_float();
-        let mask =
-            matches!(op.action, Action::Select).then(|| self.simd_lanes(args[1], op.shape, true));
         let ins = |lowerer: &mut Self, left, right| {
             let ins = lowerer.bcx.ins();
             match op.action {
@@ -1469,57 +1606,71 @@ impl Lowerer<'_, '_> {
                 Action::Add => ins.iadd(left, right),
                 Action::Sub => ins.isub(left, right),
                 Action::Mul => ins.imul(left, right),
+                Action::And => ins.band(left, right),
+                Action::Or => ins.bor(left, right),
+                Action::Xor => ins.bxor(left, right),
                 Action::Compare(_, cc) if float => ins.fcmp(cc, left, right),
                 Action::Compare(cc, _) => ins.icmp(cc, left, right),
                 _ => unreachable!("lowered separately"),
             }
         };
-        let result = match (op.action, mask) {
-            (Action::Select, Some(mask)) => {
-                mask.zip(left.zip(right, |l, r| (l, r)), |m, (l, r)| {
-                    let ty = self.bcx.func.dfg.value_type(l);
-                    let m = self.bcx.ins().bitcast(ty, MemFlagsData::new(), m);
-                    self.bcx.ins().bitselect(m, l, r)
-                })
-            }
-            (Action::Concat, _) if self.portable_simd.width == Width::Wide => Parts {
+        let result = match op.action {
+            Action::Concat if self.portable_simd.width == Width::Wide => Parts {
                 low: self
                     .bcx
                     .ins()
                     .x86_vinsertf128(types::F64X4, left.low, right.low),
                 high: None,
             },
-            (Action::Concat, _) => Parts {
+            Action::Concat => Parts {
                 low: left.low,
                 high: Some(right.low),
             },
             _ => left.zip(right, |l, r| ins(self, l, r)),
         };
-        let comparison = matches!(op.action, Action::Compare(..));
-        if !comparison {
-            let value = self.materialize_simd(result, op.result(), &op.output);
-            self.stack.push((value, op.output.clone()));
-            return;
-        }
-        let scalar = if comparison {
-            Ty::Bool
-        } else {
-            op.shape.lane()
-        };
-        let storage = self.inline_storage(op.output.inline_bytes());
-        for index in 0..op.shape.lanes() {
-            let lane = self.native_lane(result, index);
-            let lane = if comparison {
-                self.bcx.ins().icmp_imm_s(IntCC::NotEqual, lane, 0)
-            } else {
-                lane
-            };
-            let slot = self.bcx.ins().iadd_imm_s(storage, (index * 16) as i64);
-            self.store_slot(slot, lane, &scalar);
-        }
-        // The sole variant has tag zero, and every lane slot has just been
-        // initialized using the ordinary scalar representation.
-        let value = self.bcx.ins().uextend(types::I128, storage);
+        let value = self.materialize_simd(result, op.result(), &op.output);
         self.stack.push((value, op.output.clone()));
+    }
+
+    /// `any`, `all` or `count` of a mask, from its lanes' sign bits.
+    fn summarize_mask(&mut self, mask: Native, op: &Operation) -> NativeValue {
+        let part = self.bcx.func.dfg.value_type(mask.low);
+        let mask = match wide_half(part) {
+            Some(half) => Parts::new(2, |index| {
+                self.bcx.ins().x86_vextractf128(half, mask.low, index as u8)
+            }),
+            None => mask,
+        };
+        let lanes = op.shape.lanes() / mask.iter().count();
+        if matches!(op.action, Action::Count) {
+            let mut bits = self.bcx.ins().vhigh_bits(types::I64, mask.low);
+            if let Some(high) = mask.high {
+                let high = self.bcx.ins().vhigh_bits(types::I64, high);
+                let high = self.bcx.ins().ishl_imm_u(high, lanes as i64);
+                bits = self.bcx.ins().bor(bits, high);
+            }
+            // Nibble `n` holds the number of set bits in `n`: baseline x86-64
+            // has no population count instruction.
+            let table = self.bcx.ins().iconst(types::I64, 0x4332_3221_3221_2110);
+            let shift = self.bcx.ins().ishl_imm_u(bits, 2);
+            let counts = self.bcx.ins().ushr(table, shift);
+            let count = self.bcx.ins().band_imm_u(counts, 15);
+            self.counters.nonnegative.insert(count);
+            self.counters.at_most.insert(count, op.shape.lanes() as u64);
+            return count;
+        }
+        let all = matches!(op.action, Action::All);
+        let folded = match mask.high {
+            Some(high) if all => self.bcx.ins().band(mask.low, high),
+            Some(high) => self.bcx.ins().bor(mask.low, high),
+            None => mask.low,
+        };
+        let bits = self.bcx.ins().vhigh_bits(types::I32, folded);
+        if all {
+            let every = (1i64 << lanes) - 1;
+            self.bcx.ins().icmp_imm_s(IntCC::Equal, bits, every)
+        } else {
+            self.bcx.ins().icmp_imm_s(IntCC::NotEqual, bits, 0)
+        }
     }
 }
