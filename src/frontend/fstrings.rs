@@ -768,6 +768,8 @@ impl Parser {
         }
         self.decimal_literals |= parser.decimal_literals;
         self.parallel_merge |= parser.parallel_merge;
+        // Set by an f-string nested in this field.
+        self.mentions_order |= parser.mentions_order;
         Ok(value)
     }
 

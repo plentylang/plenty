@@ -86,9 +86,16 @@ pub(crate) fn check(ops: &[Op]) -> Result<(), Box<dyn Error>> {
     // A function shared by several hooks is reported for the first of them.
     let mut seen = HashSet::default();
     for hook in hooks {
+        // Any function value a hook makes names its function in a body checked
+        // here. Only one stored in the compared values can be unknown.
+        let stored = functions[hook]
+            .sig
+            .inputs
+            .iter()
+            .any(|(_, ty)| stores_function(ty));
         let mut pending = vec![hook.to_owned()];
         while let Some(name) = pending.pop() {
-            if !seen.insert(name.clone()) {
+            if !seen.insert((name.clone(), stored)) {
                 continue;
             }
             let Some(function) = functions.get(name.as_str()) else {
@@ -96,7 +103,7 @@ pub(crate) fn check(ops: &[Op]) -> Result<(), Box<dyn Error>> {
             };
             let mut denied = None;
             crate::threading::walk(&function.body, &mut |op| {
-                denied = denied.take().or_else(|| denial(op));
+                denied = denied.take().or_else(|| denial(op, stored));
                 crate::threading::function_references(op, &mut |callee| {
                     pending.push(callee.to_owned());
                 });
@@ -122,7 +129,38 @@ pub(crate) fn is_hook(name: &str) -> bool {
     crate::record::is_method(name) && name.ends_with(".__cmp__")
 }
 
-fn denial(op: &Op) -> Option<String> {
+/// The multiplication kernels of `std.bigint`, which only compute.
+const PURE_FOREIGN: [&str; 4] = [
+    "plbi_vector_product",
+    "plbi_vector_prepared_rows",
+    "plbi_vector_prepare",
+    "plbi_vector_prepared_product",
+];
+
+/// Whether a value of `ty` can hold a function value or an erased protocol
+/// owner, whose code its type does not name.
+#[expect(
+    clippy::mutable_key_type,
+    reason = "nominal identities exclude definition cells"
+)]
+fn stores_function(ty: &Ty) -> bool {
+    let mut pending = vec![ty.clone()];
+    let mut seen = HashSet::default();
+    while let Some(ty) = pending.pop() {
+        if matches!(
+            ty,
+            Ty::Callable(_) | Ty::BoxedCallable(..) | Ty::BoxedProtocol(_)
+        ) {
+            return true;
+        }
+        if seen.insert(ty.clone()) {
+            crate::threading::contained(&ty, &mut pending);
+        }
+    }
+    false
+}
+
+fn denial(op: &Op, stored: bool) -> Option<String> {
     let why = match op {
         Op::Collection(operation) => match operation.effect() {
             Effect::Compute => return None,
@@ -135,6 +173,13 @@ fn denial(op: &Op) -> Option<String> {
             Effect::Network => "uses the network",
             Effect::ProcessGlobal | Effect::SignalDisposition => "changes process-wide state",
         },
+        Op::ForeignCall { declaration, .. }
+            if declaration
+                .symbol()
+                .is_some_and(|symbol| PURE_FOREIGN.contains(&symbol)) =>
+        {
+            return None;
+        }
         Op::ForeignCall { .. } => "calls foreign code",
         Op::Thread(_) | Op::Executor(_) => "uses threads",
         Op::Channel(_) => "uses a channel",
@@ -145,7 +190,11 @@ fn denial(op: &Op) -> Option<String> {
         | Op::TailCallIndirect(_)
         | Op::BoxedCallableCall(..)
         | Op::BoxedCallableTake(..)
-        | Op::ProtocolBoxCall(..) => "calls a function value, whose effects are unknown",
+        | Op::ProtocolBoxCall(..)
+            if stored =>
+        {
+            "calls a function value, which may be one the compared values store"
+        }
         _ => return None,
     };
     Some(why.to_owned())

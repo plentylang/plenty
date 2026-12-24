@@ -316,9 +316,13 @@ fn lend_operands(ty: &Ty, left: &mut Vec<Op>, right: &mut Vec<Op>) -> Ty {
     if ty.compare_hook().is_none() || !read(left) || !read(right) {
         return ty.clone();
     }
-    left.pop();
-    right.pop();
-    Ty::Ref(Ty::arc(ty.clone()), false)
+    let shared = Ty::Ref(Ty::arc(ty.clone()), false);
+    for ops in [left, right] {
+        ops.pop();
+        // The reference that was read may be `&mut T`.
+        ops.push(Op::Reborrow(shared.clone()));
+    }
+    shared
 }
 
 impl Lower<'_> {

@@ -505,6 +505,9 @@ class Slot:
     span: Duration
     name: str
 
+def same_columns(a: &clist[Duration], b: &clist[Duration]) -> bool:
+    a == b
+
 def main() -> Result[(), AllocError | IoError]:
     mut names = dict[Duration, str].new()?
     names.insert(seconds(1), "second")?
@@ -549,6 +552,194 @@ fn an_f_string_field_can_compare() {
                 "def main() -> Result[(), AllocError | IoError]:\n    a = 1\n    b = 2\n    print(a < b, f\"{{{field}}}\")?\n    Ok(())\n"
             ),
             "True True\n",
+        );
+    }
+}
+
+/// Every way to reach an operand, on both sides of every comparison.
+#[test]
+fn every_operand_form_compares_with_every_other() {
+    // Parameter type, operand, the value a caller holds, and how it passes it.
+    const FORMS: [(&str, &str, &str, &str); 14] = [
+        ("V", "NAME", "make(VALUE)", "NAME"),
+        ("&V", "NAME", "make(VALUE)", "&NAME"),
+        ("&mut V", "NAME", "make(VALUE)", "&mut NAME"),
+        (
+            "Holder",
+            "NAME.item",
+            "Holder(make(VALUE), [make(VALUE)]?)",
+            "NAME",
+        ),
+        (
+            "&Holder",
+            "NAME.item",
+            "Holder(make(VALUE), [make(VALUE)]?)",
+            "&NAME",
+        ),
+        (
+            "&mut Holder",
+            "NAME.item",
+            "Holder(make(VALUE), [make(VALUE)]?)",
+            "&mut NAME",
+        ),
+        ("list[V]", "NAME[0]", "[make(VALUE)]?", "NAME"),
+        ("&list[V]", "NAME[0]", "[make(VALUE)]?", "&NAME"),
+        ("&mut list[V]", "NAME[-1]", "[make(VALUE)]?", "&mut NAME"),
+        ("&[V]", "NAME[0]", "[make(VALUE)]?", "&NAME[:]"),
+        ("&mut [V]", "NAME[0]", "[make(VALUE)]?", "&mut NAME[:]"),
+        (
+            "&mut Holder",
+            "NAME.items[0]",
+            "Holder(make(VALUE), [make(VALUE)]?)",
+            "&mut NAME",
+        ),
+        ("&(V, i64)", "NAME[0]", "(make(VALUE), 0)", "&NAME"),
+        ("i64", "make(NAME)", "VALUE", "NAME"),
+    ];
+    for declaration in [
+        "class V:\n    n: i64\n    s: str\n",
+        "@copy\nclass V:\n    n: i64\n",
+        "enum V:\n    N(i64)\n    S(str)\n",
+    ] {
+        let (make, compare) = if declaration.contains("enum") {
+            (
+                "V.N(n)",
+                "        Order.Equal if self.n() == other.n() else (Order.Less if self.n() < other.n() else Order.Greater)\n\n    def n(self) -> i64:\n        match self:\n            case V.N(n):\n                *n\n            case V.S(_):\n                0\n",
+            )
+        } else if declaration.contains("str") {
+            ("V(n, \"\")", "        self.n.compare(&other.n)\n")
+        } else {
+            ("V(n)", "        self.n.compare(&other.n)\n")
+        };
+        let mut source = format!(
+            "{declaration}\n    def __cmp__(self, other: &V) -> Order:\n{compare}\nclass Holder:\n    item: V\n    items: list[V]\n\ndef make(n: i64) -> V:\n    {make}\n\n"
+        );
+        let mut calls = String::new();
+        for (i, (left, a, held_a, pass_a)) in FORMS.iter().enumerate() {
+            for (j, (right, b, held_b, pass_b)) in FORMS.iter().enumerate() {
+                let (a, b) = (a.replace("NAME", "a"), b.replace("NAME", "b"));
+                let (pass_a, pass_b) = (pass_a.replace("NAME", "a"), pass_b.replace("NAME", "b"));
+                let (held_a, held_b) = (held_a.replace("VALUE", "1"), held_b.replace("VALUE", "2"));
+                source += &format!(
+                    "def f{i}_{j}(a: {left}, b: {right}) -> bool:\n    {a} < {b} and {a} <= {b} and {a} != {b} and not ({a} > {b}) and not ({a} >= {b}) and not ({a} == {b}) and {a}.compare(&{b}) == Order.Less\n\ndef run{i}_{j}() -> Result[bool, AllocError]:\n    mut a = {held_a}\n    mut b = {held_b}\n    Ok(f{i}_{j}({pass_a}, {pass_b}))\n\n"
+                );
+                calls +=
+                    &format!("    if not run{i}_{j}()?:\n        print(\"wrong: {i} {j}\")?\n");
+            }
+        }
+        source += &format!(
+            "def main() -> Result[(), AllocError | IoError]:\n{calls}    print(\"done\")?\n    Ok(())\n"
+        );
+        assert_stdout(&source, "done\n");
+    }
+}
+
+/// The nested field is this module's only use of the prelude's `Order`.
+#[test]
+fn a_nested_f_string_field_can_compare() {
+    assert_stdout(
+        r#"
+def main() -> Result[(), AllocError | IoError]:
+    a = 1
+    b = 2
+    print(f"{f'{a.compare(&b) == Order.Less}'?}"?)?
+    Ok(())
+"#,
+        "True\n",
+    );
+}
+
+#[test]
+fn a_hook_may_call_the_functions_it_names() {
+    assert_stdout(
+        r#"
+from std.bigint import BigInt, from_i64
+import std.decimal as decimal
+from std.decimal import Decimal
+
+def twice(f: Callable[[i64], i64], n: i64) -> i64:
+    f(f(n))
+
+def same(n: i64) -> i64:
+    n
+
+class Text:
+    n: i64
+
+    def key(self) -> Result[i64, str]:
+        if self.n < 0:
+            return Err("negative")
+        Ok(self.n)
+
+    def __cmp__(self, other: &Text) -> Order:
+        a = f"{self.n}".unwrap()
+        b = f"{other.n}".unwrap()
+        c = twice(same, self.n)
+        d = twice(def(n: i64) -> i64: n, other.n)
+        e = self.key().map_error(def(e: str) -> i64: 0).unwrap_or(0)
+        a.compare(&b).then(c.compare(&d)).then(e.compare(&c))
+
+class Ratio:
+    p: BigInt
+    q: BigInt
+
+    def __cmp__(self, other: &Ratio) -> Order:
+        a = (&self.p * &other.q).unwrap()
+        b = (&other.p * &self.q).unwrap()
+        a.cmp(&b).compare(&0)
+
+class Line:
+    price: Decimal
+    name: str
+
+    def __cmp__(self, other: &Line) -> Order:
+        self.price.compare(&other.price).then(self.name.compare(&other.name))
+
+def main() -> Result[(), AllocError | IoError]:
+    print(Text(10) < Text(9), Text(9) == Text(9))?
+    third = Ratio(from_i64(1), from_i64(3))
+    print(third < Ratio(from_i64(1), from_i64(2)), third == Ratio(from_i64(2), from_i64(6)))?
+    one = Line(decimal.from_int(1), "b")
+    print(one < Line(decimal.from_int(2), "a"), one > Line(decimal.from_int(1), "a"))?
+    print(one.price.compare(&one.price) == Order.Equal, one.price.compare(&one.price) == decimal.Order.Equal)?
+    Ok(())
+"#,
+        "True True\nTrue True\nTrue True\nTrue True\n",
+    );
+}
+
+#[test]
+fn a_hook_cannot_reach_effects_through_a_function_value() {
+    let shout = "def shout(n: i64) -> i64:\n    print(n).unwrap()\n    n\ndef apply(f: Callable[[i64], i64], n: i64) -> i64:\n    f(n)\n";
+    for (declarations, field, body) in [
+        ("", "v: i64", "_ = apply(shout, self.v)"),
+        (
+            "",
+            "v: i64",
+            "_ = apply(def(n: i64) -> i64: shout(n), self.v)",
+        ),
+        (
+            "def pick() -> Callable[[i64], i64]:\n    shout\n",
+            "v: i64",
+            "f = pick()\n        _ = f(self.v)",
+        ),
+        ("", "v: Callable[[i64], i64]", "_ = (self.v)(1)"),
+        (
+            "protocol Speaker:\n    def speak(self) -> i64:\n        pass\nclass Loud:\n    n: i64\n    def speak(self) -> i64:\n        shout(self.n)\n",
+            "v: Box[Speaker]",
+            "_ = self.v.speak()",
+        ),
+        (
+            "class Inner:\n    f: Callable[[i64], i64]\n",
+            "v: Option[Inner]",
+            "match &self.v:\n            case Some(inner):\n                _ = apply(inner.f, 1)\n            case _:\n                ()",
+        ),
+    ] {
+        rejected(
+            &format!(
+                "{shout}{declarations}class T:\n    {field}\n    def __cmp__(self, other: &T) -> Order:\n        {body}\n        Order.Less\ndef less(a: &T, b: &T) -> bool:\n    a < b\nprint(1).unwrap()"
+            ),
+            "`T.__cmp__` must only compute",
         );
     }
 }

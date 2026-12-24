@@ -710,13 +710,20 @@ impl Ty {
         )
     }
 
+    /// Whether this type's own `__cmp__` can disagree with comparing its
+    /// fields, which is what hashing and columnar equality do.
+    pub(crate) fn replaces_equality(&self) -> bool {
+        self.compare_hook().is_some()
+            && !matches!(self, Self::Class(t) if t.name.as_ref() == crate::record::DURATION_CLASS)
+    }
+
     pub fn hashable(&self) -> bool {
         if let Self::Enum(t) = self {
             // A recursive or unfinished declaration cannot establish a finite key.
             let facts = self.facts();
             return facts.complete
                 && !facts.recursive
-                && t.get().compare.is_none()
+                && !self.replaces_equality()
                 && t.get()
                     .variants
                     .iter()
@@ -728,11 +735,9 @@ impl Ty {
                 return false;
             }
             let class = t.get();
-            if class.compare.is_some() && t.name.as_ref() != crate::record::DURATION_CLASS {
-                return false;
-            }
-            return t.name.as_ref() == crate::record::DECIMAL_CLASS
-                || (!class.no_equality && class.fields.iter().all(|(_, ty)| ty.hashable()));
+            return !self.replaces_equality()
+                && (t.name.as_ref() == crate::record::DECIMAL_CLASS
+                    || (!class.no_equality && class.fields.iter().all(|(_, ty)| ty.hashable())));
         }
         self.is_int()
             || matches!(self, Self::Bool | Self::Str | Self::ByteStr)

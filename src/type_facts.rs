@@ -189,13 +189,12 @@ impl Ty {
         facts.depth = if facts.recursive { 1 } else { 1 + facts.depth };
         facts
     }
-    // A columnar list compares its rows, which must be classes with scalar fields.
-    /// Columns hold a row's fields apart, so a row's `__cmp__` has no row to
-    /// compare.
+    /// A columnar list compares its rows column by column, so a row's
+    /// `__cmp__` has no row to compare.
     fn columnar_equality_disabled(&self) -> bool {
-        matches!(self, Self::Clist(row) if matches!(
+        matches!(self, Self::Clist(row) if row.replaces_equality() || matches!(
             row.as_ref(), Self::Class(class)
-                if class.try_get().is_some_and(|c| c.no_equality || c.compare.is_some())
+                if class.try_get().is_some_and(|c| c.no_equality)
         ))
     }
     fn walk(&self) -> Facts {

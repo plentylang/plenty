@@ -152,6 +152,7 @@ fn define_type(
             break None;
         };
         if let Some(hook) = candidate.compare_hook() {
+            bytes[84] = u8::from(candidate.replaces_equality());
             // Absent only when no live body compares or constructs the type.
             break runtime.type_hooks.get(&hook).copied();
         }

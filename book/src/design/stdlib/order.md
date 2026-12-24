@@ -34,7 +34,7 @@ def main() -> Result[(), AllocError | IoError]:
 
 | Operation | Result | Contract |
 |---|---|---|
-| `a.compare(&b)` | `Order` | Defined for integers, floats, `str`, types with `__cmp__`, and tuples of those |
+| `a.compare(&b)` | `Order` | Defined for integers, floats, `str`, types with `__cmp__`, tuples of those, and [`Decimal`](decimal.md) |
 | `order.reverse()` | `Order` | Swap `Less` and `Greater` |
 | `order.then(next: Order)` | `Order` | `next` when `order` is `Equal`, otherwise `order` |
 

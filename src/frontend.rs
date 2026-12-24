@@ -2838,7 +2838,7 @@ impl Lower<'_> {
     }
     fn check_equality_opt_out(ty: &Ty, facts: crate::type_facts::Facts, at: &Token) -> Result<()> {
         if let Ty::Clist(row) = ty
-            && row.compare_hook().is_some()
+            && row.replaces_equality()
         {
             return Err(at.error(format!(
                 "`==` on {ty} compares columns, but {row} defines `__cmp__`; compare the rows in a loop"

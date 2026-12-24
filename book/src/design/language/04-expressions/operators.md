@@ -190,8 +190,9 @@ The rules for `__cmp__`:
   [`@no_equality`](../03-types/classes.md#opting-out-of-equality).
 - **It only computes.** A body that can perform I/O, read a clock or random
   numbers, or change process state is rejected, including through the functions
-  it calls. It may allocate, but it cannot fail: handle an `AllocError` inside
-  the body.
+  it calls. It cannot call a `Callable` or `Box[P]` method when its type stores
+  either, or call foreign functions. It may allocate, but it cannot fail: handle
+  an `AllocError` inside the body.
 - **The order must be consistent:** if `a < b` and `b < c` then `a < c`, and
   `a < b` means `b > a`. The compiler cannot check this. An inconsistent hook
   gives an unspecified order but never loses, repeats or corrupts an element.

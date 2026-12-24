@@ -21,7 +21,7 @@ def main() -> Result[(), ParseError | FormatError | IoError]:
     weight = parcel + packaging
     print(weight)?
     recorded = decimal.parse("1.5")?
-    if weight.compare(&recorded) == decimal.Order.Equal:
+    if weight.compare(&recorded) == Order.Equal:
         print("Weights agree")?
     Ok(())
 ```

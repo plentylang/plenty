@@ -95,6 +95,9 @@ pub(crate) struct Type {
     /// a list's: [`KEYED_SET`], [`KEYED_DICT`] or [`KEYED_BYTES`]; otherwise
     /// zero. See [`render_keyed`] and [`keyed_equal`].
     pub(crate) keyed: u8,
+    /// Whether `compare` also decides equality. `Duration` is a key type, so
+    /// its equality stays structural and keyed operations run no Plenty code.
+    pub(crate) replaces_equality: bool,
     /// The adapter calling the type's `debug` method, which `print` and
     /// `str.repr` use for this type inside an aggregate. See
     /// book/src/design/facilities/01-builtins/formatting.md.
@@ -117,7 +120,8 @@ pub(crate) struct Type {
     /// Receives the value reference, result cell and literal's borrowed allocator.
     pub(crate) selected_debug: Option<unsafe extern "C" fn(*const u128, *mut u128, *const u128)>,
     /// The type's `__cmp__`, taking two borrowed values as 64-bit halves and
-    /// returning -1, 0 or 1. It replaces structural equality and order.
+    /// returning -1, 0 or 1. It defines the order, and equality too under
+    /// `replaces_equality`.
     pub(crate) compare: Option<Compare>,
 }
 type Compare = unsafe extern "C" fn(u64, u64, u64, u64) -> i64;
@@ -188,6 +192,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Type, transparent) == 81);
     assert!(std::mem::offset_of!(Type, decimal_key) == 82);
     assert!(std::mem::offset_of!(Type, keyed) == 83);
+    assert!(std::mem::offset_of!(Type, replaces_equality) == 84);
     assert!(size_of::<Plan>() == 40);
     assert!(std::mem::offset_of!(Plan, variant_copies) == 24);
     assert!(std::mem::offset_of!(Plan, only_strings) == 16);
@@ -2275,7 +2280,9 @@ fn storage_layout(ty: &Type) -> Option<&Type> {
 /// Structural equality. Every value has one owner, so traversal is bounded by
 /// the value's own size; nothing is shared except immutable strings.
 unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
-    if let Some(compare) = ty.compare {
+    if ty.replaces_equality
+        && let Some(compare) = ty.compare
+    {
         // SAFETY: both are live values of `ty`, whose hook this is.
         return unsafe { user_order(compare, a, b) }.is_eq();
     }

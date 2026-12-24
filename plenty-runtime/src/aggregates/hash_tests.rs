@@ -21,6 +21,7 @@ static INTEGER: Type = Type {
     display: None,
     selected_debug: None,
     compare: None,
+    replaces_equality: false,
     quantity: None,
     finite: None,
     destroy: None,
@@ -681,5 +682,29 @@ fn check_lazy_probe(owner: OwnedValue<'static>) {
             release(key, &TEXT);
         }
         assert_eq!((&*(owner.value as *const Collection)).len(), 80);
+    }
+}
+
+unsafe extern "C" fn always_less(_: u64, _: u64, _: u64, _: u64) -> i64 {
+    -1
+}
+
+/// Bounded callbacks reserve no stack for a key type's `__cmp__`.
+#[test]
+fn a_key_type_with_an_order_keeps_structural_equality() {
+    static KEY: Type = Type {
+        compare: Some(always_less),
+        ..INTEGER
+    };
+    static ORDERED: Type = Type {
+        replaces_equality: true,
+        ..KEY
+    };
+    // SAFETY: integers are packed as themselves; the hook reads nothing.
+    unsafe {
+        assert!(equal(1, 1, &KEY));
+        assert!(!equal(1, 2, &KEY));
+        assert!(compare(2, 1, &KEY).is_lt());
+        assert!(!equal(1, 1, &ORDERED));
     }
 }
