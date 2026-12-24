@@ -709,7 +709,7 @@ fn joined_user_chain_can_be_lent_and_relent() {
         &format!(
             "{OWNED_CURSOR}\ndef take(p: &mut Iter[&i64]) -> &i64:\n    next(p).unwrap()\nmut p = iter(Owned([2, 4], 0)).chain(Owned([7, 9], 0))\nprint(*take(&mut p)).unwrap()"
         ),
-        "returned reference must originate",
+        "an item of a lent pipeline cannot be returned",
     );
     run(
         &format!(
