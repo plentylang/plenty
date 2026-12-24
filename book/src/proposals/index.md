@@ -73,9 +73,6 @@ reference pages, concluded investigations, and rejected designs. Further
 extensions remain tracked in the [backlog](../backlog.md); a rejected proposal
 does not imply an implementation commitment.
 
-[User-defined ordering](user-type-ordering.md) has shipped and awaits its move
-to that repository.
-
 ## Partly implemented
 
 | Proposal | Shipped | Remaining |

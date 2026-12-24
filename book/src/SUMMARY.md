@@ -779,7 +779,6 @@
         - [Short programs with final protocol methods](proposals/protocol-method-bodies/examples.md)
         - [Implementation map and probes](proposals/protocol-method-bodies/evidence.md)
     - [GCC backend (`plenty_codegen_gcc`)](proposals/codegen-gcc.md)
-    - [User-defined ordering](proposals/user-type-ordering.md)
     - [Timsort for stable, adaptive sorting](proposals/timsort.md)
     - [One borrowed text type](proposals/unified-borrowed-text.md)
         - [Borrowed text: representation and migration](proposals/unified-borrowed-text/representation.md)

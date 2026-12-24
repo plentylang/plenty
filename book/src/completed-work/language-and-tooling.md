@@ -1522,7 +1522,7 @@ descriptor. `Order` is a prelude name from `std.order`, `x.compare(&y)` gives
 built-in values the same answer, and `std.time.Duration` is ordered. In a tuple,
 such a component always gives one of three answers, so only float components
 keep the operator/sort split. The
-[design and measurements](../proposals/user-type-ordering.md) record the
+[design and measurements](https://github.com/plentylang/completed-proposals/blob/main/user-type-ordering.md) record the
 alternatives.
 See [operators](../design/language/04-expressions/operators.md#equality-ordering-and-hashing) and [lists](../design/facilities/01-builtins/lists.md).
 Additional ordering contracts stay **B37** in the [backlog](../backlog.md).
