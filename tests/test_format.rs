@@ -117,6 +117,8 @@ fn traversal_modes_and_failures() {
             .unwrap(),
         before
     );
+    let excluded = fmt(root, &["--check", "target", ".hidden", ".git"], b"", 0);
+    assert!(excluded.stdout.is_empty());
     fmt(root, &[".hidden/a.p"], b"", 0);
     fmt(root, &["--check", ".hidden/a.p", "src"], b"", 0);
 }
@@ -159,6 +161,8 @@ fn executable_and_symlinks() {
     symlink(&file, root.join("link.p")).unwrap();
     symlink(root, root.join("loop")).unwrap();
     fmt(root, &["link.p"], b"", 2);
+    fmt(root, &["loop/"], b"", 2);
+    fmt(root, &["loop/script.p"], b"", 2);
     fmt(root, &[], b"", 0);
     assert!(root.join("link.p").is_symlink());
     assert_eq!(
@@ -232,4 +236,38 @@ fn source_tree_is_idempotent() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     check(&repo.join("stdlib"));
     check(&repo.join("examples"));
+}
+
+#[test]
+fn syntax_sensitive_assertion_gaps_are_preserved() {
+    let source = "def assert(x: bool) -> ():\n  pass\ndef main()->():\n  assert (False)\n  pass\n";
+    let formatted = plenty::format_source(Path::new("assert.p"), source).unwrap();
+    for program in [source, &formatted] {
+        let diagnostic = plenty::check_source(program).unwrap_err().to_string();
+        assert!(
+            diagnostic.contains("static assertion failed"),
+            "{diagnostic}"
+        );
+    }
+    snapshot(
+        "def f()->():\n  assert  (False)\n  assert(True)\n  pass\n",
+        "def f() -> ():\n    assert (False)\n    assert(True)\n    pass\n",
+    );
+    snapshot(
+        "enum E:\n  assert (T)\n  A\nenum F:\n  assert(T)\n",
+        "enum E:\n    assert (T)\n    A\n\nenum F:\n    assert(T)\n",
+    );
+    snapshot("\r\n\r\n#! ordinary comment\r\n", "\n#! ordinary comment\n");
+}
+
+#[test]
+fn std_declarations_work_from_inside_std() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("std");
+    fs::create_dir(&root).unwrap();
+    let text = "def f(n: Positive[i64] __max(10)) -> ():\n    pass\n";
+    fs::write(root.join("a.p"), text).unwrap();
+    fmt(&root, &["--check"], b"", 0);
+    let result = fmt(&root, &["--stdin-filename", "a.p", "-"], text.as_bytes(), 0);
+    assert_eq!(result.stdout, text.as_bytes());
 }

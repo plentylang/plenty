@@ -209,9 +209,17 @@ impl Server {
         if formatted == doc.text {
             return Ok(json!([]));
         }
-        let line = doc.text.bytes().filter(|&b| b == b'\n').count();
-        let last = doc.text.rsplit('\n').next().unwrap();
-        let character: u32 = last.chars().map(|c| self.width(c)).sum();
+        // LSP counts CR, LF and CRLF as line endings even inside a
+        // literal. A short edit range would leave part of the old text.
+        let mut line = 0usize;
+        let mut start = 0;
+        for (i, byte) in doc.text.bytes().enumerate() {
+            if byte == b'\n' || (byte == b'\r' && doc.text.as_bytes().get(i + 1) != Some(&b'\n')) {
+                line += 1;
+                start = i + 1;
+            }
+        }
+        let character: u32 = doc.text[start..].chars().map(|c| self.width(c)).sum();
         Ok(
             json!([{"range":{"start":{"line":0,"character":0},"end":{"line":line,"character":character}},"newText":formatted}]),
         )

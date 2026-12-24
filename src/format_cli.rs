@@ -47,12 +47,25 @@ impl Files {
         self.failed = true;
     }
     fn discover(&mut self, path: PathBuf, explicit: bool) -> io::Result<()> {
+        // symlink_metadata("link/") follows a directory link on Unix.
+        // Check each named component, including a final link before a slash.
+        if explicit {
+            let mut prefix = PathBuf::new();
+            for component in path.components() {
+                prefix.push(component);
+                if matches!(component, std::path::Component::Normal(_))
+                    && prefix.symlink_metadata()?.is_symlink()
+                {
+                    return Err(io::Error::other("refusing to follow a symlink"));
+                }
+            }
+        }
         let meta = path.symlink_metadata()?;
         if meta.is_dir() {
-            if !explicit
-                && path
-                    .file_name()
-                    .is_some_and(|n| n == "target" || n.to_string_lossy().starts_with('.'))
+            // Only explicitly named regular files bypass directory exclusions.
+            if path
+                .file_name()
+                .is_some_and(|n| n == "target" || n.to_string_lossy().starts_with('.'))
             {
                 return Ok(());
             }
@@ -85,7 +98,8 @@ impl Files {
 
 fn process(path: &Path, mode: &Mode) -> Result<bool, Box<dyn std::error::Error>> {
     let source = fs::read_to_string(path)?;
-    let output = format_source(path, &source)?;
+    // Match the editor's absolute filename even when invoked inside std.
+    let output = format_source(&std::path::absolute(path)?, &source)?;
     if output == source {
         return Ok(false);
     }
@@ -135,9 +149,10 @@ fn execute(args: Vec<OsString>) -> Result<u8, Box<dyn std::error::Error>> {
         }
         let mut source = String::new();
         io::stdin().read_to_string(&mut source)?;
+        let resolved = filename.as_ref().map(std::path::absolute).transpose()?;
         let name = filename.as_deref().unwrap_or(Path::new("<stdin>"));
-        let output =
-            format_source(name, &source).map_err(|e| format!("{}: {e}", name.display()))?;
+        let output = format_source(resolved.as_deref().unwrap_or(name), &source)
+            .map_err(|e| format!("{}: {e}", name.display()))?;
         io::stdout().lock().write_all(output.as_bytes())?;
         return Ok(0);
     }

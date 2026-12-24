@@ -1096,6 +1096,11 @@ impl Parser {
     /// `assert CONDITION` or `assert CONDITION, MESSAGE` followed by a newline.
     pub(super) fn static_assert_clause(&mut self) -> Result<StaticAssert> {
         let at = self.take(); // assert
+        // At the start of a suite, removing the gap in `assert (x)`
+        // turns a static assertion into a call or enum variant.
+        if let Some(layout) = &mut self.layout {
+            layout.assertions.insert((at.line, at.column));
+        }
         let condition = self.expr(0)?;
         let message = if self.eat(",") {
             Some(self.expr(0)?)

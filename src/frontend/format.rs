@@ -13,6 +13,7 @@ pub(super) struct Span {
 #[derive(Default)]
 pub(super) struct Roles {
     tight: HashSet<(u32, u32)>,
+    pub assertions: HashSet<(u32, u32)>,
     pub items: HashSet<(u32, u32)>,
 }
 
@@ -78,13 +79,14 @@ impl Piece<'_> {
     }
 
     // Ordered equality also fixes each comment's preceding and following tokens.
-    fn anchor(&self) -> (&str, usize, bool, bool, bool) {
+    fn anchor(&self) -> (&str, usize, bool, bool, bool, bool) {
         (
             self.raw,
             self.depth,
             self.logical_start,
             self.trailing,
             self.tight,
+            self.operand,
         )
     }
 }
@@ -132,7 +134,7 @@ fn parse<'a>(path: &Path, source: &'a str, first_line: u32) -> Result<Parsed<'a>
         let mut p = Piece {
             raw,
             depth: span.depth,
-            operand: span.operand,
+            operand: span.operand && !roles.assertions.contains(&key),
             blank: lines > 1,
             item: roles.items.contains(&key),
             tight: roles.tight.contains(&key),
@@ -277,6 +279,15 @@ pub fn format_source(path: &Path, source: &str) -> Result<String> {
     let first_line = 1 + prefix.bytes().filter(|&b| b == b'\n').count() as u32;
     let input = parse(path, body, first_line)?;
     let mut output = prefix.to_owned();
+    // An ordinary comment beginning with #! must not become a shebang.
+    if header == 0
+        && input
+            .pieces
+            .first()
+            .is_some_and(|p| p.depth == 0 && p.raw.starts_with("#!"))
+    {
+        output.push('\n');
+    }
     render(&input.pieces, &mut output);
     let checked = crate::script::header(&output, &path.display().to_string())?.end;
     let candidate = parse(path, &output[header..], first_line)?;

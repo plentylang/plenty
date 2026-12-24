@@ -3021,12 +3021,12 @@ fn formatting_uses_unsaved_text_and_negotiated_end_positions() {
         let params =
             json!({"textDocument":{"uri":uri(&path)},"options":{"tabSize":8,"insertSpaces":false}});
         assert_eq!(client.request(method, params.clone()), json!([]));
-        let input = "def f()->():\n  pass\n# 😀";
+        let input = "def f()->():\r\n  x = \"a\rb\"\n# 😀";
         client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri(&path),"version":2},"contentChanges":[{"text":input}]}));
         let edits = client.request(method, params.clone());
         assert_eq!(
             edits,
-            json!([{"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":width}},"newText":"def f() -> ():\n    pass\n# 😀\n"}])
+            json!([{"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":width}},"newText":"def f() -> ():\n    x = \"a\rb\"\n# 😀\n"}])
         );
         assert_eq!(
             client.refused(
