@@ -135,6 +135,7 @@ enable = true
 "proposals/columnar-list/simd-backend-upgrade.html" = "https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-backend-upgrade.md"
 "proposals/columnar-list/simd-counts.html" = "https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-counts.md"
 "proposals/columnar-list/simd-runtime-bounds.html" = "https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-runtime-bounds.md"
+"proposals/package-allocators.html" = "https://github.com/plentylang/completed-proposals/blob/main/package-allocators.md"
 "proposals/scoped-allocators.html" = "https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators.md"
 "proposals/scoped-allocators/evidence.html" = "https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators/evidence.md"
 "proposals/scoped-allocators/migration.html" = "https://github.com/plentylang/completed-proposals/blob/main/scoped-allocators/migration.md"
