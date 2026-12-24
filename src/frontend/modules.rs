@@ -2415,6 +2415,9 @@ struct Scope {
     declared: Arc<HashSet<String>>,
     /// Names bound by `from module import name`, and their symbols.
     imported: Arc<HashMap<String, String>>,
+    /// Prelude names that std modules declare, and their symbols. Any binding
+    /// the source makes hides one.
+    prelude: Arc<HashMap<String, String>>,
     /// Binding usage is shared by parallel resolution and nested scopes.
     import_uses: Arc<HashMap<String, Usage>>,
     namespaces: Arc<HashMap<String, Arc<ModuleBinding>>>,
@@ -2571,6 +2574,11 @@ impl Scope {
         }
         if let Some(symbol) = self.imported.get(path) {
             self.use_import(path);
+            return Ok(Some(symbol.clone()));
+        }
+        if let Some(symbol) = self.prelude.get(path)
+            && !self.namespace_root(path)
+        {
             return Ok(Some(symbol.clone()));
         }
         if let Some((prefix, member)) = path.rsplit_once('.')
@@ -3574,7 +3582,6 @@ fn from_module_message(module: &str, binding: &str) -> String {
     )
 }
 
-/// A module import as written, for diagnostics.
 /// The module binding of the implicit `std.order` import.
 const ORDER_BINDING: &str = "__plenty_order";
 
@@ -3607,7 +3614,7 @@ fn prelude_name(
         .find(|(import, _)| import.binding == binding)
         .and_then(|(_, &dependency)| exports[dependency].get(name));
     if let Some(symbol) = symbol {
-        Arc::make_mut(&mut scope.imported).insert(name.into(), symbol.clone());
+        Arc::make_mut(&mut scope.prelude).insert(name.into(), symbol.clone());
     }
 }
 
@@ -3953,6 +3960,7 @@ fn resolve(
             module: m.name.clone(),
             declared: Arc::new(m.names().cloned().collect()),
             imported: Arc::default(),
+            prelude: Arc::default(),
             import_uses: Arc::new(
                 m.imports
                     .iter()

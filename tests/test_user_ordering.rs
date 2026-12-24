@@ -743,3 +743,57 @@ fn a_hook_cannot_reach_effects_through_a_function_value() {
         );
     }
 }
+
+/// Each function here binds `Order` to something else; the rest of the module
+/// keeps the prelude's.
+#[test]
+fn a_function_can_bind_its_own_order() {
+    assert_stdout(
+        r#"
+import std.decimal as decimal
+
+@copy
+enum Drink:
+    Tea
+    Milk
+
+def local_import() -> bool:
+    from std.decimal import Decimal as Order, from_int
+    a: Order = from_int(1)
+    a.scale() == 0
+
+def same_type() -> bool:
+    from std.decimal import Order
+    Order.Less == Order.Less
+
+def local_alias(n: i64) -> i64:
+    type Order = i64
+    m: Order = n
+    m
+
+def alias_of_enum() -> bool:
+    type Order = Drink
+    Order.Tea == Drink.Tea
+
+def namespace() -> bool:
+    import std.decimal as Order
+    Order.from_int(4).scale() == 0
+
+def parameter[Order](value: Order) -> Order:
+    value
+
+def variable() -> i64:
+    Order = 3
+    Order
+
+def prelude(a: i64, b: i64) -> bool:
+    a.compare(&b) == Order.Less
+
+def main() -> Result[(), AllocError | IoError]:
+    print(local_import(), same_type(), local_alias(5), alias_of_enum())?
+    print(namespace(), parameter(7), variable(), prelude(1, 2))?
+    Ok(())
+"#,
+        "True True 5 True\nTrue 7 3 True\n",
+    );
+}
