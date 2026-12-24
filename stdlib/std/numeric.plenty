@@ -1,0 +1,340 @@
+# Core numerical types and accurate f64 array helpers.
+# Shared by std.numeric.{special, optimize, integrate, differentiate}.
+import std.math as math
+
+pub class Report:
+    pub x: list[f64]
+    pub fun: f64
+    pub iterations: i64
+    pub evaluations: i64
+
+pub enum NumericError:
+    Domain
+    NoBracket
+    NonFinite
+    Overflow
+    Unconverged(Report)
+    Allocation(AllocError)
+
+# Power-of-two scale factors (2^-512 and 2^512) are exact in binary f64.
+const SCALE_DOWN: f64 = 7.458340731200207e-155
+const SCALE_UP: f64 = 1.3407807929942597e154
+const DEKKER_SPLIT: f64 = 134217729.0
+
+def check_finite(x: f64) -> Result[(), NumericError]:
+    if not math.isfinite(x):
+        return Err(NumericError.NonFinite)
+    Ok(())
+
+def check_result_finite(x: f64) -> Result[f64, NumericError]:
+    if not math.isfinite(x):
+        return Err(NumericError.Overflow)
+    Ok(x)
+
+# Shewchuk's exact floating-point expansion accumulator on an inline buffer.
+# At most 40 non-overlapping f64 partials can exist across the IEEE 754 exponent
+# range [-1074, 1023]; 64 slots provide generous headroom without heap allocation.
+def shewc_add(partials: &mut array[f64, 64], count: i64, value: f64) -> Result[i64, NumericError]:
+    mut x = value
+    mut out = 0
+    for j in range(count):
+        mut y = partials[j]
+        if x.fabs() < y.fabs():
+            tmp = x
+            x = y
+            y = tmp
+        hi = x + y
+        if not math.isfinite(hi):
+            return Err(NumericError.Overflow)
+        lo = y - (hi - x)
+        if lo != 0.0:
+            partials[out] = lo
+            unchecked:
+                out += 1
+        x = hi
+    if x != 0.0:
+        if out >= 64:
+            return Err(NumericError.Overflow)
+        partials[out] = x
+        unchecked:
+            out += 1
+    Ok(out)
+
+# Exact half-even rounding of a non-overlapping Shewchuk expansion.
+def shewc_round(partials: &array[f64, 64], count: i64) -> f64:
+    if count == 0:
+        return 0.0
+    mut n = count
+    unchecked:
+        n -= 1
+    mut hi = partials[n]
+    mut lo = 0.0
+    while n > 0:
+        x = hi
+        unchecked:
+            n -= 1
+        y = partials[n]
+        hi = x + y
+        yr = hi - x
+        lo = y - yr
+        if lo != 0.0:
+            break
+    if n > 0:
+        nm1 = unchecked:
+            n - 1
+        if (lo < 0.0 and partials[nm1] < 0.0) or (lo > 0.0 and partials[nm1] > 0.0):
+            y = lo * 2.0
+            x = hi + y
+            yr = x - hi
+            if y == yr:
+                hi = x
+    hi
+
+def fsum_scaled(values: &[f64], scale: f64) -> Result[f64, NumericError]:
+    mut partials = array[f64, 64].filled(0.0)
+    mut count = 0
+    for value in values:
+        v = *value * scale
+        count = shewc_add(&mut partials, count, v)?
+    Ok(shewc_round(&partials, count))
+
+pub def fsum(values: &[f64]) -> Result[f64, NumericError]:
+    for value in values:
+        check_finite(*value)?
+    match fsum_scaled(values, 1.0):
+        case Ok(total):
+            Ok(total)
+        case Err(NumericError.Overflow):
+            scaled = fsum_scaled(values, SCALE_DOWN)?
+            check_result_finite(scaled * SCALE_UP)
+        case Err(error):
+            Err(error)
+
+def interpolate_endpoint(start: f64, stop: f64, index: i64, last: i64) -> f64:
+    if index == 0:
+        return start
+    if index == last:
+        return stop
+    t = f64(index) / f64(last)
+    if (start < 0.0) == (stop < 0.0):
+        return start + (stop - start) * t
+    start * (1.0 - t) + stop * t
+
+pub def linspace(start: f64, stop: f64, n: Positive[i64]) -> Result[list[f64], NumericError]:
+    check_finite(start)?
+    check_finite(stop)?
+    count = n.get()
+    mut out = match list[f64].with_capacity(count):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    if count == 1:
+        match out.append(start):
+            case Ok(_):
+                return Ok(out)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    last = unchecked:
+        count - 1
+    for i in range(count):
+        point = interpolate_endpoint(start, stop, i, last)
+        if not math.isfinite(point):
+            return Err(NumericError.Overflow)
+        match out.append(point):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def logspace(start: f64, stop: f64, n: Positive[i64], base: f64 = 10.0) -> Result[list[f64], NumericError]:
+    check_finite(start)?
+    check_finite(stop)?
+    check_finite(base)?
+    if base <= 0.0:
+        return Err(NumericError.Domain)
+    count = n.get()
+    mut out = match list[f64].with_capacity(count):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    if count == 1:
+        val = check_result_finite(base.pow(start))?
+        match out.append(val):
+            case Ok(_):
+                return Ok(out)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    last = unchecked:
+        count - 1
+    for i in range(count):
+        exponent = interpolate_endpoint(start, stop, i, last)
+        val = check_result_finite(base.pow(exponent))?
+        match out.append(val):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def cumsum(values: &[f64]) -> Result[list[f64], NumericError]:
+    for value in values:
+        check_finite(*value)?
+    n = len(values)
+    mut out = match list[f64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    if n == 0:
+        return Ok(out)
+    mut partials = array[f64, 64].filled(0.0)
+    mut count = 0
+    mut scaled = False
+    for i in range(n):
+        v = values[i]
+        if not scaled:
+            match shewc_add(&mut partials, count, v):
+                case Ok(next_count):
+                    count = next_count
+                    prefix = shewc_round(&partials, count)
+                    match out.append(prefix):
+                        case Ok(_):
+                            pass
+                        case Err(error):
+                            return Err(NumericError.Allocation(error))
+                case Err(NumericError.Overflow):
+                    # Rebuild running expansion with exact power-of-two scaling.
+                    scaled = True
+                    partials = array[f64, 64].filled(0.0)
+                    count = 0
+                    for k in range(i + 1):
+                        count = shewc_add(&mut partials, count, values[k] * SCALE_DOWN)?
+                    prefix = check_result_finite(shewc_round(&partials, count) * SCALE_UP)?
+                    match out.append(prefix):
+                        case Ok(_):
+                            pass
+                        case Err(error):
+                            return Err(NumericError.Allocation(error))
+                case Err(error):
+                    return Err(error)
+        else:
+            count = shewc_add(&mut partials, count, v * SCALE_DOWN)?
+            prefix = check_result_finite(shewc_round(&partials, count) * SCALE_UP)?
+            match out.append(prefix):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def diff(values: &[f64]) -> Result[list[f64], NumericError]:
+    for value in values:
+        check_finite(*value)?
+    n = len(values)
+    if n <= 1:
+        match list[f64].with_capacity(0):
+            case Ok(empty):
+                return Ok(empty)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    out_len = unchecked:
+        n - 1
+    mut out = match list[f64].with_capacity(out_len):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for i in range(out_len):
+        delta = check_result_finite(values[i + 1] - values[i])?
+        match out.append(delta):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+# Veltkamp-Dekker exact product split: x * y = hi + lo (no FMA required).
+def two_prod(x: f64, y: f64) -> (f64, f64):
+    p = x * y
+    cx = DEKKER_SPLIT * x
+    x_hi = cx - (cx - x)
+    x_lo = x - x_hi
+    cy = DEKKER_SPLIT * y
+    y_hi = cy - (cy - y)
+    y_lo = y - y_hi
+    err = ((x_hi * y_hi - p) + x_hi * y_lo + x_lo * y_hi) + x_lo * y_lo
+    (p, err)
+
+pub def dot(a: &[f64], b: &[f64]) -> Result[f64, NumericError]:
+    n = len(a)
+    if n != len(b):
+        return Err(NumericError.Domain)
+    mut max_a = 0.0
+    mut max_b = 0.0
+    for i in range(n):
+        va = a[i]
+        vb = b[i]
+        check_finite(va)?
+        check_finite(vb)?
+        max_a = math.max(max_a, va.fabs())
+        max_b = math.max(max_b, vb.fabs())
+    if n == 0 or max_a == 0.0 or max_b == 0.0:
+        return Ok(0.0)
+    # Power-of-two scaling keeps Dekker splitting and products in normal range.
+    scale_a = SCALE_DOWN if max_a > 1e140 else (SCALE_UP if max_a < 1e-140 else 1.0)
+    scale_b = SCALE_DOWN if max_b > 1e140 else (SCALE_UP if max_b < 1e-140 else 1.0)
+    inv_a = SCALE_UP if max_a > 1e140 else (SCALE_DOWN if max_a < 1e-140 else 1.0)
+    inv_b = SCALE_UP if max_b > 1e140 else (SCALE_DOWN if max_b < 1e-140 else 1.0)
+    mut partials = array[f64, 64].filled(0.0)
+    mut count = 0
+    for i in range(n):
+        xa = a[i] * scale_a
+        xb = b[i] * scale_b
+        (p_hi, p_lo) = two_prod(xa, xb)
+        count = shewc_add(&mut partials, count, p_hi)?
+        if p_lo != 0.0:
+            count = shewc_add(&mut partials, count, p_lo)?
+    total = shewc_round(&partials, count)
+    # Undo exact power-of-two scaling without spurious intermediate overflow.
+    if inv_a != 1.0 and inv_b != 1.0:
+        if (inv_a > 1.0 and inv_b < 1.0) or (inv_a < 1.0 and inv_b > 1.0):
+            return check_result_finite(total)
+        return check_result_finite((total * inv_a) * inv_b)
+    check_result_finite((total * inv_a) * inv_b)
+
+# Scaled Euclidean 2-norm with Shewchuk summation of normalized squares.
+pub def norm(values: &[f64]) -> Result[f64, NumericError]:
+    mut scale = 0.0
+    for value in values:
+        v = *value
+        check_finite(v)?
+        scale = math.max(scale, v.fabs())
+    if scale == 0.0:
+        return Ok(0.0)
+    mut partials = array[f64, 64].filled(0.0)
+    mut count = 0
+    for value in values:
+        q = *value / scale
+        (p_hi, p_lo) = two_prod(q, q)
+        count = shewc_add(&mut partials, count, p_hi)?
+        if p_lo != 0.0:
+            count = shewc_add(&mut partials, count, p_lo)?
+    sum_sq = shewc_round(&partials, count)
+    check_result_finite(scale * sum_sq.sqrt())
+
+# Horner's method with highest-degree coefficient first (c[0]*x^(n-1) + ... + c[n-1]).
+pub def polyval(coefficients: &[f64], x: f64) -> Result[f64, NumericError]:
+    check_finite(x)?
+    for c in coefficients:
+        check_finite(*c)?
+    if len(coefficients) == 0:
+        return Ok(0.0)
+    mut acc = coefficients[0]
+    for i in range(1, len(coefficients)):
+        acc = acc * x + coefficients[i]
+        if not math.isfinite(acc):
+            return Err(NumericError.Overflow)
+    Ok(acc)

@@ -83,6 +83,11 @@ toolchain and locked native dependencies.
 | [`std.math`](math.md) | Floating-point functions, checked rounding, integer algorithms, integer and float helpers, and constants | `MathError`, `OverflowError[T]` |
 | [`std.mime`](mime.md) | RFC 9110 media types, parameters, range matching and file extensions | `ParseError`, `AllocError` |
 | [`std.net`](net.md) | TCP listeners and streams, UDP sockets, IP addresses and name lookup, with deadlines and cancellation | `NetError` |
+| [`std.numeric`](numeric.md) | Shared `NumericError`/`Report` and accurate `f64` grids, summation (`fsum`), dot product, norm, differences and polynomial evaluation | `NumericError` |
+| [`std.numeric.differentiate`](numeric-differentiate.md) | Scalar numerical differentiation (orders 1–4) via central differences and Ridders/Richardson extrapolation | `NumericError` |
+| [`std.numeric.integrate`](numeric-integrate.md) | Adaptive Gauss–Kronrod quadrature (`quad`, finite and infinite limits), `trapezoid` and `simpson` over samples | `NumericError` |
+| [`std.numeric.optimize`](numeric-optimize.md) | Scalar root finding (`brentq`, `chandrupatla`, `newton`, `secant`) and bounded scalar minimization (`minimize_scalar`) | `NumericError` |
+| [`std.numeric.special`](numeric-special.md) | Gamma, log-gamma, digamma, beta, regularized incomplete gamma/beta with inverses, and `erf`/`erfc`/`erfinv`/`erfcinv` | `NumericError` |
 | [`std.path`](path.md) | Lossless Linux paths, lexical operations, checked text conversion and escaped display | `IoError`, `AllocError` |
 | [`std.process`](process.md) | Child processes with explicit arguments, pipes, bounded output, signals and reaping | `IoError`, `StreamError` |
 | [`std.random`](random.md) | Caller-owned seeded generators with unbiased ranges, shuffling, and index sampling; not for secrets | `RandomError` |
@@ -96,7 +101,7 @@ toolchain and locked native dependencies.
 | [`std.sketch.cuckoo`](sketch-cuckoo.md) | Scalable approximate membership with bounded growth and receipt-directed deletion | `SketchError`, `AllocError`, `BytesError` |
 | [`std.signal`](signal.md) | Wait or select on SIGTERM and SIGINT, or cancel a token on receipt | `SignalError`, `WaitError` |
 | [`std.simd`](simd.md) | Portable fixed-lane values, masks, checked and wrapping arithmetic, selection, and bounded list loads/stores | None |
-| [`std.stat`](stat.md) | Descriptive f64 statistics, inclusive quantiles, and normal, uniform and exponential distributions with explicit RNG sampling | `StatError` |
+| [`std.stat`](stat.md) | Descriptive f64 statistics, inclusive quantiles, and continuous/discrete probability distributions with explicit RNG sampling | `StatError` |
 | [`std.plot`](plot.md) | Layered charts from owned columns or record accessors, validated mappings, grouped statistics, and deterministic streaming SVG | `PlotError` |
 | [`std.linalg`](linalg.md) | Dense f64 matrices, products, solves, LU, QR, Cholesky, SVD and eigen decompositions through an optional faer engine | `AllocError`, `LinalgError` |
 | [`std.sync`](sync.md) | Cancellation tokens, `Mutex`, typed deadline waits, pool result collection | `AllocError` |

@@ -959,3 +959,6 @@ mod test_std_bigint;
 
 #[path = "test_std_alloc_provider.rs"]
 mod test_std_alloc_provider;
+
+#[path = "test_std_numeric.rs"]
+mod test_std_numeric;

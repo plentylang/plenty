@@ -217,3 +217,95 @@ print(stat.quantile(&data, 0.0)?, stat.quantile(&data, 1.0)?, stat.quantile(&dat
         );
     }
 }
+
+#[test]
+fn student_t_chi_squared_f_gamma_beta_distributions() {
+    native(
+        r#"
+# Student's t critical values at 97.5% (two-sided 95% CI, unblocking geom_smooth)
+t1 = stat.student_t(1.0)?
+t2 = stat.student_t(2.0)?
+t5 = stat.student_t(5.0)?
+t10 = stat.student_t(10.0)?
+t30 = stat.student_t(30.0)?
+t100 = stat.student_t(100.0)?
+print(close(t1.inverse_cdf(0.975)?, 12.70620473617467), close(t2.inverse_cdf(0.975)?, 4.302652729749457))?
+print(close(t5.inverse_cdf(0.975)?, 2.570581835636313), close(t10.inverse_cdf(0.975)?, 2.228138851986273))?
+print(close(t30.inverse_cdf(0.975)?, 2.042272456301237), close(t100.inverse_cdf(0.975)?, 1.983971518523553))?
+print(t5.cdf(0.0)? == 0.5, close(t5.cdf(t5.inverse_cdf(0.975)?)?, 0.975), close(t5.cdf(-t5.inverse_cdf(0.975)?)?, 0.025))?
+print(close(t1.pdf(0.0)?, 1.0 / f64.PI))?
+# Chi-squared: df=2 is Exponential(rate=0.5)
+c2 = stat.chi_squared(2.0)?
+c10 = stat.chi_squared(10.0)?
+print(c2.pdf(0.0)? == 0.5, close(c2.cdf(2.0)?, 1.0 - (-1.0).exp()), close(c2.inverse_cdf(0.5)?, 2.0 * (2.0).log()))?
+print(close(c10.cdf(c10.inverse_cdf(0.95)?)?, 0.95), close(c10.cdf(c10.inverse_cdf(0.01)?)?, 0.01))?
+# Fisher F
+fdist = stat.fisher_f(5.0, 10.0)?
+print(fdist.cdf(0.0)? == 0.0, fdist.cdf(f64.INF)? == 1.0)?
+print(close(fdist.cdf(fdist.inverse_cdf(0.95)?)?, 0.95), close(fdist.cdf(fdist.inverse_cdf(0.1)?)?, 0.1))?
+# Gamma: Gamma(1, rate) == Exponential(rate)
+g1 = stat.gamma(1.0, 2.0)?
+g5 = stat.gamma(5.0, 2.0)?
+print(close(g1.pdf(1.0)?, 2.0 * (-2.0).exp()), close(g1.cdf(1.0)?, 1.0 - (-2.0).exp()))?
+print(close(g5.cdf(g5.inverse_cdf(0.9)?)?, 0.9), close(g5.cdf(g5.inverse_cdf(0.05)?)?, 0.05))?
+# Beta: Beta(1, 1) == Uniform(0, 1)
+b11 = stat.beta(1.0, 1.0)?
+b25 = stat.beta(2.0, 5.0)?
+print(b11.pdf(0.3)? == 1.0, b11.cdf(0.3)? == 0.3, b11.inverse_cdf(0.3)? == 0.3)?
+print(close(b25.cdf(0.3)?, 0.579825), close(b25.inverse_cdf(0.579825)?, 0.3))?
+# Domain and boundary overflow checks
+print(stat.student_t(0.0).is_err(), stat.chi_squared(-1.0).is_err(), stat.fisher_f(0.0, 5.0).is_err())?
+print(stat.gamma(0.0, 1.0).is_err(), stat.beta(1.0, -1.0).is_err())?
+print(stat.chi_squared(1.0)?.pdf(0.0).is_err(), stat.beta(0.5, 0.5)?.pdf(0.0).is_err())?
+"#,
+        "True True\nTrue True\nTrue True\nTrue True True\nTrue\nTrue True True\nTrue True\nTrue True\nTrue True\nTrue True\nTrue True\nTrue True True\nTrue True\nTrue True True\nTrue True\nTrue True",
+    );
+}
+
+#[test]
+fn binomial_and_poisson_distributions_and_sampling() {
+    native(
+        r#"
+# Binomial(10, 0.5)
+b = stat.binomial(10, 0.5)?
+print(close(b.pmf(0), 1.0 / 1024.0), close(b.pmf(5), 252.0 / 1024.0), b.pmf(-1) == 0.0, b.pmf(11) == 0.0)?
+print(close(b.cdf(5), (1.0 + 10.0 + 45.0 + 120.0 + 210.0 + 252.0) / 1024.0), b.cdf(-1) == 0.0, b.cdf(10) == 1.0)?
+print(b.inverse_cdf(0.0)? == 0, b.inverse_cdf(0.5)? == 5, b.inverse_cdf(1.0)? == 10)?
+# Poisson(4.0)
+p = stat.poisson(4.0)?
+print(close(p.pmf(0), (-4.0).exp()), close(p.pmf(4), (256.0 / 24.0) * (-4.0).exp()), p.pmf(-1) == 0.0)?
+print(close(p.cdf(2), (-4.0).exp() * (1.0 + 4.0 + 8.0)), p.cdf(-1) == 0.0)?
+print(p.inverse_cdf(0.0)? == 0, p.inverse_cdf(0.5)? == 4, p.inverse_cdf(1.0).is_err())?
+print(stat.binomial(5, 1.5).is_err(), stat.poisson(0.0).is_err())?
+# Empirical moments for new samplers (small + large regimes for Binomial and Poisson)
+mut rng = random.seeded(999u64)
+t = stat.student_t(10.0)?
+g = stat.gamma(3.0, 2.0)?
+bt = stat.beta(2.0, 5.0)?
+b_small = stat.binomial(10, 0.3)?
+b_btpe = stat.binomial(200, 0.3)?
+p_small = stat.poisson(5.0)?
+p_ptrd = stat.poisson(60.0)?
+mut t_sum = 0.0
+mut g_sum = 0.0
+mut bt_sum = 0.0
+mut bs_sum = 0.0
+mut bb_sum = 0.0
+mut ps_sum = 0.0
+mut pp_sum = 0.0
+for _ in range(10000):
+    t_sum += t.sample(&mut rng)?
+    g_sum += g.sample(&mut rng)?
+    bt_sum += bt.sample(&mut rng)
+    bs_sum += f64(b_small.sample(&mut rng))
+    bb_sum += f64(b_btpe.sample(&mut rng))
+    ps_sum += f64(p_small.sample(&mut rng)?)
+    pp_sum += f64(p_ptrd.sample(&mut rng)?)
+# Expected means: t=0, gamma=1.5, beta=2/7~0.2857, b_small=3, b_btpe=60, p_small=5, p_ptrd=60
+print((t_sum / 10000.0).fabs() < 0.08, (g_sum / 10000.0 - 1.5).fabs() < 0.06, (bt_sum / 10000.0 - 2.0 / 7.0).fabs() < 0.02)?
+print((bs_sum / 10000.0 - 3.0).fabs() < 0.1, (bb_sum / 10000.0 - 60.0).fabs() < 0.4)?
+print((ps_sum / 10000.0 - 5.0).fabs() < 0.15, (pp_sum / 10000.0 - 60.0).fabs() < 0.4)?
+"#,
+        "True True True True\nTrue True True\nTrue True True\nTrue True True\nTrue True\nTrue True True\nTrue True\nTrue True True\nTrue True\nTrue True",
+    );
+}

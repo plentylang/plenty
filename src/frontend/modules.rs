@@ -204,6 +204,26 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     ("std.csv", include_str!("../../stdlib/std/csv.plenty")),
     ("std.random", include_str!("../../stdlib/std/random.plenty")),
     ("std.stat", include_str!("../../stdlib/std/stat.plenty")),
+    (
+        "std.numeric",
+        include_str!("../../stdlib/std/numeric.plenty"),
+    ),
+    (
+        "std.numeric.special",
+        include_str!("../../stdlib/std/numeric/special.plenty"),
+    ),
+    (
+        "std.numeric.optimize",
+        include_str!("../../stdlib/std/numeric/optimize.plenty"),
+    ),
+    (
+        "std.numeric.integrate",
+        include_str!("../../stdlib/std/numeric/integrate.plenty"),
+    ),
+    (
+        "std.numeric.differentiate",
+        include_str!("../../stdlib/std/numeric/differentiate.plenty"),
+    ),
     ("std.graph", include_str!("../../stdlib/std/graph.plenty")),
     (
         "std.secrets",
