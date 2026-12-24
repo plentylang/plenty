@@ -26,7 +26,8 @@ standard library.
   [reserved for the standard library](bytes.md#transport).
 - A module's error types and protocols are imported from that module. The
   [prelude](../language/02-source/names.md) holds builtin names, plus
-  `std.fmt.FormatError`, which user formatting methods return (issue #632).
+  `std.fmt.FormatError`, which user formatting methods return (issue #632), and
+  `std.order.Order`, which `__cmp__` returns.
 - Each module page states ownership, allocation, error variants and limits
   for every public function, as described in
   [Reading a module page](index.md#reading-a-module-page), and ends with

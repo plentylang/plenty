@@ -304,6 +304,12 @@ impl ClassDecl {
             storage: self.storage.is_some(),
             redacted: self.redacted,
             no_equality: self.no_equality,
+            compare: crate::ordering::hook(
+                &self.name,
+                self.methods.iter().map(|f| &*f.name),
+                self.no_equality,
+            )
+            .map_err(|message| self.at.error(message))?,
             quantity: None,
             bounds: None,
             bytes: std::sync::OnceLock::new(),
@@ -1621,6 +1627,11 @@ impl Lower<'_> {
     ) -> Result<Type> {
         if matches!(name, "__init__" | "__del__" | "__new__") {
             return Err(base.at.error("lifecycle methods cannot be called directly"));
+        }
+        if name == crate::ordering::HOOK {
+            return Err(base.at.error(
+                "`__cmp__` cannot be called directly; use `a.compare(&b)` or a comparison operator",
+            ));
         }
         if matches!(name, "__encode__" | "__decode__") {
             return Err(base.at.error(

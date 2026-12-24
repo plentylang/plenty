@@ -29,6 +29,10 @@ pub struct ClassType {
     pub redacted: bool,
     /// A declared `@no_equality` disables automatic equality and hashing.
     pub no_equality: bool,
+    /// The symbol of a declared `__cmp__`, which defines this type's equality
+    /// and order everywhere. See
+    /// book/src/design/language/04-expressions/ordering.md.
+    pub compare: Option<String>,
     /// Builtin Quantity's compile-time dimension. Its presence selects the
     /// storage type's native ABI; the dimension itself is used only for formatting.
     pub quantity: Option<Arc<crate::dimension::Dimension>>,
@@ -163,6 +167,7 @@ mod view_layout_tests {
             storage: false,
             redacted: false,
             no_equality: false,
+            compare: None,
             quantity: None,
             bounds: None,
             bytes: Default::default(),

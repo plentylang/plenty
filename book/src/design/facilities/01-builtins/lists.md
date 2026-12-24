@@ -155,13 +155,16 @@ It requires exclusive access and one of these element types:
 | Integers | Numeric |
 | `f32`, `f64` | Numeric, with `-0.0` before `0.0` and every NaN after all numbers |
 | `str` | By code point; a prefix comes before the longer string |
+| Classes and enums with [`__cmp__`](../../language/04-expressions/operators.md#equality-ordering-and-hashing) | The type's own three-way order |
 | Tuples of these types | By the first component, then the next where those are equal |
 
-Every other element type, including `bool`, classes, enums, and collections, is
-a compile-time error. `items.sort(True)` orders descending; an omitted or
+Every other element type, including `bool`, collections, and classes and enums
+without `__cmp__`, is a compile-time error. `items.sort(True)` orders descending; an omitted or
 `False` argument orders ascending. Sorting moves rows in place in O(n log n)
 comparisons and O(log n) stack space with no heap workspace, without copying,
-retaining, or dropping elements.
+retaining, or dropping elements. It is unstable: elements that `__cmp__` calls
+equal may differ in other fields, and end in no promised order. For a stable
+result use `sort_stable_by_key`.
 
 The following key sorts accept any element type and
 sort in place using the same total order (including signed zero and NaN
@@ -174,8 +177,8 @@ placement; for `Timestamp`, use `(t.seconds, t.nanoseconds)`):
 | `items.sort_by_cached_key(key, descending=False)` | `Result[(), AllocError]` (or `Result[(), AllocError \| E]`) | Stable in either direction. Reserves system storage for n key/index pairs, then calls the key once per element in input order |
 
 - **Callback:** A named function, reusable shared-call closure, or anonymous
-  function taking `&T` and returning an integer, float, `str`, or tuple of
-  those. One-shot closures, mutable-call closures, reference-valued keys, and
+  function taking `&T` and returning an integer, float, `str`, type with
+  `__cmp__`, or tuple of those. One-shot closures, mutable-call closures, reference-valued keys, and
   captures borrowing the sorted list are rejected. The two uncached methods recompute keys
   during comparisons; an inconsistent key yields an unspecified order while keeping
   every element owned once.
@@ -241,10 +244,6 @@ slice, one for an empty owner.
 
 ## Sorting design alternatives
 
-[User-defined ordering](../../../proposals/user-type-ordering.md) is an
-unimplemented proposal for comparison semantics. The
-[Timsort proposal](../../../proposals/timsort.md) records the stable-sort
+The [Timsort proposal](../../../proposals/timsort.md) records the stable-sort
 alternatives; `sort_stable_by_key` implements its explicit stable key sort with
-a plain merge sort, without Timsort's run detection or galloping. Natural-order
-`sort` has no stable form because elements that compare equal are
-indistinguishable.
+a plain merge sort, without Timsort's run detection or galloping.

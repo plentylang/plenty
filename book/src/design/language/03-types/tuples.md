@@ -80,12 +80,14 @@ Tuples of integers, `bool`, strings, and nested tuples of those types are
 copyable dictionary keys and set members. Hashing and equality use their
 contents, with no formatting or string-key encoding.
 
-Tuples whose components are integers, floats, strings, or recursively orderable
-tuples support `<`, `<=`, `>`, and `>=`. Both operands must have exactly the same
+Tuples whose components are integers, floats, strings, types that define
+[`__cmp__`](../04-expressions/operators.md#equality-ordering-and-hashing), or
+recursively orderable tuples support `<`, `<=`, `>`, and `>=`. Both operands must have exactly the same
 type. They compare lexicographically: the first component pair that is not equal
 decides, using that component's own comparison. Comparison allocates nothing,
 works through references and in generic functions, and observes both operands.
-Booleans, unit, classes, ordinary enums, and collections are not orderable fields.
+Booleans, unit, collections, and classes and enums without `__cmp__` are not
+orderable fields.
 
 Float components keep their [IEEE comparisons](numbers.md), as Rust's tuple
 comparison does, so wrapping a value in a tuple never changes a result. Signed
@@ -116,9 +118,9 @@ decides. A NaN makes a sorted pair unordered. A signed zero can reverse one:
 sorting `[(0.0, 0), (-0.0, 9)]` gives `[(-0.0, 9), (0.0, 0)]`, yet `>` sees
 equal zeros, compares `9` with `0` and reports the first element greater.
 [`std.math`](../../stdlib/math.md) `min`, `max`, `min_all` and `max_all` use
-the sort's order for tuples, so they agree with `sorted`. The
-[ordering proposal](../../../proposals/user-type-ordering.md#total-and-partial-order)
-records the decision (issue #616).
+the sort's order for tuples, so they agree with `sorted`. A component with
+`__cmp__` always gives one of three answers, so the operators and the sort treat
+it alike.
 
 Distinct components of a named tuple can be borrowed independently. Reads of
 one component can continue while another is exclusively borrowed; whole-tuple

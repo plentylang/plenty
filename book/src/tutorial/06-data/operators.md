@@ -128,13 +128,50 @@ Here the author chose `Count` as the mixed addition's success type. A second
 `__add__` taking `&Count` could give same-type addition its own implementation.
 Add `@copy` separately if the wrapper should copy on assignment.
 
-Equality still compares fields automatically. Python special methods that
-Plenty never calls, such as `__eq__`, `__hash__`, `__str__` and `__len__`, are
+## Give a type an order
+
+`==` compares fields automatically, but `<` needs to know which field matters.
+Define `__cmp__`, which compares two values once and answers `Order.Less`,
+`Order.Equal` or `Order.Greater`:
+
+```plenty
+class Version:
+    major: i64
+    minor: i64
+
+    def __cmp__(self, other: &Version) -> Order:
+        self.major.compare(&other.major).then(self.minor.compare(&other.minor))
+
+def main() -> Result[(), AllocError | IoError]:
+    print(Version(1, 9) < Version(2, 0))?
+    mut versions = [Version(2, 0), Version(1, 10), Version(1, 9)]?
+    versions.sort()
+    for version in &versions:
+        print(version.major, version.minor)?
+    Ok(())
+```
+```output
+True
+1 9
+1 10
+2 0
+```
+
+Numbers and strings have `compare` built in. `then` uses its argument only to
+break a tie, so minor versions matter when the major versions are equal. To
+order a field from high to low, call `.reverse()` on its comparison.
+
+This one method supplies `<`, `<=`, `>`, `>=`, `==` and `!=`, so they cannot
+disagree. `==` then means "`__cmp__` says equal": include every field that
+should distinguish two values. A type with `__cmp__` cannot be a dictionary key
+or set element.
+
+Python special methods that Plenty never calls, such as `__eq__`, `__hash__`, `__str__` and `__len__`, are
 compile errors rather than silently ignored; see
 [equality, ordering and hashing](../../design/language/04-expressions/operators.md#equality-ordering-and-hashing)
 and [reserved method names](../../design/language/04-expressions/operators.md#reserved-method-names).
 For supported hooks, exact signatures, and resolution rules, see
-[user-defined arithmetic operators](../../design/language/04-expressions/operators.md).
+[user-defined operators](../../design/language/04-expressions/operators.md).
 
 ## Pass a wrapper to an existing function
 

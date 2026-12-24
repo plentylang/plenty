@@ -116,7 +116,11 @@ pub(crate) struct Type {
     pub(crate) array: Option<&'static ArrayLayout>,
     /// Receives the value reference, result cell and literal's borrowed allocator.
     pub(crate) selected_debug: Option<unsafe extern "C" fn(*const u128, *mut u128, *const u128)>,
+    /// The type's `__cmp__`, taking two borrowed values as 64-bit halves and
+    /// returning -1, 0 or 1. It replaces structural equality and order.
+    pub(crate) compare: Option<Compare>,
 }
+type Compare = unsafe extern "C" fn(u64, u64, u64, u64) -> i64;
 #[repr(C)]
 pub(crate) struct ArrayLayout {
     pub(crate) len: usize,
@@ -168,7 +172,8 @@ pub(crate) struct Plan {
     pub(crate) variant_copies: Option<&'static [i64]>,
 }
 const _: () = {
-    assert!(size_of::<Type>() == 152);
+    assert!(size_of::<Type>() == 160);
+    assert!(std::mem::offset_of!(Type, compare) == 152);
     assert!(std::mem::offset_of!(Type, selected_debug) == 144);
     assert!(std::mem::offset_of!(Type, finite) == 120);
     assert!(std::mem::offset_of!(Type, destroy) == 128);
@@ -2270,6 +2275,10 @@ fn storage_layout(ty: &Type) -> Option<&Type> {
 /// Structural equality. Every value has one owner, so traversal is bounded by
 /// the value's own size; nothing is shared except immutable strings.
 unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
+    if let Some(compare) = ty.compare {
+        // SAFETY: both are live values of `ty`, whose hook this is.
+        return unsafe { user_order(compare, a, b) }.is_eq();
+    }
     unsafe {
         if a == b && ty.reflexive {
             return true;
@@ -2368,8 +2377,30 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
         }
     }
 }
-/// The total order `sort` uses, defined for integers, floats, strings, and
-/// tuples of those. Values that compare equal are indistinguishable apart from
+/// The order a type's `__cmp__` gives two borrowed values.
+///
+/// # Safety
+/// `a` and `b` are live values of the type whose descriptor holds `compare`.
+unsafe fn user_order(compare: Compare, a: u128, b: u128) -> Ordering {
+    // The hook is user code, which may leave its own site in the context.
+    let _caller = crate::CallerScope::save();
+    // SAFETY: forwarded from the caller.
+    unsafe { compare(a as u64, (a >> 64) as u64, b as u64, (b >> 64) as u64) }.cmp(&0)
+}
+
+/// Whether ordering values of `ty` can call a `__cmp__`, whose answers may be
+/// inconsistent.
+fn user_ordered(ty: &Type) -> bool {
+    ty.compare.is_some()
+        || (ty.kind == b'B'
+            && ty
+                .variants
+                .iter()
+                .any(|variant| variant.fields.iter().any(|field| user_ordered(field))))
+}
+
+/// The total order `sort` uses, defined for integers, floats, strings, types
+/// with a `__cmp__`, and tuples of those. Built-in values that compare equal are indistinguishable apart from
 /// NaN payloads, so an unstable sort has one observable result.
 unsafe fn compare(a: u128, b: u128, ty: &Type) -> Ordering {
     // SAFETY: forwarded from the caller.
@@ -2387,6 +2418,10 @@ unsafe fn partial_compare(a: u128, b: u128, ty: &Type) -> Option<Ordering> {
 /// Lexicographic order of two values of `ty`; `TOTAL` selects sorting's float
 /// order, under which the result is never `None`.
 unsafe fn order<const TOTAL: bool>(a: u128, b: u128, ty: &Type) -> Option<Ordering> {
+    if let Some(compare) = ty.compare {
+        // SAFETY: both are live values of `ty`, whose hook this is.
+        return Some(unsafe { user_order(compare, a, b) });
+    }
     // `<` leaves NaN unordered and equates the zeros. Sorting needs every value
     // placed: zeros order by sign and every NaN follows the numbers.
     fn float<const TOTAL: bool>(a: f64, b: f64) -> Option<Ordering> {
@@ -2454,7 +2489,7 @@ impl FlatTuple {
         let mut fields = [(0, variant[0]); Self::MAX];
         let mut offset = 0;
         for (field, slot) in variant.iter().zip(&mut fields) {
-            if !matches!(field.kind, b'1'..=b'8' | b'f' | b'd' | b's') {
+            if field.compare.is_some() || !matches!(field.kind, b'1'..=b'8' | b'f' | b'd' | b's') {
                 return None;
             }
             *slot = (offset, *field);
@@ -3765,6 +3800,13 @@ fn key_order(
 /// `rows` hold live values of the orderable type `element`.
 unsafe fn sort_elements(mut rows: Rows<'_>, element: &Type, descending: bool) {
     let direct = |order: Ordering| if descending { order.reverse() } else { order };
+    if user_ordered(element) {
+        // Rust's slice sort may panic on an inconsistent order; this one leaves
+        // every row in place exactly once.
+        // SAFETY: every compared value is a live row of `element`.
+        rows.sort_unstable_rows_by(|x, y| direct(unsafe { compare(x.value, y.value, element) }));
+        return;
+    }
     // SAFETY: every compared word is a live row value of `element`.
     unsafe {
         match FlatTuple::new(element) {

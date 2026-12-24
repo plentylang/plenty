@@ -65,6 +65,9 @@ pub(super) struct Parser {
     /// Whether the module has the word `FormatError`, the prelude name that
     /// `std.fmt` declares.
     pub(super) mentions_format_error: bool,
+    /// Whether the module can name or produce the prelude enum `Order`: it
+    /// has the word `Order`, `compare` or `__cmp__`.
+    pub(super) mentions_order: bool,
     /// Collect dependencies for the loader while leaving binding sites in the AST.
     pub(super) block_imports: Vec<modules::Import>,
     /// Elements of the lists being parsed; see [`Parser::exact_list`].
@@ -104,6 +107,7 @@ impl Parser {
             parallel_merge: false,
             mentions_bytes: false,
             mentions_format_error: false,
+            mentions_order: false,
             block_imports: Vec::new(),
             scratch_stmts: Vec::new(),
             scratch_exprs: Vec::new(),
@@ -171,6 +175,10 @@ impl Parser {
                 };
                 self.mentions_format_error |=
                     matches!(&token.kind, Kind::Word(word) if &**word == "FormatError");
+                self.mentions_order |= matches!(
+                    &token.kind,
+                    Kind::Word(word) if matches!(&**word, "Order" | "compare" | "__cmp__")
+                );
             }
             // An annotation line belongs to the declaration below it, so
             // stacked annotations do not use up the lookahead.

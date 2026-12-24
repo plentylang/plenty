@@ -1,7 +1,7 @@
-# User-defined arithmetic operators
+# User-defined operators
 
 Classes and user-defined enums can implement arithmetic with Python-style
-special methods. The compiler selects the method statically and emits an ordinary
+special methods, and comparison with [one hook](#equality-ordering-and-hashing). The compiler selects the method statically and emits an ordinary
 direct call. There is no runtime lookup, boxing, or allocation for dispatch.
 
 | Operator | Left method | Reflected method | In-place method |
@@ -110,8 +110,8 @@ ordinary operator rules for the field type, then wraps the result:
   `Name + Name -> Result[Name, AllocError]`, written `(a + b)?`.
 - Any other result is returned as is, such as the `f64` from a field hook
   `__mul__(self, other: &Vec2) -> f64`.
-- `<`, `<=`, `>`, and `>=` forward and return `bool`. `==` and `!=` stay
-  structural where the class supports equality.
+- `<`, `<=`, `>`, and `>=` forward and return `bool`. `==` and `!=` compare
+  the field where the class supports equality.
 - Unary `+`, `-`, and `~` forward in the same way.
 - `target += value` performs the field's own in-place operation,
   `target.value += value.value`, so it follows the field type's `+=`.
@@ -141,50 +141,113 @@ why a `@newtype` class cannot define `__init__`. The declaration rules are in
 
 ## Equality, ordering and hashing
 
-Equality, ordering and hashing never call user code:
+Without a hook, `==` and `!=` compare fields structurally, including inside
+collections, and a class or enum has no order. One hook, `__cmp__`, defines
+both equality and order:
 
-- `==` and `!=` compare fields structurally, including inside collections.
-- `<`, `<=`, `>` and `>=` on a class come only from
-  [newtype forwarding](#newtype-forwarding).
-- A class annotated with [`@no_equality`](../03-types/classes.md#opting-out-of-equality)
-  opts out of automatic equality and sequence membership searches.
-- Dictionary keys and set elements use built-in structural hashing. Classes
-  and named enums qualify when their fields or payloads are supported key types.
-  A class that explicitly opts out of equality needs a compiler-provided key
+```plenty
+class Version:
+    major: i64
+    minor: i64
+    label: str
+
+    def __cmp__(self, other: &Version) -> Order:
+        order = self.major.compare(&other.major)
+        if order != Order.Equal:
+            return order
+        self.minor.compare(&other.minor)
+
+def main() -> Result[(), AllocError | IoError]:
+    old = Version(1, 9, "stable")
+    new = Version(2, 0, "beta")
+    print(old < new, old == Version(1, 9, "patched"))?
+    print(new.compare(&old) == Order.Greater)?
+    mut releases = [new, old]?
+    releases.sort()
+    print(releases[0].label)?
+    Ok(())
+```
+```output
+True True
+True
+stable
+```
+
+The rules for `__cmp__`:
+
+- **Signature.** Exactly `def __cmp__(self, other: &T) -> Order`, where `T` is
+  the declaring class or enum. It has no type parameters or defaults.
+- **All six operators derive from it.** `a < b` tests for `Order.Less` and
+  `a == b` for `Order.Equal`. `==` and `!=` no longer look at the fields, so
+  the two versions above are equal. No operator can be defined separately.
+- **It applies wherever values are compared:** `sort` and `sorted`, sort keys,
+  tuple components, [`Heap`](../../stdlib/collections.md#heaps),
+  [`std.math`](../../stdlib/math.md) `min` and `max`, `in`, `count`, `find`, and
+  the equality of any value that contains the type. The method's own visibility
+  does not matter.
+- **Call `a.compare(&b)`, not `__cmp__`.** Direct calls are rejected, and a type
+  with `__cmp__` cannot declare its own `compare` method or be
+  [`@no_equality`](../03-types/classes.md#opting-out-of-equality).
+- **It only computes.** A body that can perform I/O, read a clock or random
+  numbers, or change process state is rejected, including through the functions
+  it calls. It may allocate, but it cannot fail: handle an `AllocError` inside
+  the body.
+- **The order must be consistent:** if `a < b` and `b < c` then `a < c`, and
+  `a < b` means `b > a`. The compiler cannot check this. An inconsistent hook
+  gives an unspecified order but never loses, repeats or corrupts an element.
+- **It hides the fields.** A recursive type, or one with fields that have no
+  equality, gains `==` by defining `__cmp__`.
+
+A comparison borrows both operands and allocates nothing itself. Classes
+without `__cmp__` can still get `<` from [newtype forwarding](#newtype-forwarding).
+A newtype's own `__cmp__` replaces the forwarded comparisons.
+
+### `Order` and `compare`
+
+[`Order`](../../stdlib/order.md) is a prelude enum with the variants `Less`,
+`Equal` and `Greater`. A module can declare its own `Order`, which then hides
+the prelude name.
+
+Integers, floats, `str`, and tuples of orderable types also have
+`x.compare(&y) -> Order`. It uses the total order that sorting uses: `-0.0`
+comes before `0.0`, and every NaN is equal to every other NaN and follows all
+numbers. The operators on floats keep their [IEEE rules](../03-types/numbers.md),
+so a class that compares an `f64` field with `compare` treats two NaNs as equal
+although `==` on the field does not.
+
+A protocol can require `__cmp__`, which restricts a type parameter to classes
+and enums that define it. Built-in types do not satisfy such a protocol. A
+generic body that uses `<` needs no bound: each use is checked with its concrete
+type.
+
+### Keys
+
+Dictionary keys and set elements use built-in structural hashing. Classes
+and named enums qualify when their fields or payloads are supported key types.
+
+- A type that defines `__cmp__`, or contains one that does, is not a key: hashing
+  the fields could disagree with its `==`. Use a key made from the identifying
+  fields. User-defined keys are planned under [B74](../../../backlog.md); see the
+  [hashing proposal](https://github.com/plentylang/completed-proposals/blob/main/user-type-hashing.md).
+- A class that explicitly opts out of equality needs a compiler-provided key
   projection. [`Decimal`](../../stdlib/decimal.md#construction-and-comparison)
   has one, so it supports lookup, membership, and set methods based on key
   identity. `==` and `!=` remain unavailable for Decimal values and for key
   views and collections containing them.
 
-A class, enum or protocol that declares `__eq__`, `__ne__`, `__lt__`,
-`__le__`, `__gt__`, `__ge__`, `__cmp__`, `__hash__` or `__key__` is rejected,
-so a Python-style hook cannot compile and then be ignored. Rename a method
-that is not meant as a hook, or compare explicitly:
+### Limits
 
-```plenty
-class Money:
-    cents: i64
-
-    def same_amount(self, other: &Money) -> bool:
-        self.cents == other.cents
-
-def main() -> Result[(), IoError]:
-    print(Money(1) == Money(2), Money(1).same_amount(&Money(1)))?
-    Ok(())
-```
-```output
-False True
-```
-
-User-defined ordering through one `__cmp__` hook is planned under
-[B37](../../../backlog.md), and user-defined keys under
-[B74](../../../backlog.md); see the [ordering](../../../proposals/user-type-ordering.md)
-and [hashing](https://github.com/plentylang/completed-proposals/blob/main/user-type-hashing.md) proposals.
+- A [`clist`](../../facilities/01-builtins/lists.md) stores its rows as columns,
+  so `==` on a `clist` whose row defines `__cmp__` is rejected. Compare the rows
+  in a loop.
+- `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__`, `__hash__` and
+  `__key__` are rejected, so a Python-style hook cannot compile and then be
+  ignored.
 
 ## Reserved method names
 
 A method named `__name__`, with two underscores on each side, must be a hook
-the compiler calls: an operator hook in the tables above, or, on a class,
+the compiler calls: an operator hook in the tables above, `__cmp__`, or, on a class,
 `__init__`, `__del__`, `__enter__` or `__exit__`. Classes and enums also admit
 the fixed [`__encode__` and receiver-less `__decode__` serialization hooks](../../stdlib/serial.md#handwritten-hooks). A class, enum or protocol that declares any
 other such name is rejected, so a Python special method cannot compile and

@@ -5720,7 +5720,7 @@ impl Lower<'_> {
         if let Ty::List(element) = &ty
             && matches!(name, "count" | "find" | "rfind")
         {
-            Self::check_equality_opt_out(element, element.facts(), &base.at)?;
+            Self::check_equality_opt_out(element, element.equality_facts(), &base.at)?;
             if args.len() != 1 {
                 return Err(base
                     .at

@@ -515,7 +515,7 @@ impl CallableTargets {
 /// A function's name for a diagnostic. Generic instances and the frame
 /// specializations of borrowers of lent pipelines and generators have
 /// internal symbols, so they are named by their source name.
-fn describe(name: &str, functions: &HashMap<&str, &CompiledFn>) -> String {
+pub(crate) fn describe(name: &str, functions: &HashMap<&str, &CompiledFn>) -> String {
     let function = functions.get(name);
     if let Some(display) = function.and_then(|f| f.origins.display.as_deref()) {
         return format!("`{display}`");
@@ -1114,9 +1114,6 @@ pub fn function_references(op: &Op, require: &mut impl FnMut(&str)) {
                 }
             }
         }
-        Op::Collection(crate::collection::CollectionOp::ListSortBy(sort)) => {
-            require(&sort.key_of);
-        }
         Op::Collection(
             operation @ (crate::collection::CollectionOp::BytesGetView(_)
             | crate::collection::CollectionOp::BytesSetView(_)),
@@ -1128,6 +1125,14 @@ pub fn function_references(op: &Op, require: &mut impl FnMut(&str)) {
         Op::Collection(crate::collection::CollectionOp::Formatted(formatted)) => {
             for hook in &formatted.hooks {
                 require(&hook.function);
+            }
+        }
+        Op::Collection(operation) => {
+            if let crate::collection::CollectionOp::ListSortBy(sort) = operation {
+                require(&sort.key_of);
+            }
+            if let Some(ty) = operation.compared() {
+                crate::ordering::hooks(ty, require);
             }
         }
         Op::Class(crate::record::ClassOp::ArmDrop(t)) => {

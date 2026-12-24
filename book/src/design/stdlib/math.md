@@ -127,7 +127,9 @@ The sequence extrema borrow their inputs and preserve them. For `f32` and `f64`,
 for the sequence helpers), regardless of its position. The NaN returned is the
 first NaN input. The pipeline [`min()` and `max()`
 terminals](../language/09-iteration/06-pipelines.md#terminals) share this rule.
-Other types use ordinary comparisons and retain the first of equal values.
+Other types, including classes and enums with
+[`__cmp__`](../language/04-expressions/operators.md#equality-ordering-and-hashing),
+use ordinary comparisons and retain the first of equal values.
 Tuples use the [sort's total order](../language/03-types/tuples.md), not their
 operators: `-0.0` precedes `0.0` and NaN components are equal and follow every
 number. The result therefore does not depend on argument order and agrees with

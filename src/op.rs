@@ -367,10 +367,19 @@ impl Ty {
     pub fn is_numeric(&self) -> bool {
         self.is_int() || self.is_float()
     }
+    /// The symbol of the `__cmp__` this class or enum declares.
+    pub fn compare_hook(&self) -> Option<String> {
+        match self {
+            Self::Class(t) => t.try_get()?.compare.clone(),
+            Self::Enum(t) => t.try_get()?.compare.clone(),
+            _ => None,
+        }
+    }
     /// Types with `<` and a total sorting order. Tuple operators compare
     /// components with their own operators; sorting uses the total order.
     pub fn is_orderable(&self) -> bool {
         match self {
+            _ if self.compare_hook().is_some() => true,
             Self::Str => true,
             Self::Enum(t) if t.tuple() => t.get().variants[0].fields.iter().all(Self::is_orderable),
             _ => self.is_numeric(),

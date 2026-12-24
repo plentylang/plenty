@@ -126,6 +126,7 @@ mod tests {
                 storage: false,
                 redacted: false,
                 no_equality: false,
+                compare: None,
                 quantity: None,
                 bounds: None,
                 bytes: Default::default(),

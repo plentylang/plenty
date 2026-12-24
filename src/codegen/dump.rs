@@ -177,11 +177,16 @@ impl Plan {
                 .matches(&key, &format!("__plenty_fn_{name}"), std)
                 .then(|| render_function(f, heap));
             plan.add(decl.id, &key, "function", std, &source, module, ops);
-            if let Some(id) = decl.drop_callback {
+            if let Some(id) = decl.callback {
+                let kind = if crate::ordering::is_hook(name) {
+                    "compare"
+                } else {
+                    "drop"
+                };
                 plan.add(
                     id,
-                    &format!("{key}@drop"),
-                    "drop",
+                    &format!("{key}@{kind}"),
+                    kind,
                     std,
                     &source,
                     module,

@@ -488,6 +488,7 @@ impl Lowerer<'_, '_> {
             | EnumOp::Unwrap(t)
             | EnumOp::ArithmeticValue(t)
             | EnumOp::Tag(t)
+            | EnumOp::Ordered(t)
             | EnumOp::Field(t, _, _)
             | EnumOp::Take(t, _, _) => t,
             EnumOp::TagRef(..) | EnumOp::FieldRef(..) | EnumOp::Widen(..) | EnumOp::Narrow(..) => {
@@ -570,6 +571,14 @@ impl Lowerer<'_, '_> {
                 }
                 self.tags.fresh = fresh.then_some(result);
                 result
+            }
+            EnumOp::Ordered(_) => {
+                // Fieldless variants are their tag alone, and the declaration
+                // order makes the tag one more than the sign.
+                let (sign, _) = self.pop_typed(Ty::I64)?;
+                let tag = self.bcx.ins().iadd_imm_s(sign, 1);
+                let word = self.bcx.ins().iconst(types::I64, 0);
+                self.bcx.ins().iconcat(word, tag)
             }
             EnumOp::Tag(_) => {
                 let (value, _) = self.pop_typed(inputs[0].clone())?;

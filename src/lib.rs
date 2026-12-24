@@ -76,6 +76,7 @@ mod net;
 mod nominal;
 mod numeric;
 mod op;
+mod ordering;
 mod ownership;
 mod parallel;
 mod process;

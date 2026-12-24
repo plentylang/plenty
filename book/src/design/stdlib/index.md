@@ -83,6 +83,7 @@ toolchain and locked native dependencies.
 | [`std.math`](math.md) | Floating-point functions, checked rounding, integer algorithms, integer and float helpers, and constants | `MathError`, `OverflowError[T]` |
 | [`std.mime`](mime.md) | RFC 9110 media types, parameters, range matching and file extensions | `ParseError`, `AllocError` |
 | [`std.net`](net.md) | TCP listeners and streams, UDP sockets, IP addresses and name lookup, with deadlines and cancellation | `NetError` |
+| [`std.order`](order.md) | The three-way comparison result `Order`, with `reverse` and `then`; also a prelude name | None |
 | [`std.path`](path.md) | Lossless Linux paths, lexical operations, checked text conversion and escaped display | `IoError`, `AllocError` |
 | [`std.process`](process.md) | Child processes with explicit arguments, pipes, bounded output, signals and reaping | `IoError`, `StreamError` |
 | [`std.random`](random.md) | Caller-owned seeded generators with unbiased ranges, shuffling, and index sampling; not for secrets | `RandomError` |

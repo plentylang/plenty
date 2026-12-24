@@ -49,8 +49,8 @@ impl OperandMatch {
     }
 }
 
-/// Ordering comparisons have no hooks; only `@newtype` forwarding gives a
-/// class one.
+/// Ordering operators need a declared order: `__cmp__` or `@newtype`
+/// forwarding.
 fn ordering(op: &str) -> bool {
     matches!(op, "<" | "<=" | ">" | ">=")
 }
@@ -62,14 +62,20 @@ fn unreferenced(ty: &Ty) -> &Ty {
     }
 }
 
-/// Suggests `@newtype` for a one-field class that does not forward.
-pub(super) fn newtype_hint(ty: &Ty) -> &'static str {
+/// What a declared type can add to accept `op`.
+pub(super) fn operand_hint(op: &str, ty: &Ty) -> &'static str {
+    let forwardable = matches!(ty, Ty::Class(class) if class
+        .try_get()
+        .is_some_and(|c| c.fields.len() == 1 && !c.forwards_operators));
     match ty {
-        Ty::Class(class)
-            if class
-                .try_get()
-                .is_some_and(|c| c.fields.len() == 1 && !c.forwards_operators) =>
-        {
+        _ if ordering(op) && forwardable => {
+            "; define `__cmp__` to order it, or annotate the one-field class `@newtype` to forward its field's operators"
+        }
+        Ty::Class(_) if ordering(op) => "; define `__cmp__` to order it",
+        Ty::Enum(t) if ordering(op) && !t.tuple() && !t.is_option() && !t.is_result() => {
+            "; define `__cmp__` to order it"
+        }
+        _ if forwardable => {
             "; declare an operator hook, or annotate the one-field class `@newtype` to forward its field's operators"
         }
         _ => "",
@@ -90,7 +96,14 @@ fn unary(op: &str) -> Option<&'static str> {
 fn known_hook(name: &str) -> bool {
     matches!(
         name,
-        "__init__" | "__del__" | "__new__" | "__enter__" | "__exit__" | "__encode__" | "__decode__"
+        "__init__"
+            | "__del__"
+            | "__new__"
+            | "__enter__"
+            | "__exit__"
+            | "__encode__"
+            | "__decode__"
+            | "__cmp__"
     ) || ["+", "-", "~"]
         .into_iter()
         .any(|op| unary(op) == Some(name))
@@ -165,9 +178,10 @@ pub(super) fn reject_unsupported_hook(f: &Function) -> Result<()> {
         return Ok(());
     }
     let comparison = match name {
-        "__eq__" | "__ne__" => Some("`==` and `!=` always compare fields structurally"),
-        "__lt__" | "__le__" | "__gt__" | "__ge__" | "__cmp__" => {
-            Some("`<`, `<=`, `>` and `>=` on a user type come only from `@newtype` forwarding")
+        "__eq__" | "__ne__" | "__lt__" | "__le__" | "__gt__" | "__ge__" => {
+            return Err(f.at.error(format!(
+                "`{name}` is not supported: one hook, `def __cmp__(self, other: &T) -> Order`, defines all six comparison operators and sorting. See \"Equality, ordering and hashing\" in the operators reference"
+            )));
         }
         "__hash__" | "__key__" => Some("dictionary keys and set elements hash structurally"),
         _ => None,
@@ -206,9 +220,39 @@ pub(super) fn reject_unsupported_hook(f: &Function) -> Result<()> {
     )))
 }
 
+/// `__cmp__` has one exact signature, so every caller, including the native
+/// sort, can call it without inspecting it.
+fn validate_comparison(f: &Function, aliases: &TypeAliases) -> Result<()> {
+    let shared = |index: usize| -> Result<Option<Ty>> {
+        Ok(match f.inputs.get(index) {
+            Some((_, input)) => match input.resolve(aliases)? {
+                Some(Ty::Ref(ty, false)) => Some((*ty).clone()),
+                _ => None,
+            },
+            None => None,
+        })
+    };
+    let valid = f.type_params.is_empty()
+        && f.defaults.iter().all(Option::is_none)
+        && f.inputs.len() == 2
+        && !generators::yields(&f.body)
+        && shared(0)?.is_some()
+        && shared(0)? == shared(1)?
+        && matches!(f.output.resolve(aliases)?, Some(Ty::Enum(t)) if *t.name == *crate::ordering::ORDER);
+    if !valid {
+        return Err(f.at.error(
+            "`__cmp__` must be `def __cmp__(self, other: &T) -> Order`, where `T` is the type that declares it",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn validate(f: &Function, aliases: &TypeAliases) -> Result<()> {
     reject_unsupported_hook(f)?;
     let name = source_hook(&f.name);
+    if name == crate::ordering::HOOK {
+        return validate_comparison(f, aliases);
+    }
     let unary = ["+", "-", "~"]
         .into_iter()
         .any(|op| unary(op) == Some(name));
@@ -262,6 +306,19 @@ pub(super) fn validate(f: &Function, aliases: &TypeAliases) -> Result<()> {
         return Err(f.at.error("value-producing operator hook must return an owned value (possibly Result), not () or a reference"));
     }
     Ok(())
+}
+
+/// `__cmp__` borrows its operands. Where both were just read through
+/// references, drop the reads and compare the references: a list element then
+/// stays in its row. Returns the operand type the comparison takes.
+fn lend_operands(ty: &Ty, left: &mut Vec<Op>, right: &mut Vec<Op>) -> Ty {
+    let read = |ops: &[Op]| matches!(ops.last(), Some(Op::ReadRef(read)) if read == ty);
+    if ty.compare_hook().is_none() || !read(left) || !read(right) {
+        return ty.clone();
+    }
+    left.pop();
+    right.pop();
+    Ty::Ref(Ty::arc(ty.clone()), false)
 }
 
 impl Lower<'_> {
@@ -393,7 +450,7 @@ impl Lower<'_> {
         if matches!(a, Ty::View(..)) || matches!(b, Ty::View(..)) {
             return self.view_equality(op, (a, b), rhs, loans, &e.at, ops);
         }
-        if a.restricted_storage() {
+        if a.restricted_storage() && a.compare_hook().is_none() {
             if matches!(a, Ty::Closure(_)) {
                 return Err(e.at.error("closures do not support binary operators"));
             }
@@ -421,7 +478,7 @@ impl Lower<'_> {
         }
         self.same(Some(b.clone()), Some(a.clone()), &e.at)?;
         if matches!(op.as_str(), "==" | "!=") {
-            let facts = a.facts();
+            let facts = a.equality_facts();
             Self::check_equality_opt_out(&a, facts, &e.at)?;
             if facts.closure {
                 return Err(e
@@ -475,7 +532,7 @@ impl Lower<'_> {
                     format!(
                         "operator `{op}` does not accept {}{}",
                         type_name(Some(a.clone())),
-                        operators::newtype_hint(&a)
+                        operators::operand_hint(op, &a)
                     ),
                     crate::ownership::Demand::Operator(op.clone(), a.clone()),
                     false,
@@ -491,6 +548,8 @@ impl Lower<'_> {
                     .at
                     .error("floor division and modulo currently require integers"));
             }
+            let mut rhs = rhs;
+            let compared = lend_operands(&a, ops, &mut rhs);
             ops.extend(rhs);
             if let Some(kind) = IntegerOp::binary(op) {
                 if !a.is_int() {
@@ -547,7 +606,12 @@ impl Lower<'_> {
                 ">=" => Op::Ge,
                 _ => unreachable!(),
             };
-            ops.push(operation);
+            ops.push(match crate::collection::Relation::named(op) {
+                Some(relation) if a.facts().user_order => {
+                    Op::Collection(CollectionOp::Relate(compared, relation))
+                }
+                _ => operation,
+            });
             Self::end_reads(loans, ops);
             if is_comparison(op) {
                 Some(Ty::Bool)
@@ -555,6 +619,99 @@ impl Lower<'_> {
                 Some(a.clone())
             }
         })
+    }
+
+    /// Borrows both operands of a comparison that has a list element on
+    /// either side and calls a `__cmp__`, so that the element is compared in
+    /// its row. `None` leaves the operands to be observed as values, which
+    /// includes every index that could run user code between the two borrows.
+    #[inline(never)]
+    pub(super) fn lend_elements(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<(Ty, Vec<usize>)>> {
+        let element = |e: &Expr| {
+            matches!(&ungroup(e).kind, Expression::Index(base, _)
+                if matches!(self.place_type(base).map(Ty::referent_or_self),
+                    Some(Ty::List(_) | Ty::View(..))))
+        };
+        let lendable = |e: &Expr| {
+            element(e)
+                || matches!(
+                    ungroup(e).kind,
+                    Expression::Name(_) | Expression::Member(..)
+                )
+        };
+        if !(element(left) || element(right)) || !lendable(left) || !lendable(right) {
+            return Ok(None);
+        }
+        let Some(ty) = self.place_type(left) else {
+            return Ok(None);
+        };
+        if ty.compare_hook().is_none()
+            || self.place_type(right).as_ref() != Some(&ty)
+            || self.computed_indices(left)
+            || self.computed_indices(right)
+        {
+            return Ok(None);
+        }
+        let (a, first) = self.borrow(left, false, ops)?;
+        let (_, second) = self.borrow(right, false, ops)?;
+        Ok(Some((a, vec![first, second])))
+    }
+
+    /// `a.compare(&b)`: the total sorting order of two values of one type, as
+    /// `Order`. `None` leaves the call to a method the type itself declares.
+    #[inline(never)]
+    pub(super) fn compare_method(
+        &mut self,
+        base: &Expr,
+        args: &[Expr],
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<Type>> {
+        let Some(hint) = self
+            .operator_hint(base)
+            .or_else(|| self.standalone_operand_type(base))
+        else {
+            return Ok(None);
+        };
+        let ty = super::classes::unbox(unreferenced(&hint).clone());
+        if self.is_view(base) || self.is_text_view(base) || !ty.is_orderable() {
+            return Ok(None);
+        }
+        let [other] = args else {
+            return Err(base
+                .at
+                .error("`compare` takes one value, as `a.compare(&b)`"));
+        };
+        let other = match &ungroup(other).kind {
+            Expression::Unary(op, inner) if op == "&" => &**inner,
+            _ => other,
+        };
+        let (compared, loans) = if let Some(lent) = self.lend_elements(base, other, ops)? {
+            lent
+        } else {
+            let (actual, mut loans) = self.observe(base, ops)?;
+            self.unbox_to(actual, &ty, ops);
+            let mut rhs = Vec::new();
+            let (actual, other_loans) = self.observe_right("compare", &ty, other, &mut rhs)?;
+            loans.extend(other_loans);
+            let content = super::classes::unbox(actual.clone().referent_or_self());
+            self.unbox_to(actual, &content, &mut rhs);
+            self.same(Some(content), Some(ty.clone()), &other.at)?;
+            let compared = lend_operands(&ty, ops, &mut rhs);
+            ops.extend(rhs);
+            (compared, loans)
+        };
+        ops.push(Op::Collection(CollectionOp::OrderCompare(compared)));
+        Self::end_reads(loans, ops);
+        let Some(Ty::Enum(order)) = self.aliases.data.lookup(crate::ordering::ORDER) else {
+            return Err(base.at.error("`compare` requires std.order"));
+        };
+        ops.push(Op::Enum(crate::sum::EnumOp::Ordered(order.clone())));
+        Ok(Some(Some(Ty::Enum(order))))
     }
 
     // Hints avoid materializing operands solely for dispatch. An unknown result
@@ -1398,6 +1555,15 @@ impl Lower<'_> {
                         .map(Some);
                 }
             }
+        }
+        // A declared order replaces the forwarded comparisons.
+        if (ordering || matches!(op, "==" | "!="))
+            && [&a, &b]
+                .into_iter()
+                .flatten()
+                .any(|ty| unreferenced(ty).compare_hook().is_some())
+        {
+            return Ok(None);
         }
         // Forwarding is the fallback after hook selection, and only between
         // two operands of the same `@newtype` class: identity stays nominal.

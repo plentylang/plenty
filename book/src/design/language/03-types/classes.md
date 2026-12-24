@@ -68,12 +68,13 @@ such as `__add__` and `__neg__`, compiled as direct method calls. Any other
 [rejected](../04-expressions/operators.md#reserved-method-names), so Python
 special methods such as `__str__` and `__len__` cannot be silently ignored.
 
-Class identity is nominal. Structural equality compares fields without calling
-user methods. Classes can [opt out of equality](#opting-out-of-equality).
+Class identity is nominal. `==` compares fields, unless the class defines
+[`__cmp__`](../04-expressions/operators.md#equality-ordering-and-hashing),
+which supplies equality and all four ordering operators. Classes can
+[opt out of equality](#opting-out-of-equality).
 Printing uses `Point(x=3, y=4)` unless the class defines
-[`display` or `debug`](../../facilities/01-builtins/formatting.md#user-formatting-methods). Comparison and hashing
-hooks such as `__eq__`, `__lt__` and `__hash__` are rejected; see
-[equality, ordering and hashing](../04-expressions/operators.md#equality-ordering-and-hashing).
+[`display` or `debug`](../../facilities/01-builtins/formatting.md#user-formatting-methods).
+Separate hooks such as `__eq__`, `__lt__` and `__hash__` are rejected.
 Automatic equality and formatting reject recursive data. Instance moves, field access, and explicit
 duplication follow [ownership](../05-ownership/index.md); receiver signatures
 follow [methods](../06-functions/index.md), and constructor access follows
@@ -114,7 +115,8 @@ equality, such as list membership, are rejected for the same reason. The class
 and any containing class, enum, or tuple are ineligible as dictionary keys or
 set elements unless the compiler provides a key projection, as it does for
 [`std.decimal.Decimal`](../../stdlib/decimal.md#construction-and-comparison).
-The annotation composes with `@copy` and leaves storage and formatting alone.
+The annotation composes with `@copy` and leaves storage and formatting alone. It
+conflicts with `__cmp__`, which defines `==`.
 
 ## Copy classes
 
@@ -180,7 +182,8 @@ Pair[i64](left=1, right=2) Pair[i64](left=1, right=2) Pair[list[i64]](left=[1], 
 
 Equality, printing, field access, and matching are unchanged. Classes are
 [collection keys](../../facilities/01-builtins/collections.md) when every
-field is a supported key type and the class does not opt out of equality.
+field is a supported key type and the class neither opts out of equality nor
+defines `__cmp__`.
 A class containing decimals can be a key using their numeric projection even
 though automatic equality is disabled. Custom `__del__` cleanup is allowed, including in
 nested fields; such keys cannot be copied for set algebra or key-view `to_set()`.

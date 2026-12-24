@@ -321,6 +321,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | ListSwap(_)
         | ListSort(_)
         | OrderCompare(_)
+        | Relate(..)
         | KeyHash(_)
         | KeyEqual(_)
         | Clear(_)

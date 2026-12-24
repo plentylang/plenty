@@ -49,7 +49,7 @@ impl Lower<'_> {
         };
         if !element.is_orderable() {
             return Err(base.at.error(format!(
-                "sort does not order {element} elements; it orders integers, floats, str, and tuples of those"
+                "sort does not order {element} elements; it orders integers, floats, str, types with `__cmp__`, and tuples of those"
             )));
         }
         let loan = self.mutation_place(base, ops)?;
@@ -156,7 +156,7 @@ impl Lower<'_> {
             _ => (output.clone(), None),
         };
         if !key.is_orderable() {
-            return Err(args[0].at.error(format!("{method} callback must return an integer, float, str, or tuple of those, optionally in Result[key, E]")));
+            return Err(args[0].at.error(format!("{method} callback must return an integer, float, str, type with `__cmp__`, or tuple of those, optionally in Result[key, E]")));
         }
         let descending = Self::reverse_argument(&args[1..], at);
         // A view is already the exclusive reference the sort takes.
@@ -339,7 +339,7 @@ impl Lower<'_> {
             && !element.is_orderable()
         {
             return Err(at.error(format!(
-                    "sorted does not order {element} elements; it orders integers, floats, str, and tuples of those"
+                    "sorted does not order {element} elements; it orders integers, floats, str, types with `__cmp__`, and tuples of those"
                 )));
         }
         let descending = Self::reverse_argument(&args[1..], at);

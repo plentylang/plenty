@@ -34,21 +34,23 @@ Construction and `push` return `Result` with `AllocError`. `pop` returns
 `Option` and transfers the element. `peek` returns a copy of the first element
 without removing it, or `Nothing` when the heap is empty.
 
-`Heap` orders integers, floats, and strings with `<`. For any other element,
-`HeapBy` takes a function that says which of two elements leaves first:
+`Heap` orders integers, floats, strings, and any class that
+[defines its order](../06-data/operators.md#give-a-type-an-order) with
+`__cmp__`. The least element leaves first, so `reverse` the comparison to take
+the highest priority first:
 
 ```plenty
-from std.collections import HeapBy
+from std.collections import Heap
 
 class Job:
     priority: i64
     name: str
 
-def urgent(a: &Job, b: &Job) -> bool:
-    a.priority > b.priority
+    def __cmp__(self, other: &Job) -> Order:
+        self.priority.compare(&other.priority).reverse()
 
 def main() -> Result[(), AllocError | IoError]:
-    mut jobs = HeapBy(urgent)?
+    mut jobs = Heap[Job]()?
     jobs.push(Job(1, "sweep"))?
     jobs.push(Job(9, "deploy"))?
     jobs.push(Job(5, "review"))?
@@ -77,8 +79,40 @@ The heap owns its jobs; `pop` moves one out without copying it. A `Job` cannot
 be copied, so `peek` is rejected for this heap; `peek_ref` borrows the first job
 instead, as in [returning a borrow that may be absent](../06-data/borrowing-methods.md#return-a-borrow-that-may-be-absent).
 The heap cannot change while that borrow is in use. Elements that
-compare equal leave in no promised order. See
-[the module reference](../../design/stdlib/collections.md) for costs and limits.
+compare equal leave in no promised order.
+
+## Order one queue differently
+
+Use `HeapBy` when a queue needs an order other than the type's own, or when the
+type has none. It takes a function that says which of two elements leaves first:
+
+```plenty
+from std.collections import HeapBy
+
+class Job:
+    minutes: i64
+    name: str
+
+def shorter(a: &Job, b: &Job) -> bool:
+    a.minutes < b.minutes
+
+def main() -> Result[(), AllocError | IoError]:
+    mut jobs = HeapBy(shorter)?
+    jobs.push(Job(30, "deploy"))?
+    jobs.push(Job(5, "sweep"))?
+    match jobs.pop():
+        case Some(job):
+            print(job.name)?
+        case Nothing:
+            pass
+    Ok(())
+```
+
+```output
+sweep
+```
+
+See [the module reference](../../design/stdlib/collections.md) for costs and limits.
 
 ## Keep the three highest scores
 

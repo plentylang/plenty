@@ -73,6 +73,9 @@ reference pages, concluded investigations, and rejected designs. Further
 extensions remain tracked in the [backlog](../backlog.md); a rejected proposal
 does not imply an implementation commitment.
 
+[User-defined ordering](user-type-ordering.md) has shipped and awaits its move
+to that repository.
+
 ## Partly implemented
 
 | Proposal | Shipped | Remaining |
@@ -112,7 +115,6 @@ does not imply an implementation commitment.
 | [Synchronous resolution scopes](linear-scope-resolution.md) — consuming scope policy; depends on linear obligations | B72 (issue #149) |
 | [Linearity, typestate, and execution responsibility](linear-integration.md) — shared boundaries and deferred worker/async contracts | B72 (issue #149) |
 | [GCC backend (`plenty_codegen_gcc`)](codegen-gcc.md) | B20 |
-| [User-defined ordering](user-type-ordering.md) — one three-way `__cmp__` hook | B37 |
 | [Go-style scoped tasks](stackful-tasks.md), with [runtime choices](stackful-tasks/runtime.md) and [native spike evidence](stackful-tasks/evidence.md) — exploratory fixed-stack alternative; no lightweight scheduler adopted | B22 investigation; implementation uncommitted |
 | [Numerics core](numerics.md) — `std.numeric` in Plenty over `std.linalg`; a scoped SciPy subset in three milestones; `basin` and `numeris` not adopted | B38 |
 | [Value-dependent types for check elimination](value-dependent-types.md) — `Index[v]` tied to an immutable view binding, after constant `Bounded` facts and a measurement gate; solver refinements and full dependent types rejected | B83 |

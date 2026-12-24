@@ -60,11 +60,11 @@ private `list[T]`; no native code or runtime primitive is involved.
 
 | Type | First element | Element types |
 |---|---|---|
-| `Heap[T]` | Least by `<` | Integers, floats, `str`, and tuples of those |
+| `Heap[T]` | Least by `<` | Integers, floats, `str`, types with [`__cmp__`](../language/04-expressions/operators.md#equality-ordering-and-hashing), and tuples of those |
 | `HeapBy[T, F]` | The one the comparator puts before all others | Any storable type |
 
-`Heap[T]` uses the element type's own `<`. Classes, ordinary enums, collections,
-and tuples containing unordered fields are rejected at compile time with
+`Heap[T]` uses the element type's own `<`. Collections, classes and enums without
+`__cmp__`, and tuples containing unordered fields are rejected at compile time with
 "operator `<` does not accept" the type. A scalar NaN element compares false
 against everything and leaves the removal order unspecified. Tuples compare
 [lexicographically with their components' operators](../language/03-types/tuples.md),

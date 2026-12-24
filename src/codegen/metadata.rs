@@ -132,7 +132,7 @@ fn define_type(
 ) -> Result<()> {
     let id = runtime.type_data.lock().unwrap()[ty];
     // Mirrors plenty_runtime::aggregates::{Type, Variant} on the 64-bit host.
-    let mut bytes = vec![0; 152];
+    let mut bytes = vec![0; 160];
     let finite = finite::emit(module, ty)?;
     // The formatting adapters belong to the type as written: a newtype's
     // methods are its own, not its field's.
@@ -144,6 +144,19 @@ fn define_type(
             Some((offset, *hook))
         })
         .collect();
+    // The order also belongs to the type as written. A newtype without one
+    // compares as its field does.
+    let mut ordered = Some(ty.clone());
+    let compare = loop {
+        let Some(candidate) = ordered else {
+            break None;
+        };
+        if let Some(hook) = candidate.compare_hook() {
+            // Absent only when no live body compares or constructs the type.
+            break runtime.type_hooks.get(&hook).copied();
+        }
+        ordered = candidate.newtype_field();
+    };
     // Taken before a newtype is replaced by its field: a redacted wrapper
     // formats as `Name(@redacted)`, and a plain wrapper over a redacted type
     // reaches the field's own descriptor through the wrapper link.
@@ -363,7 +376,7 @@ fn define_type(
         .and_then(|t| t.destructor.as_ref())
         // Absent only when no live body arms the class (`reachability`), so
         // no instance can reach the hook.
-        .and_then(|name| runtime.drop_hooks.get(name).copied());
+        .and_then(|name| runtime.type_hooks.get(name).copied());
     // A box's slot is released by compiled code when its content allows
     // (`box_release`); the runtime finds that function at the same offset.
     let hook = hook.or_else(|| match ty {
@@ -374,6 +387,7 @@ fn define_type(
         .map(|hook| (56, hook))
         .into_iter()
         .chain(formats)
+        .chain(compare.map(|hook| (152, hook)))
         .collect();
     runtime.refer(functions.iter().map(|&(_, function)| function));
     if let Ty::Box(_) = ty {

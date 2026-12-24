@@ -1,0 +1,496 @@
+//! `__cmp__` gives a class or enum one total order, which every comparison,
+//! sort and ordered container then uses. The reference is
+//! `book/src/design/language/04-expressions/operators.md`.
+mod support;
+use support::{assert_stdout, check_source};
+
+const TASK: &str = "class Task:
+    name: str
+    priority: i64
+
+    def __cmp__(self, other: &Task) -> Order:
+        self.priority.compare(&other.priority)
+
+";
+
+fn tasks(body: &str, expected: &str) {
+    assert_stdout(&format!("{TASK}{body}"), expected);
+}
+
+fn rejected(source: &str, expected: &str) {
+    let error = check_source(source).unwrap_err().to_string();
+    assert!(error.contains(expected), "{source}\n{error}");
+}
+
+#[test]
+fn one_hook_defines_all_six_operators_and_compare() {
+    tasks(
+        r#"
+low = Task("low", 1)
+high = Task("high", 2)
+same = Task("same", 1)
+print(low < high, low <= high, low > high, low >= high, low == high, low != high).unwrap()
+print(low < same, low <= same, low > same, low >= same, low == same, low != same).unwrap()
+print(low.compare(&high) == Order.Less, high.compare(&low) == Order.Greater, low.compare(&same) == Order.Equal).unwrap()
+print(Task("a", 3) > Task("b", 2)).unwrap()
+"#,
+        "True True False False False True\nFalse True False True True False\nTrue True True\nTrue\n",
+    );
+}
+
+#[test]
+fn enums_generics_and_newtypes_define_an_order() {
+    assert_stdout(
+        r#"
+enum Level:
+    Quiet
+    Loud(i64)
+
+    def __cmp__(self, other: &Level) -> Order:
+        self.volume().compare(&other.volume())
+
+    def volume(self) -> i64:
+        match self:
+            case Level.Quiet:
+                0
+            case Level.Loud(volume):
+                *volume
+
+class Pair[T]:
+    left: T
+    right: T
+
+    def __cmp__(self, other: &Pair[T]) -> Order:
+        self.left.compare(&other.left).then(self.right.compare(&other.right))
+
+@newtype
+class Down:
+    value: i64
+
+    def __cmp__(self, other: &Down) -> Order:
+        other.value.compare(&self.value)
+
+@newtype
+class Wrapped:
+    inner: Pair[i64]
+
+def least[T](a: T, b: T) -> T:
+    if a < b:
+        a
+    else:
+        b
+
+def before[T](a: &T, b: &T) -> bool:
+    a.compare(b) == Order.Less
+
+print(Level.Quiet < Level.Loud(3), Level.Quiet == Level.Loud(0)).unwrap()
+print(Pair(1, 2) < Pair(1, 3), Pair("b", "a") < Pair("a", "z")).unwrap()
+mut downs = [Down(1), Down(3), Down(2)].unwrap()
+downs.sort()
+print(downs, Down(3) < Down(1)).unwrap()
+print(Wrapped(Pair(1, 2)) < Wrapped(Pair(1, 3)), Wrapped(Pair(1, 2)) == Wrapped(Pair(1, 2))).unwrap()
+print(least(Down(1), Down(2)), least(4, 3), before(&"a", &"b"), before(&Down(1), &Down(2))).unwrap()
+"#,
+        "True True\nTrue False\n[Down(value=3), Down(value=2), Down(value=1)] True\nTrue True\nDown(value=2) 3 True False\n",
+    );
+}
+
+#[test]
+fn a_recursive_type_compares_through_its_hook() {
+    assert_stdout(
+        r#"
+class Node:
+    weight: f64
+    children: list[Node]
+    next: Option[Box[Node]]
+
+    def __cmp__(self, other: &Node) -> Order:
+        self.weight.compare(&other.weight)
+
+leaf = Node(2.0, [].unwrap(), Nothing)
+tree = Node(1.0, [Node(9.0, [].unwrap(), Nothing)].unwrap(), Nothing)
+print(tree < leaf, tree == leaf, tree == Node(1.0, [].unwrap(), Nothing)).unwrap()
+mut nodes = [leaf, tree].unwrap()
+nodes.sort()
+print(nodes[0].weight, nodes.count(Node(2.0, [].unwrap(), Nothing))).unwrap()
+"#,
+        "True False True\n1.0 1\n",
+    );
+}
+
+#[test]
+fn sorts_and_sorted_use_the_hook() {
+    tasks(
+        r#"
+mut items = [Task("c", 3), Task("a", 1), Task("b", 2)].unwrap()
+items.sort()
+print(items[0].name, items[1].name, items[2].name).unwrap()
+items.sort(True)
+print(items[0].name, items[1].name, items[2].name).unwrap()
+copied = sorted(&items).unwrap()
+print(copied[0].name, items[0].name).unwrap()
+view = &mut items[0:2]
+view.sort()
+print(items[0].name, items[1].name, items[2].name).unwrap()
+mut words = ["ccc", "a", "bb", "dd"].unwrap()
+words.sort_by_key(def(word: &str) -> Task: Task("", len(word)))
+print(words[0], words[3]).unwrap()
+words.sort_stable_by_key(def(word: &str) -> Task: Task("", len(word)), True).unwrap()
+print(words[0], words[3]).unwrap()
+words.sort_by_cached_key(def(word: &str) -> Task: Task("", len(word))).unwrap()
+print(words[0], words[3]).unwrap()
+"#,
+        "a b c\nc b a\na c\nb c a\na ccc\nccc a\na ccc\n",
+    );
+}
+
+#[test]
+fn a_large_sort_agrees_with_sorting_by_the_field() {
+    tasks(
+        r#"
+mut items = list[Task].new().unwrap()
+mut keys = list[i64].new().unwrap()
+mut key = 7
+for i in range(5000):
+    unchecked:
+        key = (key * 75 + 74) % 65537
+    items.append(Task("t", key)).unwrap()
+    keys.append(key).unwrap()
+items.sort()
+keys.sort()
+mut wrong = 0
+for i in range(5000):
+    if items[i].priority != keys[i]:
+        unchecked:
+            wrong += 1
+print(wrong).unwrap()
+"#,
+        "0\n",
+    );
+}
+
+#[test]
+fn tuples_compare_a_component_through_its_hook() {
+    tasks(
+        r#"
+a = (1, Task("a", 5))
+b = (1, Task("b", 7))
+print(a < b, a >= b, a == b, a != b, a == (1, Task("z", 5))).unwrap()
+print(a.compare(&b) == Order.Less).unwrap()
+mut pairs = [(2, Task("x", 0)), (1, Task("y", 9)), (1, Task("z", 3))].unwrap()
+pairs.sort()
+print(pairs[0][1].name, pairs[1][1].name, pairs[2][1].name).unwrap()
+# An unordered float leaves the operators False; sorting still places it last.
+nan = 0.0 / 0.0
+c = (nan, Task("c", 1))
+d = (nan, Task("d", 2))
+print(c < d, c >= d, c.compare(&d) == Order.Less).unwrap()
+"#,
+        "True False False True True\nTrue\nz y x\nFalse False True\n",
+    );
+}
+
+#[test]
+fn containers_compare_elements_through_the_hook() {
+    tasks(
+        r#"
+a = [Task("a", 1), Task("b", 2), Task("c", 1)].unwrap()
+b = [Task("x", 1), Task("y", 2), Task("z", 1)].unwrap()
+print(a == b, a != b, a[0:2] == b[0:2], a[0:2] == b[1:3]).unwrap()
+print(a.count(Task("", 1)), a.find(Task("", 1)) == Some(0), a.rfind(Task("", 1)) == Some(2)).unwrap()
+print(Task("", 2) in a, Task("", 3) not in a).unwrap()
+print(Some(Task("a", 1)) == Some(Task("b", 1)), Some(Task("a", 1)) == Some(Task("a", 2))).unwrap()
+print(Box(Task("a", 1)).unwrap() == Box(Task("b", 1)).unwrap()).unwrap()
+mut c = dict[str, Task].new().unwrap()
+c.insert("k", Task("a", 1)).unwrap()
+mut d = dict[str, Task].new().unwrap()
+d.insert("k", Task("b", 1)).unwrap()
+print(c == d).unwrap()
+class Job:
+    id: i64
+    task: Task
+print(Job(1, Task("a", 1)) == Job(1, Task("b", 1)), Job(1, Task("a", 1)) == Job(2, Task("a", 1))).unwrap()
+"#,
+        "True False True False\n2 True True\nTrue True\nTrue False\nTrue\nTrue\nTrue False\n",
+    );
+}
+
+#[test]
+fn heaps_and_extremes_use_the_hook() {
+    tasks(
+        r#"
+import std.math
+from std.collections import Heap
+mut heap = Heap[Task]().unwrap()
+for task in [Task("c", 3), Task("a", 1), Task("b", 2)].unwrap():
+    heap.push(task).unwrap()
+print(heap.pop().unwrap().name, heap.pop().unwrap().name, heap.pop().unwrap().name).unwrap()
+mut queue = Heap[(i64, Task)]().unwrap()
+queue.push((1, Task("later", 8))).unwrap()
+queue.push((1, Task("sooner", 2))).unwrap()
+print(queue.pop().unwrap()[1].name).unwrap()
+print(std.math.min(Task("a", 1), Task("b", 2)).name, std.math.max(Task("a", 1), Task("b", 2)).name).unwrap()
+"#,
+        "a b c\nsooner\na b\n",
+    );
+}
+
+#[test]
+fn durations_are_ordered() {
+    assert_stdout(
+        r#"
+from std.time import microseconds, milliseconds, seconds
+short = milliseconds(5)
+long = seconds(1)
+print(short < long, short == microseconds(5000)).unwrap()
+mut spans = [long, short].unwrap()
+spans.sort()
+print(spans[0].as_milliseconds()).unwrap()
+"#,
+        "True True\n5\n",
+    );
+}
+
+// Sorting trusts nothing about the order: a hook that contradicts itself
+// permutes the owned elements and never duplicates, drops or skips one.
+#[test]
+fn an_inconsistent_order_still_permutes_the_elements() {
+    assert_stdout(
+        r#"
+class Bad:
+    data: list[i64]
+
+    def __cmp__(self, other: &Bad) -> Order:
+        if self.data[0] % 3 == 0:
+            Order.Less
+        else:
+            Order.Greater
+
+mut items = list[Bad].new().unwrap()
+for i in range(1000):
+    items.append(Bad([i].unwrap())).unwrap()
+items.sort()
+mut keys = list[i64].new().unwrap()
+for item in &items:
+    keys.append(item.data[0]).unwrap()
+keys.sort()
+mut wrong = 0
+for i in range(1000):
+    if keys[i] != i:
+        unchecked:
+            wrong += 1
+print(len(items), wrong).unwrap()
+"#,
+        "1000 0\n",
+    );
+}
+
+#[test]
+fn built_in_values_compare_in_sorting_order() {
+    assert_stdout(
+        r#"
+nan = 0.0 / 0.0
+print((1).compare(&2) == Order.Less, "b".compare(&"a") == Order.Greater).unwrap()
+print((0.0).compare(&-0.0) == Order.Greater, 0.0 == -0.0).unwrap()
+print(nan.compare(&nan) == Order.Equal, (1.0).compare(&nan) == Order.Less, nan == nan).unwrap()
+print((1, "a").compare(&(1, "b")) == Order.Less).unwrap()
+print(Order.Less.reverse() == Order.Greater, Order.Equal.reverse() == Order.Equal).unwrap()
+print(Order.Equal.then(Order.Less) == Order.Less, Order.Greater.then(Order.Less) == Order.Greater).unwrap()
+"#,
+        "True True\nTrue True\nTrue True False\nTrue\nTrue True\nTrue True\n",
+    );
+}
+
+#[test]
+fn a_program_can_declare_its_own_order_and_compare() {
+    assert_stdout(
+        r#"
+enum Order:
+    Buy(i64)
+    Sell
+
+class Gate:
+    x: i64
+
+    def compare(self, other: i64) -> bool:
+        self.x == other
+
+print(Order.Buy(3), Gate(1).compare(1)).unwrap()
+"#,
+        "Order.Buy(3) True\n",
+    );
+}
+
+#[test]
+fn hooks_run_on_workers_and_may_allocate() {
+    assert_stdout(
+        r#"
+class Name:
+    text: str
+
+    def __cmp__(self, other: &Name) -> Order:
+        match (self.text.lower(), other.text.lower()):
+            case (Ok(a), Ok(b)):
+                a.compare(&b)
+            case _:
+                self.text.compare(&other.text)
+
+def ordered() -> str:
+    mut names = [Name("b"), Name("C"), Name("A")].unwrap()
+    names.sort()
+    f"{names[0].text}{names[1].text}{names[2].text}".unwrap()
+
+with spawn(ordered).unwrap() as task:
+    print(task.join()).unwrap()
+"#,
+        "AbC\n",
+    );
+}
+
+#[test]
+fn the_signature_is_exact() {
+    for hook in [
+        "def __cmp__(self, other: &T) -> i64:\n        0",
+        "def __cmp__(self, other: T) -> Order:\n        Order.Less",
+        "def __cmp__(self, other: &i64) -> Order:\n        Order.Less",
+        "def __cmp__(self: &mut T, other: &T) -> Order:\n        Order.Less",
+        "def __cmp__(self, other: &T, extra: i64) -> Order:\n        Order.Less",
+        "def __cmp__(self) -> Order:\n        Order.Less",
+        "def __cmp__[U](self, other: &T) -> Order:\n        Order.Less",
+    ] {
+        rejected(
+            &format!("class T:\n    v: i64\n    {hook}\nprint(1).unwrap()"),
+            "`__cmp__` must be `def __cmp__(self, other: &T) -> Order`",
+        );
+    }
+}
+
+#[test]
+fn conflicting_declarations_and_direct_calls_are_rejected() {
+    rejected(
+        &format!("@no_equality\n{TASK}print(1).unwrap()"),
+        "cannot be `@no_equality`",
+    );
+    rejected(
+        "class T:\n    v: i64\n    def __cmp__(self, other: &T) -> Order:\n        Order.Equal\n    def compare(self, other: &T) -> i64:\n        0\nprint(1).unwrap()",
+        "already provides `compare`",
+    );
+    rejected(
+        &format!("{TASK}a = Task(\"\", 1)\nb = Task(\"\", 2)\nprint(a.__cmp__(&b)).unwrap()"),
+        "use `a.compare(&b)`",
+    );
+}
+
+#[test]
+fn a_hook_only_computes() {
+    for body in [
+        "print(1).unwrap()\n        Order.Less",
+        "shout()\n        Order.Less",
+    ] {
+        rejected(
+            &format!(
+                "def shout() -> ():\n    print(2).unwrap()\nclass T:\n    v: i64\n    def __cmp__(self, other: &T) -> Order:\n        {body}\nprint(T(1) < T(2)).unwrap()"
+            ),
+            "`T.__cmp__` must only compute",
+        );
+    }
+}
+
+#[test]
+fn ordered_types_are_not_keys_and_columns_have_no_row_equality() {
+    rejected(
+        &format!(
+            "{TASK}mut d = dict[Task, i64].new().unwrap()\nd.insert(Task(\"\", 1), 1).unwrap()"
+        ),
+        "defines its own equality",
+    );
+    rejected(
+        "class P:\n    x: i64\n    def __cmp__(self, other: &P) -> Order:\n        self.x.compare(&other.x)\ndef same(a: &clist[P], b: &clist[P]) -> bool:\n    a == b\nprint(1).unwrap()",
+        "compares columns",
+    );
+    rejected(
+        "class Plain:\n    v: i64\n    w: i64\nprint(Plain(1, 2) < Plain(1, 3)).unwrap()",
+        "define `__cmp__` to order it",
+    );
+}
+
+#[test]
+fn elements_fields_and_references_compare_in_place() {
+    assert_stdout(
+        r#"
+class Word:
+    text: str
+
+    def __cmp__(self, other: &Word) -> Order:
+        self.text.compare(&other.text)
+
+class Shelf:
+    best: Word
+    words: list[Word]
+
+    def beats(self, index: i64) -> bool:
+        self.words[index] > self.best
+
+def views(shared: &[Word], unique: &mut [Word], one: &Word) -> bool:
+    shared[0] < shared[1] and unique[0] < one and unique[-1] == unique[-1]
+
+def each(words: &list[Word], held: Word) -> Generator[bool]:
+    for i in range(len(words)):
+        yield words[i] < held
+
+def main() -> Result[(), AllocError | IoError]:
+    shelf = Shelf(Word("m"), [Word("a"), Word("z")]?)
+    print(shelf.beats(0), shelf.beats(1), shelf.words[0].compare(&shelf.words[1]) == Order.Less)?
+    mut words = [Word("a"), Word("b")]?
+    others = [Word("a"), Word("b")]?
+    one = Word("q")
+    print(views(&others[:], &mut words[:], &one), words[0] < one, one >= words[1])?
+    for less in each(&words, Word("b")):
+        print(less)?
+    grid = [[Word("b"), Word("a")]?]?
+    print(grid[0][0] < grid[0][1], grid[0][1] < grid[0][0])?
+    Ok(())
+"#,
+        "False True True\nTrue True True\nTrue\nFalse\nFalse True\n",
+    );
+}
+
+#[test]
+fn an_index_cannot_change_the_list_being_compared() {
+    rejected(
+        &format!(
+            "{TASK}def clear(tasks: &mut list[Task]) -> i64:
+    tasks.clear()
+    0
+
+def main() -> Result[(), AllocError | IoError]:
+    mut tasks = [Task(\"a\", 1), Task(\"b\", 2)]?
+    print(tasks[0] < tasks[clear(&mut tasks)])?
+    Ok(())
+"
+        ),
+        "conflicting borrow",
+    );
+}
+
+#[test]
+fn a_class_with_a_borrowed_field_compares_through_its_hook() {
+    assert_stdout(
+        r#"
+class Token:
+    text: &str
+
+    def __cmp__(self, other: &Token) -> Order:
+        len(self.text).compare(&len(other.text))
+
+def main() -> Result[(), IoError]:
+    first = "a"
+    second = "bb"
+    a = Token(&first)
+    b = Token(&second)
+    print(a < b, a == b, a.compare(&b) == Order.Less)?
+    Ok(())
+"#,
+        "True False True\n",
+    );
+}

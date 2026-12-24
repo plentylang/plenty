@@ -669,6 +669,7 @@ mod native {
             debug: None,
             display: None,
             selected_debug: None,
+            compare: None,
             quantity: None,
             finite: None,
             destroy: None,

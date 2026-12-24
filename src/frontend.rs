@@ -137,6 +137,7 @@ impl Program {
             CheckBoundary::OpenModule
         };
         crate::op::check_module(&self.ops, boundary)?;
+        crate::ordering::check(&self.ops)?;
         scoped_alloc::scratch::check_calls(&self.ops, bulk)
     }
 }
@@ -2389,6 +2390,11 @@ impl Lower<'_> {
                 )
             }));
         }
+        if name == "compare"
+            && let Some(order) = self.compare_method(base, args, ops)?
+        {
+            return Ok(order);
+        }
         // `items.len()` on a built-in collection place is `len(items)`, with
         // the same loan, operation and nonnegative interval.
         if self.collection_len_method(base, name, args) {
@@ -2511,6 +2517,13 @@ impl Lower<'_> {
                 .map(Some);
         }
         self.interval = None;
+        if let Some(relation) = crate::collection::Relation::named(op)
+            && let Some((compared, loans)) = self.lend_elements(left, right, ops)?
+        {
+            ops.push(Op::Collection(CollectionOp::Relate(compared, relation)));
+            Self::end_reads(loans, ops);
+            return Ok(Some(Ty::Bool));
+        }
         let (a, mut loans) = self.observe(left, ops)?;
         let left_interval = self.operand_interval(left, &a);
         let mut rhs = Vec::new();
@@ -2824,6 +2837,13 @@ impl Lower<'_> {
         })
     }
     fn check_equality_opt_out(ty: &Ty, facts: crate::type_facts::Facts, at: &Token) -> Result<()> {
+        if let Ty::Clist(row) = ty
+            && row.compare_hook().is_some()
+        {
+            return Err(at.error(format!(
+                "`==` on {ty} compares columns, but {row} defines `__cmp__`; compare the rows in a loop"
+            )));
+        }
         if facts.no_equality {
             return Err(at.error(format!(
                 "automatic equality is disabled for {ty}; compare values explicitly, for example with `compare()`"
@@ -2835,10 +2855,10 @@ impl Lower<'_> {
     /// Rejects element types whose values have no automatic equality, for
     /// membership and the search methods of lists and slice views.
     pub(super) fn membership_equality(element: &Ty, at: &Token) -> Result<()> {
-        if element.recursive_data() {
+        if element.equality_facts().recursive {
             return Err(at.error("automatic equality is not supported for recursive data; search using selected fields"));
         }
-        let facts = element.facts();
+        let facts = element.equality_facts();
         Self::check_equality_opt_out(element, facts, at)?;
         if facts.closure {
             return Err(at.error("values containing closures do not support membership equality"));
