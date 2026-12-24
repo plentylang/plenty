@@ -150,6 +150,9 @@ test result: ok. 1 passed; 0 failed
 See [Write tests with std.test](18-standard-test.md) for test functions and
 assertions. Useful package commands:
 
+- [`plenty fmt --diff`](../../design/toolchain/01-building/formatting.md)
+  previews formatting changes. Use `plenty fmt` to apply them or
+  `plenty fmt --check` to check formatting in CI.
 - `plenty check` type-checks all targets without linking (add `--tests` to
   check `tests/` too) and warns about unimported files under `src/`. Put
   non-source fixtures and [`include_str`/`include_bytes`](../../design/toolchain/01-building/packages.md#included-files)

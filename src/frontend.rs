@@ -96,6 +96,7 @@ mod views;
 mod window_iteration;
 use value_generics::Argument;
 
+pub(crate) mod format;
 mod lexer;
 mod parser;
 mod syntax;

@@ -91,6 +91,19 @@ vim.api.nvim_create_autocmd('FileType', {
 })
 ```
 
+## Formatting
+
+Use `:lua vim.lsp.buf.format({ name = 'plenty' })` for the whole buffer.
+[Plenty style](formatting.md) uses four spaces regardless of editor indentation
+settings. To format on save, register a synchronous request in `init.lua`.
+
+```lua
+vim.api.nvim_create_autocmd('BufWritePre', {
+  pattern = { '*.plenty', '*.p', '*.plentyi', '*.pi' },
+  callback = function() vim.lsp.buf.format({ name = 'plenty', async = false }) end,
+})
+```
+
 ## Inferred type hints
 
 The `LspAttach` example enables inferred types inline for Plenty buffers.

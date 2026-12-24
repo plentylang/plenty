@@ -151,5 +151,13 @@ assert(diagnostics[1].message:find('expects 0 arguments'), diagnostics[1].messag
 wait('hints cleared after the failed check', function()
   return #vim.lsp.inlay_hint.get({ bufnr = buf }) == 0
 end)
+assert(client:supports_method('textDocument/formatting'))
+vim.api.nvim_buf_set_lines(buf, 14, 15, false, { '    p=Point(3)' })
+vim.api.nvim_create_autocmd('BufWritePre', {
+  buffer = buf, once = true,
+  callback = function() vim.lsp.buf.format({ async = false, name = 'plenty' }) end,
+})
+vim.cmd('write')
+assert(vim.fn.readfile(file)[15] == '    p = Point(3)')
 print('ok')
 vim.cmd('qall!')

@@ -1,9 +1,8 @@
 # An integrated source formatter: `plenty fmt`
 
-> **Status: Not implemented.** This proposes a formatter and its editor adapter.
-> The [language server](../design/toolchain/01-building/language-server.md)
-> describes current editor support; it has no formatting request today.
-> Future scope belongs to **B17** in the [backlog](../backlog.md).
+> **Status: Implemented.** See [source formatting](../design/toolchain/01-building/formatting.md)
+> and [language server support](../design/toolchain/01-building/language-server.md).
+> The original proposal below records the design rationale.
 
 Provide `plenty fmt` in the existing toolchain, with one predictable style,
 no setup for ordinary use, and the same output from the CLI and editor.

@@ -780,6 +780,10 @@ fn parse_buffered(
     })
 }
 
+pub(super) fn parse_for_format(parser: &mut Parser, lexer: &mut Lexer, path: &Path) -> Result<()> {
+    parse_items(parser, lexer, Some(path), String::new(), usize::MAX, &|e| e).map(|_| ())
+}
+
 fn parse_items(
     parser: &mut Parser,
     lexer: &mut Lexer,
@@ -797,6 +801,10 @@ fn parse_items(
         parser.fill(lexer, lookahead).map_err(located)?;
         if parser.peek().kind == Kind::Eof {
             break;
+        }
+        if let Some(layout) = &mut parser.layout {
+            let at = &parser.tokens[parser.pos];
+            layout.items.insert((at.line, at.column));
         }
         let mut items = Items {
             parser: &mut *parser,
