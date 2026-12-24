@@ -77,7 +77,6 @@ mod casts;
 mod channels;
 mod checked;
 
-mod clist_simd;
 mod clists;
 mod closures;
 mod collections;
@@ -103,6 +102,7 @@ mod known_returns;
 mod last_use;
 mod matching;
 mod metadata;
+mod scan_simd;
 pub(crate) use metadata::list_row_bytes;
 mod mutex;
 mod numeric;
@@ -987,7 +987,7 @@ fn object_module(
         for name in &protected {
             user_fns.get_mut(name).unwrap().inline_body = None;
         }
-        clist_simd::prepare(&bodies, &mut user_fns);
+        scan_simd::prepare(&bodies, &mut user_fns);
     }
     runtime.type_hooks = user_fns
         .iter()
@@ -2196,7 +2196,7 @@ struct UserFn {
     inline_body: Option<Arc<[Op]>>,
     /// Keep proven context-independent callees native in this inline copy.
     inline_native_calls: bool,
-    column_predicate: Option<Arc<clist_simd::Predicate>>,
+    column_predicate: Option<Arc<scan_simd::Predicate>>,
     standard_library: bool,
     /// The native entry a type descriptor holds for `__del__` or `__cmp__`.
     callback: Option<FuncId>,

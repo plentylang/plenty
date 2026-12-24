@@ -1,8 +1,8 @@
 # `std.simd` — portable explicit lanes
 
 Use this module when an algorithm needs explicit lane operations. Start with
-ordinary column pipelines for bulk `clist` queries: their
-[automatic SIMD](../facilities/01-builtins/clists.md#automatic-simd-counts)
+ordinary pipelines for integer counts and wrapping folds: their
+[automatic SIMD](../language/09-iteration/06-pipelines.md#automatic-simd)
 handles vector widths and tails without changing the source algorithm.
 
 ## Values and construction

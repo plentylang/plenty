@@ -1,9 +1,9 @@
 # Automatic SIMD for recognizable pipelines
 
-**Status: one slice implemented; the rest is proposed.** Optimized builds count
-[integer-column filters](../design/facilities/01-builtins/clists.md#automatic-simd-counts)
-with SIMD. This page (B23) covers extending that to lists, slice views and
-folds. Explicit lanes are the separate [`std.simd`](../design/stdlib/simd.md)
+**Status: partly implemented.** Optimized builds use SIMD for
+[filter counts and wrapping folds over lists and views](../design/language/09-iteration/06-pipelines.md#automatic-simd)
+and for [integer-column filter counts](../design/facilities/01-builtins/clists.md#automatic-simd-counts).
+This page (B23) covers the remaining patterns. Explicit lanes are the separate [`std.simd`](../design/stdlib/simd.md)
 module; its [design and evidence](https://github.com/plentylang/completed-proposals/blob/main/std-simd.md)
 are archived.
 
@@ -27,8 +27,8 @@ it emits the scalar loop. SIMD runs on the current thread and starts no workers.
 
 | Step | Pattern | Rule |
 | --- | --- | --- |
-| 1 | List or view → total scalar maps → wrapping integer fold | Vector accumulators, then the scalar loop for the tail |
-| 2 | List or view → total comparison or bitwise filter → `count()` | Count mask lanes; the source length bounds the `i64` result |
+| 1 | Bitwise filters such as `x & 1u32 == 0u32`, and 64-bit filters → `count()` | Count mask lanes; the source length bounds the `i64` result |
+| 2 | Integer-column folds | The list and view fold over a column's packed elements |
 | 3 | The same terminals over a range | Build lane indexes without overflowing at the last block |
 | Later | Map into a distinct preallocated destination; equal-length `zip` | Needs exclusive-destination and length proofs |
 
@@ -57,8 +57,7 @@ These stay scalar:
    is worth its extra code on short inputs.
 
 Keep the analysis bounded by body size. It needs no whole-program alias
-analysis. The explicit module's lane operations and the column count's scalar
-tail are the starting points in the compiler.
+analysis. The delivered recognizers are the starting point in the compiler.
 
 ## Acceptance
 

@@ -702,6 +702,50 @@ yields `Err(FutureError.Cancelled)`. After this error the stream is exhausted.
 Earlier writes and worker side effects are retained. Empty input yields
 nothing and submits no jobs.
 
+## Automatic SIMD
+
+Optimized builds use 128-bit vector lanes for two kinds of loop over a list or
+slice view of integers. No annotation is needed, and results are the same as
+with `--fast-compile`.
+
+| Loop | Elements | Requirements |
+|---|---|---|
+| One `filter`, then `count()` | 8-, 16- and 32-bit integers | The predicate makes one comparison, or two joined by `and`, against constants or immutable by-value captures of the element type |
+| `fold`, optionally after `map` | 8- to 64-bit integers | The accumulator has the element type and changes only by `wrapping_add`, `&`, `\|` or `^` |
+
+```plenty
+def count_newlines(data: &[u8]) -> i64:
+    iter(data).filter(def(b: &u8) -> bool: *b == 10u8).count()
+
+def checksum(words: &list[u32]) -> u32:
+    iter(words).map(
+        def(x: &u32) -> u32: x.wrapping_mul(3u32).wrapping_add(7u32)
+    ).fold(0u32, def(acc: u32, x: u32) -> u32: acc.wrapping_add(x))
+
+def main() -> Result[(), AllocError | IoError]:
+    data = [97u8, 10u8, 98u8, 10u8]?
+    words = [1u32, 2u32, 3u32]?
+    print(count_newlines(&data[:]), checksum(&words))?
+    Ok(())
+```
+
+```output
+2 39
+```
+
+- Maps and folds may use `wrapping_add`, `wrapping_sub`, `&`, `|`, `^`,
+  constants and captured scalars of the element type. `wrapping_mul` qualifies
+  for 16- and 32-bit elements.
+- A `for x in xs:` loop with the same body qualifies as a fold.
+- The scalar loop finishes the last one to sixteen elements, so inputs shorter
+  than a vector gain nothing.
+- Checked arithmetic, floating-point folds, conversions between types, other
+  adapters and calls that are not inlined run one element at a time.
+
+Integer `clist` columns have the same
+[filter counts](../../facilities/01-builtins/clists.md#automatic-simd-counts).
+Use [`std.simd`](../../stdlib/simd.md) to write lanes explicitly.
+
 ## Cost
 
 A local (non-parallel) pipeline adds no heap allocation or per-adapter
