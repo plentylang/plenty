@@ -20,6 +20,7 @@ additional-css = ["theme/plenty-highlight.css", "theme/typography.css", "theme/b
 enable = true
 
 [output.html.redirect]
+"proposals/user-type-ordering.html" = "https://github.com/plentylang/completed-proposals/blob/main/user-type-ordering.md"
 "proposals/multicore-actors.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors.md"
 "proposals/multicore-actors/runtime.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/runtime.md"
 "proposals/multicore-actors/evidence.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md"
