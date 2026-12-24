@@ -50,7 +50,7 @@ All modes use one listener, 16 connection slots for the entire server, a 1 MiB a
 
 ## Controller pause notification at the default budget
 
-Issue #1069 isolated the controller's pause notification from the mutex protecting worker queues. The controller now sleeps on a flag changed only at epoch boundaries. The [pause protocol](../../proposals/multicore-actors/evidence.md#pausing-and-resuming-pinned-roots) still collects every worker's acknowledgement. Actor placement and the 1,024-checkpoint budget were identical in both builds.
+Issue #1069 isolated the controller's pause notification from the mutex protecting worker queues. The controller now sleeps on a flag changed only at epoch boundaries. The [pause protocol](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md#pausing-and-resuming-pinned-roots) still collects every worker's acknowledgement. Actor placement and the 1,024-checkpoint budget were identical in both builds.
 
 The [paired trials and counters](../../assets/actor-http-pause-comparison.json) use the same host, affinity, workload and capacities as the comparison above. The baseline was commit `2ba5f7869`. Each of four repetitions shuffled the workload and worker count, then ran both optimized builds in random order for each pair. The table gives median throughput and, for mixed requests, the median of each trial's fast-response p99. All 262,144 timed responses and all 64 shutdown reports passed. The serial control also varied between builds.
 

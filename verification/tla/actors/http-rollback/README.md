@@ -87,7 +87,7 @@ is a scalar enum arm, so this check does not imply Resume allocates.
 
 ## Runtime mapping
 
-The [HTTP rollback regression](../../../../book/src/proposals/multicore-actors/evidence.md#http-control-retry-after-allocating-mail-rolls-back)
+The [HTTP rollback regression](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md#http-control-retry-after-allocating-mail-rolls-back)
 uses a seventeenth physical mailbox cell as the dedicated record owned by an HTTP actor incarnation.
 Unlike a separate expiring timer, this continuation becomes eligible when the
 arming actor finishes its turn. This folds `BackupDue` into the end-of-turn

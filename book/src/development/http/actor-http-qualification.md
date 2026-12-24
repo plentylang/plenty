@@ -69,7 +69,7 @@ The [multicore resource-pressure matrix](actor-http-resource-pressure.md) checks
 
 ## One and two pinned actor workers
 
-The [private whole-request HTTP stage](../../proposals/multicore-actors/evidence.md#whole-request-http-admission-and-drain) served eight concurrent keep-alive clients on loopback. Each request ran 100,000 dependent integer mixing steps and returned HTTP 200 only for the expected checksum. Both configurations had the same two physical server cores, 16 connection slots, a 4 MiB child heap limit and a 1,024-checkpoint budget. Only the worker count changed.
+The [private whole-request HTTP stage](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md#whole-request-http-admission-and-drain) served eight concurrent keep-alive clients on loopback. Each request ran 100,000 dependent integer mixing steps and returned HTTP 200 only for the expected checksum. Both configurations had the same two physical server cores, 16 connection slots, a 4 MiB child heap limit and a 1,024-checkpoint budget. Only the worker count changed.
 
 | Workers | Requests/s, median (range) | Wall time | Request p50 | Request p99 | Worker CPU time / wall time |
 |---|---:|---:|---:|---:|---:|
