@@ -863,8 +863,8 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 - **Verification and pressure qualification:** TLA+/TLC models and matching
   native regressions cover mailbox retirement/restart, durable worker wakes,
   child handoff, HTTP completion/drain, retry rollback and home-local checkpoint
-  queues ([evidence](../proposals/multicore-actors/evidence.md),
-  [qualification](../proposals/multicore-actors/qualification.md)). Two-hour
+  queues ([evidence](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md),
+  [qualification](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/qualification.md)). Two-hour
   x86-64 pressure runs reconciled 204.3M whole-request HTTP/HTTPS responses and
   41.3M mixed blocking-file event responses with clean descriptor/thread drain
   (issue #1074; [pressure matrix](../development/http/actor-http-resource-pressure.md)).

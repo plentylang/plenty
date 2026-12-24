@@ -681,7 +681,7 @@ the worker selector lets the kernel return its readiness flags with the actor's
 routing key. The previous registration woke the worker for the actor's epoll
 group, then needed a second system call to read the socket flags. Public events
 still enter the bounded actor mailbox. Private waits and borrowed file
-registrations use the [worker watch group](../../proposals/multicore-actors/evidence.md#worker-socket-readiness-and-timers).
+registrations use the [worker watch group](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md#worker-socket-readiness-and-timers).
 
 With 64 persistent connections and one worker, tracing 5,120 timed small
 GETs counted 5,794 `epoll_wait` calls before this change and 641 after it.

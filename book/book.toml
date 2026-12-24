@@ -20,6 +20,10 @@ additional-css = ["theme/plenty-highlight.css", "theme/typography.css", "theme/b
 enable = true
 
 [output.html.redirect]
+"proposals/multicore-actors.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors.md"
+"proposals/multicore-actors/runtime.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/runtime.md"
+"proposals/multicore-actors/evidence.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md"
+"proposals/multicore-actors/qualification.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/qualification.md"
 "proposals/plenty-fmt.html" = "https://github.com/plentylang/completed-proposals/blob/main/plenty-fmt.md"
 "proposals/plenty-fmt/implementation.html" = "https://github.com/plentylang/completed-proposals/blob/main/plenty-fmt/implementation.md"
 "proposals/declared-vectors.html" = "https://github.com/plentylang/completed-proposals/blob/main/declared-vectors.md"

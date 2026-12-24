@@ -19,7 +19,7 @@ The implemented worker retains up to eight tickets. Its checkpoint fast path
 appends to the home FIFO after acquiring the hint. Only the directory-locked
 fill clears the hint, under the same mutex used by publishers. An empty home
 rechecks the run state and incoming work while holding that mutex and registers
-its wake descriptor before unlocking. The [native scheduler regression](../../../../book/src/proposals/multicore-actors/evidence.md#home-ready-publication-and-sleeper-registration)
+its wake descriptor before unlocking. The [native scheduler regression](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md#home-ready-publication-and-sleeper-registration)
 forces publication on either side of requeue and of sleeper registration.
 The [worker-wake model](../worker-wake/README.md) separately covers a two-home
 pause and selector readiness.

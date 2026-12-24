@@ -732,7 +732,7 @@ actor heaps and are neither limited nor freed by a trap.
   operations from other application threads fail. Starting a thread inside a
   handler traps the actor because the thread could outlive the heap holding its
   task. Experimental multicore pinned-worker runtime evidence is tracked in
-  [multicore actors evidence](../../proposals/multicore-actors/evidence.md).
+  [multicore actors evidence](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md).
 - An actor node cannot hold `str`; use `Bytes`, which also accepts text.
 - Copying a message copies owned values. Where `copy` would share storage
   instead, a `str` is duplicated and any other shared value stops the program
