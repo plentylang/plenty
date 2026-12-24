@@ -20,6 +20,8 @@ additional-css = ["theme/plenty-highlight.css", "theme/typography.css", "theme/b
 enable = true
 
 [output.html.redirect]
+"proposals/plenty-fmt.html" = "https://github.com/plentylang/completed-proposals/blob/main/plenty-fmt.md"
+"proposals/plenty-fmt/implementation.html" = "https://github.com/plentylang/completed-proposals/blob/main/plenty-fmt/implementation.md"
 "proposals/declared-vectors.html" = "https://github.com/plentylang/completed-proposals/blob/main/declared-vectors.md"
 "proposals/declared-vectors/contract.html" = "https://github.com/plentylang/completed-proposals/blob/main/declared-vectors/contract.md"
 "proposals/declared-vectors/evidence.html" = "https://github.com/plentylang/completed-proposals/blob/main/declared-vectors/evidence.md"
