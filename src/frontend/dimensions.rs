@@ -38,6 +38,9 @@ impl Parser {
     pub(super) fn dimension_exponent(&mut self) -> Result<TypeRef> {
         let at = self.peek().clone();
         let negative = self.eat("-");
+        if negative {
+            self.tight(&at);
+        }
         let token = self.take();
         let Kind::Number(number) = &token.kind else {
             return Err(token.error("dimension powers and roots require an integer literal"));

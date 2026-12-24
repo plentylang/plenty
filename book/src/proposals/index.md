@@ -68,6 +68,9 @@ Companion examples and evidence do not imply additional implementation commitmen
 
 ## Completed
 
+The [integrated formatter proposal](plenty-fmt.md) is implemented. See the
+[formatting reference](../design/toolchain/01-building/formatting.md).
+
 See [Completed proposals](https://github.com/plentylang/completed-proposals/blob/main/index.md) for shipped designs and their
 reference pages, concluded investigations, and rejected designs. Further
 extensions remain tracked in the [backlog](../backlog.md); a rejected proposal
@@ -108,7 +111,6 @@ to that repository.
 | [Async/await exploration](async-await.md) — owned movable frames, fallible admission and synchronous cancellation; isolated spike only | Unscheduled exploration; async implementation remains out of scope pending an adoption decision |
 | [Cosmopolitan and Actually Portable Executables](cosmopolitan.md) — bounded compatibility experiment before any runtime/platform commitment | B18, B17 |
 | [Package language editions](language-editions.md) — exploratory compatibility mechanism; no editions implemented | B17 |
-| [Integrated source formatter (`plenty fmt`)](plenty-fmt.md) — formatter and editor adapter design | B17 |
 | [Package-declared allocators](package-allocators.md) — package-level allocator selection | B13 (unscheduled) |
 | [Using Rust crates in Plenty](rust-crate-dependencies.md) — three prototypes favor generated C adapters over a Cargo/rustc graph; production integration remains | B17, related B20 |
 | [Linear obligations](linear-obligations.md), including [aggregate and error rules](linear-obligations/values-and-errors.md) — opt-in non-abandonment | B72 (issue #149) |

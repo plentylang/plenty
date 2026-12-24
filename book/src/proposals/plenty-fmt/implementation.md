@@ -1,8 +1,9 @@
 # Formatter implementation and validation
 
-> Companion to the [unimplemented `plenty fmt` proposal](../plenty-fmt.md).
-> This is an architecture recommendation, not an implementation result or a
-> separate work queue. Future scope is tracked under B17 in the [backlog](../../backlog.md).
+> Companion to the [implemented formatter proposal](../plenty-fmt.md).
+> The implementation uses raw lexer spans, parser annotations and linear
+> group-width accounting. See the [command reference](../../design/toolchain/01-building/formatting.md)
+> for current behavior.
 
 ## Keep source information before laying it out
 

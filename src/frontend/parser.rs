@@ -19,6 +19,7 @@ struct FunctionBody {
 }
 
 pub(super) struct Parser {
+    pub(super) layout: Option<Box<super::format::Roles>>,
     /// The item being parsed and the items buffered after it, behind the
     /// last token of the item before.
     pub(super) tokens: VecDeque<Token>,
@@ -86,6 +87,7 @@ impl Parser {
     /// A parser for a module whose tokens name `origin` as their source file.
     pub(super) fn new(origin: Option<FileId>) -> Self {
         Parser {
+            layout: None,
             tokens: VecDeque::new(),
             in_brackets: VecDeque::new(),
             pos: 0,
@@ -346,6 +348,7 @@ impl Parser {
     fn ty_inner(&mut self) -> Result<TypeRef> {
         let at = self.peek().clone();
         if self.eat("&") {
+            self.tight(&at);
             let mutable = self.eat("mut");
             // `&[T]` and `&mut [T]` are slice views; see `view_type`.
             let view = self.eat("[");
@@ -517,6 +520,9 @@ impl Parser {
                 {
                     let at = p.peek().clone();
                     let negative = p.eat("-");
+                    if negative {
+                        p.tight_previous();
+                    }
                     let token = p.take();
                     let kind = match &token.kind {
                         Kind::Number(n) => Expression::Number(n.to_string()),
@@ -577,6 +583,7 @@ impl Parser {
     /// through the closing bracket.
     fn slice_bounds(&mut self, start: Option<Expr>) -> Result<SliceBounds> {
         self.expect(":")?;
+        self.tight_previous();
         self.slices = true;
         let bound = |p: &mut Self| -> Result<Option<Expr>> {
             if p.peek().is(":") || p.peek().is("]") || p.peek().is(",") {
@@ -586,7 +593,12 @@ impl Parser {
             }
         };
         let stop = bound(self)?;
-        let step = if self.eat(":") { bound(self)? } else { None };
+        let step = if self.eat(":") {
+            self.tight_previous();
+            bound(self)?
+        } else {
+            None
+        };
         if self.peek().is(",") {
             return Err(self.peek().error("a slice cannot have several dimensions"));
         }
@@ -680,6 +692,9 @@ impl Parser {
         if anonymous && self.eat("[") {
             while !self.eat("]") {
                 let borrowed = self.eat("&");
+                if borrowed {
+                    self.tight_previous();
+                }
                 let mutable = self.eat("mut");
                 let name_at = self.peek().clone();
                 let name = self.name()?;
@@ -1091,6 +1106,11 @@ impl Parser {
     /// `assert CONDITION` or `assert CONDITION, MESSAGE` followed by a newline.
     pub(super) fn static_assert_clause(&mut self) -> Result<StaticAssert> {
         let at = self.take(); // assert
+        // At the start of a suite, removing the gap in `assert (x)`
+        // turns a static assertion into a call or enum variant.
+        if let Some(layout) = &mut self.layout {
+            layout.assertions.insert((at.line, at.column));
+        }
         let condition = self.expr(0)?;
         let message = if self.eat(",") {
             Some(self.expr(0)?)
@@ -1963,6 +1983,7 @@ impl Parser {
                 return Err(at.error("collection literals already return Result; remove `try` and use postfix `?` to propagate errors"));
             }
             Kind::Symbol(s) if &**s == "&" => {
+                self.tight(&at);
                 let op = if self.eat("mut") { "&mut" } else { "&" };
                 let operand = self.expr(10)?;
                 if matches!(&ungroup(&operand).kind, Expression::Try(inner) if matches!(ungroup(inner).kind, Expression::Slice(..)))
@@ -1972,6 +1993,7 @@ impl Parser {
                 Expression::Unary(op.into(), Box::new(operand))
             }
             Kind::Symbol(s) if matches!(&**s, "-" | "+" | "*" | "~") => {
+                self.tight(&at);
                 Expression::Unary(s.to_string(), Box::new(self.expr(10)?))
             }
             Kind::Symbol(s) if &**s == "(" => self.parenthesized()?,

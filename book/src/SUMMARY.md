@@ -617,6 +617,7 @@
         - [Building and running programs](design/toolchain/01-building/index.md)
             - [Installing a release](design/toolchain/01-building/installing.md)
             - [Neovim support](design/toolchain/01-building/neovim.md)
+            - [Formatting source](design/toolchain/01-building/formatting.md)
             - [Language server](design/toolchain/01-building/language-server.md)
             - [Compiler commands](design/toolchain/01-building/commands.md)
             - [Warnings](design/toolchain/01-building/warnings.md)

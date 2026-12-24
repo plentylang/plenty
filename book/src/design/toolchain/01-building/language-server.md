@@ -12,6 +12,7 @@ is the supported editor; see [Neovim support](neovim.md) for its setup.
 | Request | Behavior |
 |---|---|
 | Diagnostics | The file's check errors and [warnings](warnings.md), published when it is opened, saved, or edited (after a 150 ms pause) |
+| Formatting | [Format the whole unsaved document](formatting.md) with `textDocument/formatting`. The client receives one replacement edit or an empty list for clean text. Syntax errors, cancellation and intervening edits discard the result. |
 | Hover | The declaration as written and its docstring, as Markdown |
 | Go to definition | The declaration's name, in the same file, another module, a dependency, or `std` |
 | Find references | Every written name that refers to the declaration, across the package and the workspace members that depend on it; see [finding references](#finding-references) |

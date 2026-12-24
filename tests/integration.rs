@@ -342,6 +342,8 @@ mod test_backends;
 mod test_expected_results;
 #[path = "test_expected_types.rs"]
 mod test_expected_types;
+#[path = "test_format.rs"]
+mod test_format;
 #[path = "test_fs_helpers.rs"]
 mod test_fs_helpers;
 #[path = "test_fs_links.rs"]

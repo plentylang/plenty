@@ -50,6 +50,7 @@ cranelift-frontend = { git = "https://github.com/plentylang/wasmtime", branch = 
 cranelift-module = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
 cranelift-object = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
 target-lexicon = "0.13"
+similar = "3.2.1"
 tempfile = "3.27.0"
 # Read object files; use cranelift_object::object when editing Cranelift output.
 object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "archive", "std", "macho", "coff", "pe"] }

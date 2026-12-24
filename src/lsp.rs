@@ -40,10 +40,13 @@ pub fn serve() -> Result<()> {
         }
     });
     let mut server = Server::default();
+    let mut pending = std::collections::VecDeque::new();
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
     loop {
-        let message = if server.dirty.is_empty() {
+        let message = if let Some(message) = pending.pop_front() {
+            Some(message)
+        } else if server.dirty.is_empty() {
             messages.recv().ok()
         } else {
             match messages.recv_timeout(DEBOUNCE) {
@@ -71,6 +74,19 @@ pub fn serve() -> Result<()> {
                 continue;
             }
         };
+        if !server.shutdown
+            && message["method"] == "textDocument/formatting"
+            && message.get("id").is_some()
+        {
+            let result = server.format(&message["params"]);
+            // Input keeps arriving while the parser runs. Inspect it before
+            // publishing an edit, then dispatch those messages in wire order.
+            pending.extend(messages.try_iter());
+            let queued = pending.iter().filter_map(|m| m.as_ref()?.as_ref().ok());
+            let reply = format_reply(&message, result, queued);
+            write_message(&mut output, &reply)?;
+            continue;
+        }
         if !server.handle(message, &mut output)? {
             return Ok(());
         }
@@ -143,7 +159,72 @@ struct Server {
     change_annotations: bool,
 }
 
+type FormatResult = std::result::Result<Value, (i32, String)>;
+
+fn format_reply<'a>(
+    request: &Value,
+    mut result: FormatResult,
+    queued: impl Iterator<Item = &'a Value>,
+) -> Value {
+    let id = &request["id"];
+    let uri = &request["params"]["textDocument"]["uri"];
+    for message in queued {
+        match message["method"].as_str() {
+            Some("$/cancelRequest") if message["params"]["id"] == *id => {
+                result = Err((-32800, "formatting cancelled".into()));
+                break;
+            }
+            Some("textDocument/didOpen" | "textDocument/didClose" | "textDocument/didChange")
+                if message["params"]["textDocument"]["uri"] == *uri =>
+            {
+                result = Err((-32801, "document changed".into()))
+            }
+            _ => {}
+        }
+    }
+    match result {
+        Ok(edits) => json!({"jsonrpc":"2.0","id":id,"result":edits}),
+        Err((code, message)) => {
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+        }
+    }
+}
+
 impl Server {
+    fn format(&self, params: &Value) -> FormatResult {
+        let target = &params["textDocument"];
+        let uri = target["uri"].as_str().unwrap_or_default();
+        let doc = self
+            .documents
+            .get(uri)
+            .filter(|d| d.open)
+            .ok_or_else(|| (-32803, String::from("document is not open")))?;
+        if let Some(version) = target["version"].as_i64()
+            && Some(version) != doc.version
+        {
+            return Err((-32801, "document changed".into()));
+        }
+        let formatted =
+            crate::format_source(&doc.path, &doc.text).map_err(|e| (-32803, e.to_string()))?;
+        if formatted == doc.text {
+            return Ok(json!([]));
+        }
+        // LSP counts CR, LF and CRLF as line endings even inside a
+        // literal. A short edit range would leave part of the old text.
+        let mut line = 0usize;
+        let mut start = 0;
+        for (i, byte) in doc.text.bytes().enumerate() {
+            if byte == b'\n' || (byte == b'\r' && doc.text.as_bytes().get(i + 1) != Some(&b'\n')) {
+                line += 1;
+                start = i + 1;
+            }
+        }
+        let character: u32 = doc.text[start..].chars().map(|c| self.width(c)).sum();
+        Ok(
+            json!([{"range":{"start":{"line":0,"character":0},"end":{"line":line,"character":character}},"newText":formatted}]),
+        )
+    }
+
     /// Handle one message; false once the client has said `exit`.
     fn handle(&mut self, message: Value, output: &mut impl Write) -> Result<bool> {
         let method = message["method"].as_str().unwrap_or_default().to_owned();
@@ -311,6 +392,7 @@ impl Server {
                 "positionEncoding": name,
                 "textDocumentSync": {"openClose": true, "change": 1, "save": true},
                 "hoverProvider": true,
+                "documentFormattingProvider": true,
                 "inlayHintProvider": {"resolveProvider": false},
                 "definitionProvider": true,
                 "referencesProvider": true,
@@ -1363,6 +1445,19 @@ fn path_uri(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::ide::InferredBinding;
+
+    #[test]
+    fn formatting_discards_cancelled_and_superseded_edits() {
+        let request = json!({"id":3,"params":{"textDocument":{"uri":"file:///a.p"}}});
+        let change = json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a.p"}}});
+        let cancel = json!({"method":"$/cancelRequest","params":{"id":3}});
+        let edit = json!([{"newText":"# formatted"}]);
+        for (msg, code) in [(&change, -32801), (&cancel, -32800)] {
+            let reply = format_reply(&request, Ok(edit.clone()), [msg].into_iter());
+            assert_eq!(reply["error"]["code"], code);
+            assert!(reply.get("result").is_none());
+        }
+    }
 
     #[test]
     fn inlay_hint_positions_and_ranges_use_client_code_units() {

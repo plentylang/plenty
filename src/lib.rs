@@ -56,6 +56,8 @@ mod exports;
 mod filesystem;
 mod foreign;
 mod frontend;
+pub use frontend::format::format_source;
+pub mod format_cli;
 mod generator;
 mod hash;
 mod hash_hex;

@@ -214,6 +214,8 @@ impl Token {
 /// tokens once it has the item's tree, so a module's tokens never all exist
 /// beside its syntax tree (issue #54).
 pub(super) struct Lexer<'a> {
+    /// Only the formatter retains spelling and trivia between tokens.
+    pub(super) spans: Option<Vec<super::format::Span>>,
     pub(super) source: &'a str,
     /// Byte offset of the next character.
     pub(super) pos: usize,
@@ -232,6 +234,7 @@ pub(super) struct Lexer<'a> {
 impl<'a> Lexer<'a> {
     pub(super) fn new(source: &'a str) -> Self {
         Lexer {
+            spans: None,
             source,
             pos: 0,
             line: 1,
@@ -396,6 +399,7 @@ impl<'a> Lexer<'a> {
                 column,
                 file: None,
             };
+            let begin = self.pos;
             let c = bytes[self.pos];
             match c {
                 b' ' | b'\r' => {
@@ -611,6 +615,35 @@ impl<'a> Lexer<'a> {
                     let c = source[self.pos..].chars().next().unwrap();
                     return Err(start.error(format!("unexpected character `{c}`")));
                 }
+            }
+            if let Some(spans) = &mut self.spans
+                && !matches!(c, b' ' | b'\r' | b'\n')
+            {
+                let mut depth = self.indents.len() - 1;
+                if c == b'#' && self.delimiters.is_empty() {
+                    // A standalone comment can precede the first statement of
+                    // a suite, or follow a dedent the lexer hasn't emitted yet.
+                    let indent = column as usize - 1;
+                    depth = self.indents.partition_point(|&n| n < indent);
+                }
+                spans.push(super::format::Span {
+                    range: begin..self.pos,
+                    operand: c != b'#'
+                        && out.back().is_some_and(|t| match &t.kind {
+                            Kind::Word(w) => {
+                                !reserved(w) || matches!(&**w, "def" | "True" | "False" | "None")
+                            }
+                            Kind::Symbol(")" | "]" | "}" | "?")
+                            | Kind::Text(_)
+                            | Kind::Bytes(_)
+                            | Kind::Format(_)
+                            | Kind::Number(_) => true,
+                            _ => false,
+                        }),
+                    line,
+                    column,
+                    depth,
+                });
             }
         }
         let (line, column) = (self.line, self.column);

@@ -7,6 +7,7 @@ embedded in the compiler. Program builds invoke neither Cargo nor rustc.
 - [Installing a release](installing.md): release archives, requirements, and
   `PATH` setup.
 - [Commands](commands.md): checking, running, executable and library output.
+- [Formatting source](formatting.md) with `plenty fmt` and editor integration.
 - [Warnings](warnings.md): lints that checking reports, such as
   `redundant-copy`.
 - [Neovim](neovim.md): file detection, syntax highlighting, editing defaults,

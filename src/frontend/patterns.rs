@@ -451,6 +451,7 @@ impl Parser {
                 .token(self.pos + 1)
                 .is_some_and(|t| matches!(t.kind, Kind::Number(_)));
         if negative {
+            self.tight(&at);
             self.take();
         }
         let literal = match &self.peek().kind {
