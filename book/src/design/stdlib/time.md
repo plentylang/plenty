@@ -9,7 +9,7 @@ Every time value is a small [class](../language/03-types/classes.md), so it is
 affine: pass it by reference, as every operation here does, and use `copy` for
 an independent value. `==` compares values. A `Duration` also has an
 [order](../language/04-expressions/operators.md#equality-ordering-and-hashing), so
-`<`, `compare`, `sort` and `std.math.max` accept it. The other three types have
+`<`, `compare`, `sort` and `std.math.max` accept it. It is also a dictionary key and set element. The other three types have
 no ordering operator; use the operations below.
 
 ```plenty

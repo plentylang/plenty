@@ -716,7 +716,7 @@ impl Ty {
             let facts = self.facts();
             return facts.complete
                 && !facts.recursive
-                && !facts.user_order
+                && t.get().compare.is_none()
                 && t.get()
                     .variants
                     .iter()
@@ -724,10 +724,13 @@ impl Ty {
         }
         if let Self::Class(t) = self {
             let facts = self.facts();
-            if !facts.complete || facts.recursive || facts.user_order {
+            if !facts.complete || facts.recursive {
                 return false;
             }
             let class = t.get();
+            if class.compare.is_some() && t.name.as_ref() != crate::record::DURATION_CLASS {
+                return false;
+            }
             return t.name.as_ref() == crate::record::DECIMAL_CLASS
                 || (!class.no_equality && class.fields.iter().all(|(_, ty)| ty.hashable()));
         }

@@ -494,3 +494,61 @@ def main() -> Result[(), IoError]:
         "True False True\n",
     );
 }
+
+#[test]
+fn durations_are_keys() {
+    assert_stdout(
+        r#"
+from std.time import Duration, milliseconds, seconds
+
+class Slot:
+    span: Duration
+    name: str
+
+def main() -> Result[(), AllocError | IoError]:
+    mut names = dict[Duration, str].new()?
+    names.insert(seconds(1), "second")?
+    names.insert(milliseconds(1000), "same")?
+    print(len(names), milliseconds(1000) in names, seconds(2) in names)?
+    mut slots = set[Slot].new()?
+    slots.add(Slot(seconds(1), "a"))?
+    slots.add(Slot(milliseconds(1000), "a"))?
+    mut pairs = set[(Duration, i64)].new()?
+    pairs.add((seconds(1), 1))?
+    pairs.add((seconds(1), 2))?
+    print(len(slots), len(pairs))?
+    a = {seconds(1), seconds(2)}?
+    b = {seconds(2), milliseconds(1000)}?
+    print(a == b)?
+    Ok(())
+"#,
+        "1 True False\n1 2\nTrue\n",
+    );
+}
+
+#[test]
+fn a_key_cannot_contain_an_ordered_type() {
+    for key in ["(i64, Task)", "Option[Task]", "Holder"] {
+        rejected(
+            &format!(
+                "{TASK}class Holder:\n    task: Task\nmut d = dict[{key}, i64].new().unwrap()\nprint(len(d)).unwrap()"
+            ),
+            "defines its own equality",
+        );
+    }
+}
+
+#[test]
+fn an_f_string_field_can_compare() {
+    for field in [
+        "a.compare(&b) == b.compare(&a).reverse()",
+        "Order.Less == Order.Less",
+    ] {
+        assert_stdout(
+            &format!(
+                "def main() -> Result[(), AllocError | IoError]:\n    a = 1\n    b = 2\n    print(a < b, f\"{{{field}}}\")?\n    Ok(())\n"
+            ),
+            "True True\n",
+        );
+    }
+}

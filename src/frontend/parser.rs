@@ -77,6 +77,11 @@ pub(super) struct Parser {
     pub(super) scratch_type_params: Vec<(String, Option<TypeRef>)>,
     pub(super) scratch_type_args: Vec<TypeRef>,
 }
+/// Whether `token` can name or produce the prelude enum `Order`.
+pub(super) fn mentions_order(token: &Token) -> bool {
+    matches!(&token.kind, Kind::Word(word) if matches!(&**word, "Order" | "compare" | "__cmp__"))
+}
+
 impl Parser {
     /// A parser for a module whose tokens name `origin` as their source file.
     pub(super) fn new(origin: Option<FileId>) -> Self {
@@ -175,10 +180,7 @@ impl Parser {
                 };
                 self.mentions_format_error |=
                     matches!(&token.kind, Kind::Word(word) if &**word == "FormatError");
-                self.mentions_order |= matches!(
-                    &token.kind,
-                    Kind::Word(word) if matches!(&**word, "Order" | "compare" | "__cmp__")
-                );
+                self.mentions_order |= mentions_order(token);
             }
             // An annotation line belongs to the declaration below it, so
             // stacked annotations do not use up the lookahead.

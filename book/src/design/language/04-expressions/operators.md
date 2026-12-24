@@ -227,7 +227,8 @@ and named enums qualify when their fields or payloads are supported key types.
 
 - A type that defines `__cmp__`, or contains one that does, is not a key: hashing
   the fields could disagree with its `==`. Use a key made from the identifying
-  fields. User-defined keys are planned under [B74](../../../backlog.md); see the
+  fields. [`Duration`](../../stdlib/time.md) is the exception: its order and
+  equality are those of its one field. User-defined keys are planned under [B74](../../../backlog.md); see the
   [hashing proposal](https://github.com/plentylang/completed-proposals/blob/main/user-type-hashing.md).
 - A class that explicitly opts out of equality needs a compiler-provided key
   projection. [`Decimal`](../../stdlib/decimal.md#construction-and-comparison)

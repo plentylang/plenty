@@ -4,6 +4,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 pub(crate) const DECIMAL_CLASS: &str = "std.decimal.Decimal";
+/// Its `__cmp__` orders its only field, so hashing that field agrees with `==`.
+pub(crate) const DURATION_CLASS: &str = "std.time.Duration";
 
 #[derive(Clone, Debug)]
 pub struct ClassType {
