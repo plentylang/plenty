@@ -1226,7 +1226,8 @@ Remaining inference/value candidates stay **B16** in the [backlog](../backlog.md
 parser-backed formatter between `plenty fmt` and whole-document LSP requests.
 Both re-lex and parse the result to check token spellings, suite structure
 and comment attachment. Directory formatting, read-only checks, unified diffs
-and standard input are available outside packages.
+and standard input are available outside packages. The [formatter proposal](https://github.com/plentylang/completed-proposals/blob/main/plenty-fmt.md)
+records the style and preservation rules.
 
 [Release automation](../development/releasing.md#release) checks the starting commit
 against GitHub main and successful CI before invoking cargo-release. Tag pushes
