@@ -43,7 +43,7 @@ target/debug/plenty --release --dump clif-opt,asm --dump-filter vector_rounds ex
 The final loop should keep numeric vectors in registers, without the initial
 prototype's per-operation tagged-lane snapshots. Public storage/ABI boundaries
 remain ordinary inline enums. See the
-[implementation assessment](../../../book/src/proposals/std-simd/implementation.md)
+[implementation assessment](https://github.com/plentylang/completed-proposals/blob/main/std-simd/implementation.md)
 and `measurements.json` for retained results and limits.
 
 On the Ryzen 7 7840HS, final verification after builds stopped gave median
@@ -72,7 +72,7 @@ change was restored; it is not part of Plenty's production configuration.
 Only run that experimental compiler on hardware supporting SSE4.1.
 
 `integer-measurements.json` retains both reduction shapes. The
-[causal assessment](../../../book/src/proposals/std-simd/integer-multiplication.md)
+[causal assessment](https://github.com/plentylang/completed-proposals/blob/main/std-simd/integer-multiplication.md)
 explains the assembly, cycles, instruction counts and limitations. In the clean
 two-vector case baseline SSE2 reaches scalar parity and SSE4.1 is about 1.9 times
 faster. One dependent vector remains slower on SSE2 and reaches parity on SSE4.1.

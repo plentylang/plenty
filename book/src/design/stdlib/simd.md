@@ -239,7 +239,7 @@ packed-column lowering. Not included in this surface: `f32x8`, integer vectors
 wider than 128 bits, FMA, vector-count-owning views, generic lane counts,
 gathers/scatters, casts beyond float lane conversions, shifts, and integer
 division. See the [tutorial](../../tutorial/07-modules/19-portable-simd.md) and
-[implementation evidence](../../proposals/std-simd/implementation.md).
+[implementation evidence](https://github.com/plentylang/completed-proposals/blob/main/std-simd/implementation.md).
 
 ## Acknowledgements
 

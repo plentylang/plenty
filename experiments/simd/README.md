@@ -1,6 +1,6 @@
 # Portable SIMD proposal probes
 
-Isolated evidence for the [SIMD proposal](../../book/src/proposals/std-simd.md).
+Isolated evidence for the [SIMD proposal](https://github.com/plentylang/completed-proposals/blob/main/std-simd.md).
 No production compiler changes or SIMD API are implemented. Run on x86-64 Linux
 with Rust, Cargo, Clang, a C linker, and GNU objdump. AArch64 is cross-compiled,
 not executed. The locked dependencies must already be cached for `--offline`;
@@ -33,6 +33,6 @@ The runner captures objects, assembly, vectorization remarks, errors, native
 checks, benchmarks, and command elapsed times in the selected output directory.
 Eight-lane failure is recorded rather than hiding the unsupported operation.
 Generated artifacts and build output are not committed. See the
-[evidence page](../../book/src/proposals/std-simd/evidence.md) for the measured
+[evidence page](https://github.com/plentylang/completed-proposals/blob/main/std-simd/evidence.md) for the measured
 environment, interpretation and limitations; microbenchmarks are not a backend
 migration decision by themselves.
