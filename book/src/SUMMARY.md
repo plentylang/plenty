@@ -744,7 +744,6 @@
         - [Three prototype results](proposals/rust-crate-dependencies/evidence.md)
     - [Generated library contracts and C headers](proposals/ffi-export-contracts.md)
     - [Choosing storage for library results](proposals/result-storage.md)
-    - [Package-declared allocators](proposals/package-allocators.md)
     - [Portable SIMD without everyday bookkeeping](proposals/std-simd.md)
         - [A small portable API](proposals/std-simd/api.md)
         - [Initial explicit SIMD implementation](proposals/std-simd/implementation.md)
