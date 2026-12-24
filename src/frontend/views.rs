@@ -1132,13 +1132,13 @@ impl Lower<'_> {
         if element != other {
             return Err(at.error(format!("cannot compare {a} with {b}")));
         }
-        let facts = element.facts();
+        let facts = element.equality_facts();
         Self::check_equality_opt_out(element, facts, at)?;
         if facts.closure
             || facts.concurrent_handle
             || facts.shared
             || facts.atomic
-            || element.recursive_data()
+            || facts.recursive
         {
             return Err(at.error(format!(
                 "{element} elements do not support automatic equality, so neither does {a}"

@@ -385,7 +385,7 @@ fn trap_stub(isa: &dyn cranelift_codegen::isa::TargetIsa) -> Result<(u64, Vec<u8
 /// The function and the companions its job defines with it.
 fn symbols(function: &UserFn) -> impl Iterator<Item = FuncId> {
     std::iter::once(function.id)
-        .chain(function.drop_callback)
+        .chain(function.callback)
         .chain(function.resume)
 }
 

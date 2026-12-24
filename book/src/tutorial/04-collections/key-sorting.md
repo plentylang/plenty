@@ -1,8 +1,9 @@
 # Sort by a key or create a sorted copy
 
 `sort_by_key` reads each element through a shared reference. Its key can be a
-number, string, or tuple of those, so class and collection elements can be
-ordered too. An optional positional `True` requests descending order.
+number, string, class with [its own order](../06-data/operators.md#give-a-type-an-order),
+or tuple of those, so any element can be ordered. Use a key when a list needs an
+order other than its elements' own. An optional positional `True` requests descending order.
 
 ```plenty
 class Point:

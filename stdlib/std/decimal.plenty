@@ -5,6 +5,7 @@
 # are references. This implementation uses independent fixed-size arithmetic.
 import std.fmt as fmt
 from std.fmt import Formatter, FormatError
+from std.order import Order as Answer
 
 const RADIX: u64 = 1000000000u64
 const WORD_RADIX: u64 = 10000000000000000000u64
@@ -25,10 +26,8 @@ pub enum Rounding:
     Floor
     Ceiling
 
-pub enum Order:
-    Less
-    Equal
-    Greater
+# The prelude's `Order`, also available as `decimal.Order`.
+pub type Order = Answer
 
 def empty() -> Magnitude:
     array[u64, 13].filled(0u64)

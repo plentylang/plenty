@@ -48,8 +48,9 @@ they can also be dictionary keys or set elements when every payload is a
 the variant tag and payloads. Recursive enums remain excluded. Anonymous sums qualify when every member is a supported key type.
 
 Equality compares nominal identity, variant, and payload contents, including IEEE
-float comparisons; it never calls user methods, and comparison and hashing
-hooks are [rejected](../04-expressions/operators.md#equality-ordering-and-hashing).
+float comparisons. An enum has no order by default: variants are not ordered by
+declaration. Defining [`__cmp__`](../04-expressions/operators.md#equality-ordering-and-hashing)
+supplies the order and replaces the equality; such an enum is not a key.
 Printing uses qualified variant names unless the enum defines
 [`display` or `debug`](../../facilities/01-builtins/formatting.md#user-formatting-methods). Automatic equality and formatting reject
 recursive data types.

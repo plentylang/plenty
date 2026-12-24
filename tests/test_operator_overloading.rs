@@ -391,19 +391,18 @@ print((a + b).unwrap().values).unwrap()
     );
 }
 
-// Phase guard (issue #613): equality, ordering and keys never call user code,
-// so the Python hooks are rejected rather than ignored. B37 (`__cmp__`) and
-// B74 (user-defined keys) replace this rejection for the hooks they admit.
+// Phase guard (issue #613): `__cmp__` is the only comparison hook and keys never
+// call user code, so other Python hooks are rejected rather than ignored. B74
+// (user-defined keys) replaces this rejection for the hooks it admits.
 #[test]
 fn comparison_and_hashing_hooks_are_rejected() {
     for (hook, rule) in [
-        ("__eq__", "`==` and `!=` always compare fields structurally"),
-        ("__ne__", "`==` and `!=` always compare fields structurally"),
-        ("__lt__", "come only from `@newtype` forwarding"),
-        ("__le__", "come only from `@newtype` forwarding"),
-        ("__gt__", "come only from `@newtype` forwarding"),
-        ("__ge__", "come only from `@newtype` forwarding"),
-        ("__cmp__", "come only from `@newtype` forwarding"),
+        ("__eq__", "`def __cmp__(self, other: &T) -> Order`"),
+        ("__ne__", "`def __cmp__(self, other: &T) -> Order`"),
+        ("__lt__", "`def __cmp__(self, other: &T) -> Order`"),
+        ("__le__", "`def __cmp__(self, other: &T) -> Order`"),
+        ("__gt__", "`def __cmp__(self, other: &T) -> Order`"),
+        ("__ge__", "`def __cmp__(self, other: &T) -> Order`"),
         ("__hash__", "hash structurally"),
         ("__key__", "hash structurally"),
     ] {

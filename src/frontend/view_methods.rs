@@ -222,7 +222,7 @@ impl Lower<'_> {
         }
         if !element.is_orderable() {
             return Err(base.at.error(format!(
-                "sort does not order {element} elements; it orders integers, floats, str, and tuples of those"
+                "sort does not order {element} elements; it orders integers, floats, str, types with `__cmp__`, and tuples of those"
             )));
         }
         let descending = args.first().cloned().unwrap_or_else(|| Expr {

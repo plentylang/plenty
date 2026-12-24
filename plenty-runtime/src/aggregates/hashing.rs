@@ -363,6 +363,8 @@ mod tests {
             debug: None,
             display: None,
             selected_debug: None,
+            compare: None,
+            replaces_equality: false,
             quantity: None,
             finite: None,
             destroy: None,

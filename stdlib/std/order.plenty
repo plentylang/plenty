@@ -1,0 +1,25 @@
+# The answer of a three-way comparison. `Order` is a prelude name: a module
+# uses it without importing this one.
+@copy
+pub enum Order:
+    Less
+    Equal
+    Greater
+
+    # The order with its operands swapped, for descending comparisons.
+    pub def reverse(self) -> Order:
+        match self:
+            case Order.Less:
+                Order.Greater
+            case Order.Equal:
+                Order.Equal
+            case Order.Greater:
+                Order.Less
+
+    # This order, or `next` when this one is `Equal`. Chains tie-breakers.
+    pub def then(self, next: Order) -> Order:
+        match self:
+            case Order.Equal:
+                next
+            case _:
+                *self

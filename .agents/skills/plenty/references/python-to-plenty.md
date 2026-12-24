@@ -35,6 +35,7 @@ Similar indentation does not imply the same types, ownership or failure model.
 | `lambda` / `map` / `filter` | Typed inline `def(...) -> T: ...` and `iter(source).map(f).filter(p)`, or a clear loop. |
 | `xs[a:b]` | `xs[a:b]?` makes an owning copy; `&xs[a:b]` lends a view without allocation. |
 | `xs.sort(key=f)` | `xs.sort_by_cached_key(f)?` (one key per element, stable) or `xs.sort_by_key(f)`. |
+| `__eq__`, `__lt__`, `@total_ordering` | One `def __cmp__(self, other: &T) -> Order`, such as `self.x.compare(&other.x).then(self.y.compare(&other.y))`. It supplies all six operators, `sort`, `Heap` and `min`/`max`. Such a type is not a dictionary key. |
 | Reassigning a `for` variable | `for mut x in xs:` allows reassigning the local `x`. |
 | A name assigned inside a branch, read afterward | Use `name = if condition:` with a value in each suite, or declare a `mut` binding outside the branch. |
 

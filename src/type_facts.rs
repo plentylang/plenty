@@ -20,6 +20,8 @@ pub struct Facts {
     pub reflexive: bool,
     /// Reaches a class that opts out of structural equality.
     pub no_equality: bool,
+    /// Reaches a type whose `__cmp__` defines its equality and order.
+    pub user_order: bool,
     /// Closures or erased protocol owners, which do not have value equality.
     pub closure: bool,
     pub concurrent_handle: bool,
@@ -29,6 +31,17 @@ pub struct Facts {
     /// Reaches a `Shared` owner, which has no equality or formatting:
     /// several owners observe one value.
     pub shared: bool,
+}
+
+/// Which edges of a type graph a walk follows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Everything the value stores.
+    Storage,
+    /// What `copy()` duplicates: a `Shared` handle hides its content.
+    Copy,
+    /// What `==` reads itself: a type that defines `__cmp__` hides its fields.
+    Equality,
 }
 
 impl Ty {
@@ -165,6 +178,7 @@ impl Ty {
             facts.depth = facts.depth.max(part.depth);
             facts.reflexive &= part.reflexive;
             facts.no_equality |= part.no_equality;
+            facts.user_order |= part.user_order;
             facts.closure |= part.closure;
             facts.concurrent_handle |= part.concurrent_handle;
             facts.atomic |= part.atomic;
@@ -175,14 +189,26 @@ impl Ty {
         facts.depth = if facts.recursive { 1 } else { 1 + facts.depth };
         facts
     }
-    // A columnar list compares its rows, which must be classes with scalar fields.
+    /// A columnar list compares its rows column by column, so a row's
+    /// `__cmp__` has no row to compare.
     fn columnar_equality_disabled(&self) -> bool {
-        matches!(self, Self::Clist(row) if matches!(
-            row.as_ref(), Self::Class(class) if class.try_get().is_some_and(|c| c.no_equality)
+        matches!(self, Self::Clist(row) if row.replaces_equality() || matches!(
+            row.as_ref(), Self::Class(class)
+                if class.try_get().is_some_and(|c| c.no_equality)
         ))
     }
     fn walk(&self) -> Facts {
-        self.walk_from(false)
+        self.walk_from(Reach::Storage)
+    }
+    /// Facts of what `==` compares structurally. A type that defines
+    /// `__cmp__` compares through it alone, so its fields are not reached:
+    /// it may be recursive or hold values without equality.
+    pub fn equality_facts(&self) -> Facts {
+        let facts = self.facts();
+        if !facts.user_order {
+            return facts;
+        }
+        self.walk_from(Reach::Equality)
     }
     /// Facts of what `copy()` duplicates: owned parts are copied, and each
     /// nested `Shared` owner gains another owner as `share()` would, so content
@@ -196,13 +222,13 @@ impl Ty {
         if !facts.shared {
             return facts;
         }
-        self.walk_from(true)
+        self.walk_from(Reach::Copy)
     }
     #[expect(
         clippy::mutable_key_type,
         reason = "nominal identities exclude definition cells"
     )]
-    fn walk_from(&self, share_handles: bool) -> Facts {
+    fn walk_from(&self, reach: Reach) -> Facts {
         let mut facts = Facts {
             copyable: true,
             complete: true,
@@ -252,7 +278,10 @@ impl Ty {
             };
             weights.push(weight);
             depths.push(weight);
+            let ordered = nodes[i].compare_hook().is_some();
+            facts.user_order |= ordered;
             let children = match &nodes[i] {
+                _ if ordered && reach == Reach::Equality => vec![],
                 Self::Class(t) => match t.try_get() {
                     Some(t) => {
                         facts.affine |= !t.copy;
@@ -297,7 +326,7 @@ impl Ty {
                     facts.affine = true;
                     vec![(**t).clone()]
                 }
-                Self::Shared(_) if share_handles => {
+                Self::Shared(_) if reach == Reach::Copy => {
                     facts.affine = true;
                     vec![]
                 }
@@ -450,6 +479,7 @@ mod tests {
             forwards_operators: false,
             storage: false,
             redacted: false,
+            compare: None,
             no_equality: false,
             quantity: None,
             bounds: None,
@@ -463,6 +493,7 @@ mod tests {
             facts: OnceLock::new(),
             restricted_storage: false,
             redacted: false,
+            compare: None,
             name: name.into(),
             variants: variants
                 .into_iter()

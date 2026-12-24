@@ -236,6 +236,7 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/process.plenty"),
     ),
     ("std.signal", include_str!("../../stdlib/std/signal.plenty")),
+    ("std.order", include_str!("../../stdlib/std/order.plenty")),
     ("std.shlex", include_str!("../../stdlib/std/shlex.plenty")),
     ("std.system", include_str!("../../stdlib/std/system.plenty")),
     ("std.ready", include_str!("../../stdlib/std/ready.plenty")),
@@ -828,6 +829,16 @@ fn parse_items(
             module: "std.fmt".into(),
             item: None,
             binding: fstrings::FMT_BINDING.into(),
+        });
+    }
+    // Every module has the prelude name `Order`, standard modules included.
+    if parser.mentions_order && module.name != "std.order" {
+        module.imports.push(Import {
+            at: parser.peek().clone(),
+            binding_at: parser.peek().clone(),
+            module: "std.order".into(),
+            item: None,
+            binding: ORDER_BINDING.into(),
         });
     }
     module.block_import_count = parser.block_imports.len();
@@ -1833,7 +1844,7 @@ impl Loader {
                 self.inputs[input].import(&import.module, &dependency, owner);
             }
             // The implicit `std.fmt` import of an f-string has no source span.
-            if super::ide::active() && import.binding != fstrings::FMT_BINDING {
+            if super::ide::active() && !prelude_binding(&import.binding) {
                 super::ide::module(
                     &import.module,
                     &dependency.path(),
@@ -2404,6 +2415,9 @@ struct Scope {
     declared: Arc<HashSet<String>>,
     /// Names bound by `from module import name`, and their symbols.
     imported: Arc<HashMap<String, String>>,
+    /// Prelude names that std modules declare, and their symbols. Any binding
+    /// the source makes hides one.
+    prelude: Arc<HashMap<String, String>>,
     /// Binding usage is shared by parallel resolution and nested scopes.
     import_uses: Arc<HashMap<String, Usage>>,
     namespaces: Arc<HashMap<String, Arc<ModuleBinding>>>,
@@ -2560,6 +2574,11 @@ impl Scope {
         }
         if let Some(symbol) = self.imported.get(path) {
             self.use_import(path);
+            return Ok(Some(symbol.clone()));
+        }
+        if let Some(symbol) = self.prelude.get(path)
+            && !self.namespace_root(path)
+        {
             return Ok(Some(symbol.clone()));
         }
         if let Some((prefix, member)) = path.rsplit_once('.')
@@ -3563,20 +3582,28 @@ fn from_module_message(module: &str, binding: &str) -> String {
     )
 }
 
-/// A module import as written, for diagnostics.
-/// Binds the prelude name `FormatError` to `std.fmt.FormatError` in a module
-/// that imports `std.fmt` implicitly, unless the module declares or imports
-/// its own `FormatError` (issue #632).
-fn prelude_format_error(
+/// The module binding of the implicit `std.order` import.
+const ORDER_BINDING: &str = "__plenty_order";
+
+/// Whether an import was added for a prelude name and has no source span.
+fn prelude_binding(binding: &str) -> bool {
+    binding == fstrings::FMT_BINDING || binding == ORDER_BINDING
+}
+
+/// Binds the prelude name `name` to the standard module's declaration in a
+/// module that imports it implicitly as `binding`, unless the module declares
+/// or imports its own `name` (issue #632).
+fn prelude_name(
+    name: &str,
+    binding: &str,
     m: &Module,
     deps: &[usize],
     exports: &[Arc<HashMap<String, String>>],
     scope: &mut Scope,
 ) {
-    const NAME: &str = "FormatError";
-    if scope.declared.contains(NAME)
-        || scope.imported.contains_key(NAME)
-        || scope.namespace_root(NAME)
+    if scope.declared.contains(name)
+        || scope.imported.contains_key(name)
+        || scope.namespace_root(name)
     {
         return;
     }
@@ -3584,10 +3611,10 @@ fn prelude_format_error(
         .imports
         .iter()
         .zip(deps)
-        .find(|(import, _)| import.binding == fstrings::FMT_BINDING)
-        .and_then(|(_, &dependency)| exports[dependency].get(NAME));
+        .find(|(import, _)| import.binding == binding)
+        .and_then(|(_, &dependency)| exports[dependency].get(name));
     if let Some(symbol) = symbol {
-        Arc::make_mut(&mut scope.imported).insert(NAME.into(), symbol.clone());
+        Arc::make_mut(&mut scope.prelude).insert(name.into(), symbol.clone());
     }
 }
 
@@ -3933,6 +3960,7 @@ fn resolve(
             module: m.name.clone(),
             declared: Arc::new(m.names().cloned().collect()),
             imported: Arc::default(),
+            prelude: Arc::default(),
             import_uses: Arc::new(
                 m.imports
                     .iter()
@@ -4068,7 +4096,12 @@ fn resolve(
             }
         }
         scope.block_imports = Arc::new(block_imports);
-        prelude_format_error(m, deps, &exports, &mut scope);
+        for (name, binding) in [
+            ("FormatError", fstrings::FMT_BINDING),
+            ("Order", ORDER_BINDING),
+        ] {
+            prelude_name(name, binding, m, deps, &exports, &mut scope);
+        }
         // Derive after imports are resolved so constructor eligibility uses
         // expanded semantic aliases, including unit and Result error aliases.
         if !m.serial.is_empty() {
@@ -4377,7 +4410,7 @@ fn resolve(
                 } else {
                     &scope.block_imports[index - module_count].used
                 };
-                if import.binding != fstrings::FMT_BINDING
+                if !prelude_binding(&import.binding)
                     && import.binding != serial_derive::BINDING
                     && !used.load(std::sync::atomic::Ordering::Relaxed)
                 {

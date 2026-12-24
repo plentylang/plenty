@@ -1135,6 +1135,12 @@ impl TypeAliases {
                 variants,
                 restricted_storage: false,
                 redacted: declaration.redacted,
+                compare: crate::ordering::hook(
+                    &declaration.name,
+                    declaration.methods.iter().map(|f| &*f.name),
+                    false,
+                )
+                .map_err(|message| declaration.at.error(message))?,
                 managed: true,
                 inline_range: false,
                 payload_bytes: std::sync::OnceLock::new(),
@@ -1277,9 +1283,10 @@ impl generics::Engine {
                 });
             if conditional {
                 self.defer_reporting_method(f.clone(), table);
-            } else if f.name.ends_with(".__del__") {
-                // Constructing an instance arms its destructor, so a body that
-                // the type arguments do not support is rejected with the type.
+            } else if f.name.ends_with(".__del__") || f.name.ends_with(".__cmp__") {
+                // Constructing an instance arms its destructor, and runtime
+                // code can compare one, so a body that the type arguments do
+                // not support is rejected with the type.
                 self.declare(f.clone(), table);
             } else {
                 let (owner, method) = crate::record::method_display(&f.name)

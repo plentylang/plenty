@@ -1,16 +1,62 @@
 # User-defined ordering
 
-**Status: Not implemented.** Classes and enums have structural `==` and no
-ordering. The current contracts are [classes](../design/language/03-types/classes.md),
-[enums](../design/language/03-types/enums.md), [tuple ordering](../design/language/03-types/tuples.md),
-[list sorting](../design/facilities/01-builtins/lists.md) and
-[`std.collections`](../design/stdlib/collections.md). Remaining work belongs in
-[B37](../backlog.md). Equality is shared with the sibling
+**Status: Implemented.** A class or enum defines its order with `__cmp__`. The
+contract is [Equality, ordering and hashing](../design/language/04-expressions/operators.md#equality-ordering-and-hashing);
+the API is [`std.order`](../design/stdlib/order.md). [Outcome](#outcome) records
+the decisions and measurements. The rest of this page is the design as
+proposed, so its description of "today" predates the implementation. Equality
+is shared with the sibling
 [hashing proposal](https://github.com/plentylang/completed-proposals/blob/main/user-type-hashing.md).
 
 [Timsort](timsort.md) is a separate algorithm and stability proposal. A
 comparison hook determines the order; it does not choose the sorting
 algorithm, require workspace allocation, or guarantee stability.
+
+## Outcome
+
+Both stages shipped as recommended: operators call the hook directly, and
+sorts, heaps and ordered tuples reach it through a `compare` slot in the
+runtime's type descriptors. `Duration` defines `__cmp__`.
+
+### Decisions
+
+| Question | Decision |
+| --- | --- |
+| Allocation inside `__cmp__` | Allowed; a failure must be handled locally. Other effects are rejected. |
+| Built-in types and a protocol that requires `__cmp__` | They do not satisfy it. Generic bodies need no protocol to compare. |
+| Where `Order` and `compare` live | `Order` is a prelude name, declared in `std.order`. `compare` is a method of every ordered type. |
+| `then` | Kept. It evaluates its argument eagerly. |
+| Declared order for nullary enums | None; write `__cmp__` over a rank method. |
+| Hashing | A type with `__cmp__` is not a key type. |
+| NaN and tuple operators (issue #616) | A `__cmp__` component always gives one of three answers, in tuple operators and in sorts. Float components keep their own operators in tuple operators. `compare` on built-in types uses the sorting order. |
+
+### Measurements
+
+Ryzen 7 7840HS, `--release`, 1,000,000 elements, median of three runs,
+2026-12-24. Sort time is the whole run less the run that only builds the list.
+
+| Sort | Order | Sort time | Executable |
+| --- | --- | ---: | ---: |
+| `list[(i64, i64)].sort()` | Built in | 280 ms | 309,680 B |
+| `list[Point].sort()` | `__cmp__` over two `i64` fields | 315 ms | 310,400 B |
+| `list[Plain].sort_by_key(key)` | `(i64, i64)` key | 772 ms | 205,648 B |
+| `list[Named].sort()` | `__cmp__` over a `str` and an `i64` | 550 ms | 340,360 B |
+
+| Heap, 1,000,000 pushes and 500,001 pops | Whole run | Executable |
+| --- | ---: | ---: |
+| `Heap[Point]` | 606 ms | 208,848 B |
+| `HeapBy` with the same order | 571 ms | 208,456 B |
+
+- **Existing programs:** tuple sorts, key sorts and `HeapBy` run within 2% of the
+  previous compiler at 1,000,000 elements. `compile_bench` `check` and `aot`
+  medians differ by less than the spread between runs.
+- **Many ordered types:** a program with 300 ordered classes, each sorted and
+  compared, compiles in 0.47 s. The same program with comparison methods and
+  `sort_by_key` takes 0.53 s.
+- **Size:** the descriptor grew from 152 to 160 bytes. A small program that
+  sorts a list of tuples grew from 306,480 to 309,880 bytes (1.1%). Sizes were
+  not compared across the test suite's executables.
+- **Not measured:** the generated-sort alternative was not built.
 
 ## Problem
 
@@ -172,8 +218,7 @@ unavailable for other classes.
 **Protocols.** No `Ordered` protocol is needed for generic bodies. Protocols
 constrain only classes, enums, and `bytes`, so a protocol could not admit `i64`
 today. A user protocol may still require `__cmp__` to restrict a parameter to
-ordered user types; whether built-in orderable types should satisfy such a
-protocol is an open question.
+ordered user types; built-in types do not satisfy such a protocol.
 
 **Sorting.** `items.sort()` and `sorted(items)` accept element types with
 `__cmp__`; `sort_by_key` accepts keys of such types. The sort itself allocates
@@ -207,7 +252,7 @@ learners, lets `sort` keep its documented contract apart from the hook's own
 allocation, and makes every ordered type usable from workers. It reuses the
 existing closed-world walk in `src/effects.rs` and `threading::check`, which
 already certifies every reachable body; no new eligibility mechanism is needed.
-Whether to also forbid allocation is an open question.
+Allocation is allowed.
 
 ## Costs
 
@@ -337,19 +382,6 @@ argument eagerly, so early returns stay the idiom for expensive fields.
   would become fallible; a failing comparison has no sound place in `<`.
 - **A runtime callback for every comparison in generic code**: the static call
   is cheaper and already available.
-
-## Open questions
-
-- Should `__cmp__` also be forbidden from allocating, beyond rule 7?
-- Should built-in orderable types satisfy a protocol that requires `__cmp__`?
-  That needs methods on `i64` and tuples visible to protocol matching.
-- Should `Order` and `compare` be prelude names, or imported from a small
-  module? The hook's signature mentions `Order`, which argues for the prelude.
-- Does `then` earn its place, or should composition use early returns only?
-- Should nullary enums get a declared-order shortcut, or keep writing
-  `__cmp__` over a rank method?
-- Coordination with the [hashing proposal](https://github.com/plentylang/completed-proposals/blob/main/user-type-hashing.md): one
-  equality hook, and the required agreement between hash and `__cmp__`.
 
 ## Staged implementation
 

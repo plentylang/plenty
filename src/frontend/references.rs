@@ -1674,7 +1674,7 @@ impl Lower<'_> {
 
     /// Literal and scalar-local indices emit no loans or user calls. Keep
     /// their direct projection shape for in-place reads and scalar replacement.
-    fn computed_indices(&self, e: &Expr) -> bool {
+    pub(super) fn computed_indices(&self, e: &Expr) -> bool {
         match &ungroup(e).kind {
             Expression::Member(base, _, _) => self.computed_indices(base),
             Expression::Unary(op, base) if op == "*" => self.computed_indices(base),

@@ -394,6 +394,10 @@ pub enum CollectionOp {
     ListSwap(Ty),     // exclusive list, two indices -> ()
     ListSort(Ty),     // exclusive list, descending bool -> ()
     OrderCompare(Ty), // two ordered keys -> i64
+    /// Two values -> bool: a comparison operator on a type that reaches a
+    /// `__cmp__`. Other types use the scalar comparison operations, so user
+    /// code runs only where this names the type.
+    Relate(Ty, Relation),
     /// A key -> u64: the builtin dictionary and set hash, for the static
     /// sets and dictionaries of `std.alloc`.
     KeyHash(Ty),
@@ -543,6 +547,54 @@ pub enum CollectionOp {
     TextCompare,
 }
 
+/// A comparison operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Relation {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl Relation {
+    pub fn named(op: &str) -> Option<Self> {
+        Some(match op {
+            "==" => Self::Eq,
+            "!=" => Self::Ne,
+            "<" => Self::Lt,
+            "<=" => Self::Le,
+            ">" => Self::Gt,
+            ">=" => Self::Ge,
+            _ => return None,
+        })
+    }
+}
+
+impl CollectionOp {
+    /// The type whose values this operation compares with each other.
+    pub fn compared(&self) -> Option<&Ty> {
+        match self {
+            Self::OrderCompare(t)
+            | Self::Relate(t, _)
+            | Self::ListSort(t)
+            | Self::ViewSort(t)
+            | Self::ViewEqual(t)
+            | Self::ListCount(t)
+            | Self::ListFind(t)
+            | Self::ListRFind(t)
+            | Self::Contains(t) => Some(t),
+            Self::ListSortBy(sort) => Some(&sort.key),
+            _ => None,
+        }
+    }
+}
+
+/// Hashing reads fields, which a `__cmp__` may ignore, so equal values could
+/// hash differently.
+const USER_ORDER_KEY: &str = "a type with `__cmp__` defines its own equality, which hashing cannot follow; use a key made of its identifying fields";
+
 impl Ty {
     pub fn uses_value_runtime(&self) -> bool {
         self.is_collection()
@@ -595,6 +647,9 @@ impl Ty {
             let detail = match ty {
                 Ty::Enum(t) => match t.try_get() {
                     None => format!("{path}: type declaration is not complete"),
+                    Some(data) if data.compare.is_some() => {
+                        format!("{path}: {USER_ORDER_KEY}")
+                    }
                     Some(data) => data
                         .variants
                         .iter()
@@ -626,6 +681,9 @@ impl Ty {
                 },
                 Ty::Class(t) => match t.try_get() {
                     None => format!("{path}: type declaration is not complete"),
+                    Some(data) if data.compare.is_some() => {
+                        format!("{path}: {USER_ORDER_KEY}")
+                    }
                     Some(data) if data.no_equality => {
                         format!("{path}: this `@no_equality` class has no key projection")
                     }
@@ -652,12 +710,20 @@ impl Ty {
         )
     }
 
+    /// Whether this type's own `__cmp__` can disagree with comparing its
+    /// fields, which is what hashing and columnar equality do.
+    pub(crate) fn replaces_equality(&self) -> bool {
+        self.compare_hook().is_some()
+            && !matches!(self, Self::Class(t) if t.name.as_ref() == crate::record::DURATION_CLASS)
+    }
+
     pub fn hashable(&self) -> bool {
         if let Self::Enum(t) = self {
             // A recursive or unfinished declaration cannot establish a finite key.
             let facts = self.facts();
             return facts.complete
                 && !facts.recursive
+                && !self.replaces_equality()
                 && t.get()
                     .variants
                     .iter()
@@ -669,8 +735,9 @@ impl Ty {
                 return false;
             }
             let class = t.get();
-            return t.name.as_ref() == crate::record::DECIMAL_CLASS
-                || (!class.no_equality && class.fields.iter().all(|(_, ty)| ty.hashable()));
+            return !self.replaces_equality()
+                && (t.name.as_ref() == crate::record::DECIMAL_CLASS
+                    || (!class.no_equality && class.fields.iter().all(|(_, ty)| ty.hashable())));
         }
         self.is_int()
             || matches!(self, Self::Bool | Self::Str | Self::ByteStr)
@@ -1021,6 +1088,7 @@ impl CollectionOp {
             }
             TextCompare => (vec![Ty::Str, Ty::Str], Ty::I64),
             OrderCompare(t) => (vec![t.clone(), t.clone()], Ty::I64),
+            Relate(t, _) => (vec![t.clone(), t.clone()], Ty::Bool),
             KeyHash(t) => (vec![t.clone()], Ty::U64),
             KeyEqual(t) => (vec![t.clone(), t.clone()], Ty::Bool),
             TextOrd => (
@@ -1684,6 +1752,7 @@ impl CollectionOp {
             | Self::ViewSort(_)
             | Self::ListSortBy(_)
             | Self::OrderCompare(_)
+            | Self::Relate(..)
             | Self::KeyHash(_)
             | Self::KeyEqual(_)
             | Self::QueryRef(_) => {

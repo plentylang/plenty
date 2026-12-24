@@ -117,7 +117,7 @@ fn collection_benchmark_workloads_type_check() {
         .args(["-B", "-c"])
         .arg(
             "import runpy, sys; \
-             print(len(list(runpy.run_path(sys.argv[1])['workloads']())))",
+             print(len(list(runpy.run_path(sys.argv[1])['selected_workloads'](''))))",
         )
         .arg(&script)
         .output()

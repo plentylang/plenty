@@ -746,6 +746,7 @@ impl Parser {
         let mut parser = Parser::new(self.end.file);
         parser.tokens = field.tokens.iter().map(|t| self.located(t)).collect();
         parser.end = self.located(&field.end);
+        self.mentions_order |= parser.tokens.iter().any(super::parser::mentions_order);
         parser.in_brackets = parser.tokens.iter().map(|_| true).collect();
         parser.complete = true;
         parser.depth = self.depth;
@@ -767,6 +768,8 @@ impl Parser {
         }
         self.decimal_literals |= parser.decimal_literals;
         self.parallel_merge |= parser.parallel_merge;
+        // Set by an f-string nested in this field.
+        self.mentions_order |= parser.mentions_order;
         Ok(value)
     }
 

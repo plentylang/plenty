@@ -227,8 +227,8 @@ impl Lower<'_> {
         let Some(ty) = self.place_type(held) else {
             return Err(at.error(format!("{name} requires places")));
         };
-        if matches!(&ty, Ty::Enum(t) if t.tuple()) {
-            // Tuples use sorting's total order rather than their IEEE
+        if matches!(&ty, Ty::Enum(t) if t.tuple()) || ty.compare_hook().is_some() {
+            // A `__cmp__` is itself a total order. Tuples use sorting's total order rather than their IEEE
             // operators, so a scan's result does not depend on argument order
             // and agrees with `sorted(xs)[0]` and `[-1]` (issue #616).
             let (candidate_ty, mut loans) = self.observe(candidate, ops)?;

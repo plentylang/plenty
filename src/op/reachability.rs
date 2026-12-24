@@ -101,5 +101,15 @@ fn references(ops: &[Op], require: &mut impl FnMut(&str)) {
     // inspectable artifacts retain all generator definitions as roots.
     crate::threading::walk(ops, &mut |op| {
         crate::threading::function_references(op, require);
+        // A type's descriptor carries its `__cmp__`, so keep the hook of every
+        // type a live body constructs, not only of those it compares.
+        let constructed = match op {
+            Op::Class(crate::record::ClassOp::New(t)) => Ty::Class(t.clone()),
+            Op::Enum(crate::sum::EnumOp::New(t, _)) => Ty::Enum(t.clone()),
+            _ => return,
+        };
+        if let Some(hook) = constructed.compare_hook() {
+            require(&hook);
+        }
     });
 }

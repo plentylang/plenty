@@ -644,6 +644,21 @@ fn step(
                 {
                     return Err("sorting a view requires orderable elements".into());
                 }
+                crate::collection::CollectionOp::ListSort(Ty::List(element))
+                    if !element.is_orderable() =>
+                {
+                    return Err("sorting a list requires orderable elements".into());
+                }
+                crate::collection::CollectionOp::OrderCompare(ty)
+                | crate::collection::CollectionOp::Relate(
+                    ty,
+                    crate::collection::Relation::Lt
+                    | crate::collection::Relation::Le
+                    | crate::collection::Relation::Gt
+                    | crate::collection::Relation::Ge,
+                ) if !compared_content(ty).is_orderable() => {
+                    return Err(format!("{ty} has no order").into());
+                }
                 crate::collection::CollectionOp::ViewSort(Ty::View(_, false)) => {
                     return Err("sorting view rows requires an exclusive view".into());
                 }
@@ -1005,6 +1020,7 @@ fn step(
                     format!("`=` requires both operands of the same type, got ({a} {b})").into(),
                 );
             }
+            reject_user_order(&a, "==")?;
             stack.push(Ty::Bool);
         }
         Op::Lt => cmp_int(stack, "<")?,
@@ -1023,6 +1039,7 @@ fn step(
                     format!("`!=` requires both operands of the same type, got ({a} {b})").into(),
                 );
             }
+            reject_user_order(&a, "!=")?;
             stack.push(Ty::Bool);
         }
         Op::Le => cmp_int(stack, "<=")?,
@@ -1422,6 +1439,23 @@ fn arith(stack: &mut Vec<Ty>, op_label: &str) -> Result<()> {
     Ok(())
 }
 
+/// The type a comparison orders. Only a `__cmp__` takes references.
+fn compared_content(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Ref(content, false) if content.compare_hook().is_some() => content,
+        _ => ty,
+    }
+}
+
+/// Comparisons that can call a `__cmp__` use `CollectionOp::Relate`, which the
+/// call graph, effect and stack analyses follow into user code.
+fn reject_user_order(ty: &Ty, op_label: &str) -> Result<()> {
+    if ty.facts().user_order {
+        return Err(format!("`{op_label}` on {ty} must name its `__cmp__`").into());
+    }
+    Ok(())
+}
+
 /// Stack effect for ordering: matching orderable operands in, Bool out.
 fn cmp_int(stack: &mut Vec<Ty>, op_label: &str) -> Result<()> {
     let (a, b) = pop2(stack, op_label)?;
@@ -1431,6 +1465,7 @@ fn cmp_int(stack: &mut Vec<Ty>, op_label: &str) -> Result<()> {
         )
         .into());
     }
+    reject_user_order(&a, op_label)?;
     stack.push(Ty::Bool);
     Ok(())
 }
@@ -1890,6 +1925,7 @@ mod tests {
                 redacted: false,
                 storage: false,
                 no_equality: false,
+                compare: None,
                 quantity: None,
                 bounds: None,
                 bytes: std::sync::OnceLock::new(),

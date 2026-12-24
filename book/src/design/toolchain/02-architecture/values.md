@@ -100,6 +100,14 @@ descriptor:
 - **Internal-address flag:** Records whether the record's bytes hold any address into themselves. Records without internal addresses move without relocation (only the owner word changes). Flat array and slot-store fields without internal addresses (such as `ByteBlock`'s array) need no address repair; when an array itself is a variant payload, only its logical bytes move, while enclosing records include padding.
 - **Destructor-only cleanup:** Moving a record with `__del__` moves its armed state without running the destructor. If every field is unmanaged, release checks the armed flag and runs the destructor (observers still drop their count first). Partially initialized records with managed fields still release those fields even when `__del__` is disarmed. Lists skip per-row release only when the row class owns nothing and has no destructor.
 
+The descriptor of a class or enum with
+[`__cmp__`](../../language/04-expressions/operators.md#equality-ordering-and-hashing)
+holds the address of a generated adapter in its `compare` slot. The adapter
+passes two borrowed values to the hook and returns the sign of its answer. The
+runtime calls it for natural sorts, tuple components and the equality of
+containing values; an operator applied to the type itself calls the hook
+directly. A type without the hook has a null slot.
+
 References use two native words: an address and packed inline-sum tag-offset
 information. They point into typed local, frame, field, or collection storage;
 source loans determine when those locations remain usable. Function values are

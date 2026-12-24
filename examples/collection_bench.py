@@ -2,10 +2,12 @@
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import pathlib
 import platform
+import re
 import statistics
 import subprocess
 import time
@@ -45,14 +47,71 @@ def workloads():
         yield "hash-pattern", n, f"words = {words}\nkeys = {keys}\nxs = {{keys[i]: i for i in range({n})}}?\nmut total = 0\nfor key in &keys:\n    total = total + xs[key]\nprint(total)?", n * (n - 1) // 2
 
 
-def write_source(directory, name, n, body):
+POINT = """class Point:
+    x: i64
+    y: i64
+
+    def __cmp__(self, other: &Point) -> Order:
+        self.x.compare(&other.x).then(self.y.compare(&other.y))
+"""
+
+NAMED = """class Named:
+    name: str
+    y: i64
+
+    def __cmp__(self, other: &Named) -> Order:
+        self.name.compare(&other.name).then(self.y.compare(&other.y))
+"""
+
+PLAIN = """class Plain:
+    x: i64
+    y: i64
+
+def by_fields(p: &Plain) -> (i64, i64):
+    (p.x, p.y)
+
+def before(a: &Plain, b: &Plain) -> bool:
+    a.x < b.x or (a.x == b.x and a.y < b.y)
+"""
+
+
+def ordering_workloads():
+    """Sorts and heaps over one order spelled four ways. `-build` rows time construction alone."""
+    for n in (100_000, 1_000_000):
+        key, keys = 7, []
+        for i in range(n):
+            key = (key * 75 + 74) % 65537
+            keys.append((key, i))
+        middle = sorted(keys)[n // 2][1]
+        fill = f"mut xs = list[ELEMENT].new()?\nmut key = 7\nfor i in range({n}):\n    key = (key * 75 + 74) % 65537\n    xs.append(VALUE)?\n"
+        for name, types, element, value, read, operation in (
+            ("tuple", "", "(i64, i64)", "(key, i)", "[1]", "xs.sort()"),
+            ("cmp", POINT, "Point", "Point(key, i)", ".y", "xs.sort()"),
+            ("key", PLAIN, "Plain", "Plain(key, i)", ".y", "xs.sort_by_key(by_fields)"),
+            ("cmp-str", NAMED, "Named", 'Named(f"{key + 100000}"?, i)', ".y", "xs.sort()"),
+        ):
+            build = fill.replace("ELEMENT", element).replace("VALUE", value)
+            yield f"sort-{name}-build", n, f"{build}print(xs[{n // 2}]{read})?", n // 2, types
+            yield f"sort-{name}", n, f"{build}{operation}\nprint(xs[{n // 2}]{read})?", middle, types
+        for name, types, element, heap in (("cmp", POINT, "Point", "Heap[Point]()?"), ("by", PLAIN, "Plain", "HeapBy(before)?")):
+            body = f"mut heap = {heap}\nmut key = 7\nfor i in range({n}):\n    key = (key * 75 + 74) % 65537\n    heap.push({element}(key, i))?\nmut last = 0\nfor i in range({n // 2 + 1}):\n    match heap.pop():\n        case Some(p):\n            last = p.y\n        case Nothing:\n            break\nprint(last)?"
+            yield f"heap-{name}", n, body, middle, "from std.collections import Heap, HeapBy\n\n" + types
+
+
+def selected_workloads(pattern):
+    for name, n, body, expected, *declarations in itertools.chain(workloads(), ordering_workloads()):
+        if re.search(pattern, name):
+            yield name, n, body, expected, "".join(declarations)
+
+
+def write_source(directory, name, n, body, declarations=""):
     # Default integer arithmetic (`+`, `-`, `//`, `%`) is checked and reports
     # OverflowError[i64] or ZeroDivisionError through main's return type, so
     # the workloads measure the checked operators. Wrapping a body in
     # `unchecked:` reproduces the old trapping programs.
     source = directory / f"{name}-{n}.plenty"
     lines = "".join(f"    {line}\n" for line in body.splitlines())
-    source.write_text(f"def main() -> Result[(), AllocError | IoError | OverflowError[i64] | ZeroDivisionError]:\n{lines}    Ok(())\n")
+    source.write_text(f"{declarations}\ndef main() -> Result[(), AllocError | IoError | OverflowError[i64] | ZeroDivisionError]:\n{lines}    Ok(())\n")
     return source
 
 
@@ -63,6 +122,7 @@ def main():
     parser.add_argument("--output", required=True, type=pathlib.Path)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--check-only", action="store_true", help="Type-check each generated source with --check (and the baseline compiler, if given), printing one line per workload; compile and run nothing")
+    parser.add_argument("--only", default="", metavar="REGEX", help="Run the workloads whose name matches")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
@@ -70,8 +130,8 @@ def main():
     baseline = args.baseline_compiler.resolve() if args.baseline_compiler else None
     args.output.mkdir(parents=True, exist_ok=True)
     if args.check_only:
-        for name, n, body, _ in workloads():
-            source = write_source(args.output, name, n, body)
+        for name, n, body, _, declarations in selected_workloads(args.only):
+            source = write_source(args.output, name, n, body, declarations)
             for command in (compiler, baseline) if baseline else (compiler,):
                 subprocess.run([command, "--check", source], check=True, stdout=subprocess.DEVNULL)
             print(f"checked {name}-{n}", flush=True)
@@ -83,8 +143,8 @@ def main():
         metadata["load_average"] = os.getloadavg()
     print(json.dumps(metadata))
     results = []
-    for name, n, body, expected in workloads():
-        source = write_source(args.output, name, n, body)
+    for name, n, body, expected, declarations in selected_workloads(args.only):
+        source = write_source(args.output, name, n, body, declarations)
         executable = source.with_suffix("")
         variants = [("candidate", compiler, executable)]
         if baseline:
@@ -102,7 +162,7 @@ def main():
                 timings[label].append(time.perf_counter() - start)
                 assert output.stdout.strip() == str(expected), (source, label, output.stdout, expected)
         times = timings["candidate"]
-        result = {"workload": name, "size": n, "checksum": expected, "compile_seconds": compilation["candidate"], "run_seconds": times, "median_seconds": statistics.median(times)}
+        result = {"workload": name, "size": n, "checksum": expected, "compile_seconds": compilation["candidate"], "binary_bytes": executable.stat().st_size, "run_seconds": times, "median_seconds": statistics.median(times)}
         if baseline:
             result.update(baseline_compile_seconds=compilation["baseline"], baseline_run_seconds=timings["baseline"], baseline_median_seconds=statistics.median(timings["baseline"]))
         results.append(result)

@@ -254,6 +254,7 @@ impl CollectionOp {
             | ListSwap(_)
             | ListSort(_)
             | OrderCompare(_)
+            | Relate(..)
             | KeyHash(_)
             | KeyEqual(_)
             | Clear(_)

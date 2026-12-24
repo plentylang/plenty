@@ -14,6 +14,7 @@ fn builtin_enum(name: &str, variants: Vec<Variant>) -> Ty {
         copy: true,
         restricted_storage: false,
         redacted: false,
+        compare: None,
         name: name.into(),
         variants,
         facts: std::sync::OnceLock::new(),
@@ -39,6 +40,7 @@ fn structural_enum(
             copy,
             restricted_storage,
             redacted: false,
+            compare: None,
             name: display,
             variants,
             facts: std::sync::OnceLock::new(),
@@ -62,6 +64,8 @@ pub struct EnumType {
     /// Declared `@redacted`: automatic formatting writes `Name(@redacted)`. See
     /// book/src/design/language/03-types/classes.md#redacted-types.
     pub redacted: bool,
+    /// The symbol of a declared `__cmp__`; see `ClassType::compare`.
+    pub compare: Option<String>,
     // Names are unique within a compilation; builtin names include concrete args.
     pub name: String,
     pub variants: Vec<Variant>,
@@ -188,6 +192,7 @@ pub fn anonymous(types: Vec<Ty>) -> Ty {
             facts: std::sync::OnceLock::new(),
             restricted_storage: members.iter().any(Ty::restricted_storage),
             redacted: false,
+            compare: None,
             name: display,
             managed: true,
             managed_fields: std::sync::OnceLock::new(),
@@ -890,6 +895,7 @@ pub fn tuple(fields: Vec<Ty>) -> Ty {
             facts: std::sync::OnceLock::new(),
             restricted_storage: fields.iter().any(|t| !t.heap_storable()),
             redacted: false,
+            compare: None,
             managed: true,
             inline_range: false,
             payload_bytes: std::sync::OnceLock::new(),
@@ -912,6 +918,7 @@ pub fn option(element: Ty) -> Ty {
             copy: true,
             restricted_storage: element.restricted_storage(),
             redacted: false,
+            compare: None,
             name: format!("Option[{element}]"),
             facts: std::sync::OnceLock::new(),
             // Payloads may be forward nominal definitions during alias
@@ -943,6 +950,7 @@ pub fn result(ok: Ty, error: Ty) -> Ty {
             copy: true,
             restricted_storage: ok.restricted_storage() || error.restricted_storage(),
             redacted: false,
+            compare: None,
             name: format!("Result[{ok}, {error}]"),
             facts: std::sync::OnceLock::new(),
             managed: true,
@@ -977,6 +985,8 @@ pub enum EnumOp {
     /// Extract a trusted arithmetic method's success, trapping on overflow.
     ArithmeticValue(crate::nominal::Nominal<EnumType>),
     Tag(crate::nominal::Nominal<EnumType>),
+    /// A comparison's -1, 0 or 1 -> `std.order.Order`, whose tags are one more.
+    Ordered(crate::nominal::Nominal<EnumType>),
     TagRef(crate::nominal::Nominal<EnumType>, bool),
     FieldRef(crate::nominal::Nominal<EnumType>, usize, usize, bool),
     Field(crate::nominal::Nominal<EnumType>, usize, usize),
@@ -1011,6 +1021,7 @@ impl EnumOp {
                 Ty::Enum(t.clone()),
             ),
             Self::Tag(t) => (vec![Ty::Enum(t.clone())], Ty::I64),
+            Self::Ordered(t) => (vec![Ty::I64], Ty::Enum(t.clone())),
             Self::TagRef(t, mutable) => (
                 vec![Ty::Ref(Ty::arc(Ty::Enum(t.clone())), *mutable)],
                 Ty::I64,
@@ -1039,6 +1050,7 @@ mod tests {
             copy: true,
             restricted_storage: false,
             redacted: false,
+            compare: None,
             name: "Named".into(),
             variants: names
                 .iter()

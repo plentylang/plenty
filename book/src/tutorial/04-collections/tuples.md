@@ -40,9 +40,10 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 point 7
 ```
 
-Tuples of numbers, strings, or nested tuples of those can be compared. The first
-differing component decides the result, just as in `sort()`. Comparisons leave
-both values available:
+Tuples of numbers, strings, or nested tuples of those can be compared, and so
+can tuples of [types that define an order](../06-data/operators.md#give-a-type-an-order).
+The first differing component decides the result, just as in `sort()`.
+Comparisons leave both values available:
 
 ```plenty
 def main() -> Result[(), IoError]:

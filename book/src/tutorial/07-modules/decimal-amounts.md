@@ -35,6 +35,6 @@ calculation so the total and the split both use cents. Splitting it five ways gi
 two shares an extra cent so the shares add up to the original total.
 `allocate` owns and returns a list, so `?` propagates a failed allocation.
 
-Use `price.compare(&other) == decimal.Order.Equal` to test numeric equality
+Use `price.compare(&other) == Order.Equal` to test numeric equality
 even when the prices have different scales. See the [decimal reference](../../design/stdlib/decimal.md)
 for rounding modes, division and handling overflow with `checked:`.

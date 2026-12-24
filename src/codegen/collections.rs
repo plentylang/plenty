@@ -1344,7 +1344,15 @@ impl Lowerer<'_, '_> {
             self.stack.push((equal, Ty::Bool));
             return Ok(());
         }
+        if let CollectionOp::Relate(ty, relation) = operation {
+            return self.relate(ty, *relation);
+        }
         if let CollectionOp::OrderCompare(ty) = operation {
+            if ty.compare_hook().is_some() || matches!(ty, Ty::Ref(..)) {
+                let order = self.compare_operands(ty)?;
+                self.stack.push((order, Ty::I64));
+                return Ok(());
+            }
             let (b, _) = self.pop_typed(ty.clone())?;
             let (a, _) = self.pop_typed(ty.clone())?;
             let order = if ty.is_int() || ty.is_float() {

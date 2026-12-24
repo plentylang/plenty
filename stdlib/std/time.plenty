@@ -28,6 +28,9 @@ def scaled(count: u64, unit: u64) -> Result[u64, RangeError]:
 pub class Duration:
     _nanoseconds: u64
 
+    def __cmp__(self, other: &Duration) -> Order:
+        self._nanoseconds.compare(&other._nanoseconds)
+
     pub def as_nanoseconds(self) -> u64:
         self._nanoseconds
 

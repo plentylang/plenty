@@ -574,6 +574,8 @@ mod test_slicing;
 mod test_stable_sorting;
 #[path = "test_user_iterators.rs"]
 mod test_user_iterators;
+#[path = "test_user_ordering.rs"]
+mod test_user_ordering;
 
 #[path = "test_bounded_from.rs"]
 mod test_bounded_from;

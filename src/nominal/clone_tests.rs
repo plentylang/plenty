@@ -11,6 +11,7 @@ fn definition(name: &str, fields: Vec<(String, Ty)>) -> ClassType {
         redacted: false,
         storage: false,
         no_equality: false,
+        compare: None,
         quantity: None,
         bounds: None,
         bytes: OnceLock::new(),

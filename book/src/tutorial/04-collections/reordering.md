@@ -41,6 +41,7 @@ def main() -> Result[(), AllocError | IoError]:
 Bea
 ```
 
+A class can [define its own order](../06-data/operators.md#give-a-type-an-order).
 Other element types need a [key function](key-sorting.md); natural sorting rejects them:
 
 ```plenty-error
@@ -50,7 +51,7 @@ def main() -> Result[(), AllocError | IoError]:
     Ok(())
 ```
 ```error
-sort does not order bool elements; it orders integers, floats, str, and tuples of those
+sort does not order bool elements; it orders integers, floats, str, types with `__cmp__`, and tuples of those
 ```
 
 ## Exchange two elements

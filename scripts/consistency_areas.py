@@ -55,7 +55,7 @@ STD_THEMES = {
     "std-system": "io fs path tempfile env system process cli log archive compress error",
     "std-numeric": "math complex bigint simd stat graph sketch plot units",
     "std-data": "dataframe linalg kv db sqlite cache",
-    "std-core": "collections deque sync atomic test time index",
+    "std-core": "collections order deque sync atomic test time index",
 }
 STD_THEME = {key: theme for theme, keys in STD_THEMES.items() for key in keys.split()}
 

@@ -1515,7 +1515,16 @@ Tuple operators compare components with their own operators, as Rust's tuple
 `PartialOrd` does: signed zeros are equal and a NaN component makes every ordered
 relation false. Sorting keeps its separate total order (issue #616, superseding
 the total tuple-operator order of local PR #771).
-See [lists](../design/facilities/01-builtins/lists.md).
+A class or enum defines its order and equality with one three-way
+`__cmp__(self, other: &T) -> Order`. Operators call the hook directly; sorting,
+tuples and containers reach it through a comparison slot in the runtime type
+descriptor. `Order` is a prelude name from `std.order`, `x.compare(&y)` gives
+built-in values the same answer, and `std.time.Duration` is ordered. In a tuple,
+such a component always gives one of three answers, so only float components
+keep the operator/sort split. The
+[design and measurements](../proposals/user-type-ordering.md) record the
+alternatives.
+See [operators](../design/language/04-expressions/operators.md#equality-ordering-and-hashing) and [lists](../design/facilities/01-builtins/lists.md).
 Additional ordering contracts stay **B37** in the [backlog](../backlog.md).
 
 ## B72: State and ownership

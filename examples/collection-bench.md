@@ -6,6 +6,30 @@ current generator uses the default checked arithmetic instead. Compare new runs
 only with runs of the same generator. Wrapping a generated body in
 `unchecked:` reproduces the old trapping semantics.
 
+## Ordered types (2026-12-24)
+
+One order over the same pairs, spelled as a tuple, a `__cmp__`, a
+`sort_by_key` key and a `HeapBy` comparator. Whole-process medians of three
+runs on a Ryzen 7 7840HS, pinned to one CPU of each core, rustc 1.100.1. The
+`-build` rows only construct the list.
+
+| Workload | 100,000 | 1,000,000 | Executable |
+| --- | ---: | ---: | ---: |
+| `sort-tuple-build` | 9.3 ms | 78.4 ms | 196,680 B |
+| `sort-tuple` | 30.7 ms | 358.1 ms | 309,680 B |
+| `sort-cmp-build` | 8.4 ms | 65.2 ms | 197,400 B |
+| `sort-cmp` | 33.6 ms | 380.5 ms | 310,400 B |
+| `sort-key-build` | 7.8 ms | 62.9 ms | 197,048 B |
+| `sort-key` | 70.2 ms | 834.6 ms | 205,648 B |
+| `sort-cmp-str-build` | 83.6 ms | 829.4 ms | 229,288 B |
+| `sort-cmp-str` | 123.9 ms | 1,379.1 ms | 340,360 B |
+| `heap-cmp` | 39.1 ms | 606.2 ms | 208,848 B |
+| `heap-by` | 36.9 ms | 571.2 ms | 208,456 B |
+
+```sh
+taskset -c 0,2,4,6,8,10,12,14 python3 examples/collection_bench.py --compiler target/release/plenty --output /tmp/ordering-bench --only '^(sort|heap)-' --runs 3
+```
+
 ## Keyed hashing (issue #329, 2026-10-19)
 
 The runtime replaces unkeyed FNV/integer mixing with SipHash-2-4 keyed from

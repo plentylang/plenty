@@ -7,8 +7,10 @@ clock reads and one sleep. No operation allocates.
 
 Every time value is a small [class](../language/03-types/classes.md), so it is
 affine: pass it by reference, as every operation here does, and use `copy` for
-an independent value. `==` compares values structurally. Ordering has no
-operator; compare `as_nanoseconds()` results or use the operations below.
+an independent value. `==` compares values. A `Duration` also has an
+[order](../language/04-expressions/operators.md#equality-ordering-and-hashing), so
+`<`, `compare`, `sort` and `std.math.max` accept it. It is also a dictionary key and set element. The other three types have
+no ordering operator; use the operations below.
 
 ```plenty
 from std.time import deadline_after, instant_at, milliseconds, monotonic_now, seconds, sleep
@@ -49,8 +51,9 @@ A negative span is unrepresentable.
 | `span.checked_mul(factor: u64)` | `Result[Duration, RangeError]` | Error above the maximum |
 
 Constructors never fail and arithmetic never traps or wraps. Build a span of
-minutes or longer by multiplying, as in `seconds(60).checked_mul(5)`. There is
-no float conversion, division, or text format.
+minutes or longer by multiplying, as in `seconds(60).checked_mul(5)`. Compare spans
+with the operators, as in `elapsed < seconds(5)`. There is no float conversion,
+division, or text format.
 
 ## Instants and deadlines
 

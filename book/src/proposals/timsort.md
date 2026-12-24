@@ -30,8 +30,8 @@ fallback) for wider inline rows
 row width, calling a generated comparator (`src/codegen/sorting.rs`) that
 recomputes both keys per comparison. `sorted`
 explicitly copies, then invokes the same natural-order sort. Keys cannot return
-references or `Result`, and user-defined natural order is still a
-[separate proposal](user-type-ordering.md).
+references. A type's natural order comes from its
+[`__cmp__` hook](../design/language/04-expressions/operators.md#equality-ordering-and-hashing).
 
 Issue #331 identified runtime element access, row movement, and descriptor
 comparison costs; the runtime-driven key sort and per-sort tuple and relocation

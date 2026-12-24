@@ -106,6 +106,7 @@ mod metadata;
 pub(crate) use metadata::list_row_bytes;
 mod mutex;
 mod numeric;
+mod ordering;
 mod output;
 mod portable_simd;
 mod references;
@@ -988,11 +989,11 @@ fn object_module(
         }
         clist_simd::prepare(&bodies, &mut user_fns);
     }
-    runtime.drop_hooks = user_fns
+    runtime.type_hooks = user_fns
         .iter()
-        .filter_map(|(name, f)| Some((name.clone(), f.drop_callback?)))
+        .filter_map(|(name, f)| Some((name.clone(), f.callback?)))
         .collect();
-    for &hook in runtime.drop_hooks.values() {
+    for &hook in runtime.type_hooks.values() {
         out.root_traps(hook);
     }
     runtime.standard_calls = user_fns.values().any(|f| f.standard_library);
@@ -1411,7 +1412,7 @@ struct Runtime {
     /// [`inline_calls::Deferred`].
     referenced: std::sync::Mutex<crate::hash::HashSet<FuncId>>,
     /// `__del__` adapters by method name, linked into class descriptors.
-    drop_hooks: HashMap<String, FuncId>,
+    type_hooks: HashMap<String, FuncId>,
     /// Compiled releases of box content by content type, linked into box
     /// descriptors; see [`box_release`].
     box_releasers: HashMap<Ty, FuncId>,
@@ -1702,7 +1703,7 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
         type_data: Default::default(),
         protocol_tables: Default::default(),
         referenced: Default::default(),
-        drop_hooks: HashMap::default(),
+        type_hooks: HashMap::default(),
         box_releasers: HashMap::default(),
         box_destroyers: Default::default(),
         retain: one_arg(module, "plenty_retain", PTR_TY)?,
@@ -2197,7 +2198,8 @@ struct UserFn {
     inline_native_calls: bool,
     column_predicate: Option<Arc<clist_simd::Predicate>>,
     standard_library: bool,
-    drop_callback: Option<FuncId>,
+    /// The native entry a type descriptor holds for `__del__` or `__cmp__`.
+    callback: Option<FuncId>,
     generator: Option<Ty>,
     resume: Option<FuncId>,
     /// A generator's frame slot types, defined by
@@ -2271,19 +2273,19 @@ fn collect_user_fns(
                         inline_body: None,
                         inline_native_calls: false,
                         column_predicate: None,
-                        drop_callback: if name.starts_with("__plenty_class_")
-                            && name.ends_with(".__del__")
-                        {
-                            let mut signature = module.make_signature();
-                            signature.params.push(AbiParam::new(PTR_TY));
-                            Some(module.declare_function(
-                                &format!("__plenty_drop_{name}"),
-                                Linkage::Local,
-                                &signature,
-                            )?)
-                        } else {
-                            None
-                        },
+                        callback: ordering::declare(name, module)?.or(
+                            if name.starts_with("__plenty_class_") && name.ends_with(".__del__") {
+                                let mut signature = module.make_signature();
+                                signature.params.push(AbiParam::new(PTR_TY));
+                                Some(module.declare_function(
+                                    &format!("__plenty_drop_{name}"),
+                                    Linkage::Local,
+                                    &signature,
+                                )?)
+                            } else {
+                                None
+                            },
+                        ),
                         id,
                         generator: f.generator.clone(),
                         resume: if f.generator.is_some() {
@@ -2641,7 +2643,11 @@ fn build_user_function_at(
             portable_simd::Width::Narrow,
         );
     }
-    if let Some(id) = decl.drop_callback {
+    if crate::ordering::is_hook(name) {
+        if let Some(id) = decl.callback {
+            ordering::build_adapter(name, id, fns, str_data, runtime, out)?;
+        }
+    } else if let Some(id) = decl.callback {
         let mut module = out.symbols();
         let mut signature = module.make_signature();
         signature.params.push(AbiParam::new(PTR_TY));

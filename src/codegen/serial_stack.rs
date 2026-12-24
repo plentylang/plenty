@@ -155,9 +155,16 @@ impl Budgets {
             if function.inline.is_some() || function.inline_body.is_some() {
                 self.inlined.insert(function.id);
             }
-            if let Some(adapter) = function.drop_callback {
+            if let Some(adapter) = function.callback {
                 self.calls.insert(adapter, vec![Edge::direct(function.id)]);
-                self.tail_arguments.insert(adapter, 16);
+                // A destructor's entry passes one reference. A comparison's may
+                // hold the hook's own body, with that body's calls.
+                let bytes = if crate::ordering::is_hook(name) {
+                    16 * arguments.max(4)
+                } else {
+                    16
+                };
+                self.tail_arguments.insert(adapter, bytes);
             }
         }
         // Register the emitted C entry frames separately from their Plenty
@@ -612,6 +619,9 @@ impl<'a> Graph<'a> {
                     {
                         self.cannot_bound("unknown callback in collection operation");
                     }
+                    if let Some(ty) = collection.compared() {
+                        self.comparison(ty);
+                    }
                     for ty in inputs {
                         self.release(&ty);
                     }
@@ -658,6 +668,19 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// Include every `__cmp__` that comparing values of `ty` can call. The
+    /// runtime's own recursion over nested values is bounded by the type.
+    fn comparison(&mut self, ty: &Ty) {
+        let mut names = Vec::new();
+        crate::ordering::hooks(ty, &mut |name| names.push(name.to_owned()));
+        for name in names {
+            match self.functions.get(&name).and_then(|f| f.callback) {
+                Some(callee) => self.edges.push(Edge::direct(callee)),
+                None => self.cannot_bound("unknown comparison callback"),
+            }
+        }
+    }
+
     /// Include possible user-code releases and their compiler-generated entry
     /// frames. The runtime drains heap children iteratively, so distinct
     /// children share the maximum callback budget rather than nesting it.
@@ -692,7 +715,7 @@ impl<'a> Graph<'a> {
                     return;
                 };
                 if let Some(name) = &definition.destructor {
-                    match self.functions.get(name).and_then(|f| f.drop_callback) {
+                    match self.functions.get(name).and_then(|f| f.callback) {
                         Some(callee) => self.edges.push(Edge::direct(callee)),
                         None => self.cannot_bound("unknown destructor callback"),
                     }
@@ -948,7 +971,7 @@ mod tests {
             inline_native_calls: false,
             column_predicate: None,
             standard_library: false,
-            drop_callback: None,
+            callback: None,
             generator: None,
             resume: None,
             frame_mask: None,

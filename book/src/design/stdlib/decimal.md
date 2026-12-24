@@ -21,7 +21,7 @@ at runtime and `of` for amounts supplied as integer units.
 | `decimal.from_int(value)` | Construct from any `i64` at scale zero. |
 | `decimal.parse(text: &strview)` | Trim Unicode whitespace, then accept an ASCII sign, digits, a decimal point and an optional signed exponent. The exponent adjusts the scale, with a minimum of zero. Invalid syntax returns `ParseError.Invalid`. Values outside the representation return `ParseError.OutOfRange`. |
 | `decimal.from_parts(high, low, scale, negative=False)` | Construct from two `u64` coefficient words, each below 10<sup>19</sup>. Invalid words or scale return `RangeError.OutOfRange`. |
-| `a.compare(&b)` | Compare numeric values across scales. `1.0` and `1.00` both compare as `Order.Equal`. The other outcomes are `Order.Less` and `Order.Greater`. |
+| `a.compare(&b)` | Compare numeric values across scales. `1.0` and `1.00` both compare as `Order.Equal`. The other outcomes are `Order.Less` and `Order.Greater`. The result is the prelude [`Order`](order.md), also named `decimal.Order`. |
 | `a.normalize()` | Remove trailing fractional zeros exactly. Zero normalizes to scale zero. |
 | `a.parts()` | Return `(high: u64, low: u64, scale: i64, negative: bool)` with the stored scale. |
 
