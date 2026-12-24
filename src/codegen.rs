@@ -4769,14 +4769,18 @@ impl Lowerer<'_, '_> {
         let user_fns = self.user_fns;
         let (_, mut args) = self.pop_call_args(name)?;
         let decl: &UserFn = &user_fns[name];
-        let retain_native =
-            decl.reads_no_caller && self.exits.as_ref().is_some_and(|exits| exits.native_calls);
+        let simd = portable_simd::operation(name, decl, optimize);
+        // A packed operation replaces its call even in a body inlined on the
+        // condition that its callees stay calls: it is smaller than the call.
+        let retain_native = simd.is_none()
+            && decl.reads_no_caller
+            && self.exits.as_ref().is_some_and(|exits| exits.native_calls);
         // A native call or an inlined constructor copies what it keeps of its
         // arguments before the caller runs again; a leaf may return one in
         // place. A move this call does not take stays pending: no callee can
         // write the caller's locals. See [`inline::Moves`].
         let keeps_address = decl.inline.is_some()
-            || portable_simd::operation(name, decl, optimize).is_some()
+            || simd.is_some()
             || decl.sig.outputs.iter().any(Ty::contains_generator_frame);
         for moved in std::mem::take(&mut self.moves.pending) {
             match args.iter().rposition(|value| *value == moved) {
@@ -4799,7 +4803,7 @@ impl Lowerer<'_, '_> {
         if retain_native {
             return self.lower_native_call(decl, args, false, false);
         }
-        if let Some(simd) = portable_simd::operation(name, decl, optimize) {
+        if let Some(simd) = simd {
             if simd.indexed() {
                 let mut reported = args.clone();
                 if let Some(hit) = self.guard_simd_view(&simd, &mut reported) {
