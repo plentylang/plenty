@@ -72,7 +72,13 @@ pub(crate) struct GccSearchDirs {
 /// Environment variables that alter driver tool/library discovery or inject
 /// arbitrary runtime behavior; when set, probe caching and direct replay are
 /// bypassed so tainted driver output is neither reused nor published.
-const REDIRECT_ENV_VARS: [&str; 4] = ["GCC_EXEC_PREFIX", "LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"];
+const REDIRECT_ENV_VARS: [&str; 5] = [
+    "GCC_EXEC_PREFIX",
+    "LIBRARY_PATH",
+    "LD_PRELOAD",
+    "LD_AUDIT",
+    "CCC_OVERRIDE_OPTIONS",
+];
 
 fn env_redirects_driver() -> bool {
     if REDIRECT_ENV_VARS
@@ -210,7 +216,9 @@ pub(crate) fn detect_linker(cache: Option<&Path>) -> LinkerProbe {
             .and_then(|linker| {
                 let resolved = linker.canonicalize().ok()?;
                 let (len, mtime) = file_stamp(&resolved)?;
-                let supported = probe_depfile_support(&resolved);
+                // Invoke the symlink path (e.g. `ld.lld`), not the canonical
+                // target (`lld`): multi-flavor drivers dispatch on `argv[0]`.
+                let supported = probe_depfile_support(&linker);
                 Some(DepfileProbe {
                     linker: resolved,
                     len,
@@ -1082,8 +1090,23 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn depfile_probe_matches_only_identical_linker_stamp() {
+    fn depfile_probe_preserves_symlink_argv0_and_checks_stamp() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let temp = tempfile::tempdir().unwrap();
+        // Multi-flavor drivers such as `lld` only succeed when invoked via
+        // their flavor symlink (`ld.lld`), not via their canonical target.
+        let target = temp.path().join("lld");
+        std::fs::write(
+            &target,
+            "#!/bin/sh\ncase \"$(basename \"$0\")\" in ld.lld) echo --dependency-file; exit 0;; esac\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = temp.path().join("ld.lld");
+        symlink(&target, &link).unwrap();
+        assert!(probe_depfile_support(&link));
+        assert!(!probe_depfile_support(&target));
+
         let ld = temp.path().join("ld");
         write_fake_elf(&ld);
         let resolved = ld.canonicalize().unwrap();

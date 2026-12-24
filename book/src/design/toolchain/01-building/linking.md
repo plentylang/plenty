@@ -27,7 +27,7 @@ startup objects, library search directories, and default flags, then invokes
 `ld.mold` or `ld.lld` directly for ordinary executable links. Bypassing the
 `cc` → `collect2` → LTO-plugin chain saves a few milliseconds per link while
 producing the same executable bytes. Wrappers, custom GCC specs, shared
-libraries, `--fuzz`, `GCC_EXEC_PREFIX`/`LIBRARY_PATH`, explicit `--linker` or
+libraries, `--fuzz`, toolchain-redirection variables, explicit `--linker` or
 `--link-arg`, and unrecognized driver output fall back to `cc`.
 
 The probe's result—selected linker, direct-link template, and GCC search
@@ -39,11 +39,11 @@ installing, removing, upgrading or touching any of them causes a fresh probe,
 and startup objects and driver configuration files referenced by the template
 are checked for edits. The directory keeps the 64 newest records. With the
 cache off (`PLENTY_CACHE=off`, `--no-cache`), or when toolchain-redirection
-variables (`GCC_EXEC_PREFIX`, `LIBRARY_PATH`, `LD_PRELOAD`, `LD_AUDIT`) or
-relative `COMPILER_PATH` entries are set, probe caching and direct replay are
-bypassed. Private GCC tool directories and `specs` files are checked before
-direct replay; after replacing a private linker or driver helper outside
-`PATH`, remove `DIR/linker-probe/` if needed.
+variables (`GCC_EXEC_PREFIX`, `LIBRARY_PATH`, `LD_PRELOAD`, `LD_AUDIT`,
+`CCC_OVERRIDE_OPTIONS`) or relative `COMPILER_PATH` entries are set, probe
+caching and direct replay are bypassed. Private GCC tool directories and
+`specs` files are checked before direct replay; after replacing a private
+linker or driver helper outside `PATH`, remove `DIR/linker-probe/` if needed.
 
 `PLENTY_LINKER_THREADS=N` limits the automatically selected linker to `N`
 threads: it adds `-Wl,--thread-count=N` for mold and `-Wl,--threads=N` for
