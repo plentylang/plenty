@@ -344,7 +344,7 @@ def draw_gamma_unit(shape: f64, rng: &mut random.Rng, draws: &mut i64) -> f64:
         u = 1.0 - next_f64_counted(rng, draws)
         return g * (u.log() / shape).exp()
     d = shape - 1.0 / 3.0
-    c = 1.0 / (9.0 * d).sqrt()
+    c = 1.0 / (3.0 * d.sqrt())
     while True:
         z = draw_standard_normal(rng, draws)
         v_base = 1.0 + c * z
@@ -357,6 +357,31 @@ def draw_gamma_unit(shape: f64, rng: &mut random.Rng, draws: &mut i64) -> f64:
             return d * v
         if u.log() < 0.5 * z2 + d * (1.0 - v + v.log()):
             return d * v
+
+# Log-space Marsaglia-Tsang sampler returning ln(Gamma(shape, 1)) without underflow or overflow.
+def draw_log_gamma_unit_counted(shape: f64, rng: &mut random.Rng, draws: &mut i64) -> f64:
+    if shape < 1.0:
+        lg = draw_log_gamma_unit_counted(shape + 1.0, rng, draws)
+        u = 1.0 - next_f64_counted(rng, draws)
+        return lg + u.log() / shape
+    d = shape - 1.0 / 3.0
+    c = 1.0 / (3.0 * d.sqrt())
+    while True:
+        z = draw_standard_normal(rng, draws)
+        v_base = 1.0 + c * z
+        if v_base <= 0.0:
+            continue
+        v = v_base * v_base * v_base
+        u = 1.0 - next_f64_counted(rng, draws)
+        z2 = z * z
+        if u < 1.0 - 0.0331 * z2 * z2:
+            return d.log() + 3.0 * v_base.log()
+        if u.log() < 0.5 * z2 + d * (1.0 - v + v.log()):
+            return d.log() + 3.0 * v_base.log()
+
+def draw_log_gamma_unit(shape: f64, rng: &mut random.Rng) -> f64:
+    mut unused = 0
+    draw_log_gamma_unit_counted(shape, rng, &mut unused)
 
 # Stirling correction for cancellation-free log densities at large shape/count.
 def stirling_corr(x: f64) -> f64:
@@ -384,11 +409,402 @@ def gamma_log_pdf(shape: f64, rate: f64, x: f64) -> Result[f64, StatError]:
         return Ok(-f64.INF)
     if shape >= 10.0:
         u = (rx - shape) / shape
-        if u > -1.0:
-            # shape*(ln(rx/shape) + 1 - rx/shape) - ln(x) + 0.5*ln(shape) - 0.5*ln(2*pi) - Delta(shape)
+        if u.fabs() < 0.5:
             return Ok(shape * log1pmx_stat(u) - x.log() - 0.91893853320467274178 + 0.5 * shape.log() - stirling_corr(shape))
+        if rx == 0.0:
+            return Ok(-f64.INF)
+        return Ok(shape * ((rx.log() - shape.log()) + 1.0 - rx / shape) - x.log() - 0.91893853320467274178 + 0.5 * shape.log() - stirling_corr(shape))
     lga = special.lgamma(shape).map_error(map_numeric_error)?
     Ok(shape * rate.log() + (shape - 1.0) * x.log() - rx - lga)
+
+# Cancellation-free a*ln(x) + b*ln(1-x) - lbeta(a, b) for 0 < x < 1.
+# Uses delta = om - (1 - x) when a > b and x >= 0.5 so x near 1 never cancels against m;
+# stays in non-positive Stirling KL deviance form for all a >= 10, b >= 10 so lbeta never overflows.
+def beta_log_kernel(a: f64, b: f64, x: f64) -> Result[f64, StatError]:
+    if a >= 10.0 and b >= 10.0:
+        m = (a / b) / (1.0 + a / b) if a <= b else 1.0 / (1.0 + b / a)
+        om = 1.0 / (1.0 + a / b) if a <= b else (b / a) / (1.0 + b / a)
+        delta = om - (1.0 - x) if a > b and x >= 0.5 else x - m
+        d = delta / m
+        e = -delta / om
+        ab = a + b
+        delta_ab = stirling_corr(ab) if math.isfinite(ab) else 0.0
+        corr = delta_ab - stirling_corr(a) - stirling_corr(b)
+        u = a if a <= b else b
+        v = b if a <= b else a
+        half_scale = 0.5 * (u.log() - (u / v).log1p())
+        t1 = a * log1pmx_stat(d) if d.fabs() < 0.5 else a * (x.log() - m.log() - d)
+        t2 = b * log1pmx_stat(e) if e.fabs() < 0.5 else b * ((-x).log1p() - om.log() - e)
+        return Ok(t1 + t2 + half_scale - 0.91893853320467274178 + corr)
+    lb = special.lbeta(a, b).map_error(map_numeric_error)?
+    Ok(a * x.log() + b * (-x).log1p() - lb)
+
+# Taylor series for lgamma(1 + t) when |t| <= 1e-3 (relative error < 3e-19).
+def lgamma_near_one_stat(t: f64) -> f64:
+    mut s = 0.16955717971357766
+    s = s * t - 0.20738555102867399
+    s = s * t + 0.27058080842778455
+    s = s * t - 0.40068563438653143
+    s = s * t + 0.82246703342411322
+    s = s * t - 0.57721566490153286060651209008240
+    s * t
+
+# Cancellation-free lgamma(b + a) - lgamma(b) for b > 0, 0 < a <= 1e-3.
+def lgamma_diff_small_stat(b: f64, a: f64) -> f64:
+    mut adj = 0.0
+    mut y = b
+    while y < 20.0:
+        r_step = a / y
+        adj -= ((y + a).log() - y.log()) if not math.isfinite(r_step) else r_step.log1p()
+        y += 1.0
+    r = a / y
+    yb = y + a
+    inv_y = 1.0 / y
+    inv_yb = 1.0 / yb
+    p1 = -a * inv_y * inv_yb
+    inv_y2 = inv_y * inv_y
+    inv_yb2 = inv_yb * inv_yb
+    s1 = inv_y2 + inv_y * inv_yb + inv_yb2
+    s2 = inv_y2 * inv_y2 + inv_y2 * inv_y * inv_yb + inv_y2 * inv_yb2 + inv_y * inv_yb * inv_yb2 + inv_yb2 * inv_yb2
+    s3 = (inv_y2 * inv_y) * (inv_y2 * inv_y) + (inv_y2 * inv_y2 * inv_y) * inv_yb + (inv_y2 * inv_y2) * inv_yb2 + (inv_y2 * inv_y) * (inv_yb2 * inv_yb) + inv_y2 * (inv_yb2 * inv_yb2) + inv_y * (inv_yb2 * inv_yb2 * inv_yb) + (inv_yb2 * inv_yb) * (inv_yb2 * inv_yb)
+    d_diff = p1 * (1.0 / 12.0 - s1 / 360.0 + s2 / 1260.0 - s3 / 1680.0)
+    adj + a * y.log() + (y - 0.5) * log1pmx_stat(r) - 0.5 * r + a * r.log1p() + d_diff
+
+# Cancellation-free ln(a * B(a, b)) = lgamma(1 + a) - (lgamma(b + a) - lgamma(b)) for a < 1.
+def ln_a_beta_stat(a: f64, b: f64) -> Result[f64, StatError]:
+    if a <= 1e-3:
+        return Ok(lgamma_near_one_stat(a) - lgamma_diff_small_stat(b, a))
+    if a < 1.0:
+        lga1 = special.lgamma(a + 1.0).map_error(map_numeric_error)?
+        if b >= 10.0:
+            r = a / b
+            ab = a + b
+            delta_ab = stirling_corr(ab) if math.isfinite(ab) else 0.0
+            return Ok(lga1 - a * b.log() - (a - 0.5) * r.log1p() - b * log1pmx_stat(r) + (stirling_corr(b) - delta_ab))
+        if b < 1.0:
+            lgb1 = special.lgamma(b + 1.0).map_error(map_numeric_error)?
+            lgab1 = special.lgamma(a + b + 1.0).map_error(map_numeric_error)?
+            log_ratio = ((a + b).log() - b.log()) if a > b else (a / b).log1p()
+            return Ok(lga1 + lgb1 - lgab1 + log_ratio)
+        lgb = special.lgamma(b).map_error(map_numeric_error)?
+        lgab = special.lgamma(a + b).map_error(map_numeric_error)?
+        return Ok(lga1 + lgb - lgab)
+    lb = special.lbeta(a, b).map_error(map_numeric_error)?
+    Ok(a.log() + lb)
+
+# Complementary regularized incomplete beta I_{1-p}(a, b) = 1 - I_p(b, a) for Binomial lower tail,
+# evaluated directly from p without losing bits in 1 - p.
+def betainc_temme_comp_stat(b: f64, a: f64, p: f64) -> f64:
+    # Beta(b, a) moments at x = p (with y = 1 - p): returns 1 - I_p(b, a).
+    r = b / a if b <= a else a / b
+    m = (r / (1.0 + r)) if b <= a else (1.0 / (1.0 + r))
+    om = (1.0 / (1.0 + r)) if b <= a else (r / (1.0 + r))
+    kappa = (b / (1.0 + r)).sqrt() if b <= a else (a / (1.0 + r)).sqrt()
+    delta = (om - (1.0 - p)) if b > a and p >= 0.5 else (p - m)
+    d = delta / m
+    e = -delta / om
+    div_kl = -(b * log1pmx_stat(d) + a * log1pmx_stat(e))
+    eta = (2.0 * div_kl).sqrt() if delta >= 0.0 else -(2.0 * div_kl).sqrt()
+    s_norm = kappa * delta / (m * om)
+    c0 = (om - m) / (3.0 * kappa) if eta.fabs() < 1e-4 else (1.0 / eta - 1.0 / s_norm)
+    z = eta * 0.7071067811865476
+    corr = (-div_kl).exp() * 0.39894228040143267794 * c0
+    mut val = 0.0
+    if delta >= 0.0:
+        val = 0.5 * special.erfc(z).unwrap_or(0.0) - corr
+    else:
+        val = 1.0 - (0.5 * special.erfc(-z).unwrap_or(0.0) + corr)
+    if val < 0.0:
+        return 0.0
+    if val > 1.0:
+        return 1.0
+    val
+
+def betainc_cf_comp_stat(a: f64, b: f64, p: f64) -> f64:
+    # Evaluates I_{1-p}(a, b) with x = 1 - p and exact y = p when 1 - p <= (a + 1)/(a + b + 2).
+    x = 1.0 - p
+    mut log_pre = 0.0
+    if a >= 10.0 and b >= 10.0:
+        r = a / b if a <= b else b / a
+        m = (r / (1.0 + r)) if a <= b else (1.0 / (1.0 + r))
+        om = (1.0 / (1.0 + r)) if a <= b else (r / (1.0 + r))
+        delta = om - p if a > b else x - m
+        d = delta / m
+        e = -delta / om
+        ab = a + b
+        delta_ab = stirling_corr(ab) if math.isfinite(ab) else 0.0
+        corr = delta_ab - stirling_corr(a) - stirling_corr(b)
+        u_min = a if a <= b else b
+        v_max = b if a <= b else a
+        half_scale = 0.5 * (u_min.log() - (u_min / v_max).log1p())
+        t1 = a * log1pmx_stat(d) if d.fabs() < 0.5 else a * ((-p).log1p() - m.log() - d)
+        t2 = b * log1pmx_stat(e) if e.fabs() < 0.5 else b * (p.log() - om.log() - e)
+        log_pre = t1 + t2 + half_scale - 0.91893853320467274178 + corr - a.log()
+    else:
+        ln_ab = ln_a_beta_stat(a, b).unwrap_or(f64.INF)
+        log_pre = a * (-p).log1p() + b * p.log() - ln_ab
+    if not math.isfinite(log_pre) or log_pre < -745.0:
+        return 0.0
+    qap = a + 1.0
+    qam = a - 1.0
+    qab_over_qap = (a / qap) + (b / qap)
+    mut c = 1.0
+    mut d = (1.0 - b) / qap + qab_over_qap * p
+    if d.fabs() < 1e-300:
+        d = 1e-300
+    d = 1.0 / d
+    mut h = d
+    for m_step in range(1, 50000):
+        fm = f64(m_step)
+        m2 = 2.0 * fm
+        aa = (fm / (qam + m2)) * ((b - fm) / (a + m2)) * x
+        d = 1.0 + aa * d
+        if d.fabs() < 1e-300:
+            d = 1e-300
+        c = 1.0 + aa / c
+        if c.fabs() < 1e-300:
+            c = 1e-300
+        d = 1.0 / d
+        h *= d * c
+        denom2 = qap + m2
+        ratio2 = (a / denom2) + (b / denom2) + (fm / denom2)
+        aa2 = -((a + fm) / (a + m2)) * ratio2 * x
+        d = 1.0 + aa2 * d
+        if d.fabs() < 1e-300:
+            d = 1e-300
+        c = 1.0 + aa2 / c
+        if c.fabs() < 1e-300:
+            c = 1e-300
+        d = 1.0 / d
+        step_delta = d * c
+        h *= step_delta
+        if (step_delta - 1.0).fabs() <= 2.220446049250313e-16:
+            break
+    val = log_pre.exp() * h
+    if val < 0.0:
+        return 0.0
+    if val > 1.0:
+        return 1.0
+    val
+
+# DiDonato & Morris (1992) bgrat series for I_{1-y}(a, b) when a >= 1e6, a >= 1e5 * b, 0 < y < 0.5.
+def bgrat_comp_stat(b: f64, a: f64, y: f64) -> Result[f64, StatError]:
+    t_mid = a + 0.5 * (b - 1.0)
+    u = -t_mid * (-y).log1p()
+    if not math.isfinite(t_mid) or not math.isfinite(u):
+        return Ok(0.0)
+    q_base = special.gammaincc(b, u).map_error(map_numeric_error)?
+    mut log_pre = 0.0
+    if b >= 10.0:
+        mu = (u - b) / b
+        if mu.fabs() < 0.5:
+            log_pre = b * log1pmx_stat(mu) - 0.91893853320467274178 + 0.5 * b.log() - stirling_corr(b)
+        else:
+            log_pre = b * ((u.log() - b.log()) + 1.0 - u / b) - 0.91893853320467274178 + 0.5 * b.log() - stirling_corr(b)
+    else:
+        lgb = special.lgamma(b).map_error(map_numeric_error)?
+        log_pre = b * u.log() - u - lgb
+    if q_base == 0.0 and log_pre < -745.0:
+        return Ok(0.0)
+    pre = 0.0 if log_pre < -745.0 else log_pre.exp()
+    mut r_fac = 1.0
+    if t_mid < 1e150:
+        u1 = 0.5 * (b + 1.0) / t_mid
+        u2 = -0.5 * (b - 1.0) / t_mid
+        ab = a + b
+        d_ab = stirling_corr(ab) if math.isfinite(ab) else 0.0
+        log_r = (t_mid + 0.5 * b) * log1pmx_stat(u1) - (t_mid - 0.5 * b) * log1pmx_stat(u2) + 0.5 * b / t_mid + (d_ab - stirling_corr(a))
+        r_fac = log_r.exp()
+    mut bk = array[f64, 17].filled(0.0)
+    mut cn = array[f64, 17].filled(0.0)
+    bk[0] = 1.0
+    cn[0] = 1.0
+    p = b - 1.0
+    inv_2t = 0.5 / t_mid
+    u_over_2t = u * inv_2t
+    u_over_2t_sq = u_over_2t * u_over_2t
+    mut s_val = q_base
+    mut p_pow = pre
+    mut total = s_val
+    for n in range(1, 17):
+        fn = f64(n)
+        nm1 = unchecked:
+            n - 1
+        bk[n] = bk[nm1] / ((2.0 * fn) * (2.0 * fn + 1.0))
+        mut c_acc = 0.0
+        n_stop = unchecked:
+            n + 1
+        for k in range(1, n_stop):
+            fk = f64(k)
+            nmk = unchecked:
+                n - k
+            c_acc += (fk * p - f64(nmk)) * bk[k] * cn[nmk]
+        cn[n] = c_acc / fn
+        s_val = ((b + 2.0 * fn - 2.0) * inv_2t) * ((b + 2.0 * fn - 1.0) * inv_2t) * s_val + p_pow * ((u + b + 2.0 * fn - 1.0) * inv_2t * inv_2t)
+        p_pow *= u_over_2t_sq
+        term = cn[n] * s_val
+        total += term
+        if term.fabs() <= total.fabs() * 2.220446049250313e-16:
+            break
+    val = r_fac * total
+    if val < 0.0:
+        return Ok(0.0)
+    if val > 1.0:
+        return Ok(1.0)
+    Ok(val)
+
+# Evaluate I_{1-y}(a, b) directly from y in (0, 0.5] without losing bits in 1 - y or 1 - I.
+def betainc_comp_eval_stat(a: f64, b: f64, y: f64) -> Result[f64, StatError]:
+    if y <= 0.0:
+        return Ok(1.0)
+    if a >= 1e6 and b >= 1e6:
+        r = b / a if b <= a else a / b
+        m = (r / (1.0 + r)) if b <= a else (1.0 / (1.0 + r))
+        om = (1.0 / (1.0 + r)) if b <= a else (r / (1.0 + r))
+        delta = (om - (1.0 - y)) if b > a and y >= 0.5 else (y - m)
+        if (delta / m).fabs() < 0.5 and (delta / om).fabs() < 0.5:
+            return Ok(betainc_temme_comp_stat(b, a, y))
+    thresh_y = (b / a + 1.0 / a) / (b / a + 1.0 + 2.0 / a) if b <= a else (1.0 + 1.0 / b) / (1.0 + a / b + 2.0 / b)
+    if y < thresh_y:
+        comp = special.betainc(b, a, y).map_error(map_numeric_error)?
+        return Ok(1.0 - comp)
+    if y < 0.5 and a >= 1e6 and a >= 1e5 * b:
+        return bgrat_comp_stat(b, a, y)
+    Ok(betainc_cf_comp_stat(a, b, y))
+
+# Cancellation-free a*ln(1 - y) + b*ln(y) - lbeta(a, b) for y in (0, 0.5].
+def beta_log_kernel_comp_stat(a: f64, b: f64, y: f64) -> Result[f64, StatError]:
+    if a >= 10.0 and b >= 10.0:
+        r = a / b if a <= b else b / a
+        m = (r / (1.0 + r)) if a <= b else (1.0 / (1.0 + r))
+        om = (1.0 / (1.0 + r)) if a <= b else (r / (1.0 + r))
+        delta = om - y if a > b else (1.0 - y) - m
+        d = delta / m
+        e = -delta / om
+        ab = a + b
+        delta_ab = stirling_corr(ab) if math.isfinite(ab) else 0.0
+        corr = delta_ab - stirling_corr(a) - stirling_corr(b)
+        u_min = a if a <= b else b
+        v_max = b if a <= b else a
+        half_scale = 0.5 * (u_min.log() - (u_min / v_max).log1p())
+        t1 = a * log1pmx_stat(d) if d.fabs() < 0.5 else a * ((-y).log1p() - m.log() - d)
+        t2 = b * log1pmx_stat(e) if e.fabs() < 0.5 else b * (y.log() - om.log() - e)
+        return Ok(t1 + t2 + half_scale - 0.91893853320467274178 + corr)
+    lb = special.lbeta(a, b).map_error(map_numeric_error)?
+    Ok(a * (-y).log1p() + b * y.log() - lb)
+
+# Solve I_{1-v}(a, b) = p for v in (0, 0.5) when p <= 0.5 and p > I_{0.5}(a, b).
+# Avoids both 1 - p cancellation and 1 - v rounding in FisherF / StudentT lower tails.
+def betainc_inv_comp_stat(a: f64, b: f64, p: f64) -> Result[f64, StatError]:
+    mut v = 0.25
+    if a >= 10.0 and b >= 10.0 and (a >= 1e150 or b >= 1e150):
+        r = a / b if a <= b else b / a
+        m = (r / (1.0 + r)) if a <= b else (1.0 / (1.0 + r))
+        om = (1.0 / (1.0 + r)) if a <= b else (r / (1.0 + r))
+        kappa = (a / (1.0 + r)).sqrt() if a <= b else (b / (1.0 + r)).sqrt()
+        yp = 1.4142135623730951 * special.erfcinv(2.0 * p).map_error(map_numeric_error)?
+        cand = om + yp * (m * om / kappa)
+        if cand > 0.0 and cand < 0.5 and math.isfinite(cand):
+            v = cand
+        else:
+            v = math.min(om, 0.25)
+    elif b == 0.5:
+        z = 1.4142135623730951 * special.erfcinv(p).map_error(map_numeric_error)?
+        z2 = z * z
+        cand = z2 / (2.0 * a + z2)
+        if cand > 0.0 and cand < 0.5 and math.isfinite(cand):
+            v = cand
+    elif a >= 1.0 and b >= 1.0 and a < 1e150 and b < 1e150:
+        yp = 1.4142135623730951 * special.erfcinv(2.0 * p).map_error(map_numeric_error)?
+        lam = (yp * yp - 3.0) / 6.0
+        h = 2.0 / (1.0 / (2.0 * a - 1.0) + 1.0 / (2.0 * b - 1.0))
+        if h + lam > 0.0:
+            w = yp * (h + lam).sqrt() / h - (1.0 / (2.0 * b - 1.0) - 1.0 / (2.0 * a - 1.0)) * (lam + 5.0 / 6.0 - 2.0 / (3.0 * h))
+            exp_2w = (2.0 * w).exp()
+            if math.isfinite(exp_2w):
+                cand = (b * exp_2w) / (a + b * exp_2w)
+                if cand > 0.0 and cand < 0.5:
+                    v = cand
+    mut lo = 0.0
+    mut hi = 0.5
+    mut prev_span = 0.25
+    mut prev_was_log = False
+    mut stall = 0
+    for _ in range(120):
+        # f(v) = p - I_{1-v}(a, b) is strictly increasing in v with f'(v) = +beta_pdf(a, b, 1-v).
+        fv = p - betainc_comp_eval_stat(a, b, v)?
+        if fv == 0.0:
+            return Ok(v)
+        if fv < 0.0:
+            lo = v
+        else:
+            hi = v
+        if lo > 0.0 and hi / lo > 16.0:
+            cur_span = hi.log() - lo.log()
+            if prev_was_log and cur_span > 0.75 * prev_span:
+                unchecked:
+                    stall += 1
+            else:
+                stall = 0
+            prev_span = cur_span
+            prev_was_log = True
+        else:
+            cur_span = 0.5 * hi - 0.5 * lo
+            if not prev_was_log and cur_span > 0.75 * prev_span:
+                unchecked:
+                    stall += 1
+            else:
+                stall = 0
+            prev_span = cur_span
+            prev_was_log = False
+        log_k = beta_log_kernel_comp_stat(a, b, v)?
+        log_pdf = log_k - (-v).log1p() - v.log()
+        mut v_next = -1.0
+        if stall >= 2:
+            stall = 0
+        elif log_pdf > -700.0 and log_pdf < 700.0 and math.isfinite(log_pdf):
+            pdf = log_pdf.exp()
+            u = fv / pdf
+            # f''(v)/f'(v) = (b - 1)/v - (a - 1)/(1 - v)
+            ratio = (b - 1.0) / v - (a - 1.0) / (1.0 - v)
+            denom = 1.0 - 0.5 * u * ratio
+            if denom > 0.25 and denom < 2.0:
+                step = u / denom
+                cand = v - step
+                if math.isfinite(cand) and cand > 0.0 and cand <= 0.5 and step.fabs() <= 8.881784197001252e-16 * cand.fabs() + 5e-324:
+                    return Ok(cand)
+                v_next = cand
+        if not math.isfinite(v_next) or v_next <= lo or v_next >= hi:
+            if lo > 0.0 and hi / lo > 16.0:
+                v_next = lo.sqrt() * hi.sqrt()
+            elif lo == 0.0 and hi < 1e-4:
+                v_next = hi * hi
+                if v_next <= 0.0:
+                    v_next = hi.sqrt() * 2.2360679774997897e-162 if hi > 8e-323 else 0.5 * hi
+            else:
+                v_next = 0.5 * lo + 0.5 * hi
+        if (v_next - v).fabs() <= 8.881784197001252e-16 * v_next.fabs() + 5e-324:
+            if lo == 0.0 and v_next <= 1e-323:
+                if betainc_comp_eval_stat(a, b, 5e-324)? < p:
+                    return Ok(0.0)
+            return Ok(v_next)
+        if (hi - lo) <= 8.881784197001252e-16 * hi.fabs() + 5e-324:
+            if lo == 0.0 and hi <= 1e-323:
+                if betainc_comp_eval_stat(a, b, 5e-324)? < p:
+                    return Ok(0.0)
+            return Ok(0.5 * lo + 0.5 * hi)
+        v = v_next
+    if lo == 0.0 and hi <= 1e-323:
+        if betainc_comp_eval_stat(a, b, 5e-324)? < p:
+            return Ok(0.0)
+    Ok(v)
+
+def normal_quantile_exact(p: f64) -> Result[f64, StatError]:
+    if p <= 0.5:
+        q = special.erfcinv(2.0 * p).map_error(map_numeric_error)?
+        return Ok(-1.4142135623730951 * q)
+    q = special.erfcinv(2.0 * (1.0 - p)).map_error(map_numeric_error)?
+    Ok(1.4142135623730951 * q)
 
 pub class StudentT:
     _df: f64
@@ -412,10 +828,36 @@ pub class StudentT:
             return Ok(1.0)
         if x == 0.0:
             return Ok(0.5)
-        r = x.fabs() / self._df.sqrt()
-        t = 0.0 if r >= 1e154 else 1.0 / (1.0 + r * r)
-        ib = special.betainc(0.5 * self._df, 0.5, t).map_error(map_numeric_error)?
-        tail = 0.5 * ib
+        if self._df >= 1e15:
+            tail = normal_tail(x.fabs())
+            return Ok(tail if x < 0.0 else 1.0 - tail)
+        ax = x.fabs()
+        r = ax / self._df.sqrt()
+        mut tail = 0.0
+        if ax <= 1.0 and r < 1.0:
+            # For |x| <= 1 and r < 1, I_{1-t}(0.5, df/2) <= 0.683 so 1 - ib never cancels and 1 - t is exact.
+            r2 = r * r
+            one_minus_t = r2 / (1.0 + r2)
+            ib = special.betainc(0.5, 0.5 * self._df, one_minus_t).map_error(map_numeric_error)?
+            tail = 0.5 * (1.0 - ib)
+        elif r >= 1e154:
+            # Leading power law I_t(df/2, 1/2) ~ t^(df/2) / ((df/2) * B(df/2, 1/2)) avoids small-df cliff.
+            a = 0.5 * self._df
+            if a >= 10.0:
+                tail = 0.0
+            else:
+                log_t = self._df.log() - 2.0 * ax.log()
+                ln_ab = ln_a_beta_stat(a, 0.5)?
+                tail = 0.5 * (a * log_t - ln_ab).exp()
+        elif r < 1.0:
+            # Evaluate I_{1 - one_minus_t}(df/2, 0.5) directly from one_minus_t without 1 - ib or 1 - t loss.
+            r2 = r * r
+            one_minus_t = r2 / (1.0 + r2)
+            tail = 0.5 * betainc_comp_eval_stat(0.5 * self._df, 0.5, one_minus_t)?
+        else:
+            t = 1.0 / (1.0 + r * r)
+            ib = special.betainc(0.5 * self._df, 0.5, t).map_error(map_numeric_error)?
+            tail = 0.5 * ib
         Ok(tail if x < 0.0 else 1.0 - tail)
 
     pub def inverse_cdf(self, p: f64) -> Result[f64, StatError]:
@@ -427,27 +869,63 @@ pub class StudentT:
         if p == 0.5:
             return Ok(0.0)
         if self._df == 1.0:
+            if p < 0.25:
+                return finite(-1.0 / (f64.PI * p).tan())
+            if p > 0.75:
+                return finite(1.0 / (f64.PI * (1.0 - p)).tan())
             return finite((f64.PI * (p - 0.5)).tan())
         if self._df == 2.0:
-            return finite((2.0 * p - 1.0) * (2.0 / (4.0 * p * (1.0 - p))).sqrt())
+            return finite((2.0 * p - 1.0) / (2.0 * p * (1.0 - p)).sqrt())
+        if self._df >= 1e7:
+            # Hill (1970) 4-term Cornish-Fisher expansion; error O(df^-4) < 1e-28.
+            z = normal_quantile_exact(p)?
+            z2 = z * z
+            g1 = (z2 + 1.0) * z / 4.0
+            g2 = ((5.0 * z2 + 16.0) * z2 + 3.0) * z / 96.0
+            g3 = (((3.0 * z2 + 19.0) * z2 + 17.0) * z2 - 15.0) * z / 384.0
+            g4 = ((((79.0 * z2 + 776.0) * z2 + 1482.0) * z2 - 1920.0) * z2 - 945.0) * z / 92160.0
+            inv = 1.0 / self._df
+            return finite(z + inv * (g1 + inv * (g2 + inv * (g3 + inv * g4))))
         q = p if p < 0.5 else 1.0 - p
-        u = special.betaincinv(0.5 * self._df, 0.5, 2.0 * q).map_error(map_numeric_error)?
-        if u <= 0.0:
-            return Err(StatError.Overflow)
-        mag = (self._df * (1.0 - u) / u).sqrt()
+        two_q = 2.0 * q
+        a = 0.5 * self._df
+        # Split on root side (u <= 0.5 vs w = 1 - u <= 0.5); when w < 0.5 and two_q <= 0.5,
+        # invert I_{1-w}(a, 0.5) = two_q directly to avoid both 1 - two_q and 1 - w cancellation.
+        mid_p = special.betainc(a, 0.5, 0.5).map_error(map_numeric_error)?
+        mut mag = 0.0
+        if two_q <= mid_p:
+            u = special.betaincinv(a, 0.5, two_q).map_error(map_numeric_error)?
+            if u <= 0.0:
+                ln_ab = ln_a_beta_stat(a, 0.5)?
+                log_u = (two_q.log() + ln_ab) / a
+                mag = (0.5 * (self._df.log() - log_u)).exp()
+            else:
+                mag = self._df.sqrt() * ((1.0 - u).sqrt() / u.sqrt())
+        elif two_q <= 0.5:
+            w = betainc_inv_comp_stat(a, 0.5, two_q)?
+            mag = self._df.sqrt() * (w.sqrt() / (1.0 - w).sqrt())
+        else:
+            w = special.betaincinv(0.5, a, 1.0 - two_q).map_error(map_numeric_error)?
+            if w >= 1.0:
+                return Err(StatError.Overflow)
+            mag = self._df.sqrt() * (w.sqrt() / (1.0 - w).sqrt())
         finite(-mag if p < 0.5 else mag)
 
     pub def sample(self, rng: &mut random.Rng) -> Result[f64, StatError]:
         mut next = cloned_rng(rng)
         mut draws = 0
         z = draw_standard_normal(&mut next, &mut draws)
-        v = 2.0 * draw_gamma_unit(0.5 * self._df, &mut next, &mut draws)
-        value = finite(z / (v / self._df).sqrt())?
+        half_df = 0.5 * self._df
+        log_g = draw_log_gamma_unit_counted(half_df, &mut next, &mut draws)
+        if z == 0.0:
+            commit_draws(rng, draws)
+            return Ok(0.0)
+        value = finite(z * (0.5 * (half_df.log() - log_g)).exp())?
         commit_draws(rng, draws)
         Ok(value)
 
 pub def student_t(df: f64) -> Result[StudentT, StatError]:
-    if not math.isfinite(df) or df <= 0.0:
+    if not math.isfinite(df) or df <= 0.0 or 0.5 * df == 0.0:
         return Err(StatError.Domain)
     Ok(StudentT(df))
 
@@ -473,7 +951,14 @@ pub class ChiSquared:
             return Ok(0.0)
         if x == f64.INF:
             return Ok(1.0)
-        special.gammainc(0.5 * self._df, 0.5 * x).map_error(map_numeric_error)
+        hx = 0.5 * x
+        if hx == 0.0:
+            a = 0.5 * self._df
+            if a >= 10.0:
+                return Ok(0.0)
+            lga1 = special.lgamma(a + 1.0).map_error(map_numeric_error)?
+            return Ok(math.min(1.0, (a * ((0.5).log() + x.log()) - lga1).exp()))
+        special.gammainc(0.5 * self._df, hx).map_error(map_numeric_error)
 
     pub def inverse_cdf(self, p: f64) -> Result[f64, StatError]:
         probability(p)?
@@ -495,7 +980,7 @@ pub class ChiSquared:
         Ok(value)
 
 pub def chi_squared(df: f64) -> Result[ChiSquared, StatError]:
-    if not math.isfinite(df) or df <= 0.0:
+    if not math.isfinite(df) or df <= 0.0 or 0.5 * df == 0.0:
         return Err(StatError.Domain)
     Ok(ChiSquared(df))
 
@@ -515,14 +1000,80 @@ pub class FisherF:
             return Err(StatError.Overflow)
         a = 0.5 * self._d1
         b = 0.5 * self._d2
-        r = (self._d1 / self._d2) * x
-        if not math.isfinite(r):
-            return Ok(0.0)
+        # Extreme skew limits: F(d1, inf) -> ChiSquared(d1)/d1; F(inf, d2) -> d2/ChiSquared(d2).
+        if self._d2 / self._d1 > 1e16:
+            # y = d1 * x ~ ChiSquared(d1), f_F(x) = d1 * f_chi2(d1 * x).
+            log_p = gamma_log_pdf(a, 0.5 * self._d1, x)?
+            return finite(log_p.exp())
+        if self._d1 / self._d2 > 1e16:
+            # z = d2 / x ~ ChiSquared(d2), f_F(x) = (d2 / x^2) * f_chi2(d2 / x).
+            z = self._d2 / x
+            if not math.isfinite(z):
+                return Ok(0.0)
+            if z == 0.0:
+                lgb = special.lgamma(b).map_error(map_numeric_error)?
+                log_p = b * (0.5 * self._d2).log() - lgb - (b + 1.0) * x.log()
+                return finite(log_p.exp())
+            log_p = gamma_log_pdf(b, 0.5, z)? + self._d2.log() - 2.0 * x.log()
+            return finite(log_p.exp())
+        # Compute log_r = ln(d1 * x / d2) without premature intermediate overflow/underflow.
+        log_r = self._d1.log() - self._d2.log() + x.log()
+        if a >= 10.0 and b >= 10.0:
+            # Cancellation-free Stirling KL deviance directly in (q = d1/d2, r, x), avoiding 1 - u and lbeta.
+            q = self._d1 / self._d2
+            ln1pq = q.log1p() if q <= 1.0 else q.log() + (1.0 / q).log1p()
+            mut d = 0.0
+            mut e = 0.0
+            mut ln_1pd = 0.0
+            mut ln_1pe = 0.0
+            if log_r > 700.0:
+                d = 1.0 / q
+                e = -1.0
+                ln_1pd = ln1pq - q.log()
+                ln_1pe = ln1pq - log_r
+            elif log_r < -700.0:
+                d = x - 1.0
+                e = q * (1.0 - x)
+                ln_1pd = x.log() + ln1pq
+                ln_1pe = ln1pq
+            else:
+                r = log_r.exp()
+                if r <= 1.0:
+                    d = (x - 1.0) / (1.0 + r)
+                    e = (q * (1.0 - x)) / (1.0 + r)
+                    ln1pr = r.log1p()
+                    ln_1pd = x.log() + ln1pq - ln1pr
+                    ln_1pe = ln1pq - ln1pr
+                else:
+                    inv_r = 1.0 / r
+                    inv_x = 1.0 / x
+                    d = (1.0 - inv_x) / (inv_x + q)
+                    e = (inv_x - 1.0) / (inv_r + 1.0)
+                    ln1pir = inv_r.log1p()
+                    ln_1pd = ln1pq - q.log() - ln1pir
+                    ln_1pe = ln1pq - log_r - ln1pir
+            ab = a + b
+            delta_ab = stirling_corr(ab) if math.isfinite(ab) else 0.0
+            corr = delta_ab - stirling_corr(a) - stirling_corr(b)
+            u_min = a if a <= b else b
+            v_max = b if a <= b else a
+            half_scale = 0.5 * (u_min.log() - (u_min / v_max).log1p())
+            t1 = a * log1pmx_stat(d) if d.fabs() < 0.5 else a * (ln_1pd - d)
+            t2 = b * log1pmx_stat(e) if e.fabs() < 0.5 else b * (ln_1pe - e)
+            return finite((t1 + t2 + half_scale - 0.91893853320467274178 + corr - x.log()).exp())
+        if log_r > 700.0:
+            # a*ln(u) = -a*ln(1 + 1/r) ~ -a/r = -b/x; b*ln(1-u) ~ -b*log_r.
+            lb = special.lbeta(a, b).map_error(map_numeric_error)?
+            return finite((-b / x - b * log_r - x.log() - lb).exp())
+        if log_r < -700.0:
+            # a*ln(u) ~ a*log_r; b*ln(1-u) = -b*ln(1 + r) ~ -b*r = -a*x.
+            lb = special.lbeta(a, b).map_error(map_numeric_error)?
+            return finite((a * log_r - a * x - x.log() - lb).exp())
+        r = log_r.exp()
         lb = special.lbeta(a, b).map_error(map_numeric_error)?
-        log_u = r.log() - r.log1p() if r < 1e15 else -(1.0 / r).log1p()
-        log_1mu = -r.log1p() if r < 1e15 else -r.log() - (1.0 / r).log1p()
-        log_p = a * log_u + b * log_1mu - x.log() - lb
-        finite(log_p.exp())
+        log_u = log_r - r.log1p() if r < 1.0 else -(1.0 / r).log1p()
+        log_1mu = -r.log1p() if r < 1.0 else -log_r - (1.0 / r).log1p()
+        finite((a * log_u + b * log_1mu - x.log() - lb).exp())
 
     pub def cdf(self, x: f64) -> Result[f64, StatError]:
         observation(x)?
@@ -530,11 +1081,60 @@ pub class FisherF:
             return Ok(0.0)
         if x == f64.INF:
             return Ok(1.0)
-        r = (self._d1 / self._d2) * x
-        if not math.isfinite(r):
-            return Ok(1.0)
-        u = r / (1.0 + r) if r < 1e15 else 1.0 / (1.0 + 1.0 / r)
-        special.betainc(0.5 * self._d1, 0.5 * self._d2, u).map_error(map_numeric_error)
+        a = 0.5 * self._d1
+        b = 0.5 * self._d2
+        if self._d2 / self._d1 > 1e16:
+            rx = a * x
+            if not math.isfinite(rx):
+                return Ok(1.0)
+            if rx < 1e-305:
+                if a >= 10.0:
+                    return Ok(0.0)
+                lga1 = special.lgamma(a + 1.0).map_error(map_numeric_error)?
+                return Ok(math.min(1.0, (a * (a.log() + x.log()) - lga1).exp()))
+            return special.gammainc(a, rx).map_error(map_numeric_error)
+        if self._d1 / self._d2 > 1e16:
+            z = b / x
+            if not math.isfinite(z):
+                return Ok(0.0)
+            if z < 1e-305:
+                if b >= 10.0:
+                    return Ok(1.0)
+                lgb1 = special.lgamma(b + 1.0).map_error(map_numeric_error)?
+                log_p = b * (b.log() - x.log()) - lgb1
+                if log_p >= 0.0:
+                    return Ok(0.0)
+                return Ok(-log_p.expm1())
+            return special.gammaincc(b, z).map_error(map_numeric_error)
+        log_r = self._d1.log() - self._d2.log() + x.log()
+        if log_r > 700.0:
+            # 1 - u ~ exp(-log_r); leading power law prevents small-d2 cliff to 1.0.
+            if b >= 10.0:
+                return Ok(1.0)
+            ln_ba = ln_a_beta_stat(b, a)?
+            log_comp = -b * log_r - ln_ba
+            if log_comp >= 0.0:
+                return Ok(0.0)
+            return Ok(-log_comp.expm1())
+        if log_r < -700.0:
+            # u ~ exp(log_r); leading power law prevents small-d1 cliff to 0.0.
+            if a >= 10.0:
+                return Ok(0.0)
+            ln_ab = ln_a_beta_stat(a, b)?
+            return Ok(math.min(1.0, (a * log_r - ln_ab).exp()))
+        r = log_r.exp()
+        # Split on the distribution median threshold u <= (a+1)/(a+b+2) (i.e. r <= (a+1)/(b+1))
+        # so lower tails evaluate directly without 1 - comp cancellation or 1 - u rounding.
+        r_thresh = (a + 1.0) / (b + 1.0) if math.isfinite(a + 1.0) and math.isfinite(b + 1.0) else a / b
+        if r <= r_thresh:
+            if r <= 1.0:
+                return special.betainc(a, b, r / (1.0 + r)).map_error(map_numeric_error)
+            return betainc_comp_eval_stat(a, b, 1.0 / (1.0 + r))
+        if r >= 1.0:
+            comp = special.betainc(b, a, 1.0 / (1.0 + r)).map_error(map_numeric_error)?
+            return Ok(1.0 - comp)
+        comp = betainc_comp_eval_stat(b, a, r / (1.0 + r))?
+        Ok(1.0 - comp)
 
     pub def inverse_cdf(self, p: f64) -> Result[f64, StatError]:
         probability(p)?
@@ -542,23 +1142,60 @@ pub class FisherF:
             return Ok(0.0)
         if p == 1.0:
             return Ok(f64.INF)
+        a = 0.5 * self._d1
+        b = 0.5 * self._d2
+        # Extreme skew limits: F(d1, inf) = ChiSquared(d1)/d1; F(inf, d2) = d2/ChiSquared(d2).
+        if self._d2 / self._d1 > 1e16:
+            c1 = chi_squared(self._d1)?
+            return finite(c1.inverse_cdf(p)? / self._d1)
+        if self._d1 / self._d2 > 1e16:
+            # Bypass 1 - p cancellation on lower tails by inverting gammainccinv(b, p) directly.
+            half_denom = if p <= 0.5:
+                special.gammainccinv(b, p).map_error(map_numeric_error)?
+            else:
+                special.gammaincinv(b, 1.0 - p).map_error(map_numeric_error)?
+            return finite(self._d2 / (2.0 * half_denom))
+        # Split on root side (u <= 0.5 vs v = 1 - u <= 0.5); when v < 0.5 and p <= 0.5,
+        # invert I_{1-v}(a, b) = p directly to avoid both 1 - p and 1 - v cancellation.
+        mid_p = special.betainc(a, b, 0.5).map_error(map_numeric_error)?
+        ratio = self._d2 / self._d1
+        if p <= mid_p:
+            u = special.betaincinv(a, b, p).map_error(map_numeric_error)?
+            if u <= 0.0:
+                ln_ab = ln_a_beta_stat(a, b)?
+                log_u = (p.log() + ln_ab) / a
+                return finite((ratio.log() + log_u).exp())
+            return finite(ratio * (u / (1.0 - u)))
         if p <= 0.5:
-            u = special.betaincinv(0.5 * self._d1, 0.5 * self._d2, p).map_error(map_numeric_error)?
-            return finite((self._d2 * u) / (self._d1 * (1.0 - u)))
-        v = special.betaincinv(0.5 * self._d2, 0.5 * self._d1, 1.0 - p).map_error(map_numeric_error)?
-        finite((self._d2 * (1.0 - v)) / (self._d1 * v))
+            v = betainc_inv_comp_stat(a, b, p)?
+            if v <= 0.0:
+                ln_ba = ln_a_beta_stat(b, a)?
+                log_v = ((-p).log1p() + ln_ba) / b
+                return finite((ratio.log() - log_v).exp())
+            if v < 1e-100:
+                return finite((ratio.log() + (-v).log1p() - v.log()).exp())
+            return finite(ratio * ((1.0 - v) / v))
+        v = special.betaincinv(b, a, 1.0 - p).map_error(map_numeric_error)?
+        if v <= 0.0:
+            ln_ba = ln_a_beta_stat(b, a)?
+            log_v = ((1.0 - p).log() + ln_ba) / b
+            return finite((ratio.log() - log_v).exp())
+        if v < 1e-100:
+            return finite((ratio.log() + (-v).log1p() - v.log()).exp())
+        finite(ratio * ((1.0 - v) / v))
 
     pub def sample(self, rng: &mut random.Rng) -> Result[f64, StatError]:
         mut next = cloned_rng(rng)
         mut draws = 0
-        u = draw_gamma_unit(0.5 * self._d1, &mut next, &mut draws)
-        v = draw_gamma_unit(0.5 * self._d2, &mut next, &mut draws)
-        value = finite((u / self._d1) / (v / self._d2))?
+        log_u = draw_log_gamma_unit_counted(0.5 * self._d1, &mut next, &mut draws)
+        log_v = draw_log_gamma_unit_counted(0.5 * self._d2, &mut next, &mut draws)
+        log_ratio = (log_u - self._d1.log()) - (log_v - self._d2.log())
+        value = finite(log_ratio.exp())?
         commit_draws(rng, draws)
         Ok(value)
 
 pub def fisher_f(d1: f64, d2: f64) -> Result[FisherF, StatError]:
-    if not math.isfinite(d1) or not math.isfinite(d2) or d1 <= 0.0 or d2 <= 0.0:
+    if not math.isfinite(d1) or not math.isfinite(d2) or d1 <= 0.0 or d2 <= 0.0 or 0.5 * d1 == 0.0 or 0.5 * d2 == 0.0:
         return Err(StatError.Domain)
     Ok(FisherF(d1, d2))
 
@@ -588,6 +1225,13 @@ pub class Gamma:
         rx = self._rate * x
         if not math.isfinite(rx):
             return Ok(1.0)
+        if rx < 1e-305:
+            # Leading power law P(shape, rx) ~ (rate*x)^shape / Gamma(shape + 1) prevents small-shape cliff.
+            if self._shape >= 10.0:
+                return Ok(0.0)
+            lga1 = special.lgamma(self._shape + 1.0).map_error(map_numeric_error)?
+            log_rx = self._rate.log() + x.log()
+            return Ok(math.min(1.0, (self._shape * log_rx - lga1).exp()))
         special.gammainc(self._shape, rx).map_error(map_numeric_error)
 
     pub def inverse_cdf(self, p: f64) -> Result[f64, StatError]:
@@ -600,12 +1244,17 @@ pub class Gamma:
             special.gammaincinv(self._shape, p).map_error(map_numeric_error)?
         else:
             special.gammainccinv(self._shape, 1.0 - p).map_error(map_numeric_error)?
+        if x <= 0.0 and self._shape < 1.0:
+            lga1 = special.lgamma(self._shape + 1.0).map_error(map_numeric_error)?
+            log_rx = (p.log() + lga1) / self._shape
+            return finite((log_rx - self._rate.log()).exp())
         finite(x / self._rate)
 
     pub def sample(self, rng: &mut random.Rng) -> Result[f64, StatError]:
         mut next = cloned_rng(rng)
         mut draws = 0
-        value = finite(draw_gamma_unit(self._shape, &mut next, &mut draws) / self._rate)?
+        log_g = draw_log_gamma_unit_counted(self._shape, &mut next, &mut draws)
+        value = finite((log_g - self._rate.log()).exp())?
         commit_draws(rng, draws)
         Ok(value)
 
@@ -634,9 +1283,8 @@ pub class Beta:
             if self._beta == 1.0:
                 return Ok(self._alpha)
             return Err(StatError.Overflow)
-        lb = special.lbeta(self._alpha, self._beta).map_error(map_numeric_error)?
-        log_p = (self._alpha - 1.0) * x.log() + (self._beta - 1.0) * (-x).log1p() - lb
-        finite(log_p.exp())
+        log_k = beta_log_kernel(self._alpha, self._beta, x)?
+        finite((log_k - x.log() - (-x).log1p()).exp())
 
     pub def cdf(self, x: f64) -> Result[f64, StatError]:
         observation(x)?
@@ -651,13 +1299,19 @@ pub class Beta:
         special.betaincinv(self._alpha, self._beta, p).map_error(map_numeric_error)
 
     pub def sample(self, rng: &mut random.Rng) -> f64:
-        mut draws = 0
-        gx = draw_gamma_unit(self._alpha, rng, &mut draws)
-        gy = draw_gamma_unit(self._beta, rng, &mut draws)
-        total = gx + gy
-        if total == 0.0:
-            return self._alpha / (self._alpha + self._beta)
-        gx / total
+        # Log-space gamma draws avoid underflow for tiny alpha/beta and overflow for huge alpha/beta.
+        log_gx = draw_log_gamma_unit(self._alpha, rng)
+        log_gy = draw_log_gamma_unit(self._beta, rng)
+        if log_gx == -f64.INF and log_gy == -f64.INF:
+            # Both extreme underflow: X > Y iff E1/alpha < E2/beta iff ln(E1)-ln(alpha) < ln(E2)-ln(beta).
+            u1 = 1.0 - rng.next_f64()
+            u2 = 1.0 - rng.next_f64()
+            return 1.0 if (-u1.log()).log() - self._alpha.log() < (-u2.log()).log() - self._beta.log() else 0.0
+        diff = log_gy - log_gx
+        if diff >= 0.0:
+            t = (-diff).exp()
+            return t / (1.0 + t)
+        1.0 / (1.0 + diff.exp())
 
 pub def beta(alpha: f64, beta: f64) -> Result[Beta, StatError]:
     if not math.isfinite(alpha) or not math.isfinite(beta) or alpha <= 0.0 or beta <= 0.0:
@@ -713,30 +1367,27 @@ def sample_binomial_btpe(n: i64, q: f64, rng: &mut random.Rng) -> i64:
         k = unchecked:
             y - m if y >= m else m - y
         if k <= 20 or f64(k) >= 0.5 * npq - 1.0:
-            # Direct ratio test from mode m.
+            # Direct ratio test from mode m without n + 1 or y + 1 integer overflow.
             s = q / p
-            np1 = unchecked:
-                n + 1
-            a = s * f64(np1)
+            a = s * (fn + 1.0)
             mut f = 1.0
             if m < y:
-                m_start = unchecked:
-                    m + 1
-                y_stop = unchecked:
-                    y + 1
-                for i in range(m_start, y_stop):
+                mut i = m
+                while i < y:
+                    unchecked:
+                        i += 1
                     f *= a / f64(i) - s
             elif m > y:
-                y_start = unchecked:
-                    y + 1
-                m_stop = unchecked:
-                    m + 1
-                for i in range(y_start, m_stop):
+                mut i = y
+                while i < m:
+                    unchecked:
+                        i += 1
                     f /= a / f64(i) - s
             if v <= f:
                 return y
         else:
-            # Squeeze / log-gamma acceptance test.
+            # Squeeze / Stirling log-gamma acceptance test:
+            # ln(P(y)/P(m)) includes +Delta(f1) + Delta(z) - Delta(x1) - Delta(w).
             fk = f64(k)
             rho = (fk / npq) * ((fk * (fk / 3.0 + 0.625) + 1.0 / 6.0) / npq + 0.5)
             t = -fk * fk / (2.0 * npq)
@@ -748,34 +1399,41 @@ def sample_binomial_btpe(n: i64, q: f64, rng: &mut random.Rng) -> i64:
             if alv <= t + rho:
                 x1 = f64(y) + 1.0
                 f1 = f64(m) + 1.0
-                z = fn + 1.0 - f1
-                w = fn - f64(y) + 1.0
+                z_int = unchecked:
+                    n - m
+                w_int = unchecked:
+                    n - y
+                z = f64(z_int) + 1.0
+                w = f64(w_int) + 1.0
                 x2 = x1 * x1
                 f2 = f1 * f1
                 z2 = z * z
                 w2 = w * w
                 ym = unchecked:
                     y - m
+                fym = f64(ym)
+                # Use log1p(+-ym/...) so huge n with small m, y never rounds away (z - w) = ym.
+                ln_f1_x1 = (-fym / x1).log1p() if fym.fabs() < 0.5 * x1 else (f1 / x1).log()
+                ln_z_w = (fym / w).log1p() if fym.fabs() < 0.5 * w else (z / w).log()
                 bound = (
-                    xm * (f1 / x1).log()
-                    + (fn - f64(m) + 0.5) * (z / w).log()
-                    + f64(ym) * (w * q / (x1 * p)).log()
+                    xm * ln_f1_x1
+                    + (f64(z_int) + 0.5) * ln_z_w
+                    + fym * (w * q / (x1 * p)).log()
                     + (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / f2) / f2) / f2) / f2) / f1 / 166320.0
                     + (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / z2) / z2) / z2) / z2) / z / 166320.0
-                    + (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / x2) / x2) / x2) / x2) / x1 / 166320.0
-                    + (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / w2) / w2) / w2) / w2) / w / 166320.0
+                    - (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / x2) / x2) / x2) / x2) / x1 / 166320.0
+                    - (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / w2) / w2) / w2) / w2) / w / 166320.0
                 )
                 if alv <= bound:
                     return y
 
-# Inversion / waiting-time sampler for Binomial(n, q) when n*q < 10.
+# Inversion sampler for Binomial(n, q) when n*q < 10.
 def sample_binomial_small(n: i64, q: f64, rng: &mut random.Rng) -> i64:
     p = 1.0 - q
     r = q / p
-    np1 = unchecked:
-        n + 1
-    g = f64(np1) * r
-    mut f = p.pow(f64(n))
+    g = (f64(n) + 1.0) * r
+    # Use log1p(-q) so tiny q with huge n never rounds (1 - q)^n to 1.0.
+    mut f = (f64(n) * (-q).log1p()).exp()
     mut u = rng.next_f64()
     mut x = 0
     while u > f and x < n:
@@ -799,14 +1457,36 @@ pub class Binomial:
         if self._p == 1.0:
             return 1.0 if k == self._n else 0.0
         fn = f64(self._n)
+        if k == 0:
+            return (fn * (-self._p).log1p()).exp()
+        if k == self._n:
+            return (fn * self._p.log()).exp()
         fk = f64(k)
         nk = unchecked:
             self._n - k
         fnk = f64(nk)
-        lgn = special.lgamma(fn + 1.0).unwrap_or(0.0)
-        lgk = special.lgamma(fk + 1.0).unwrap_or(0.0)
-        lgnk = special.lgamma(fnk + 1.0).unwrap_or(0.0)
-        (lgn - lgk - lgnk + fk * self._p.log() + fnk * (-self._p).log1p()).exp()
+        if k >= 10 and nk >= 10:
+            # Loader's saddlepoint / deviance form: k*D_0(np/k - 1) + (n-k)*D_0(n(1-p)/(n-k) - 1).
+            # Uses exact ln(np/k) / ln(n(1-p)/(n-k)) outside |u| < 0.5 to avoid (fnk/fn).log() cancellation.
+            np = fn * self._p
+            nq = fn * (1.0 - self._p)
+            u1 = (np - fk) / fk
+            u2 = (nq - fnk) / fnk
+            d1 = fk * log1pmx_stat(u1) if u1.fabs() < 0.5 else fk * (np.log() - fk.log() - u1)
+            d2 = fnk * log1pmx_stat(u2) if u2.fabs() < 0.5 else fnk * (nq.log() - fnk.log() - u2)
+            corr = stirling_corr(fn) - stirling_corr(fk) - stirling_corr(fnk)
+            half_term = -0.91893853320467274178 - 0.5 * (fk.log() + fnk.log() - fn.log())
+            val = (d1 + d2 + half_term + corr).exp()
+            return 1.0 if val > 1.0 else val
+        # Small k < 10 or small (n - k) < 10: direct product sum avoids lgamma(n+1) - lgamma(n-k+1) cancellation.
+        m_small = k if k <= nk else nk
+        mut log_choose = 0.0
+        for j in range(m_small):
+            jp1 = unchecked:
+                j + 1
+            log_choose += (fn - f64(j)).log() - f64(jp1).log()
+        val = (log_choose + fk * self._p.log() + fnk * (-self._p).log1p()).exp()
+        1.0 if val > 1.0 else val
 
     pub def cdf(self, k: i64) -> f64:
         if k < 0:
@@ -817,12 +1497,21 @@ pub class Binomial:
             return 1.0
         if self._p == 1.0:
             return 0.0
+        if k == 0:
+            return (f64(self._n) * (-self._p).log1p()).exp()
         a_int = unchecked:
             self._n - k
-        b_int = unchecked:
-            k + 1
         a = f64(a_int)
-        b = f64(b_int)
+        b = f64(k) + 1.0
+        # Compare failure count a = n - k against n*(1 - p) when p > 0.5 to avoid f64(k) quantization
+        # for n > 2^53. Route p > 0.5 upper half and p <= 0.5 lower half through betainc_comp_eval_stat.
+        in_upper = (a <= f64(self._n) * (1.0 - self._p)) if self._p > 0.5 else (f64(k) >= f64(self._n) * self._p)
+        if in_upper:
+            if self._p > 0.5:
+                return 1.0 - betainc_comp_eval_stat(b, a, 1.0 - self._p).unwrap_or(0.0)
+            return 1.0 - special.betainc(b, a, self._p).unwrap_or(0.0)
+        if self._p <= 0.5:
+            return betainc_comp_eval_stat(a, b, self._p).unwrap_or(0.0)
         special.betainc(a, b, 1.0 - self._p).unwrap_or(0.0)
 
     pub def inverse_cdf(self, q: f64) -> Result[i64, StatError]:
@@ -866,6 +1555,18 @@ pub def binomial(n: NonNegative[i64], p: f64) -> Result[Binomial, StatError]:
         return Err(StatError.Domain)
     Ok(Binomial(n.get(), p))
 
+# Cancellation-free log Poisson PMF for kf >= 0 and rate > 0.
+def poisson_log_pmf_f64(rate: f64, kf: f64) -> Result[f64, StatError]:
+    if kf == 0.0:
+        return Ok(-rate)
+    if kf >= 10.0:
+        u = (rate - kf) / kf
+        if u.fabs() < 0.5:
+            return Ok(kf * log1pmx_stat(u) - 0.91893853320467274178 - 0.5 * kf.log() - stirling_corr(kf))
+        return Ok(kf * ((rate.log() - kf.log()) + 1.0 - rate / kf) - 0.91893853320467274178 - 0.5 * kf.log() - stirling_corr(kf))
+    lgk1 = special.lgamma(kf + 1.0).map_error(map_numeric_error)?
+    Ok(kf * rate.log() - rate - lgk1)
+
 # PTRD (Hoermann 1993) transformed rejection sampler for Poisson(rate >= 30).
 def sample_poisson_ptrd(rate: f64, rng: &mut random.Rng, draws: &mut i64) -> Result[i64, StatError]:
     smu = rate.sqrt()
@@ -873,7 +1574,6 @@ def sample_poisson_ptrd(rate: f64, rng: &mut random.Rng, draws: &mut i64) -> Res
     a = -0.059 + 0.02483 * b
     inv_alpha = 1.1239 + 1.1328 / (b - 3.4)
     vr = 0.9277 - 3.6224 / (b - 2.0)
-    log_rate = rate.log()
     while True:
         mut v = next_f64_counted(rng, draws)
         if v <= 0.86 * vr:
@@ -892,7 +1592,7 @@ def sample_poisson_ptrd(rate: f64, rng: &mut random.Rng, draws: &mut i64) -> Res
             u = (0.5 if u >= 0.0 else -0.5) - u
             v = next_f64_counted(rng, draws) * vr
         us = 0.5 - u.fabs()
-        if us < 0.013 and v > us:
+        if us <= 0.0 or (us < 0.013 and v > us):
             continue
         kf = ((2.0 * a / us + b) * u + rate + 0.445).floor()
         if kf < 0.0:
@@ -900,10 +1600,9 @@ def sample_poisson_ptrd(rate: f64, rng: &mut random.Rng, draws: &mut i64) -> Res
         if kf >= 9223372036854774784.0:
             return Err(StatError.Overflow)
         k = i64(kf)
-        # Acceptance check using log-gamma.
+        # Cancellation-free acceptance check via Stirling log-PMF.
         lhs = (v * inv_alpha / (a / (us * us) + b)).log()
-        lgk1 = special.lgamma(kf + 1.0).map_error(map_numeric_error)?
-        rhs = -rate + kf * log_rate - lgk1
+        rhs = poisson_log_pmf_f64(rate, kf)?
         if lhs <= rhs:
             return Ok(k)
 
@@ -913,17 +1612,7 @@ pub class Poisson:
     pub def pmf(self, k: i64) -> f64:
         if k < 0:
             return 0.0
-        if k == 0:
-            return (-self._rate).exp()
-        fk = f64(k)
-        if k >= 10:
-            u = (self._rate - fk) / fk
-            if u > -1.0:
-                # Cancellation-free Stirling form: k*(ln(rate/k) + 1 - rate/k) - 0.5*ln(2*pi*k) - Delta(k)
-                log_p = fk * log1pmx_stat(u) - 0.91893853320467274178 - 0.5 * fk.log() - stirling_corr(fk)
-                return log_p.exp()
-        lgk1 = special.lgamma(fk + 1.0).unwrap_or(0.0)
-        (fk * self._rate.log() - self._rate - lgk1).exp()
+        poisson_log_pmf_f64(self._rate, f64(k)).unwrap_or(-f64.INF).exp()
 
     pub def cdf(self, k: i64) -> f64:
         if k < 0:
@@ -938,8 +1627,7 @@ pub class Poisson:
             return Err(StatError.Overflow)
         if self._rate > 4.5e15:
             return Err(StatError.Overflow)
-        # Bracket using normal approximation around rate, then binary search.
-        z = -1.4142135623730951 * special.erfcinv(2.0 * q).map_error(map_numeric_error)? if q <= 0.5 else 1.4142135623730951 * special.erfcinv(2.0 * (1.0 - q)).map_error(map_numeric_error)?
+        z = normal_quantile_exact(q)?
         guess_f = math.max(0.0, (self._rate + z * self._rate.sqrt()).floor())
         if not math.isfinite(guess_f) or guess_f >= 9223372036854774784.0:
             return Err(StatError.Overflow)
@@ -950,12 +1638,16 @@ pub class Poisson:
             lo = hi
             mut step = math.max(1, i64(self._rate.sqrt().ceil()))
             while self.cdf(hi) < q:
-                if hi > i64.MAX // 2:
+                rem = unchecked:
+                    i64.MAX - hi
+                if step > rem:
                     return Err(StatError.Overflow)
                 lo = hi
                 unchecked:
                     hi += step
-                    step *= 2
+                if step <= i64.MAX // 2:
+                    unchecked:
+                        step *= 2
         else:
             mut step = math.max(1, i64(self._rate.sqrt().ceil()))
             mut low_cand = hi
@@ -966,7 +1658,9 @@ pub class Poisson:
                 else:
                     unchecked:
                         low_cand -= step
-                        step *= 2
+                    if step <= i64.MAX // 2:
+                        unchecked:
+                            step *= 2
             lo = low_cand
         while lo < hi:
             mid = unchecked:

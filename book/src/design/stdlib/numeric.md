@@ -47,7 +47,7 @@ subinterval budget:
 pub class Report:
     pub x: list[f64]      # last iterate; one element for scalar solvers, empty for quad
     pub fun: f64          # objective value, residual, or last integral estimate
-    pub iterations: i64
+    pub iterations: i64   # iterations or subintervals used
     pub evaluations: i64
 ```
 
@@ -55,7 +55,7 @@ pub class Report:
 
 | Variant | Meaning |
 |---|---|
-| `Domain` | Invalid argument (empty/inverted bracket, non-positive tolerance, mismatched lengths, pole, unsupported order) |
+| `Domain` | Invalid argument (empty/inverted bracket, non-positive tolerance, mismatched lengths, pole, non-positive base, duplicate grid points) |
 | `NoBracket` | Bracket endpoints have the same nonzero sign |
 | `NonFinite` | An input or callback result was NaN or infinite (where finite values are required) |
 | `Overflow` | Finite inputs produced an unrepresentable nonfinite result |
@@ -65,31 +65,35 @@ pub class Report:
 ## Array helpers
 
 All sequence readers borrow `&[f64]` without copying and reject NaN or infinity
-with `NumericError.NonFinite`.
+with `NumericError.NonFinite`. Output-list helpers return
+`Result[list[f64], NumericError]` (reporting storage failure as
+`Allocation(AllocError)`); scalar reductions return `Result[f64, NumericError]`
+and allocate nothing on the heap.
 
-| Function | Behavior | Allocation |
+| Signature | Behavior and errors | Allocation |
 |---|---|---|
-| `linspace(start, stop, n: Positive[i64])` | `n` evenly spaced points on `[start, stop]` with exact endpoints; `n=1` returns `[start]` | Output list of length `n` |
-| `logspace(start, stop, n: Positive[i64], base=10.0)` | `base.pow(e)` for `e` in `linspace(start, stop, n)`; requires `base > 0.0` | Output list of length `n` |
-| `cumsum(values)` | Prefix sums using exact Shewchuk expansion; empty input returns `[]` | Output list of length `len(values)` |
-| `diff(values)` | Adjacent differences `values[i+1] - values[i]`; length `<= 1` returns `[]` | Output list of length `max(0, len - 1)` |
-| `fsum(values)` | Correctly rounded IEEE `f64` sum via Shewchuk expansion with power-of-two overflow scaling; empty returns `0.0` | None |
-| `dot(a, b)` | Accurate inner product via Veltkamp–Dekker `two_prod` and Shewchuk summation with power-of-two scaling; mismatched lengths return `Domain` | None |
-| `norm(values)` | Scaled Euclidean 2-norm without spurious overflow or underflow; empty returns `0.0` | None |
-| `polyval(coefficients, x)` | Horner evaluation with highest degree first (`c[0]*x^(n-1) + ... + c[n-1]`); empty returns `0.0` | None |
+| `linspace(start: f64, stop: f64, n: Positive[i64]) -> Result[list[f64], NumericError]` | `n` evenly spaced points on `[start, stop]` with exact endpoints; `n=1` returns `[start]`. Errors: `NonFinite`, `Overflow`, `Allocation`. | Output list of length `n` |
+| `logspace(start: f64, stop: f64, n: Positive[i64], base: f64 = 10.0) -> Result[list[f64], NumericError]` | `base.pow(e)` for `e` in `linspace(start, stop, n)`. Errors: `Domain` (`base <= 0`), `NonFinite`, `Overflow`, `Allocation`. | Output list of length `n` |
+| `cumsum(values: &[f64]) -> Result[list[f64], NumericError]` | Prefix sums via compressed Shewchuk expansion with two-tier overflow fallback; empty returns `[]`. Errors: `NonFinite`, `Overflow`, `Allocation`. | Output list of length `len(values)` |
+| `diff(values: &[f64]) -> Result[list[f64], NumericError]` | Adjacent differences `values[i+1] - values[i]`; length `<= 1` returns `[]`. Errors: `NonFinite`, `Overflow`, `Allocation`. | Output list of length `max(0, len - 1)` |
+| `fsum(values: &[f64]) -> Result[f64, NumericError]` | Correctly rounded IEEE `f64` sum via compressed Shewchuk expansion with two-tier overflow fallback; empty returns `0.0`. Errors: `NonFinite`, `Overflow`. | None |
+| `dot(a: &[f64], b: &[f64]) -> Result[f64, NumericError]` | Accurate inner product via Veltkamp–Dekker `two_prod` and per-term power-of-two tiered Shewchuk summation. Errors: `Domain` (length mismatch), `NonFinite`, `Overflow`. | None |
+| `norm(values: &[f64]) -> Result[f64, NumericError]` | Scaled Euclidean 2-norm without spurious overflow or underflow; empty returns `0.0`. Errors: `NonFinite`, `Overflow`. | None |
+| `polyval(coefficients: &[f64], x: f64) -> Result[f64, NumericError]` | Horner evaluation with highest degree first (`c[0]*x^(n-1) + ... + c[n-1]`); empty returns `0.0`. Errors: `NonFinite`, `Overflow`. | None |
 
-`fsum`, `dot`, `norm` and `polyval` use fixed inline workspace and allocate
-nothing on the heap. `linspace` interpolates signed endpoints without
-intermediate overflow even across `[-1e308, 1e308]`. `fsum` rescales by an
-exact power of two when an intermediate partial overflows so canceling sums
-such as `[1e308, 1e308, -1e308, -1e308]` return `0.0`, while sums whose true
-result exceeds `f64` range return `NumericError.Overflow`.
+`fsum` and `cumsum` run Shewchuk's in-place compression pass to keep expansions
+within fixed inline workspace, and fall back to a two-tier power-of-two
+accumulator on intermediate overflow so canceling sums such as
+`[1e308, 1e308, -1e308, -1e308, 1e-200]` return `1e-200` while true overflows
+return `NumericError.Overflow`. `dot` scales each pair independently by exact
+powers of two so mixed-scale vectors (`[1e200, 1e-200] · [1e-200, 1e200]`)
+neither underflow nor overflow.
 
 See the [numerics tutorial](../../tutorial/07-modules/29-numerics.md) for an
 end-to-end walkthrough.
 
 ## Acknowledgements
 
-- `fsum` follows Shewchuk's exact adaptive floating-point expansion and CPython's half-even rounding pass ([Shewchuk 1997](https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf)).
-- `dot` combines Veltkamp–Dekker splitting with Shewchuk summation ([Dekker 1971](https://doi.org/10.1007/BF01397083)).
+- `fsum` follows [Shewchuk (1997)](https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf) for exact adaptive floating-point expansion and compression, and adapts the half-even rounding pass from [CPython `math.fsum`](https://github.com/python/cpython/blob/b3714a5fb7a/Modules/mathmodule.c) (PSF-2.0).
+- `dot` combines Veltkamp–Dekker splitting ([Dekker 1971](https://doi.org/10.1007/BF01397083)) with Shewchuk summation.
 - Helper names and `polyval` coefficient order follow [NumPy](https://numpy.org/).

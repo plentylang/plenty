@@ -64,9 +64,9 @@ Constructors validate parameters and return `Result[Distribution, StatError]`:
 | `normal(mean=0.0, sigma=1.0)` | Finite mean and strictly positive finite standard deviation |
 | `uniform(low=0.0, high=1.0)` | Finite ordered bounds; width and reciprocal width must be representable |
 | `exponential(rate=1.0)` | Strictly positive finite rate |
-| `student_t(df)` | Strictly positive finite degrees of freedom |
-| `chi_squared(df)` | Strictly positive finite degrees of freedom |
-| `fisher_f(d1, d2)` | Strictly positive finite numerator and denominator degrees of freedom |
+| `student_t(df)` | Strictly positive finite degrees of freedom (`0.5 * df > 0.0`) |
+| `chi_squared(df)` | Strictly positive finite degrees of freedom (`0.5 * df > 0.0`) |
+| `fisher_f(d1, d2)` | Strictly positive finite numerator and denominator degrees of freedom (`0.5 * d1 > 0.0`, `0.5 * d2 > 0.0`) |
 | `gamma(shape, rate=1.0)` | Strictly positive finite shape and rate (inverse scale) |
 | `beta(alpha, beta)` | Strictly positive finite shape parameters |
 | `binomial(n: NonNegative[i64], p)` | Non-negative trial count and finite probability `0 <= p <= 1` |
@@ -84,14 +84,20 @@ includes both bounds. Parameters are private and cannot be changed after
 construction.
 
 Discrete distributions (`Binomial`, `Poisson`) provide infallible `pmf(k: i64) -> f64`
-and `cdf(k: i64) -> f64` (returning `0.0` for negative `k`), plus
-`inverse_cdf(q: f64) -> Result[i64, StatError]` returning the smallest integer
-`k` with `cdf(k) >= q`. `Poisson.inverse_cdf(1.0)` returns `StatError.Overflow`.
+and `cdf(k: i64) -> f64` (returning `0.0` for negative `k`, and for `Binomial`,
+`pmf(k > n) = 0.0` and `cdf(k >= n) = 1.0`), plus
+`inverse_cdf(q: f64) -> Result[i64, StatError]` returning the smallest
+non-negative integer `k` with `cdf(k) >= q`. `Poisson.inverse_cdf` returns
+`StatError.Overflow` at `q == 1.0`, for `rate > 4.5e15`, or when the quantile
+exceeds `i64` range.
 
-Student's t, F, beta and binomial CDFs/quantiles build on
-[`std.numeric.special.betainc`](numeric-special.md) and `betaincinv`;
-chi-squared, gamma and Poisson build on `gammainc`, `gammaincc`, `gammaincinv`
-and `gammainccinv`.
+Student's t, F and beta CDFs and quantiles build on
+[`std.numeric.special.betainc`](numeric-special.md) and `betaincinv` (with
+Hill's Cornish–Fisher expansion for `StudentT.inverse_cdf` at `df >= 1e7`);
+chi-squared and gamma build on `gammainc`, `gammaincc`, `gammaincinv` and
+`gammainccinv`. `Binomial.cdf` uses `betainc` and `Binomial.inverse_cdf`
+binary-searches `cdf`; `Poisson.cdf` uses `gammaincc` and `Poisson.inverse_cdf`
+brackets and binary-searches `cdf` from a normal-quantile estimate (`erfcinv`).
 
 Normal tails use a central power series and Laplace's continued fraction for
 the Mills ratio; inversion bisects the smaller tail. Regression checks cover
@@ -119,16 +125,18 @@ operations allocate nothing.
 | Gamma, ChiSquared | Marsaglia–Tsang (2000) rejection with Ahrens–Dieter boost for `shape < 1` |
 | StudentT | Standard normal divided by `sqrt(ChiSquared(df) / df)` |
 | FisherF | Ratio of independent normalized chi-squared draws `(U/d1) / (V/d2)` |
-| Beta | Ratio `X / (X + Y)` of independent unit-rate gamma draws |
-| Binomial | Inversion scan for `n * min(p, 1-p) < 10`, BTPE (Kachitvichyanukul–Schmeiser 1988) otherwise |
+| Beta | Log-space sigmoid of independent unit-rate gamma draws (avoiding small-shape underflow and large-shape overflow) |
+| Binomial | Inversion scan for `n * min(p, 1-p) < 10`, BTPE (Kachitvichyanukul–Schmeiser 1988) otherwise; for `n > 2^52`, `f64` precision quantizes draws |
 | Poisson | Knuth product method for `rate < 30`, PTRD (Hörmann 1993) otherwise |
 
-The draw counts and these transformations are version-stable; adding
-distributions does not change any `std.random` sequence. Transcendental
-functions follow the platform math implementation, so samples are reproducible
-within the same math environment, not promised bit-identical across platforms
-or libm updates. Rounding can put a uniform sample exactly at the upper bound.
-No sampling function reads the clock, OS entropy, or a global generator.
+`Uniform`, `Exponential` and `Normal` have version-stable fixed draw counts
+(1, 1, and 2 draws); the rejection samplers draw a data-dependent number of
+variates, and adding distributions does not change any `std.random` sequence.
+Transcendental functions follow the platform math implementation, so samples
+are reproducible within the same math environment, not promised bit-identical
+across platforms or libm updates. Rounding can put a uniform sample exactly at
+the upper bound. No sampling function reads the clock, OS entropy, or a global
+generator.
 
 ## Errors and scope
 
@@ -153,4 +161,4 @@ See the [statistics tutorial](../../tutorial/07-modules/22-statistics.md) and
 - API modelled on [Python's `statistics`](https://docs.python.org/3/library/statistics.html); distributions follow [statrs](https://docs.rs/statrs/) and [SciPy `scipy.stats`](https://docs.scipy.org/doc/scipy/reference/stats.html).
 - Quantiles use type 7 of [Hyndman and Fan](https://doi.org/10.2307/2684934) (1996).
 - Normal tails use Laplace's continued fraction, following [Lee's analysis](https://www.ism.ac.jp/editsec/aism/pdf/044_1_0107.pdf).
-- Sampling algorithms follow Marsaglia and Tsang (2000) for gamma, Kachitvichyanukul and Schmeiser (1988) BTPE for binomial, and Hörmann (1993) PTRD for Poisson.
+- Sampling algorithms follow [Marsaglia and Tsang (2000)](https://doi.org/10.1145/358407.358414) for gamma, [Kachitvichyanukul and Schmeiser (1988)](https://doi.org/10.1145/42372.42381) BTPE for binomial, and [Hörmann (1993)](https://doi.org/10.1016/0167-6687(93)90997-4) PTRD for Poisson; large-`df` Student's t quantiles follow [Hill (1970)](https://doi.org/10.1145/355598.355599) and large-`n` binomial densities follow [Loader (2000)](https://www.r-project.org/doc/reports/CLoader-dbinom-2002.pdf).

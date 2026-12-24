@@ -42,17 +42,25 @@ pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
 ) -> Result[Derivative, NumericError | E]
 ```
 
-- **Order:** `1`, `2`, `3` or `4`. Larger orders return `NumericError.Domain`.
+- **Ceilings:** `order` has a fixed ceiling of `4` and `max_steps` has a fixed
+  ceiling of `16`. Literal or constant arguments above those ceilings are
+  compile errors; dynamic values above them trap.
 - **Initial step:** `step = 0.0` picks a scaled default (`1e-3 * max(1, |x|)`
-  for order 1, increasing gently for higher orders). A negative step returns
-  `NumericError.Domain`.
-- **Tableau size:** `max_steps` accepts values up to `16`; larger values return
-  `NumericError.Domain`. Each step shrinks `h` by `1.4` and eliminates `O(h^2)`
-  error terms in an inline Neville tableau, stopping early when `error` meets
-  `max(atol, rtol * |value|)` or when roundoff noise grows.
-- **Errors:** Callback errors `E` propagate directly; nonfinite inputs or
-  callback values return `NumericError.NonFinite`.
+  for order 1, increasing gently for higher orders). A negative step or a step
+  smaller than `0.5 * ulp(x)` (where `x + h == x` or `x - h == x`) returns
+  `NumericError.Domain`. If `x ± h` (or `x ± 2h` for orders 3–4) overflows
+  `f64`, or the initial finite difference overflows, `derivative` returns
+  `NumericError.Overflow`.
+- **Extrapolation and error estimate:** Each step shrinks `h` by `1.4` and
+  eliminates `O(h^2)` error terms in an inline Neville tableau, stopping early
+  when `error <= max(atol, rtol * |value|)` or when roundoff noise grows. When
+  `max_steps` is exhausted, `derivative` returns `Ok` with the lowest-error
+  tableau estimate. If no extrapolation step could run (`max_steps = 1`, or the
+  second step underflowed/overflowed), `error` is `f64.INF`.
+- **Errors:** Negative tolerances or `atol == 0.0 and rtol == 0.0` return
+  `NumericError.Domain`. Nonfinite inputs or callback values return
+  `NumericError.NonFinite`. Callback errors `E` propagate directly.
 
 ## Acknowledgements
 
-- Extrapolation follows C. J. F. Ridders (1982), "Accurate computation of F'(x) and F'(x) F''(x)", *Advances in Engineering Software* 4(2):75–76.
+- Extrapolation implements C. J. F. Ridders (1982), "Accurate computation of F'(x) and F'(x) F''(x)", *Advances in Engineering Software* 4(2):75–76.

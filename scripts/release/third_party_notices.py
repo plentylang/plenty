@@ -206,6 +206,14 @@ EMBEDDED = (
         "cpython-textwrap-LICENSE.txt",
     ),
     (
+        "CPython math.fsum (std.numeric exact summation rounding)",
+        "PSF-2.0",
+        "stdlib/std/numeric.plenty adapts the exact half-even rounding pass "
+        "over Shewchuk floating-point expansions from CPython's math.fsum.",
+        "https://github.com/python/cpython/blob/b3714a5fb7a/Modules/mathmodule.c",
+        "cpython-textwrap-LICENSE.txt",
+    ),
+    (
         "commonmark.js 0.31.2 (std.markdown parser and renderer)",
         "BSD-2-Clause",
         "stdlib/std/markdown.plenty follows the commonmark.js parsing and "

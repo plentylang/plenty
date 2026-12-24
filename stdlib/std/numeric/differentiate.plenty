@@ -1,9 +1,10 @@
 # Scalar numerical differentiation via central finite differences with
-# Ridders' / Richardson extrapolation. Allocates nothing.
+# Ridders' / Richardson extrapolation (Ridders 1982). Allocates nothing.
 import std.math as math
 from std.numeric import NumericError
 
 const F64_MAX_VAL: f64 = 1.7976931348623157e308
+const MAX_ORDER: i64 = 4
 const MAX_TABLEAU: i64 = 16
 const CON: f64 = 1.4
 const CON2: f64 = 1.96
@@ -21,7 +22,9 @@ def eval_finite[E, F: Callable[[f64], Result[f64, E]]](f: &F, x: f64) -> Result[
         return Err(NumericError.NonFinite)
     Ok(y)
 
-# Symmetric O(h^2) central difference for derivative orders 1..=4.
+# Symmetric O(h^2) central differences for orders 1..=4.
+# Differences are grouped around fx0 and divided sequentially by h to prevent
+# spurious overflow on large function values or large/tiny step sizes.
 def central_diff[E, F: Callable[[f64], Result[f64, E]]](
     f: &F,
     x: f64,
@@ -32,23 +35,25 @@ def central_diff[E, F: Callable[[f64], Result[f64, E]]](
     if order == 1:
         fp = eval_finite(f, x + h)?
         fm = eval_finite(f, x - h)?
-        return Ok(((fp - fm) / (2.0 * h), 2))
+        return Ok((((fp / 2.0) - (fm / 2.0)) / h, 2))
     if order == 2:
         fp = eval_finite(f, x + h)?
         fm = eval_finite(f, x - h)?
-        return Ok(((fp - 2.0 * fx0 + fm) / (h * h), 2))
+        num = (fp - fx0) + (fm - fx0)
+        return Ok(((num / h) / h, 2))
     if order == 3:
         fp2 = eval_finite(f, x + 2.0 * h)?
         fp1 = eval_finite(f, x + h)?
         fm1 = eval_finite(f, x - h)?
         fm2 = eval_finite(f, x - 2.0 * h)?
-        return Ok(((fp2 - 2.0 * fp1 + 2.0 * fm1 - fm2) / (2.0 * h * h * h), 4))
+        num = (fp2 - fm2) - 2.0 * (fp1 - fm1)
+        return Ok(((((num / 2.0) / h) / h) / h, 4))
     fp2 = eval_finite(f, x + 2.0 * h)?
     fp1 = eval_finite(f, x + h)?
     fm1 = eval_finite(f, x - h)?
     fm2 = eval_finite(f, x - 2.0 * h)?
-    h2 = h * h
-    Ok(((fp2 - 4.0 * fp1 + 6.0 * fx0 - 4.0 * fm1 + fm2) / (h2 * h2), 4))
+    num = ((fp2 - fx0) + (fm2 - fx0)) - 4.0 * ((fp1 - fx0) + (fm1 - fx0))
+    Ok(((((num / h) / h) / h) / h, 4))
 
 def default_step(x: f64, order: i64) -> f64:
     scale = math.max(1.0, x.fabs())
@@ -62,25 +67,32 @@ def default_step(x: f64, order: i64) -> f64:
 
 # Scalar derivative of order 1..=4 at x using central differences and
 # Ridders' polynomial extrapolation (Neville tableau eliminating O(h^{2k})).
-# Accepts max_steps up to 16; larger values return NumericError.Domain.
+# Fixed ceilings: order <= 4, max_steps <= 16.
 pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
     f: &F,
     x: f64,
-    order: Positive[i64] = 1,
+    order: Positive[i64] __max(4) = 1,
     step: f64 = 0.0,
     atol: f64 = 1.49e-8,
     rtol: f64 = 1.49e-8,
-    max_steps: Positive[i64] = 8,
+    max_steps: Positive[i64] __max(16) = 8,
 ) -> Result[Derivative, NumericError | E]:
+    ord_val = order.get()
+    if ord_val > MAX_ORDER:
+        __trap("std.numeric.differentiate.derivative: order is above 4")
+    steps = max_steps.get()
+    if steps > MAX_TABLEAU:
+        __trap("std.numeric.differentiate.derivative: max_steps is above 16")
     if not math.isfinite(x) or not math.isfinite(step) or not math.isfinite(atol) or not math.isfinite(rtol):
         return Err(NumericError.NonFinite)
-    ord_val = order.get()
-    steps = max_steps.get()
-    if ord_val > 4 or steps > MAX_TABLEAU:
-        return Err(NumericError.Domain)
     if step < 0.0 or atol < 0.0 or rtol < 0.0 or (atol == 0.0 and rtol == 0.0):
         return Err(NumericError.Domain)
     mut h = default_step(x, ord_val) if step == 0.0 else step
+    reach = 2.0 * h if ord_val >= 3 else h
+    if not math.isfinite(reach) or not math.isfinite(x + reach) or not math.isfinite(x - reach):
+        return Err(NumericError.Overflow)
+    if (x + h) == x or (x - h) == x:
+        return Err(NumericError.Domain)
     mut fx0 = 0.0
     mut evals = 0
     if ord_val == 2 or ord_val == 4:
@@ -100,7 +112,7 @@ pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
     mut best_err = F64_MAX_VAL
     for i in range(1, steps):
         h = h / CON
-        if h == 0.0:
+        if h == 0.0 or (x + h) == x or (x - h) == x:
             break
         (di, evi) = central_diff(f, x, h, ord_val, fx0)?
         unchecked:
@@ -109,20 +121,26 @@ pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
             break
         curr[0] = di
         mut fac = CON2
+        mut row_overflow = False
         for j in range(1, i + 1):
             jm1 = unchecked:
                 j - 1
-            # Eliminate O(h^{2j}) term: T[i][j] = (fac*T[i][j-1] - T[i-1][j-1]) / (fac - 1).
-            tij = (curr[jm1] * fac - prev[jm1]) / (fac - 1.0)
+            # Eliminate O(h^{2j}) term without overflowing curr[jm1] * fac.
+            tij = curr[jm1] + (curr[jm1] - prev[jm1]) / (fac - 1.0)
+            if not math.isfinite(tij):
+                row_overflow = True
+                break
             curr[j] = tij
             fac *= CON2
             errt = math.max((tij - curr[jm1]).fabs(), (tij - prev[jm1]).fabs())
             if errt <= best_err:
                 best_err = errt
                 best_val = tij
+        if row_overflow:
+            break
         # Stop early when tolerance is satisfied or roundoff noise degrades the diagonal.
         tol = math.max(atol, rtol * best_val.fabs())
-        if best_err <= tol:
+        if best_err < F64_MAX_VAL and best_err <= tol:
             return Ok(Derivative(best_val, best_err, evals))
         im1 = unchecked:
             i - 1
@@ -130,6 +148,5 @@ pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
             break
         for k in range(i + 1):
             prev[k] = curr[k]
-    if best_err == F64_MAX_VAL:
-        best_err = 0.0
-    Ok(Derivative(best_val, best_err, evals))
+    final_err = f64.INF if best_err == F64_MAX_VAL else best_err
+    Ok(Derivative(best_val, final_err, evals))
