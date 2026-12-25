@@ -1418,7 +1418,7 @@ operands and up to two immutable same-type scalar captures are supported.
 
 The initial [std.simd](../design/stdlib/simd.md) module provides four concrete
 numeric vector shapes, masks, checked/wrapping arithmetic, selection, safe list
-access and scalar fallback. [Bounded lowering/local promotion](../proposals/std-simd/implementation.md)
+access and scalar fallback. [Bounded lowering/local promotion](https://github.com/plentylang/completed-proposals/blob/main/std-simd/implementation.md)
 avoid repeated materialization in supported kernels. Direct integer wrapping
 reductions avoid the spill reproduced in issue #444. These are delivered
 subsets, not automatic packed generic arrays or a backend switch. Remaining

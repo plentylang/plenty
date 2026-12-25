@@ -20,6 +20,12 @@ additional-css = ["theme/plenty-highlight.css", "theme/typography.css", "theme/b
 enable = true
 
 [output.html.redirect]
+"proposals/std-simd.html" = "https://github.com/plentylang/completed-proposals/blob/main/std-simd.md"
+"proposals/std-simd/api.html" = "https://github.com/plentylang/completed-proposals/blob/main/std-simd/api.md"
+"proposals/std-simd/evidence.html" = "https://github.com/plentylang/completed-proposals/blob/main/std-simd/evidence.md"
+"proposals/std-simd/implementation.html" = "https://github.com/plentylang/completed-proposals/blob/main/std-simd/implementation.md"
+"proposals/std-simd/integer-multiplication.html" = "https://github.com/plentylang/completed-proposals/blob/main/std-simd/integer-multiplication.md"
+"proposals/std-simd/automatic.html" = "../automatic-simd.html"
 "proposals/user-type-ordering.html" = "https://github.com/plentylang/completed-proposals/blob/main/user-type-ordering.md"
 "proposals/multicore-actors.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors.md"
 "proposals/multicore-actors/runtime.html" = "https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/runtime.md"

@@ -111,7 +111,7 @@ keep ordinary evaluation order, traps and allocation behavior. A projection
 must not allocate a temporary list. The first implementation may use scalar
 loads and still benefit from fewer fetched bytes.
 
-The [SIMD proposal](std-simd.md) can later recognize safe kernels over these
+The [automatic SIMD proposal](automatic-simd.md) can later recognize safe kernels over these
 sources. Integer overflow must retain Plenty's checked semantics unless the
 program explicitly uses wrapping operations; floating reductions stay ordered.
 Contiguous storage does not authorize reassociation, speculative callback

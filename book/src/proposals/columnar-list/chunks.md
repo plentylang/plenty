@@ -87,7 +87,7 @@ cannot silently change checked-overflow traps or floating-point reduction order.
 Nor may a filter skip an arbitrary callback that prints, mutates a capture,
 allocates or traps. Recognize a bounded effect-free field comparison or expose
 an explicit typed query API; otherwise run the ordinary pipeline. This is the
-same semantic restraint required by [automatic SIMD](../std-simd/automatic.md).
+same semantic restraint required by [automatic SIMD](../automatic-simd.md).
 
 The spike's min-bound test finds one candidate group out of eight for sorted
 integers and all eight for a permutation of the same values, with identical
