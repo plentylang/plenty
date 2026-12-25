@@ -1416,6 +1416,23 @@ uses baseline SSE2 SIMD with scalar tails in optimized builds: 16 lanes for
 One/two total comparisons joined by `and`, inclusive/exclusive ranges, reversed
 operands and up to two immutable same-type scalar captures are supported.
 
+[List and view pipelines](../design/language/09-iteration/06-pipelines.md#automatic-simd)
+use the same lanes for `filter`/`count()` and for wrapping or bitwise folds with
+total maps, over 8- to 64-bit integers. The fold recognizer evaluates the
+straight-line loop body symbolically, so a plain `for` loop over a borrowed list
+or shared view with the same body also qualifies. Cycles per element on x86-64, one pinned core, best of three:
+
+| Kernel | 3 elements | 17 | 100 | 100,000 |
+|---|---:|---:|---:|---:|
+| Count equal bytes | 6.40 → 7.12 | 2.79 → 1.43 | 2.19 → 0.50 | 2.20 → 0.29 |
+| Count `i32` above a bound | 6.44 → 7.16 | 2.79 → 1.86 | 2.33 → 1.02 | 2.26 → 0.86 |
+| Sum `u8` | 5.44 → 6.84 | 1.81 → 1.21 | 1.35 → 0.39 | 1.31 → 0.29 |
+| Multiply, add and sum `u32` | 5.95 → 6.61 | 2.67 → 1.81 | 2.18 → 1.18 | 2.11 → 1.11 |
+| Sum `i64` | 5.43 → 5.79 | 1.80 → 1.82 | 1.35 → 1.15 | 2.12 → 1.12 |
+
+No program in the tree has such a loop on a hot path, so these are kernel
+results only.
+
 The initial [std.simd](../design/stdlib/simd.md) module provides four concrete
 numeric vector shapes, masks, checked/wrapping arithmetic, selection, safe list
 access and scalar fallback. [Bounded lowering/local promotion](https://github.com/plentylang/completed-proposals/blob/main/std-simd/implementation.md)

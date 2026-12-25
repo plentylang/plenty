@@ -2193,7 +2193,7 @@ impl Lowerer<'_, '_> {
     }
 
     pub(super) fn lower_loop(&mut self, condition: &[Op], body: &[Op]) -> Result<()> {
-        self.lower_clist_simd_prefix(condition, body);
+        self.lower_simd_prefix(condition, body);
         let initial = self.stack.clone();
         // This loop's index facts start here; they cover body reads only.
         let facts = self.counters.bounds.below_locals.len();

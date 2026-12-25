@@ -151,7 +151,7 @@ no user annotation, temporary collection, allocation, aligned column start or
 lane-count bookkeeping. A 128-bit vector holds 16 rows of an 8-bit column, 8 of
 a 16-bit column or 4 of a 32-bit column, so narrower fields scan proportionally
 more rows per instruction. Full groups use unaligned-safe vector loads; the
-scalar loop handles the remaining rows, fewer than one vector. Unsigned columns
+scalar loop handles the last rows, at most one vector's worth. Unsigned columns
 use signed vector comparisons after flipping the sign bit of both operands.
 Lane counters are as wide as the column and are added into 64-bit totals before
 they can wrap (every 255 vectors for 8-bit lanes, 65,535 for 16-bit lanes), so
@@ -166,6 +166,8 @@ SIMD masks cannot introduce effects or traps from a skipped `and` operand.
 Side effects, traps and
 floating-point order are unchanged. This is a bounded optimization, not general
 auto-vectorization; parallel scans remain unimplemented. See the
+[list and view pipelines](../../language/09-iteration/06-pipelines.md#automatic-simd)
+that also use SIMD, and the
 [validation and measurements](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-counts.md).
 
 See the [tutorial](../../../tutorial/special-purpose/columnar-lists/index.md) and the

@@ -68,6 +68,8 @@ mod test_static_set_dict_bytes;
 #[path = "test_pipelines.rs"]
 mod test_pipelines;
 
+#[path = "test_automatic_simd.rs"]
+mod test_automatic_simd;
 #[path = "test_clist.rs"]
 mod test_clist;
 

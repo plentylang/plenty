@@ -1,8 +1,9 @@
 # Work with explicit SIMD lanes
 
-Prefer ordinary pipelines for repeated column scans: the
-[columnar-list lessons](../special-purpose/columnar-lists/index.md) show how
-Plenty can accelerate them automatically. Use `std.simd` when the algorithm
+Prefer ordinary pipelines for counts and wrapping sums over integers: Plenty
+can accelerate them automatically over
+[lists and views](../../design/language/09-iteration/06-pipelines.md#automatic-simd)
+and [columns](../special-purpose/columnar-lists/index.md). Use `std.simd` when the algorithm
 itself is clearer as a fixed set of lanes.
 
 This example compares four measurements with one threshold, then selects the
