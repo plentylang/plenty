@@ -53,38 +53,6 @@ impl RowField {
     }
 }
 
-#[cfg(test)]
-mod row_fields {
-    use super::*;
-
-    #[test]
-    fn only_one_layer_of_option_is_a_direct_field() {
-        for (ty, kind) in [
-            (Ty::Bool, FieldKind::Scalar),
-            (Ty::F32, FieldKind::Scalar),
-            (Ty::Str, FieldKind::Text),
-        ] {
-            assert_eq!(
-                RowField::classify(&ty),
-                Some(RowField {
-                    kind,
-                    optional: false
-                })
-            );
-            let optional = sum::option(ty);
-            assert_eq!(
-                RowField::classify(&optional),
-                Some(RowField {
-                    kind,
-                    optional: true
-                })
-            );
-            assert_eq!(RowField::classify(&sum::option(optional)), None);
-        }
-        assert_eq!(RowField::classify(&Ty::ByteStorage), None);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SqliteOp {
     Open,
@@ -264,5 +232,37 @@ impl SqliteOp {
 
     pub fn opcode(self) -> i64 {
         440 + self as i64
+    }
+}
+
+#[cfg(test)]
+mod row_fields {
+    use super::*;
+
+    #[test]
+    fn only_one_layer_of_option_is_a_direct_field() {
+        for (ty, kind) in [
+            (Ty::Bool, FieldKind::Scalar),
+            (Ty::F32, FieldKind::Scalar),
+            (Ty::Str, FieldKind::Text),
+        ] {
+            assert_eq!(
+                RowField::classify(&ty),
+                Some(RowField {
+                    kind,
+                    optional: false
+                })
+            );
+            let optional = sum::option(ty);
+            assert_eq!(
+                RowField::classify(&optional),
+                Some(RowField {
+                    kind,
+                    optional: true
+                })
+            );
+            assert_eq!(RowField::classify(&sum::option(optional)), None);
+        }
+        assert_eq!(RowField::classify(&Ty::ByteStorage), None);
     }
 }
