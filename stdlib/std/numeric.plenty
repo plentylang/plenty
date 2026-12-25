@@ -1,0 +1,631 @@
+# Core numerical types and accurate f64 array helpers.
+# Shared by std.numeric.{special, optimize, integrate, differentiate}.
+#
+# Shewchuk's adaptive floating-point expansion and compression follow Shewchuk (1997).
+# The exact half-even rounding pass adapts CPython Modules/mathmodule.c (math.fsum),
+# Copyright (C) Python Software Foundation, PSF-2.0; see
+# scripts/release/licenses/cpython-textwrap-LICENSE.txt.
+import std.math as math
+
+pub class Report:
+    pub x: list[f64]
+    pub fun: f64
+    pub iterations: i64
+    pub evaluations: i64
+
+pub enum NumericError:
+    Domain
+    NoBracket
+    NonFinite
+    Overflow
+    Unconverged(Report)
+    Allocation(AllocError)
+
+# Exact binary power-of-two scale factors (2^-512, 2^512, 2^-520, 2^520).
+const SCALE_DOWN: f64 = 7.458340731200207e-155
+const SCALE_UP: f64 = 1.3407807929942597e154
+const SCALE_D520: f64 = 2.913414348125081e-157
+const SCALE_U520: f64 = 3.432398830065305e156
+const DEKKER_SPLIT: f64 = 134217729.0
+
+def check_finite(x: f64) -> Result[(), NumericError]:
+    if not math.isfinite(x):
+        return Err(NumericError.NonFinite)
+    Ok(())
+
+def check_result_finite(x: f64) -> Result[f64, NumericError]:
+    if not math.isfinite(x):
+        return Err(NumericError.Overflow)
+    Ok(x)
+
+# Shewchuk's Compress (Theorem 23): restores strong non-overlapping invariant in place
+# so an IEEE 754 f64 expansion never exceeds 40 terms.
+def shewc_compress(partials: &mut array[f64, 64], count: i64) -> Result[i64, NumericError]:
+    if count <= 1:
+        return Ok(count)
+    mut bottom = unchecked:
+        count - 1
+    mut q = partials[bottom]
+    # Top-down FastTwoSum sweep.
+    mut i = unchecked:
+        count - 2
+    while i >= 0:
+        hi = q + partials[i]
+        if not math.isfinite(hi):
+            return Err(NumericError.Overflow)
+        lo = partials[i] - (hi - q)
+        if lo != 0.0:
+            partials[bottom] = hi
+            unchecked:
+                bottom -= 1
+            q = lo
+        else:
+            q = hi
+        unchecked:
+            i -= 1
+    partials[bottom] = q
+    # Bottom-up FastTwoSum sweep.
+    mut top = 0
+    mut j = unchecked:
+        bottom + 1
+    while j < count:
+        hi = partials[j] + q
+        if not math.isfinite(hi):
+            return Err(NumericError.Overflow)
+        lo = q - (hi - partials[j])
+        if lo != 0.0:
+            partials[top] = lo
+            unchecked:
+                top += 1
+        q = hi
+        unchecked:
+            j += 1
+    if q != 0.0:
+        partials[top] = q
+        unchecked:
+            top += 1
+    Ok(top)
+
+# Shewchuk's exact floating-point expansion accumulator on an inline buffer.
+# Compresses whenever length reaches 48 so valid finite inputs never overflow the 64-slot buffer.
+def shewc_add(partials: &mut array[f64, 64], count: i64, value: f64) -> Result[i64, NumericError]:
+    if value == 0.0:
+        return Ok(count)
+    mut cur_count = count
+    if cur_count >= 48:
+        cur_count = shewc_compress(partials, cur_count)?
+    mut x = value
+    mut out = 0
+    for j in range(cur_count):
+        mut y = partials[j]
+        if x.fabs() < y.fabs():
+            tmp = x
+            x = y
+            y = tmp
+        hi = x + y
+        if not math.isfinite(hi):
+            return Err(NumericError.Overflow)
+        lo = y - (hi - x)
+        if lo != 0.0:
+            partials[out] = lo
+            unchecked:
+                out += 1
+        x = hi
+    if x != 0.0:
+        if out >= 64:
+            return Err(NumericError.Overflow)
+        partials[out] = x
+        unchecked:
+            out += 1
+    Ok(out)
+
+# Exact half-even rounding of a non-overlapping Shewchuk expansion (CPython math.fsum).
+def shewc_round(partials: &array[f64, 64], count: i64) -> f64:
+    if count == 0:
+        return 0.0
+    mut n = count
+    unchecked:
+        n -= 1
+    mut hi = partials[n]
+    mut lo = 0.0
+    while n > 0:
+        x = hi
+        unchecked:
+            n -= 1
+        y = partials[n]
+        hi = x + y
+        yr = hi - x
+        lo = y - yr
+        if lo != 0.0:
+            break
+    if n > 0:
+        nm1 = unchecked:
+            n - 1
+        if (lo < 0.0 and partials[nm1] < 0.0) or (lo > 0.0 and partials[nm1] > 0.0):
+            y = lo * 2.0
+            x = hi + y
+            yr = x - hi
+            if y == yr:
+                hi = x
+    hi
+
+# Combine a high tier (scaled by 2^-512) and low tier (unscaled) without underflow or overflow.
+def merge_two_tiers(
+    high: &mut array[f64, 64],
+    high_count: i64,
+    low: &mut array[f64, 64],
+    low_count: i64,
+) -> Result[f64, NumericError]:
+    mut hc = shewc_compress(high, high_count)?
+    mut lc = shewc_compress(low, low_count)?
+    if hc == 0:
+        return Ok(shewc_round(low, lc))
+    # Move any high partials that fit comfortably unscaled down into low; keep large ones in high.
+    mut rem_high = array[f64, 64].filled(0.0)
+    mut rhc = 0
+    for i in range(hc):
+        p = high[i]
+        if p.fabs() < 1e140:
+            lc = shewc_add(low, lc, p * SCALE_UP)?
+        else:
+            rhc = shewc_add(&mut rem_high, rhc, p)?
+    if rhc == 0:
+        return Ok(shewc_round(low, lc))
+    # Remaining high terms have magnitude >= 2^512 * 1e140 ~ 1e294, so scaling low by 2^-512
+    # loses nothing above the 53-bit rounding threshold; preserve a sticky sign bit if any low
+    # term underflows to 0.0 and no strictly larger tiny scaled term already dominates it.
+    lc = shewc_compress(low, lc)?
+    mut underflow_sign = 0.0
+    mut has_tiny_scaled = False
+    for i in range(lc):
+        lv = low[i]
+        if lv != 0.0:
+            scaled_low = lv * SCALE_DOWN
+            if scaled_low != 0.0:
+                rhc = shewc_add(&mut rem_high, rhc, scaled_low)?
+                if scaled_low.fabs() < 1e-290:
+                    has_tiny_scaled = True
+            else:
+                underflow_sign = lv
+    if underflow_sign != 0.0 and not has_tiny_scaled:
+        rhc = shewc_add(&mut rem_high, rhc, 1e-300 if underflow_sign > 0.0 else -1e-300)?
+    check_result_finite(shewc_round(&rem_high, rhc) * SCALE_UP)
+
+def fsum_unscaled(values: &[f64]) -> Result[f64, NumericError]:
+    mut partials = array[f64, 64].filled(0.0)
+    mut count = 0
+    for value in values:
+        count = shewc_add(&mut partials, count, *value)?
+    Ok(shewc_round(&partials, count))
+
+def fsum_two_tier(values: &[f64]) -> Result[f64, NumericError]:
+    mut high = array[f64, 64].filled(0.0)
+    mut hc = 0
+    mut low = array[f64, 64].filled(0.0)
+    mut lc = 0
+    for value in values:
+        v = *value
+        if v.fabs() >= 1e150:
+            hc = shewc_add(&mut high, hc, v * SCALE_DOWN)?
+        else:
+            lc = shewc_add(&mut low, lc, v)?
+    merge_two_tiers(&mut high, hc, &mut low, lc)
+
+pub def fsum(values: &[f64]) -> Result[f64, NumericError]:
+    for value in values:
+        check_finite(*value)?
+    match fsum_unscaled(values):
+        case Ok(total):
+            Ok(total)
+        case Err(NumericError.Overflow):
+            fsum_two_tier(values)
+        case Err(error):
+            Err(error)
+
+def interpolate_endpoint(start: f64, stop: f64, index: i64, last: i64) -> f64:
+    if index == 0:
+        return start
+    if index == last:
+        return stop
+    t = f64(index) / f64(last)
+    if (start < 0.0) == (stop < 0.0):
+        return start + (stop - start) * t
+    start * (1.0 - t) + stop * t
+
+pub def linspace(start: f64, stop: f64, n: Positive[i64]) -> Result[list[f64], NumericError]:
+    check_finite(start)?
+    check_finite(stop)?
+    count = n.get()
+    mut out = match list[f64].with_capacity(count):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    if count == 1:
+        match out.append(start):
+            case Ok(_):
+                return Ok(out)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    last = unchecked:
+        count - 1
+    for i in range(count):
+        point = interpolate_endpoint(start, stop, i, last)
+        if not math.isfinite(point):
+            return Err(NumericError.Overflow)
+        match out.append(point):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def logspace(start: f64, stop: f64, n: Positive[i64], base: f64 = 10.0) -> Result[list[f64], NumericError]:
+    check_finite(start)?
+    check_finite(stop)?
+    check_finite(base)?
+    if base <= 0.0:
+        return Err(NumericError.Domain)
+    count = n.get()
+    mut out = match list[f64].with_capacity(count):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    if count == 1:
+        val = check_result_finite(base.pow(start))?
+        match out.append(val):
+            case Ok(_):
+                return Ok(out)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    last = unchecked:
+        count - 1
+    for i in range(count):
+        exponent = interpolate_endpoint(start, stop, i, last)
+        val = check_result_finite(base.pow(exponent))?
+        match out.append(val):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def cumsum(values: &[f64]) -> Result[list[f64], NumericError]:
+    for value in values:
+        check_finite(*value)?
+    n = len(values)
+    mut out = match list[f64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    if n == 0:
+        return Ok(out)
+    mut high = array[f64, 64].filled(0.0)
+    mut hc = 0
+    mut low = array[f64, 64].filled(0.0)
+    mut lc = 0
+    mut two_tier = False
+    for i in range(n):
+        v = values[i]
+        if not two_tier:
+            match shewc_add(&mut low, lc, v):
+                case Ok(next_lc):
+                    lc = next_lc
+                    prefix = shewc_round(&low, lc)
+                    match out.append(prefix):
+                        case Ok(_):
+                            pass
+                        case Err(error):
+                            return Err(NumericError.Allocation(error))
+                case Err(NumericError.Overflow):
+                    two_tier = True
+                    high = array[f64, 64].filled(0.0)
+                    hc = 0
+                    low = array[f64, 64].filled(0.0)
+                    lc = 0
+                    stop_k = unchecked:
+                        i + 1
+                    for k in range(stop_k):
+                        vk = values[k]
+                        if vk.fabs() >= 1e150:
+                            hc = shewc_add(&mut high, hc, vk * SCALE_DOWN)?
+                        else:
+                            lc = shewc_add(&mut low, lc, vk)?
+                    mut h_copy = high
+                    mut l_copy = low
+                    prefix = merge_two_tiers(&mut h_copy, hc, &mut l_copy, lc)?
+                    match out.append(prefix):
+                        case Ok(_):
+                            pass
+                        case Err(error):
+                            return Err(NumericError.Allocation(error))
+                case Err(error):
+                    return Err(error)
+        else:
+            if v.fabs() >= 1e150:
+                hc = shewc_add(&mut high, hc, v * SCALE_DOWN)?
+            else:
+                lc = shewc_add(&mut low, lc, v)?
+            mut h_copy = high
+            mut l_copy = low
+            prefix = merge_two_tiers(&mut h_copy, hc, &mut l_copy, lc)?
+            match out.append(prefix):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def diff(values: &[f64]) -> Result[list[f64], NumericError]:
+    for value in values:
+        check_finite(*value)?
+    n = len(values)
+    if n <= 1:
+        match list[f64].with_capacity(0):
+            case Ok(empty):
+                return Ok(empty)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    out_len = unchecked:
+        n - 1
+    mut out = match list[f64].with_capacity(out_len):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for i in range(out_len):
+        delta = check_result_finite(values[i + 1] - values[i])?
+        match out.append(delta):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+# Veltkamp-Dekker exact product split: x * y = hi + lo (no FMA required).
+# Caller scales inputs into [1e-140, 1e152] so neither DEKKER_SPLIT*x nor x_hi*y_hi overflows.
+def two_prod(x: f64, y: f64) -> (f64, f64):
+    p = x * y
+    cx = DEKKER_SPLIT * x
+    x_hi = cx - (cx - x)
+    x_lo = x - x_hi
+    cy = DEKKER_SPLIT * y
+    y_hi = cy - (cy - y)
+    y_lo = y - y_hi
+    err = ((x_hi * y_hi - p) + x_hi * y_lo + x_lo * y_hi) + x_lo * y_lo
+    (p, err)
+
+# Add (hi, lo) into a Shewchuk accumulator; if an individual tier overflows,
+# spill scaled terms into the next-higher 2^520 tier.
+def tier_add(
+    tier: &mut array[f64, 64],
+    count: i64,
+    hi: f64,
+    lo: f64,
+) -> Result[i64, NumericError]:
+    mut c = shewc_add(tier, count, hi)?
+    if lo != 0.0:
+        c = shewc_add(tier, c, lo)?
+    Ok(c)
+
+# Accurate per-term magnitude-tiered dot product.
+# Each term scales a[i] and b[i] independently by exact powers of two (2^-520, 1, 2^520)
+# so mixed huge/tiny terms never underflow and Veltkamp splitting never overflows.
+pub def dot(a: &[f64], b: &[f64]) -> Result[f64, NumericError]:
+    n = len(a)
+    if n != len(b):
+        return Err(NumericError.Domain)
+    for i in range(n):
+        check_finite(a[i])?
+        check_finite(b[i])?
+    if n == 0:
+        return Ok(0.0)
+    # 5 exact power-of-two tiers:
+    # t_p2: * 2^1040, t_p1: * 2^520, t_0: * 1, t_m1: * 2^-520, t_m2: * 2^-1040.
+    mut t_p2 = array[f64, 64].filled(0.0)
+    mut c_p2 = 0
+    mut t_p1 = array[f64, 64].filled(0.0)
+    mut c_p1 = 0
+    mut t_0 = array[f64, 64].filled(0.0)
+    mut c_0 = 0
+    mut t_m1 = array[f64, 64].filled(0.0)
+    mut c_m1 = 0
+    mut t_m2 = array[f64, 64].filled(0.0)
+    mut c_m2 = 0
+    for i in range(n):
+        va = a[i]
+        vb = b[i]
+        if va == 0.0 or vb == 0.0:
+            continue
+        aa = va.fabs()
+        ab = vb.fabs()
+        mut exp = 0
+        mut xa = va
+        mut xb = vb
+        if aa > 1e140:
+            xa = va * SCALE_D520
+            unchecked:
+                exp += 1
+        elif aa < 1e-140:
+            xa = va * SCALE_U520
+            unchecked:
+                exp -= 1
+        if ab > 1e140:
+            xb = vb * SCALE_D520
+            unchecked:
+                exp += 1
+        elif ab < 1e-140:
+            xb = vb * SCALE_U520
+            unchecked:
+                exp -= 1
+        (p_hi, p_lo) = two_prod(xa, xb)
+        if exp == 2:
+            c_p2 = tier_add(&mut t_p2, c_p2, p_hi, p_lo)?
+        elif exp == 1:
+            match tier_add(&mut t_p1, c_p1, p_hi, p_lo):
+                case Ok(nc):
+                    c_p1 = nc
+                case Err(NumericError.Overflow):
+                    c_p2 = tier_add(&mut t_p2, c_p2, p_hi * SCALE_D520, p_lo * SCALE_D520)?
+                case Err(e):
+                    return Err(e)
+        elif exp == 0:
+            match tier_add(&mut t_0, c_0, p_hi, p_lo):
+                case Ok(nc):
+                    c_0 = nc
+                case Err(NumericError.Overflow):
+                    c_p1 = tier_add(&mut t_p1, c_p1, p_hi * SCALE_D520, p_lo * SCALE_D520)?
+                case Err(e):
+                    return Err(e)
+        elif exp == -1:
+            match tier_add(&mut t_m1, c_m1, p_hi, p_lo):
+                case Ok(nc):
+                    c_m1 = nc
+                case Err(NumericError.Overflow):
+                    c_0 = tier_add(&mut t_0, c_0, p_hi * SCALE_D520, p_lo * SCALE_D520)?
+                case Err(e):
+                    return Err(e)
+        else:
+            match tier_add(&mut t_m2, c_m2, p_hi, p_lo):
+                case Ok(nc):
+                    c_m2 = nc
+                case Err(NumericError.Overflow):
+                    c_m1 = tier_add(&mut t_m1, c_m1, p_hi * SCALE_D520, p_lo * SCALE_D520)?
+                case Err(e):
+                    return Err(e)
+    # Compress every tier so cancelling huge terms disappear cleanly.
+    c_p2 = shewc_compress(&mut t_p2, c_p2)?
+    c_p1 = shewc_compress(&mut t_p1, c_p1)?
+    c_0 = shewc_compress(&mut t_0, c_0)?
+    c_m1 = shewc_compress(&mut t_m1, c_m1)?
+    c_m2 = shewc_compress(&mut t_m2, c_m2)?
+    # Cascade down from t_p2 -> t_p1 -> t_0 when partials fit without overflow.
+    mut rem_p2 = array[f64, 64].filled(0.0)
+    mut cr_p2 = 0
+    for i in range(c_p2):
+        p = t_p2[i]
+        if p.fabs() < 1e140:
+            c_p1 = shewc_add(&mut t_p1, c_p1, p * SCALE_U520)?
+        else:
+            cr_p2 = shewc_add(&mut rem_p2, cr_p2, p)?
+    c_p1 = shewc_compress(&mut t_p1, c_p1)?
+    mut rem_p1 = array[f64, 64].filled(0.0)
+    mut cr_p1 = 0
+    for i in range(c_p1):
+        p = t_p1[i]
+        if p.fabs() < 1e140:
+            c_0 = shewc_add(&mut t_0, c_0, p * SCALE_U520)?
+        else:
+            cr_p1 = shewc_add(&mut rem_p1, cr_p1, p)?
+    c_0 = shewc_compress(&mut t_0, c_0)?
+    # If rem_p2 is non-empty, fold rem_p1 into rem_p2 (clearing rem_p1 so it is never
+    # double-counted or left stale after cancellation) and cascade residuals down.
+    if cr_p2 > 0:
+        for i in range(cr_p1):
+            s = rem_p1[i] * SCALE_D520
+            if s != 0.0:
+                cr_p2 = shewc_add(&mut rem_p2, cr_p2, s)?
+        rem_p1 = array[f64, 64].filled(0.0)
+        cr_p1 = 0
+        cr_p2 = shewc_compress(&mut rem_p2, cr_p2)?
+        mut rem_p2_final = array[f64, 64].filled(0.0)
+        mut cr_p2_final = 0
+        for i in range(cr_p2):
+            p = rem_p2[i]
+            if p.fabs() < 1e140:
+                cr_p1 = shewc_add(&mut rem_p1, cr_p1, p * SCALE_U520)?
+            else:
+                cr_p2_final = shewc_add(&mut rem_p2_final, cr_p2_final, p)?
+        if cr_p2_final > 0:
+            return Err(NumericError.Overflow)
+        if cr_p1 > 0:
+            cr_p1 = shewc_compress(&mut rem_p1, cr_p1)?
+            mut rem_p1_next = array[f64, 64].filled(0.0)
+            mut cr_p1_next = 0
+            for i in range(cr_p1):
+                p = rem_p1[i]
+                if p.fabs() < 1e140:
+                    c_0 = shewc_add(&mut t_0, c_0, p * SCALE_U520)?
+                else:
+                    cr_p1_next = shewc_add(&mut rem_p1_next, cr_p1_next, p)?
+            rem_p1 = rem_p1_next
+            cr_p1 = cr_p1_next
+            c_0 = shewc_compress(&mut t_0, c_0)?
+    # If rem_p1 is non-empty, fold t_0 into rem_p1 scaled by 2^-520 and scale up.
+    if cr_p1 > 0:
+        mut underflow_sign = 0.0
+        mut has_tiny_scaled = False
+        for i in range(c_0):
+            tv = t_0[i]
+            if tv != 0.0:
+                s = tv * SCALE_D520
+                if s != 0.0:
+                    cr_p1 = shewc_add(&mut rem_p1, cr_p1, s)?
+                    if s.fabs() < 1e-290:
+                        has_tiny_scaled = True
+                else:
+                    underflow_sign = tv
+        if underflow_sign != 0.0 and not has_tiny_scaled:
+            cr_p1 = shewc_add(&mut rem_p1, cr_p1, 1e-300 if underflow_sign > 0.0 else -1e-300)?
+        return check_result_finite(shewc_round(&rem_p1, cr_p1) * SCALE_U520)
+    # Fold t_m2 into t_m1 unconditionally before merging into t_0 so tiny t_m2 terms
+    # are never dropped when c_0 > 0 (e.g. [1e-140, 9.9e-141]).
+    if c_m2 > 0:
+        mut m2_rem = array[f64, 64].filled(0.0)
+        mut cm2_rem = 0
+        for i in range(c_m2):
+            s = t_m2[i] * SCALE_D520
+            if s != 0.0:
+                c_m1 = shewc_add(&mut t_m1, c_m1, s)?
+            else:
+                cm2_rem = shewc_add(&mut m2_rem, cm2_rem, t_m2[i])?
+        c_m1 = shewc_compress(&mut t_m1, c_m1)?
+        t_m2 = m2_rem
+        c_m2 = cm2_rem
+    if c_0 > 0:
+        for i in range(c_m1):
+            s = t_m1[i] * SCALE_D520
+            if s != 0.0:
+                c_0 = shewc_add(&mut t_0, c_0, s)?
+        return check_result_finite(shewc_round(&t_0, c_0))
+    if c_m1 > 0:
+        return Ok(shewc_round(&t_m1, c_m1) * SCALE_D520)
+    if c_m2 > 0:
+        return Ok((shewc_round(&t_m2, c_m2) * SCALE_D520) * SCALE_D520)
+    Ok(0.0)
+
+# Scaled Euclidean 2-norm with Shewchuk summation of normalized squares.
+pub def norm(values: &[f64]) -> Result[f64, NumericError]:
+    mut scale = 0.0
+    for value in values:
+        v = *value
+        check_finite(v)?
+        scale = math.max(scale, v.fabs())
+    if scale == 0.0:
+        return Ok(0.0)
+    mut partials = array[f64, 64].filled(0.0)
+    mut count = 0
+    for value in values:
+        q = *value / scale
+        (p_hi, p_lo) = two_prod(q, q)
+        count = shewc_add(&mut partials, count, p_hi)?
+        if p_lo != 0.0:
+            count = shewc_add(&mut partials, count, p_lo)?
+    sum_sq = shewc_round(&partials, count)
+    check_result_finite(scale * sum_sq.sqrt())
+
+# Horner's method with highest-degree coefficient first (c[0]*x^(n-1) + ... + c[n-1]).
+pub def polyval(coefficients: &[f64], x: f64) -> Result[f64, NumericError]:
+    check_finite(x)?
+    for c in coefficients:
+        check_finite(*c)?
+    if len(coefficients) == 0:
+        return Ok(0.0)
+    mut acc = coefficients[0]
+    for i in range(1, len(coefficients)):
+        acc = acc * x + coefficients[i]
+        if not math.isfinite(acc):
+            return Err(NumericError.Overflow)
+    Ok(acc)

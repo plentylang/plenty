@@ -1,0 +1,677 @@
+# Adaptive Gauss-Kronrod quadrature (Netlib QUADPACK dqk21/dqags/dqagi/dqelg,
+# Piessens et al. 1983, public domain), plus composite trapezoid and Simpson
+# rules over samples (Cartwright 2017 for non-uniform intervals).
+import std.math as math
+from std.numeric import NumericError, Report, fsum
+
+const F64_EPS: f64 = 2.220446049250313e-16
+const F64_MIN_POS: f64 = 2.2250738585072014e-308
+const F64_MAX_VAL: f64 = 1.7976931348623157e308
+
+@copy
+pub class Integral:
+    pub value: f64
+    pub error: f64
+    pub subintervals: i64
+    pub evaluations: i64
+
+# Transformation mode for finite and infinite integration limits.
+@copy
+enum BoundMode:
+    Finite
+    UpperInf
+    LowerInf
+    BothInf
+
+def eval_transformed[E, F: Callable[[f64], Result[f64, E]]](
+    f: &F,
+    t: f64,
+    mode: BoundMode,
+    bound: f64,
+) -> Result[(f64, i64), NumericError | E]:
+    match mode:
+        case BoundMode.Finite:
+            y = f(t)?
+            if not math.isfinite(y):
+                return Err(NumericError.NonFinite)
+            Ok((y, 1))
+        case BoundMode.UpperInf:
+            # x = bound + (1 - t) / t, dx = -dt / t^2 for t in (0, 1].
+            x = bound + (1.0 - t) / t
+            if not math.isfinite(x):
+                return Err(NumericError.Overflow)
+            y = f(x)?
+            if not math.isfinite(y):
+                return Err(NumericError.NonFinite)
+            if y == 0.0:
+                return Ok((0.0, 1))
+            val = (y / t) / t
+            if not math.isfinite(val):
+                return Err(NumericError.Overflow)
+            Ok((val, 1))
+        case BoundMode.LowerInf:
+            # x = bound - (1 - t) / t, dx = dt / t^2 for t in (0, 1].
+            x = bound - (1.0 - t) / t
+            if not math.isfinite(x):
+                return Err(NumericError.Overflow)
+            y = f(x)?
+            if not math.isfinite(y):
+                return Err(NumericError.NonFinite)
+            if y == 0.0:
+                return Ok((0.0, 1))
+            val = (y / t) / t
+            if not math.isfinite(val):
+                return Err(NumericError.Overflow)
+            Ok((val, 1))
+        case BoundMode.BothInf:
+            # x = (1 - t) / t; integrate f(x) + f(-x) over t in (0, 1].
+            x = (1.0 - t) / t
+            if not math.isfinite(x):
+                return Err(NumericError.Overflow)
+            y1 = f(x)?
+            if not math.isfinite(y1):
+                return Err(NumericError.NonFinite)
+            y2 = f(-x)?
+            if not math.isfinite(y2):
+                return Err(NumericError.NonFinite)
+            ysum = y1 + y2
+            if not math.isfinite(ysum):
+                return Err(NumericError.Overflow)
+            if ysum == 0.0:
+                return Ok((0.0, 2))
+            val = (ysum / t) / t
+            if not math.isfinite(val):
+                return Err(NumericError.Overflow)
+            Ok((val, 2))
+
+# 21-point Gauss-Kronrod rule (QUADPACK dqk21) on [lo, hi].
+# Returns (result, abserr, resabs, resasc, eval_count).
+def gk21[E, F: Callable[[f64], Result[f64, E]]](
+    f: &F,
+    lo: f64,
+    hi: f64,
+    mode: BoundMode,
+    bound: f64,
+) -> Result[(f64, f64, f64, f64, i64), NumericError | E]:
+    xgk: array[f64, 10] = [
+        0.995657163025808080735527280689003,
+        0.973906528517171720077964012084452,
+        0.930157491355708226001207180059508,
+        0.865063366688984510732096688423493,
+        0.780817726586416897063717578345042,
+        0.679409568299024406234327365114874,
+        0.562757134668604683339000099272694,
+        0.433395394129247190799265943165784,
+        0.294392862701460198131126603103866,
+        0.148874338981631210884826001129720,
+    ]
+    wg: array[f64, 5] = [
+        0.066671344308688137593568809893332,
+        0.149451349150580593145776339657697,
+        0.219086362515982043995534934228163,
+        0.269266719309996355091226921569469,
+        0.295524224714752870173892994651338,
+    ]
+    wgk: array[f64, 11] = [
+        0.011694638867371874278064396062192,
+        0.032558162307964727478818972459390,
+        0.054755896574351996031381300244580,
+        0.075039674810919952767043140916190,
+        0.093125454583697605535065465083366,
+        0.109387158802297641899210590325805,
+        0.123491976262065851077958109831074,
+        0.134709217311473325928054001771707,
+        0.142775938577060080797094273138717,
+        0.147739104901338491374841515972068,
+        0.149445554002916905664936468389821,
+    ]
+    center = 0.5 * lo + 0.5 * hi
+    half_len = 0.5 * hi - 0.5 * lo
+    dhlgth = half_len.fabs()
+    (fc, c_evals) = eval_transformed(f, center, mode, bound)?
+    mut evals = c_evals
+    mut resg = 0.0
+    mut resk = wgk[10] * fc
+    mut resabs = resk.fabs()
+    mut fv1 = array[f64, 10].filled(0.0)
+    mut fv2 = array[f64, 10].filled(0.0)
+    for j in range(5):
+        jtw = unchecked:
+            j * 2 + 1
+        absc = half_len * xgk[jtw]
+        (fval1, e1) = eval_transformed(f, center - absc, mode, bound)?
+        (fval2, e2) = eval_transformed(f, center + absc, mode, bound)?
+        unchecked:
+            evals += e1 + e2
+        fv1[jtw] = fval1
+        fv2[jtw] = fval2
+        fsum_j = fval1 + fval2
+        resg += wg[j] * fsum_j
+        resk += wgk[jtw] * fsum_j
+        resabs += wgk[jtw] * (fval1.fabs() + fval2.fabs())
+    for j in range(5):
+        jtwm1 = unchecked:
+            j * 2
+        absc = half_len * xgk[jtwm1]
+        (fval1, e1) = eval_transformed(f, center - absc, mode, bound)?
+        (fval2, e2) = eval_transformed(f, center + absc, mode, bound)?
+        unchecked:
+            evals += e1 + e2
+        fv1[jtwm1] = fval1
+        fv2[jtwm1] = fval2
+        fsum_j = fval1 + fval2
+        resk += wgk[jtwm1] * fsum_j
+        resabs += wgk[jtwm1] * (fval1.fabs() + fval2.fabs())
+    reskh = resk * 0.5
+    mut resasc = wgk[10] * (fc - reskh).fabs()
+    for j in range(10):
+        resasc += wgk[j] * ((fv1[j] - reskh).fabs() + (fv2[j] - reskh).fabs())
+    result = resk * half_len
+    if not math.isfinite(result):
+        return Err(NumericError.Overflow)
+    resabs_scaled = resabs * dhlgth
+    resasc_scaled = resasc * dhlgth
+    if not math.isfinite(resabs_scaled) or not math.isfinite(resasc_scaled):
+        return Err(NumericError.Overflow)
+    mut abserr = ((resk - resg) * half_len).fabs()
+    if not math.isfinite(abserr):
+        return Err(NumericError.Overflow)
+    if resasc_scaled != 0.0 and abserr != 0.0:
+        ratio = 200.0 * (abserr / resasc_scaled)
+        scaled_err = resasc_scaled * math.min(1.0, ratio.pow(1.5))
+        abserr = scaled_err
+    if resabs_scaled > F64_MIN_POS / (50.0 * F64_EPS):
+        abserr = math.max(50.0 * F64_EPS * resabs_scaled, abserr)
+    Ok((result, abserr, resabs_scaled, resasc_scaled, evals))
+
+# Wynn's epsilon algorithm (QUADPACK dqelg) over an inline 52-entry table.
+# Precondition: 0 <= n <= 49 (so n + 2 <= 51 stays inside array[f64, 52]).
+def wynn_epsilon(
+    epstab: &mut array[f64, 52],
+    res3la: &mut array[f64, 3],
+    n: i64,
+    nres: i64,
+) -> (f64, f64, i64, i64):
+    mut cur_n = n
+    mut cur_nres = nres
+    mut abserr = F64_MAX_VAL
+    mut result = epstab[cur_n]
+    if cur_n < 2:
+        return (result, abserr, cur_n, cur_nres)
+    orig_top = epstab[cur_n]
+    unchecked:
+        epstab[cur_n + 2] = orig_top
+    newelm = unchecked:
+        cur_n // 2
+    epstab[cur_n] = F64_MAX_VAL
+    num = cur_n
+    mut k1 = cur_n
+    newelm_stop = unchecked:
+        newelm + 1
+    mut converged_early = False
+    for i in range(1, newelm_stop):
+        k2 = unchecked:
+            k1 - 1
+        k3 = unchecked:
+            k1 - 2
+        kp2 = unchecked:
+            k1 + 2
+        res = epstab[kp2]
+        e0 = epstab[k3]
+        e1 = epstab[k2]
+        e2 = res
+        e1abs = e1.fabs()
+        delta2 = e2 - e1
+        err2 = delta2.fabs()
+        tol2 = math.max(e2.fabs(), e1abs) * F64_EPS
+        delta3 = e1 - e0
+        err3 = delta3.fabs()
+        tol3 = math.max(e1abs, e0.fabs()) * F64_EPS
+        if err2 <= tol2 and err3 <= tol3:
+            result = res
+            abserr = math.max(err2 + err3, 5.0 * F64_EPS * result.fabs())
+            cur_n = unchecked:
+                i + i - 2
+            converged_early = True
+            break
+        e3 = epstab[k1]
+        epstab[k1] = e1
+        delta1 = e1 - e3
+        err1 = delta1.fabs()
+        tol1 = math.max(e1abs, e3.fabs()) * F64_EPS
+        if err1 <= tol1 or err2 <= tol2 or err3 <= tol3:
+            cur_n = unchecked:
+                i + i - 2
+            break
+        ss = 1.0 / delta1 + 1.0 / delta2 - 1.0 / delta3
+        epsinf = (ss * e1).fabs()
+        if not math.isfinite(epsinf) or epsinf <= 1e-4:
+            cur_n = unchecked:
+                i + i - 2
+            break
+        res_next = e1 + 1.0 / ss
+        epstab[k1] = res_next
+        unchecked:
+            k1 -= 2
+        error = err2 + (res_next - e2).fabs() + err3
+        if error <= abserr:
+            abserr = error
+            result = res_next
+    if cur_n >= 49:
+        cur_n = 48
+    is_even = unchecked:
+        (num // 2) * 2 == num
+    ib_start = 0 if is_even else 1
+    ie = unchecked:
+        newelm + 1
+    mut ib = ib_start
+    for _ in range(ie):
+        ib2 = unchecked:
+            ib + 2
+        epstab[ib] = epstab[ib2]
+        ib = ib2
+    if num != cur_n:
+        mut indx = unchecked:
+            num - cur_n
+        copy_stop = unchecked:
+            cur_n + 1
+        for i in range(copy_stop):
+            epstab[i] = epstab[indx]
+            unchecked:
+                indx += 1
+    if converged_early:
+        return (result, abserr, cur_n, cur_nres)
+    unchecked:
+        cur_nres += 1
+    if cur_nres < 4:
+        r_idx = unchecked:
+            cur_nres - 1
+        res3la[r_idx] = result
+        abserr = F64_MAX_VAL
+    else:
+        abserr = (result - res3la[2]).fabs() + (result - res3la[1]).fabs() + (result - res3la[0]).fabs()
+        res3la[0] = res3la[1]
+        res3la[1] = res3la[2]
+        res3la[2] = result
+    abserr = math.max(abserr, 5.0 * F64_EPS * result.fabs())
+    (result, abserr, cur_n, cur_nres)
+
+def alloc_list(cap: i64) -> Result[list[f64], NumericError]:
+    match list[f64].with_capacity(cap):
+        case Ok(xs):
+            Ok(xs)
+        case Err(error):
+            Err(NumericError.Allocation(error))
+
+def append_f64(xs: &mut list[f64], value: f64) -> Result[(), NumericError]:
+    match xs.append(value):
+        case Ok(_):
+            Ok(())
+        case Err(error):
+            Err(NumericError.Allocation(error))
+
+def sum_errors(elist: &[f64]) -> f64:
+    mut total = 0.0
+    for e in elist:
+        total += *e
+    total
+
+# Adaptive Gauss-Kronrod quadrature over finite or infinite intervals.
+pub def quad[E, F: Callable[[f64], Result[f64, E]]](
+    f: &F,
+    a: f64,
+    b: f64,
+    atol: f64 = 1.49e-8,
+    rtol: f64 = 1.49e-8,
+    max_subintervals: Positive[i64] = 50,
+) -> Result[Integral, NumericError | E]:
+    if math.isnan(a) or math.isnan(b) or not math.isfinite(atol) or not math.isfinite(rtol):
+        return Err(NumericError.NonFinite)
+    if atol < 0.0 or rtol < 0.0 or (atol == 0.0 and rtol == 0.0):
+        return Err(NumericError.Domain)
+    if a == b:
+        if math.isinf(a):
+            return Err(NumericError.Domain)
+        return Ok(Integral(0.0, 0.0, 0, 0))
+    sign = 1.0 if a < b else -1.0
+    lo_raw = a if a < b else b
+    hi_raw = b if a < b else a
+    mut mode = BoundMode.Finite
+    mut bound = 0.0
+    mut t_lo = lo_raw
+    mut t_hi = hi_raw
+    if lo_raw == -f64.INF and hi_raw == f64.INF:
+        mode = BoundMode.BothInf
+        bound = 0.0
+        t_lo = 0.0
+        t_hi = 1.0
+    elif hi_raw == f64.INF:
+        mode = BoundMode.UpperInf
+        bound = lo_raw
+        t_lo = 0.0
+        t_hi = 1.0
+    elif lo_raw == -f64.INF:
+        mode = BoundMode.LowerInf
+        bound = hi_raw
+        t_lo = 0.0
+        t_hi = 1.0
+    limit = max_subintervals.get()
+    # Pre-allocate all workspace lists once before iterating.
+    mut alist = alloc_list(limit)?
+    mut blist = alloc_list(limit)?
+    mut rlist = alloc_list(limit)?
+    mut elist = alloc_list(limit)?
+    (r0, e0, _resabs0, _resasc0, ev0) = gk21(f, t_lo, t_hi, mode, bound)?
+    mut evals = ev0
+    errbnd0 = math.max(atol, rtol * r0.fabs())
+    if e0 <= errbnd0:
+        return Ok(Integral(sign * r0, e0, 1, evals))
+    if limit == 1:
+        empty: list[f64] = match list[f64].with_capacity(0):
+            case Ok(xs):
+                xs
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        return Err(NumericError.Unconverged(Report(empty, sign * r0, 1, evals)))
+    append_f64(&mut alist, t_lo)?
+    append_f64(&mut blist, t_hi)?
+    append_f64(&mut rlist, r0)?
+    append_f64(&mut elist, e0)?
+    mut area = r0
+    mut errsum = e0
+    mut abserr = e0
+    mut best_val = r0
+    mut best_err = F64_MAX_VAL
+    mut subintervals = 1
+    # Wynn epsilon acceleration state (inline arrays, zero heap allocation).
+    mut epstab = array[f64, 52].filled(0.0)
+    mut res3la = array[f64, 3].filled(0.0)
+    epstab[0] = r0
+    mut numrl2 = 0
+    mut nres = 0
+    mut ertest = errbnd0
+    mut extrap = False
+    mut small = (0.5 * t_hi - 0.5 * t_lo).fabs() * 0.75
+    while subintervals < limit:
+        # Pick subinterval with largest error; during extrapolation finish intervals wider than small first.
+        mut max_idx = -1
+        mut max_err = -1.0
+        if extrap:
+            for i in range(subintervals):
+                if (0.5 * blist[i] - 0.5 * alist[i]).fabs() > 0.5 * small and elist[i] > max_err:
+                    max_err = elist[i]
+                    max_idx = i
+        if max_idx < 0:
+            for i in range(subintervals):
+                if elist[i] > max_err:
+                    max_err = elist[i]
+                    max_idx = i
+        a1 = alist[max_idx]
+        b2 = blist[max_idx]
+        b1 = 0.5 * a1 + 0.5 * b2
+        if b1 == a1 or b1 == b2:
+            break
+        half_w = (0.5 * b2 - 0.5 * a1).fabs()
+        if not extrap and half_w <= 0.5 * small:
+            extrap = True
+        (area1, error1, _ra1, _rs1, ev1) = gk21(f, a1, b1, mode, bound)?
+        (area2, error2, _ra2, _rs2, ev2) = gk21(f, b1, b2, mode, bound)?
+        unchecked:
+            evals += ev1 + ev2
+        alist[max_idx] = a1
+        blist[max_idx] = b1
+        rlist[max_idx] = area1
+        elist[max_idx] = error1
+        append_f64(&mut alist, b1)?
+        append_f64(&mut blist, b2)?
+        append_f64(&mut rlist, area2)?
+        append_f64(&mut elist, error2)?
+        unchecked:
+            subintervals += 1
+        # Recompute total error and area directly to prevent incremental roundoff drift.
+        errsum = sum_errors(&elist)
+        area = fsum(&rlist)?
+        errbnd = math.max(atol, rtol * area.fabs())
+        if errsum <= errbnd:
+            return Ok(Integral(sign * area, errsum, subintervals, evals))
+        # Trigger Wynn epsilon extrapolation once all intervals wider than small meet ertest.
+        if extrap and numrl2 < 49:
+            mut rem_large = 0.0
+            for i in range(subintervals):
+                if (0.5 * blist[i] - 0.5 * alist[i]).fabs() > 0.5 * small:
+                    rem_large += elist[i]
+            if rem_large <= ertest:
+                unchecked:
+                    numrl2 += 1
+                epstab[numrl2] = area
+                (reseps, abseps, next_n, next_nres) = wynn_epsilon(&mut epstab, &mut res3la, numrl2, nres)
+                numrl2 = next_n
+                nres = next_nres
+                if abseps < best_err:
+                    best_val = reseps
+                    best_err = abseps
+                    ertest = math.max(atol, rtol * best_val.fabs())
+                    if best_err <= ertest:
+                        return Ok(Integral(sign * best_val, best_err, subintervals, evals))
+                small *= 0.5
+                extrap = False
+        best_val = area if best_err == F64_MAX_VAL else best_val
+        abserr = errsum
+    final_val = best_val if best_err < abserr else area
+    final_err = best_err if best_err < abserr else abserr
+    final_bnd = math.max(atol, rtol * final_val.fabs())
+    if final_err <= final_bnd:
+        return Ok(Integral(sign * final_val, final_err, subintervals, evals))
+    empty: list[f64] = match list[f64].with_capacity(0):
+        case Ok(xs):
+            xs
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    Err(NumericError.Unconverged(Report(empty, sign * final_val, subintervals, evals)))
+
+# Composite trapezoidal rule over samples y at positions x.
+pub def trapezoid(y: &[f64], x: &[f64]) -> Result[f64, NumericError]:
+    n = len(y)
+    if n != len(x):
+        return Err(NumericError.Domain)
+    for i in range(n):
+        if not math.isfinite(y[i]) or not math.isfinite(x[i]):
+            return Err(NumericError.NonFinite)
+    if n <= 1:
+        return Ok(0.0)
+    last = unchecked:
+        n - 1
+    mut terms = alloc_list(last)?
+    for i in range(last):
+        mid_y = 0.5 * y[i] + 0.5 * y[i + 1]
+        half_dx = 0.5 * x[i + 1] - 0.5 * x[i]
+        area = 0.0 if mid_y == 0.0 else 2.0 * (mid_y * half_dx)
+        if not math.isfinite(area):
+            return Err(NumericError.Overflow)
+        append_f64(&mut terms, area)?
+    fsum(&terms)
+
+# Composite trapezoidal rule over uniformly spaced samples y with spacing dx.
+pub def trapezoid_uniform(y: &[f64], dx: f64 = 1.0) -> Result[f64, NumericError]:
+    if not math.isfinite(dx):
+        return Err(NumericError.NonFinite)
+    n = len(y)
+    for value in y:
+        if not math.isfinite(*value):
+            return Err(NumericError.NonFinite)
+    if n <= 1 or dx == 0.0:
+        return Ok(0.0)
+    last = unchecked:
+        n - 1
+    interior = fsum(&y[1:last])?
+    endpoints = 0.5 * y[0] + 0.5 * y[last]
+    total = (endpoints + interior) * dx
+    if not math.isfinite(total):
+        return Err(NumericError.Overflow)
+    Ok(total)
+
+# Compute scale * (num / den) * dy without premature underflow/overflow of num/den or dy/den.
+def scaled_ratio_prod(scale: f64, num: f64, den: f64, dy: f64) -> f64:
+    if dy == 0.0:
+        return 0.0
+    r = num / den
+    if math.isfinite(r) and r != 0.0:
+        sr = scale * r
+        if math.isfinite(sr) and sr != 0.0:
+            return sr * dy
+        return (scale * dy) * r
+    dy_over_den = dy / den
+    if math.isfinite(dy_over_den):
+        return (scale * dy_over_den) * num
+    ((scale * num) * dy) / den
+
+# Overflow-safe 3-point Simpson panel over (x0, y0), (x1, y1), (x2, y2) with h0 = x1 - x0, h1 = x2 - x1.
+# Grouping differences around y1 cancels opposite infinities when h0 / h1 is extreme.
+def simpson_panel(h0: f64, h1: f64, y0: f64, y1: f64, y2: f64) -> f64:
+    hsum = h0 + h1
+    scale = hsum / 6.0
+    dy0 = y0 - y1
+    dy2 = y2 - y1
+    mut delta = 0.0
+    if dy0 != 0.0:
+        if h1.fabs() <= h0.fabs():
+            delta += scale * (2.0 - h1 / h0) * dy0
+        else:
+            delta += (2.0 * scale) * dy0 - scaled_ratio_prod(scale, h1, h0, dy0)
+    if dy2 != 0.0:
+        if h0.fabs() <= h1.fabs():
+            delta += scale * (2.0 - h0 / h1) * dy2
+        else:
+            delta += (2.0 * scale) * dy2 - scaled_ratio_prod(scale, h0, h1, dy2)
+    base = 0.0 if y1 == 0.0 else hsum * y1
+    base + delta
+
+# Composite Simpson's rule over samples y at strictly monotone positions x.
+# Difference form around y1 prevents overflow/NaN on extreme step ratios; allocates nothing.
+pub def simpson(y: &[f64], x: &[f64]) -> Result[f64, NumericError]:
+    n = len(y)
+    if n != len(x):
+        return Err(NumericError.Domain)
+    for i in range(n):
+        if not math.isfinite(y[i]) or not math.isfinite(x[i]):
+            return Err(NumericError.NonFinite)
+    if n <= 1:
+        return Ok(0.0)
+    if n == 2:
+        if x[1] == x[0]:
+            return Err(NumericError.Domain)
+        mid_y = 0.5 * y[0] + 0.5 * y[1]
+        half_dx = 0.5 * x[1] - 0.5 * x[0]
+        area = 0.0 if mid_y == 0.0 else 2.0 * (mid_y * half_dx)
+        if not math.isfinite(area):
+            return Err(NumericError.Overflow)
+        return Ok(area)
+    increasing = x[1] > x[0]
+    nm1 = unchecked:
+        n - 1
+    nm2 = unchecked:
+        n - 2
+    nm3 = unchecked:
+        n - 3
+    for i in range(nm1):
+        h = x[i + 1] - x[i]
+        if increasing and h <= 0.0:
+            return Err(NumericError.Domain)
+        if not increasing and h >= 0.0:
+            return Err(NumericError.Domain)
+    mut acc = 0.0
+    if n % 2 == 1:
+        mut i = 0
+        while i < nm2:
+            i1 = unchecked:
+                i + 1
+            i2 = unchecked:
+                i + 2
+            acc += simpson_panel(x[i1] - x[i], x[i2] - x[i1], y[i], y[i1], y[i2])
+            unchecked:
+                i += 2
+    else:
+        mut fwd = 0.0
+        mut i = 0
+        while i < nm3:
+            i1 = unchecked:
+                i + 1
+            i2 = unchecked:
+                i + 2
+            fwd += simpson_panel(x[i1] - x[i], x[i2] - x[i1], y[i], y[i1], y[i2])
+            unchecked:
+                i += 2
+        # 3-point quadratic end-interval rule grouped around y[nm2] without squaring r = hm1 / hm2.
+        hm2 = x[nm2] - x[nm3]
+        hm1 = x[nm1] - x[nm2]
+        dy_end = y[nm1] - y[nm2]
+        dy_prev = y[nm2] - y[nm3]
+        mut tail = 0.0 if y[nm2] == 0.0 else hm1 * y[nm2]
+        if hm1.fabs() <= hm2.fabs():
+            r = hm1 / hm2
+            if dy_end != 0.0:
+                tail += hm1 * ((2.0 * r + 3.0) / (6.0 * (1.0 + r))) * dy_end
+            if dy_prev != 0.0:
+                tail += hm1 * ((r * r) / (6.0 * (1.0 + r))) * dy_prev
+        else:
+            inv_r = hm2 / hm1
+            if dy_end != 0.0:
+                tail += hm1 * ((2.0 + 3.0 * inv_r) / (6.0 * (inv_r + 1.0))) * dy_end
+            if dy_prev != 0.0:
+                tail += scaled_ratio_prod(hm1 / (6.0 * (inv_r + 1.0)), hm1, hm2, dy_prev)
+        fwd += tail
+        acc = fwd
+    if not math.isfinite(acc):
+        return Err(NumericError.Overflow)
+    Ok(acc)
+
+# Composite Simpson's rule over uniformly spaced samples y with spacing dx.
+pub def simpson_uniform(y: &[f64], dx: f64 = 1.0) -> Result[f64, NumericError]:
+    if not math.isfinite(dx):
+        return Err(NumericError.NonFinite)
+    n = len(y)
+    for value in y:
+        if not math.isfinite(*value):
+            return Err(NumericError.NonFinite)
+    if n <= 1 or dx == 0.0:
+        return Ok(0.0)
+    if n == 2:
+        val = (0.5 * y[0] + 0.5 * y[1]) * dx
+        if not math.isfinite(val):
+            return Err(NumericError.Overflow)
+        return Ok(val)
+    nm1 = unchecked:
+        n - 1
+    nm2 = unchecked:
+        n - 2
+    nm3 = unchecked:
+        n - 3
+    stop = n if n % 2 == 1 else nm1
+    stop_m1 = unchecked:
+        stop - 1
+    small_dx = dx.fabs() < 1.0
+    scale3 = dx / 3.0
+    mut odd_sum = 0.0
+    mut even_sum = 0.0
+    mut i = 1
+    while i < stop_m1:
+        odd_sum += ((y[i] / 3.0) * dx) if small_dx else (y[i] * scale3)
+        unchecked:
+            i += 2
+    mut j = 2
+    while j < stop_m1:
+        even_sum += ((y[j] / 3.0) * dx) if small_dx else (y[j] * scale3)
+        unchecked:
+            j += 2
+    y0_s = ((y[0] / 3.0) * dx) if small_dx else (y[0] * scale3)
+    ylast_s = ((y[stop_m1] / 3.0) * dx) if small_dx else (y[stop_m1] * scale3)
+    mut total = y0_s + 4.0 * odd_sum + 2.0 * even_sum + ylast_s
+    if n % 2 == 0:
+        scale12 = dx / 12.0
+        t1 = ((y[nm1] / 12.0) * dx) if small_dx else (y[nm1] * scale12)
+        t2 = ((y[nm2] / 12.0) * dx) if small_dx else (y[nm2] * scale12)
+        t3 = ((y[nm3] / 12.0) * dx) if small_dx else (y[nm3] * scale12)
+        total += 5.0 * t1 + 8.0 * t2 - t3
+    if not math.isfinite(total):
+        return Err(NumericError.Overflow)
+    Ok(total)

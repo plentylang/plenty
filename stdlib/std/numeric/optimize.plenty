@@ -1,0 +1,484 @@
+# Scalar root finding (Brent 1973, Chandrupatla 1997, Newton-Raphson, secant)
+# and bounded scalar minimization (Brent 1973). Callbacks return Result[T, E]
+# and propagate E directly.
+import std.math as math
+from std.numeric import NumericError, Report
+
+const F64_EPS: f64 = 2.220446049250313e-16
+const GOLDEN_COMPLEMENT: f64 = 0.3819660112501051
+
+pub class Root:
+    pub x: list[f64]
+    pub fun: f64
+    pub iterations: i64
+    pub evaluations: i64
+
+pub class Minimum:
+    pub x: list[f64]
+    pub fun: f64
+    pub iterations: i64
+    pub evaluations: i64
+
+def scalar_list(value: f64) -> Result[list[f64], NumericError]:
+    mut xs = match list[f64].with_capacity(1):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    match xs.append(value):
+        case Ok(_):
+            Ok(xs)
+        case Err(error):
+            Err(NumericError.Allocation(error))
+
+def make_root(x: f64, fun: f64, iterations: i64, evaluations: i64) -> Result[Root, NumericError]:
+    xs = scalar_list(x)?
+    Ok(Root(xs, fun, iterations, evaluations))
+
+def make_minimum(x: f64, fun: f64, iterations: i64, evaluations: i64) -> Result[Minimum, NumericError]:
+    xs = scalar_list(x)?
+    Ok(Minimum(xs, fun, iterations, evaluations))
+
+def unconverged(x: f64, fun: f64, iterations: i64, evaluations: i64) -> NumericError:
+    match scalar_list(x):
+        case Ok(xs):
+            NumericError.Unconverged(Report(xs, fun, iterations, evaluations))
+        case Err(error):
+            error
+
+def check_tolerances(xtol: f64, rtol: f64) -> Result[(), NumericError]:
+    if not math.isfinite(xtol) or not math.isfinite(rtol):
+        return Err(NumericError.NonFinite)
+    if xtol < 0.0 or rtol < 0.0 or (xtol == 0.0 and rtol == 0.0):
+        return Err(NumericError.Domain)
+    Ok(())
+
+def same_sign(a: f64, b: f64) -> bool:
+    (a > 0.0 and b > 0.0) or (a < 0.0 and b < 0.0)
+
+def lerp_safe(a: f64, b: f64, t: f64) -> f64:
+    if (a < 0.0) == (b < 0.0):
+        return a + t * (b - a)
+    a * (1.0 - t) + b * t
+
+# Brent's method (Brent 1973, Chapter 4, zeroin) for a root of f on [a, b].
+pub def brentq[E, F: Callable[[f64], Result[f64, E]]](
+    f: &F,
+    a: f64,
+    b: f64,
+    xtol: f64 = 2e-12,
+    rtol: f64 = 8.881784197001252e-16,
+    max_iterations: Positive[i64] = 100,
+) -> Result[Root, NumericError | E]:
+    if not math.isfinite(a) or not math.isfinite(b):
+        return Err(NumericError.NonFinite)
+    check_tolerances(xtol, rtol)?
+    if a >= b:
+        return Err(NumericError.Domain)
+    mut xa = a
+    mut xb = b
+    mut fa = f(xa)?
+    mut evals = 1
+    if not math.isfinite(fa):
+        return Err(NumericError.NonFinite)
+    if fa == 0.0:
+        return Ok(make_root(xa, 0.0, 0, evals)?)
+    mut fb = f(xb)?
+    unchecked:
+        evals += 1
+    if not math.isfinite(fb):
+        return Err(NumericError.NonFinite)
+    if fb == 0.0:
+        return Ok(make_root(xb, 0.0, 0, evals)?)
+    if same_sign(fa, fb):
+        return Err(NumericError.NoBracket)
+    mut xc = xa
+    mut fc = fa
+    # Overflow-free initial step sizes (half-span scaling when xa and xb span > f64.MAX).
+    mut d = xb - xa
+    mut e = d
+    eff_rtol = math.max(rtol, 2.0 * F64_EPS)
+    limit = max_iterations.get()
+    mut iters = 0
+    for step in range(limit):
+        if same_sign(fb, fc):
+            xc = xa
+            fc = fa
+            d = xb - xa
+            e = d
+        if fc.fabs() < fb.fabs():
+            xa = xb
+            xb = xc
+            xc = xa
+            fa = fb
+            fb = fc
+            fc = fa
+        tol = 0.5 * xtol + eff_rtol * xb.fabs()
+        m = 0.5 * xc - 0.5 * xb
+        if fb == 0.0 or m.fabs() <= tol:
+            return Ok(make_root(xb, fb, iters, evals)?)
+        unchecked:
+            iters = step + 1
+        if math.isfinite(e) and e.fabs() >= tol and fa.fabs() > fb.fabs():
+            s = fb / fa
+            mut p = 0.0
+            mut q = 0.0
+            if xa == xc:
+                # Linear interpolation (secant).
+                p = 2.0 * m * s
+                q = 1.0 - s
+            else:
+                # Inverse quadratic interpolation.
+                q_tmp = fa / fc
+                r = fb / fc
+                p = s * (2.0 * m * q_tmp * (q_tmp - r) - (xb - xa) * (r - 1.0))
+                q = (q_tmp - 1.0) * (r - 1.0) * (s - 1.0)
+            if p > 0.0:
+                q = -q
+            else:
+                p = -p
+            if math.isfinite(p) and math.isfinite(q) and 2.0 * p < math.min(3.0 * m * q - (tol * q).fabs(), (e * q).fabs()):
+                e = d
+                d = p / q
+            else:
+                d = m
+                e = m
+        else:
+            d = m
+            e = m
+        xa = xb
+        fa = fb
+        if d.fabs() > tol:
+            xb += d
+        else:
+            xb += tol if m > 0.0 else -tol
+        fb = f(xb)?
+        unchecked:
+            evals += 1
+        if not math.isfinite(fb):
+            return Err(NumericError.NonFinite)
+    # Check convergence after the final evaluation so the last step is never wasted.
+    if same_sign(fb, fc):
+        xc = xa
+        fc = fa
+    if fc.fabs() < fb.fabs():
+        old_xb = xb
+        xb = xc
+        fb = fc
+        xc = old_xb
+    final_tol = 0.5 * xtol + eff_rtol * xb.fabs()
+    final_m = 0.5 * xc - 0.5 * xb
+    if fb == 0.0 or final_m.fabs() <= final_tol:
+        return Ok(make_root(xb, fb, iters, evals)?)
+    Err(unconverged(xb, fb, iters, evals))
+
+# Chandrupatla's (1997) hybrid inverse-quadratic/bisection bracketed root finder.
+pub def chandrupatla[E, F: Callable[[f64], Result[f64, E]]](
+    f: &F,
+    a: f64,
+    b: f64,
+    xtol: f64 = 2e-12,
+    rtol: f64 = 8.881784197001252e-16,
+    max_iterations: Positive[i64] = 100,
+) -> Result[Root, NumericError | E]:
+    if not math.isfinite(a) or not math.isfinite(b):
+        return Err(NumericError.NonFinite)
+    check_tolerances(xtol, rtol)?
+    if a >= b:
+        return Err(NumericError.Domain)
+    mut x2 = a
+    mut x1 = b
+    mut f2 = f(x2)?
+    mut evals = 1
+    if not math.isfinite(f2):
+        return Err(NumericError.NonFinite)
+    if f2 == 0.0:
+        return Ok(make_root(x2, 0.0, 0, evals)?)
+    mut f1 = f(x1)?
+    unchecked:
+        evals += 1
+    if not math.isfinite(f1):
+        return Err(NumericError.NonFinite)
+    if f1 == 0.0:
+        return Ok(make_root(x1, 0.0, 0, evals)?)
+    if same_sign(f1, f2):
+        return Err(NumericError.NoBracket)
+    mut x3 = x1
+    mut f3 = f1
+    mut t = 0.5
+    eff_rtol = math.max(rtol, 2.0 * F64_EPS)
+    limit = max_iterations.get()
+    mut iters = 0
+    mut xm = x1 if f1.fabs() < f2.fabs() else x2
+    mut fm = f1 if f1.fabs() < f2.fabs() else f2
+    for step in range(limit):
+        unchecked:
+            iters = step + 1
+        xt = lerp_safe(x1, x2, t)
+        ft = f(xt)?
+        unchecked:
+            evals += 1
+        if not math.isfinite(ft):
+            return Err(NumericError.NonFinite)
+        if ft == 0.0:
+            return Ok(make_root(xt, 0.0, iters, evals)?)
+        if same_sign(ft, f1):
+            x3 = x1
+            f3 = f1
+            x1 = xt
+            f1 = ft
+        else:
+            x3 = x2
+            f3 = f2
+            x2 = x1
+            f2 = f1
+            x1 = xt
+            f1 = ft
+        if f1.fabs() < f2.fabs():
+            xm = x1
+            fm = f1
+        else:
+            xm = x2
+            fm = f2
+        half_tol = eff_rtol * xm.fabs() + 0.5 * xtol
+        half_span = (0.5 * x2 - 0.5 * x1).fabs()
+        if half_span <= half_tol:
+            return Ok(make_root(xm, fm, iters, evals)?)
+        # Check Chandrupatla's validity region for inverse quadratic interpolation.
+        denom_x = 0.5 * x3 - 0.5 * x2
+        denom_f = f3 - f2
+        mut next_t = 0.5
+        if denom_x != 0.0 and math.isfinite(denom_f) and denom_f != 0.0:
+            xi = (0.5 * x1 - 0.5 * x2) / denom_x
+            phi = (f1 - f2) / denom_f
+            if xi > 0.0 and xi < 1.0:
+                lo_bound = 1.0 - (1.0 - xi).sqrt()
+                hi_bound = xi.sqrt()
+                if phi > lo_bound and phi < hi_bound:
+                    d1 = f1 - f2
+                    d2 = f3 - f1
+                    d3 = f3 - f2
+                    if d1 != 0.0 and d2 != 0.0 and d3 != 0.0:
+                        x_ratio = (0.5 * x3 - 0.5 * x1) / (0.5 * x2 - 0.5 * x1)
+                        cand = (f1 / d1) * (f3 / d3) + (f1 / d3) * (f2 / d2) * x_ratio
+                        if math.isfinite(cand):
+                            next_t = cand
+        tl = 0.5 * half_tol / half_span
+        if next_t < tl:
+            next_t = tl
+        if next_t > 1.0 - tl:
+            next_t = 1.0 - tl
+        t = next_t
+    Err(unconverged(xm, fm, iters, evals))
+
+# Newton-Raphson root finder taking a callback returning (f(x), f'(x)).
+pub def newton[E, F: Callable[[f64], Result[(f64, f64), E]]](
+    f_and_derivative: &F,
+    x0: f64,
+    xtol: f64 = 1.48e-8,
+    rtol: f64 = 0.0,
+    max_iterations: Positive[i64] = 50,
+) -> Result[Root, NumericError | E]:
+    if not math.isfinite(x0):
+        return Err(NumericError.NonFinite)
+    check_tolerances(xtol, rtol)?
+    mut x = x0
+    (init_f, init_d) = f_and_derivative(x)?
+    mut evals = 1
+    if not math.isfinite(init_f) or not math.isfinite(init_d):
+        return Err(NumericError.NonFinite)
+    mut fx = init_f
+    mut dfx = init_d
+    if fx == 0.0:
+        return Ok(make_root(x, 0.0, 0, evals)?)
+    mut iters = 0
+    limit = max_iterations.get()
+    for step in range(limit):
+        if dfx == 0.0:
+            return Err(unconverged(x, fx, iters, evals))
+        unchecked:
+            iters = step + 1
+        delta = fx / dfx
+        if not math.isfinite(delta):
+            return Err(NumericError.Overflow)
+        x_next = x - delta
+        if not math.isfinite(x_next):
+            return Err(NumericError.Overflow)
+        (next_f, next_d) = f_and_derivative(x_next)?
+        unchecked:
+            evals += 1
+        if not math.isfinite(next_f) or not math.isfinite(next_d):
+            return Err(NumericError.NonFinite)
+        x = x_next
+        fx = next_f
+        dfx = next_d
+        if fx == 0.0 or delta.fabs() <= xtol + rtol * x.fabs():
+            return Ok(make_root(x, fx, iters, evals)?)
+    Err(unconverged(x, fx, iters, evals))
+
+# Secant root finder starting from two distinct estimates x0 and x1.
+pub def secant[E, F: Callable[[f64], Result[f64, E]]](
+    f: &F,
+    x0: f64,
+    x1: f64,
+    xtol: f64 = 1.48e-8,
+    rtol: f64 = 0.0,
+    max_iterations: Positive[i64] = 50,
+) -> Result[Root, NumericError | E]:
+    if not math.isfinite(x0) or not math.isfinite(x1):
+        return Err(NumericError.NonFinite)
+    check_tolerances(xtol, rtol)?
+    if x0 == x1:
+        return Err(NumericError.Domain)
+    mut prev_x = x0
+    mut curr_x = x1
+    mut prev_f = f(prev_x)?
+    mut evals = 1
+    if not math.isfinite(prev_f):
+        return Err(NumericError.NonFinite)
+    if prev_f == 0.0:
+        return Ok(make_root(prev_x, 0.0, 0, evals)?)
+    mut curr_f = f(curr_x)?
+    unchecked:
+        evals += 1
+    if not math.isfinite(curr_f):
+        return Err(NumericError.NonFinite)
+    if curr_f == 0.0:
+        return Ok(make_root(curr_x, 0.0, 0, evals)?)
+    mut iters = 0
+    limit = max_iterations.get()
+    for step in range(limit):
+        if curr_f == prev_f:
+            return Err(unconverged(curr_x, curr_f, iters, evals))
+        unchecked:
+            iters = step + 1
+        # Ratio form prevents curr_f - prev_f overflow when values have opposite huge signs.
+        dx = curr_x - prev_x
+        mut delta = 0.0
+        if curr_f.fabs() >= prev_f.fabs():
+            ratio = prev_f / curr_f
+            delta = (dx / (1.0 - ratio)) if math.isfinite(dx) else ((0.5 * curr_x - 0.5 * prev_x) / (0.5 - 0.5 * ratio))
+        else:
+            ratio = curr_f / prev_f
+            delta = (ratio * dx / (ratio - 1.0)) if math.isfinite(dx) else (ratio * (0.5 * curr_x - 0.5 * prev_x) / (0.5 * ratio - 0.5))
+        if not math.isfinite(delta):
+            return Err(NumericError.Overflow)
+        next_x = curr_x - delta
+        if not math.isfinite(next_x):
+            return Err(NumericError.Overflow)
+        next_f = f(next_x)?
+        unchecked:
+            evals += 1
+        if not math.isfinite(next_f):
+            return Err(NumericError.NonFinite)
+        if next_f == 0.0 or delta.fabs() <= xtol + rtol * next_x.fabs():
+            return Ok(make_root(next_x, next_f, iters, evals)?)
+        prev_x = curr_x
+        prev_f = curr_f
+        curr_x = next_x
+        curr_f = next_f
+    Err(unconverged(curr_x, curr_f, iters, evals))
+
+# Brent's bounded scalar minimization (Brent 1973, Chapter 5, localmin) on (a, b).
+pub def minimize_scalar[E, F: Callable[[f64], Result[f64, E]]](
+    f: &F,
+    a: f64,
+    b: f64,
+    xtol: f64 = 1.48e-8,
+    max_iterations: Positive[i64] = 500,
+) -> Result[Minimum, NumericError | E]:
+    if not math.isfinite(a) or not math.isfinite(b) or not math.isfinite(xtol):
+        return Err(NumericError.NonFinite)
+    if a >= b or xtol <= 0.0:
+        return Err(NumericError.Domain)
+    sqrt_eps = F64_EPS.sqrt()
+    mut low = a
+    mut high = b
+    mut x = lerp_safe(low, high, GOLDEN_COMPLEMENT)
+    mut w = x
+    mut v = x
+    mut fx = f(x)?
+    mut evals = 1
+    if not math.isfinite(fx):
+        return Err(NumericError.NonFinite)
+    mut fw = fx
+    mut fv = fx
+    mut d = 0.0
+    mut e = 0.0
+    limit = max_iterations.get()
+    mut iters = 0
+    for step in range(limit):
+        xm = 0.5 * low + 0.5 * high
+        half_span = 0.5 * high - 0.5 * low
+        tol1 = sqrt_eps * x.fabs() + xtol / 3.0
+        tol2 = 2.0 * tol1
+        if (x - xm).fabs() <= tol2 - half_span:
+            return Ok(make_minimum(x, fx, iters, evals)?)
+        unchecked:
+            iters = step + 1
+        mut use_golden = True
+        mut u = 0.0
+        if e.fabs() > tol1:
+            # Parabolic interpolation through (v, fv), (w, fw), (x, fx).
+            r = (x - w) * (fx - fv)
+            mut q = (x - v) * (fx - fw)
+            mut p = (x - v) * q - (x - w) * r
+            q = 2.0 * (q - r)
+            if q > 0.0:
+                p = -p
+            else:
+                q = -q
+            old_e = e
+            e = d
+            if math.isfinite(p) and math.isfinite(q) and p.fabs() < (0.5 * q * old_e).fabs() and p > q * (low - x) and p < q * (high - x):
+                d = p / q
+                u = x + d
+                if (u - low) < tol2 or (high - u) < tol2:
+                    d = tol1 if x < xm else -tol1
+                use_golden = False
+        if use_golden:
+            e = (high - x) if x < xm else (low - x)
+            if not math.isfinite(e):
+                d = (0.5 * high - 0.5 * x) * (2.0 * GOLDEN_COMPLEMENT) if x < xm else (0.5 * low - 0.5 * x) * (2.0 * GOLDEN_COMPLEMENT)
+                e = d
+            else:
+                d = GOLDEN_COMPLEMENT * e
+        if d.fabs() >= tol1:
+            u = x + d
+        else:
+            u = x + (tol1 if d > 0.0 else -tol1)
+        fu = f(u)?
+        unchecked:
+            evals += 1
+        if not math.isfinite(fu):
+            return Err(NumericError.NonFinite)
+        if fu <= fx:
+            if u < x:
+                high = x
+            else:
+                low = x
+            v = w
+            fv = fw
+            w = x
+            fw = fx
+            x = u
+            fx = fu
+        else:
+            if u < x:
+                low = u
+            else:
+                high = u
+            if fu <= fw or w == x:
+                v = w
+                fv = fw
+                w = u
+                fw = fu
+            elif fu <= fv or v == x or v == w:
+                v = u
+                fv = fu
+    xm = 0.5 * low + 0.5 * high
+    half_span = 0.5 * high - 0.5 * low
+    tol1 = sqrt_eps * x.fabs() + xtol / 3.0
+    if (x - xm).fabs() <= 2.0 * tol1 - half_span:
+        return Ok(make_minimum(x, fx, iters, evals)?)
+    Err(unconverged(x, fx, iters, evals))

@@ -1,0 +1,1168 @@
+# Special mathematical functions in f64: gamma family, beta family,
+# regularized incomplete gamma/beta with inverses, and error functions.
+#
+# Error-function rational Chebyshev tables come from W. J. Cody's SPECFUN
+# (Argonne National Laboratory / Netlib specfun, public domain).
+# Gamma/beta/incomplete algorithms follow Godfrey (Lanczos), Stirling/Temme
+# (1979, 1992), DiDonato & Morris (1986, 1992), and Lentz's continued fraction.
+import std.math as math
+from std.numeric import NumericError
+
+const INV_SQRT_PI: f64 = 0.56418958354775628694807945156077
+const SQRT_2PI: f64 = 2.5066282746310005024157652848110
+const INV_SQRT_2PI: f64 = 0.39894228040143267793994605993438
+const HALF_LN_2PI: f64 = 0.91893853320467274178032973640562
+const EULER_GAMMA: f64 = 0.57721566490153286060651209008240
+const F64_EPS: f64 = 2.220446049250313e-16
+const F64_TINY: f64 = 1e-300
+const F64_MIN_SUBNORMAL: f64 = 5e-324
+
+def check_finite(x: f64) -> Result[(), NumericError]:
+    if not math.isfinite(x):
+        return Err(NumericError.NonFinite)
+    Ok(())
+
+def check_result(x: f64) -> Result[f64, NumericError]:
+    if not math.isfinite(x):
+        return Err(NumericError.Overflow)
+    Ok(x)
+
+# Compute ln(1 + u) - u accurately even when |u| is tiny.
+def log1pmx(u: f64) -> f64:
+    if u.fabs() < 1e-3:
+        # -u^2 * (1/2 - u/3 + u^2/4 - u^3/5 + u^4/6 - u^5/7)
+        s = ((((u / 7.0 - 1.0 / 6.0) * u + 1.0 / 5.0) * u - 1.0 / 4.0) * u + 1.0 / 3.0) * u - 0.5
+        return u * u * s
+    u.log1p() - u
+
+# Stirling correction Delta(x) = lgamma(x) - ((x - 0.5)*ln(x) - x + 0.5*ln(2*pi))
+# Accurate to < 1 ULP for x >= 10.
+def stirling_delta(x: f64) -> f64:
+    inv_x = 1.0 / x
+    inv_x2 = inv_x * inv_x
+    # B_{2k} / (2k * (2k - 1)) for k = 1..8
+    mut s = -3617.0 / 122400.0
+    s = s * inv_x2 + 1.0 / 156.0
+    s = s * inv_x2 - 691.0 / 360360.0
+    s = s * inv_x2 + 1.0 / 1188.0
+    s = s * inv_x2 - 1.0 / 1680.0
+    s = s * inv_x2 + 1.0 / 1260.0
+    s = s * inv_x2 - 1.0 / 360.0
+    s = s * inv_x2 + 1.0 / 12.0
+    s * inv_x
+
+# Godfrey's g=7, n=9 Lanczos sum for z >= 0.5.
+def lanczos_sum(z: f64) -> f64:
+    zm1 = z - 1.0
+    mut s = 0.99999999999980993227684700473478
+    s += 676.520368121885098567009190444019 / (zm1 + 1.0)
+    s += -1259.13921672240287047156078755283 / (zm1 + 2.0)
+    s += 771.3234287776530788486528258894 / (zm1 + 3.0)
+    s += -176.61502916214059906584551354 / (zm1 + 4.0)
+    s += 12.507343278686904814458936853 / (zm1 + 5.0)
+    s += -0.13857109526572011689554707 / (zm1 + 6.0)
+    s += 9.984369578019570859563e-6 / (zm1 + 7.0)
+    s += 1.50563273514931155834e-7 / (zm1 + 8.0)
+    s
+
+def lanczos_gamma(z: f64) -> f64:
+    t = z + 6.5
+    half = t.pow(0.5 * (z - 0.5))
+    SQRT_2PI * (half * (-t).exp()) * half * lanczos_sum(z)
+
+# Exact sin(pi * x) with integer argument reduction so large |x| stays accurate.
+def sin_pi(x: f64) -> f64:
+    n = x.round()
+    frac = x - n
+    s = (f64.PI * frac).sin()
+    half = n * 0.5
+    if half.floor() * 2.0 == n:
+        return s
+    -s
+
+# Exact cos(pi * x) with integer argument reduction.
+def cos_pi(x: f64) -> f64:
+    n = x.round()
+    frac = x - n
+    c = (f64.PI * frac).cos()
+    half = n * 0.5
+    if half.floor() * 2.0 == n:
+        return c
+    -c
+
+# Gamma function Gamma(x). Poles at non-positive integers return Domain.
+pub def gamma(x: f64) -> Result[f64, NumericError]:
+    check_finite(x)?
+    if x <= 0.0 and x == x.floor():
+        return Err(NumericError.Domain)
+    if x > 171.6243769563027:
+        return Err(NumericError.Overflow)
+    # Exact small integer factorials 1..=23.
+    if x >= 1.0 and x <= 23.0 and x == x.floor():
+        n = i64(x)
+        mut fact = 1.0
+        for i in range(2, n):
+            fact *= f64(i)
+        return Ok(fact)
+    if x >= 0.5:
+        if x <= 12.0:
+            return check_result(lanczos_gamma(x))
+        mut y = x
+        mut prod = 1.0
+        while y > 12.0:
+            y -= 1.0
+            prod *= y
+        return check_result(prod * lanczos_gamma(y))
+    if x > 0.0:
+        return check_result(lanczos_gamma(x + 1.0) / x)
+    # Negative non-integer: Euler reflection Gamma(x) = pi / (sin(pi*x) * Gamma(1 - x)).
+    y = 1.0 - x
+    sp = sin_pi(x)
+    if y > 171.6243769563027:
+        # Use log-space reflection to preserve subnormals and near-pole values.
+        lgy = lgamma(y)?
+        log_mag = f64.PI.log() - sp.fabs().log() - lgy
+        mag = log_mag.exp()
+        return check_result(mag if sp > 0.0 else -mag)
+    gy = gamma(y)?
+    check_result(f64.PI / (sp * gy))
+
+# Taylor series for lgamma(1 + t) when |t| <= 1e-3 to avoid cancellation near 0.
+def lgamma_near_one(t: f64) -> f64:
+    # -gamma*t + zeta(2)/2*t^2 - zeta(3)/3*t^3 + zeta(4)/4*t^4 - zeta(5)/5*t^5 + zeta(6)/6*t^6
+    mut s = 0.16955717971357766
+    s = s * t - 0.20738555102867399
+    s = s * t + 0.27058080842778455
+    s = s * t - 0.40068563438653143
+    s = s * t + 0.82246703342411322
+    s = s * t - EULER_GAMMA
+    s * t
+
+# Natural logarithm of |Gamma(x)|.
+pub def lgamma(x: f64) -> Result[f64, NumericError]:
+    check_finite(x)?
+    if x <= 0.0 and x == x.floor():
+        return Err(NumericError.Domain)
+    if x == 1.0 or x == 2.0:
+        return Ok(0.0)
+    if (x - 1.0).fabs() <= 1e-3:
+        return Ok(lgamma_near_one(x - 1.0))
+    if (x - 2.0).fabs() <= 1e-3:
+        t = x - 2.0
+        return Ok(t.log1p() + lgamma_near_one(t))
+    if x >= 12.0:
+        return check_result((x - 0.5) * (x.log() - 1.0) - 0.5 + HALF_LN_2PI + stirling_delta(x))
+    if x >= 0.5:
+        t = x + 6.5
+        s = lanczos_sum(x)
+        return check_result(HALF_LN_2PI + (x - 0.5) * t.log() - t + s.log())
+    if x > 0.0:
+        lg1 = lgamma(x + 1.0)?
+        return check_result(lg1 - x.log())
+    sp = sin_pi(x).fabs()
+    lg_refl = lgamma(1.0 - x)?
+    check_result(f64.PI.log() - sp.log() - lg_refl)
+
+# Digamma (psi) function: d/dx ln(Gamma(x)).
+pub def digamma(x: f64) -> Result[f64, NumericError]:
+    check_finite(x)?
+    if x <= 0.0 and x == x.floor():
+        return Err(NumericError.Domain)
+    mut result = 0.0
+    mut y = x
+    if y <= 0.0:
+        sp = sin_pi(y)
+        cp = cos_pi(y)
+        result -= f64.PI * cp / sp
+        y = 1.0 - y
+    while y < 10.0:
+        result -= 1.0 / y
+        y += 1.0
+    inv_y = 1.0 / y
+    inv_y2 = inv_y * inv_y
+    mut tail = 1.0 / 12.0
+    tail = tail * inv_y2 - 691.0 / 32760.0
+    tail = tail * inv_y2 + 1.0 / 132.0
+    tail = tail * inv_y2 - 1.0 / 240.0
+    tail = tail * inv_y2 + 1.0 / 252.0
+    tail = tail * inv_y2 - 1.0 / 120.0
+    tail = tail * inv_y2 + 1.0 / 12.0
+    result += y.log() - 0.5 * inv_y - inv_y2 * tail
+    check_result(result)
+
+# Natural logarithm of the Beta function B(a, b) = Gamma(a)*Gamma(b)/Gamma(a+b).
+# Uses Stirling correction differences and ratio form r = u/v so u + v never overflows.
+pub def lbeta(a: f64, b: f64) -> Result[f64, NumericError]:
+    check_finite(a)?
+    check_finite(b)?
+    if a <= 0.0 or b <= 0.0:
+        return Err(NumericError.Domain)
+    u = a if a <= b else b
+    v = b if a <= b else a
+    if u >= 10.0:
+        uv = u + v
+        delta_uv = stirling_delta(uv) if math.isfinite(uv) else 0.0
+        corr = stirling_delta(u) + stirling_delta(v) - delta_uv
+        r = u / v
+        ln1pr = r.log1p()
+        # (u - 0.5)*ln(u/(u+v)) - v*ln(1 + u/v) - 0.5*ln(v) + 0.5*ln(2*pi) + corr
+        ln_u_over_uv = r.log() - ln1pr
+        val = (u - 0.5) * ln_u_over_uv - v * ln1pr - 0.5 * v.log() + HALF_LN_2PI + corr
+        return check_result(val)
+    if v >= 10.0:
+        r = u / v
+        lgu = lgamma(u)?
+        uv = u + v
+        delta_uv = stirling_delta(uv) if math.isfinite(uv) else 0.0
+        corr = stirling_delta(v) - delta_uv
+        val = lgu - u * v.log() - (u - 0.5) * r.log1p() - v * log1pmx(r) + corr
+        return check_result(val)
+    lga = lgamma(u)?
+    lgb = lgamma(v)?
+    lgab = lgamma(u + v)?
+    check_result(lga + lgb - lgab)
+
+# Beta function B(a, b) for a > 0, b > 0.
+pub def beta(a: f64, b: f64) -> Result[f64, NumericError]:
+    check_finite(a)?
+    check_finite(b)?
+    if a <= 0.0 or b <= 0.0:
+        return Err(NumericError.Domain)
+    if a + b <= 170.0 and a >= 1.0 and b >= 1.0:
+        ga = gamma(a)?
+        gb = gamma(b)?
+        gab = gamma(a + b)?
+        if math.isfinite(ga * gb):
+            return check_result((ga * gb) / gab)
+    lb = lbeta(a, b)?
+    check_result(lb.exp())
+
+# Cody's rational Chebyshev approximation for erf / erfc (SPECFUN, public domain).
+# Splits x^2 via floor(16*|x|)/16 so exp(-x^2) keeps full precision in the tail.
+def cody_core(x: f64, want_erfc: bool) -> f64:
+    y = x.fabs()
+    if y <= 0.46875:
+        ysq = y * y
+        mut num = 1.85777706184603153e-1 * ysq
+        mut den = ysq
+        num = (num + 3.16112374387056560e00) * ysq
+        den = (den + 2.36012909523441209e01) * ysq
+        num = (num + 1.13864154151050156e02) * ysq
+        den = (den + 2.44024637934444173e02) * ysq
+        num = (num + 3.77485237685302021e02) * ysq
+        den = (den + 1.28261652607737228e03) * ysq
+        res = x * (num + 3.20937758913846947e03) / (den + 2.84423683343917062e03)
+        return 1.0 - res if want_erfc else res
+    if y <= 4.0:
+        mut num = 2.15311535474403846e-8 * y
+        mut den = y
+        num = (num + 5.64188496988670089e-1) * y
+        den = (den + 1.57449261107098347e01) * y
+        num = (num + 8.88314979438837594e00) * y
+        den = (den + 1.17693950891312499e02) * y
+        num = (num + 6.61191906371416295e01) * y
+        den = (den + 5.37181101862009858e02) * y
+        num = (num + 2.98635138197400131e02) * y
+        den = (den + 1.62138957456669019e03) * y
+        num = (num + 8.81952221241769090e02) * y
+        den = (den + 3.29079923573345963e03) * y
+        num = (num + 1.71204761263407058e03) * y
+        den = (den + 4.36261909014324716e03) * y
+        num = (num + 2.05107837782607147e03) * y
+        den = (den + 3.43936767414372164e03) * y
+        ratio = (num + 1.23033935479799725e03) / (den + 1.23033935480374942e03)
+        yhi = (y * 16.0).floor() / 16.0
+        delta = (y - yhi) * (y + yhi)
+        erfc_pos = (-yhi * yhi).exp() * (-delta).exp() * ratio
+        if want_erfc:
+            return erfc_pos if x >= 0.0 else 2.0 - erfc_pos
+        erf_pos = (0.5 - erfc_pos) + 0.5
+        return erf_pos if x >= 0.0 else -erf_pos
+    if y >= 27.3:
+        if want_erfc:
+            return 0.0 if x >= 0.0 else 2.0
+        return 1.0 if x >= 0.0 else -1.0
+    ysq = 1.0 / (y * y)
+    mut num = 1.63153871373020978e-2 * ysq
+    mut den = ysq
+    num = (num + 3.05326634961232344e-1) * ysq
+    den = (den + 2.56852019228982242e00) * ysq
+    num = (num + 3.60344899949804439e-1) * ysq
+    den = (den + 1.87295284992346047e00) * ysq
+    num = (num + 1.25781726111229246e-1) * ysq
+    den = (den + 5.27905102951428412e-1) * ysq
+    num = (num + 1.60837851487422766e-2) * ysq
+    den = (den + 6.05183413124413191e-2) * ysq
+    tail = ysq * (num + 6.58749161529837803e-4) / (den + 2.33520497626869185e-3)
+    ratio = (INV_SQRT_PI - tail) / y
+    yhi = (y * 16.0).floor() / 16.0
+    delta = (y - yhi) * (y + yhi)
+    erfc_pos = (-yhi * yhi).exp() * (-delta).exp() * ratio
+    if want_erfc:
+        return erfc_pos if x >= 0.0 else 2.0 - erfc_pos
+    erf_pos = (0.5 - erfc_pos) + 0.5
+    erf_pos if x >= 0.0 else -erf_pos
+
+pub def erf(x: f64) -> Result[f64, NumericError]:
+    if math.isnan(x):
+        return Err(NumericError.NonFinite)
+    if x == f64.INF:
+        return Ok(1.0)
+    if x == -f64.INF:
+        return Ok(-1.0)
+    Ok(cody_core(x, False))
+
+pub def erfc(x: f64) -> Result[f64, NumericError]:
+    if math.isnan(x):
+        return Err(NumericError.NonFinite)
+    if x == f64.INF:
+        return Ok(0.0)
+    if x == -f64.INF:
+        return Ok(2.0)
+    Ok(cody_core(x, True))
+
+# Halley refinement of erfc(x) = q for q in (0, 0.25).
+def erfc_inv_tail(q: f64) -> f64:
+    w = -q.log()
+    t = w - 0.5 * (f64.PI * w).log()
+    mut x = (t if t > 0.25 else 0.25).sqrt()
+    for _ in range(8):
+        fx = cody_core(x, True) - q
+        if fx == 0.0:
+            break
+        xhi = (x * 16.0).floor() / 16.0
+        delta = (x - xhi) * (x + xhi)
+        dfx = -2.0 * INV_SQRT_PI * (-xhi * xhi).exp() * (-delta).exp()
+        if dfx == 0.0:
+            break
+        u = fx / dfx
+        denom = 1.0 + x * u
+        step = u / denom if denom > 0.25 else u
+        mut x_next = x - step
+        if x_next < 0.0:
+            x_next = 0.5 * x
+        if (x_next - x).fabs() <= 2.0 * F64_EPS * math.max(1.0, x_next.fabs()):
+            x = x_next
+            break
+        x = x_next
+    x
+
+# Halley refinement of erf(x) = y for y in (0, 0.75].
+def erf_inv_central(ay: f64) -> f64:
+    a = 0.147
+    ln1my2 = (-ay * ay).log1p()
+    term = 2.0 / (f64.PI * a) + 0.5 * ln1my2
+    mut x = ((term * term - ln1my2 / a).sqrt() - term).sqrt()
+    for _ in range(6):
+        fx = cody_core(x, False) - ay
+        dfx = 2.0 * INV_SQRT_PI * (-x * x).exp()
+        u = fx / dfx
+        step = u / (1.0 + x * u)
+        x_next = x - step
+        if (x_next - x).fabs() <= 2.0 * F64_EPS * math.max(1.0, x_next.fabs()):
+            x = x_next
+            break
+        x = x_next
+    x
+
+def erfc_inv_positive(q: f64) -> f64:
+    if q >= 0.25:
+        return erf_inv_central(1.0 - q)
+    erfc_inv_tail(q)
+
+pub def erfinv(y: f64) -> Result[f64, NumericError]:
+    check_finite(y)?
+    if y < -1.0 or y > 1.0:
+        return Err(NumericError.Domain)
+    if y == 0.0:
+        return Ok(0.0)
+    if y == 1.0:
+        return Ok(f64.INF)
+    if y == -1.0:
+        return Ok(-f64.INF)
+    ay = y.fabs()
+    x = erf_inv_central(ay) if ay <= 0.75 else erfc_inv_tail(1.0 - ay)
+    Ok(x if y > 0.0 else -x)
+
+pub def erfcinv(q: f64) -> Result[f64, NumericError]:
+    check_finite(q)?
+    if q < 0.0 or q > 2.0:
+        return Err(NumericError.Domain)
+    if q == 0.0:
+        return Ok(f64.INF)
+    if q == 2.0:
+        return Ok(-f64.INF)
+    if q == 1.0:
+        return Ok(0.0)
+    # Delegate central band [0.25, 1.75] to erfinv(1 - q) to avoid cancellation near q = 1.
+    if q >= 0.25 and q <= 1.75:
+        return erfinv(1.0 - q)
+    if q < 0.25:
+        return Ok(erfc_inv_tail(q))
+    Ok(-erfc_inv_tail(2.0 - q))
+
+# Cancellation-free log prefactor: a*ln(x) - x - lgamma(a) for a > 0, x > 0.
+# Uses log1pmx only inside |u| < 0.5; avoids lgamma(a) overflow for huge a >= 10.
+def gammainc_log_prefactor(a: f64, x: f64) -> Result[f64, NumericError]:
+    if a >= 10.0:
+        u = (x - a) / a
+        if u.fabs() < 0.5:
+            return Ok(a * log1pmx(u) - HALF_LN_2PI + 0.5 * a.log() - stirling_delta(a))
+        return Ok(a * ((x.log() - a.log()) + 1.0 - x / a) - HALF_LN_2PI + 0.5 * a.log() - stirling_delta(a))
+    lga = lgamma(a)?
+    Ok(a * x.log() - x - lga)
+
+# Temme's (1979) uniform asymptotic expansion for P(a, x) / Q(a, x) at large a >= 100
+# when |x - a| / a <= 0.5 (where series and continued fraction converge slowly).
+def gammainc_temme(a: f64, x: f64, want_upper: bool) -> f64:
+    mu = (x - a) / a
+    eta2 = -2.0 * log1pmx(mu)
+    eta = eta2.sqrt() if mu >= 0.0 else -eta2.sqrt()
+    # Polynomial coefficients c_0..c_4(eta) derived from Temme's recurrence.
+    mut s0 = -4.382036018453353e-9
+    s0 = s0 * eta + 1.0261809784240309e-8
+    s0 = s0 * eta + 6.707853543401498e-9
+    s0 = s0 * eta - 1.7665952736826078e-7
+    s0 = s0 * eta + 8.296711340953087e-7
+    s0 = s0 * eta - 1.85406221071516e-6
+    s0 = s0 * eta - 2.185448510679992e-6
+    s0 = s0 * eta + 3.919263178522438e-5
+    s0 = s0 * eta - 0.0001787551440329218
+    s0 = s0 * eta + 0.0003527336860670194
+    s0 = s0 * eta + 0.0011574074074074073
+    s0 = s0 * eta - 0.014814814814814815
+    s0 = s0 * eta + 0.08333333333333333
+    s0 = s0 * eta - 0.3333333333333333
+
+    mut s1 = -5.752545603517705e-8
+    s1 = s1 * eta + 1.378633446915721e-7
+    s1 = s1 * eta + 4.647127802807434e-9
+    s1 = s1 * eta - 1.6120900894563446e-6
+    s1 = s1 * eta + 7.64916091608111e-6
+    s1 = s1 * eta - 1.8098550334489977e-5
+    s1 = s1 * eta - 4.018775720164609e-7
+    s1 = s1 * eta + 0.00020576131687242798
+    s1 = s1 * eta - 0.0009902263374485596
+    s1 = s1 * eta + 0.0026455026455026454
+    s1 = s1 * eta - 0.003472222222222222
+    s1 = s1 * eta - 0.001851851851851852
+
+    mut s2 = -6.298992138380055e-7
+    s2 = s2 * eta + 1.3721957309062934e-6
+    s2 = s2 * eta + 3.423578734096138e-8
+    s2 = s2 * eta - 1.2760635188618728e-5
+    s2 = s2 * eta + 5.2923448829120125e-5
+    s2 = s2 * eta - 0.0001073665322636516
+    s2 = s2 * eta + 2.0093878600823047e-6
+    s2 = s2 * eta + 0.0007716049382716049
+    s2 = s2 * eta - 0.0026813271604938273
+    s2 = s2 * eta + 0.004133597883597883
+
+    mut s3 = -5.6749528269915965e-6
+    s3 = s3 * eta + 1.1082654115347302e-5
+    s3 = s3 * eta - 2.396505113867297e-7
+    s3 = s3 * eta - 7.561801671883977e-5
+    s3 = s3 * eta + 0.00026772063206283885
+    s3 = s3 * eta - 0.0004691894943952557
+    s3 = s3 * eta + 0.00022947209362139917
+    s3 = s3 * eta + 0.0006494341563786008
+
+    mut s4 = -3.968365047179435e-5
+    s4 = s4 * eta + 6.641498215465122e-5
+    s4 = s4 * eta - 1.4638452578843418e-6
+    s4 = s4 * eta - 0.0002990724803031902
+    s4 = s4 * eta + 0.0007840392217200666
+    s4 = s4 * eta - 0.0008618882909167117
+
+    inv_a = 1.0 / a
+    sum_c = (((s4 * inv_a + s3) * inv_a + s2) * inv_a + s1) * inv_a + s0
+    rem = (-0.5 * a * eta2).exp() * INV_SQRT_2PI / a.sqrt() * sum_c
+    z = eta * (0.5 * a).sqrt()
+    mut val = 0.0
+    if want_upper:
+        if x >= a:
+            val = 0.5 * cody_core(z, True) + rem
+        else:
+            p = 0.5 * cody_core(-z, True) - rem
+            val = 1.0 - p
+    else:
+        if x <= a:
+            val = 0.5 * cody_core(-z, True) - rem
+        else:
+            q = 0.5 * cody_core(z, True) + rem
+            val = 1.0 - q
+    if val < 0.0:
+        return 0.0
+    if val > 1.0:
+        return 1.0
+    val
+
+# Power series for regularized lower incomplete gamma P(a, x), used for x < a + 1.
+# Uses lgamma(a + 1) directly for a < 10 so tiny subnormal a avoids +744 / -744 cancellation.
+def gammainc_series(a: f64, x: f64) -> Result[f64, NumericError]:
+    log_pre = if a < 10.0:
+        a * x.log() - x - lgamma(a + 1.0)?
+    else:
+        gammainc_log_prefactor(a, x)? - a.log()
+    if log_pre < -745.0:
+        return Ok(0.0)
+    mut ap = a
+    mut term = 1.0
+    mut total = 1.0
+    for _ in range(10000):
+        ap += 1.0
+        term *= x / ap
+        total += term
+        if term.fabs() <= total.fabs() * F64_EPS:
+            break
+    val = total * log_pre.exp()
+    if val < 0.0:
+        return Ok(0.0)
+    if val > 1.0:
+        return Ok(1.0)
+    Ok(val)
+
+# Lentz's modified continued fraction for regularized upper incomplete gamma Q(a, x),
+# used for x >= a + 1 and for a < 1, x >= 0.5 (avoiding 1 - P cancellation near 1).
+def gammaincc_cf(a: f64, x: f64) -> Result[f64, NumericError]:
+    log_pre = gammainc_log_prefactor(a, x)?
+    if log_pre < -745.0:
+        return Ok(0.0)
+    mut b = x + 1.0 - a
+    mut c = 1.0 / F64_TINY
+    mut d = 1.0 / (b if b.fabs() >= F64_TINY else F64_TINY)
+    mut h = d
+    for i in range(1, 10000):
+        an = -f64(i) * (f64(i) - a)
+        b += 2.0
+        d = an * d + b
+        if d.fabs() < F64_TINY:
+            d = F64_TINY
+        c = b + an / c
+        if c.fabs() < F64_TINY:
+            c = F64_TINY
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if (delta - 1.0).fabs() <= F64_EPS:
+            break
+    val = h * log_pre.exp()
+    if val < 0.0:
+        return Ok(0.0)
+    if val > 1.0:
+        return Ok(1.0)
+    Ok(val)
+
+# Regularized lower incomplete gamma P(a, x) = (1/Gamma(a)) * integral_0^x t^{a-1} e^{-t} dt.
+pub def gammainc(a: f64, x: f64) -> Result[f64, NumericError]:
+    check_finite(a)?
+    if math.isnan(x):
+        return Err(NumericError.NonFinite)
+    if a <= 0.0 or x < 0.0:
+        return Err(NumericError.Domain)
+    if x == 0.0:
+        return Ok(0.0)
+    if x == f64.INF:
+        return Ok(1.0)
+    if a >= 100.0 and ((x - a) / a).fabs() <= 0.5:
+        return Ok(gammainc_temme(a, x, False))
+    if x < a + 1.0:
+        return gammainc_series(a, x)
+    q = gammaincc_cf(a, x)?
+    Ok(1.0 - q)
+
+# Regularized upper incomplete gamma Q(a, x) = 1 - P(a, x).
+pub def gammaincc(a: f64, x: f64) -> Result[f64, NumericError]:
+    check_finite(a)?
+    if math.isnan(x):
+        return Err(NumericError.NonFinite)
+    if a <= 0.0 or x < 0.0:
+        return Err(NumericError.Domain)
+    if x == 0.0:
+        return Ok(1.0)
+    if x == f64.INF:
+        return Ok(0.0)
+    if a >= 100.0 and ((x - a) / a).fabs() <= 0.5:
+        return Ok(gammainc_temme(a, x, True))
+    if x < a + 1.0 and not (a < 1.0 and x >= 0.5):
+        p = gammainc_series(a, x)?
+        return Ok(1.0 - p)
+    gammaincc_cf(a, x)
+
+# Initial estimate for inverting P(a, x) = p or Q(a, x) = q (DiDonato & Morris 1986).
+def gammainc_inv_guess(a: f64, p: f64, q: f64) -> Result[f64, NumericError]:
+    if a == 1.0:
+        return Ok(-(-p).log1p() if p < 0.5 else -q.log())
+    if a > 1.0:
+        z = -1.4142135623730951 * erfc_inv_positive(2.0 * p) if p <= 0.5 else 1.4142135623730951 * erfc_inv_positive(2.0 * q)
+        t = 1.0 - 1.0 / (9.0 * a) + z / (3.0 * a.sqrt())
+        if t > 0.0:
+            x = a * t * t * t
+            if x > 0.0 and math.isfinite(x):
+                return Ok(x)
+    lga1 = lgamma(a + 1.0)?
+    # For small a (< 1), the small-x power law works well across p up to ~0.95.
+    if p <= 0.5 or (a < 1.0 and -q.log() - lgamma(a)? <= 0.0):
+        r = (p.log() + lga1) / a
+        if r < -745.0:
+            return Ok(F64_MIN_SUBNORMAL)
+        x = r.exp()
+        if x > 0.0 and math.isfinite(x):
+            return Ok(x)
+        return Ok(a)
+    lga = lgamma(a)?
+    mut x = -q.log() - lga
+    if x < a:
+        x = a
+    for _ in range(4):
+        cand = -q.log() - lga + (a - 1.0) * math.max(1.0, x).log()
+        if cand > 0.0 and math.isfinite(cand):
+            x = cand
+    Ok(math.max(a * 0.5, x))
+
+# Safeguarded Halley/bisection solver for P(a, x) = p (when lower) or Q(a, x) = q (when upper).
+def gammainc_inv_solve(a: f64, p: f64, q: f64, use_lower: bool) -> Result[f64, NumericError]:
+    mut x = gammainc_inv_guess(a, p, q)?
+    if use_lower and x <= F64_MIN_SUBNORMAL:
+        if gammainc(a, F64_MIN_SUBNORMAL)? >= p:
+            return Ok(0.0)
+    mut lo = 0.0
+    mut hi = f64.INF
+    mut expand = 2.0
+    mut prev_span = f64.INF
+    mut prev_was_log = False
+    mut stall = 0
+    for _ in range(120):
+        fx = (gammainc(a, x)? - p) if use_lower else (q - gammaincc(a, x)?)
+        if fx == 0.0:
+            return Ok(x)
+        if fx < 0.0:
+            lo = x
+        else:
+            hi = x
+        if math.isfinite(hi):
+            if lo > 0.0 and hi / lo > 16.0:
+                cur_span = hi.log() - lo.log()
+                if prev_was_log and cur_span > 0.75 * prev_span:
+                    unchecked:
+                        stall += 1
+                else:
+                    stall = 0
+                prev_span = cur_span
+                prev_was_log = True
+            else:
+                cur_span = 0.5 * hi - 0.5 * lo
+                if not prev_was_log and cur_span > 0.75 * prev_span:
+                    unchecked:
+                        stall += 1
+                else:
+                    stall = 0
+                prev_span = cur_span
+                prev_was_log = False
+        log_pre = gammainc_log_prefactor(a, x)?
+        log_pdf = log_pre - x.log()
+        mut x_next = -1.0
+        if stall >= 2:
+            stall = 0
+        elif log_pdf > -700.0 and log_pdf < 700.0 and math.isfinite(log_pdf):
+            pdf = log_pdf.exp()
+            u = fx / pdf
+            ratio = (a - 1.0) / x - 1.0
+            denom = 1.0 - 0.5 * u * ratio
+            if denom > 0.25 and denom < 2.0:
+                mut step = u / denom
+                if step > 0.5 * x:
+                    step = 0.5 * x
+                if step < -x:
+                    step = -x
+                cand = x - step
+                if math.isfinite(cand) and cand > 0.0 and step.fabs() <= 4.0 * F64_EPS * cand.fabs() + F64_MIN_SUBNORMAL:
+                    return check_result(cand)
+                x_next = cand
+        if not math.isfinite(x_next) or x_next <= lo or x_next >= hi:
+            if math.isfinite(hi):
+                if lo > 0.0 and hi / lo > 16.0:
+                    x_next = lo.sqrt() * hi.sqrt()
+                else:
+                    x_next = 0.5 * lo + 0.5 * hi
+            elif lo > 0.0:
+                x_next = lo * expand
+                expand = math.min(expand * 2.0, 1e8)
+            else:
+                x_next = x * 0.5
+        if (x_next - x).fabs() <= 4.0 * F64_EPS * x_next.fabs() + F64_MIN_SUBNORMAL:
+            return check_result(x_next)
+        if math.isfinite(hi) and (hi - lo) <= 4.0 * F64_EPS * hi.fabs() + F64_MIN_SUBNORMAL:
+            return check_result(0.5 * lo + 0.5 * hi)
+        x = x_next
+    check_result(x)
+
+pub def gammaincinv(a: f64, p: f64) -> Result[f64, NumericError]:
+    check_finite(a)?
+    check_finite(p)?
+    if a <= 0.0 or p < 0.0 or p > 1.0:
+        return Err(NumericError.Domain)
+    if p == 0.0:
+        return Ok(0.0)
+    if p == 1.0:
+        return Ok(f64.INF)
+    if a == 1.0:
+        return check_result(-(-p).log1p())
+    gammainc_inv_solve(a, p, 1.0 - p, p <= 0.5)
+
+pub def gammainccinv(a: f64, q: f64) -> Result[f64, NumericError]:
+    check_finite(a)?
+    check_finite(q)?
+    if a <= 0.0 or q < 0.0 or q > 1.0:
+        return Err(NumericError.Domain)
+    if q == 1.0:
+        return Ok(0.0)
+    if q == 0.0:
+        return Ok(f64.INF)
+    if a == 1.0:
+        return check_result(-q.log())
+    gammainc_inv_solve(a, 1.0 - q, q, q > 0.5)
+
+# Overflow-free mean m = a/(a+b), om = b/(a+b), and kappa = sqrt(a*b/(a+b)).
+def beta_moments(a: f64, b: f64) -> (f64, f64, f64):
+    if a <= b:
+        r = a / b
+        m = r / (1.0 + r)
+        om = 1.0 / (1.0 + r)
+        kappa = (a / (1.0 + r)).sqrt()
+        return (m, om, kappa)
+    r = b / a
+    om = r / (1.0 + r)
+    m = 1.0 / (1.0 + r)
+    kappa = (b / (1.0 + r)).sqrt()
+    (m, om, kappa)
+
+# Cancellation-free log prefactor: a*ln(x) + b*ln(1-x) - lbeta(a, b) given accurate (x, y = 1 - x).
+# Uses delta = om - y when a > b so x near 1 never cancels against m; stays in non-positive
+# Stirling KL deviance form for all a >= 10, b >= 10 so lbeta never overflows.
+def betainc_log_prefactor_xy(a: f64, b: f64, x: f64, y: f64) -> Result[f64, NumericError]:
+    lx = x.log() if x <= 0.5 else (-y).log1p()
+    ly = y.log() if y <= 0.5 else (-x).log1p()
+    if a >= 10.0 and b >= 10.0:
+        (m, om, _kappa) = beta_moments(a, b)
+        delta = om - y if a > b else x - m
+        d = delta / m
+        e = -delta / om
+        ab = a + b
+        delta_ab = stirling_delta(ab) if math.isfinite(ab) else 0.0
+        corr = delta_ab - stirling_delta(a) - stirling_delta(b)
+        u = a if a <= b else b
+        v = b if a <= b else a
+        half_scale = 0.5 * (u.log() - (u / v).log1p())
+        t1 = a * log1pmx(d) if d.fabs() < 0.5 else a * (lx - m.log() - d)
+        t2 = b * log1pmx(e) if e.fabs() < 0.5 else b * (ly - om.log() - e)
+        return Ok(t1 + t2 + half_scale - HALF_LN_2PI + corr)
+    lb = lbeta(a, b)?
+    Ok(a * lx + b * ly - lb)
+
+# Temme (1992) uniform asymptotic expansion for I_x(a, b) (or complement I_y(b, a) when want_upper)
+# when min(a, b) >= 1e6, given accurate (x, y = 1 - x).
+def betainc_temme_xy(a: f64, b: f64, x: f64, y: f64, want_upper: bool) -> f64:
+    (m, om, kappa) = beta_moments(a, b)
+    delta = om - y if a > b else x - m
+    d = delta / m
+    e = -delta / om
+    div_kl = -(a * log1pmx(d) + b * log1pmx(e))
+    eta = (2.0 * div_kl).sqrt() if delta >= 0.0 else -(2.0 * div_kl).sqrt()
+    s_norm = kappa * delta / (m * om)
+    c0 = (om - m) / (3.0 * kappa) if eta.fabs() < 1e-4 else (1.0 / eta - 1.0 / s_norm)
+    z = eta * 0.7071067811865476
+    corr = (-div_kl).exp() * INV_SQRT_2PI * c0
+    mut val = 0.0
+    if want_upper:
+        if delta >= 0.0:
+            val = 0.5 * cody_core(z, True) - corr
+        else:
+            val = 1.0 - (0.5 * cody_core(-z, True) + corr)
+    else:
+        if delta <= 0.0:
+            val = 0.5 * cody_core(-z, True) + corr
+        else:
+            val = 1.0 - (0.5 * cody_core(z, True) - corr)
+    if val < 0.0:
+        return 0.0
+    if val > 1.0:
+        return 1.0
+    val
+
+# Cancellation-free a*ln(x) + b*ln(y) - ln(a * B(a, b)) for betainc_cf_xy.
+# Uses lgamma(a + 1) when a < 1 so tiny subnormal a avoids +744 / -744 cancellation.
+def betainc_log_prefactor_over_a_xy(a: f64, b: f64, x: f64, y: f64) -> Result[f64, NumericError]:
+    if a < 1.0:
+        lga1 = lgamma(a + 1.0)?
+        lx = x.log() if x <= 0.5 else (-y).log1p()
+        ly = y.log() if y <= 0.5 else (-x).log1p()
+        if b >= 10.0:
+            r = a / b
+            ab = a + b
+            delta_ab = stirling_delta(ab) if math.isfinite(ab) else 0.0
+            ln_ab = lga1 - a * b.log() - (a - 0.5) * r.log1p() - b * log1pmx(r) + (stirling_delta(b) - delta_ab)
+            return Ok(a * lx + b * ly - ln_ab)
+        ln_ab = lga1 + lgamma(b)? - lgamma(a + b)?
+        return Ok(a * lx + b * ly - ln_ab)
+    Ok(betainc_log_prefactor_xy(a, b, x, y)? - a.log())
+
+# Lentz's modified continued fraction for regularized incomplete beta I_x(a, b) given (x, y = 1 - x).
+# Factor-by-factor ratios avoid a*b / (a+b) overflow and initial d avoids 1 - x cancellation when x > 0.5.
+def betainc_cf_xy(a: f64, b: f64, x: f64, y: f64) -> Result[f64, NumericError]:
+    log_pre = betainc_log_prefactor_over_a_xy(a, b, x, y)?
+    if log_pre < -745.0:
+        return Ok(0.0)
+    qap = a + 1.0
+    qam = a - 1.0
+    qab_over_qap = (a / qap) + (b / qap)
+    mut c = 1.0
+    mut d = (1.0 - qab_over_qap * x) if x <= 0.5 else ((1.0 - b) / qap + qab_over_qap * y)
+    if d.fabs() < F64_TINY:
+        d = F64_TINY
+    d = 1.0 / d
+    mut h = d
+    for m in range(1, 50000):
+        fm = f64(m)
+        m2 = 2.0 * fm
+        # Even step: m*(b - m)*x / ((a - 1 + 2m)*(a + 2m))
+        aa = (fm / (qam + m2)) * ((b - fm) / (a + m2)) * x
+        d = 1.0 + aa * d
+        if d.fabs() < F64_TINY:
+            d = F64_TINY
+        c = 1.0 + aa / c
+        if c.fabs() < F64_TINY:
+            c = F64_TINY
+        d = 1.0 / d
+        h *= d * c
+        # Odd step: -(a + m)*(a + b + m)*x / ((a + 2m)*(a + 1 + 2m))
+        denom2 = qap + m2
+        ratio2 = (a / denom2) + (b / denom2) + (fm / denom2)
+        aa2 = -((a + fm) / (a + m2)) * ratio2 * x
+        d = 1.0 + aa2 * d
+        if d.fabs() < F64_TINY:
+            d = F64_TINY
+        c = 1.0 + aa2 / c
+        if c.fabs() < F64_TINY:
+            c = F64_TINY
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if (delta - 1.0).fabs() <= F64_EPS:
+            break
+    val = log_pre.exp() * h
+    if val < 0.0:
+        return Ok(0.0)
+    if val > 1.0:
+        return Ok(1.0)
+    Ok(val)
+
+# Cancellation-free lgamma(a + b) - lgamma(a) for a > 0, 0 < b <= 1e-2.
+def lgamma_diff_small(a: f64, b: f64) -> f64:
+    mut adj = 0.0
+    mut y = a
+    while y < 20.0:
+        r_step = b / y
+        adj -= ((y + b).log() - y.log()) if not math.isfinite(r_step) else r_step.log1p()
+        y += 1.0
+    r = b / y
+    yb = y + b
+    inv_y = 1.0 / y
+    inv_yb = 1.0 / yb
+    p1 = -b * inv_y * inv_yb
+    inv_y2 = inv_y * inv_y
+    inv_yb2 = inv_yb * inv_yb
+    s1 = inv_y2 + inv_y * inv_yb + inv_yb2
+    s2 = inv_y2 * inv_y2 + inv_y2 * inv_y * inv_yb + inv_y2 * inv_yb2 + inv_y * inv_yb * inv_yb2 + inv_yb2 * inv_yb2
+    s3 = (inv_y2 * inv_y) * (inv_y2 * inv_y) + (inv_y2 * inv_y2 * inv_y) * inv_yb + (inv_y2 * inv_y2) * inv_yb2 + (inv_y2 * inv_y) * (inv_yb2 * inv_yb) + inv_y2 * (inv_yb2 * inv_yb2) + inv_y * (inv_yb2 * inv_yb2 * inv_yb) + (inv_yb2 * inv_yb) * (inv_yb2 * inv_yb)
+    d_diff = p1 * (1.0 / 12.0 - s1 / 360.0 + s2 / 1260.0 - s3 / 1680.0)
+    adj + b * y.log() + (y - 0.5) * log1pmx(r) - 0.5 * r + b * r.log1p() + d_diff
+
+# Cancellation-free I_{1-y}(a, b) (or complement I_y(b, a) when want_upper) for tiny b < 1e-4
+# and y < (b + 1) / (a + b + 2) (so a * y < 1 and the D series converges super-geometrically).
+def betainc_small_b(a: f64, b: f64, y: f64, want_upper: bool) -> Result[f64, NumericError]:
+    e_exp = b * y.log() + lgamma_diff_small(a, b) - lgamma_near_one(b)
+    mut poch = 1.0
+    mut d_sum = 0.0
+    for k in range(1, 500):
+        fk = f64(k)
+        poch *= ((fk - a) / fk) * y
+        term = (b / (b + fk)) * poch
+        d_sum += term
+        if term.fabs() <= math.max(d_sum.fabs(), b) * F64_EPS:
+            break
+    if want_upper:
+        val = e_exp.exp() * (1.0 + d_sum)
+        if val < 0.0:
+            return Ok(0.0)
+        if val > 1.0:
+            return Ok(1.0)
+        return Ok(val)
+    val = -e_exp.expm1() - e_exp.exp() * d_sum
+    if val < 0.0:
+        return Ok(0.0)
+    if val > 1.0:
+        return Ok(1.0)
+    Ok(val)
+
+# DiDonato & Morris (1992, TOMS 708) bgrat series for I_{1-x}(b, a) = 1 - I_x(a, b)
+# when b >= 1e6, b >= 1e5 * a, and 0 < x < 0.5. Zero 1 - x loss, full f64 precision in <= 4 terms.
+def bgrat_q(a: f64, b: f64, x: f64) -> Result[f64, NumericError]:
+    t_mid = b + 0.5 * (a - 1.0)
+    u = -t_mid * (-x).log1p()
+    if not math.isfinite(t_mid) or not math.isfinite(u):
+        return Ok(0.0)
+    q_base = gammaincc(a, u)?
+    log_pre = gammainc_log_prefactor(a, u)?
+    if q_base == 0.0 and log_pre < -745.0:
+        return Ok(0.0)
+    pre = 0.0 if log_pre < -745.0 else log_pre.exp()
+    mut r_fac = 1.0
+    if t_mid < 1e150:
+        u1 = 0.5 * (a + 1.0) / t_mid
+        u2 = -0.5 * (a - 1.0) / t_mid
+        ab = a + b
+        d_ab = stirling_delta(ab) if math.isfinite(ab) else 0.0
+        log_r = (t_mid + 0.5 * a) * log1pmx(u1) - (t_mid - 0.5 * a) * log1pmx(u2) + 0.5 * a / t_mid + (d_ab - stirling_delta(b))
+        r_fac = log_r.exp()
+    mut bk = array[f64, 17].filled(0.0)
+    mut cn = array[f64, 17].filled(0.0)
+    bk[0] = 1.0
+    cn[0] = 1.0
+    p = a - 1.0
+    inv_2t = 0.5 / t_mid
+    u_over_2t = u * inv_2t
+    u_over_2t_sq = u_over_2t * u_over_2t
+    mut s_val = q_base
+    mut p_pow = pre
+    mut total = s_val
+    for n in range(1, 17):
+        fn = f64(n)
+        nm1 = unchecked:
+            n - 1
+        bk[n] = bk[nm1] / ((2.0 * fn) * (2.0 * fn + 1.0))
+        mut c_acc = 0.0
+        n_stop = unchecked:
+            n + 1
+        for k in range(1, n_stop):
+            fk = f64(k)
+            nmk = unchecked:
+                n - k
+            c_acc += (fk * p - f64(nmk)) * bk[k] * cn[nmk]
+        cn[n] = c_acc / fn
+        s_val = ((a + 2.0 * fn - 2.0) * inv_2t) * ((a + 2.0 * fn - 1.0) * inv_2t) * s_val + p_pow * ((u + a + 2.0 * fn - 1.0) * inv_2t * inv_2t)
+        p_pow *= u_over_2t_sq
+        term = cn[n] * s_val
+        total += term
+        if term.fabs() <= total.fabs() * F64_EPS:
+            break
+    val = r_fac * total
+    if val < 0.0:
+        return Ok(0.0)
+    if val > 1.0:
+        return Ok(1.0)
+    Ok(val)
+
+# Evaluate I_x(a, b) (when not want_upper) or I_y(b, a) (when want_upper) for 0 < x < 1, y = 1 - x.
+def betainc_pair(a: f64, b: f64, x: f64, y: f64, want_upper: bool) -> Result[f64, NumericError]:
+    if a == 1.0:
+        ly = (-x).log1p() if x <= 0.5 else y.log()
+        if want_upper:
+            return Ok((b * ly).exp())
+        return Ok(-(b * ly).expm1())
+    if b == 1.0:
+        lx = x.log() if x <= 0.5 else (-y).log1p()
+        if want_upper:
+            return Ok(-(a * lx).expm1())
+        return Ok((a * lx).exp())
+    if a == b and x == 0.5 and y == 0.5:
+        return Ok(0.5)
+    if a >= 1e6 and b >= 1e6:
+        (m, om, _kappa) = beta_moments(a, b)
+        delta = om - y if a > b else x - m
+        d = delta / m
+        e = -delta / om
+        if d.fabs() < 0.5 and e.fabs() < 0.5:
+            return Ok(betainc_temme_xy(a, b, x, y, want_upper))
+    # Overflow-free threshold (a + 1) / (a + b + 2).
+    thresh = if a <= 1.0 and b <= 1.0:
+        (a + 1.0) / (a + b + 2.0)
+    elif a <= b:
+        (a / b + 1.0 / b) / (a / b + 1.0 + 2.0 / b)
+    else:
+        (1.0 + 1.0 / a) / (1.0 + b / a + 2.0 / a)
+    if x <= thresh:
+        if y < 0.5 and a >= 1e6 and a >= 1e5 * b:
+            p_val = bgrat_q(b, a, y)?
+            return Ok(1.0 - p_val if want_upper else p_val)
+        if a < 1e-4 and x > 0.0:
+            return betainc_small_b(b, a, x, not want_upper)
+        v = betainc_cf_xy(a, b, x, y)?
+        return Ok(1.0 - v if want_upper else v)
+    if x < 0.5 and b >= 1e6 and b >= 1e5 * a:
+        q_val = bgrat_q(a, b, x)?
+        return Ok(q_val if want_upper else 1.0 - q_val)
+    if b < 1e-4 and y > 0.0:
+        return betainc_small_b(a, b, y, want_upper)
+    comp = betainc_cf_xy(b, a, y, x)?
+    Ok(comp if want_upper else 1.0 - comp)
+
+# Regularized incomplete beta I_x(a, b) for a > 0, b > 0, 0 <= x <= 1.
+pub def betainc(a: f64, b: f64, x: f64) -> Result[f64, NumericError]:
+    check_finite(a)?
+    check_finite(b)?
+    check_finite(x)?
+    if a <= 0.0 or b <= 0.0 or x < 0.0 or x > 1.0:
+        return Err(NumericError.Domain)
+    if x == 0.0:
+        return Ok(0.0)
+    if x == 1.0:
+        return Ok(1.0)
+    betainc_pair(a, b, x, 1.0 - x, False)
+
+# Initial approximation for inverting I_x(a, b) = p (with root guaranteed in (0, 0.5]).
+def betainc_inv_guess(a: f64, b: f64, p: f64, q: f64, use_lower: bool) -> Result[f64, NumericError]:
+    # Prefer the small-x power law in deep lower tails (even when b >= 1e150, as long as a < 1e150
+    # so lbeta(a, b) stays finite) where normal approximations go negative or decades off.
+    if use_lower and a < 1e150 and p < 1e-6:
+        lb = lbeta(a, b)?
+        r = (p.log() + a.log() + lb) / a
+        if r < -745.0:
+            return Ok(F64_MIN_SUBNORMAL)
+        x_pow = r.exp()
+        if x_pow > 0.0 and x_pow < 0.5 and math.isfinite(x_pow) and x_pow * a < 0.1 and x_pow * b < 0.1:
+            return Ok(x_pow)
+    if a >= 10.0 and b >= 10.0 and (a >= 1e150 or b >= 1e150):
+        (m, om, kappa) = beta_moments(a, b)
+        yp = 1.4142135623730951 * erfc_inv_positive(2.0 * p) if use_lower else -1.4142135623730951 * erfc_inv_positive(2.0 * q)
+        x = m - yp * (m * om / kappa)
+        if x > 0.0 and x < 0.5 and math.isfinite(x):
+            return Ok(x)
+        return Ok(math.min(m, 0.25))
+    # When b >> a and root is in (0, 0.5] with q < 0.5 (e.g. a = 0.5, b = 5e15, q = 0.4),
+    # I_x(a, b) ~ P(a, b*x) gives an accurate initial estimate without 1 - x cancellation.
+    if not use_lower and b >= 1.0 and b > 100.0 * a:
+        gx = gammainccinv(a, q)?
+        x_g = gx / (b + 0.5 * (a - 1.0))
+        if x_g > 0.0 and x_g < 0.5 and math.isfinite(x_g):
+            return Ok(x_g)
+    if a >= 1.0 and b >= 1.0 and a < 1e150 and b < 1e150:
+        yp = 1.4142135623730951 * erfc_inv_positive(2.0 * p) if use_lower else -1.4142135623730951 * erfc_inv_positive(2.0 * q)
+        lam = (yp * yp - 3.0) / 6.0
+        h = 2.0 / (1.0 / (2.0 * a - 1.0) + 1.0 / (2.0 * b - 1.0))
+        if h + lam > 0.0:
+            w = yp * (h + lam).sqrt() / h - (1.0 / (2.0 * b - 1.0) - 1.0 / (2.0 * a - 1.0)) * (lam + 5.0 / 6.0 - 2.0 / (3.0 * h))
+            exp_2w = (2.0 * w).exp()
+            if math.isfinite(exp_2w):
+                x = a / (a + b * exp_2w)
+                if x > 0.0 and x < 0.5:
+                    return Ok(x)
+    if a >= 10.0 and b >= 10.0:
+        (m, _om, _k) = beta_moments(a, b)
+        return Ok(math.min(m, 0.25))
+    # Small a < 1 power-law guess works even when p > 0.5 and root <= 0.5.
+    ln_ab = (lgamma(a + 1.0)? + lgamma(b)? - lgamma(a + b)?) if a < 1.0 and b < 10.0 else (a.log() + lbeta(a, b)?)
+    r = (p.log() + ln_ab) / a
+    if r < -745.0:
+        return Ok(F64_MIN_SUBNORMAL)
+    x0 = r.exp()
+    if x0 > 0.0 and x0 < 0.5 and math.isfinite(x0):
+        return Ok(x0)
+    (m, _om, _k) = beta_moments(a, b)
+    Ok(math.min(m, 0.25))
+
+# Solve I_x(a, b) = p (when use_lower) or I_{1-x}(b, a) = q (when not use_lower) for root x in (0, 0.5].
+def betainc_inv_small_x(a: f64, b: f64, p: f64, q: f64, use_lower: bool) -> Result[f64, NumericError]:
+    mut x = betainc_inv_guess(a, b, p, q, use_lower)?
+    # If even the smallest positive subnormal exceeds p, the true root underflows to 0.0.
+    if use_lower and x <= F64_MIN_SUBNORMAL:
+        if betainc_pair(a, b, F64_MIN_SUBNORMAL, 1.0, False)? >= p:
+            return Ok(0.0)
+    mut lo = 0.0
+    mut hi = 0.5
+    mut prev_span = 0.25
+    mut prev_was_log = False
+    mut stall = 0
+    for _ in range(120):
+        fx = (betainc_pair(a, b, x, 1.0 - x, False)? - p) if use_lower else (q - betainc_pair(a, b, x, 1.0 - x, True)?)
+        if fx == 0.0:
+            return Ok(x)
+        if fx < 0.0:
+            lo = x
+        else:
+            hi = x
+        if lo > 0.0 and hi / lo > 16.0:
+            cur_span = hi.log() - lo.log()
+            if prev_was_log and cur_span > 0.75 * prev_span:
+                unchecked:
+                    stall += 1
+            else:
+                stall = 0
+            prev_span = cur_span
+            prev_was_log = True
+        else:
+            cur_span = 0.5 * hi - 0.5 * lo
+            if not prev_was_log and cur_span > 0.75 * prev_span:
+                unchecked:
+                    stall += 1
+            else:
+                stall = 0
+            prev_span = cur_span
+            prev_was_log = False
+        log_pre = betainc_log_prefactor_xy(a, b, x, 1.0 - x)?
+        log_pdf = log_pre - x.log() - (-x).log1p()
+        mut x_next = -1.0
+        if stall >= 2:
+            stall = 0
+        elif log_pdf > -700.0 and log_pdf < 700.0 and math.isfinite(log_pdf):
+            pdf = log_pdf.exp()
+            u = fx / pdf
+            ratio = (a - 1.0) / x - (b - 1.0) / (1.0 - x)
+            denom = 1.0 - 0.5 * u * ratio
+            if denom > 0.25 and denom < 2.0:
+                step = u / denom
+                cand = x - step
+                if math.isfinite(cand) and cand > 0.0 and cand <= 0.5 and step.fabs() <= 4.0 * F64_EPS * cand.fabs() + F64_MIN_SUBNORMAL:
+                    return Ok(cand)
+                x_next = cand
+        if not math.isfinite(x_next) or x_next <= lo or x_next >= hi:
+            if lo > 0.0 and hi / lo > 16.0:
+                x_next = lo.sqrt() * hi.sqrt()
+            elif lo == 0.0 and hi < 1e-4:
+                x_next = hi * hi
+                if x_next <= 0.0:
+                    x_next = hi.sqrt() * F64_MIN_SUBNORMAL.sqrt() if hi > 16.0 * F64_MIN_SUBNORMAL else 0.5 * hi
+            else:
+                x_next = 0.5 * lo + 0.5 * hi
+        if (x_next - x).fabs() <= 4.0 * F64_EPS * x_next.fabs() + F64_MIN_SUBNORMAL:
+            return Ok(x_next)
+        if (hi - lo) <= 4.0 * F64_EPS * hi.fabs() + F64_MIN_SUBNORMAL:
+            return Ok(0.5 * lo + 0.5 * hi)
+        x = x_next
+    Ok(x)
+
+# Inverse of regularized incomplete beta I_x(a, b) = p for a > 0, b > 0, 0 <= p <= 1.
+pub def betaincinv(a: f64, b: f64, p: f64) -> Result[f64, NumericError]:
+    check_finite(a)?
+    check_finite(b)?
+    check_finite(p)?
+    if a <= 0.0 or b <= 0.0 or p < 0.0 or p > 1.0:
+        return Err(NumericError.Domain)
+    if p == 0.0:
+        return Ok(0.0)
+    if p == 1.0:
+        return Ok(1.0)
+    if a == 1.0 and b == 1.0:
+        return Ok(p)
+    if b == 1.0:
+        return Ok(p.pow(1.0 / a))
+    if a == 1.0:
+        return Ok(-((-p).log1p() / b).expm1() if p < 0.5 else 1.0 - (1.0 - p).pow(1.0 / b))
+    # Split by root side (x <= 0.5 vs x > 0.5) so skewed (a, b) never lose digits in 1 - x.
+    mid_p = betainc_pair(a, b, 0.5, 0.5, False)?
+    if p == mid_p:
+        return Ok(0.5)
+    if p < mid_p:
+        return betainc_inv_small_x(a, b, p, 1.0 - p, p <= 0.5)
+    comp = betainc_inv_small_x(b, a, 1.0 - p, p, p >= 0.5)?
+    Ok(1.0 - comp)

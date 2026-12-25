@@ -1,9 +1,11 @@
 # Numerics API sketch
 
-Companion to the [numerics core proposal](../numerics.md). Every signature
-here is hypothetical and may change before implementation. Fences are `text`
-because nothing on this page compiles today. Shipped calls, such as
-`scan_csv`, `values_f64` and `gg.table`, use their current signatures.
+Companion to the [numerics core proposal](../numerics.md). Milestone 1 shipped
+under [`std.numeric`](../../design/stdlib/numeric.md); the remaining milestone 2
+and 3 signatures here are hypothetical and may change before implementation.
+Fences are `text` because the later-milestone calls do not exist yet. Shipped
+calls, such as `scan_csv`, `values_f64` and `gg.table`, use their current
+signatures.
 
 ## Shared types (`std.numeric`)
 

@@ -1,9 +1,13 @@
 # A numerics core for scientific work
 
-**Status: Not implemented.** This page scopes a numerical library for Plenty
-and recommends what to build first. It ships no module or API. It replaces
-issues #492 (optimization) and #493 (evaluating `numeris`). Scheduling belongs
-to [B38](../backlog.md). Shipped neighbours are [`std.linalg`](../design/stdlib/linalg.md),
+**Status: Milestone 1 implemented; milestones 2–3 remaining.** This page scopes
+a numerical library for Plenty and tracks the remaining milestones. Milestone 1
+shipped [`std.numeric`](../design/stdlib/numeric.md) (`special`, `optimize`,
+`integrate`, `differentiate`) and extended [`std.stat`](../design/stdlib/stat.md)
+with Student's t, χ², F, gamma, beta, binomial and Poisson distributions. It
+replaces issues #492 (optimization) and #493 (evaluating `numeris`). Remaining
+milestones belong to [B38](../backlog.md). Shipped neighbours are
+[`std.linalg`](../design/stdlib/linalg.md),
 [`std.stat`](../design/stdlib/stat.md), [`std.math`](../design/stdlib/math.md),
 [`std.complex`](../design/stdlib/complex.md), [`std.random`](../design/stdlib/random.md),
 [`std.dataframe`](../design/stdlib/dataframe.md) and [`std.plot`](../design/stdlib/plot.md).
