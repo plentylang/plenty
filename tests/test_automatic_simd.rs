@@ -73,6 +73,24 @@ fn range_counts_match_scalar_loops(#[values(false, true)] release: bool) {
     }
 }
 
+/// Byte and 16-bit lanes hold partial counts that must be added up before they
+/// overflow, at the latest after 255 and 65,535 matching vectors.
+#[rstest]
+fn long_counts_match_the_length(#[values(false, true)] release: bool) {
+    for (ty, lanes, limit) in [("u8", 16, 255), ("i16", 8, 65_535)] {
+        let full = lanes * limit;
+        let source = format!(
+            "from std.test import check\n\
+             def scan(xs: &[{ty}]) -> i64:\n    iter(xs).filter(def(x: &{ty}) -> bool: *x == 7{ty}).count()\n\
+             def main() -> ():\n    xs = [7{ty} for _ in range({})].unwrap()\n    for n in range({}, {}):\n        check(scan(&xs[:n]) == n, \"long\").unwrap()\n    print(\"ok\").unwrap()\n",
+            full + lanes + 2,
+            full - 1,
+            full + lanes + 2,
+        );
+        passes(&source, release);
+    }
+}
+
 #[rstest]
 fn folds_match_scalar_loops(
     #[values("i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64")] ty: &str,

@@ -737,10 +737,14 @@ def main() -> Result[(), AllocError | IoError]:
   constants and captured scalars of the element type. `wrapping_mul` qualifies
   for 16- and 32-bit elements.
 - A `for x in xs:` loop with the same body qualifies as a fold.
+- `xs` must be a borrowed list or a shared view. Consuming a list or iterating
+  over a mutable view runs one element at a time.
+- A `filter` predicate may be a named function. A named function in a map or
+  fold runs one element at a time.
 - The scalar loop finishes the last one to sixteen elements, so inputs shorter
   than a vector gain nothing.
-- Checked arithmetic, floating-point folds, conversions between types, other
-  adapters and calls that are not inlined run one element at a time.
+- Checked arithmetic, floating-point folds, conversions between types and other
+  adapters run one element at a time.
 
 Integer `clist` columns have the same
 [filter counts](../../facilities/01-builtins/clists.md#automatic-simd-counts).

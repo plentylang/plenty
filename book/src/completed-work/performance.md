@@ -1401,8 +1401,8 @@ operands and up to two immutable same-type scalar captures are supported.
 [List and view pipelines](../design/language/09-iteration/06-pipelines.md#automatic-simd)
 use the same lanes for `filter`/`count()` and for wrapping or bitwise folds with
 total maps, over 8- to 64-bit integers. The fold recognizer evaluates the
-straight-line loop body symbolically, so a plain `for` loop with the same body
-also qualifies. Cycles per element on x86-64, one pinned core, best of three:
+straight-line loop body symbolically, so a plain `for` loop over a borrowed list
+or shared view with the same body also qualifies. Cycles per element on x86-64, one pinned core, best of three:
 
 | Kernel | 3 elements | 17 | 100 | 100,000 |
 |---|---:|---:|---:|---:|
