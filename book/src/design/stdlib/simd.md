@@ -219,8 +219,8 @@ modular operations have explicit `wrapping_*` names.
 
 The implementation uses inline enums whose payload stores each lane in a tagged
 scalar slot (64 bytes for four lanes, `f64x4` included, plus the value handle),
-not a packed hardware vector ABI. Mask variants expose logical booleans, not
-hardware masks. Neither vector nor mask layout is a C, serialization, Arrow, or
+not a packed hardware vector ABI. Mask variants expose logical booleans; the
+native encoding of a mask in a register is not observable. Neither vector nor mask layout is a C, serialization, Arrow, or
 Parquet contract.
 
 ### Native lowering and target coverage
@@ -228,10 +228,10 @@ Parquet contract.
 Source semantics are identical with and without optimization, with no runtime
 ISA dispatch:
 
-- **x86-64 (default optimized profile):** Lowers wrapping arithmetic, float arithmetic (including `sqrt`), comparisons, `select`, integer `wrapping_sum`, `len_*`/`tail_*`/`splat_*`, and two-lane float conversions (`cvtpd2ps`/`cvtps2pd`) to 128-bit SIMD. Unborrowed numeric vector locals (and unpacked `Lanes`/`to_tuple()` and `Option[Vector]` results) stay in vector registers across loops and materialize to tagged storage at calls, containers, parameters, masks, generators, and mutable borrows.
+- **x86-64 (default optimized profile):** Lowers wrapping arithmetic, float arithmetic (including `sqrt`), comparisons, every mask operation, integer `wrapping_sum`, `len_*`/`tail_*`/`splat_*`, and two-lane float conversions (`cvtpd2ps`/`cvtps2pd`) to 128-bit SIMD. Vector and mask locals without mutable borrows (and unpacked `Lanes`/`to_tuple()` and `Option[Vector]` results) stay in vector registers across loops and materialize to tagged storage at calls, containers, parameters, generators, and mutable borrows.
 - **Memory access:** List loads/stores perform one unaligned packed vector access after the same bounds check as the scalar body (returning `Nothing` or `False` when a span does not fit). View `get_*`/`set` test one vector-count bound; `range` loops indexing pre-bound views hoist the count test once before the loop (falling back to the checked loop on failure).
 - **256-bit `f64x4` / `mask64x4`:** Below [`--cpu x86-64-v3`](../toolchain/01-building/linking.md#cpu-levels) (and on Windows at every level), these lower to two 128-bit halves. At `x86-64-v3` on Linux and macOS, they use single 256-bit `ymm` registers with VEX encodings (no FMA fusion; results are bit-identical to scalar and 128-bit builds, including NaN payloads, signed zeros, and infinities; see [Zen 4 vs. Intel measurements](../../completed-work/performance.md#f64x4-in-ymm-registers-issue-962-stage-4)).
-- **Scalar fallbacks:** Checked integer arithmetic, mask summaries, ordered float reductions, and AArch64 targets use the module's scalar Plenty implementations.
+- **Scalar fallbacks:** Checked integer arithmetic, ordered float reductions, and AArch64 targets use the module's scalar Plenty implementations.
 
 Storage boundaries, copying, and scalar tails for non-multiple lane counts can
 outweigh vector gains on short inputs, and this module does not replace `clist`

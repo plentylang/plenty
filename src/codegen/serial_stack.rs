@@ -970,6 +970,7 @@ mod tests {
             inline_body: None,
             inline_native_calls: false,
             column_predicate: None,
+            mask_select: None,
             standard_library: false,
             callback: None,
             generator: None,

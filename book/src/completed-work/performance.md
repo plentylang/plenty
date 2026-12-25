@@ -1311,6 +1311,18 @@ its lanes through memory, whenever the inliner chose to keep the kernel's callee
 as calls. Folding 4,096 `u32` items took 17.4 cycles per item
 on a Ryzen 7 7840HS and takes 0.51.
 
+Masks stay in registers from a comparison to `any`, `all`, `count`, `invert`,
+`and_mask`, `or_mask`, `xor_mask` and `select` on optimized x86-64 builds
+(issue #1117). `count` indexes a 64-bit table of nibble counts with the mask's
+sign bits, because baseline x86-64 has no population count. Cycles per item over
+4,096 items on the same CPU, before both changes and after:
+
+| Kernel | Before | After |
+| --- | ---: | ---: |
+| `i32x4` comparison and `count` | 14.25 | 0.51 |
+| `i32x4` comparison, `select` and `wrapping_add` | 51.6 | 0.51 |
+| `f64x4` range test (`and_mask`) and `count` | 38.1 | 1.02 |
+
 Numeric `std.simd` constructors and `to_tuple()` now preserve native lanes through
 unpacking on optimized x86-64 builds (issue #929). Unborrowed matching numeric
 tuples used by destructuring can remain in vector SSA; calls and addressable
