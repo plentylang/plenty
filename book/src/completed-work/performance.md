@@ -1305,9 +1305,10 @@ This changes test synchronization, not runtime handler behavior.
 
 ## B23: SIMD
 
-A `std.simd` kernel inlined into its caller stays packed (issue #1116). The
-inlined copy had called the scalar bodies whenever the inliner chose to keep the
-kernel's callees as calls. Folding 4,096 `u32` items took 17.4 cycles per item
+Vector operations stay packed in a `std.simd` kernel inlined into its caller
+(issue #1116). The inlined copy had made a native call for each operation, passing
+its lanes through memory, whenever the inliner chose to keep the kernel's callees
+as calls. Folding 4,096 `u32` items took 17.4 cycles per item
 on a Ryzen 7 7840HS and takes 0.51.
 
 Masks stay in registers from a comparison to `any`, `all`, `count`, `invert`,

@@ -4775,7 +4775,8 @@ impl Lowerer<'_, '_> {
         let decl: &UserFn = &user_fns[name];
         let simd = portable_simd::operation(name, decl, optimize);
         // A packed operation replaces its call even in a body inlined on the
-        // condition that its callees stay calls: it is smaller than the call.
+        // condition that its callees stay calls. It can take more instructions
+        // than the call, but avoids passing every lane through memory.
         let retain_native = simd.is_none()
             && decl.reads_no_caller
             && self.exits.as_ref().is_some_and(|exits| exits.native_calls);
@@ -4950,7 +4951,14 @@ impl Lowerer<'_, '_> {
         // Planning admits this only with no owned cleanup and no context read.
         if decl.reads_no_caller && self.exits.as_ref().is_some_and(|exits| exits.native_calls) {
             debug_assert!(cleanup_free && decl.reads_no_caller);
-            self.lower_native_call(decl, args, false, false)?;
+            // As in `lower_call_placed`. An indexed access needs its guard, so
+            // it stays a call.
+            let simd = portable_simd::operation(name, decl, self.module.optimizes());
+            if let Some(simd) = simd.filter(|simd| !simd.indexed()) {
+                self.lower_portable_simd(&simd, &args);
+            } else {
+                self.lower_native_call(decl, args, false, false)?;
+            }
             return self.lower(&Op::Return);
         }
         // A real tail call destroys owned locals before entering its callee.
