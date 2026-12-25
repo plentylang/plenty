@@ -298,9 +298,8 @@ pub(super) fn uses_f64x4(
     false
 }
 
-/// Exact numeric vector locals without mutable borrows and split numeric tuple
-/// locals without any borrows are promoted. A
-/// materialized shared borrow is a snapshot: the ownership checker prevents
+/// Exact numeric vector and mask locals without mutable borrows and split
+/// numeric tuple locals without any borrows are promoted. A materialized shared borrow is a snapshot: the ownership checker prevents
 /// mutation of the source for its entire lifetime. Mutable borrows and moved
 /// slots retain the ordinary canonical storage path throughout the function.
 ///

@@ -593,12 +593,14 @@ def kernel(xs: &[{lane}], low: {lane}, high: {lane}) -> i64:
     lows = s.splat_{vector}(low)
     highs = s.splat_{vector}(high)
     mut total = 0
+    mut kept = lows
     for i in range(s.len_{vector}(xs)):
         x = s.get_{vector}(xs, i)
         inside = x.simd_ge(lows).and_mask(x.simd_lt(highs))
+        kept = inside.or_mask(x.simd_eq(highs)).xor_mask(x.simd_eq(lows)).select(x, kept)
         if inside.any() and not inside.all():
             total = total.wrapping_add(inside.invert().count())
-    total
+    total.wrapping_add(kept.simd_gt(lows).count())
 def main() -> ():
     xs = [1{lane}, 2{lane}, 3{lane}, 4{lane}].unwrap()
     print(kernel(&xs, 2{lane}, 4{lane})).unwrap()
@@ -622,7 +624,9 @@ def main() -> ():
         );
         let dump = String::from_utf8_lossy(&out.stdout);
         assert!(dump.contains("movmskp"), "{vector}: {dump}");
-        for operation in ["and_mask", "simd_", "invert", "count", ".any", ".all"] {
+        for operation in [
+            "_mask", "simd_", "invert", "count", "select", ".any", ".all",
+        ] {
             assert!(!dump.contains(operation), "{vector} {operation}: {dump}");
         }
     }
