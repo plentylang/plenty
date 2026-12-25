@@ -387,6 +387,61 @@ def main() -> ():
     assert_eq!(out.stdout, b"custom selection\n2\n");
 }
 
+/// A fold over a view for each integer shape, called directly, so that it may
+/// be inlined into `main`, and through a function value, so that it is not.
+/// `total` ends in an operation on its parameter, which is a tail call.
+fn inlined_kernels() -> String {
+    let mut source = String::from("import std.simd as s\nfrom std.test import check\n");
+    for ty in ["i32", "u32"] {
+        source.push_str(&format!(
+            "def fold_{ty}(xs: &[{ty}]) -> {ty}:\n    mut acc = s.splat_{ty}x4(0{ty})\n    for i in range(s.len_{ty}x4(xs)):\n        acc = acc.wrapping_add(s.get_{ty}x4(xs, i))\n    acc.wrapping_sum()\n"
+        ));
+    }
+    source.push_str("def total(v: &s.u32x4) -> u32:\n    v.wrapping_sum()\n");
+    source.push_str("def main() -> ():\n");
+    source.push_str("    lanes = s.u32x4.Lanes(1u32, 2u32, u32.MAX, 5u32)\n    check(total(&lanes) == 7u32, \"tail\").unwrap()\n    check(total(&lanes.wrapping_add(lanes)) == 14u32, \"tail\").unwrap()\n");
+    for ty in ["i32", "u32"] {
+        source.push_str(&format!(
+            "    mut xs_{ty}: list[{ty}] = [].unwrap()\n    mut sum_{ty} = 0{ty}\n    for i in range(64):\n        x = {ty}(i).wrapping_mul(123456789{ty})\n        xs_{ty}.append(x).unwrap()\n        sum_{ty} = sum_{ty}.wrapping_add(x)\n    check(fold_{ty}(&xs_{ty}) == sum_{ty}, \"inlined\").unwrap()\n    kernel_{ty}: Callable[[&[{ty}]], {ty}] = fold_{ty}\n    check(kernel_{ty}(&xs_{ty}) == sum_{ty}, \"called\").unwrap()\n"
+        ));
+    }
+    source.push_str("    print(\"ok\").unwrap()\n");
+    source
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn inlined_kernels_match_called_kernels(#[case] release: bool) {
+    passes(&inlined_kernels(), release);
+}
+
+/// Issue #1116: a kernel inlined into its caller called the scalar bodies.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn inlined_kernels_stay_packed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inlined.plenty");
+    std::fs::write(&path, inlined_kernels()).unwrap();
+    let out = Command::new(support::plenty_bin())
+        .env("PLENTY_CACHE", "off")
+        .args(["--release", "--dump", "asm", "--dump-filter", "main"])
+        .arg(&path)
+        .args(["-o", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dump = String::from_utf8_lossy(&out.stdout);
+    assert!(dump.contains("paddd"), "{dump}");
+    for operation in ["splat_", "wrapping_add", "wrapping_sum"] {
+        assert!(!dump.contains(operation), "{operation}: {dump}");
+    }
+}
+
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn optimized_operations_emit_vectors_while_checked_arithmetic_stays_scalar() {

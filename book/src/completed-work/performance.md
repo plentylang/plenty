@@ -1305,6 +1305,12 @@ This changes test synchronization, not runtime handler behavior.
 
 ## B23: SIMD
 
+Vector operations stay packed in a `std.simd` kernel inlined into its caller
+(issue #1116). The inlined copy had made a native call for each operation, passing
+its lanes through memory, whenever the inliner chose to keep the kernel's callees
+as calls. Folding 4,096 `u32` items took 17.4 cycles per item
+on a Ryzen 7 7840HS and takes 0.51.
+
 Numeric `std.simd` constructors and `to_tuple()` now preserve native lanes through
 unpacking on optimized x86-64 builds (issue #929). Unborrowed matching numeric
 tuples used by destructuring can remain in vector SSA; calls and addressable
