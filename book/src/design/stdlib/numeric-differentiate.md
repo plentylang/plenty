@@ -59,6 +59,7 @@ pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
   `max_steps` is exhausted, `derivative` returns `Ok` with the lowest-error
   tableau estimate. If no extrapolation step could run (`max_steps = 1`, or the
   second step underflowed/overflowed), `error` is `f64.INF`.
+- **Allocation:** `derivative` allocates nothing on the heap.
 - **Errors:** Negative tolerances or `atol == 0.0 and rtol == 0.0` return
   `NumericError.Domain`. Nonfinite inputs or callback values return
   `NumericError.NonFinite`. Callback errors `E` propagate directly.
@@ -101,10 +102,13 @@ of callback evaluations performed:
   diagonal with default step `eps^(1/4) * max(1, |x_j|)` (`1 + 2 * n * n`
   evaluations); requires `len(x) >= 1` and `out.rows() == out.cols() == len(x)`.
 
-Mismatched shapes, empty `x`, negative `step`, or steps below `0.5 * ulp(x_j)`
-return `NumericError.Domain`. Nonfinite inputs or callback results return
-`NumericError.NonFinite`; nonfinite finite differences return
-`NumericError.Overflow`.
+Mismatched shapes, empty `x`, negative `step`, steps below `0.5 * ulp(x_j)`, or
+a `jacobian` callback that resizes its output list return `NumericError.Domain`.
+Nonfinite inputs or callback results return `NumericError.NonFinite`; nonfinite
+perturbed points (`x_j ± step`) or finite differences return
+`NumericError.Overflow`. Workspace allocation failure returns
+`NumericError.Allocation(AllocError)`, and callback errors `E` propagate
+directly without wrapping.
 
 ```plenty
 import std.linalg as la

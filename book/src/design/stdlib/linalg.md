@@ -80,7 +80,7 @@ result-producing wrappers are not promised to inline.
 | `a.matmul(&b)` | Matrix product; `a.cols() == b.rows()` |
 | `a.solve(&b)` | Solve square `A X = B` with partial-pivot LU; multiple RHS columns supported |
 | `a.det()` | Determinant of square `A` via partial-pivot LU with exact power-of-two scaling; returns `0.0` on singular matrices |
-| `a.lstsq(&b, rcond=-1.0)` | Minimum-norm linear least squares via thin SVD, returning `Lstsq(solution, residuals, rank, singular_values)`; `rcond < 0` uses `max(m, n) * eps` |
+| `a.lstsq(&b, rcond=-1.0)` | Minimum-norm linear least squares via thin SVD, returning `Lstsq(solution: Matrix, residuals: list[f64], rank: i64, singular_values: list[f64])`; `rcond < 0` uses `max(m, n) * eps`; nonfinite `rcond` returns `NonFinite` |
 | `a.lu()` | Reusable `Lu`; rectangular matrices supported |
 | `factor.solve(&b)` | Reuse a square LU factorization |
 | `factor.lower()` / `upper()` | Explicit `m × k` unit-lower and `k × n` upper factors; `k = min(m,n)` |

@@ -775,7 +775,16 @@ pub def polyfit(x: &[f64], y: &[f64], degree: NonNegative[i64]) -> Result[list[f
             items
         case Err(error):
             return Err(NumericError.Allocation(error))
-    # Undo column equilibration, y_scale, and x_scale^(deg - j) without intermediate overflow/underflow.
+    # Undo column equilibration, y_scale, and x_scale^(deg - j) in normalized mantissa/exponent
+    # form so extreme/subnormal scales neither overflow nor lose mantissa precision.
+    ey = ilog2_abs(y_scale)
+    neg_ey = unchecked:
+        -ey
+    my = scale_pow2(y_scale, neg_ey)
+    ex = ilog2_abs(x_scale) if x_scale > 0.0 else 0
+    neg_ex = unchecked:
+        -ex
+    mx = scale_pow2(x_scale, neg_ex) if x_scale > 0.0 else 1.0
     mut j = deg
     while j >= 0:
         cs = col_scales[j]
@@ -783,21 +792,29 @@ pub def polyfit(x: &[f64], y: &[f64], degree: NonNegative[i64]) -> Result[list[f
             mut val = coeffs[j] / cs
             if not math.isfinite(val):
                 return Err(NumericError.Overflow)
-            mut rem_x = unchecked:
-                deg - j
-            mut need_y = True
-            if x_scale == 0.0:
-                rem_x = 0
-            while (need_y or rem_x > 0) and val != 0.0:
-                if need_y and (rem_x == 0 or (val.fabs() > 1.0) == (y_scale < 1.0)):
-                    val = val * y_scale
-                    need_y = False
-                else:
-                    val = val / x_scale
+            if val != 0.0:
+                ev = ilog2_abs(val)
+                neg_ev = unchecked:
+                    -ev
+                mut mant = scale_pow2(val, neg_ev) * my
+                mut exp = unchecked:
+                    ev + ey
+                if mant.fabs() >= 2.0:
+                    mant = mant * 0.5
                     unchecked:
-                        rem_x -= 1
-                if not math.isfinite(val):
-                    return Err(NumericError.Overflow)
+                        exp += 1
+                if x_scale > 0.0:
+                    rem_x = unchecked:
+                        deg - j
+                    for _ in range(rem_x):
+                        mant = mant / mx
+                        unchecked:
+                            exp -= ex
+                        if mant.fabs() < 1.0:
+                            mant = mant * 2.0
+                            unchecked:
+                                exp -= 1
+                val = check_result_finite(scale_pow2(mant, exp))?
             coeffs[j] = val
         else:
             coeffs[j] = 0.0
@@ -1016,7 +1033,13 @@ pub def roots(coefficients: &[f64]) -> Result[(list[f64], list[f64]), NumericErr
                 -ea - 2 * k
             b = scale_pow2(b0, b_shift)
             c = scale_pow2(c0, c_shift)
-            disc = b * b - 4.0 * a * c
+            # Dekker two_prod avoids catastrophic cancellation near b^2 = 4*a*c (Kahan quadratic).
+            disc = if b.fabs() >= 1e-100:
+                (b2_hi, b2_lo) = two_prod(b, b)
+                (ac_hi, ac_lo) = two_prod(a, c)
+                (b2_hi - 4.0 * ac_hi) + (b2_lo - 4.0 * ac_lo)
+            else:
+                -4.0 * a * c
             if disc >= 0.0:
                 sd = disc.sqrt()
                 q = -0.5 * (b + (sd if b >= 0.0 else -sd))
@@ -1043,7 +1066,17 @@ pub def roots(coefficients: &[f64]) -> Result[(list[f64], list[f64]), NumericErr
                     case Err(error):
                         return Err(NumericError.Allocation(error))
             else:
-                real_part = check_result_finite(scale_pow2(-b / (2.0 * a), k))?
+                # Compute real_part directly from b0 and a so tiny b0 does not underflow via -k/+k.
+                real_part = if b0 == 0.0:
+                    0.0
+                else:
+                    eb = ilog2_abs(b0)
+                    neg_eb = unchecked:
+                        -eb
+                    b_norm = scale_pow2(b0, neg_eb)
+                    re_shift = unchecked:
+                        eb - ea
+                    check_result_finite(scale_pow2(-b_norm / (2.0 * a), re_shift))?
                 imag_part = check_result_finite(scale_pow2((-disc).sqrt() / (2.0 * a).fabs(), k))?
                 match re.append(real_part):
                     case Ok(_):
@@ -1077,13 +1110,43 @@ pub def roots(coefficients: &[f64]) -> Result[(list[f64], list[f64]), NumericErr
                 case Err(error):
                     return Err(NumericError.Allocation(error))
         return Ok((re, im))
-    # Degree >= 3: rescale x = 2^k * u before building balanced companion matrix + eig.
+    # Degree >= 3: rescale x = 2^k * u with nearest-integer k clamped by per-coefficient
+    # no-overflow lower bounds before building balanced companion matrix + eig.
     lead = coefficients[start]
     tail = coefficients[end]
     ea = ilog2_abs(lead)
     ed = ilog2_abs(tail)
-    k_shift = unchecked:
-        (ed - ea) // deg
+    diff_e = unchecked:
+        ed - ea
+    half_deg = unchecked:
+        deg // 2
+    mut k_shift = unchecked:
+        ((diff_e + half_deg) // deg) if diff_e >= 0 else -((-diff_e + half_deg) // deg)
+    mut k_min = -4096
+    mut k_bal = -4096
+    for j in range(deg):
+        cj_idx = unchecked:
+            start + j + 1
+        cj = coefficients[cj_idx]
+        if cj != 0.0:
+            ej = ilog2_abs(cj)
+            jp1 = unchecked:
+                j + 1
+            need_min = unchecked:
+                -((-(ej - ea - 1020)) // jp1)
+            need_bal = unchecked:
+                -((-(ej - ea - 500)) // jp1)
+            if need_min > k_min:
+                k_min = need_min
+            if need_bal > k_bal:
+                k_bal = need_bal
+    k_tail_max = unchecked:
+        (diff_e + 1000) // deg
+    pref = k_bal if k_bal <= k_tail_max else k_tail_max
+    if k_shift < pref:
+        k_shift = pref
+    if k_shift < k_min:
+        k_shift = k_min
     neg_ea = unchecked:
         -ea
     lead_norm = scale_pow2(lead, neg_ea)

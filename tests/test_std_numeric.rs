@@ -1335,16 +1335,207 @@ print(close(bfgs_h.x[0], 1e7, rel=1e-5))?
 }
 
 #[test]
-fn milestone2_ceilings_reject_over_limit_literals() {
-    let err_ip = support::check_file_error(
-        "import std.numeric.interpolate as ip\ndef main() -> Result[(), AllocError | ip.NumericError]:\n    sp = ip.cubic_spline(&[0.0, 1.0]?, &[0.0, 1.0]?)?\n    drop(sp.derivative(0.5, order=4)?)\n    Ok(())\n",
+fn milestone2_ceilings_reject_literals_and_trap_dynamic() {
+    let err_cs = support::check_file_error(
+        "import std.numeric.interpolate as ip\nfrom std.numeric import NumericError\ndef main() -> Result[(), AllocError | NumericError]:\n    sp = ip.cubic_spline(&[0.0, 1.0]?, &[0.0, 1.0]?)?\n    drop(sp.derivative(0.5, order=4)?)\n    Ok(())\n",
     );
-    assert!(err_ip.contains("3"), "{err_ip}");
+    assert!(err_cs.contains("order") && err_cs.contains("3"), "{err_cs}");
+
+    let err_pc = support::check_file_error(
+        "import std.numeric.interpolate as ip\nfrom std.numeric import NumericError\ndef main() -> Result[(), AllocError | NumericError]:\n    pc = ip.pchip(&[0.0, 1.0]?, &[0.0, 1.0]?)?\n    drop(pc.derivative(0.5, order=4)?)\n    Ok(())\n",
+    );
+    assert!(err_pc.contains("order") && err_pc.contains("3"), "{err_pc}");
 
     let err_mem = support::check_file_error(
         "import std.numeric.optimize as opt\nfrom std.numeric import NumericError\ndef main() -> Result[(), AllocError | NumericError]:\n    f = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:\n        g[0] = 2.0 * x[0]\n        Ok(x[0] * x[0])\n    drop(opt.minimize_lbfgsb(&f, &[1.0]?, &[-5.0]?, &[5.0]?, memory=65)?)\n    Ok(())\n",
     );
-    assert!(err_mem.contains("64"), "{err_mem}");
+    assert!(
+        err_mem.contains("memory") && err_mem.contains("64"),
+        "{err_mem}"
+    );
+
+    for (label, source, expected_msg) in [
+        (
+            "cubic_order",
+            "import std.numeric.interpolate as ip\nfrom std.numeric import NumericError\ndef main() -> Result[(), AllocError | NumericError]:\n    sp = ip.cubic_spline(&[0.0, 1.0]?, &[0.0, 1.0]?)?\n    n = Positive.try_from(4).unwrap()\n    drop(sp.derivative(0.5, order=n)?)\n    Ok(())\n",
+            "std.numeric.interpolate.CubicSpline.derivative: order is above 3",
+        ),
+        (
+            "pchip_order",
+            "import std.numeric.interpolate as ip\nfrom std.numeric import NumericError\ndef main() -> Result[(), AllocError | NumericError]:\n    pc = ip.pchip(&[0.0, 1.0]?, &[0.0, 1.0]?)?\n    n = Positive.try_from(4).unwrap()\n    drop(pc.derivative(0.5, order=n)?)\n    Ok(())\n",
+            "std.numeric.interpolate.Pchip.derivative: order is above 3",
+        ),
+        (
+            "lbfgsb_memory",
+            "import std.numeric.optimize as opt\nfrom std.numeric import NumericError\ndef main() -> Result[(), AllocError | NumericError]:\n    f = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:\n        g[0] = 2.0 * x[0]\n        Ok(x[0] * x[0])\n    m = Positive.try_from(65).unwrap()\n    drop(opt.minimize_lbfgsb(&f, &[1.0]?, &[-5.0]?, &[5.0]?, memory=m)?)\n    Ok(())\n",
+            "std.numeric.optimize.minimize_lbfgsb: memory is above 64",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join(format!("{label}.plenty"));
+        let output = dir.path().join(label);
+        std::fs::write(&input, source).unwrap();
+        plenty::compile_file_to_executable(&input, &output, None).unwrap();
+        let out = std::process::Command::new(output).output().unwrap();
+        assert!(!out.status.success(), "{label} should trap");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(expected_msg), "{stderr}");
+    }
+}
+
+#[test]
+fn milestone2_round2_pure_regressions() {
+    native(
+        r#"
+# 1. Interpolate extreme scales, wide spans, tiny-subinterval integration, PCHIP higher derivs & errors
+cs_big = ip.cubic_spline(&[0.0, 1e308]?, &[0.0, 1e308]?)?
+cs_slope = ip.cubic_spline(&[0.0, 1e-10, 2e-10, 3e-10]?, &[0.0, 1e298, 2e298, 3e298]?)?
+cs_cl_big = ip.cubic_spline(&[0.0, 1e308]?, &[0.0, 0.5e308]?, boundary=ip.Boundary.Clamped(0.0, 0.0))?
+cs_ext = ip.cubic_spline(&[-1e308, 0.0]?, &[0.0, 1.0]?, extrapolate=True)?
+cs_tiny_int = ip.cubic_spline(&[0.0, 1e308]?, &[1.0, 1.0]?)?
+lin_wide = ip.linear(&[0.0, 1.5e308]?, &[1.0, 1.0]?)?
+lin_big_dy = ip.linear(&[0.0, 1e308]?, &[-1e308, 1e308]?)?
+print(close(cs_big.at(0.5e308)?, 0.5e308, rel=1e-12), close(cs_slope.derivative(1.5e-10, order=1)?, 1e308, rel=1e-11))?
+print(cs_cl_big.derivative(1e308, order=1)?.fabs() < 1e-12, close(cs_ext.at(1e308)?, 2.0, rel=1e-12), close(cs_tiny_int.integrate(0.0, 1e-20)?, 1e-20, rel=1e-12, abs_tol=0.0))?
+print(close(lin_wide.integrate(1.0e308, 1.5e308)?, 0.5e308, rel=1e-12), close(lin_big_dy.derivative(0.5e308)?, 2.0, rel=1e-12))?
+pc3 = ip.pchip(&[0.0, 1.0, 2.0, 3.0]?, &[0.0, 1.0, 8.0, 27.0]?)?
+print(math.isfinite(pc3.derivative(1.5, order=2)?), math.isfinite(pc3.derivative(1.5, order=3)?), ip.cubic_spline(&[0.0, 1.0]?, &[0.0, 1.0]?, boundary=ip.Boundary.Clamped(f64.NAN, 0.0)).is_err())?
+print(pc3.at(-1.0).is_err(), close(cs_tiny_int.integrate(2.0, 0.0)?, -2.0, rel=1e-12), cs_tiny_int.integrate(1.0, 1.0)? == 0.0)?
+
+# 2. Differentiate extreme-value central_diff/hessian, subnormal step stall, callback E propagation
+f_big2 = def(x: f64) -> Result[f64, NumericError]:
+    q = x / 10.0
+    Ok(1e308 * q * q)
+d2_big = diff.derivative(&f_big2, 0.0, order=2, step=10.0, max_steps=1)?
+d_sub = diff.derivative(&(def(x: f64) -> Result[f64, NumericError]: Ok(x)), 0.0, order=1, step=5e-324)?
+mut h_big = la.zeros(1, 1)?
+drop(diff.hessian(&(def(v: &list[f64]) -> Result[f64, NumericError]: Ok(1e308 * (v[0] / 10.0) * (v[0] / 10.0))), &[0.0]?, &mut h_big, step=10.0)?)
+print(close(d2_big.value, 2e306, rel=1e-12), not math.isfinite(d_sub.error), close(h_big.get(0, 0)?, 2e306, rel=1e-12))?
+mut j_err = la.zeros(1, 1)?
+mut h_err = la.zeros(1, 1)?
+j_fail = def(v: &list[f64], out: &mut list[f64]) -> Result[(), MathError]:
+    out[0] = math.log(-1.0)?
+    Ok(())
+h_fail = def(v: &list[f64]) -> Result[f64, MathError]:
+    math.log(-1.0)
+print(diff.jacobian(&j_fail, &[1.0]?, &mut j_err).is_err(), diff.hessian(&h_fail, &[1.0]?, &mut h_err).is_err())?
+
+# 3. Roots degree-2 extreme real_part & Kahan quadratic cancellation
+(k_re, k_im) = num.roots(&[94906265.625, -189812534.0, 94906268.375]?)?
+r_lo = math.min(k_re[0], k_re[1])
+r_hi = math.max(k_re[0], k_re[1])
+print(close(r_lo, 1.0, rel=1e-14), close(r_hi, 1.0000000289759583, rel=1e-14), k_im[0] == 0.0)?
+(cr_re, cr_im) = num.roots(&[1.0, 1e-200, 1e300]?)?
+print(close(cr_re[0], -5e-201, rel=1e-12, abs_tol=0.0), close(cr_im[0].fabs(), 1e150, rel=1e-12, abs_tol=0.0))?
+
+# 4. Minimization Round 2 regressions:
+# - eval_fg resized g -> Domain
+shrink_g = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:
+    g.clear()
+    Ok(x[0] * x[0])
+match opt.minimize_bfgs(&shrink_g, &[1.0]?):
+    case Err(NumericError.Domain):
+        print("bfgs_g_dom")?
+    case _:
+        print("bfgs_g_bad")?
+match opt.minimize_lbfgsb(&shrink_g, &[1.0]?, &[-5.0]?, &[5.0]?):
+    case Err(NumericError.Domain):
+        print("lbfgs_g_dom")?
+    case _:
+        print("lbfgs_g_bad")?
+
+# - wolfe_line_search steep 1e16*x^2 (alpha0 = 2.5e-16) and tiny near-zero step
+steep_fg = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:
+    g[0] = 2e16 * x[0]
+    Ok(1e16 * x[0] * x[0])
+st_res = opt.minimize_bfgs(&steep_fg, &[0.2]?, gtol=1e-5)?
+tiny_near_zero = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, MathError]:
+    t = 1e19 * (x[0] - 1e-18)
+    ep = math.exp(t)?
+    em = math.exp(-t)?
+    g[0] = 0.5 * 1e-18 * (ep - em)
+    Ok(0.5 * 1e-37 * (ep + em))
+tn_res = opt.minimize_bfgs(&tiny_near_zero, &[1.1e-18]?, gtol=1e-25)?
+print(st_res.x[0].fabs() < 1e-12, close(tn_res.x[0], 1e-18, rel=1e-6, abs_tol=0.0))?
+
+# - Nelder-Mead max_evaluations enforcement, huge x0 centroid (actually runs iterations), subnormal x0, adaptive=False
+nm_cap = opt.minimize_nelder_mead(&(def(v: &list[f64]) -> Result[f64, NumericError]: Ok(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])), &[1.0, 2.0, 3.0]?, max_evaluations=2)
+mut nm_cap_ok = False
+match nm_cap:
+    case Err(NumericError.Unconverged(rep)):
+        nm_cap_ok = rep.evaluations == 2
+    case _:
+        pass
+nm_huge = opt.minimize_nelder_mead(&(def(v: &list[f64]) -> Result[f64, NumericError]: Ok((v[0] - 1.5e308).fabs() + (v[1] - 1e308).fabs())), &[1.5e308, 1e308]?, max_iterations=5, xtol=1e300, ftol=1e300)
+mut nm_huge_ok = False
+match nm_huge:
+    case Ok(m):
+        nm_huge_ok = m.iterations >= 1 and math.isfinite(m.fun)
+    case Err(NumericError.Unconverged(r)):
+        nm_huge_ok = r.iterations >= 1 and math.isfinite(r.fun)
+    case _:
+        pass
+nm_sub = opt.minimize_nelder_mead(&(def(v: &list[f64]) -> Result[f64, NumericError]: Ok((v[0] - 1.0) * (v[0] - 1.0))), &[5e-324]?, xtol=1e-6, ftol=1e-6)?
+nm_std = opt.minimize_nelder_mead(&(def(v: &list[f64]) -> Result[f64, NumericError]: Ok((v[0] - 2.0) * (v[0] - 2.0) + (v[1] + 1.0) * (v[1] + 1.0))), &[0.0, 0.0]?, adaptive=False)?
+print(nm_cap_ok, nm_huge_ok and close(nm_sub.x[0], 1.0, rel=1e-4), close(nm_std.x[0], 2.0, rel=1e-3) and close(nm_std.x[1], -1.0, rel=1e-3))?
+
+# - BFGS / L-BFGS-B callback error propagation and bound validation
+fail_fg = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, MathError]:
+    g[0] = 0.0
+    math.log(-1.0)
+mut prop2_ok = True
+match opt.minimize_bfgs(&fail_fg, &[1.0]?):
+    case Err(MathError.Domain):
+        pass
+    case _:
+        prop2_ok = False
+match opt.minimize_lbfgsb(&fail_fg, &[1.0]?, &[-5.0]?, &[5.0]?):
+    case Err(MathError.Domain):
+        pass
+    case _:
+        prop2_ok = False
+print(prop2_ok, opt.minimize_lbfgsb(&steep_fg, &[1.0]?, &[5.0]?, &[-5.0]?).is_err(), opt.minimize_lbfgsb(&steep_fg, &[1.0]?, &[f64.INF]?, &[f64.INF]?).is_err())?
+"#,
+        "True True\nTrue True True\nTrue True\nTrue True True\nTrue True True\nTrue True True\nTrue True\nTrue True True\nTrue True\nbfgs_g_dom\nlbfgs_g_dom\nTrue True\nTrue True True\nTrue True True",
+    );
+}
+
+#[test]
+fn milestone2_round3_and_4_pure_regressions() {
+    native(
+        r#"
+# Round 3 interpolate regressions: Linear1D.at/integrate extreme scales, at_all, Pchip.at_all, CubicSpline cancelling avg & u^2 extrapolation
+lin_ext = ip.linear(&[0.0, 10.0]?, &[-1e308, 1e308]?)?
+lin_ext_vals = lin_ext.at_all(&[0.0, 5.0, 9.0, 10.0]?)?
+lin_opp = ip.linear(&[1e308, 1.5e308]?, &[1.0, 2.0]?, extrapolate=True)?
+lin_z = ip.linear(&[0.0, 1e308, 1.5e308]?, &[0.0, 0.0, 0.0]?, extrapolate=True)?
+print(close(lin_ext_vals[2], 8e307, rel=1e-12), close(lin_ext_vals[3], 1e308, rel=1e-12), close(lin_ext.integrate(9.0, 10.0)?, 9e307, rel=1e-12))?
+print(close(lin_opp.at(-1e308)?, -3.0, rel=1e-12), close(lin_opp.integrate(-1e308, -0.9e308)?, -2.9e307, rel=1e-12), lin_z.integrate(-1e308, 1.5e308)? == 0.0)?
+cs_cancel = ip.cubic_spline(&[0.0, 1.0, 2.0]?, &[1.5e308, 1.75e308, 0.9e308]?, boundary=ip.Boundary.NotAKnot)?
+cs_u2 = ip.cubic_spline(&[0.0, 1.0, 2.0]?, &[0.0, 0.0, 1e-300]?, boundary=ip.Boundary.NotAKnot, extrapolate=True)?
+pc_all = ip.pchip(&[0.0, 1.0, 2.0]?, &[0.0, 1.0, 4.0]?)?.at_all(&[0.5, 1.5]?)?
+print(close(cs_cancel.integrate(0.0, 1.0)?, 1.7166666666666667e308, rel=1e-12), close(cs_cancel.integrate(0.5, 1.0)?, 8.895833333333333e307, rel=1e-12), math.isfinite(cs_u2.integrate(1e155, 1e155 + 1e140)?) and len(pc_all) == 2)?
+
+# Round 4 regressions: underflowed Linear1D slope, y=m*x extrapolation across 0, wide cubic integrate split, L-BFGS-B zero-move guard
+lin_uf = ip.linear(&[0.0, 1e300]?, &[-1e-100, 1e-100]?)?
+lin_yx = ip.linear(&[1e308, 1.5e308]?, &[1e308, 1.5e308]?, extrapolate=True)?
+lin_2x = ip.linear(&[0.5e308, 0.75e308]?, &[1e308, 1.5e308]?, extrapolate=True)?
+cs_zero_wide = ip.cubic_spline(&[0.0, 1.0]?, &[0.0, 0.0]?, extrapolate=True)?
+f_stuck = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:
+    g[0] = 2e-40 * x[0]
+    Ok(1e-40 * x[0] * x[0])
+lbfgs_stuck = opt.minimize_lbfgsb(&f_stuck, &[1e40]?, &[-f64.INF]?, &[f64.INF]?)
+print(lin_uf.at(0.5e300)?.fabs() < 1e-112, close(lin_yx.at(-1e308)?, -1e308, rel=1e-12) and close(lin_2x.at(-0.5e308)?, -1e308, rel=1e-12), cs_zero_wide.integrate(-1e308, 1e308)? == 0.0 and lbfgs_stuck.is_err())?
+
+# Round 5 regressions: Linear1D quarter-scaled extrapolation & underflowed-slope extrapolation without cancellation
+lin_q1 = ip.linear(&[1.0, 2.0]?, &[-1.5e308, -0.5e308]?, extrapolate=True)?
+lin_q2 = ip.linear(&[1.0e308, 1.5e308]?, &[0.5e308, 1.5e308]?, extrapolate=True)?
+lin_q3 = ip.linear(&[-1.1e308, -1.0e308]?, &[-1.75e308, -1.6e308]?, extrapolate=True)?
+lin_uf_ex = ip.linear(&[0.0, 1e115]?, &[1e-200, 1e-200 + 1.450517638564143e-216]?, extrapolate=True)?
+print(close(lin_q1.at(4.0)?, 1.5e308, rel=1e-12) and close(lin_q2.at(0.1e308)?, -1.3e308, rel=1e-12), close(lin_q3.at(1.2e308)?, 1.7e308, rel=1e-12), close(lin_uf_ex.at(1e135)?, 1.450517759929779e-196, rel=1e-12, abs_tol=0.0))?
+"#,
+        "True True True\nTrue True True\nTrue True True\nTrue True True\nTrue True True",
+    );
 }
 
 #[test]
@@ -1597,5 +1788,217 @@ print("__test_restore_allocations__")?
 print(denied_ok)?
 "#,
         "True True True True\nTrue True True\nTrue True True\nTrue",
+    );
+}
+
+#[test]
+fn milestone2_round2_linalg_regressions() {
+    native_linalg(
+        r#"
+# 1. polyfit subnormal scales & precision
+pf_sub = num.polyfit(&[0.0, 1e-315]?, &[0.0, 1e-315]?, 1)?
+pf_sub2 = num.polyfit(&[1e-323, 3e-323]?, &[0.0, 5e-324]?, 1)?
+print(close(pf_sub[0], 1.0, rel=1e-12), close(pf_sub2[0], 0.25, rel=1e-12))?
+
+# 2. roots degree >= 3 intermediate large coefficient
+(r3_re, r3_im) = num.roots(&[1.0, -1e240, 2.0, -1e-240]?)?
+mut max_r3 = 0.0
+for i in range(len(r3_re)):
+    max_r3 = math.max(max_r3, (r3_re[i] * r3_re[i] + r3_im[i] * r3_im[i]).sqrt())
+print(len(r3_re) == 3, close(max_r3, 1e240, rel=1e-10))?
+
+# 3. curve_fit sigma weighting, absolute_sigma, bounds, m == n covariance, sigma errors & callback E
+cf_x = [0.0, 1.0, 2.0, 3.0]?
+cf_y = [1.0, 3.0, 5.0, 10.0]?
+cf_sig = [0.1, 0.1, 0.1, 10.0]?
+lin_m = def(x: f64, p: &list[f64]) -> Result[f64, MathError]:
+    Ok(p[0] * x + p[1])
+# Down-weighting outlier at x=3 recovers slope ~2.0, intercept ~1.0
+cf_w = opt.curve_fit(&lin_m, &cf_x, &cf_y, &[0.0, 0.0]?, sigma=Some(&cf_sig[:]))?
+cf_abs = opt.curve_fit(&lin_m, &cf_x, &cf_y, &[0.0, 0.0]?, sigma=Some(&cf_sig[:]), absolute_sigma=True)?
+print(close(cf_w.x[0], 2.0, rel=1e-2), close(cf_w.x[1], 1.0, rel=1e-2), cf_abs.covariance.is_some())?
+# Bounded curve_fit clamps slope <= 1.5
+cf_lo = [-10.0, -10.0]?
+cf_hi = [1.5, 10.0]?
+cf_bnd = opt.curve_fit(&lin_m, &cf_x, &cf_y, &[0.0, 0.0]?, lower=Some(&cf_lo[:]), upper=Some(&cf_hi[:]))?
+print(close(cf_bnd.x[0], 1.5, rel=1e-5))?
+# m == n: absolute_sigma=False gives Nothing covariance; absolute_sigma=True gives Some
+cf_eq_rel = opt.curve_fit(&lin_m, &[0.0, 1.0]?, &[1.0, 3.0]?, &[0.0, 0.0]?)?
+cf_eq_abs = opt.curve_fit(&lin_m, &[0.0, 1.0]?, &[1.0, 3.0]?, &[0.0, 0.0]?, absolute_sigma=True)?
+print(cf_eq_rel.covariance.is_none(), cf_eq_abs.covariance.is_some())?
+bad_sig0 = [0.0, 1.0]?
+bad_sign = [f64.NAN, 1.0]?
+print(opt.curve_fit(&lin_m, &[0.0, 1.0]?, &[1.0, 3.0]?, &[0.0, 0.0]?, sigma=Some(&bad_sig0[:])).is_err(), opt.curve_fit(&lin_m, &[0.0, 1.0]?, &[1.0, 3.0]?, &[0.0, 0.0]?, sigma=Some(&bad_sign[:])).is_err())?
+
+# 4. least_squares extreme scales, rank-deficient covariance, resized buffer, callback E
+f_ls_big_j = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    r[0] = 1e200 * (x[0] - 1e-200)
+    Ok(())
+f_ls_big_cost = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    r[0] = x[0] - 1.5e154
+    Ok(())
+f_ls_rank_def = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    r[0] = x[0] + x[1] - 2.0
+    r[1] = 2.0 * (x[0] + x[1] - 2.0)
+    Ok(())
+ls_big_j = opt.least_squares(&f_ls_big_j, &[0.0]?, 1)?
+ls_big_cost = opt.least_squares(&f_ls_big_cost, &[3.0e154]?, 1)?
+ls_rank_def = opt.least_squares(&f_ls_rank_def, &[0.0, 0.0]?, 2)?
+print(close(ls_big_j.x[0], 1e-200, rel=1e-6, abs_tol=0.0), close(ls_big_cost.x[0], 1.5e154, rel=1e-10), ls_rank_def.covariance.is_none())?
+
+# 5. root extreme scales (no infinite loop on 0.5*x - 1e308, large J, large x0=1e80), resized buf & callback E
+f_r_no_hang = def(x: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 0.5 * x[0] - 1e308
+    Ok(())
+f_r_big_j = def(x: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 1e200 * (x[0] - 1.0)
+    Ok(())
+f_r_big_x = def(x: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = x[0] * x[0] - 1.0
+    Ok(())
+r_no_hang = opt.root(&f_r_no_hang, &[1e308]?, max_iterations=10)
+r_big_j = opt.root(&f_r_big_j, &[0.0]?)?
+r_big_x = opt.root(&f_r_big_x, &[1e80]?)?
+print(r_no_hang.is_err(), close(r_big_j.x[0], 1.0, rel=1e-10), close(r_big_x.x[0].fabs(), 1.0, rel=1e-8))?
+
+# Resized buffer -> Domain, callback MathError propagation for least_squares, curve_fit, root
+shrink_r = def(x: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out.clear()
+    Ok(())
+fail_r = def(x: &list[f64], out: &mut list[f64]) -> Result[(), MathError]:
+    out[0] = math.log(-1.0)?
+    Ok(())
+fail_m = def(x: f64, p: &list[f64]) -> Result[f64, MathError]:
+    math.log(-1.0)
+mut errs_ok = True
+match opt.least_squares(&shrink_r, &[1.0]?, 1):
+    case Err(NumericError.Domain):
+        pass
+    case _:
+        errs_ok = False
+match opt.root(&shrink_r, &[1.0]?):
+    case Err(NumericError.Domain):
+        pass
+    case _:
+        errs_ok = False
+match opt.least_squares(&fail_r, &[1.0]?, 1):
+    case Err(MathError.Domain):
+        pass
+    case _:
+        errs_ok = False
+match opt.root(&fail_r, &[1.0]?):
+    case Err(MathError.Domain):
+        pass
+    case _:
+        errs_ok = False
+match opt.curve_fit(&fail_m, &[1.0]?, &[1.0]?, &[1.0]?):
+    case Err(MathError.Domain):
+        pass
+    case _:
+        errs_ok = False
+print(errs_ok)?
+
+# 6. Round 3 regressions: least_squares/curve_fit starting on 0.0 bound, small x0, large-scale optimum from 0.0;
+#    root from small nonzero x0; Fit fields asserted.
+f_x5 = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    r[0] = x[0] - 5.0
+    Ok(())
+b0_lo = [0.0]?
+b0_hi = [10.0]?
+b2_lo = [0.0, 0.0]?
+b2_hi = [10.0, 10.0]?
+ls_b0 = opt.least_squares(&f_x5, &[0.0]?, 1, lower=Some(&b0_lo[:]), upper=Some(&b0_hi[:]))?
+cf_b0 = opt.curve_fit(&lin_m, &[0.0, 1.0, 2.0]?, &[1.0, 3.0, 5.0]?, &[0.0, 0.0]?, lower=Some(&b2_lo[:]), upper=Some(&b2_hi[:]))?
+f_x1 = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    r[0] = x[0] - 1.0
+    Ok(())
+ls_small = opt.least_squares(&f_x1, &[1e-9]?, 1)?
+f_x1e9 = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    r[0] = x[0] - 1e7
+    r[1] = 1e8
+    Ok(())
+ls_large = opt.least_squares(&f_x1e9, &[0.0]?, 2)?
+print(close(ls_b0.x[0], 5.0, rel=1e-8), ls_b0.fun < 1e-16 and len(ls_b0.residuals) == 1 and ls_b0.iterations >= 1 and ls_b0.evaluations >= 2, close(cf_b0.x[0], 2.0, rel=1e-6) and close(cf_b0.x[1], 1.0, rel=1e-6))?
+print(close(ls_small.x[0], 1.0, rel=1e-8), close(ls_large.x[0], 1e7, rel=1e-6))?
+r_tiny1 = opt.root(&f_x1, &[1e-18]?)?
+r_tiny2 = opt.root(&f_r_big_x, &[1e-11]?)?
+print(close(r_tiny1.x[0], 1.0, rel=1e-8), close(r_tiny2.x[0].fabs(), 1.0, rel=1e-8))?
+
+# 7. Round 4 regressions: TRF overflow-free Cauchy step & huge multi-component x0
+f_trf_big = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    d0 = x[0] - 1e85
+    d1 = x[1] - 1e85
+    r[0] = 1e10 * (d0 + d1) - 2e100
+    r[1] = 1e10 * (d0 + 2.0 * d1) - 1e100
+    Ok(())
+f_trf_dec = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    r[0] = 1e10 * (x[0] - 1e85) - 2e100
+    r[1] = 1e10 * (x[1] - 1e85) + 1e100
+    Ok(())
+t_lo = [0.0, 1e85]?
+t_hi = [1e200, 1e200]?
+ls_trf_big = opt.least_squares(&f_trf_big, &[1e85, 1e85]?, 2, lower=Some(&t_lo[:]), upper=Some(&t_hi[:]))?
+ls_trf_dec = opt.least_squares(&f_trf_dec, &[1e85, 1e85]?, 2, lower=Some(&t_lo[:]), upper=Some(&t_hi[:]))?
+f_huge2 = def(x: &list[f64], r: &mut list[f64]) -> Result[(), NumericError]:
+    r[0] = 1e-155 * (x[0] - 1.4e308)
+    r[1] = 1e-155 * (x[1] - 1.4e308)
+    Ok(())
+ls_huge2 = opt.least_squares(&f_huge2, &[1.5e308, 1.5e308]?, 2)?
+print(ls_trf_big.fun < 1e200 and close(ls_trf_dec.x[0], 2e90 + 1e85, rel=1e-5) and close(ls_trf_dec.x[1], 1e85, rel=1e-5), close(ls_huge2.x[0], 1.4e308, rel=1e-10) and close(ls_huge2.x[1], 1.4e308, rel=1e-10))?
+"#,
+        "True True\nTrue True\nTrue True True\nTrue\nTrue True\nTrue True\nTrue True True\nTrue True True\nTrue\nTrue True True\nTrue True\nTrue True\nTrue True",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn milestone2_linalg_allocation_denial() {
+    native_linalg(
+        r#"
+xs = [0.0, 1.0, 2.0, 3.0]?
+ys = [1.0, 2.0, 5.0, 10.0]?
+c4 = [1.0, -10.0, 35.0, -50.0, 24.0]?
+p0 = [1.0, 1.0]?
+r_fn = def(x: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = x[0] - 1.0
+    out[1] = x[1] - 2.0
+    Ok(())
+m_fn = def(t: f64, p: &list[f64]) -> Result[f64, NumericError]:
+    Ok(p[0] * t + p[1])
+mut denied = True
+print("__test_fail_allocations_after_0__")?
+match num.polyfit(&xs, &ys, 2):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match num.roots(&c4):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match opt.least_squares(&r_fn, &p0, 2):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match opt.curve_fit(&m_fn, &xs, &ys, &p0):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match opt.root(&r_fn, &p0):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_restore_allocations__")?
+print(denied)?
+"#,
+        "True",
     );
 }

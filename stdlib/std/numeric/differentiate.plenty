@@ -42,21 +42,21 @@ def central_diff[E, F: Callable[[f64], Result[f64, E]]](
     if order == 2:
         fp = eval_finite(f, x + h)?
         fm = eval_finite(f, x - h)?
-        num = (fp - fx0) + (fm - fx0)
-        return Ok(((num / h) / h, 2))
+        num = ((fp / 4.0) - (fx0 / 4.0)) + ((fm / 4.0) - (fx0 / 4.0))
+        return Ok((((num / h) / h) * 4.0, 2))
     if order == 3:
         fp2 = eval_finite(f, x + 2.0 * h)?
         fp1 = eval_finite(f, x + h)?
         fm1 = eval_finite(f, x - h)?
         fm2 = eval_finite(f, x - 2.0 * h)?
-        num = (fp2 - fm2) - 2.0 * (fp1 - fm1)
-        return Ok(((((num / 2.0) / h) / h) / h, 4))
+        num = ((fp2 / 8.0) - (fm2 / 8.0)) - ((fp1 / 4.0) - (fm1 / 4.0))
+        return Ok(((((num / h) / h) / h) * 4.0, 4))
     fp2 = eval_finite(f, x + 2.0 * h)?
     fp1 = eval_finite(f, x + h)?
     fm1 = eval_finite(f, x - h)?
     fm2 = eval_finite(f, x - 2.0 * h)?
-    num = ((fp2 - fx0) + (fm2 - fx0)) - 4.0 * ((fp1 - fx0) + (fm1 - fx0))
-    Ok(((((num / h) / h) / h) / h, 4))
+    num = (((fp2 / 16.0) - (fx0 / 16.0)) + ((fm2 / 16.0) - (fx0 / 16.0))) - (((fp1 / 4.0) - (fx0 / 4.0)) + ((fm1 / 4.0) - (fx0 / 4.0)))
+    Ok(((((num / h) / h) / h) / h * 16.0, 4))
 
 def default_step(x: f64, order: i64) -> f64:
     scale = math.max(1.0, x.fabs())
@@ -114,9 +114,10 @@ pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
     mut best_val = d0
     mut best_err = F64_MAX_VAL
     for i in range(1, steps):
-        h = h / CON
-        if h == 0.0 or (x + h) == x or (x - h) == x:
+        next_h = h / CON
+        if next_h == 0.0 or next_h >= h or (x + next_h) == x or (x - next_h) == x:
             break
+        h = next_h
         (di, evi) = central_diff(f, x, h, ord_val, fx0)?
         unchecked:
             evals += evi
@@ -354,7 +355,7 @@ pub def hessian[E, F: Callable[[&list[f64]], Result[f64, E]]](
         work[j] = xj
         if not math.isfinite(fm):
             return Err(NumericError.NonFinite)
-        d2 = (((fp - fx0) + (fm - fx0)) / hj) / hj
+        d2 = ((((fp / 4.0) - (fx0 / 4.0)) + ((fm / 4.0) - (fx0 / 4.0))) / hj) / hj * 4.0
         if not math.isfinite(d2):
             return Err(NumericError.Overflow)
         out.set(j, j, d2).map_error(map_linalg)?

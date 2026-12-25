@@ -286,24 +286,25 @@ pub class Matrix:
                 for col in range(k):
                     utb._values[offset(p, i, col)] = 0.0
         solution = v.matmul(&utb)?
-        resid_mat = self.matmul(&solution)?.subtract(rhs)?
         mut residuals = ([0.0 for _ in range(k)]).map_error(LinalgError.Allocation)?
-        for col in range(k):
-            mut scale = 0.0
-            for row in range(m):
-                scale = math.max(scale, resid_mat._values[offset(m, row, col)].fabs())
-            if scale == 0.0:
-                residuals[col] = 0.0
-            else:
-                mut sum_sq = 0.0
+        if rank < m:
+            resid_mat = self.matmul(&solution)?.subtract(rhs)?
+            for col in range(k):
+                mut scale = 0.0
                 for row in range(m):
-                    q = resid_mat._values[offset(m, row, col)] / scale
-                    sum_sq = sum_sq + q * q
-                norm_val = scale * sum_sq.sqrt()
-                sq = norm_val * norm_val
-                if not math.isfinite(sq):
-                    return Err(LinalgError.Overflow)
-                residuals[col] = sq
+                    scale = math.max(scale, resid_mat._values[offset(m, row, col)].fabs())
+                if scale == 0.0:
+                    residuals[col] = 0.0
+                else:
+                    mut sum_sq = 0.0
+                    for row in range(m):
+                        q = resid_mat._values[offset(m, row, col)] / scale
+                        sum_sq = sum_sq + q * q
+                    norm_val = scale * sum_sq.sqrt()
+                    sq = norm_val * norm_val
+                    if not math.isfinite(sq):
+                        return Err(LinalgError.Overflow)
+                    residuals[col] = sq
         Ok(Lstsq(solution, residuals, rank, s))
 
     pub def qr(self) -> Result[(Matrix, Matrix), LinalgError]:

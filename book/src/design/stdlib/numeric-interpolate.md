@@ -7,11 +7,10 @@ integrals (`integrate`). All operations are written in pure Plenty and require
 no native engine.
 
 ```plenty
-import std.math as math
 import std.numeric.interpolate as ip
 from std.numeric import NumericError
 
-def main() -> Result[(), AllocError | IoError | NumericError | math.MathError]:
+def main() -> Result[(), AllocError | IoError | NumericError]:
     xs = [0.0, 1.0, 2.0, 3.0, 4.0]?
     ys = [0.0, 1.0, 8.0, 27.0, 64.0]?
     spline = ip.cubic_spline(&xs, &ys, boundary=ip.Boundary.NotAKnot)?
@@ -61,9 +60,9 @@ pub def pchip(
 
 | Interpolant | Smoothness | Properties |
 |---|---|---|
-| `Linear1D` (`linear`) | $C^0$ | Piecewise linear; preserves monotonicity and bounds |
-| `CubicSpline` (`cubic_spline`) | $C^2$ | Global cubic spline; `NotAKnot` (default, continuous $S'''$ at interior edge knots; reduces to linear for $n=2$ and quadratic for $n=3$), `Natural` ($S''=0$ at both ends), or `Clamped(d0, dn)` (prescribed endpoint slopes) |
-| `Pchip` (`pchip`) | $C^1$ | Shape- and monotonicity-preserving piecewise cubic Hermite spline with no overshoot on monotone data |
+| `Linear1D` (`linear`) | C⁰ | Piecewise linear; preserves monotonicity and bounds |
+| `CubicSpline` (`cubic_spline`) | C² | Global cubic spline; `NotAKnot` (default, continuous `S'''` at interior edge knots; reduces to linear for `n = 2` and quadratic for `n = 3`), `Natural` (`S'' = 0` at both ends), or `Clamped(d0, dn)` (prescribed endpoint slopes) |
+| `Pchip` (`pchip`) | C¹ | Shape- and monotonicity-preserving piecewise cubic Hermite spline with no overshoot on monotone data |
 
 All constructors require `len(x) >= 2`, `len(x) == len(y)`, finite coordinates
 and values, and strictly increasing `x[i] < x[i + 1]`.
@@ -79,7 +78,7 @@ Every interpolant borrows `self` and allocates nothing during `at`,
 | `at_all(self, grid: &[f64]) -> Result[list[f64], NumericError]` | Evaluate at every point in `grid` | Output list of `len(grid)` |
 | `derivative(self, t: f64) -> Result[f64, NumericError]` | (`Linear1D`) Piecewise constant slope on the segment containing `t` | None |
 | `derivative(self, t: f64, order: Positive[i64] = 1) -> Result[f64, NumericError]` | (`CubicSpline`, `Pchip`) Exact 1st, 2nd, or 3rd derivative; fixed ceiling `3` | None |
-| `integrate(self, a: f64, b: f64) -> Result[f64, NumericError]` | Exact piecewise definite integral $\int_a^b S(t)\,dt$; supports `a > b` (signed) and `a == b` (`0.0`) | None |
+| `integrate(self, a: f64, b: f64) -> Result[f64, NumericError]` | Exact piecewise definite integral ∫ from `a` to `b` of `S(t) dt`; supports `a > b` (signed) and `a == b` (`0.0`) | None |
 
 ## Errors and limits
 

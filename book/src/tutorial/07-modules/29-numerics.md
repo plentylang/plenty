@@ -1,8 +1,12 @@
 # Solve equations, integrate, and use statistical distributions
 
 The `std.numeric` family and `std.stat` handle everyday scientific computing in
-pure Plenty without external dependencies. All callbacks return `Result`, so
-math failures propagate directly instead of turning into silent NaNs.
+Plenty. Scalar routines, special functions, interpolation, differentiation, and
+multivariate minimization run in pure Plenty with no native dependencies;
+linalg-backed fitting and root solvers (`polyfit`, degree ≥ 3 `roots`,
+`least_squares`, `curve_fit`, and multivariate `root`) use the optional
+`std.linalg` engine. All callbacks return `Result`, so math failures propagate
+directly instead of turning into silent NaNs.
 
 ## Grids, accurate sums, and special functions
 
@@ -92,10 +96,6 @@ True
 True
 ```
 
-See the [`std.numeric`](../../design/stdlib/numeric.md) and
-[`std.stat`](../../design/stdlib/stat.md) reference pages for tolerances,
-error variants, and sampling contracts.
-
 ## Interpolation and multivariate optimization
 
 `std.numeric.interpolate` builds reusable linear, cubic spline, and
@@ -165,3 +165,8 @@ def main() -> Result[(), AllocError | IoError | NumericError | MathError | PlotE
 ```output
 True True True
 ```
+
+See the [`std.numeric`](../../design/stdlib/numeric.md),
+[`std.linalg`](../../design/stdlib/linalg.md), and
+[`std.stat`](../../design/stdlib/stat.md) reference pages for tolerances,
+error variants, and sampling contracts.

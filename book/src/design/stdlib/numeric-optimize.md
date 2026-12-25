@@ -3,7 +3,8 @@
 `std.numeric.optimize` provides scalar and multivariate root finding, scalar
 and multivariate minimization (unconstrained and box-constrained), nonlinear
 least squares, and curve fitting with fallible generic callbacks. Callbacks
-return `Result[T, E]`, and solvers return `Result[Root | Minimum | Fit, NumericError | E]`,
+return `Result[T, E]`, and solvers return `Result[Root, NumericError | E]`,
+`Result[Minimum, NumericError | E]`, or `Result[Fit, NumericError | E]`,
 propagating callback errors directly.
 
 Scalar solvers, `minimize_nelder_mead`, `minimize_bfgs`, and `minimize_lbfgsb`
@@ -152,7 +153,11 @@ pub def minimize_lbfgsb[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64,
   `lower[i] <= x[i] <= upper[i]` (`-f64.INF` and `+f64.INF` mark unbounded
   sides) using compact limited-memory BFGS updates, the Generalized Cauchy
   Point, direct primal subspace minimization, and projected Wolfe line search.
-  `memory` has a fixed ceiling of `64` (default `10`).
+  Stops when the projected gradient infinity-norm is `<= gtol`, or when
+  `ftol > 0.0` and a step satisfies `(f_old - fx) <= ftol * max(1.0, |f_old|, |fx|)`.
+  Passing `0` for `max_iterations` selects `200 * n`. `memory` has a fixed
+  ceiling of `64` (default `10`; literal or constant values above `64` are
+  compile errors, and dynamic values above `64` trap).
 
 When an analytical gradient is unavailable, wrap
 [`std.numeric.differentiate.gradient`](numeric-differentiate.md#multivariate-derivatives)
@@ -216,15 +221,22 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
 
 - `least_squares` minimizes `0.5 * ||r(x)||_2^2` over `m` residuals using
   SVD-based Levenberg–Marquardt when unbounded and Coleman–Li Trust-Region
-  Reflective (TRF) when finite bounds are supplied. `Fit.covariance` holds
-  `Some((JᵀJ)⁻¹)` when the final Jacobian has full column rank `n` and finite
-  entries, or `Nothing` otherwise.
-- `curve_fit` fits `y ≈ model(x, p)` with optional positive weights `sigma`
-  and box bounds. When `absolute_sigma=False` (default), `Fit.covariance` scales
-  `(JᵀJ)⁻¹` by `||r||_2^2 / (m - n)` when `m > n` and full rank (else `Nothing`).
+  Reflective (TRF) when finite bounds are supplied. Passing `0` selects
+  `max_iterations = 100 * n` and `max_evaluations = 100 * (n + 1)`.
+  `Fit.covariance` holds `Some((JᵀJ)⁻¹)` when the final Jacobian has full
+  column rank `n` and finite entries, or `Nothing` otherwise.
+- `curve_fit` fits `y ≈ model(x, p)` with optional positive observation
+  standard deviations `sigma` (minimizing `r_i = (model(x_i, p) - y_i) / sigma_i`,
+  so larger `sigma_i` gives less weight) and box bounds; default iteration and
+  evaluation budgets match `least_squares`. When `absolute_sigma=False`
+  (default), `Fit.covariance` scales `(JᵀJ)⁻¹` by `||r||_2^2 / (m - n)` when
+  `m > n` and full rank (else `Nothing`). When `absolute_sigma=True`,
+  `Fit.covariance` is the unscaled `(JᵀJ)⁻¹` when `m >= n` and full rank.
 - `root` solves square nonlinear systems `f(x) = 0` (`len(f) == len(x0)`) using
   Powell's hybrid dogleg method with rank-1 Broyden Jacobian updates and
-  automatic finite-difference refresh. `Root.fun` is `||f(x)||_2`.
+  automatic finite-difference refresh. Passing `0` selects
+  `max_iterations = 200 * (n + 1)` and `max_evaluations = 200 * (n + 1)`.
+  `Root.fun` is `||f(x)||_2`.
 
 ```plenty linalg
 import std.math as math
@@ -247,16 +259,32 @@ True True
 
 ## Errors and limits
 
-- Negative tolerances, `xtol == 0.0 and rtol == 0.0`, `a >= b`, or `x0 == x1`
-  return `NumericError.Domain`.
-- Nonfinite arguments or callback outputs return `NumericError.NonFinite` at
-  the evaluation that produced them.
-- Finite step arithmetic that overflows `f64` (in `newton` or `secant`) returns
-  `NumericError.Overflow`.
-- Reaching `max_iterations` returns `NumericError.Unconverged(report)` with the
-  last iterate, function value, and iteration/evaluation counts.
-- Allocation failure when building `Root`, `Minimum`, or `Report` returns
-  `NumericError.Allocation(AllocError)`.
+- `NumericError.Domain`: negative tolerances, all-zero tolerance combinations,
+  `gtol <= 0.0` (in `minimize_bfgs` and `minimize_lbfgsb`), `a >= b`,
+  `x0 == x1`, empty `x0`/`x`/`p0`, length mismatches across `x`/`y`/`sigma`/`lower`/`upper`,
+  `sigma[i] <= 0.0`, `lower[i] > upper[i]`, or callbacks that resize their
+  borrowed output buffer.
+- `NumericError.NoBracket`: same-sign endpoints in `brentq` or `chandrupatla`.
+- `NumericError.NonFinite`: nonfinite arguments or callback outputs (in
+  `minimize_lbfgsb`, `least_squares`, and `curve_fit`, `lower` permits
+  `-f64.INF` and `upper` permits `+f64.INF`; in `least_squares`, `curve_fit`,
+  and `root`, nonfinite trial-step residuals shrink the trust-region radius,
+  while nonfinite initial or finite-difference Jacobian evaluations return
+  `NonFinite`).
+- `NumericError.Overflow`: finite inputs or steps that overflow `f64` (in
+  `newton`, `secant`, `minimize_nelder_mead`, `least_squares`, `curve_fit`, or
+  `root` including `1.0 / sigma[i]`, initial cost, and finite-difference
+  Jacobians).
+- `NumericError.Unconverged(report)`: iteration or evaluation limit reached, or
+  line-search / trust-region / derivative stagnation before tolerances are met;
+  retains the last iterate, objective/residual value, and counts.
+- `NumericError.Linalg(error)`: non-allocation dense linear-algebra faults from
+  `std.linalg` in `least_squares`, `curve_fit`, and `root`.
+- `NumericError.Allocation(error)`: storage allocation failure for result
+  records (`Root`, `Minimum`, `Fit`, `Report`) or solver workspaces (including
+  allocations inside `std.linalg`).
+- `memory` in `minimize_lbfgsb` has a fixed ceiling of `64` (compile error for
+  literals/constants above `64`; runtime trap for dynamic values above `64`).
 - Callback errors `E` propagate directly without wrapping.
 
 ## Acknowledgements

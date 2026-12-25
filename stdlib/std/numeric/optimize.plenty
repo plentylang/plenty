@@ -602,19 +602,73 @@ def vec_norm2(a: &list[f64]) -> f64:
     mut scale = 0.0
     for i in range(len(a)):
         scale = math.max(scale, a[i].fabs())
-    if scale == 0.0:
-        return 0.0
+    if scale == 0.0 or not math.isfinite(scale):
+        return scale
     mut sum_sq = 0.0
     for i in range(len(a)):
         q = a[i] / scale
         sum_sq = sum_sq + q * q
     scale * sum_sq.sqrt()
 
+def hypot2(a: f64, b: f64) -> f64:
+    aa = a.fabs()
+    bb = b.fabs()
+    hi = math.max(aa, bb)
+    lo = math.min(aa, bb)
+    if hi == 0.0 or not math.isfinite(hi):
+        return hi
+    r = lo / hi
+    hi * (1.0 + r * r).sqrt()
+
+# Overflow-free 2-norm of elementwise product (scale[j] * v[j]) or quotient (v[j] / scale[j]).
+def scaled_prod_norm(scale_vec: &list[f64], v: &list[f64]) -> f64:
+    n = len(v)
+    mut s_max = 0.0
+    for j in range(n):
+        val = (scale_vec[j] * v[j]).fabs()
+        if not math.isfinite(val):
+            return val
+        s_max = math.max(s_max, val)
+    if s_max == 0.0:
+        return 0.0
+    mut sum_sq = 0.0
+    for j in range(n):
+        q = (scale_vec[j] * v[j]) / s_max
+        sum_sq = sum_sq + q * q
+    s_max * sum_sq.sqrt()
+
+def scaled_div_norm(v: &list[f64], d_scale: &list[f64]) -> f64:
+    n = len(v)
+    mut s_max = 0.0
+    for j in range(n):
+        if d_scale[j] > 0.0:
+            val = (v[j] / d_scale[j]).fabs()
+            if not math.isfinite(val):
+                return val
+            s_max = math.max(s_max, val)
+    if s_max == 0.0:
+        return 0.0
+    mut sum_sq = 0.0
+    for j in range(n):
+        if d_scale[j] > 0.0:
+            q = (v[j] / d_scale[j]) / s_max
+            sum_sq = sum_sq + q * q
+    s_max * sum_sq.sqrt()
+
 def vec_norm_inf(a: &list[f64]) -> f64:
     mut m = 0.0
     for i in range(len(a)):
         m = math.max(m, a[i].fabs())
     m
+
+def safe_scaled_div_norm(x: &list[f64], d_scale: &list[f64]) -> f64:
+    r1 = scaled_div_norm(x, d_scale)
+    if math.isfinite(r1):
+        return r1
+    r2 = vec_norm2(x)
+    if math.isfinite(r2):
+        return r2
+    vec_norm_inf(x)
 
 def vec_all_finite(a: &list[f64]) -> bool:
     for i in range(len(a)):
@@ -774,10 +828,17 @@ def nm_centroid(sim: &list[f64], order: &list[i64], xbar: &mut list[f64], n: i64
     fn = f64(n)
     for j in range(n):
         mut sum = 0.0
+        mut min_v = f64.INF
+        mut max_v = -f64.INF
         for i in range(n):
             vbase = mul_i(order[i], n)
-            sum = sum + sim[add_i(vbase, j)]
-        xbar[j] = sum / fn
+            val = sim[add_i(vbase, j)]
+            if val < min_v:
+                min_v = val
+            if val > max_v:
+                max_v = val
+            sum = sum + val / fn
+        xbar[j] = clamp_val(sum, min_v, max_v)
 
 def nm_copy_vertex(sim: &list[f64], vertex: i64, n: i64) -> Result[list[f64], NumericError]:
     mut out = alloc_vec(n)?
@@ -854,15 +915,22 @@ pub def minimize_nelder_mead[E, F: Callable[[&list[f64]], Result[f64, E]]](
     if not math.isfinite(f0):
         return Err(NumericError.NonFinite)
     fvals[0] = f0
+    mut init_best = 0
+    mut init_fbest = f0
     for k in range(n):
+        if evals >= eval_limit:
+            best_x = nm_copy_vertex(&sim, init_best, n)?
+            return Err(unconverged_vec(&best_x, init_fbest, 0, evals))
         kp1 = add_i(k, 1)
         base = mul_i(kp1, n)
         for j in range(n):
             mut v = start[j]
             if j == k:
-                v = (v * 1.05) if v != 0.0 else 0.00025
-                if not math.isfinite(v):
-                    return Err(NumericError.Overflow)
+                if v != 0.0:
+                    scaled = v * 1.05
+                    v = scaled if (math.isfinite(scaled) and scaled != v) else (v * 0.95 if not math.isfinite(scaled) else 0.00025)
+                else:
+                    v = 0.00025
             sim[add_i(base, j)] = v
             trial[j] = v
         fk = f(&trial)?
@@ -871,6 +939,9 @@ pub def minimize_nelder_mead[E, F: Callable[[&list[f64]], Result[f64, E]]](
         if not math.isfinite(fk):
             return Err(NumericError.NonFinite)
         fvals[kp1] = fk
+        if fk < init_fbest:
+            init_fbest = fk
+            init_best = kp1
 
     mut iters = 0
     while True:
@@ -901,6 +972,9 @@ pub def minimize_nelder_mead[E, F: Callable[[&list[f64]], Result[f64, E]]](
             return Err(NumericError.NonFinite)
 
         if fr < f_best:
+            if evals >= eval_limit:
+                nm_store_vertex(&mut sim, worst_idx, &xr, n)
+                return Err(unconverged_vec(&xr, fr, iters, evals))
             nm_blend_vertex(&xbar, &xr, 0, gamma, &mut xe, n)?
             fe = f(&xe)?
             unchecked:
@@ -917,6 +991,9 @@ pub def minimize_nelder_mead[E, F: Callable[[&list[f64]], Result[f64, E]]](
             nm_store_vertex(&mut sim, worst_idx, &xr, n)
             fvals[worst_idx] = fr
         else:
+            if evals >= eval_limit:
+                best_x = nm_copy_vertex(&sim, best_idx, n)?
+                return Err(unconverged_vec(&best_x, f_best, iters, evals))
             mut do_shrink = False
             if fr < f_worst:
                 nm_blend_vertex(&xbar, &xr, 0, rho, &mut trial, n)?
@@ -944,7 +1021,12 @@ pub def minimize_nelder_mead[E, F: Callable[[&list[f64]], Result[f64, E]]](
                     do_shrink = True
             if do_shrink:
                 best_base = mul_i(best_idx, n)
+                mut cur_best_idx = best_idx
+                mut cur_f_best = f_best
                 for i in range(1, nv):
+                    if evals >= eval_limit:
+                        best_x = nm_copy_vertex(&sim, cur_best_idx, n)?
+                        return Err(unconverged_vec(&best_x, cur_f_best, iters, evals))
                     vi = order[i]
                     vbase = mul_i(vi, n)
                     for j in range(n):
@@ -960,6 +1042,9 @@ pub def minimize_nelder_mead[E, F: Callable[[&list[f64]], Result[f64, E]]](
                     if not math.isfinite(fv):
                         return Err(NumericError.NonFinite)
                     fvals[vi] = fv
+                    if fv < cur_f_best:
+                        cur_f_best = fv
+                        cur_best_idx = vi
 
 # ============================================================================
 # Safeguarded Strong Wolfe Line Search (Nocedal & Wright Algs. 3.5 & 3.6)
@@ -971,6 +1056,8 @@ def eval_fg[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E]]](
     g: &mut list[f64],
 ) -> Result[f64, NumericError | E]:
     val = f_and_gradient(x, g)?
+    if len(g) != len(x):
+        return Err(NumericError.Domain)
     if not math.isfinite(val) or not vec_all_finite(g):
         return Err(NumericError.NonFinite)
     Ok(val)
@@ -1021,18 +1108,24 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
     mut f_prev = f0
     mut dg_prev = dg0
     mut a_cur = math.min(alpha_init, alpha_max)
-    # If alpha_init * p is sub-ULP of x in every coordinate, jump to the minimum
-    # step that changes at least one coordinate so Armijo does not misread f(x)==f(x) as overshoot.
-    mut min_move = f64.INF
+    # Only bump a_cur if alpha_init * p fails to change ANY coordinate of x
+    # (genuine sub-ULP stagnation on large |x|), avoiding overshoot near zero.
+    mut any_moved = False
     for i in range(n):
-        pi_abs = p[i].fabs()
-        if pi_abs > 0.0:
-            ulp_i = 2.0 * F64_EPS * math.max(1.0, x[i].fabs())
-            cand_a = ulp_i / pi_abs
-            if cand_a < min_move:
-                min_move = cand_a
-    if math.isfinite(min_move) and a_cur < min_move and a_cur < alpha_max:
-        a_cur = math.min(min_move, alpha_max)
+        if x[i] + a_cur * p[i] != x[i]:
+            any_moved = True
+            break
+    if not any_moved and a_cur < alpha_max:
+        mut min_move = f64.INF
+        for i in range(n):
+            pi_abs = p[i].fabs()
+            xi_abs = x[i].fabs()
+            if pi_abs > 0.0 and xi_abs > 0.0:
+                cand_a = (2.0 * F64_EPS * xi_abs) / pi_abs
+                if cand_a < min_move:
+                    min_move = cand_a
+        if math.isfinite(min_move) and a_cur < min_move:
+            a_cur = math.min(min_move, alpha_max)
     mut found_bracket = False
     mut b_lo = 0.0
     mut f_lo = f0
@@ -1043,6 +1136,7 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
 
     for step in range(20):
         mut step_finite = True
+        mut any_step_moved = False
         for i in range(n):
             mut xi = x[i] + a_cur * p[i]
             match lower:
@@ -1060,6 +1154,8 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
             if not math.isfinite(xi):
                 step_finite = False
                 break
+            if xi != x[i]:
+                any_step_moved = True
             x_new[i] = xi
         if not step_finite:
             if a_prev > 0.0:
@@ -1084,6 +1180,11 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
                     evals += 1
                 return Ok((True, a_prev, f_safe, evals))
             return Ok((False, 0.0, f0, evals))
+        if not any_step_moved:
+            if a_cur >= alpha_max:
+                return Ok((False, 0.0, f0, evals))
+            a_cur = math.min(2.0 * a_cur, alpha_max)
+            continue
         f_cur = eval_fg(f_and_gradient, x_new, g_new)?
         unchecked:
             evals += 1
@@ -1121,9 +1222,10 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
 
     if found_bracket:
         for _ in range(20):
-            if (b_hi - b_lo).fabs() <= 1e-15 * math.max(1.0, math.max(b_lo.fabs(), b_hi.fabs())):
+            if (b_hi - b_lo).fabs() <= 1e-15 * math.max(b_lo.fabs(), b_hi.fabs()):
                 break
             aj = cubic_interp_step(b_lo, f_lo, dg_lo, b_hi, f_hi, dg_hi)
+            mut any_z_moved = False
             for i in range(n):
                 mut xi = x[i] + aj * p[i]
                 match lower:
@@ -1138,7 +1240,11 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
                             xi = ub[i]
                     case Nothing:
                         pass
+                if xi != x[i]:
+                    any_z_moved = True
                 x_new[i] = xi
+            if not any_z_moved:
+                break
             fj = eval_fg(f_and_gradient, x_new, g_new)?
             unchecked:
                 evals += 1
@@ -1158,6 +1264,7 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
                 f_lo = fj
                 dg_lo = dgj
         if b_lo > 0.0 and f_lo <= f0 + c1 * b_lo * dg0:
+            mut any_lo_moved = False
             for i in range(n):
                 mut xi = x[i] + b_lo * p[i]
                 match lower:
@@ -1172,18 +1279,23 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
                             xi = ub[i]
                     case Nothing:
                         pass
+                if xi != x[i]:
+                    any_lo_moved = True
                 x_new[i] = xi
-            fl = eval_fg(f_and_gradient, x_new, g_new)?
-            unchecked:
-                evals += 1
-            return Ok((True, b_lo, fl, evals))
+            if any_lo_moved:
+                fl = eval_fg(f_and_gradient, x_new, g_new)?
+                unchecked:
+                    evals += 1
+                return Ok((True, b_lo, fl, evals))
 
-    # Fallback: backtracking Armijo line search.
+    # Fallback: backtracking Armijo line search with relative floor.
     mut a_bt = math.min(alpha_init, alpha_max)
+    min_bt = a_bt * 1e-16
     for _ in range(30):
         a_bt = a_bt * 0.5
-        if a_bt < 1e-16:
+        if a_bt <= min_bt or a_bt <= 0.0:
             break
+        mut any_bt_moved = False
         for i in range(n):
             mut xi = x[i] + a_bt * p[i]
             match lower:
@@ -1198,7 +1310,11 @@ def wolfe_line_search[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64, E
                         xi = ub[i]
                 case Nothing:
                     pass
+            if xi != x[i]:
+                any_bt_moved = True
             x_new[i] = xi
+        if not any_bt_moved:
+            break
         f_bt = eval_fg(f_and_gradient, x_new, g_new)?
         unchecked:
             evals += 1
@@ -1485,7 +1601,7 @@ def lbfgsb_cauchy_point(
         bi = order[b_idx]
         tb = t_break[bi]
         dt = tb - t_prev
-        if fp >= 0.0 or (dt_min >= 0.0 and dt_min < dt):
+        if dt > 0.0 and (fp >= 0.0 or (dt_min >= 0.0 and dt_min < dt)):
             break
         for j in range(k2):
             c_w[j] = c_w[j] + dt * p_w[j]
@@ -1516,7 +1632,10 @@ def lbfgsb_cauchy_point(
                 case Err(_):
                     return Ok((False, xc, c_w))
         fp = fp + dt * fpp + gb * gb + theta * gb * zb - gb * wmc
-        fpp = math.max(fpp - theta * gb * gb - 2.0 * gb * wmp - gb * gb * wmw, F64_EPS * theta)
+        fpp_raw = fpp - theta * gb * gb - 2.0 * gb * wmp - gb * gb * wmw
+        if k2 > 0 and (not math.isfinite(fp) or not math.isfinite(fpp_raw)):
+            return Ok((False, xc, c_w))
+        fpp = math.max(fpp_raw, F64_EPS * theta)
         for j in range(k2):
             p_w[j] = p_w[j] + gb * wb[j]
         d_cauchy[bi] = 0.0
@@ -1596,14 +1715,13 @@ def lbfgsb_subspace_dir(
                 match small_solve(&k_mat, &v_sub, k2):
                     case Ok(z_sub):
                         mut d_sub = alloc_vec(nf)?
-                        inv_theta2 = inv_theta * inv_theta
                         for fi in range(nf):
                             idx = free_idx[fi]
                             wrow = mul_i(idx, k2)
                             mut wz = 0.0
                             for a in range(k2):
                                 wz = wz + w_mat[add_i(wrow, a)] * z_sub[a]
-                            d_sub[fi] = -inv_theta * r_f[fi] - inv_theta2 * wz
+                            d_sub[fi] = -inv_theta * (r_f[fi] + inv_theta * wz)
                         mut alpha_star = 1.0
                         for fi in range(nf):
                             idx = free_idx[fi]
@@ -1791,6 +1909,7 @@ pub def minimize_lbfgsb[E, F: Callable[[&list[f64], &mut list[f64]], Result[f64,
 
 # Exact trust-region step from thin SVD of scaled Jacobian J_hat = U * diag(s) * V^T:
 # minimizes 0.5 * ||J_hat * p + r||^2 subject to ||p||_2 <= delta.
+# Parameterized by nu = sqrt(lambda) >= 0 with hypot2(s_i, nu) to avoid s_i^2 overflow/underflow.
 # Returns (p_hat, predicted_reduction, hit_boundary).
 def solve_tr_svd(
     u: &la.Matrix,
@@ -1812,13 +1931,16 @@ def solve_tr_svd(
     s_max = s[0] if k > 0 else 0.0
     tol = f64(math.max(m, n)) * F64_EPS * s_max
 
-    # Try unconstrained Gauss-Newton step (lambda = 0).
+    # Try unconstrained Gauss-Newton step (nu = 0).
     mut q = alloc_vec(k)?
+    mut c_active = alloc_vec(k)?
     for i in range(k):
         if s[i] > tol:
             q[i] = -c[i] / s[i]
+            c_active[i] = c[i]
         else:
             q[i] = 0.0
+            c_active[i] = 0.0
     gn_norm = vec_norm2(&q)
     if gn_norm <= delta and math.isfinite(gn_norm):
         mut p_hat = alloc_vec(n)?
@@ -1827,67 +1949,92 @@ def solve_tr_svd(
             for j in range(k):
                 acc = acc + v.get(row, j).map_error(map_linalg)? * q[j]
             p_hat[row] = acc
-        mut pred = 0.0
-        for i in range(k):
-            if s[i] > tol:
-                pred = pred + 0.5 * c[i] * c[i]
+        cn = vec_norm2(&c_active)
+        pred = (0.5 * cn) * cn
         return Ok((p_hat, pred, False))
 
-    # Solve secular equation ||q(lambda)||_2 = delta via Hebden-More Newton's method.
-    # ||q(lambda)||^2 = sum_i (s_i * c_i / (s_i^2 + lambda))^2.
-    mut g_norm = 0.0
+    # Solve secular equation ||q(nu)||_2 = delta where q_i(nu) = -(s_i * c_i) / (s_i^2 + nu^2).
+    # Upper bound nu_u = k^(1/4) * max_i sqrt(s_i * |c_i| / delta) via ordered sqrt factors.
+    mut max_term = 0.0
+    inv_sqrt_delta = 1.0 / delta.sqrt()
     for i in range(k):
-        sc = s[i] * c[i]
-        g_norm = g_norm + sc * sc
-    g_norm = g_norm.sqrt()
-    if g_norm == 0.0:
+        if s[i] > 0.0 and c[i] != 0.0:
+            a = s[i].sqrt()
+            b = c[i].fabs().sqrt()
+            # Multiply largest and smallest of (a, b, inv_sqrt_delta) first to prevent overflow/underflow.
+            mut prod = if (a >= b and b >= inv_sqrt_delta) or (inv_sqrt_delta >= b and b >= a):
+                (a * inv_sqrt_delta) * b
+            elif (b >= a and a >= inv_sqrt_delta) or (inv_sqrt_delta >= a and a >= b):
+                (b * inv_sqrt_delta) * a
+            else:
+                (a * b) * inv_sqrt_delta
+            if prod > max_term:
+                max_term = prod
+    if max_term == 0.0:
         return Ok((alloc_vec(n)?, 0.0, False))
-    mut lam_u = g_norm / delta
-    mut lam_l = 0.0
-    mut lam = math.min(0.5 * lam_u, math.max(0.001 * lam_u, 1e-12 * s_max * s_max))
-    if lam <= 0.0 or not math.isfinite(lam):
-        lam = 0.5 * lam_u
+    k_pow = f64(k).sqrt().sqrt()
+    mut nu_u = max_term * k_pow
+    if not math.isfinite(nu_u):
+        nu_u = 1e307
+    mut nu_l = 0.0
+    mut nu = math.min(0.5 * nu_u, math.max(0.01 * nu_u, 1e-6 * s_max))
+    if nu <= 0.0 or not math.isfinite(nu):
+        nu = 0.5 * nu_u
 
+    mut t_vec = alloc_vec(k)?
+    mut w_vec = alloc_vec(k)?
     for _ in range(50):
-        mut phi_sq = 0.0
-        mut dphi_denom = 0.0
         for i in range(k):
             si = s[i]
             ci = c[i]
-            denom = si * si + lam
-            if denom > 0.0:
-                t = (si * ci) / denom
-                phi_sq = phi_sq + t * t
-                dphi_denom = dphi_denom + (t * t) / denom
-        phi = phi_sq.sqrt()
+            h = hypot2(si, nu)
+            if h > 0.0 and math.isfinite(h):
+                ti = (si / h) * (ci / h)
+                t_vec[i] = ti
+                w_vec[i] = ti / h
+            else:
+                t_vec[i] = 0.0
+                w_vec[i] = 0.0
+        phi = vec_norm2(&t_vec)
+        if not math.isfinite(phi):
+            nu_l = math.max(nu_l, nu)
+            nu = nu_l.sqrt() * nu_u.sqrt() if nu_u > nu_l else nu_u
+            continue
         if (phi - delta).fabs() <= 1e-10 * delta:
             break
         if phi > delta:
-            lam_l = math.max(lam_l, lam)
+            nu_l = math.max(nu_l, nu)
         else:
-            lam_u = math.min(lam_u, lam)
-        if dphi_denom > 0.0 and phi > 0.0:
-            step_lam = ((phi - delta) / delta) * (phi_sq / dphi_denom)
-            next_lam = lam + step_lam
-            if next_lam > lam_l and next_lam < lam_u:
-                lam = next_lam
-            else:
-                lam = (lam_l * lam_u).sqrt() if lam_l > 0.0 else (0.1 * lam_u)
-        else:
-            lam = (lam_l * lam_u).sqrt() if lam_l > 0.0 else (0.5 * lam_u)
-        if lam_u - lam_l <= 1e-14 * lam_u:
+            nu_u = math.min(nu_u, nu)
+        w_norm = vec_norm2(&w_vec)
+        mut updated = False
+        if w_norm > 0.0 and math.isfinite(w_norm) and phi > 0.0 and nu > 0.0:
+            ratio_pw = (phi / w_norm) / nu
+            rel = ((phi - delta) / delta) * ratio_pw * ratio_pw
+            if math.isfinite(rel) and 1.0 + rel > 0.0:
+                next_nu = nu * (1.0 + rel).sqrt()
+                if next_nu > nu_l and next_nu < nu_u:
+                    nu = next_nu
+                    updated = True
+        if not updated:
+            nu = (nu_l.sqrt() * nu_u.sqrt()) if nu_l > 0.0 else (0.1 * nu_u)
+        if nu_u - nu_l <= 1e-14 * nu_u:
             break
 
-    mut pred = 0.0
+    mut pred_terms = alloc_vec(k)?
     for i in range(k):
         si = s[i]
         ci = c[i]
-        denom = si * si + lam
-        if denom > 0.0:
-            q[i] = -(si * ci) / denom
-            pred = pred + 0.5 * (si * si * ci * ci) * (si * si + 2.0 * lam) / (denom * denom)
+        h = hypot2(si, nu)
+        if h > 0.0 and math.isfinite(h):
+            q[i] = -((si / h) * (ci / h))
+            nu_h = nu / h
+            pred_terms[i] = ((si / h) * ci) * (1.0 + nu_h * nu_h).sqrt()
         else:
             q[i] = 0.0
+            pred_terms[i] = 0.0
+    pn = vec_norm2(&pred_terms)
+    pred = (0.5 * pn) * pn
     mut p_hat = alloc_vec(n)?
     for row in range(n):
         mut acc = 0.0
@@ -1931,16 +2078,21 @@ def fd_jacobian_bounded[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f
             if math.isfinite(xj - h) and xj - h >= lo[j]:
                 step = -h
             else:
-                step = hi[j] - xj
-                if not math.isfinite(step) or step.fabs() < (xj - lo[j]):
-                    step = lo[j] - xj
-        if step == 0.0:
+                d_hi = hi[j] - xj
+                d_lo = xj - lo[j]
+                if math.isfinite(d_hi) and (not math.isfinite(d_lo) or d_hi >= d_lo):
+                    step = d_hi
+                elif math.isfinite(d_lo):
+                    step = -d_lo
+                else:
+                    step = 0.0
+        if step == 0.0 or not math.isfinite(step):
             for i in range(m):
                 jac.set(i, j, 0.0).map_error(map_linalg)?
             continue
         x_new_j = xj + step
         h_eff = x_new_j - xj
-        if h_eff == 0.0:
+        if not math.isfinite(x_new_j) or h_eff == 0.0:
             for i in range(m):
                 jac.set(i, j, 0.0).map_error(map_linalg)?
             continue
@@ -1949,6 +2101,8 @@ def fd_jacobian_bounded[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f
         unchecked:
             evals += 1
         x_work[j] = xj
+        if len(r_work) != m:
+            return Err(NumericError.Domain)
         if not vec_all_finite(r_work):
             return Err(NumericError.NonFinite)
         for i in range(m):
@@ -1974,23 +2128,24 @@ def compute_covariance(jac: &la.Matrix, scale: f64) -> Result[Option[la.Matrix],
     for i in range(n):
         if s[i] <= tol:
             return Ok(Nothing)
-    # cov = scale * V * diag(1 / s^2) * V^T
+    # cov = scale * V * diag(1 / s^2) * V^T, folding sqrt(scale) before 1 / s[k] to avoid spurious overflow.
+    scale_sqrt = scale.sqrt()
     mut cov = la.zeros(n, n).map_error(map_linalg)?
     for i in range(n):
         for j in range(i, n):
             mut acc = 0.0
             for k in range(n):
-                vik = v.get(i, k).map_error(map_linalg)? / s[k]
-                vjk = v.get(j, k).map_error(map_linalg)? / s[k]
+                vik = (v.get(i, k).map_error(map_linalg)? * scale_sqrt) / s[k]
+                vjk = (v.get(j, k).map_error(map_linalg)? * scale_sqrt) / s[k]
                 acc = acc + vik * vjk
-            val = scale * acc
-            if not math.isfinite(val):
+            if not math.isfinite(acc):
                 return Ok(Nothing)
-            cov.set(i, j, val).map_error(map_linalg)?
-            cov.set(j, i, val).map_error(map_linalg)?
+            cov.set(i, j, acc).map_error(map_linalg)?
+            cov.set(j, i, acc).map_error(map_linalg)?
     Ok(Some(cov))
 
 # Evaluate quadratic model reduction: -g^T p - 0.5 * ||J p||^2 - 0.5 * sum_i diag_c[i] * (p[i]/d[i])^2
+# Uses half-scaled products and scaled norm to avoid spurious overflow on large finite costs.
 def quad_model_reduction(
     jac: &la.Matrix,
     g: &list[f64],
@@ -2000,19 +2155,23 @@ def quad_model_reduction(
 ) -> Result[f64, NumericError]:
     m = jac.rows()
     n = jac.cols()
-    gp = vec_dot(g, p)
-    mut jp_sq = 0.0
+    mut half_gp = 0.0
+    for j in range(n):
+        half_gp = half_gp + (0.5 * g[j]) * p[j]
+    mut jp = alloc_vec(m)?
     for i in range(m):
         mut acc = 0.0
         for j in range(n):
             acc = acc + jac.get(i, j).map_error(map_linalg)? * p[j]
-        jp_sq = jp_sq + acc * acc
-    mut c_term = 0.0
+        jp[i] = acc
+    jp_norm = vec_norm2(&jp)
+    half_jp_sq = (0.5 * jp_norm) * jp_norm
+    mut half_c = 0.0
     for j in range(n):
         if diag_c[j] > 0.0 and d_scale[j] > 0.0:
             q = p[j] / d_scale[j]
-            c_term = c_term + diag_c[j] * q * q
-    Ok(-gp - 0.5 * jp_sq - 0.5 * c_term)
+            half_c = half_c + (0.5 * diag_c[j]) * q * q
+    Ok(((-half_gp - half_jp_sq) - half_c) - half_gp)
 
 # Select best feasible bounded step among truncated TR, projected TR, reflected TR,
 # and Coleman-Li scaled gradient (Cauchy) candidates.
@@ -2060,7 +2219,7 @@ def select_trf_step(
         pred_proj = quad_model_reduction(jac, g, &p_proj, diag_c, d_scale)?
         mut p_best = p_trunc
         mut pred_best = pred_trunc
-        if pred_proj > pred_best:
+        if math.isfinite(pred_proj) and (not math.isfinite(pred_best) or pred_proj > pred_best):
             p_best = p_proj
             pred_best = pred_proj
         if hit_idx >= 0:
@@ -2085,49 +2244,58 @@ def select_trf_step(
                 for j in range(n):
                     p_ref[j] = p_ref[j] + 0.995 * a_ref * ref_dir[j]
                 pred_ref = quad_model_reduction(jac, g, &p_ref, diag_c, d_scale)?
-                if pred_ref > pred_best:
+                if math.isfinite(pred_ref) and (not math.isfinite(pred_best) or pred_ref > pred_best):
                     p_best = p_ref
                     pred_best = pred_ref
         p_cand = p_best
         pred = pred_best
 
-    # Scaled gradient step along -v_cl * g inside box and trust region.
+    # Scaled gradient step along -v_cl * g inside box and trust region (overflow-free).
     mut p_grad = alloc_vec(n)?
-    mut g_hat_sq = 0.0
-    for j in range(n):
-        gj_scaled = d_scale[j] * g[j]
-        g_hat_sq = g_hat_sq + gj_scaled * gj_scaled
-    if g_hat_sq > 0.0:
-        mut jvg_sq = 0.0
+    g_hat_norm = scaled_prod_norm(d_scale, g)
+    if g_hat_norm > 0.0 and math.isfinite(g_hat_norm):
+        # Direction u_g = d_scale * ((d_scale * g) / g_hat_norm) has scaled norm 1 without v_cl * g overflow.
+        mut j_ug = alloc_vec(m_val)?
         for i in range(m_val):
             mut acc = 0.0
             for j in range(n):
-                acc = acc + jac.get(i, j).map_error(map_linalg)? * (v_cl[j] * g[j])
-            jvg_sq = jvg_sq + acc * acc
-        mut c_vg = 0.0
+                ug_j = d_scale[j] * ((d_scale[j] * g[j]) / g_hat_norm)
+                acc = acc + jac.get(i, j).map_error(map_linalg)? * ug_j
+            j_ug[i] = acc
+        j_ug_norm = vec_norm2(&j_ug)
+        mut c_ug_sq = 0.0
         for j in range(n):
-            gs = d_scale[j] * g[j]
-            c_vg = c_vg + diag_c[j] * gs * gs
-        denom_g = jvg_sq + c_vg
-        mut tau_g = (g_hat_sq / denom_g) if denom_g > 0.0 else (delta / g_hat_sq.sqrt())
-        tau_tr = delta / g_hat_sq.sqrt()
-        if tau_g > tau_tr:
-            tau_g = tau_tr
+            if diag_c[j] > 0.0:
+                gs = (d_scale[j] * g[j]) / g_hat_norm
+                c_ug_sq = c_ug_sq + diag_c[j] * gs * gs
+        denom_unit = j_ug_norm * j_ug_norm + c_ug_sq
+        mut step_tr = delta
+        if denom_unit > 0.0 and math.isfinite(denom_unit):
+            cand_len = g_hat_norm / denom_unit
+            if math.isfinite(cand_len) and cand_len < step_tr:
+                step_tr = cand_len
+        mut alpha_g = 1.0
         for j in range(n):
-            pg_j = -tau_g * v_cl[j] * g[j]
+            ug_j = d_scale[j] * ((d_scale[j] * g[j]) / g_hat_norm)
+            pg_j = -step_tr * ug_j
+            if not math.isfinite(pg_j):
+                alpha_g = 0.0
+                break
             if pg_j < 0.0 and math.isfinite(lo[j]):
-                cand = (lo[j] - x[j]) / (-v_cl[j] * g[j])
-                if cand < tau_g:
-                    tau_g = 0.995 * cand
+                cand = (lo[j] - x[j]) / pg_j
+                if cand < alpha_g:
+                    alpha_g = 0.995 * cand
             elif pg_j > 0.0 and math.isfinite(hi[j]):
-                cand = (hi[j] - x[j]) / (-v_cl[j] * g[j])
-                if cand < tau_g:
-                    tau_g = 0.995 * cand
-        if tau_g > 0.0:
+                cand = (hi[j] - x[j]) / pg_j
+                if cand < alpha_g:
+                    alpha_g = 0.995 * cand
+        if alpha_g > 0.0 and math.isfinite(alpha_g):
+            scale_g = alpha_g * step_tr
             for j in range(n):
-                p_grad[j] = -tau_g * v_cl[j] * g[j]
+                ug_j = d_scale[j] * ((d_scale[j] * g[j]) / g_hat_norm)
+                p_grad[j] = -scale_g * ug_j
             pred_g = quad_model_reduction(jac, g, &p_grad, diag_c, d_scale)?
-            if pred_g > pred:
+            if math.isfinite(pred_g) and (not math.isfinite(pred) or pred_g > pred):
                 p_cand = p_grad
                 pred = pred_g
     Ok((p_cand, pred))
@@ -2153,21 +2321,33 @@ def compute_lsq_scaling(
                 d_scale[j] = 0.0
                 diag_c[j] = 0.0
             elif g[j] < 0.0 and math.isfinite(hi[j]):
-                v_cl[j] = math.max(0.0, hi[j] - x[j])
-                if v_cl[j] == 0.0:
-                    d_scale[j] = 0.0
+                dist = hi[j] - x[j]
+                if not math.isfinite(dist):
+                    v_cl[j] = 1.0
+                    d_scale[j] = 1.0
                     diag_c[j] = 0.0
                 else:
-                    d_scale[j] = v_cl[j].sqrt()
-                    diag_c[j] = g[j].fabs()
+                    v_cl[j] = math.max(0.0, dist)
+                    if v_cl[j] == 0.0:
+                        d_scale[j] = 0.0
+                        diag_c[j] = 0.0
+                    else:
+                        d_scale[j] = v_cl[j].sqrt()
+                        diag_c[j] = g[j].fabs()
             elif g[j] > 0.0 and math.isfinite(lo[j]):
-                v_cl[j] = math.max(0.0, x[j] - lo[j])
-                if v_cl[j] == 0.0:
-                    d_scale[j] = 0.0
+                dist = x[j] - lo[j]
+                if not math.isfinite(dist):
+                    v_cl[j] = 1.0
+                    d_scale[j] = 1.0
                     diag_c[j] = 0.0
                 else:
-                    d_scale[j] = v_cl[j].sqrt()
-                    diag_c[j] = g[j].fabs()
+                    v_cl[j] = math.max(0.0, dist)
+                    if v_cl[j] == 0.0:
+                        d_scale[j] = 0.0
+                        diag_c[j] = 0.0
+                    else:
+                        d_scale[j] = v_cl[j].sqrt()
+                        diag_c[j] = g[j].fabs()
             else:
                 v_cl[j] = 1.0
                 d_scale[j] = 1.0
@@ -2175,12 +2355,17 @@ def compute_lsq_scaling(
             g_opt = math.max(g_opt, (v_cl[j] * g[j]).fabs())
     else:
         for j in range(n):
-            mut col_sq = 0.0
+            mut col_max = 0.0
             for i in range(m_val):
-                v = jac.get(i, j).map_error(map_linalg)?
-                col_sq = col_sq + v * v
-            cn = col_sq.sqrt()
-            d_scale[j] = (1.0 / cn) if cn > 1e-12 else 1.0
+                col_max = math.max(col_max, jac.get(i, j).map_error(map_linalg)?.fabs())
+            mut cn = 0.0
+            if col_max > 0.0:
+                mut sum_sq = 0.0
+                for i in range(m_val):
+                    q = jac.get(i, j).map_error(map_linalg)? / col_max
+                    sum_sq = sum_sq + q * q
+                cn = col_max * sum_sq.sqrt()
+            d_scale[j] = (1.0 / cn) if (cn > 1e-12 and math.isfinite(cn)) else 1.0
             diag_c[j] = 0.0
             g_opt = math.max(g_opt, g[j].fabs())
     Ok(g_opt)
@@ -2210,10 +2395,14 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
             half_w = 0.5 * (hi[i] - lo[i])
             if x[i] == lo[i]:
                 nudge = math.min(half_w, F64_EPS * math.max(1.0, lo[i].fabs())) if math.isfinite(half_w) else F64_EPS * math.max(1.0, lo[i].fabs())
-                x[i] = lo[i] + nudge
+                cand = lo[i] + nudge
+                if math.isfinite(cand) and cand < hi[i]:
+                    x[i] = cand
             elif x[i] == hi[i]:
                 nudge = math.min(half_w, F64_EPS * math.max(1.0, hi[i].fabs())) if math.isfinite(half_w) else F64_EPS * math.max(1.0, hi[i].fabs())
-                x[i] = hi[i] - nudge
+                cand = hi[i] - nudge
+                if math.isfinite(cand) and cand > lo[i]:
+                    x[i] = cand
 
     iter_limit = max_iterations if max_iterations > 0 else mul_i(100, n)
     eval_limit = max_evaluations if max_evaluations > 0 else mul_i(100, add_i(n, 1))
@@ -2230,10 +2419,12 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
 
     eval(model, ctx, &x, &mut r)?
     mut evals = 1
+    if len(r) != m_val:
+        return Err(NumericError.Domain)
     if not vec_all_finite(&r):
         return Err(NumericError.NonFinite)
     mut r_norm = vec_norm2(&r)
-    mut cost = 0.5 * r_norm * r_norm
+    mut cost = (0.5 * r_norm) * r_norm
     if not math.isfinite(cost):
         return Err(NumericError.Overflow)
 
@@ -2252,17 +2443,14 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
         for i in range(m_val):
             acc = acc + jac.get(i, j).map_error(map_linalg)? * r[i]
         g[j] = acc
+    if not vec_all_finite(&g):
+        return Err(NumericError.Overflow)
     mut g_opt = compute_lsq_scaling(&jac, &x, &g, lo, hi, has_bounds, &mut v_cl, &mut d_scale, &mut diag_c)?
     if g_opt <= gtol:
         converged = True
 
-    mut x_scaled_init = 0.0
-    for j in range(n):
-        if d_scale[j] > 0.0:
-            q = x[j] / d_scale[j]
-            x_scaled_init = x_scaled_init + q * q
-    x_scaled_init = x_scaled_init.sqrt()
-    mut delta = x_scaled_init if (x_scaled_init > 0.0 and math.isfinite(x_scaled_init)) else 1.0
+    x_scaled_init = safe_scaled_div_norm(&x, &d_scale)
+    mut delta = math.max(1.0, x_scaled_init) if math.isfinite(x_scaled_init) else 1.0
 
     while not converged and iters < iter_limit and evals < eval_limit:
         # Build scaled (and optionally augmented for Coleman-Li diagonal C) Jacobian.
@@ -2271,9 +2459,15 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
         for j in range(n):
             dj = d_scale[j]
             for i in range(m_val):
-                j_hat.set(i, j, jac.get(i, j).map_error(map_linalg)? * dj).map_error(map_linalg)?
+                entry = jac.get(i, j).map_error(map_linalg)? * dj
+                if not math.isfinite(entry):
+                    return Err(NumericError.Overflow)
+                j_hat.set(i, j, entry).map_error(map_linalg)?
             if has_bounds:
-                j_hat.set(add_i(m_val, j), j, diag_c[j].sqrt()).map_error(map_linalg)?
+                c_diag = diag_c[j].sqrt()
+                if not math.isfinite(c_diag):
+                    return Err(NumericError.Overflow)
+                j_hat.set(add_i(m_val, j), j, c_diag).map_error(map_linalg)?
         mut r_aug = alloc_vec(aug_rows)?
         for i in range(m_val):
             r_aug[i] = r[i]
@@ -2281,12 +2475,7 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
         (u_mat, s_vals, v_mat) = j_hat.svd().map_error(map_linalg)?
 
         # Compute scaled x norm for trust-region collapse check.
-        mut x_sc_sq = 0.0
-        for j in range(n):
-            if d_scale[j] > 0.0:
-                q = x[j] / d_scale[j]
-                x_sc_sq = x_sc_sq + q * q
-        x_sc_norm = x_sc_sq.sqrt() if math.isfinite(x_sc_sq) else vec_norm2(&x)
+        x_sc_norm = safe_scaled_div_norm(&x, &d_scale)
 
         # Inner trust-region loop until step accepted or trust radius collapses.
         mut step_accepted = False
@@ -2310,36 +2499,49 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
                 break
             for j in range(n):
                 x_new[j] = clamp_val(x[j] + p_cand[j], lo[j], hi[j])
+            if not vec_all_finite(&x_new):
+                delta = 0.25 * delta
+                if not math.isfinite(delta) or delta <= F64_EPS * math.max(1.0, x_sc_norm):
+                    break
+                continue
             eval(model, ctx, &x_new, &mut r_new)?
             unchecked:
                 evals += 1
+            if len(r_new) != m_val:
+                return Err(NumericError.Domain)
             if not vec_all_finite(&r_new):
                 delta = 0.25 * delta
-                if delta <= F64_EPS * math.max(1.0, x_sc_norm):
+                if not math.isfinite(delta) or delta <= F64_EPS * math.max(1.0, x_sc_norm):
                     break
                 continue
             r_new_norm = vec_norm2(&r_new)
-            cost_new = 0.5 * r_new_norm * r_new_norm
+            cost_new = (0.5 * r_new_norm) * r_new_norm
+            if not math.isfinite(cost_new):
+                delta = 0.25 * delta
+                if not math.isfinite(delta) or delta <= F64_EPS * math.max(1.0, x_sc_norm):
+                    break
+                continue
             actual = cost - cost_new
-            ratio = (actual / pred_gn) if (pred_gn > 0.0) else (1.0 if actual >= 0.0 and pred_gn >= 0.0 else 0.0)
+            ratio = (actual / pred_gn) if (pred_gn > 0.0 and math.isfinite(pred_gn)) else (1.0 if actual >= 0.0 and pred_gn >= 0.0 and math.isfinite(pred_gn) else 0.0)
 
-            mut p_scaled_norm = 0.0
-            for j in range(n):
-                if d_scale[j] > 0.0:
-                    q = p_cand[j] / d_scale[j]
-                    p_scaled_norm = p_scaled_norm + q * q
-            p_scaled_norm = p_scaled_norm.sqrt()
+            p_scaled_norm = scaled_div_norm(&p_cand, &d_scale)
 
+            mut tr_expanded = False
             if ratio < 0.25:
-                delta = 0.25 * math.min(delta, p_scaled_norm) if p_scaled_norm > 0.0 else 0.25 * delta
-            elif ratio > 0.75 and on_boundary:
-                delta = math.max(delta, 2.0 * p_scaled_norm)
+                delta = 0.25 * math.min(delta, p_scaled_norm) if (p_scaled_norm > 0.0 and math.isfinite(p_scaled_norm)) else 0.25 * delta
+            elif ratio > 0.75 and on_boundary and math.isfinite(p_scaled_norm):
+                grown = 2.0 * p_scaled_norm
+                if math.isfinite(grown) and grown > delta:
+                    delta = grown
+                    tr_expanded = True
 
-            if actual >= 0.0 and pred_gn >= 0.0 and actual <= ftol * cost and pred_gn <= ftol * cost and ratio <= 2.0:
+            if not tr_expanded and actual >= 0.0 and pred_gn >= 0.0 and math.isfinite(pred_gn) and actual <= ftol * cost and pred_gn <= ftol * cost and ratio <= 2.0:
                 ftol_done = True
 
             if ratio > 1e-4 or (actual > 0.0 and ftol_done):
-                if p_norm <= xtol * (xtol + vec_norm2(&x)):
+                x_ref_norm = vec_norm2(&x)
+                x_ref = x_ref_norm if math.isfinite(x_ref_norm) else vec_norm_inf(&x)
+                if p_norm <= xtol * (xtol + x_ref):
                     xtol_done = True
                 for j in range(n):
                     x[j] = x_new[j]
@@ -2355,7 +2557,7 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
 
         unchecked:
             iters += 1
-        if ftol_done or xtol_done:
+        if cost == 0.0 or ftol_done or xtol_done:
             converged = True
             break
         if not step_accepted:
@@ -2370,6 +2572,8 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
                 for i in range(m_val):
                     acc = acc + jac.get(i, j).map_error(map_linalg)? * r[i]
                 g[j] = acc
+            if not vec_all_finite(&g):
+                return Err(NumericError.Overflow)
             g_opt = compute_lsq_scaling(&jac, &x, &g, lo, hi, has_bounds, &mut v_cl, &mut d_scale, &mut diag_c)?
             if g_opt <= gtol:
                 converged = True
@@ -2385,7 +2589,7 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
             evals += j_ev
     cov_scale = if scale_cov_by_dof:
         if m_val > n:
-            (r_norm * r_norm) / f64(sub_i(m_val, n))
+            (r_norm / f64(sub_i(m_val, n))) * r_norm
         else:
             -1.0
     else:
@@ -2486,16 +2690,43 @@ def compute_dogleg(
     delta: f64,
 ) -> Result[list[f64], NumericError]:
     n = len(fx)
-    # Build scaled Jacobian J_hat = J * diag(1 / d_scale) and rhs = -fx.
-    mut j_hat = la.zeros(n, n).map_error(map_linalg)?
-    mut neg_f = alloc_vec(n)?
+    f_scale = vec_norm_inf(fx)
+    if f_scale == 0.0 or not math.isfinite(f_scale):
+        return alloc_vec(n)
+    mut raw_j_max = 0.0
     for i in range(n):
-        neg_f[i] = -fx[i]
         for j in range(n):
-            j_hat.set(i, j, jac.get(i, j).map_error(map_linalg)? / d_scale[j]).map_error(map_linalg)?
-    rhs = la.vector_from(neg_f).map_error(map_linalg)?
-    # Gauss-Newton step p_hat_n solving J_hat * p_hat_n = -fx.
-    mut p_n = match j_hat.solve(&rhs):
+            v = jac.get(i, j).map_error(map_linalg)?.fabs()
+            if v > raw_j_max:
+                raw_j_max = v
+    if raw_j_max == 0.0 or not math.isfinite(raw_j_max):
+        return alloc_vec(n)
+
+    # Normalize both J * diag(1 / d_scale) and -fx to unit max-norm so solve/lstsq never overflow or underflow.
+    mut j_hat = la.zeros(n, n).map_error(map_linalg)?
+    mut jh_max = 0.0
+    for i in range(n):
+        for j in range(n):
+            e = (jac.get(i, j).map_error(map_linalg)? / raw_j_max) / d_scale[j]
+            if not math.isfinite(e):
+                return alloc_vec(n)
+            if e.fabs() > jh_max:
+                jh_max = e.fabs()
+            j_hat.set(i, j, e).map_error(map_linalg)?
+    if jh_max == 0.0 or not math.isfinite(jh_max):
+        return alloc_vec(n)
+    if jh_max != 1.0:
+        for i in range(n):
+            for j in range(n):
+                e = j_hat.get(i, j).map_error(map_linalg)? / jh_max
+                j_hat.set(i, j, e).map_error(map_linalg)?
+    mut neg_f_s = alloc_vec(n)?
+    for i in range(n):
+        neg_f_s[i] = -fx[i] / f_scale
+    rhs = la.vector_from(neg_f_s).map_error(map_linalg)?
+
+    # Normalized Gauss-Newton step q_n solving j_hat * q_n = -fx / f_scale; true step is p_n = scale_n * q_n.
+    mut q_n = match j_hat.solve(&rhs):
         case Ok(sol):
             match sol.into_list():
                 case Ok(v):
@@ -2509,67 +2740,114 @@ def compute_dogleg(
                     v
                 case Err(error):
                     return Err(NumericError.Allocation(error))
-    pn_norm = vec_norm2(&p_n)
+
+    scale_n_1 = (f_scale / raw_j_max) / jh_max
+    scale_n = scale_n_1 if (math.isfinite(scale_n_1) and scale_n_1 > 0.0) else ((f_scale / jh_max) / raw_j_max)
+    qn_norm = vec_norm2(&q_n)
+    pn_norm = (qn_norm * scale_n) if (math.isfinite(qn_norm) and math.isfinite(scale_n)) else f64.INF
     mut p_hat = alloc_vec(n)?
-    if pn_norm <= delta and math.isfinite(pn_norm):
+    if math.isfinite(pn_norm) and pn_norm <= delta:
         for i in range(n):
-            p_hat[i] = p_n[i]
+            p_hat[i] = q_n[i] * scale_n
     else:
-        # Steepest descent direction g_hat = J_hat^T fx.
-        mut g_hat = alloc_vec(n)?
+        # Steepest descent direction using unit-scaled j_hat and fx / f_scale.
+        mut g_hat_s = alloc_vec(n)?
         for j in range(n):
             mut acc = 0.0
             for i in range(n):
-                acc = acc + j_hat.get(i, j).map_error(map_linalg)? * fx[i]
-            g_hat[j] = acc
-        g_norm = vec_norm2(&g_hat)
-        if g_norm == 0.0:
+                acc = acc + j_hat.get(i, j).map_error(map_linalg)? * (fx[i] / f_scale)
+            g_hat_s[j] = acc
+        g_s_norm = vec_norm2(&g_hat_s)
+        if g_s_norm == 0.0 or not math.isfinite(g_s_norm):
             for i in range(n):
                 p_hat[i] = 0.0
         else:
-            # ||J_hat * g_hat||_2 (overflow-free scaled norm).
-            mut jg = alloc_vec(n)?
+            mut jg_s = alloc_vec(n)?
             for i in range(n):
                 mut acc = 0.0
                 for j in range(n):
-                    acc = acc + j_hat.get(i, j).map_error(map_linalg)? * g_hat[j]
-                jg[i] = acc
-            jg_norm = vec_norm2(&jg)
-            ratio_g = (g_norm / jg_norm) if jg_norm > 0.0 else 0.0
-            alpha_c = (ratio_g * ratio_g) if (jg_norm > 0.0 and math.isfinite(ratio_g)) else (delta / g_norm)
-            cauchy_norm = alpha_c * g_norm
+                    acc = acc + j_hat.get(i, j).map_error(map_linalg)? * g_hat_s[j]
+                jg_s[i] = acc
+            jg_s_norm = vec_norm2(&jg_s)
+            ratio_g = (g_s_norm / jg_s_norm) if (jg_s_norm > 0.0 and math.isfinite(jg_s_norm)) else f64.INF
+            cauchy_norm = ((scale_n * ratio_g) * ratio_g) * g_s_norm if (math.isfinite(scale_n) and math.isfinite(ratio_g)) else f64.INF
             if not math.isfinite(cauchy_norm) or cauchy_norm >= delta:
-                scale = -delta / g_norm
+                scale = -delta / g_s_norm
                 for i in range(n):
-                    p_hat[i] = scale * g_hat[i]
+                    p_hat[i] = scale * g_hat_s[i]
             else:
-                # Interpolate between p_c = -alpha_c * g_hat and p_n on ||p_c + tau*(p_n - p_c)|| = delta
-                # using normalized direction and cancellation-free root formula.
+                # Interpolate between p_c = -(cauchy_norm / g_s_norm) * g_hat_s and p_n on ||p|| = delta,
+                # factoring delta out to prevent delta^2 overflow/underflow.
+                c_scale = -cauchy_norm / g_s_norm
                 mut p_c = alloc_vec(n)?
-                mut diff_p = alloc_vec(n)?
+                mut diff_u = alloc_vec(n)?
                 for i in range(n):
-                    p_c[i] = -alpha_c * g_hat[i]
-                    diff_p[i] = p_n[i] - p_c[i]
-                d_norm = vec_norm2(&diff_p)
-                if not math.isfinite(d_norm) or d_norm == 0.0:
-                    scale = -delta / g_norm
+                    p_c[i] = c_scale * g_hat_s[i]
+                mut d_norm = f64.INF
+                mut has_dir = False
+                if math.isfinite(pn_norm):
+                    mut diff_p = alloc_vec(n)?
                     for i in range(n):
-                        p_hat[i] = scale * g_hat[i]
+                        diff_p[i] = q_n[i] * scale_n - p_c[i]
+                    d_norm = vec_norm2(&diff_p)
+                    if math.isfinite(d_norm) and d_norm > 0.0:
+                        for i in range(n):
+                            diff_u[i] = diff_p[i] / d_norm
+                        has_dir = True
+                elif qn_norm > 0.0 and math.isfinite(qn_norm):
+                    for i in range(n):
+                        diff_u[i] = q_n[i] / qn_norm
+                    has_dir = True
+                if not has_dir:
+                    scale = -delta / g_s_norm
+                    for i in range(n):
+                        p_hat[i] = scale * g_hat_s[i]
                 else:
                     mut b_u = 0.0
                     for i in range(n):
-                        b_u = b_u + p_c[i] * (diff_p[i] / d_norm)
-                    rem = math.max(0.0, delta * delta - cauchy_norm * cauchy_norm)
-                    denom = b_u + (b_u * b_u + rem).sqrt()
-                    s_len = (rem / denom) if (denom > 0.0 and math.isfinite(denom)) else 0.0
-                    tau = clamp_val(s_len / d_norm, 0.0, 1.0) if math.isfinite(s_len) else 0.0
+                        b_u = b_u + p_c[i] * diff_u[i]
+                    u_c = cauchy_norm / delta
+                    b_bar = b_u / delta
+                    rem_bar = math.max(0.0, (1.0 - u_c) * (1.0 + u_c))
+                    disc = (b_bar * b_bar + rem_bar).sqrt()
+                    s_bar = (rem_bar / (b_bar + disc)) if b_bar >= 0.0 else (-b_bar + disc)
+                    s_len = delta * s_bar
+                    mut step_d = math.min(s_len, d_norm) if math.isfinite(s_len) else 0.0
+                    if step_d < 0.0:
+                        step_d = 0.0
                     for i in range(n):
-                        p_hat[i] = p_c[i] + tau * diff_p[i]
+                        p_hat[i] = p_c[i] + step_d * diff_u[i]
     # Unscale p = diag(1 / d_scale) * p_hat.
     mut p = alloc_vec(n)?
     for i in range(n):
         p[i] = p_hat[i] / d_scale[i]
     Ok(p)
+
+def update_root_scale(
+    jac: &la.Matrix,
+    d_scale: &mut list[f64],
+    col_buf: &mut list[f64],
+    delta_init: bool,
+) -> Result[(), NumericError]:
+    n = len(d_scale)
+    mut col_norms = alloc_vec(n)?
+    mut j_max = 0.0
+    for j in range(n):
+        for i in range(n):
+            col_buf[i] = jac.get(i, j).map_error(map_linalg)?
+        cn = vec_norm2(col_buf)
+        if math.isfinite(cn):
+            col_norms[j] = cn
+            if cn > j_max:
+                j_max = cn
+    for j in range(n):
+        rel_cn = (col_norms[j] / j_max) if (j_max > 0.0 and col_norms[j] > 0.0) else 0.0
+        clamped = math.max(rel_cn, 1e-150) if (j_max > 0.0 and col_norms[j] > 0.0) else 0.0
+        if not delta_init:
+            d_scale[j] = clamped if clamped > 0.0 else 1.0
+        elif clamped > 0.0:
+            d_scale[j] = math.max(d_scale[j], clamped)
+    Ok(())
 
 pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
     f: &F,
@@ -2601,6 +2879,8 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
 
     f(&x, &mut fx)?
     mut evals = 1
+    if len(fx) != n:
+        return Err(NumericError.Domain)
     if not vec_all_finite(&fx):
         return Err(NumericError.NonFinite)
     mut fnorm = vec_norm2(&fx)
@@ -2615,6 +2895,7 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
     mut delta = 0.0
     mut delta_init = False
     mut f_pred = alloc_vec(n)?
+    mut col_buf = alloc_vec(n)?
 
     while iters < iter_limit and evals < eval_limit:
         if need_jac:
@@ -2624,23 +2905,13 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
             j_ev = fd_jacobian_bounded(&root_eval, f, &unit, &x, &fx, &lo_inf, &hi_inf, &mut jac, &mut x_work, &mut f_new)?
             unchecked:
                 evals += j_ev
-            for j in range(n):
-                mut col_sq = 0.0
-                for i in range(n):
-                    v = jac.get(i, j).map_error(map_linalg)?
-                    col_sq = col_sq + v * v
-                cn = col_sq.sqrt()
-                if not delta_init:
-                    d_scale[j] = cn if cn > 0.0 else 1.0
-                else:
-                    d_scale[j] = math.max(d_scale[j], cn)
+            update_root_scale(&jac, &mut d_scale, &mut col_buf, delta_init)?
             if not delta_init:
-                mut dx_sq = 0.0
-                for j in range(n):
-                    v = d_scale[j] * x[j]
-                    dx_sq = dx_sq + v * v
-                dxn = dx_sq.sqrt()
-                delta = (100.0 * dxn) if dxn > 0.0 else 100.0
+                dxn_raw = scaled_prod_norm(&d_scale, &x)
+                dxn = dxn_raw if math.isfinite(dxn_raw) else vec_norm_inf(&x)
+                dxn_eff = math.max(1.0, dxn) if (math.isfinite(dxn) and dxn > 0.0) else 1.0
+                cand_d = 100.0 * dxn_eff
+                delta = cand_d if math.isfinite(cand_d) else dxn_eff
                 delta_init = True
             need_jac = False
             jac_fresh = True
@@ -2648,27 +2919,36 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
             ncsuc = 0
 
         p = compute_dogleg(&jac, &fx, &d_scale, delta)?
-        mut p_scaled_sq = 0.0
+        p_scaled = scaled_prod_norm(&d_scale, &p)
         for j in range(n):
-            v = d_scale[j] * p[j]
-            p_scaled_sq = p_scaled_sq + v * v
             x_new[j] = x[j] + p[j]
-        p_scaled = p_scaled_sq.sqrt()
         if not vec_all_finite(&x_new):
-            delta = 0.5 * delta
-            if delta <= 1e-15:
+            unchecked:
+                iters += 1
+            delta = 0.5 * delta if math.isfinite(delta) else 1.0
+            x_sc_nf = scaled_prod_norm(&d_scale, &x)
+            x_sc_nf2 = x_sc_nf if math.isfinite(x_sc_nf) else vec_norm2(&x)
+            x_sc_cap = x_sc_nf2 if math.isfinite(x_sc_nf2) else vec_norm_inf(&x)
+            if not jac_fresh:
+                need_jac = True
+            if not math.isfinite(delta) or delta <= F64_EPS * math.max(1.0, x_sc_cap):
                 break
             continue
 
         f(&x_new, &mut f_new)?
         unchecked:
             evals += 1
+        if len(f_new) != n:
+            return Err(NumericError.Domain)
         if not vec_all_finite(&f_new):
-            delta = 0.5 * delta
             unchecked:
+                iters += 1
                 ncfail += 1
+            delta = 0.5 * delta if math.isfinite(delta) else 1.0
             if ncfail >= 2 and not jac_fresh:
                 need_jac = True
+            if not math.isfinite(delta) or delta <= 1e-15:
+                break
             continue
 
         fnorm_new = vec_norm2(&f_new)
@@ -2691,28 +2971,31 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
             ncsuc = 0
             unchecked:
                 ncfail += 1
-            delta = 0.5 * math.min(delta, p_scaled) if p_scaled > 0.0 else 0.5 * delta
+            delta = 0.5 * math.min(delta, p_scaled) if (p_scaled > 0.0 and math.isfinite(p_scaled)) else 0.5 * delta
         else:
             ncfail = 0
             unchecked:
                 ncsuc += 1
-            if ratio >= 0.5 or ncsuc > 1:
-                delta = math.max(delta, 2.0 * p_scaled)
-            if (ratio - 1.0).fabs() <= 0.1:
-                delta = 2.0 * p_scaled
+            if math.isfinite(p_scaled):
+                grown = 2.0 * p_scaled
+                if math.isfinite(grown):
+                    if ratio >= 0.5 or ncsuc > 1:
+                        delta = math.max(delta, grown)
+                    if (ratio - 1.0).fabs() <= 0.1:
+                        delta = grown
 
         unchecked:
             iters += 1
         mut accepted = False
         if ratio >= 1e-4:
-            # Rank-1 Broyden Jacobian update before overwriting fx.
-            p_sq = vec_dot(&p, &p)
-            if p_sq > 0.0:
+            # Rank-1 Broyden Jacobian update using overflow-free p_norm.
+            p_n2 = vec_norm2(&p)
+            if p_n2 > 0.0 and math.isfinite(p_n2):
                 for i in range(n):
                     diff_i = (f_new[i] - fx[i]) - jp[i]
                     for j in range(n):
                         cur = jac.get(i, j).map_error(map_linalg)?
-                        upd = cur + (diff_i * p[j]) / p_sq
+                        upd = cur + (diff_i / p_n2) * (p[j] / p_n2)
                         if math.isfinite(upd):
                             jac.set(i, j, upd).map_error(map_linalg)?
             for i in range(n):
@@ -2725,11 +3008,9 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
         if fnorm <= ftol:
             return Ok(Root(x, fnorm, iters, evals))
 
-        mut dx_sq = 0.0
-        for j in range(n):
-            v = d_scale[j] * x[j]
-            dx_sq = dx_sq + v * v
-        x_scaled = dx_sq.sqrt()
+        x_sc_raw = scaled_prod_norm(&d_scale, &x)
+        x_sc_2 = x_sc_raw if math.isfinite(x_sc_raw) else vec_norm2(&x)
+        x_scaled = x_sc_2 if math.isfinite(x_sc_2) else vec_norm_inf(&x)
         if delta <= xtol * math.max(1.0, x_scaled):
             if fnorm <= ftol:
                 return Ok(Root(x, fnorm, iters, evals))
@@ -2737,7 +3018,9 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
                 # Fresh Jacobian still cannot make progress; system likely has no root nearby.
                 break
             need_jac = True
-            delta = math.max(delta, 1e-6 * math.max(1.0, x_scaled))
+            bump = 1e-6 * math.max(1.0, x_scaled)
+            if math.isfinite(bump):
+                delta = math.max(delta, bump)
             continue
 
         if not accepted and ncfail >= 2 and not jac_fresh:
