@@ -83,10 +83,11 @@ toolchain and locked native dependencies.
 | [`std.math`](math.md) | Floating-point functions, checked rounding, integer algorithms, integer and float helpers, and constants | `MathError`, `OverflowError[T]` |
 | [`std.mime`](mime.md) | RFC 9110 media types, parameters, range matching and file extensions | `ParseError`, `AllocError` |
 | [`std.net`](net.md) | TCP listeners and streams, UDP sockets, IP addresses and name lookup, with deadlines and cancellation | `NetError` |
-| [`std.numeric`](numeric.md) | Shared `NumericError`/`Report` and accurate `f64` grids, summation (`fsum`), dot product, norm, differences and polynomial evaluation | `NumericError` |
-| [`std.numeric.differentiate`](numeric-differentiate.md) | Scalar numerical differentiation (orders 1–4) via central differences and Ridders/Richardson extrapolation | `NumericError` |
+| [`std.numeric`](numeric.md) | Shared `NumericError`/`Report` and accurate `f64` grids, summation (`fsum`), dot product, norm, differences, polynomial evaluation, fitting (`polyfit`) and roots (`roots`) | `NumericError` |
+| [`std.numeric.differentiate`](numeric-differentiate.md) | Scalar Ridders/Richardson differentiation (orders 1–4) plus finite-difference `gradient`, `jacobian` and `hessian` | `NumericError` |
 | [`std.numeric.integrate`](numeric-integrate.md) | Adaptive Gauss–Kronrod quadrature (`quad`, finite and infinite limits), `trapezoid` and `simpson` over samples | `NumericError` |
-| [`std.numeric.optimize`](numeric-optimize.md) | Scalar root finding (`brentq`, `chandrupatla`, `newton`, `secant`) and bounded scalar minimization (`minimize_scalar`) | `NumericError` |
+| [`std.numeric.interpolate`](numeric-interpolate.md) | Piecewise linear, cubic spline (natural, clamped, not-a-knot) and monotone PCHIP 1-D interpolation | `NumericError` |
+| [`std.numeric.optimize`](numeric-optimize.md) | Scalar and multivariate root finding, scalar and multivariate minimization (Nelder–Mead, BFGS, L-BFGS-B), nonlinear least squares and `curve_fit` | `NumericError` |
 | [`std.numeric.special`](numeric-special.md) | Gamma, log-gamma, digamma, beta, regularized incomplete gamma/beta with inverses, and `erf`/`erfc`/`erfinv`/`erfcinv` | `NumericError` |
 | [`std.order`](order.md) | The three-way comparison result `Order`, with `reverse` and `then`; also a prelude name | None |
 | [`std.path`](path.md) | Lossless Linux paths, lexical operations, checked text conversion and escaped display | `IoError`, `AllocError` |

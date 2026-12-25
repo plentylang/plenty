@@ -5,6 +5,7 @@
 # The exact half-even rounding pass adapts CPython Modules/mathmodule.c (math.fsum),
 # Copyright (C) Python Software Foundation, PSF-2.0; see
 # scripts/release/licenses/cpython-textwrap-LICENSE.txt.
+import std.linalg as la
 import std.math as math
 
 pub class Report:
@@ -19,7 +20,15 @@ pub enum NumericError:
     NonFinite
     Overflow
     Unconverged(Report)
+    Linalg(la.LinalgError)
     Allocation(AllocError)
+
+def map_linalg(error: la.LinalgError) -> NumericError:
+    match error:
+        case la.LinalgError.Allocation(alloc_err):
+            NumericError.Allocation(alloc_err)
+        case _:
+            NumericError.Linalg(error)
 
 # Exact binary power-of-two scale factors (2^-512, 2^512, 2^-520, 2^520).
 const SCALE_DOWN: f64 = 7.458340731200207e-155
@@ -629,3 +638,487 @@ pub def polyval(coefficients: &[f64], x: f64) -> Result[f64, NumericError]:
         if not math.isfinite(acc):
             return Err(NumericError.Overflow)
     Ok(acc)
+
+const F64_MIN_NORMAL: f64 = 2.2250738585072014e-308
+
+# Exact binary exponent floor(log2(|val|)) for finite nonzero f64 (down to 5e-324).
+def ilog2_abs(val: f64) -> i64:
+    mut x = val.fabs()
+    mut e = 0
+    while x >= SCALE_UP:
+        x = x * SCALE_DOWN
+        unchecked:
+            e += 512
+    while x < 1.0:
+        x = x * SCALE_UP
+        unchecked:
+            e -= 512
+    mut step = 256
+    while step >= 1:
+        p = (2.0).pow(f64(step))
+        if x >= p:
+            x = x / p
+            unchecked:
+                e += step
+        unchecked:
+            step = step // 2
+    e
+
+# Multiply val by exact 2^exp in steps of 2^512 to avoid intermediate overflow/underflow.
+def scale_pow2(val: f64, exp: i64) -> f64:
+    if val == 0.0 or exp == 0:
+        return val
+    mut x = val
+    mut e = exp
+    while e >= 512:
+        x = x * SCALE_UP
+        if not math.isfinite(x):
+            return x
+        unchecked:
+            e -= 512
+    while e <= -512:
+        x = x * SCALE_DOWN
+        if x == 0.0:
+            return 0.0
+        unchecked:
+            e += 512
+    x * (2.0).pow(f64(e))
+
+# Least-squares polynomial fit of degree `degree` to (x, y) using a column-scaled
+# Vandermonde matrix and `std.linalg.Matrix.lstsq`. Returns coefficients with
+# highest degree first (matching `polyval`).
+pub def polyfit(x: &[f64], y: &[f64], degree: NonNegative[i64]) -> Result[list[f64], NumericError]:
+    n = len(x)
+    if n == 0 or n != len(y):
+        return Err(NumericError.Domain)
+    for i in range(n):
+        check_finite(x[i])?
+        check_finite(y[i])?
+    deg = degree.get()
+    if deg > i64.MAX - 1:
+        return Err(NumericError.Domain)
+    cols = unchecked:
+        deg + 1
+    mut x_scale = 0.0
+    mut y_scale = 0.0
+    for i in range(n):
+        x_scale = math.max(x_scale, x[i].fabs())
+        y_scale = math.max(y_scale, y[i].fabs())
+    if y_scale == 0.0:
+        mut zeros_out = match list[f64].with_capacity(cols):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        for _ in range(cols):
+            match zeros_out.append(0.0):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+        return Ok(zeros_out)
+    # Build Vandermonde matrix V[i, j] = u_i^(deg - j) where u_i = x_i / x_scale in [-1, 1].
+    mut vand = la.zeros(n, cols).map_error(map_linalg)?
+    for i in range(n):
+        u = (x[i] / x_scale) if x_scale > 0.0 else 0.0
+        mut power = 1.0
+        mut j = deg
+        while j >= 0:
+            vand.set(i, j, power).map_error(map_linalg)?
+            if j > 0:
+                power = power * u
+            unchecked:
+                j -= 1
+    # Column-equilibrate Vandermonde for better SVD conditioning.
+    mut col_scales = match list[f64].with_capacity(cols):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for j in range(cols):
+        mut col_max = 0.0
+        for i in range(n):
+            v = vand.get(i, j).map_error(map_linalg)?
+            col_max = math.max(col_max, v.fabs())
+        mut s = 0.0
+        if col_max > 0.0:
+            mut sum_sq = 0.0
+            for i in range(n):
+                q = vand.get(i, j).map_error(map_linalg)? / col_max
+                sum_sq = sum_sq + q * q
+            s = col_max * sum_sq.sqrt()
+            if s > 0.0 and math.isfinite(s):
+                for i in range(n):
+                    v = vand.get(i, j).map_error(map_linalg)? / s
+                    vand.set(i, j, v).map_error(map_linalg)?
+        match col_scales.append(s):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    # Scale y by y_scale so lstsq residuals never overflow on large y.
+    mut y_scaled = match list[f64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for i in range(n):
+        match y_scaled.append(y[i] / y_scale):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    rhs = la.vector_from(y_scaled).map_error(map_linalg)?
+    fit = vand.lstsq(&rhs).map_error(map_linalg)?
+    mut coeffs = match fit.solution.into_list():
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    # Undo column equilibration, y_scale, and x_scale^(deg - j) without intermediate overflow/underflow.
+    mut j = deg
+    while j >= 0:
+        cs = col_scales[j]
+        if cs > 0.0:
+            mut val = coeffs[j] / cs
+            if not math.isfinite(val):
+                return Err(NumericError.Overflow)
+            mut rem_x = unchecked:
+                deg - j
+            mut need_y = True
+            if x_scale == 0.0:
+                rem_x = 0
+            while (need_y or rem_x > 0) and val != 0.0:
+                if need_y and (rem_x == 0 or (val.fabs() > 1.0) == (y_scale < 1.0)):
+                    val = val * y_scale
+                    need_y = False
+                else:
+                    val = val / x_scale
+                    unchecked:
+                        rem_x -= 1
+                if not math.isfinite(val):
+                    return Err(NumericError.Overflow)
+            coeffs[j] = val
+        else:
+            coeffs[j] = 0.0
+        unchecked:
+            j -= 1
+    Ok(coeffs)
+
+# Parlett-Reinsch power-of-two diagonal balancing of a square matrix in place
+# to improve eigenvalue conditioning without introducing rounding error or underflow.
+def balance_matrix(mat: &mut la.Matrix) -> Result[(), NumericError]:
+    n = mat.rows()
+    radix = 2.0
+    sqrdx = 4.0
+    mut converged = False
+    mut sweep = 0
+    while not converged and sweep < 64:
+        converged = True
+        unchecked:
+            sweep += 1
+        for i in range(n):
+            mut row_norm = 0.0
+            mut col_norm = 0.0
+            for j in range(n):
+                if j != i:
+                    col_norm = col_norm + mat.get(j, i).map_error(map_linalg)?.fabs()
+                    row_norm = row_norm + mat.get(i, j).map_error(map_linalg)?.fabs()
+            s = col_norm + row_norm
+            if col_norm != 0.0 and row_norm != 0.0 and math.isfinite(s):
+                mut g = row_norm / radix
+                mut f = 1.0
+                while col_norm < g and f < 1e150 and math.isfinite(col_norm * sqrdx):
+                    f = f * radix
+                    col_norm = col_norm * sqrdx
+                g = row_norm * radix
+                while col_norm > g and f > 1e-150:
+                    f = f / radix
+                    col_norm = col_norm / sqrdx
+                if f != 1.0 and math.isfinite(col_norm + row_norm) and (col_norm + row_norm) / f < 0.95 * s:
+                    inv_f = 1.0 / f
+                    # Pre-check atomically that no nonzero entry overflows or underflows below normal.
+                    mut safe = math.isfinite(inv_f)
+                    if safe:
+                        for j in range(n):
+                            if j != i:
+                                r0 = mat.get(i, j).map_error(map_linalg)?
+                                c0 = mat.get(j, i).map_error(map_linalg)?
+                                r_val = r0 * inv_f
+                                c_val = c0 * f
+                                if not math.isfinite(r_val) or not math.isfinite(c_val):
+                                    safe = False
+                                    break
+                                if r0 != 0.0 and r_val.fabs() < F64_MIN_NORMAL:
+                                    safe = False
+                                    break
+                                if c0 != 0.0 and c_val.fabs() < F64_MIN_NORMAL:
+                                    safe = False
+                                    break
+                    if safe:
+                        converged = False
+                        for j in range(n):
+                            if j != i:
+                                r_val = mat.get(i, j).map_error(map_linalg)? * inv_f
+                                c_val = mat.get(j, i).map_error(map_linalg)? * f
+                                mat.set(i, j, r_val).map_error(map_linalg)?
+                                mat.set(j, i, c_val).map_error(map_linalg)?
+    Ok(())
+
+# Polynomial roots (real, imaginary parts) for highest-degree-first coefficients.
+# Degrees 0-2 use direct formulas; degree >= 3 uses a balanced companion matrix
+# and `std.linalg.Matrix.eig`.
+pub def roots(coefficients: &[f64]) -> Result[(list[f64], list[f64]), NumericError]:
+    n = len(coefficients)
+    for i in range(n):
+        check_finite(coefficients[i])?
+    mut start = 0
+    while start < n and coefficients[start] == 0.0:
+        unchecked:
+            start += 1
+    if start >= n:
+        mut re0 = match list[f64].with_capacity(0):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        mut im0 = match list[f64].with_capacity(0):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        return Ok((re0, im0))
+    mut end = unchecked:
+        n - 1
+    while end > start and coefficients[end] == 0.0:
+        unchecked:
+            end -= 1
+    zero_roots = unchecked:
+        (n - 1) - end
+    deg = unchecked:
+        end - start
+    total_roots = unchecked:
+        deg + zero_roots
+    if deg == 0:
+        mut re = match list[f64].with_capacity(total_roots):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        mut im = match list[f64].with_capacity(total_roots):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        for _ in range(zero_roots):
+            match re.append(0.0):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+            match im.append(0.0):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+        return Ok((re, im))
+    if deg == 1:
+        r = check_result_finite(-coefficients[end] / coefficients[start])?
+        mut re = match list[f64].with_capacity(total_roots):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        mut im = match list[f64].with_capacity(total_roots):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        match re.append(r):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        match im.append(0.0):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        for _ in range(zero_roots):
+            match re.append(0.0):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+            match im.append(0.0):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+        return Ok((re, im))
+    if deg == 2:
+        a0 = coefficients[start]
+        mid_idx = unchecked:
+            start + 1
+        b0 = coefficients[mid_idx]
+        c0 = coefficients[end]
+        # Rescale x = 2^k * u with k = floor((ec - ea) / 2) so a in [1, 2) and c in [1, 4).
+        ea = ilog2_abs(a0)
+        ec = ilog2_abs(c0)
+        k = unchecked:
+            (ec - ea) // 2
+        mut re = match list[f64].with_capacity(total_roots):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        mut im = match list[f64].with_capacity(total_roots):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        mut extreme_b = False
+        if b0 != 0.0:
+            eb = ilog2_abs(b0)
+            b_excess = unchecked:
+                eb - ea - k
+            if b_excess >= 60:
+                extreme_b = True
+                r1 = check_result_finite(-b0 / a0)?
+                r2 = check_result_finite(-c0 / b0)?
+                match re.append(r1):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match im.append(0.0):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match re.append(r2):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match im.append(0.0):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+        if not extreme_b:
+            neg_ea = unchecked:
+                -ea
+            a = scale_pow2(a0, neg_ea)
+            b_shift = unchecked:
+                -ea - k
+            c_shift = unchecked:
+                -ea - 2 * k
+            b = scale_pow2(b0, b_shift)
+            c = scale_pow2(c0, c_shift)
+            disc = b * b - 4.0 * a * c
+            if disc >= 0.0:
+                sd = disc.sqrt()
+                q = -0.5 * (b + (sd if b >= 0.0 else -sd))
+                r1 = check_result_finite(scale_pow2(q / a, k))?
+                r2 = check_result_finite(scale_pow2(c / q, k))? if q != 0.0 else 0.0
+                match re.append(r1):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match im.append(0.0):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match re.append(r2):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match im.append(0.0):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+            else:
+                real_part = check_result_finite(scale_pow2(-b / (2.0 * a), k))?
+                imag_part = check_result_finite(scale_pow2((-disc).sqrt() / (2.0 * a).fabs(), k))?
+                match re.append(real_part):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match im.append(imag_part):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match re.append(real_part):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+                match im.append(-imag_part):
+                    case Ok(_):
+                        pass
+                    case Err(error):
+                        return Err(NumericError.Allocation(error))
+        for _ in range(zero_roots):
+            match re.append(0.0):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+            match im.append(0.0):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+        return Ok((re, im))
+    # Degree >= 3: rescale x = 2^k * u before building balanced companion matrix + eig.
+    lead = coefficients[start]
+    tail = coefficients[end]
+    ea = ilog2_abs(lead)
+    ed = ilog2_abs(tail)
+    k_shift = unchecked:
+        (ed - ea) // deg
+    neg_ea = unchecked:
+        -ea
+    lead_norm = scale_pow2(lead, neg_ea)
+    mut companion = la.zeros(deg, deg).map_error(map_linalg)?
+    for j in range(deg):
+        coeff_idx = unchecked:
+            start + j + 1
+        jp1 = unchecked:
+            j + 1
+        c_shift = unchecked:
+            -ea - jp1 * k_shift
+        scaled_c = scale_pow2(coefficients[coeff_idx], c_shift)
+        entry = check_result_finite(-scaled_c / lead_norm)?
+        companion.set(0, j, entry).map_error(map_linalg)?
+    for i in range(1, deg):
+        prev_col = unchecked:
+            i - 1
+        companion.set(i, prev_col, 1.0).map_error(map_linalg)?
+    balance_matrix(&mut companion)?
+    (eig_re, eig_im, _, _) = companion.eig().map_error(map_linalg)?
+    mut re = eig_re
+    mut im = eig_im
+    if k_shift != 0:
+        for i in range(deg):
+            re[i] = check_result_finite(scale_pow2(re[i], k_shift))?
+            im[i] = check_result_finite(scale_pow2(im[i], k_shift))?
+    for _ in range(zero_roots):
+        match re.append(0.0):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        match im.append(0.0):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok((re, im))

@@ -1,0 +1,653 @@
+# One-dimensional interpolation: piecewise linear, cubic splines (natural,
+# clamped, not-a-knot; de Boor 1978), and monotone-preserving PCHIP
+# (Fritsch & Carlson 1980; Fritsch & Butland 1984; Moler 2004).
+import std.math as math
+from std.numeric import NumericError
+
+const MAX_DERIV_ORDER: i64 = 3
+
+@copy
+pub enum Boundary:
+    NotAKnot
+    Natural
+    Clamped(f64, f64)
+
+def alloc_list(n: i64) -> Result[list[f64], NumericError]:
+    mut out = match list[f64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for _ in range(n):
+        match out.append(0.0):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+def copy_knots(x: &[f64], y: &[f64]) -> Result[(list[f64], list[f64]), NumericError]:
+    n = len(x)
+    if n < 2 or n != len(y):
+        return Err(NumericError.Domain)
+    mut xs = match list[f64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    mut ys = match list[f64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for i in range(n):
+        xi = x[i]
+        yi = y[i]
+        if not math.isfinite(xi) or not math.isfinite(yi):
+            return Err(NumericError.NonFinite)
+        if i > 0:
+            prev_i = unchecked:
+                i - 1
+            if xi <= x[prev_i]:
+                return Err(NumericError.Domain)
+            h = xi - x[prev_i]
+            if not math.isfinite(h) or h <= 0.0:
+                return Err(NumericError.Overflow)
+        match xs.append(xi):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        match ys.append(yi):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok((xs, ys))
+
+# Find segment index i in [0, n - 2] for t; assumes xs has length >= 2.
+def locate_segment(xs: &list[f64], t: f64, extrapolate: bool) -> Result[i64, NumericError]:
+    if not math.isfinite(t):
+        return Err(NumericError.NonFinite)
+    n = len(xs)
+    last = unchecked:
+        n - 1
+    if t < xs[0]:
+        if not extrapolate:
+            return Err(NumericError.Domain)
+        return Ok(0)
+    if t > xs[last]:
+        if not extrapolate:
+            return Err(NumericError.Domain)
+        prev = unchecked:
+            last - 1
+        return Ok(prev)
+    if t == xs[last]:
+        prev = unchecked:
+            last - 1
+        return Ok(prev)
+    mut lo = 0
+    mut hi = unchecked:
+        last - 1
+    while lo < hi:
+        mid = unchecked:
+            lo + (hi - lo + 1) // 2
+        if xs[mid] <= t:
+            lo = mid
+        else:
+            hi = unchecked:
+                mid - 1
+    Ok(lo)
+
+# Solve a tridiagonal system with partial pivoting (sub-diagonal `dl`, main
+# diagonal `d`, super-diagonal `du`, right-hand side `rhs`), all of length n >= 2.
+def solve_tridiagonal(
+    dl: &mut list[f64],
+    d: &mut list[f64],
+    du: &mut list[f64],
+    rhs: &mut list[f64],
+) -> Result[list[f64], NumericError]:
+    n = len(d)
+    mut du2 = alloc_list(n)?
+    last = unchecked:
+        n - 1
+    for i in range(last):
+        ip1 = unchecked:
+            i + 1
+        if not math.isfinite(d[i]) or not math.isfinite(dl[ip1]):
+            return Err(NumericError.Overflow)
+        if d[i].fabs() < dl[ip1].fabs():
+            # Swap row i and row i+1 (introduces at most one fill-in entry du2[i]).
+            tmp_d = d[i]
+            d[i] = dl[ip1]
+            dl[ip1] = tmp_d
+            tmp_u = du[i]
+            du[i] = d[ip1]
+            d[ip1] = tmp_u
+            du2[i] = du[ip1]
+            du[ip1] = 0.0
+            tmp_r = rhs[i]
+            rhs[i] = rhs[ip1]
+            rhs[ip1] = tmp_r
+        piv = d[i]
+        if not math.isfinite(piv):
+            return Err(NumericError.Overflow)
+        if piv == 0.0:
+            return Err(NumericError.Domain)
+        factor = dl[ip1] / piv
+        if not math.isfinite(factor):
+            return Err(NumericError.Overflow)
+        d[ip1] = d[ip1] - factor * du[i]
+        du[ip1] = du[ip1] - factor * du2[i]
+        rhs[ip1] = rhs[ip1] - factor * rhs[i]
+    if not math.isfinite(d[last]):
+        return Err(NumericError.Overflow)
+    if d[last] == 0.0:
+        return Err(NumericError.Domain)
+    mut x = alloc_list(n)?
+    x[last] = rhs[last] / d[last]
+    if not math.isfinite(x[last]):
+        return Err(NumericError.Overflow)
+    mut i = unchecked:
+        last - 1
+    while i >= 0:
+        ip1 = unchecked:
+            i + 1
+        mut sum = rhs[i] - du[i] * x[ip1]
+        ip2 = unchecked:
+            i + 2
+        if ip2 < n:
+            sum = sum - du2[i] * x[ip2]
+        val = sum / d[i]
+        if not math.isfinite(val):
+            return Err(NumericError.Overflow)
+        x[i] = val
+        unchecked:
+            i -= 1
+    Ok(x)
+
+# Hermite cubic coefficients in normalized local coordinate u = (t - x_i) / h_i in [0, 1]:
+# S_i(x_i + h_i * u) = ca[i] + cb[i]*u + cc[i]*u^2 + cd[i]*u^3.
+# Storing coefficients in y-units avoids overflowing 1/h^2 on tiny knot spacings.
+def build_hermite_coeffs(
+    xs: &list[f64],
+    ys: &list[f64],
+    slopes: &list[f64],
+) -> Result[(list[f64], list[f64], list[f64], list[f64]), NumericError]:
+    segs = unchecked:
+        len(xs) - 1
+    mut ca = alloc_list(segs)?
+    mut cb = alloc_list(segs)?
+    mut cc = alloc_list(segs)?
+    mut cd = alloc_list(segs)?
+    for i in range(segs):
+        ip1 = unchecked:
+            i + 1
+        h = xs[ip1] - xs[i]
+        dy = ys[ip1] - ys[i]
+        hm0 = h * slopes[i]
+        hm1 = h * slopes[ip1]
+        c_val = 3.0 * dy - 2.0 * hm0 - hm1
+        d_val = hm0 + hm1 - 2.0 * dy
+        if not math.isfinite(hm0) or not math.isfinite(c_val) or not math.isfinite(d_val):
+            return Err(NumericError.Overflow)
+        ca[i] = ys[i]
+        cb[i] = hm0
+        cc[i] = c_val
+        cd[i] = d_val
+    Ok((ca, cb, cc, cd))
+
+def cubic_eval_at(
+    xs: &list[f64],
+    ca: &list[f64],
+    cb: &list[f64],
+    cc: &list[f64],
+    cd: &list[f64],
+    t: f64,
+    extrapolate: bool,
+) -> Result[f64, NumericError]:
+    idx = locate_segment(xs, t, extrapolate)?
+    ip1 = unchecked:
+        idx + 1
+    h = xs[ip1] - xs[idx]
+    u = (t - xs[idx]) / h
+    val = ca[idx] + u * (cb[idx] + u * (cc[idx] + u * cd[idx]))
+    if not math.isfinite(val):
+        return Err(NumericError.Overflow)
+    Ok(val)
+
+def cubic_eval_all(
+    xs: &list[f64],
+    ca: &list[f64],
+    cb: &list[f64],
+    cc: &list[f64],
+    cd: &list[f64],
+    grid: &[f64],
+    extrapolate: bool,
+) -> Result[list[f64], NumericError]:
+    n = len(grid)
+    mut out = match list[f64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for i in range(n):
+        v = cubic_eval_at(xs, ca, cb, cc, cd, grid[i], extrapolate)?
+        match out.append(v):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+def cubic_deriv_at(
+    xs: &list[f64],
+    cb: &list[f64],
+    cc: &list[f64],
+    cd: &list[f64],
+    t: f64,
+    order: i64,
+    extrapolate: bool,
+) -> Result[f64, NumericError]:
+    idx = locate_segment(xs, t, extrapolate)?
+    ip1 = unchecked:
+        idx + 1
+    h = xs[ip1] - xs[idx]
+    u = (t - xs[idx]) / h
+    val = if order == 1:
+        (cb[idx] + u * (2.0 * cc[idx] + 3.0 * cd[idx] * u)) / h
+    elif order == 2:
+        ((2.0 * cc[idx] + 6.0 * cd[idx] * u) / h) / h
+    else:
+        (((6.0 * cd[idx]) / h) / h) / h
+    if not math.isfinite(val):
+        return Err(NumericError.Overflow)
+    Ok(val)
+
+def cubic_antideriv_u(a: f64, b: f64, c: f64, d: f64, u: f64) -> f64:
+    u * (a + u * (0.5 * b + u * ((c / 3.0) + u * (0.25 * d))))
+
+def cubic_integrate(
+    xs: &list[f64],
+    ca: &list[f64],
+    cb: &list[f64],
+    cc: &list[f64],
+    cd: &list[f64],
+    a: f64,
+    b: f64,
+    extrapolate: bool,
+) -> Result[f64, NumericError]:
+    if not math.isfinite(a) or not math.isfinite(b):
+        return Err(NumericError.NonFinite)
+    if a == b:
+        drop(locate_segment(xs, a, extrapolate)?)
+        return Ok(0.0)
+    mut lo = a
+    mut hi = b
+    mut sign = 1.0
+    if lo > hi:
+        lo = b
+        hi = a
+        sign = -1.0
+    i_lo = locate_segment(xs, lo, extrapolate)?
+    i_hi = locate_segment(xs, hi, extrapolate)?
+    if i_lo == i_hi:
+        ip1 = unchecked:
+            i_lo + 1
+        h = xs[ip1] - xs[i_lo]
+        u_hi = (hi - xs[i_lo]) / h
+        u_lo = (lo - xs[i_lo]) / h
+        f_hi = cubic_antideriv_u(ca[i_lo], cb[i_lo], cc[i_lo], cd[i_lo], u_hi)
+        f_lo = cubic_antideriv_u(ca[i_lo], cb[i_lo], cc[i_lo], cd[i_lo], u_lo)
+        total = sign * h * (f_hi - f_lo)
+        if not math.isfinite(total):
+            return Err(NumericError.Overflow)
+        return Ok(total)
+    mut acc = 0.0
+    # First partial segment [lo, xs[i_lo + 1]]
+    i_lo_p1 = unchecked:
+        i_lo + 1
+    h_lo = xs[i_lo_p1] - xs[i_lo]
+    u_lo = (lo - xs[i_lo]) / h_lo
+    acc = acc + h_lo * (
+        cubic_antideriv_u(ca[i_lo], cb[i_lo], cc[i_lo], cd[i_lo], 1.0)
+        - cubic_antideriv_u(ca[i_lo], cb[i_lo], cc[i_lo], cd[i_lo], u_lo)
+    )
+    # Full interior segments
+    mut k = i_lo_p1
+    while k < i_hi:
+        kp1 = unchecked:
+            k + 1
+        hk = xs[kp1] - xs[k]
+        acc = acc + hk * cubic_antideriv_u(ca[k], cb[k], cc[k], cd[k], 1.0)
+        unchecked:
+            k += 1
+    # Final partial segment [xs[i_hi], hi]
+    i_hi_p1 = unchecked:
+        i_hi + 1
+    h_hi = xs[i_hi_p1] - xs[i_hi]
+    u_hi = (hi - xs[i_hi]) / h_hi
+    acc = acc + h_hi * cubic_antideriv_u(ca[i_hi], cb[i_hi], cc[i_hi], cd[i_hi], u_hi)
+    total = sign * acc
+    if not math.isfinite(total):
+        return Err(NumericError.Overflow)
+    Ok(total)
+
+pub class Linear1D:
+    _x: list[f64]
+    _y: list[f64]
+    _slopes: list[f64]
+    _extrapolate: bool
+
+    pub def at(self, t: f64) -> Result[f64, NumericError]:
+        idx = locate_segment(&self._x, t, self._extrapolate)?
+        val = self._y[idx] + self._slopes[idx] * (t - self._x[idx])
+        if not math.isfinite(val):
+            return Err(NumericError.Overflow)
+        Ok(val)
+
+    pub def at_all(self, grid: &[f64]) -> Result[list[f64], NumericError]:
+        n = len(grid)
+        mut out = match list[f64].with_capacity(n):
+            case Ok(items):
+                items
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        for i in range(n):
+            v = self.at(grid[i])?
+            match out.append(v):
+                case Ok(_):
+                    pass
+                case Err(error):
+                    return Err(NumericError.Allocation(error))
+        Ok(out)
+
+    pub def derivative(self, t: f64) -> Result[f64, NumericError]:
+        idx = locate_segment(&self._x, t, self._extrapolate)?
+        Ok(self._slopes[idx])
+
+    pub def integrate(self, a: f64, b: f64) -> Result[f64, NumericError]:
+        if not math.isfinite(a) or not math.isfinite(b):
+            return Err(NumericError.NonFinite)
+        if a == b:
+            drop(locate_segment(&self._x, a, self._extrapolate)?)
+            return Ok(0.0)
+        mut lo = a
+        mut hi = b
+        mut sign = 1.0
+        if lo > hi:
+            lo = b
+            hi = a
+            sign = -1.0
+        i_lo = locate_segment(&self._x, lo, self._extrapolate)?
+        i_hi = locate_segment(&self._x, hi, self._extrapolate)?
+        if i_lo == i_hi:
+            s0 = lo - self._x[i_lo]
+            s1 = hi - self._x[i_lo]
+            area = (s1 - s0) * (self._y[i_lo] + 0.5 * self._slopes[i_lo] * (s0 + s1))
+            total = sign * area
+            if not math.isfinite(total):
+                return Err(NumericError.Overflow)
+            return Ok(total)
+        mut acc = 0.0
+        ip1 = unchecked:
+            i_lo + 1
+        s0 = lo - self._x[i_lo]
+        h0 = self._x[ip1] - self._x[i_lo]
+        acc = acc + (h0 - s0) * (self._y[i_lo] + 0.5 * self._slopes[i_lo] * (s0 + h0))
+        mut k = ip1
+        while k < i_hi:
+            kp1 = unchecked:
+                k + 1
+            hk = self._x[kp1] - self._x[k]
+            acc = acc + hk * (0.5 * self._y[k] + 0.5 * self._y[kp1])
+            unchecked:
+                k += 1
+        sh = hi - self._x[i_hi]
+        acc = acc + sh * (self._y[i_hi] + 0.5 * self._slopes[i_hi] * sh)
+        total = sign * acc
+        if not math.isfinite(total):
+            return Err(NumericError.Overflow)
+        Ok(total)
+
+pub def linear(x: &[f64], y: &[f64], extrapolate: bool = False) -> Result[Linear1D, NumericError]:
+    (xs, ys) = copy_knots(x, y)?
+    segs = unchecked:
+        len(xs) - 1
+    mut slopes = alloc_list(segs)?
+    for i in range(segs):
+        ip1 = unchecked:
+            i + 1
+        s = (ys[ip1] - ys[i]) / (xs[ip1] - xs[i])
+        if not math.isfinite(s):
+            return Err(NumericError.Overflow)
+        slopes[i] = s
+    Ok(Linear1D(xs, ys, slopes, extrapolate))
+
+pub class CubicSpline:
+    _x: list[f64]
+    _a: list[f64]
+    _b: list[f64]
+    _c: list[f64]
+    _d: list[f64]
+    _extrapolate: bool
+
+    pub def at(self, t: f64) -> Result[f64, NumericError]:
+        cubic_eval_at(&self._x, &self._a, &self._b, &self._c, &self._d, t, self._extrapolate)
+
+    pub def at_all(self, grid: &[f64]) -> Result[list[f64], NumericError]:
+        cubic_eval_all(&self._x, &self._a, &self._b, &self._c, &self._d, grid, self._extrapolate)
+
+    pub def derivative(self, t: f64, order: Positive[i64] __max(3) = 1) -> Result[f64, NumericError]:
+        ord_val = order.get()
+        if ord_val > MAX_DERIV_ORDER:
+            __trap("std.numeric.interpolate.CubicSpline.derivative: order is above 3")
+        cubic_deriv_at(&self._x, &self._b, &self._c, &self._d, t, ord_val, self._extrapolate)
+
+    pub def integrate(self, a: f64, b: f64) -> Result[f64, NumericError]:
+        cubic_integrate(&self._x, &self._a, &self._b, &self._c, &self._d, a, b, self._extrapolate)
+
+pub def cubic_spline(
+    x: &[f64],
+    y: &[f64],
+    boundary: Boundary = Boundary.NotAKnot,
+    extrapolate: bool = False,
+) -> Result[CubicSpline, NumericError]:
+    match boundary:
+        case Boundary.Clamped(d0, dn):
+            if not math.isfinite(d0) or not math.isfinite(dn):
+                return Err(NumericError.NonFinite)
+        case _:
+            pass
+    (xs, ys) = copy_knots(x, y)?
+    n = len(xs)
+    segs = unchecked:
+        n - 1
+    mut hs = alloc_list(segs)?
+    mut deltas = alloc_list(segs)?
+    for i in range(segs):
+        ip1 = unchecked:
+            i + 1
+        h = xs[ip1] - xs[i]
+        delta = (ys[ip1] - ys[i]) / h
+        if not math.isfinite(delta):
+            return Err(NumericError.Overflow)
+        hs[i] = h
+        deltas[i] = delta
+    mut slopes = alloc_list(n)?
+    mut solved = False
+    match boundary:
+        case Boundary.NotAKnot:
+            if n == 2:
+                slopes[0] = deltas[0]
+                slopes[1] = deltas[0]
+                solved = True
+            elif n == 3:
+                h_sc = math.max(hs[0], hs[1])
+                a0 = hs[0] / h_sc
+                a1 = hs[1] / h_sc
+                d0 = deltas[0]
+                d1 = deltas[1]
+                denom = a0 + a1
+                m1 = (a1 * d0 + a0 * d1) / denom
+                m0 = 2.0 * d0 - m1
+                m2 = 2.0 * d1 - m1
+                if not math.isfinite(m0) or not math.isfinite(m1) or not math.isfinite(m2):
+                    return Err(NumericError.Overflow)
+                slopes[0] = m0
+                slopes[1] = m1
+                slopes[2] = m2
+                solved = True
+        case _:
+            pass
+    if not solved:
+        mut dl = alloc_list(n)?
+        mut d = alloc_list(n)?
+        mut du = alloc_list(n)?
+        mut rhs = alloc_list(n)?
+        # Interior rows normalized by max(h_{i-1}, h_i) to prevent overflow/underflow.
+        last = unchecked:
+            n - 1
+        for i in range(1, last):
+            im1 = unchecked:
+                i - 1
+            h_sc = math.max(hs[im1], hs[i])
+            a = hs[im1] / h_sc
+            b = hs[i] / h_sc
+            dl[i] = b
+            d[i] = 2.0 * (a + b)
+            du[i] = a
+            rhs[i] = 3.0 * (b * deltas[im1] + a * deltas[i])
+        match boundary:
+            case Boundary.Clamped(d0, dn):
+                d[0] = 1.0
+                du[0] = 0.0
+                rhs[0] = d0
+                dl[last] = 0.0
+                d[last] = 1.0
+                rhs[last] = dn
+            case Boundary.Natural:
+                d[0] = 2.0
+                du[0] = 1.0
+                rhs[0] = 3.0 * deltas[0]
+                dl[last] = 1.0
+                d[last] = 2.0
+                sm1 = unchecked:
+                    segs - 1
+                rhs[last] = 3.0 * deltas[sm1]
+            case Boundary.NotAKnot:
+                # n >= 4: eliminated S''' continuity at x[1] and x[n-2], normalized by max step.
+                h_sc0 = math.max(hs[0], hs[1])
+                a0 = hs[0] / h_sc0
+                a1 = hs[1] / h_sc0
+                s01 = a0 + a1
+                d[0] = a1
+                du[0] = s01
+                rhs[0] = (a1 * (3.0 * a0 + 2.0 * a1) * deltas[0] + (a0 * a0) * deltas[1]) / s01
+                sm2 = unchecked:
+                    segs - 2
+                sm1 = unchecked:
+                    segs - 1
+                h_scn = math.max(hs[sm2], hs[sm1])
+                aa = hs[sm2] / h_scn
+                ab = hs[sm1] / h_scn
+                sab = aa + ab
+                dl[last] = sab
+                d[last] = aa
+                rhs[last] = ((ab * ab) * deltas[sm2] + aa * (2.0 * aa + 3.0 * ab) * deltas[sm1]) / sab
+        slopes = solve_tridiagonal(&mut dl, &mut d, &mut du, &mut rhs)?
+    (ca, cb, cc, cd) = build_hermite_coeffs(&xs, &ys, &slopes)?
+    Ok(CubicSpline(xs, ca, cb, cc, cd, extrapolate))
+
+def pchip_edge_slope(h0: f64, h1: f64, m0: f64, m1: f64) -> f64:
+    if m0 == 0.0:
+        return 0.0
+    h_sc = math.max(h0, h1)
+    a0 = h0 / h_sc
+    a1 = h1 / h_sc
+    w1 = a0 / (a0 + a1)
+    d = if (m0 > 0.0) == (m1 > 0.0) or m1 == 0.0:
+        m0 + w1 * (m0 - m1)
+    else:
+        (1.0 + w1) * m0 - w1 * m1
+    if (d > 0.0 and m0 < 0.0) or (d < 0.0 and m0 > 0.0):
+        return 0.0
+    if ((m0 > 0.0 and m1 < 0.0) or (m0 < 0.0 and m1 > 0.0)) and (d.fabs() / 3.0) > m0.fabs():
+        return 3.0 * m0
+    d
+
+pub class Pchip:
+    _x: list[f64]
+    _a: list[f64]
+    _b: list[f64]
+    _c: list[f64]
+    _d: list[f64]
+    _extrapolate: bool
+
+    pub def at(self, t: f64) -> Result[f64, NumericError]:
+        cubic_eval_at(&self._x, &self._a, &self._b, &self._c, &self._d, t, self._extrapolate)
+
+    pub def at_all(self, grid: &[f64]) -> Result[list[f64], NumericError]:
+        cubic_eval_all(&self._x, &self._a, &self._b, &self._c, &self._d, grid, self._extrapolate)
+
+    pub def derivative(self, t: f64, order: Positive[i64] __max(3) = 1) -> Result[f64, NumericError]:
+        ord_val = order.get()
+        if ord_val > MAX_DERIV_ORDER:
+            __trap("std.numeric.interpolate.Pchip.derivative: order is above 3")
+        cubic_deriv_at(&self._x, &self._b, &self._c, &self._d, t, ord_val, self._extrapolate)
+
+    pub def integrate(self, a: f64, b: f64) -> Result[f64, NumericError]:
+        cubic_integrate(&self._x, &self._a, &self._b, &self._c, &self._d, a, b, self._extrapolate)
+
+pub def pchip(x: &[f64], y: &[f64], extrapolate: bool = False) -> Result[Pchip, NumericError]:
+    (xs, ys) = copy_knots(x, y)?
+    n = len(xs)
+    segs = unchecked:
+        n - 1
+    mut hs = alloc_list(segs)?
+    mut deltas = alloc_list(segs)?
+    for i in range(segs):
+        ip1 = unchecked:
+            i + 1
+        h = xs[ip1] - xs[i]
+        delta = (ys[ip1] - ys[i]) / h
+        if not math.isfinite(delta):
+            return Err(NumericError.Overflow)
+        hs[i] = h
+        deltas[i] = delta
+    mut slopes = alloc_list(n)?
+    if n == 2:
+        slopes[0] = deltas[0]
+        slopes[1] = deltas[0]
+    else:
+        last = unchecked:
+            n - 1
+        for i in range(1, last):
+            im1 = unchecked:
+                i - 1
+            d_prev = deltas[im1]
+            d_curr = deltas[i]
+            if d_prev == 0.0 or d_curr == 0.0 or (d_prev > 0.0) != (d_curr > 0.0):
+                slopes[i] = 0.0
+            else:
+                h_sc = math.max(hs[im1], hs[i])
+                ha = hs[im1] / h_sc
+                hb = hs[i] / h_sc
+                w1 = 2.0 * hb + ha
+                w2 = hb + 2.0 * ha
+                # Factor out smaller-magnitude slope so ratio stays in (0, 1] without overflow/underflow.
+                s_val = if d_prev.fabs() <= d_curr.fabs():
+                    d_prev * ((w1 + w2) / (w1 + w2 * (d_prev / d_curr)))
+                else:
+                    d_curr * ((w1 + w2) / (w1 * (d_curr / d_prev) + w2))
+                if not math.isfinite(s_val):
+                    return Err(NumericError.Overflow)
+                slopes[i] = s_val
+        slopes[0] = pchip_edge_slope(hs[0], hs[1], deltas[0], deltas[1])
+        sm1 = unchecked:
+            segs - 1
+        sm2 = unchecked:
+            segs - 2
+        slopes[last] = pchip_edge_slope(hs[sm1], hs[sm2], deltas[sm1], deltas[sm2])
+    (ca, cb, cc, cd) = build_hermite_coeffs(&xs, &ys, &slopes)?
+    Ok(Pchip(xs, ca, cb, cc, cd, extrapolate))

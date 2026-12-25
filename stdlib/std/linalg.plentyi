@@ -3,6 +3,10 @@
 # makes each entry thread-safe and potentially blocking.
 import std.math as math
 
+const F64_EPS: f64 = 2.220446049250313e-16
+const SCALE_UP: f64 = 1.3407807929942597e154
+const SCALE_DOWN: f64 = 7.458340731200207e-155
+
 @thread_safe
 @may_block
 extern def multiply_raw(m: i64, n: i64, k: i64, a: &list[f64] as strided, b: &list[f64] as strided, out: &mut list[f64] as strided) -> i64 = "plla_v1_multiply"
@@ -113,6 +117,11 @@ pub class Matrix:
     pub def to_list(self) -> Result[list[f64], AllocError]:
         [self._values[offset(self._rows, row, col)] for row in range(self._rows) for col in range(self._cols)]
 
+    pub def into_list(self: Matrix) -> Result[list[f64], AllocError]:
+        if self._rows == 1 or self._cols == 1:
+            return Ok(self._values)
+        self.to_list()
+
     pub def transpose(self) -> Result[Matrix, AllocError]:
         Ok(Matrix(self._cols, self._rows, self.to_list()?))
 
@@ -186,6 +195,117 @@ pub class Matrix:
         factor = self.lu()?
         factor.solve(rhs)
 
+    pub def det(self) -> Result[f64, LinalgError]:
+        if self._rows != self._cols:
+            return Err(LinalgError.Shape)
+        n = self._rows
+        if n == 1:
+            return Ok(self._values[0])
+        factor = self.lu()?
+        mut visited = ([False for _ in range(n)]).map_error(LinalgError.Allocation)?
+        mut sign = 1.0
+        for i in range(n):
+            if not visited[i]:
+                mut cur = i
+                mut cycle_len = 0
+                while not visited[cur]:
+                    visited[cur] = True
+                    cur = factor._permutation[cur]
+                    unchecked:
+                        cycle_len += 1
+                if cycle_len > 1 and (cycle_len % 2) == 0:
+                    sign = -sign
+        mut prod = sign
+        mut exp512 = 0
+        for i in range(n):
+            d = factor._packed._values[offset(n, i, i)]
+            if d == 0.0:
+                return Ok(0.0)
+            mut ds = d
+            while ds.fabs() >= 1e150:
+                ds = ds * SCALE_DOWN
+                unchecked:
+                    exp512 += 1
+            while ds.fabs() < 1e-150:
+                ds = ds * SCALE_UP
+                unchecked:
+                    exp512 -= 1
+            prod = prod * ds
+            while prod.fabs() >= SCALE_UP:
+                prod = prod * SCALE_DOWN
+                unchecked:
+                    exp512 += 1
+            while prod.fabs() < SCALE_DOWN:
+                prod = prod * SCALE_UP
+                unchecked:
+                    exp512 -= 1
+        if exp512 > 2:
+            return Err(LinalgError.Overflow)
+        if exp512 < -3:
+            return Ok(0.0)
+        while exp512 > 0:
+            prod = prod * SCALE_UP
+            if not math.isfinite(prod):
+                return Err(LinalgError.Overflow)
+            unchecked:
+                exp512 -= 1
+        while exp512 < 0:
+            prod = prod * SCALE_DOWN
+            unchecked:
+                exp512 += 1
+        if not math.isfinite(prod):
+            return Err(LinalgError.Overflow)
+        Ok(prod)
+
+    pub def lstsq(self, rhs: &Matrix, rcond: f64 = -1.0) -> Result[Lstsq, LinalgError]:
+        if self._rows != rhs._rows:
+            return Err(LinalgError.Shape)
+        if not math.isfinite(rcond):
+            return Err(LinalgError.NonFinite)
+        (u, s, v) = self.svd()?
+        m = self._rows
+        n = self._cols
+        k = rhs._cols
+        p = len(s)
+        s_max = s[0]
+        cutoff = (f64(math.max(m, n)) * F64_EPS * s_max) if rcond < 0.0 else (rcond * s_max)
+        mut rank = 0
+        mut utb = u.transpose().map_error(LinalgError.Allocation)?.matmul(rhs)?
+        for i in range(p):
+            si = s[i]
+            if si > cutoff:
+                unchecked:
+                    rank += 1
+                for col in range(k):
+                    idx = offset(p, i, col)
+                    val = utb._values[idx] / si
+                    if not math.isfinite(val):
+                        return Err(LinalgError.Overflow)
+                    utb._values[idx] = val
+            else:
+                for col in range(k):
+                    utb._values[offset(p, i, col)] = 0.0
+        solution = v.matmul(&utb)?
+        resid_mat = self.matmul(&solution)?.subtract(rhs)?
+        mut residuals = ([0.0 for _ in range(k)]).map_error(LinalgError.Allocation)?
+        for col in range(k):
+            mut scale = 0.0
+            for row in range(m):
+                scale = math.max(scale, resid_mat._values[offset(m, row, col)].fabs())
+            if scale == 0.0:
+                residuals[col] = 0.0
+            else:
+                mut sum_sq = 0.0
+                for row in range(m):
+                    q = resid_mat._values[offset(m, row, col)] / scale
+                    sum_sq = sum_sq + q * q
+                norm_val = scale * sum_sq.sqrt()
+                sq = norm_val * norm_val
+                if not math.isfinite(sq):
+                    return Err(LinalgError.Overflow)
+                residuals[col] = sq
+        Ok(Lstsq(solution, residuals, rank, s))
+
     pub def qr(self) -> Result[(Matrix, Matrix), LinalgError]:
         mut packed = copy(self).map_error(LinalgError.Allocation)?
         mut q = identity(self._rows)?
@@ -238,6 +358,12 @@ def symmetric(matrix: &Matrix) -> Result[(), LinalgError]:
                 return Err(LinalgError.NotSymmetric)
     Ok(())
 
+pub class Lstsq:
+    pub solution: Matrix
+    pub residuals: list[f64]
+    pub rank: i64
+    pub singular_values: list[f64]
+
 pub class Lu:
     _packed: Matrix
     _permutation: list[i64]
@@ -279,6 +405,11 @@ pub def matrix(rows: i64, cols: i64, values: &[f64]) -> Result[Matrix, LinalgErr
 
 pub def vector(values: &[f64]) -> Result[Matrix, LinalgError]:
     matrix(len(values), 1, values)
+
+pub def vector_from(values: list[f64]) -> Result[Matrix, LinalgError]:
+    count = size(len(values), 1)?
+    finite(&values)?
+    Ok(Matrix(count, 1, values))
 
 pub def zeros(rows: i64, cols: i64) -> Result[Matrix, LinalgError]:
     count = size(rows, cols)?

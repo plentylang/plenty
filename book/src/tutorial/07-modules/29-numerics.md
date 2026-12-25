@@ -95,3 +95,73 @@ True
 See the [`std.numeric`](../../design/stdlib/numeric.md) and
 [`std.stat`](../../design/stdlib/stat.md) reference pages for tolerances,
 error variants, and sampling contracts.
+
+## Interpolation and multivariate optimization
+
+`std.numeric.interpolate` builds reusable linear, cubic spline, and
+monotone-preserving PCHIP interpolants, while `std.numeric.optimize` handles
+multivariate minimization (`minimize_nelder_mead`, `minimize_bfgs`,
+`minimize_lbfgsb`) without a native engine:
+
+```plenty
+import std.numeric.interpolate as ip
+import std.numeric.optimize as opt
+from std.numeric import NumericError
+
+def main() -> Result[(), AllocError | IoError | NumericError]:
+    spline = ip.cubic_spline(&[0.0, 1.0, 2.0, 3.0]?, &[0.0, 1.0, 8.0, 27.0]?)?
+    print((spline.at(1.5)? - 3.375).fabs() < 1e-12)?
+    rosen = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:
+        t1 = 1.0 - x[0]
+        t2 = x[1] - x[0] * x[0]
+        g[0] = -2.0 * t1 - 400.0 * x[0] * t2
+        g[1] = 200.0 * t2
+        Ok(t1 * t1 + 100.0 * t2 * t2)
+    res = opt.minimize_bfgs(&rosen, &[-1.2, 1.0]?)?
+    print((res.x[0] - 1.0).fabs() < 1e-5, (res.x[1] - 1.0).fabs() < 1e-5)?
+    Ok(())
+```
+```output
+True
+True True
+```
+
+## Curve fitting and plotting an end-to-end model
+
+When the optional [`std.linalg`](../../design/stdlib/linalg-engine.md) engine is
+available, `curve_fit`, `least_squares`, multivariate `root`, `polyfit`, and
+`roots` connect directly to `std.plot` via `list[f64]`:
+
+```plenty linalg
+import std.math as math
+import std.numeric as num
+import std.numeric.optimize as opt
+import std.plot as gg
+from std.math import MathError
+from std.numeric import NumericError
+from std.plot import Column, PlotError
+
+def decay(t: f64, p: &list[f64]) -> Result[f64, MathError]:
+    Ok(p[0] * math.exp(-p[1] * t)? + p[2])
+
+def main() -> Result[(), AllocError | IoError | NumericError | MathError | PlotError]:
+    t = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]?
+    y = [2.5, 1.85, 1.41, 1.11, 0.90, 0.76]?
+    fit = opt.curve_fit(&decay, &t, &y, &[2.0, 0.4, 0.5]?)?
+    grid = num.linspace(0.0, 5.0, 50)?
+    mut curve = list[f64].with_capacity(len(grid))?
+    for s in &grid:
+        curve.append(decay(*s, &fit.x)?)?
+    points = gg.table([("t", Column.Num(t)), ("y", Column.Num(y))]?)?
+    line = gg.table([("t", Column.Num(grid)), ("y", Column.Num(curve))]?)?
+    chart = gg.ggplot(points, gg.aes("t", "y"), [
+        gg.geom_point(),
+        gg.geom_line(data=line, colour="#B22222"),
+    ]?)?
+    warnings = chart.save("decay.svg", width=6.0, height=4.0)?
+    print(fit.residual_norm < 0.02, fit.covariance.is_some(), len(warnings) == 0)?
+    Ok(())
+```
+```output
+True True True
+```

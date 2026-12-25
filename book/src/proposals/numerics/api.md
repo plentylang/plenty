@@ -1,8 +1,8 @@
 # Numerics API sketch
 
-Companion to the [numerics core proposal](../numerics.md). Milestone 1 shipped
-under [`std.numeric`](../../design/stdlib/numeric.md); the remaining milestone 2
-and 3 signatures here are hypothetical and may change before implementation.
+Companion to the [numerics core proposal](../numerics.md). Milestones 1–2 shipped
+under [`std.numeric`](../../design/stdlib/numeric.md); the remaining milestone 3
+signatures here are hypothetical and may change before implementation.
 Fences are `text` because the later-milestone calls do not exist yet. Shipped
 calls, such as `scan_csv`, `values_f64` and `gg.table`, use their current
 signatures.
