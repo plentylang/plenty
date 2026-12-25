@@ -869,7 +869,7 @@ unsafe fn join_generator_range(
             out.write_copy_of_slice(
                 selected
                     .as_ref()
-                    .map_or_else(|| buffer.as_slice(), |data| data.as_slice()),
+                    .map_or(buffer.as_slice(), |data| data.as_slice()),
             );
         })
     }
