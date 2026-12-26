@@ -2597,6 +2597,7 @@ impl Pooled {
             .replace("\"RELEASE\"", &format!("\"{}\"", name("release")))
             .replace("\"BEGUN\"", &format!("\"{}\"", name("begun")))
             .replace("\"PAGE\"", &format!("\"{}\"", name("page")));
+        source = source.replace("FIXTURES", &support::tls_fixtures());
         for (old, new) in changes {
             assert!(source.contains(old), "{old}");
             source = source.replace(old, new);
@@ -2804,4 +2805,120 @@ fn stopping_waits_for_a_job_that_ignores_its_cancellation() {
         std::fs::write(dir.join("release"), "").unwrap();
         stopped.join().unwrap();
     });
+}
+
+/// A client side of TLS in front of a server, which then has the tunnel's
+/// port: every test of plain sockets works over TLS.
+struct Tunnel(std::process::Child);
+
+impl Tunnel {
+    fn open(server: &mut Server) -> Self {
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", include_str!("fixtures/actor_webapp/tunnel.py")])
+            .arg(server.port.to_string())
+            .arg(format!("{}/ca.pem", support::tls_fixtures()))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut port = String::new();
+        let output = child.stdout.take().unwrap();
+        std::io::BufRead::read_line(&mut BufReader::new(output), &mut port).unwrap();
+        let tunnel = Self(child);
+        server.port = port.trim().parse().unwrap();
+        tunnel
+    }
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The program with TLS and this many workers.
+fn secured(source: &str, workers: usize) -> String {
+    let source = source.replace("FIXTURES", &support::tls_fixtures());
+    let changed = source
+        .replace("const secure: bool = False", "const secure: bool = True")
+        .replace(
+            "const workers: i64 = 0",
+            &format!("const workers: i64 = {workers}"),
+        );
+    assert_ne!(changed, source);
+    changed
+}
+
+#[test]
+fn channels_talk_over_tls() {
+    for workers in [0, 3] {
+        let source = secured(&program(&[OPEN, "settings.shards = 2"]), workers);
+        let mut server = Server::start_program(&source);
+        let tunnel = Tunnel::open(&mut server);
+        talk(&server);
+        attend(&server);
+        // More than one TLS record.
+        let mut client = connect(&server);
+        join(&mut client, "1", "room:large");
+        let text = "x".repeat(60000);
+        for _ in 0..20 {
+            say(
+                &mut client,
+                &format!(r#"["1","2","room:large","shout","{text}"]"#),
+            );
+            assert!(hear(&mut client).contains(&text));
+        }
+        // A trap ends one socket; stopping ends the others in good order.
+        let mut other = connect(&server);
+        join(&mut other, "1", "room:trap");
+        say(&mut other, r#"["1","2","room:trap","trap",{}]"#);
+        closed(&mut other);
+        beat(&mut client, "3");
+        let reader = std::thread::spawn(move || hear_close(&mut client));
+        server.finish();
+        assert_eq!(reader.join().unwrap(), 1001);
+        drop(tunnel);
+    }
+}
+
+#[test]
+fn a_slow_client_over_tls_loses_its_channel_alone() {
+    let source = secured(
+        &program(&[OPEN, "settings.max_events = 100000", PATIENT]),
+        0,
+    );
+    let mut server = Server::start_program(&source);
+    let _tunnel = Tunnel::open(&mut server);
+    let (slow, healthy, _) = overwhelm(&server, "room:a");
+    drop((slow, healthy));
+    server.finish();
+}
+
+#[test]
+fn services_work_over_tls() {
+    for workers in [0, 3] {
+        let mut server = Server::start_program(&secured(SERVICES, workers));
+        let _tunnel = Tunnel::open(&mut server);
+        use_services(&server);
+        server.finish();
+    }
+}
+
+#[test]
+fn hosts_and_jobs_work_over_tls() {
+    for workers in [0, 3] {
+        let secure = [("const secure: bool = False", "const secure: bool = True")];
+        let mut pooled = Pooled::start(workers, &secure);
+        let _tunnel = Tunnel::open(&mut pooled.server);
+        let mut client = connect(&pooled.server);
+        enter(&mut client, "room:a");
+        for id in 2..10 {
+            pooled.read(&mut client, id, "page");
+            let found = ok("1", &id.to_string(), "room:a", "\"from a file\"");
+            assert_eq!(hear(&mut client), found);
+            assert_eq!(page(&pooled.server, "/file"), "from a file");
+        }
+        drop(client);
+        pooled.finish();
+    }
 }

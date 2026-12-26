@@ -10,6 +10,7 @@ import std.net
 import std.path
 import std.sync
 import std.time
+import std.tls
 from std.actor import Context, Mail, heap_bytes_used, heaps_live
 from std.actor.blocking import BlockingError, BlockingSubmitError, CloseMode, Job, NativeContext, NativeLimits, PoolKey, open_native_pool
 from std.actor.http.server import Notice, Response, ServerError
@@ -23,6 +24,8 @@ from std.thread import spawn
 from std.time import Deadline
 
 const workers: i64 = 0
+# Whether the server uses TLS.
+const secure: bool = False
 const pooled: bool = True
 const secret: bytes = b"0123456789abcdef0123456789abcdef"
 
@@ -257,6 +260,11 @@ def cancel_from_stdin(stop: CancellationToken) -> ():
     drop(byte.read_stdin(0, 1))
     stop.cancel()
 
+def certificate() -> Option[std.tls.ServerConfig]:
+    if not secure:
+        return Nothing
+    Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
+
 def main() -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
     print(listener.local_address().unwrap().port).unwrap()
@@ -270,9 +278,9 @@ def main() -> ():
         pool = open_native_pool(&NativeLimits(1, 8, 4096, 65536)).unwrap()
         offered = Some(&pool) if pooled else Nothing
         if workers == 0:
-            drop(std.actor.webapp.serve_host(listener, Nothing, Front(Nothing, Nothing), settings, &stop, offered).unwrap())
+            drop(std.actor.webapp.serve_host(listener, certificate(), Front(Nothing, Nothing), settings, &stop, offered).unwrap())
         else:
-            drop(std.actor.webapp.serve_host_parallel(listener, Nothing, Front(Nothing, Nothing), settings, &stop, workers, offered).unwrap())
+            drop(std.actor.webapp.serve_host_parallel(listener, certificate(), Front(Nothing, Nothing), settings, &stop, workers, offered).unwrap())
         pool.close(CloseMode.Drain).unwrap()
         never = CancellationToken().unwrap()
         print("idle", pool.wait(&after(5000u32), &never).is_ok()).unwrap()

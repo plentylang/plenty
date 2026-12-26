@@ -7,6 +7,7 @@ import std.actor.webapp.token
 import std.bytes
 import std.net
 import std.time
+import std.tls
 from std.actor import heap_bytes_used, heaps_live
 from std.actor.http.server import ServerError
 from std.actor.webapp import Bus, BusEvent, Event, Join, Socket, SocketError
@@ -18,6 +19,8 @@ from std.sync import CancellationToken
 from std.thread import spawn
 
 const workers: i64 = 0
+# Whether the server uses TLS.
+const secure: bool = False
 const secret: bytes = b"0123456789abcdef0123456789abcdef"
 # The tally holds more topics than it needs for a while.
 const crowded: bool = False
@@ -240,6 +243,11 @@ def cancel_from_stdin(stop: CancellationToken) -> ():
     drop(byte.read_stdin(0, 1))
     stop.cancel()
 
+def certificate() -> Option[std.tls.ServerConfig]:
+    if not secure:
+        return Nothing
+    Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
+
 def main() -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
     print(listener.local_address().unwrap().port).unwrap()
@@ -253,8 +261,8 @@ def main() -> ():
     stop = CancellationToken().unwrap()
     with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
         if workers == 0:
-            drop(std.actor.webapp.serve_with_services(listener, Nothing, Chat(0), settings, &stop, Nothing).unwrap())
+            drop(std.actor.webapp.serve_with_services(listener, certificate(), Chat(0), settings, &stop, Nothing).unwrap())
         else:
-            drop(std.actor.webapp.serve_with_services_parallel(listener, Nothing, Chat(0), settings, &stop, workers, Nothing).unwrap())
+            drop(std.actor.webapp.serve_with_services_parallel(listener, certificate(), Chat(0), settings, &stop, workers, Nothing).unwrap())
         print("heaps", heaps_live()).unwrap()
         print("heap_bytes", heap_bytes_used()).unwrap()

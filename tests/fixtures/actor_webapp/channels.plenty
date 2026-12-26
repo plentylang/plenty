@@ -9,6 +9,7 @@ import std.bytes
 import std.json
 import std.net
 import std.time
+import std.tls
 from std.actor import heap_bytes_used, heaps_live
 from std.actor.http.server import ServerError
 from std.actor.webapp import Event, Join, Socket, SocketError
@@ -22,6 +23,8 @@ from std.sync import CancellationToken
 from std.thread import spawn
 
 const workers: i64 = 0
+# Whether the server uses TLS.
+const secure: bool = False
 const with_sessions: bool = False
 
 # An identity that is not text.
@@ -260,6 +263,11 @@ def cancel_from_stdin(stop: CancellationToken) -> ():
     drop(byte.read_stdin(0, 1))
     stop.cancel()
 
+def certificate() -> Option[std.tls.ServerConfig]:
+    if not secure:
+        return Nothing
+    Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
+
 def main() -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
     print(listener.local_address().unwrap().port).unwrap()
@@ -271,11 +279,11 @@ def main() -> ():
     stop = CancellationToken().unwrap()
     with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
         if workers == 0:
-            report = std.actor.webapp.serve(listener, Nothing, Chat(keys), settings, &stop).unwrap()
+            report = std.actor.webapp.serve(listener, certificate(), Chat(keys), settings, &stop).unwrap()
             print("requests", report.requests).unwrap()
             print("trapped", report.actors.trapped).unwrap()
         else:
-            report = std.actor.webapp.serve_parallel(listener, Nothing, Chat(keys), settings, &stop, workers).unwrap()
+            report = std.actor.webapp.serve_parallel(listener, certificate(), Chat(keys), settings, &stop, workers).unwrap()
             print("requests", report.requests).unwrap()
             print("drained", report.drained).unwrap()
         print("heaps", heaps_live()).unwrap()
