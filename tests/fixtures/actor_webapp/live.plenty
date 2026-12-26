@@ -122,10 +122,6 @@ pub enum SiteFailure:
 def any[T, E](result: Result[T, E]) -> Result[T, SiteFailure]:
     result.map_error(def(cause: E) -> SiteFailure: SiteFailure.Any)
 
-# Copying an application's parts fails only for want of memory.
-def copied[T, E](result: Result[T, E]) -> Result[T, AllocError]:
-    result.map_error(def(cause: E) -> AllocError: AllocError.OutOfMemory)
-
 type BoardLive = Live[Board, News, BoardError]
 
 pub class Site:
@@ -169,7 +165,7 @@ pub class Site:
         self.pages.channel(&topic, blank().map_error(LiveError[BoardError].Allocation)?)
 
     pub def duplicate(self) -> Result[Site, AllocError]:
-        Ok(Site(self.pages.copy()?, self.shell.copy()?, copied(self.sessions.copy())?))
+        Ok(Site(self.pages.copy()?, self.shell.copy()?, self.sessions.copy()?))
 
 const board: str = "<b>{{ count }}</b><ul>{% for note in notes %}<li>{{ note }}</li>{% endfor %}</ul>"
 
