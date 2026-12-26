@@ -1,0 +1,380 @@
+
+# Part of std.plot: statistical transforms, smoothing, binning, and positions.
+
+@copy
+pub enum Smooth:
+    Lm
+
+@copy
+pub class AfterStat:
+    _name: str
+
+pub def after_stat(name: str) -> AfterStat:
+    AfterStat(name)
+
+def valid_after_stat(kind: i64, name: str) -> bool:
+    if kind == 4:
+        return match name:
+            case "count" | "prop":
+                True
+            case _:
+                False
+    if kind == 5:
+        return match name:
+            case "count" | "density" | "ncount" | "ndensity" | "width":
+                True
+            case _:
+                False
+    False
+
+def after_stat_label(name: str) -> str:
+    name
+
+class SmoothPoint:
+    x: f64
+    y: f64
+    ymin: f64
+    ymax: f64
+    se: f64
+
+class SmoothFit:
+    points: list[SmoothPoint]
+    has_se: bool
+    note: str
+
+def stat_result[T](result: Result[T, std.stat.StatError]) -> Result[T, PlotError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(error):
+            match error:
+                case std.stat.StatError.Allocation(alloc_err):
+                    Err(PlotError.Allocation(alloc_err))
+                case _:
+                    Err(PlotError.InvalidSetting("unable to compute smooth confidence interval"))
+
+def compute_smooth_lm(xs: &[f64], ys: &[f64], se: bool, level: f64, n_grid: i64) -> Result[Option[SmoothFit], PlotError]:
+    if len(xs) != len(ys):
+        return Err(PlotError.ShapeMismatch("smooth x and y must have equal lengths"))
+    if not finite(level) or level <= 0.0 or level >= 1.0:
+        return Err(PlotError.InvalidSetting("smooth level must be finite and in (0, 1)"))
+    if n_grid < 2 or n_grid > 1000:
+        return Err(PlotError.InvalidSetting("smooth n_grid must be in [2, 1000]"))
+
+    mut count = 0
+    mut xmin = 0.0
+    mut xmax = 0.0
+    mut x_mean = 0.0
+    mut y_mean = 0.0
+    for i in range(len(xs)):
+        x = xs[i]
+        y = ys[i]
+        if not finite(x) or not finite(y):
+            continue
+        if count == 0:
+            xmin = x
+            xmax = x
+        else:
+            xmin = std.math.min(xmin, x)
+            xmax = std.math.max(xmax, x)
+        # count < len(xs) <= i64.MAX, so count + 1 cannot overflow.
+        count = unchecked:
+            count + 1
+        inv = 1.0 / f64(count)
+        x_mean += (x - x_mean) * inv
+        y_mean += (y - y_mean) * inv
+
+    n = count
+    if n < 2:
+        return Ok(Nothing)
+    if not finite(x_mean) or not finite(y_mean) or xmax <= xmin:
+        return Ok(Nothing)
+
+    # Second pass refines running means for full double precision on large offsets.
+    mut dx_corr = 0.0
+    mut dy_corr = 0.0
+    for i in range(len(xs)):
+        x = xs[i]
+        y = ys[i]
+        if not finite(x) or not finite(y):
+            continue
+        dx_corr += x - x_mean
+        dy_corr += y - y_mean
+    nf = f64(n)
+    # The exact mean may fall between adjacent representable coordinates.
+    # Add the correction only after subtracting the large common offset.
+    dx_corr /= nf
+    dy_corr /= nf
+    if not finite(dx_corr) or not finite(dy_corr):
+        return Ok(Nothing)
+
+    mut sxx = 0.0
+    mut sxy = 0.0
+    for i in range(len(xs)):
+        x = xs[i]
+        y = ys[i]
+        if not finite(x) or not finite(y):
+            continue
+        dx = (x - x_mean) - dx_corr
+        dy = (y - y_mean) - dy_corr
+        sxx += dx * dx
+        sxy += dx * dy
+
+    if sxx <= 0.0 or not finite(sxx) or not finite(sxy):
+        return Ok(Nothing)
+
+    slope = sxy / sxx
+    if not finite(slope):
+        return Ok(Nothing)
+
+    mut rss = 0.0
+    for i in range(len(xs)):
+        x = xs[i]
+        y = ys[i]
+        if not finite(x) or not finite(y):
+            continue
+        residual = ((y - y_mean) - dy_corr) - slope * ((x - x_mean) - dx_corr)
+        rss += residual * residual
+    if not finite(rss):
+        return Ok(Nothing)
+
+    last_grid = n_grid - 1
+    span = xmax - xmin
+    mut points = allocated(list[SmoothPoint].with_capacity(n_grid))?
+
+    if se and n >= 3:
+        df = f64(n - 2)
+        dist = stat_result(std.stat.student_t(df))?
+        t_crit = stat_result(dist.inverse_cdf(0.5 + level / 2.0))?
+        if not finite(t_crit) or t_crit < 0.0:
+            return Err(PlotError.InvalidSetting("smooth level is too close to 1 for finite confidence intervals"))
+        s2 = std.math.max(0.0, rss / df)
+        if not finite(s2):
+            return Ok(Nothing)
+        s = s2.sqrt()
+        inv_n = 1.0 / nf
+        for j in range(n_grid):
+            x_j = if j == 0:
+                xmin
+            elif j == last_grid:
+                xmax
+            else:
+                xmin + span * (f64(j) / f64(last_grid))
+            dx = (x_j - x_mean) - dx_corr
+            y_j = y_mean + (dy_corr + slope * dx)
+            leverage = std.math.max(0.0, inv_n + (dx * dx) / sxx)
+            se_j = s * leverage.sqrt()
+            margin = t_crit * se_j
+            ymin = y_j - margin
+            ymax = y_j + margin
+            if not finite(y_j) or not finite(ymin) or not finite(ymax) or not finite(se_j):
+                return Ok(Nothing)
+            allocated(points.append(SmoothPoint(x_j, y_j, ymin, ymax, se_j)))?
+        return Ok(Some(SmoothFit(points, True, "")))
+
+    for j in range(n_grid):
+        x_j = if j == 0:
+            xmin
+        elif j == last_grid:
+            xmax
+        else:
+            xmin + span * (f64(j) / f64(last_grid))
+        dx = (x_j - x_mean) - dx_corr
+        y_j = y_mean + (dy_corr + slope * dx)
+        if not finite(y_j):
+            return Ok(Nothing)
+        allocated(points.append(SmoothPoint(x_j, y_j, y_j, y_j, 0.0)))?
+    note = "Smooth confidence interval requires at least 3 finite observations; standard error band omitted." if se else ""
+    Ok(Some(SmoothFit(points, False, note)))
+
+class BinPlan:
+    origin: f64
+    binwidth: f64
+    bin_count: i64
+    note: str
+
+def aligned_origin(xlow: f64, shift: f64, bw: f64) -> Result[f64, PlotError]:
+    step = (xlow - shift) / bw
+    # Beyond 2^52 (~4.5e15), f64 integer ULP exceeds 1.0, so step.floor() loses
+    # bin-level resolution and shift + k * bw can silently drift off xlow.
+    if not finite(step) or std.math.abs_float(step) > 4.5e15:
+        return Err(PlotError.InvalidSetting("histogram boundary/center is too far from the x range for the binwidth"))
+    mut k = step.floor()
+    next_edge = shift + (k + 1.0) * bw
+    if finite(next_edge) and next_edge <= xlow + bw * 1.0e-12:
+        k += 1.0
+    origin = shift + k * bw
+    if not finite(origin):
+        return Err(PlotError.InvalidSetting("histogram origin is outside finite numeric range"))
+    if not (origin + bw > origin):
+        return Err(PlotError.InvalidSetting("histogram binwidth is too small for the x range"))
+    fuzz = bw * 1.0e-12
+    if origin > xlow + fuzz or origin + bw < xlow - fuzz:
+        return Err(PlotError.InvalidSetting("histogram boundary/center is too far from the x range for the binwidth"))
+    Ok(origin)
+
+def aligned_center_origin(xlow: f64, center: f64, bw: f64) -> Result[f64, PlotError]:
+    half = bw / 2.0
+    shift = center - half
+    if not finite(shift) or shift == center:
+        return Err(PlotError.InvalidSetting("histogram center is too far from the x range for the binwidth"))
+    aligned_origin(xlow, shift, bw)
+
+def aligned_bin_count(origin: f64, bw: f64, xhigh: f64) -> Result[i64, PlotError]:
+    if xhigh <= origin:
+        return Ok(1)
+    raw = (xhigh - origin) / bw
+    if not finite(raw) or raw > 10000.0 + 1.0e-9:
+        return Err(PlotError.InvalidSetting("histogram binwidth produces more than 10000 bins"))
+    if raw <= 1.0:
+        return Ok(1)
+    ceiled = raw.ceil()
+    if not finite(ceiled) or ceiled > 10001.0:
+        return Err(PlotError.InvalidSetting("histogram binwidth produces more than 10000 bins"))
+    mut count = i64(ceiled)
+    if count > 1:
+        # count is in 2..10001, so count - 1 is in 1..10000.
+        prev = unchecked:
+            count - 1
+        if origin + f64(prev) * bw >= xhigh - bw * 1.0e-12:
+            count = prev
+    if count > 10000:
+        return Err(PlotError.InvalidSetting("histogram binwidth produces more than 10000 bins"))
+    if count < 1:
+        return Ok(1)
+    Ok(count)
+
+def checked_bin_plan(origin: f64, bw: f64, bin_count: i64, note: str) -> Result[BinPlan, PlotError]:
+    end_edge = origin + f64(bin_count) * bw
+    scale = std.math.max(std.math.abs_float(origin), std.math.abs_float(end_edge))
+    # scale + bw * 0.25 > scale ensures bw >= 2 * ulp(scale) across [origin, end_edge],
+    # guaranteeing distinct f64 bin centers and strictly positive bar widths (x + bw/2 > x - bw/2).
+    if not finite(origin) or not finite(end_edge) or not (scale + bw * 0.25 > scale):
+        return Err(PlotError.InvalidSetting("histogram binwidth is too small for the x range"))
+    Ok(BinPlan(origin, bw, bin_count, note))
+
+def plan_histogram_bins(xlow: f64, xhigh: f64, bins: i64, binwidth: Option[f64], boundary: Option[f64], center: Option[f64], explicit_bins: bool) -> Result[BinPlan, PlotError]:
+    if not finite(xlow) or not finite(xhigh) or xlow > xhigh:
+        return Err(PlotError.InvalidSetting("histogram x range must be finite and non-decreasing"))
+    if boundary.is_some() and center.is_some():
+        return Err(PlotError.Conflict("histogram cannot set both boundary and center"))
+    match boundary:
+        case Some(b):
+            if not finite(b) or std.math.abs_float(b) > 1.0e100:
+                return Err(PlotError.InvalidSetting("histogram boundary must be finite and within +/-1e100"))
+        case Nothing:
+            pass
+    match center:
+        case Some(c):
+            if not finite(c) or std.math.abs_float(c) > 1.0e100:
+                return Err(PlotError.InvalidSetting("histogram center must be finite and within +/-1e100"))
+        case Nothing:
+            pass
+
+    match binwidth:
+        case Some(bw):
+            if not finite(bw) or bw <= 0.0 or bw > 1.0e100:
+                return Err(PlotError.InvalidSetting("histogram binwidth must be finite and in (0, 1e100]"))
+            origin = match boundary:
+                case Some(b):
+                    aligned_origin(xlow, b, bw)?
+                case Nothing:
+                    match center:
+                        case Some(c):
+                            aligned_center_origin(xlow, c, bw)?
+                        case Nothing:
+                            if xhigh > xlow:
+                                aligned_origin(xlow, xlow, bw)?
+                            else:
+                                xlow - bw / 2.0
+            bin_count = aligned_bin_count(origin, bw, xhigh)?
+            return checked_bin_plan(origin, bw, bin_count, "")
+        case Nothing:
+            pass
+
+    if bins < 1 or bins > 10000:
+        return Err(PlotError.InvalidSetting("bins must be in [1, 10000]"))
+
+    note = if explicit_bins:
+        allocated(f"Histogram uses {bins} equal-width bins over the finite x range.")?
+    else:
+        allocated(f"Histogram uses {bins} equal-width bins over the finite x range. Set bins or binwidth to choose another width.")?
+
+    if xhigh > xlow:
+        bw = (xhigh - xlow) / f64(bins)
+        if not finite(bw) or bw <= 0.0:
+            return Err(PlotError.InvalidSetting("histogram range is too small"))
+        match boundary:
+            case Some(b):
+                origin = aligned_origin(xlow, b, bw)?
+                bin_count = aligned_bin_count(origin, bw, xhigh)?
+                return checked_bin_plan(origin, bw, bin_count, note)
+            case Nothing:
+                match center:
+                    case Some(c):
+                        origin = aligned_center_origin(xlow, c, bw)?
+                        bin_count = aligned_bin_count(origin, bw, xhigh)?
+                        return checked_bin_plan(origin, bw, bin_count, note)
+                    case Nothing:
+                        return checked_bin_plan(xlow, bw, bins, note)
+
+    bw = 1.0
+    origin = match boundary:
+        case Some(b):
+            aligned_origin(xlow, b, bw)?
+        case Nothing:
+            match center:
+                case Some(c):
+                    aligned_center_origin(xlow, c, bw)?
+                case Nothing:
+                    xlow - 0.5
+    checked_bin_plan(origin, bw, 1, note)
+
+def histogram_bin_index(x: f64, plan: &BinPlan) -> i64:
+    count = plan.bin_count
+    if count <= 1 or not finite(plan.binwidth) or plan.binwidth <= 0.0:
+        return 0
+    last = count - 1
+    raw = (x - plan.origin) / plan.binwidth
+    if not finite(raw) or raw <= 0.0:
+        return 0
+    limit = std.math.min(f64(last), 9.0e18)
+    if raw >= limit:
+        return last
+    mut bin = i64(raw.floor())
+    if bin < 0:
+        return 0
+    if bin >= last:
+        return last
+    fuzz = plan.binwidth * 1.0e-12
+    # bin < last <= count - 1 < i64.MAX, so bin + 1 cannot overflow.
+    next_bin = unchecked:
+        bin + 1
+    if x + fuzz >= plan.origin + f64(next_bin) * plan.binwidth:
+        bin = next_bin
+    elif bin > 0 and x + fuzz < plan.origin + f64(bin) * plan.binwidth:
+        # bin > 0 proves bin - 1 >= 0.
+        bin = unchecked:
+            bin - 1
+    bin
+
+def stat_histogram_value(count: f64, total: f64, max_count: f64, width: f64, var_name: str) -> f64:
+    match var_name:
+        case "" | "count":
+            count
+        case "density":
+            denom = total * width
+            count / denom if total > 0.0 and width > 0.0 and finite(denom) and denom > 0.0 else 0.0
+        case "ncount" | "ndensity":
+            count / max_count if max_count > 0.0 else 0.0
+        case "width":
+            width
+        case _:
+            count
+
+def stat_bar_value(count: f64, group_total: f64, var_name: str) -> f64:
+    match var_name:
+        case "prop":
+            count / group_total if group_total > 0.0 else 0.0
+        case _:
+            count

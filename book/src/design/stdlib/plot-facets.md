@@ -1,63 +1,74 @@
 # Plot facets
 
-[`std.plot`](plot.md) can split a plot into labelled panels. Facets use column
-names, not formulas.
+[`std.plot`](plot.md) splits a plot into labelled panels. Facets use column
+names (or lists of column names), not formulas; any name containing `~` fails
+with a hint.
 
-- `facet_wrap("site", ncol=2)` wraps one facet variable across a rectangular
-  layout. `nrow` and `ncol` default to zero (automatic). If both are supplied,
-  their product must accommodate every panel.
-- `facet_grid(rows="region", cols="period")` uses one variable per dimension.
-  Either dimension can be omitted. Every row/column combination is retained,
-  including combinations with no observations.
+- `facet_wrap(facets, nrow=0, ncol=0, scales=Scales.Fixed)` accepts
+  `facets: str | list[str]` and wraps panels across a rectangular grid. `nrow`
+  and `ncol` default to zero (automatic) and must lie in `[0, 1000]`; when both
+  are nonzero, `nrow * ncol` must accommodate every panel. With multiple facet
+  variables, only combinations observed in at least one complete layer produce
+  panels. The 1,000-panel limit counts these observed combinations. Empty
+  data keeps one panel.
+- `facet_grid(rows="", cols="", scales=Scales.Fixed, space=Scales.Fixed)`
+  accepts `str | list[str]` for `rows` and `cols`. Either dimension may be
+  omitted, and every row/column combination is retained, including empty
+  combinations.
 
-Levels sort using the mapping rules: text lexically, numbers numerically.
-Missing/non-finite facet values form a separate panel labelled `(missing)`;
-they are not discarded as missing aesthetics. A literal string `"(missing)"`
-remains a distinct category. Headings show the variable name and its value.
-The last facet component wins, including when added with `plus`.
+At least one facet variable must be named, and all facet variable names across
+`rows` and `cols` must be nonempty and distinct. Levels sort by mapping order:
+text lexically, numbers numerically. Missing or non-finite facet values form a
+separate `(missing)` panel rather than being discarded; a literal string
+`"(missing)"` remains distinct. Panel headings show `name = value` entries
+(comma-separated within a dimension, newline-separated between `rows` and
+`cols`). The last facet component wins, including when added with `plus`.
 
 ## Layers and statistics
 
-Facet columns are read from each layer's effective table, independently of
-`aes`. At least one layer must contain all requested facet variables.
-A layer missing a facet variable repeats across its levels. This makes a
-reference line without a `site` column appear in every site panel. A partially
-specified grid layer repeats only across the missing dimension.
+Facet columns are read from each layer's effective table independently of `aes`.
+At least one layer must contain every requested facet variable. A layer missing
+a facet variable repeats across all levels of that variable (for example, a
+reference line without a `site` column appears in every panel). A layer with
+only one grid dimension repeats across the missing dimension.
 
-Counts, histogram bins and bar positions are computed separately per panel.
-Colour/fill scales train over all layers and panels and use one shared legend.
-Position scales are trained before statistics; their final ranges include
-panel-specific counts, stacks and interval bounds.
+Counts, histogram bins, smooth fits, and bar positions are computed separately
+per panel. Non-position scales (colour, fill, size, alpha, shape, linetype)
+train across all layers and panels and share one legend. Position scales train
+before statistics, and their final ranges include panel-specific counts, stacks,
+smooth bands, and interval bounds.
 
-## Fixed and free axes
+## Fixed, free, and proportional panels
 
-Both constructors accept `scales=Scales.Fixed` (the default), `Free`,
-`FreeX`, or `FreeY`.
+Both constructors accept `scales=Scales.Fixed` (default), `Free`, `FreeX`, or
+`FreeY`.
 
-For wrapped facets, free axes train independently in each panel. In a grid,
-x scales are shared within each column and y scales within each row, even
-when free. This retains grid alignment. Explicit scale or coordinate limits
-still apply to every panel. Discrete scale limits retain their explicit order.
-Fixed histogram x scales use common bin boundaries; free x scales train their
-bin ranges independently within each scale group.
+For `facet_wrap`, free axes train independently per panel. For `facet_grid`, `x`
+scales are shared within each column and `y` scales within each row even when
+free, preserving grid alignment. Explicit scale or coordinate limits apply to
+every panel, and discrete scale limits retain their explicit order. Fixed
+histogram `x` scales share common bin boundaries; free `x` scales bin
+independently within each scale group.
 
-`coord_flip` exchanges displayed axes after scale training. `FreeX` always
-refers to the x mapping, so its displayed direction changes under flipping.
+`facet_grid` also accepts `space=Scales.Fixed` (default), `Free`, `FreeX`, or
+`FreeY`. When `space` is free on an axis, column widths or row heights scale
+proportionally to each column or row's displayed axis span after reserving
+space for axes and labels. Every panel must still be at least 40 pt on each axis.
+
+`coord_flip` swaps displayed axes after scale training; `FreeX` always refers to
+the `x` mapping, so its displayed direction flips accordingly.
 
 ## Layout and limits
 
-All panel layouts are preflighted before any SVG is written. Panel sizes are
-equal, with common margins so plotting areas align. Axis titles and ticks repeat
-in each panel. The plot title and legend appear once. Increase output dimensions
-when labels or panels cannot fit; panels are not silently omitted.
+All panel layouts are preflighted before any SVG is written, with common panel
+margins so plotting areas align. Axis titles and ticks repeat per panel; plot
+title, subtitle, caption, tag, and legends appear once. Increase output dimensions
+when panels or labels cannot fit; panels are never silently omitted.
 
-There is a maximum of 1,000 panels. Multiple variables in one wrap/dimension,
-custom labellers, explicit facet ordering, proportional panel space, margins
-panels, and interior-axis suppression are not implemented. To choose an order,
-use a numeric grouping column and provide its meaning in the surrounding report.
+At most 1,000 panels are supported. Custom labellers, explicit facet level
+ordering, margins panels, and interior-axis suppression are not yet implemented.
 
 Rendering materialises panel tables with fallible allocations and shares text
-values; selections containing every row share the original table. Broadcast
-layers still repeat their prepared geometry. Memory and preparation
-time therefore grow with the number of panels and repeated observations; this
-is not a lazy dataframe view. SVG fragments are still streamed.
+values; panels selecting every row share the original table. Broadcast layers
+repeat their prepared geometry, so memory and preparation time grow with panel
+count and repeated rows. SVG fragments stream directly to the writer.
