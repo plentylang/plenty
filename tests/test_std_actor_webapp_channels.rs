@@ -2106,3 +2106,203 @@ def main() -> ():
         "invalid\ninvalid\ninvalid\ninvalid\nok\ninvalid"
     );
 }
+/// A client of `topic` that comes and goes, with what phoenix.js would show.
+struct Visitor {
+    client: Client,
+    topic: &'static str,
+    joined: usize,
+    here: Here,
+    /// Times that the channel was told of a loss.
+    missed: usize,
+}
+
+impl Visitor {
+    fn new(server: &Server, topic: &'static str) -> Self {
+        let mut made = Self {
+            client: connect(server),
+            topic,
+            joined: 0,
+            here: Here::default(),
+            missed: 0,
+        };
+        made.enter();
+        made
+    }
+
+    fn send(&mut self, id: &str, event: &str, payload: &str) {
+        let (join, topic) = (self.joined, self.topic);
+        say(
+            &mut self.client,
+            &format!(r#"["{join}","{id}","{topic}","{event}",{payload}]"#),
+        );
+    }
+
+    /// Also when it is there already.
+    fn enter(&mut self) {
+        self.joined += 1;
+        let id = self.joined.to_string();
+        self.send(&id, "phx_join", "{}");
+        let reply = ok(&id, &id, self.topic, "{}");
+        loop {
+            let frame = hear(&mut self.client);
+            if frame == reply {
+                break;
+            }
+            self.missed += usize::from(frame.contains(r#""missed""#));
+        }
+        self.here = Here::default();
+        self.send("0", "watch", "0");
+    }
+
+    fn read(&mut self) {
+        let frame = hear(&mut self.client);
+        assert!(!frame.contains("phx_error"), "{frame}");
+        self.missed += usize::from(frame.contains(r#""missed""#));
+        self.here.take(&frame);
+    }
+
+    /// Reads until exactly `expected` are shown.
+    fn agree(&mut self, expected: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.here.synced || self.here.shown() != expected {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shows {:?} instead of {expected:?}",
+                self.here.shown()
+            );
+            // Keeps frames coming, so that the deadline is noticed.
+            self.send("9", "echo", "0");
+            self.read();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trouble {
+    None,
+    /// Broadcasts for which there is no room.
+    Noise,
+    /// The presence service traps in each round.
+    Crash,
+}
+
+/// Everybody agrees on who is present whenever changes pause, though clients
+/// join in the middle of them. A presence_state behind a newer
+/// presence_diff, or a lost diff, leaves a client with a wrong list. Returns
+/// the losses that channels were told of.
+fn mingle(server: &Server, topic: &'static str, rounds: usize, trouble: Trouble) -> usize {
+    const KEYS: [&str; 3] = ["k1", "k2", "k3"];
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let mut visitors: Vec<_> = (0..8).map(|_| Visitor::new(server, topic)).collect();
+    // The first four show themselves.
+    let mut truth = vec![BTreeMap::new(); 4];
+    let mut other = connect(server);
+    join(&mut other, "1", "room:other");
+    for round in 0..rounds {
+        for _ in 0..random(60) + 1 {
+            let own = random(4) as usize;
+            let key = KEYS[random(3) as usize];
+            if random(10) < 6 {
+                let n = random(3);
+                visitors[own].send("8", "track", &format!(r#"["{key}",{{"n":{n}}}]"#));
+                truth[own].insert(key, n);
+            } else {
+                visitors[own].send("8", "untrack", &format!("\"{key}\""));
+                truth[own].remove(key);
+            }
+            if random(100) < 15 {
+                visitors[4 + random(4) as usize].enter();
+            }
+            if random(100) < 4 {
+                let own = random(4) as usize;
+                visitors[own].enter();
+                truth[own].clear();
+            }
+            if random(100) < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(random(20)));
+            }
+        }
+        if trouble == Trouble::Noise {
+            for visitor in &mut visitors {
+                visitor.send("7", "flood", "20");
+            }
+        }
+        if trouble == Trouble::Crash {
+            say(&mut other, r#"["1","2","room:other","track",["crash",{}]]"#);
+            trapped(server, round + 1);
+        }
+        let mut expected: Vec<_> = truth
+            .iter()
+            .flatten()
+            .map(|(key, n)| format!(r#"{key}:{{"n":{n}}}"#))
+            .collect();
+        expected.sort();
+        let expected = expected.join(" ");
+        for visitor in &mut visitors {
+            visitor.agree(&expected);
+        }
+    }
+    visitors.iter().map(|visitor| visitor.missed).sum()
+}
+
+/// A lease whose renewals come too late to repair what a test looks for.
+const LONG_LEASE: &str = "mut rules = std.actor.webapp.presence.limits()
+    rules.lease = std.time.seconds(600u32)
+    settings.presence = Some(rules)";
+
+#[test]
+fn everybody_agrees_on_who_is_present_whenever_changes_pause() {
+    for workers in [0, 3] {
+        let source = program(&[
+            OPEN,
+            "settings.shards = 2",
+            "settings.max_events = 1000000",
+            LONG_LEASE,
+        ])
+        .replace(
+            "const workers: i64 = 0",
+            &format!("const workers: i64 = {workers}"),
+        );
+        let server = Server::start_program(&source);
+        mingle(&server, "room:a", 25, Trouble::None);
+        server.finish();
+    }
+}
+
+/// With mailboxes this small, broadcasts and answers to a watch are lost.
+#[test]
+fn everybody_agrees_on_who_is_present_after_losses() {
+    let source = program(&[
+        OPEN,
+        "settings.mailbox = 2",
+        "settings.max_events = 1000000",
+        LONG_LEASE,
+    ])
+    .replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let server = Server::start_program(&source);
+    assert!(mingle(&server, "room:tolerant", 10, Trouble::Noise) > 0);
+    server.finish();
+}
+
+#[test]
+fn everybody_agrees_on_who_is_present_after_the_service_restarts() {
+    let server = start_fragile(
+        &[
+            OPEN,
+            "mut rules = std.actor.webapp.presence.limits()",
+            "rules.lease = std.time.seconds(4u32)",
+            "settings.presence = Some(rules)",
+            "settings.max_events = 1000000",
+        ],
+        3,
+    );
+    mingle(&server, "room:a", 5, Trouble::Crash);
+    server.finish();
+}
