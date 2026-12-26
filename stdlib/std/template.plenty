@@ -1575,12 +1575,16 @@ def put_text(output: &mut Bytes, text: &strview) -> Result[(), TemplateError]:
     put_number(output, text.byte_len())?
     allocated(output.extend(text.as_bytes()))
 
-def take_text(source: &Bytes, at: &mut i64) -> Result[str, TemplateError]:
+def take_text(source: &[u8], at: &mut i64) -> Result[str, TemplateError]:
     size = take_number(source, at)
     start = *at
     unchecked:
         *at += size
-    bytes_result(source.to_text_range(start, *at))
+    match allocated(__bytes_to_text(&source[start:*at]))?:
+        case Some(text):
+            Ok(text)
+        case Nothing:
+            __trap("std.template: compiled text is not UTF-8")
 
 def put_expression(output: &mut Bytes, expr: &Expression) -> Result[(), TemplateError]:
     put_number(output, len(expr.nodes))?
@@ -1608,14 +1612,14 @@ def put_expression(output: &mut Bytes, expr: &Expression) -> Result[(), Template
             put_text(output, filter)?
     Ok(())
 
-def take_texts(source: &Bytes, at: &mut i64) -> Result[list[str], TemplateError]:
+def take_texts(source: &[u8], at: &mut i64) -> Result[list[str], TemplateError]:
     count = take_number(source, at)
     mut texts = allocated(list[str]())?
     for _ in range(count):
         allocated(texts.append(take_text(source, at)?))?
     Ok(texts)
 
-def take_expression(source: &Bytes, at: &mut i64) -> Result[Expression, TemplateError]:
+def take_expression(source: &[u8], at: &mut i64) -> Result[Expression, TemplateError]:
     count = take_number(source, at)
     root = take_number(source, at)
     mut nodes = allocated(list[ExprNode]())?
@@ -1870,16 +1874,16 @@ enum Code:
 
     def view(self) -> &[u8]:
         match self:
-            case Own(owner):
+            case Code.Own(owner):
                 &owner[:]
-            case Fixed(shared):
+            case Code.Fixed(shared):
                 &shared[:]
 
     def copy(self) -> Result[Code, AllocError]:
         match self:
-            case Own(owner):
+            case Code.Own(owner):
                 Ok(Code.Own(owner.copy()?))
-            case Fixed(shared):
+            case Code.Fixed(shared):
                 Ok(Code.Fixed(*shared))
 
 # A template that renders without its Engine: one byte buffer and its limits,
