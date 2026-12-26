@@ -20,6 +20,8 @@ def request(path, more=""):
 
 def read(stream):
     status = stream.readline()
+    if not status:
+        raise ConnectionError("closed without a response")
     assert status.startswith(b"HTTP/1.1 200 "), status
     size = 0
     while (line := stream.readline()) != b"\r\n":
@@ -197,4 +199,15 @@ elif scenario == "left":
 else:
     raise ValueError(scenario)
 if scenario not in ("shutdown", "left"):
-    print(turns())
+    counted = []
+
+    def is_counted():
+        # The server may not have freed the last connection's place yet.
+        try:
+            counted.append(turns())
+        except (ConnectionError, ssl.SSLError):
+            return False
+        return True
+
+    until(is_counted)
+    print(counted[0])
