@@ -435,6 +435,7 @@
             - [WebSockets and event streams on actors](design/stdlib/actor-http-sockets.md)
         - [`std.actor.webapp.origin`](design/stdlib/actor-webapp-origin.md)
         - [`std.actor.webapp.page`](design/stdlib/actor-webapp-page.md)
+        - [`std.actor.webapp.presence`](design/stdlib/actor-webapp-presence.md)
         - [`std.actor.webapp.reply`](design/stdlib/actor-webapp-reply.md)
         - [`std.actor.webapp.site`](design/stdlib/actor-webapp-site.md)
         - [`std.actor.webapp.token`](design/stdlib/actor-webapp-token.md)
