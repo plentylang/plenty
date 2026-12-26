@@ -140,12 +140,12 @@ VENDORED_SOURCES = (
         ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"),
     ),
     (
-        "Phoenix 1.9.0-dev JavaScript client (std.actor.webapp.assets)",
+        "Phoenix 1.8.19 JavaScript client (std.actor.webapp.assets)",
         "MIT",
         "stdlib/std/actor/webapp/assets/phoenix.min.js is the unmodified "
         "priv/static/phoenix.min.js of this commit.",
         "https://github.com/phoenixframework/phoenix/tree/"
-        "5d4037f2bcefd3ccb5afaefbd61382fca1c290b2",
+        "5cf7b8ec0c136204e287a5df77ca2878f9a8556b",
         "stdlib/std/actor/webapp/assets",
         ("phoenix-LICENSE.md",),
     ),

@@ -20,7 +20,11 @@ socket, `/live` by default; the client connects to `/live/websocket`.
 ## Page attributes
 
 Each live page is an element with `data-live="<id>"` and
-`data-session="<token>"`. These attributes work inside it:
+`data-session="<token>"`. The client joins the page's channel with that
+token and the address's path and query. The signed token is the proof of who
+is asking: the socket itself carries no token.
+
+These attributes work inside the element:
 
 | Attribute | Effect |
 |---|---|
@@ -94,5 +98,5 @@ With `require-trusted-types-for 'script'`, also allow the policy
 ## Acknowledgements
 
 - [Phoenix](https://github.com/phoenixframework/phoenix) (MIT): `PHOENIX_JS` is
-  its unmodified JavaScript client, version 1.9.0-dev. `LIVE_JS` follows the
+  its unmodified JavaScript client, version 1.8.19. `LIVE_JS` follows the
   model of Phoenix LiveView.

@@ -3,7 +3,7 @@
 # in a program that does not name it. std.actor.webapp serves the scripts.
 #
 # PHOENIX_JS is the unmodified priv/static/phoenix.min.js of the Phoenix
-# framework 1.9.0-dev, commit 5d4037f2bcefd3ccb5afaefbd61382fca1c290b2, under
+# framework 1.8.19, commit 5cf7b8ec0c136204e287a5df77ca2878f9a8556b, under
 # the MIT licence, Copyright (c) 2014 Chris McCord. PHOENIX_LICENSE holds the
 # notice. LIVE_JS is part of Plenty.
 

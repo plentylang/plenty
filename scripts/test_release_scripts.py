@@ -130,13 +130,13 @@ class ThirdPartyNotices(unittest.TestCase):
     def test_compiler_notices_include_the_phoenix_client(self):
         output = self.notices.render([self.package])
         assets = REPO / "stdlib/std/actor/webapp/assets"
-        self.assertIn("## Phoenix 1.9.0-dev JavaScript client", output)
+        self.assertIn("## Phoenix 1.8.19 JavaScript client", output)
         self.assertIn((assets / "phoenix-LICENSE.md").read_text().rstrip(), output)
         # The notice and module name one upstream commit: a changed file needs
         # a new commit in both, and a new digest here.
         digest = hashlib.sha256((assets / "phoenix.min.js").read_bytes()).hexdigest()
-        self.assertEqual(digest, "1e456513a839e9dff2f75209a7aa343bc501b0ede5010ee51882fcffff62cf4f")
-        commit = "5d4037f2bcefd3ccb5afaefbd61382fca1c290b2"
+        self.assertEqual(digest, "e4e18595e0fef6cccf5ee274ee5b47db7f410d3bdeeeee7600f90b3811206c53")
+        commit = "5cf7b8ec0c136204e287a5df77ca2878f9a8556b"
         self.assertIn(commit, output)
         self.assertIn(commit, assets.with_suffix(".plenty").read_text())
         self.assertNotIn("Phoenix", self.notices.render([self.package], "dataframe"))

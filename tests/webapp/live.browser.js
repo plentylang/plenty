@@ -50,10 +50,17 @@ describe("live page client", {skip: skipReason()}, () => {
   }
   const event = index => until(`event ${index}`, () => server.events[index])
 
+  test("the fragment of the address stays in the browser", async () => {
+    server.tree = html("<p>x</p>")
+    await page.open(`${server.origin}/path?q=1#secret`)
+    await page.until(connected)
+    assert.equal(server.joins[0].payload.url, "/path?q=1")
+  })
+
   test("joins under a strict content security policy", async () => {
     await open(html("<p>hello</p>"))
     assert.deepEqual(server.joins, [{topic: "lv:page1",
-      payload: {session: "token1", url: `${server.origin}/path?q=1`}}])
+      payload: {session: "token1", url: "/path?q=1"}}])
     assert.equal(await page.run(`${ROOT}.className`), "live-connected")
   })
 

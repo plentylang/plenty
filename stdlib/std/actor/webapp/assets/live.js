@@ -351,7 +351,9 @@
 
     join(){
       const {live: id, session} = this.root.dataset
-      const channel = this.socket.channel(`lv:${id}`, () => ({session, url: location.href}))
+      const channel = this.socket.channel(`lv:${id}`, () =>
+        // Without the fragment, which browsers never send and may be secret.
+        ({session, url: location.pathname + location.search}))
       this.channel = channel
       // A channel this view has replaced can still deliver callbacks.
       const current = callback => payload => { if(channel === this.channel){ callback(payload) } }
