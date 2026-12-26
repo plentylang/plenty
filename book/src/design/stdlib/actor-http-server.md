@@ -228,8 +228,8 @@ code require [worker-safe declarations](../facilities/04-interop/trusted-declara
 as well as the actor blocking rules. Return `Err` from the handler for a
 recoverable application failure just as with `serve`.
 
-`ParallelReport` contains the stage-wide `requests`, `rejected` and
-`protocol_errors` counters, all `u64`, and `drained: bool`. A true
+`ParallelReport` contains the stage-wide `requests`, `rejected`,
+`protocol_errors` and `failed` counters, all `u64`, and `drained: bool`. A true
 `drained` means admission confirmed it had no connections left during drain. A false value means
 the grace period expired. In both cases each worker reclaims its actors and
 the controller joins all worker threads before returning. Setup failures and
@@ -282,6 +282,14 @@ deadline triggers shutdown and does not timestamp individual responses.
 parse failures. The counters saturate at `u64.MAX` and serving can continue
 at that limit. The serial report's `actors` field includes the acceptor and
 admitted construction attempts. A selector or setup failure returns `Err`.
+
+A connection whose actor ends with an error counts as failed: in
+`ParallelReport.failed`, which includes traps, and in the serial report's
+`actors.failed`, with traps in `actors.trapped`. This covers a `factory` that
+returns `Err`. The server then closes the connection without an answer, drops
+the error value and keeps serving.
+Connections still open when the drain deadline expires are not counted in
+`ParallelReport.failed`.
 
 The variants `Notice.CompletedBy(Address)` and `Notice.Completed` remain
 reserved for source compatibility. They have no effect on request accounting.

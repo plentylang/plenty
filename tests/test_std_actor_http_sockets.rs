@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 const SOCKETS: &str = include_str!("fixtures/actor_http/sockets.plenty");
 const WRITABLE: &str = include_str!("fixtures/actor_http/writable.plenty");
+const FACTORY_ERROR: &str = include_str!("fixtures/actor_http/factory_error.plenty");
 const TEXT: u8 = 1;
 const BINARY: u8 = 2;
 const CLOSE: u8 = 8;
@@ -705,5 +706,24 @@ fn a_requested_writable_event_arrives_once_in_a_later_turn() {
         let summary = server.finish();
         assert_eq!(counter(&summary, "requests"), 2, "{summary}");
         assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+    }
+}
+
+/// The client is told nothing; the operator finds the connection in the report.
+#[test]
+fn a_connection_whose_handler_cannot_be_made_counts_as_failed() {
+    for workers in ["0", "3"] {
+        for services in ["False", "True"] {
+            let settings = [("workers", workers), ("services", services)];
+            let server = Server::start(FACTORY_ERROR, &settings);
+            for _ in 0..3 {
+                closed(&mut server.connect());
+            }
+            let summary = server.finish();
+            assert_eq!(counter(&summary, "failed"), 3, "{settings:?} {summary}");
+            for name in ["requests", "rejected", "protocol_errors"] {
+                assert_eq!(counter(&summary, name), 0, "{settings:?} {summary}");
+            }
+        }
     }
 }

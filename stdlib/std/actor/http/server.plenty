@@ -130,6 +130,9 @@ pub class ParallelReport:
     pub requests: u64
     pub rejected: u64
     pub protocol_errors: u64
+    # Connections that ended with an error or a trap, also when the factory
+    # could not make their handler. `Report` has these in `actors`.
+    pub failed: u64
     pub drained: bool
 
 pub protocol Handler[M, E]:
@@ -884,6 +887,7 @@ class AdmissionCounters:
     requests: StageCounter
     rejected: StageCounter
     protocol_errors: StageCounter
+    failed: StageCounter
     draining: StageCounter
     drained: StageCounter
 
@@ -891,7 +895,7 @@ class AdmissionCounters:
         return Report(actors.stats(), actors.counter_value(self.requests).unwrap(), actors.counter_value(self.rejected).unwrap(), actors.counter_value(self.protocol_errors).unwrap())
 
 def admission_counters[S](actors: &mut S) -> Result[AdmissionCounters, AllocError]:
-    Ok(AdmissionCounters(actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?))
+    Ok(AdmissionCounters(actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?))
 
 # A normal continuation respects mailbox order. When reservations fill its
 # ring a parallel home needs an independent wake if all those copies abort.
@@ -969,7 +973,12 @@ class Acceptor[F]:
                     # Refusing never blocks or constructs TLS state.
                     drop(self.socket.accept_now())
                     context.increment(self.counters.rejected)
-            case Mail.Down(child, _, _):
+            case Mail.Down(child, _, exit):
+                match exit:
+                    case std.actor.Exit.Stopped:
+                        pass
+                    case _:
+                        context.increment(self.counters.failed)
                 match &mut self.children:
                     case Some(children):
                         for index in range(len(children)):
