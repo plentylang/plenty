@@ -128,6 +128,18 @@ pub enum Json:
     Array(list[Json])
     Object(list[Member])
 
+    # The value of an object's first member named `key`. Nothing without one,
+    # and for a value that is not an object.
+    pub def get(self, key: &strview) -> Option[&Json]:
+        match self:
+            case Json.Object(members):
+                for index in range(len(members)):
+                    if members[index].key == key:
+                        return Some(&members[index].value)
+                Nothing
+            case _:
+                Nothing
+
 # Members keep their source order.
 pub class Member:
     pub key: str
