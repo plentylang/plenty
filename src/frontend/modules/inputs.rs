@@ -14,19 +14,27 @@
 //! no imports, and is current only while the including package may still
 //! include it.
 use super::{
-    Import, Kind, Loader, ModuleSource, STANDARD_MODULES, Token, included_file, prepare_packages,
+    Import, Kind, Loader, ModuleSource, STANDARD_FILES, STANDARD_MODULES, Token, included_file,
+    prepare_packages,
 };
 use crate::hash::HashMap;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-/// A digest of every standard module's name and text.
+/// A digest of every standard module's name and text, and of the files they
+/// include.
 pub(crate) fn standard_digest() -> &'static [u8; 32] {
     static DIGEST: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     DIGEST.get_or_init(|| {
         let mut hash = Sha256::new();
         for (name, text) in STANDARD_MODULES {
             for part in [name.as_bytes(), text.as_bytes()] {
+                hash.update((part.len() as u64).to_le_bytes());
+                hash.update(part);
+            }
+        }
+        for (name, path, data) in STANDARD_FILES {
+            for part in [name.as_bytes(), path.as_bytes(), data] {
                 hash.update((part.len() as u64).to_le_bytes());
                 hash.update(part);
             }
