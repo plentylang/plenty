@@ -5,7 +5,7 @@
 # nothing of the server it runs in. The stage copies messages between actors,
 # so P holds text as `str` or `list[u8]`, not `Bytes`.
 from std.actor import Address, Context, Timer, TimerError, Undelivered
-from std.time import Duration, instant_at, milliseconds, monotonic_now, nanoseconds, seconds
+from std.time import Duration, Instant, instant_at, milliseconds, monotonic_now, nanoseconds, seconds
 
 pub enum PubSubError:
     Allocation(AllocError)
@@ -25,6 +25,10 @@ pub enum PublishError:
     # The shard has stopped for good, or there is none. Nothing was sent.
     Gone
 
+# A shard forgets a client that it has not heard from for this many checks, and
+# a client can rely on `Client.confirmed` for as long. See Settings.silence.
+const silent_checks: u64 = 4
+
 # Limits shared by the shards and the clients of one stage.
 pub class Settings:
     # Per shard.
@@ -33,9 +37,17 @@ pub class Settings:
     pub topic_bytes: i64
     # Topics one client may hold.
     pub per_client: i64
-    # How often a client asks its shards whether they still know it. A shard
-    # forgets a client that has not asked for four of these.
+    # How often a client asks its shards whether they still know it.
     pub check: Duration
+
+    # How long a shard remembers a client it does not hear from: four checks.
+    # The shard counts from when it receives a check and the client from when
+    # it sent it, which is earlier. So a client that gives up a subscription
+    # not confirmed for this long always does so before its shard forgets it.
+    pub def silence(self) -> Duration:
+        check = self.check.as_nanoseconds()
+        most = u64.MAX // silent_checks
+        nanoseconds((check if check < most else most).wrapping_mul(silent_checks))
 
 pub def settings() -> Settings:
     Settings(16384, 65536, 256, 64, seconds(5u32))
@@ -71,7 +83,8 @@ pub enum Packet[P]:
     Attach(Address, u64, list[Join])
     Detach(Address, u64)
     Leave(Address)
-    Check(Address, u64)
+    # With the session, and when the client sent this.
+    Check(Address, u64, u64)
     Publish(list[u8], P, Option[Except])
     # From the shard with this address, or about the subscription with this
     # ticket.
@@ -80,6 +93,8 @@ pub enum Packet[P]:
     Deliver(u64, P)
     Missed(u64, u64)
     Lost(Address, u64)
+    # The answer to a check that the shard agrees to, with the time from it.
+    Agreed(Address, u64, u64)
 
 # What a client's packet means to the application.
 pub enum Event[P]:
@@ -387,15 +402,13 @@ class Table[A]:
                     break
         self.forget_empty(slot)
 
-    # Removes subscribers last heard from before `time`, and returns how many.
-    pub def remove_silent(self: &mut Table[A], time: u64) -> i64:
-        mut removed = 0
-        for slot in range(len(self._subscribers)):
-            subscriber = &self._subscribers[slot]
-            if len(subscriber.entries) > 0 and subscriber.seen < time:
-                self.remove(slot)
-                removed = removed.wrapping_add(1)
-        removed
+    pub def slots(self) -> i64:
+        len(self._subscribers)
+
+    # Whether this is a subscriber last heard from before `time`.
+    pub def is_silent(self, slot: i64, time: u64) -> bool:
+        subscriber = self.at(slot)
+        len(subscriber.entries) > 0 and subscriber.seen < time
 
     def unlink(self: &mut Table[A], topic: i64, slot: i64, ticket: u64) -> ():
         members = &mut self._topics[topic].members
@@ -593,11 +606,15 @@ pub class Shard[P, W]:
         match &mut self._table:
             case Some(known):
                 if sweep:
-                    check = self._settings.check.as_nanoseconds()
+                    silence = self._settings.silence().as_nanoseconds()
                     time = now()
-                    # Four checks, unless that is before the clock began.
-                    if check < time // 4u64:
-                        drop(known.remove_silent(time.wrapping_sub(check.wrapping_mul(4u64))))
+                    # Unless that is before the clock began.
+                    if silence < time:
+                        for slot in range(known.slots()):
+                            if known.is_silent(slot, time.wrapping_sub(silence)):
+                                # One without room learns it from its own check.
+                                drop(context.send(*known.address(slot), self._wrap(Packet[P].Lost(context.address(), known.session(slot)))))
+                                known.remove(slot)
                     return Ok(True)
                 # A debtor leaves the list by swapping with the last one, so
                 # walking down visits each once.
@@ -659,14 +676,16 @@ def handle[P, W, M, E](known: &mut Table[Address], wrap: &W, packet: Packet[P], 
                     known.remove(slot)
                 case Nothing:
                     pass
-        case Packet.Check(client, session):
-            agrees = match known.touch(client.key(), now()):
-                case Some(slot):
-                    known.session(slot) == session
-                case Nothing:
-                    False
-            if not agrees:
-                drop(context.send(client, wrap(Packet[P].Lost(context.address(), session))))
+        case Packet.Check(client, session, sent):
+            mut answer = Packet[P].Lost(context.address(), session)
+            if Some(slot) = known.touch(client.key(), now()):
+                if known.session(slot) == session:
+                    # Agreeing would hide that messages were missed.
+                    if known.notice(slot).is_some():
+                        return 0u64
+                    answer = Packet[P].Agreed(context.address(), session, sent)
+            # A client that misses this asks again.
+            drop(context.send(client, wrap(answer)))
         case _:
             pass
     0u64
@@ -799,6 +818,8 @@ class Wanted:
     ticket: u64
     shard: i64
     progress: Progress
+    # When its shard was first asked since it was last unknown there, or 0.
+    asked: u64
     # It was active before its shard forgot it.
     interrupted: bool
     # Its shard was not asked at once, or had to be asked again.
@@ -833,6 +854,11 @@ pub class Client[P, W]:
     _shards: list[Address]
     # What each shard called this client, or 0.
     _sessions: list[u64]
+    # When the last question was sent that each shard agreed to in this session,
+    # or 0.
+    _confirmed: list[u64]
+    # Shards that must still be asked whether they know this client.
+    _unasked: list[bool]
     _wanted: list[Wanted]
     # The last ticket given, and the oldest that is still valid. An actor
     # keeps its address when it restarts, so tickets start at the clock and
@@ -842,6 +868,9 @@ pub class Client[P, W]:
     _timer: Option[Timer]
     # The timer retries a send that a full mailbox refused.
     _hurried: bool
+    # Tries refused in a row, and when the next check is due.
+    _refusals: u64
+    _due: u64
     _random: u64
 
     pub def subscriptions(self) -> i64:
@@ -870,6 +899,22 @@ pub class Client[P, W]:
             case Nothing:
                 False
 
+    # The shard that keeps `topic`. What an actor sends to it itself arrives
+    # after what it has published on the topic.
+    pub def shard_for(self, topic: &[u8]) -> Address:
+        self._shards[shard_of(topic, len(self._shards))]
+
+    # When this client sent the last request or check about a current
+    # subscription that its shard agreed to. The shard had the subscription
+    # then or later, so whatever was published before is delivered, was or will
+    # be reported as Missed, or was lost with a failure of the shard after that
+    # time. Nothing until the shard first agrees, and again from when the client
+    # learns that the shard forgot it until the shard agrees anew.
+    pub def confirmed(self, subscription: Subscription) -> Option[Instant]:
+        wanted = &self._wanted[self.position(subscription._ticket)?]
+        time = self._confirmed[wanted.shard]
+        Some(instant_at(time)) if wanted.is_active() and time > 0u64 else Nothing
+
     def position(self, ticket: u64) -> Option[i64]:
         for index, wanted in enumerate(&self._wanted):
             if wanted.ticket == ticket and not wanted.is_leaving():
@@ -895,11 +940,12 @@ pub class Client[P, W]:
         name = list(topic).map_error(PubSubError.Allocation)?
         # The timer comes first: without one nothing would notice a loss.
         if self._timer.is_none():
+            self._due = now().wrapping_add(self.spread(self._settings.check.as_nanoseconds()))
             self.arm(False, context)?
         self._tickets = self._tickets.wrapping_add(1u64)
         made = Subscription(self._tickets)
         shard = shard_of(topic, len(self._shards))
-        self._wanted.append(Wanted(name, made._ticket, shard, Progress.Unsent, False, False)).map_error(PubSubError.Allocation)?
+        self._wanted.append(Wanted(name, made._ticket, shard, Progress.Unsent, 0u64, False, False)).map_error(PubSubError.Allocation)?
         self.flush(context)?
         Ok(made)
 
@@ -939,7 +985,7 @@ pub class Client[P, W]:
                     known = True
             if known:
                 drop(context.send(self._shards[shard], self._wrap(Packet[P].Leave(context.address()))))
-            self._sessions[shard] = 0u64
+            self.renounce(shard)
         self._wanted.clear()
         self._oldest = self._tickets.wrapping_add(1u64)
         self.disarm(context)
@@ -969,14 +1015,24 @@ pub class Client[P, W]:
                     case Some(shard):
                         # An answer about an earlier session says nothing new.
                         if self._sessions[shard] == session:
-                            self._sessions[shard] = 0u64
+                            self.renounce(shard)
                             self.interrupt(shard, u64.MAX)
                             self.flush(context)?
                     case Nothing:
                         pass
+            case Packet.Agreed(sender, session, sent):
+                if Some(shard) = self.shard_at(sender):
+                    if self._sessions[shard] == session and self._confirmed[shard] < sent:
+                        self._confirmed[shard] = sent
             case _:
                 pass
         Ok(Nothing)
+
+    # The shard does not know this client, or no longer needs to.
+    def renounce(self: &mut Client[P, W], shard: i64) -> ():
+        self._sessions[shard] = 0u64
+        self._confirmed[shard] = 0u64
+        self._unasked[shard] = False
 
     def attached[M, E](self: &mut Client[P, W], sender: Address, session: u64, ticket: u64, context: &mut Context[M, E]) -> Result[Option[Event[P]], PubSubError]:
         if ticket < self._oldest:
@@ -985,9 +1041,10 @@ pub class Client[P, W]:
             case Some(shard):
                 if not self.is_wanted(ticket):
                     # It ended while a repeated request was on its way.
-                    self._wanted.append(Wanted(list[u8]().map_error(PubSubError.Allocation)?, ticket, shard, Progress.Leaving, False, False)).map_error(PubSubError.Allocation)?
+                    self._wanted.append(Wanted(list[u8]().map_error(PubSubError.Allocation)?, ticket, shard, Progress.Leaving, 0u64, False, False)).map_error(PubSubError.Allocation)?
                 before = self._sessions[shard]
                 if before != session:
+                    self.renounce(shard)
                     self._sessions[shard] = session
                     if before != 0u64:
                         # The shard forgot this client before it handled this
@@ -1003,6 +1060,9 @@ pub class Client[P, W]:
                     event = Some(Event[P].Missed(Subscription(ticket), 0u64) if wanted.interrupted else Event[P].Subscribed(Subscription(ticket)))
                     wanted.progress = Progress.Active
                     wanted.interrupted = False
+                    # The answer may be to the first of several requests.
+                    if self._confirmed[wanted.shard] < wanted.asked:
+                        self._confirmed[wanted.shard] = wanted.asked
             case Nothing:
                 pass
         self.flush(context)?
@@ -1027,6 +1087,7 @@ pub class Client[P, W]:
             if self._wanted[at].is_active():
                 self._wanted[at].interrupted = True
             self._wanted[at].progress = Progress.Unsent
+            self._wanted[at].asked = 0u64
             self._wanted[at].delayed = True
 
     # Whether `timer` was the client's own, which has tag 0. It keeps the
@@ -1035,7 +1096,10 @@ pub class Client[P, W]:
         if not is_timer(&self._timer, timer):
             return Ok(False)
         self._timer = Nothing
-        if not self._hurried:
+        time = now()
+        # Also while the timer hurries for a shard without room.
+        if time >= self._due:
+            self._due = time.wrapping_add(self.spread(self._settings.check.as_nanoseconds()))
             for wanted in &mut self._wanted:
                 match wanted.progress:
                     case Progress.Sent:
@@ -1046,9 +1110,7 @@ pub class Client[P, W]:
                     case _:
                         pass
             for shard in range(len(self._shards)):
-                if self._sessions[shard] != 0u64:
-                    # One that has no room is asked at the next check.
-                    drop(context.send(self._shards[shard], self._wrap(Packet[P].Check(context.address(), self._sessions[shard]))))
+                self._unasked[shard] = self._sessions[shard] != 0u64
         self._hurried = False
         self.flush(context)?
         Ok(True)
@@ -1058,8 +1120,18 @@ pub class Client[P, W]:
     def flush[M, E](self: &mut Client[P, W], context: &mut Context[M, E]) -> Result[(), PubSubError]:
         mut waiting = False
         for shard in range(len(self._shards)):
+            if self._unasked[shard]:
+                match context.send(self._shards[shard], self._wrap(Packet[P].Check(context.address(), self._sessions[shard], now()))):
+                    case Err(Undelivered.Full(_)):
+                        waiting = True
+                        # A request would find no room either.
+                        continue
+                    case _:
+                        self._unasked[shard] = False
             if not self.tell(shard, context).map_error(PubSubError.Allocation)?:
                 waiting = True
+        if not waiting:
+            self._refusals = 0u64
         for wanted in &mut self._wanted:
             if wanted.is_unsent():
                 wanted.delayed = True
@@ -1101,26 +1173,43 @@ pub class Client[P, W]:
             return Ok(True)
         # `attached` relies on the shard handling them in ticket order.
         joins.sort_by_key(def(join: &Join) -> u64: join._ticket)
+        time = now()
         match context.send(target, self._wrap(Packet[P].Attach(context.address(), self._oldest, joins))):
             case Ok(_):
                 for wanted in &mut self._wanted:
                     if wanted.shard == shard and wanted.is_unsent():
                         wanted.progress = Progress.Sent
+                        if wanted.asked == 0u64:
+                            wanted.asked = time
                 Ok(True)
             case Err(Undelivered.Full(_)):
                 Ok(False)
             case Err(Undelivered.Gone(_)):
                 Ok(True)
 
-    # The delay is between a half and one and a half spans, so that clients
-    # do not all ask a restarted shard at once.
-    def arm[M, E](self: &mut Client[P, W], hurried: bool, context: &mut Context[M, E]) -> Result[(), PubSubError]:
+    # Between a half and one and a half spans, so that clients do not all ask
+    # a restarted shard at once.
+    def spread(self: &mut Client[P, W], span: u64) -> u64:
         self._random = mix(self._random.wrapping_add(11400714819323198485u64))
-        span = 30000000u64 if hurried else self._settings.check.as_nanoseconds()
         extra = unchecked:
             # The divisor is odd.
             self._random % (span | 1u64)
-        delay = (span // 2u64).wrapping_add(extra)
+        (span // 2u64).wrapping_add(extra)
+
+    # The timer runs until the next check, or sooner for a shard without room.
+    # The pause starts at 10 to 30 ms, doubles after every second try and stays
+    # below a second, so that many clients do not add to a full shard's load.
+    def arm[M, E](self: &mut Client[P, W], hurried: bool, context: &mut Context[M, E]) -> Result[(), PubSubError]:
+        time = now()
+        mut delay = self._due.wrapping_sub(time) if self._due > time else 0u64
+        if hurried:
+            # At most 640 ms.
+            span = unchecked:
+                20000000u64 << self._refusals // 2u64
+            pause = self.spread(span)
+            delay = pause if pause < delay else delay
+            if self._refusals < 11u64:
+                self._refusals = self._refusals.wrapping_add(1u64)
         self._timer = Some(context.after(&nanoseconds(delay), 0).map_error(PubSubError.Timer)?)
         self._hurried = hurried
         Ok(())
@@ -1134,8 +1223,10 @@ pub def client[P, W](shards: &[Address], wrap: W, settings: &Settings, seed: u64
         return Err(PubSubError.NoShards)
     mut known = list[Address]().map_error(PubSubError.Allocation)?
     mut sessions = list[u64]().map_error(PubSubError.Allocation)?
+    mut unasked = list[bool]().map_error(PubSubError.Allocation)?
     for shard in shards:
         known.append(*shard).map_error(PubSubError.Allocation)?
         sessions.append(0u64).map_error(PubSubError.Allocation)?
+        unasked.append(False).map_error(PubSubError.Allocation)?
     time = now()
-    Ok(Client[P, W](wrap, copy(settings).map_error(PubSubError.Allocation)?, known, sessions, list[Wanted]().map_error(PubSubError.Allocation)?, time, time.wrapping_add(1u64), Nothing, False, mix(seed ^ time)))
+    Ok(Client[P, W](wrap, copy(settings).map_error(PubSubError.Allocation)?, known, copy(sessions).map_error(PubSubError.Allocation)?, sessions, unasked, list[Wanted]().map_error(PubSubError.Allocation)?, time, time.wrapping_add(1u64), Nothing, False, 0u64, 0u64, mix(seed ^ time)))

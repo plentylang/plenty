@@ -6,7 +6,7 @@ import std.time
 from std.actor import Address, Context, Mail, Stage, stage
 from std.actor.pubsub import Client, Event, Packet, PublishError, PubSubError, Settings, Shard, Subscription
 from std.sync import CancellationToken
-from std.time import Duration, deadline_after, milliseconds, monotonic_now, seconds
+from std.time import Duration, Instant, deadline_after, instant_at, milliseconds, monotonic_now, seconds
 
 const mailbox: i64 = 16
 
@@ -27,6 +27,8 @@ pub enum Order:
     Leave(i64)
     # Occupies a shard for a second.
     Hold
+    # Takes its own place in a shard's mailbox until this time.
+    Crowd(u64)
     # A topic, a number, and the subscription to leave out or -1.
     Say(list[u8], i64, i64)
     Close
@@ -168,6 +170,9 @@ pub enum Node[W]:
                         busy = deadline_after(&monotonic_now(), &seconds(1u32)).unwrap()
                         while not busy.expired(&monotonic_now()):
                             pass
+                    case Mail.Message(Note.Do(Order.Crowd(until))):
+                        if clock() < until:
+                            drop(context.send(context.address(), Note.Do(Order.Crowd(until))))
                     case Mail.Timer(timer):
                         drop(hub.timer(timer, context)?)
                     case _:
@@ -202,6 +207,9 @@ pub enum Node[W]:
 def someone[W](shards: &list[Address], wrapper: &W, chosen: &Settings) -> Person[W]:
     client = std.actor.pubsub.client[Text, W](shards, copy(wrapper).unwrap(), chosen, monotonic_now().saturating_duration_since(&std.time.instant_at(0u64)).as_nanoseconds()).unwrap()
     Person[W](client, list[Subscription]().unwrap(), list[Seen]().unwrap(), list[i64]().unwrap())
+
+def clock() -> u64:
+    monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
 
 def limits() -> Settings:
     mut chosen = std.actor.pubsub.settings()
@@ -269,6 +277,26 @@ class Hall[W]:
                 which < len(found.mine) and found.client.was_delayed(found.mine[which])
             case _:
                 False
+
+    def confirmed(self, person: Address, which: i64) -> Option[Instant]:
+        match self.tree.node(person):
+            case Some(Node.Person(found)):
+                if which < len(found.mine):
+                    return found.client.confirmed(found.mine[which])
+            case _:
+                pass
+        Nothing
+
+    def pass_time(self: &mut Hall[W], count: u32) -> ():
+        until = deadline_after(&monotonic_now(), &milliseconds(count)).unwrap()
+        while not until.expired(&monotonic_now()):
+            self.turn()
+
+    # Leaves no room in a shard's mailbox for this many milliseconds.
+    def crowd(self: &mut Hall[W], shard: i64, count: u64) -> ():
+        until = clock().wrapping_add(count.wrapping_mul(1000000u64))
+        while self.tree.send(self.shards[shard], Note.Do(Order.Crowd(until))).is_ok():
+            pass
 
     # Waits until a person has seen `count` things.
     def expect(self: &mut Hall[W], person: Address, count: i64) -> ():
@@ -513,6 +541,83 @@ def restarted[W](wrapper: W) -> ():
                     pass
         print(label, "gaps", gaps, "joined", joined).unwrap()
 
+def later(time: &Instant, than: &Instant) -> bool:
+    time.saturating_duration_since(than) > milliseconds(0u32)
+
+def confirming[W](wrapper: W) -> ():
+    print("-- what a client knows of a shard without room").unwrap()
+    mut chosen = limits()
+    chosen.check = seconds(1u32)
+    print("silence", chosen.silence() == seconds(4u32)).unwrap()
+    mut place = hall(wrapper, chosen, 2)
+    a = place.person()
+    # One subscription on each shard.
+    mut on = [-1, -1].unwrap()
+    mut made = 0
+    while on[0] < 0 or on[1] < 0:
+        place.tell(a, Order.Join(room(made)))
+        place.expect(a, made.wrapping_add(1))
+        for index in range(2):
+            if on[index] < 0 and place.shard(index)[1] > 0:
+                on[index] = made
+        made = made.wrapping_add(1)
+    print("at once", place.confirmed(a, on[0]).is_some(), place.confirmed(a, on[1]).is_some()).unwrap()
+    start = monotonic_now()
+    place.crowd(0, 3000u64)
+    place.pass_time(200u32)
+    before = place.confirmed(a, on[0]).unwrap()
+    refused = place.tree.stats().full
+    place.pass_time(2600u32)
+    print("without room", not later(&place.confirmed(a, on[0]).unwrap(), &before)).unwrap()
+    print("the other shard", later(&place.confirmed(a, on[1]).unwrap(), &start)).unwrap()
+    tries = place.tree.stats().full.wrapping_sub(refused)
+    print("tries", tries > 2 and tries < 30).unwrap()
+    until = deadline_after(&monotonic_now(), &milliseconds(1500u32)).unwrap()
+    while not later(&place.confirmed(a, on[0]).unwrap(), &before) and not until.expired(&monotonic_now()):
+        place.turn()
+    print("with room again", later(&place.confirmed(a, on[0]).unwrap(), &before)).unwrap()
+    print("lost nothing", place.seen(a) == made).unwrap()
+
+    print("-- what a client knows of a shard that failed").unwrap()
+    trapped = monotonic_now()
+    place.tell(place.shards[0], Order.Trap)
+    place.expect(a, made.wrapping_add(1))
+    print("noticed", later(&place.confirmed(a, on[0]).unwrap(), &trapped)).unwrap()
+    # An answer about the run before it.
+    ahead = clock().wrapping_add(3600000000000u64)
+    drop(place.tree.send(a, (place.wrapper)(Packet[Text].Agreed(place.shards[0], 1u64, ahead))))
+    place.turn()
+    print("a late answer", later(&place.confirmed(a, on[0]).unwrap(), &monotonic_now())).unwrap()
+    before_close = place.seen(a)
+    place.tell(a, Order.Close)
+    place.expect(a, before_close.wrapping_add(1))
+    print("closed", place.confirmed(a, on[0]).is_none()).unwrap()
+
+    print("-- a shard without room for longer than it remembers").unwrap()
+    place = hall(wrapper, limits(), 1)
+    b = place.person()
+    place.tell(b, Order.Join(name(b"x")))
+    place.expect(b, 1)
+    place.crowd(0, 1000u64)
+    mut outlived = False
+    last = deadline_after(&monotonic_now(), &milliseconds(900u32)).unwrap()
+    while place.shard(0)[1] > 0 and not last.expired(&monotonic_now()):
+        place.turn()
+    print("forgotten", place.shard(0)[1]).unwrap()
+    match place.confirmed(b, 0):
+        case Some(time):
+            outlived = monotonic_now().saturating_duration_since(&time) < limits().silence()
+        case Nothing:
+            pass
+    print("the client still relied on it", outlived).unwrap()
+    # It hears of the end before the shard has room for its question.
+    last_told = deadline_after(&monotonic_now(), &milliseconds(500u32)).unwrap()
+    while place.confirmed(b, 0).is_some() and not last_told.expired(&monotonic_now()):
+        place.turn()
+    print("told", place.confirmed(b, 0).is_none()).unwrap()
+    place.expect(b, 2)
+    place.show("b", b, 1)
+
 def returned[W](wrapper: W) -> ():
     print("-- a subscriber that restarts").unwrap()
     mut chosen = limits()
@@ -607,6 +712,7 @@ def main() -> ():
     delivery(wrap)
     crowded(wrap)
     restarted(wrap)
+    confirming(wrap)
     returned(wrap)
     limited(wrap)
     spread(wrap)

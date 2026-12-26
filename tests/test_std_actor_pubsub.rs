@@ -66,6 +66,23 @@ a 0 heard 1
 topics 3 subscriptions 4
 a gaps 4 joined 2
 b gaps 2 joined 2
+-- what a client knows of a shard without room
+silence True
+at once True True
+without room True
+the other shard True
+tries True
+with room again True
+lost nothing True
+-- what a client knows of a shard that failed
+noticed True
+a late answer False
+closed True
+-- a shard without room for longer than it remembers
+forgotten 0
+the client still relied on it False
+told True
+b Seen.Missed(0, 0)
 -- a subscriber that restarts
 some delayed True
 delayed 0
