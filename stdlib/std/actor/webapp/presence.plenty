@@ -444,7 +444,7 @@ pub class Presence:
                     added = 0
             # Entries that are gone wait for the next tick; the second limit
             # bounds them.
-            if topic.live + added > self._limits.entries or topic.bytes - old + size + 2 > self._limits.topic_bytes or (index < 0 and len(topic.entries) >= 2 * self._limits.entries):
+            if topic.live + added > self._limits.entries or topic.bytes - old + size + 2 > self._limits.topic_bytes or (index < 0 and len(topic.entries) // 2 >= self._limits.entries):
                 return refused(item, Refusal.TopicFull)
             if self._bytes - old + size > self._limits.total_bytes:
                 return refused(item, Refusal.ServiceFull)

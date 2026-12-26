@@ -469,6 +469,9 @@ enum Watch:
     Due
     Asked
     Shown
+    # Shown, and the service is to hear that the topic still has clients: one
+    # that restarted then corrects them, even if nobody is left on it.
+    Stale
 
 # One joined topic.
 class Seat:
@@ -1068,7 +1071,7 @@ pub class Config:
     # should exceed four times the topics that a page joins.
     pub max_events: i64
     pub interval: Duration
-    # A socket without a joined topic is closed after this.
+    # A socket without a joined topic is closed after this, at most a day.
     pub idle: Duration
     # Messages that one connection can have waiting.
     pub mailbox: Positive[i64]
@@ -1141,6 +1144,12 @@ pub class Config:
             return False
         if self.server.capacity > 200000 or self.service_timers < 0 or self.service_timers > 1000000:
             return False
+        # A timer cannot run for centuries, and every socket would fail.
+        if self.idle > seconds(86400u32):
+            return False
+        if Some(rules) = &self.presence:
+            if rules.topics < 1 or rules.entries < 1 or rules.topic_bytes < 1 or rules.total_bytes < 1:
+                return False
         if self.channel_heap < 0 or self.channel_heap > max_heap_limit or self.server.pending_output > max_heap_limit:
             return False
         if self.channel_heap > 0:
@@ -1585,6 +1594,11 @@ pub class Connection[H, C, P, W]:
                             return Ok(False)
                         seat.watch = Watch.Asked
                         self._socket._roster.told = True
+                case Watch.Stale:
+                    topic = kept(list(&seat.topic[:]))?
+                    if not told[P](keeper, std.actor.webapp.presence.Request.Keep(topic), context):
+                        return Ok(False)
+                    seat.watch = Watch.Shown
                 case _:
                     pass
             watching = True
@@ -1618,6 +1632,8 @@ pub class Connection[H, C, P, W]:
                 case Watch.Asked:
                     # The request or the answer was lost.
                     seat.watch = Watch.Due
+                case Watch.Shown:
+                    seat.watch = Watch.Stale
                 case _:
                     pass
 

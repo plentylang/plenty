@@ -17,6 +17,9 @@ const CLOSE: u8 = 8;
 /// Every topic is open to everyone.
 const OPEN: &str = "settings.allow_anonymous(\"\").unwrap()";
 
+/// A slow machine may not read in time for the default write timeout.
+const PATIENT: &str = "settings.server.write_timeout = std.time.seconds(120u32)";
+
 type Client = BufReader<TcpStream>;
 
 fn program(settings: &[&str]) -> String {
@@ -623,7 +626,7 @@ fn overwhelm(server: &Server, topic: &str) -> (Client, Client, String) {
 
 #[test]
 fn a_slow_client_loses_its_channel_once_and_no_one_waits_for_it() {
-    let server = start(&[OPEN, "settings.max_events = 100000"]);
+    let server = start(&[OPEN, "settings.max_events = 100000", PATIENT]);
     let (mut slow, mut healthy, frame) = overwhelm(&server, "room:a");
     let failed = r#"["1","1","room:a","phx_error",{"reason":"channel_crash"}]"#;
     assert_eq!(frame, failed);
@@ -638,12 +641,47 @@ fn a_slow_client_loses_its_channel_once_and_no_one_waits_for_it() {
 
 #[test]
 fn a_channel_can_ask_to_be_told_of_losses() {
-    let server = start(&[OPEN, "settings.max_events = 100000"]);
+    let server = start(&[OPEN, "settings.max_events = 100000", PATIENT]);
     let (mut slow, mut healthy, frame) = overwhelm(&server, "room:tolerant");
     assert_eq!(frame, r#"["1",null,"room:tolerant","missed",{}]"#);
     say(&mut healthy, r#"["1","5","room:tolerant","others",1]"#);
     assert_eq!(hear(&mut slow), r#"[null,null,"room:tolerant","shout",1]"#);
     drop((slow, healthy));
+    server.finish();
+}
+
+#[test]
+fn a_client_that_stops_reading_is_closed_after_the_default_write_timeout() {
+    let server = start(&[OPEN, "settings.max_events = 100000"]);
+    let mut stalled = connect(&server);
+    join(&mut stalled, "1", "room:tolerant");
+    say(
+        &mut stalled,
+        r#"["1","2","room:tolerant","track",["ann",{}]]"#,
+    );
+    hear_until(&mut stalled, "phx_reply");
+    let mut healthy = connect(&server);
+    join(&mut healthy, "1", "room:tolerant");
+    say(&mut healthy, r#"["1","2","room:tolerant","watch",0]"#);
+    hear_until(&mut healthy, "\"ann\"");
+    // Presence shows whether the server holds the connection.
+    let text = "x".repeat(60000);
+    let start = std::time::Instant::now();
+    loop {
+        say(
+            &mut healthy,
+            &format!(r#"["1","2","room:tolerant","shout","{text}"]"#),
+        );
+        let frame = hear(&mut healthy);
+        if frame.contains("presence_diff") {
+            assert!(frame.contains(r#""leaves":{"ann""#), "{frame}");
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 60, "it was never closed");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(start.elapsed().as_secs() >= 9);
+    drop((stalled, healthy));
     server.finish();
 }
 
@@ -1761,4 +1799,310 @@ fn an_operator_hears_of_a_disconnect_that_finds_no_room() {
         hear_until(&mut client, "unsent");
     });
     server.finish();
+}
+
+/// Metadata counts upwards while others come and go. A presence_state behind
+/// a newer presence_diff, or a lost diff, would show an older count.
+#[test]
+fn presences_change_in_order_for_everyone_who_joins_meanwhile() {
+    const TRACKERS: usize = 3;
+    const LAST: i64 = 400;
+    let source = program(&[OPEN, "settings.shards = 2", "settings.max_events = 1000000"])
+        .replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let server = Server::start_program(&source);
+    let enter = |client: &mut Client, id: usize| {
+        say(
+            client,
+            &format!(r#"["{id}","{id}","room:a","phx_join",{{}}]"#),
+        );
+        hear_until(client, &format!(r#"["{id}","{id}","room:a","phx_reply""#));
+        say(client, &format!(r#"["{id}","0","room:a","watch",0]"#));
+    };
+    // The count of each tracker that is shown.
+    let counts = |here: &Here| -> BTreeMap<String, i64> {
+        here.metas
+            .iter()
+            .map(|(key, metas)| {
+                assert_eq!(metas.len(), 1, "{key}: {metas:?}");
+                (key.clone(), metas[0]["n"].as_i64().unwrap())
+            })
+            .collect()
+    };
+    let trackers: Vec<_> = (0..TRACKERS).map(|_| connect(&server)).collect();
+    let watchers: Vec<_> = (0..8).map(|_| connect(&server)).collect();
+    std::thread::scope(|scope| {
+        for (own, mut client) in trackers.into_iter().enumerate() {
+            scope.spawn(move || {
+                enter(&mut client, 1);
+                for n in 0..=LAST {
+                    say(
+                        &mut client,
+                        &format!(r#"["1","2","room:a","track",["t{own}",{{"n":{n}}}]]"#),
+                    );
+                    hear_until(&mut client, r#"["1","2","room:a","phx_reply""#);
+                }
+                // Its presence lasts until every watcher is done: the server
+                // closes the socket.
+                while read_frame(&mut client).1 != CLOSE {}
+            });
+        }
+        let watching: Vec<_> = watchers
+            .into_iter()
+            .enumerate()
+            .map(|(own, mut client)| {
+                scope.spawn(move || {
+                    // Half of them stay.
+                    let rounds = if own % 2 == 0 { 1 } else { 30 };
+                    for round in 1..=rounds {
+                        enter(&mut client, round);
+                        let mut here = Here::default();
+                        let mut before = BTreeMap::new();
+                        let mut frames = 0;
+                        loop {
+                            if !here.take(&hear(&mut client)) || !here.synced {
+                                continue;
+                            }
+                            frames += 1;
+                            let now = counts(&here);
+                            for (key, count) in &before {
+                                assert!(now[key] >= *count, "{before:?} then {now:?}");
+                            }
+                            let is_last = now.len() == TRACKERS && now.values().all(|n| *n == LAST);
+                            before = now;
+                            if is_last || (round < rounds && frames == 5) {
+                                break;
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        let results: Vec<_> = watching.into_iter().map(|thread| thread.join()).collect();
+        let summary = server.finish();
+        assert!(results.iter().all(Result::is_ok), "{summary}");
+    });
+}
+
+/// Starts the channel fixture with its own copy of the framework, in which a
+/// presence with the key "crash" traps the presence service, and a message to
+/// `room:crash` the shard.
+fn start_fragile(settings: &[&str], workers: usize) -> Server {
+    let dir = tempfile::tempdir().unwrap();
+    let local = |source: &str| {
+        let mut text = source.replace("std.actor.pubsub", "wa_pubsub");
+        text = text.replace("std.actor.webapp.presence", "wa_presence");
+        // The other modules stay those of std.
+        let mut parts = text.split("std.actor.webapp");
+        let mut made = parts.next().unwrap().to_owned();
+        for part in parts {
+            let name: String = part
+                .chars()
+                .skip(1)
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let is_module = part.starts_with('.')
+                && [
+                    "operator", "origin", "reply", "session", "site", "token", "wire",
+                ]
+                .contains(&name.as_str());
+            made.push_str(if is_module { "std.actor.webapp" } else { "wa" });
+            made.push_str(part);
+        }
+        made
+    };
+    let inject = |source: &str, place: &str, condition: &str| {
+        assert_eq!(source.matches(place).count(), 1, "{place}");
+        let indent = " ".repeat(place.len() - place.trim_start().len());
+        source.replace(
+            place,
+            &format!("{indent}if {condition}:\n{indent}    fatal[()](\"injected\")\n{place}"),
+        )
+    };
+    let presence = inject(
+        include_str!("../stdlib/std/actor/webapp/presence.plenty"),
+        "            size = cost(&item._name, &item._meta)\n",
+        "same(&item.key, b\"crash\") and not item._renewal",
+    );
+    let pubsub = inject(
+        include_str!("../stdlib/std/actor/pubsub.plenty"),
+        "            return fan_out[P, W, M, E](known, wrap, &topic[:], &message, exclude, context)\n",
+        "len(topic) == 10 and std.bytes.starts_with(&topic[:], b\"room:crash\")",
+    )
+    .replacen("from std.actor import", "import std.bytes\nfrom std.actor import", 1);
+    let webapp = include_str!("../stdlib/std/actor/webapp.plenty");
+    // Only std may trap by name.
+    let fatal = "\ndef fatal[T](_why: &strview) -> T:\n    missing: Option[T] = Nothing\n    missing.unwrap()\n";
+    for (name, text) in [
+        ("wa_presence", &*presence),
+        ("wa_pubsub", &*pubsub),
+        ("wa", webapp),
+    ] {
+        let text = local(text).replace("__trap(", "fatal(") + fatal;
+        std::fs::write(dir.path().join(format!("{name}.plenty")), text).unwrap();
+    }
+    let source = local(&program(settings)).replace(
+        "const workers: i64 = 0",
+        &format!("const workers: i64 = {workers}"),
+    );
+    Server::start_in(dir, &source, |executable, stderr| {
+        let mut command = std::process::Command::new(executable);
+        command.stderr(stderr);
+        command
+    })
+}
+
+/// Waits until `times` actors have trapped.
+fn trapped(server: &Server, times: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while server.errors().matches("unwrap").count() < times {
+        assert!(std::time::Instant::now() < deadline, "{}", server.errors());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The presence service restarts, and the only one present on a topic leaves
+/// before it has heard of them again.
+#[test]
+fn a_restarted_presence_service_corrects_a_topic_that_nobody_is_left_on() {
+    for workers in [0, 3] {
+        let server = start_fragile(
+            &[
+                OPEN,
+                "mut rules = std.actor.webapp.presence.limits()",
+                "rules.lease = std.time.seconds(9u32)",
+                "settings.presence = Some(rules)",
+            ],
+            workers,
+        );
+        let mut watcher = connect(&server);
+        join(&mut watcher, "1", "room:a");
+        let mut seen = Here::default();
+        seen.ask(&mut watcher, "1", "watch", "0");
+        let mut ann = connect(&server);
+        join(&mut ann, "1", "room:a");
+        say(&mut ann, r#"["1","2","room:a","track",["ann",{}]]"#);
+        seen.until(&mut watcher, "ann:{}");
+        let mut other = connect(&server);
+        join(&mut other, "1", "room:b");
+        say(&mut other, r#"["1","2","room:b","track",["crash",{}]]"#);
+        trapped(&server, 1);
+        drop(ann);
+        // The service listens for half a lease, then tells what it found.
+        seen.until(&mut watcher, "");
+        drop((watcher, other));
+        server.finish();
+    }
+}
+
+/// A disconnect could have been lost with the shard, so sockets that one can
+/// close connect again. Others only lose their channels.
+#[test]
+fn a_restarted_shard_closes_identified_sockets() {
+    for workers in [0, 3] {
+        let server = start_fragile(&[OPEN], workers);
+        let mut known: Vec<_> = ["/token", "/token/bob"]
+            .iter()
+            .map(|path| connect_as(&server, path))
+            .collect();
+        for client in &mut known {
+            join(client, "1", "room:a");
+        }
+        let mut anonymous = connect(&server);
+        join(&mut anonymous, "1", "room:a");
+        join(&mut anonymous, "2", "room:crash");
+        // The shard has all of them.
+        for client in &mut known {
+            say(client, r#"["1","2","room:a","shout",0]"#);
+            hear_until(client, r#""shout",0"#);
+        }
+        say(&mut anonymous, r#"["2","3","room:crash","shout",0]"#);
+        for client in &mut known {
+            loop {
+                let (_, opcode, _, payload) = read_frame(client);
+                if opcode == CLOSE {
+                    assert_eq!(close_code(&payload), 1013);
+                    break;
+                }
+            }
+        }
+        // phoenix.js joins again after a phx_error.
+        hear_until(&mut anonymous, "phx_error");
+        let mut again = connect_as(&server, "/token");
+        for client in [&mut again, &mut anonymous] {
+            say(client, r#"["5","5","room:a","phx_join",{}]"#);
+            hear_until(client, r#"["5",null,"room:a","welcome""#);
+            say(client, r#"["5","6","room:a","shout",1]"#);
+            hear_until(client, r#""shout",1"#);
+        }
+        // The new shard still closes sockets for a disconnect.
+        page(&server, "/logout");
+        loop {
+            let (_, opcode, _, payload) = read_frame(&mut again);
+            if opcode == CLOSE {
+                assert_eq!(close_code(&payload), 4001);
+                break;
+            }
+        }
+        drop((known, again, anonymous));
+        server.finish();
+    }
+}
+
+#[test]
+fn the_largest_limits_work_and_impossible_ones_are_refused() {
+    const MAX: &str = "9223372036854775807";
+    let rules = |topics, entries, topic_bytes, total| {
+        format!(
+            "settings.presence = Some(std.actor.webapp.presence.Limits({topics}, {entries}, {topic_bytes}, {total}, std.time.nanoseconds(u64.MAX)))"
+        )
+    };
+    let server = start(&[
+        OPEN,
+        &rules(MAX, MAX, MAX, MAX),
+        &format!("settings.max_message = Positive.try_from({MAX}).unwrap()"),
+        &format!("settings.max_body = NonNegative.try_from({MAX}).unwrap()"),
+        "settings.interval = std.time.nanoseconds(u64.MAX)",
+        "settings.idle = std.time.seconds(86400u32)",
+        "settings.max_events = 1000000000",
+        "settings.max_topics = 1000000",
+        "settings.max_subscriptions = 1000000",
+        "settings.max_tasks = 1000000",
+        "settings.max_tracks = 1000",
+        "settings.shard_topics = 1000000",
+        "settings.shard_subscriptions = 1000000",
+    ]);
+    attend(&server);
+    server.finish();
+    let mut lines = Vec::new();
+    for zero in 0..5 {
+        let mut limits = ["1"; 4];
+        if zero < 4 {
+            limits[zero] = "0";
+        }
+        lines.push(format!("probe({}, 86400)", limits.join(", ")));
+    }
+    lines.push("probe(1, 1, 1, 1, 86401)".to_owned());
+    let probe = r#"def probe(topics: i64, entries: i64, topic_bytes: i64, total: i64, idle: i64) -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    mut settings = std.actor.webapp.config(std.actor.webapp.token.keys(secret).unwrap(), "socket").unwrap()
+    settings.presence = Some(std.actor.webapp.presence.Limits(topics, entries, topic_bytes, total, std.time.seconds(0u32)))
+    settings.idle = std.time.seconds(u32(idle))
+    stop = CancellationToken().unwrap()
+    stop.cancel()
+    match std.actor.webapp.serve(listener, Nothing, Chat(std.actor.webapp.token.keys(secret).unwrap()), settings, &stop, Nothing):
+        case Ok(_):
+            print("ok").unwrap()
+        case Err(ServerError.InvalidConfig):
+            print("invalid").unwrap()
+        case Err(_):
+            print("other").unwrap()
+
+def main() -> ():
+"#;
+    let start = FIXTURE.split("def main() -> ():").next().unwrap();
+    let source = format!("{start}{probe}    {}\n", lines.join("\n    "));
+    assert_eq!(
+        support::run_file_stdout(&source),
+        "invalid\ninvalid\ninvalid\ninvalid\nok\ninvalid"
+    );
 }

@@ -47,7 +47,16 @@ impl Server {
         source: &str,
         make: impl FnOnce(&std::path::Path, std::fs::File) -> Command,
     ) -> Self {
-        let (dir, executable) = support::build_file(source);
+        Self::start_in(tempfile::tempdir().unwrap(), source, make)
+    }
+
+    /// `dir` can hold modules that the program imports.
+    pub(super) fn start_in(
+        dir: tempfile::TempDir,
+        source: &str,
+        make: impl FnOnce(&std::path::Path, std::fs::File) -> Command,
+    ) -> Self {
+        let executable = support::compile_file(dir.path(), source);
         let stderr = dir.path().join("stderr");
         let mut child = make(executable.as_ref(), std::fs::File::create(&stderr).unwrap())
             .stdin(Stdio::piped())
