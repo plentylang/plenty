@@ -254,6 +254,8 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
                 | FindIn | FindTable | FindBytes | Count | Matches | MatchesText | Run | Fill
                 | Item | SetItem | ValueItem | CopyWithin | Slice | SliceLiteral | RFindBytes
                 | EmptyLike | PushWithin => true,
+                // The copy is never freed, so every load would lose it again.
+                ToStatic => false,
             }
         }
         // Unbuffered stderr: a call-scoped lock and restored signal mask,

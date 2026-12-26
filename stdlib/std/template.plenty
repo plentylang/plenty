@@ -1761,7 +1761,7 @@ def finish_build(build: Build, bounds: &Limits) -> Result[Compiled, TemplateErro
     exact = allocated(code.slice(0, code.len()))?
     identity = short_digest(&exact)?
     saved = Limits(bounds.max_source, bounds.max_tokens, bounds.max_expression_nodes, bounds.max_templates, bounds.max_context_nodes, bounds.max_context_bytes, bounds.max_depth, bounds.max_steps, bounds.max_output)
-    Ok(Compiled(exact, identity, saved))
+    Ok(Compiled(Code.Own(exact), Code.Own(identity), saved))
 
 # 128 bits of SHA-256. Finding two inputs that share them takes about 2^64
 # hashes, and a second input for a given one about 2^128.
@@ -1860,22 +1860,52 @@ def take_part(code: &[u8], at: &mut i64) -> (i64, i64):
         *at += size
     (index, start)
 
+def same_limits(bounds: &Limits) -> Limits:
+    Limits(bounds.max_source, bounds.max_tokens, bounds.max_expression_nodes, bounds.max_templates, bounds.max_context_nodes, bounds.max_context_bytes, bounds.max_depth, bounds.max_steps, bounds.max_output)
+
+# A template's own buffer, or one that every copy of it shares.
+enum Code:
+    Own(Bytes)
+    Fixed(bytes)
+
+    def view(self) -> &[u8]:
+        match self:
+            case Own(owner):
+                &owner[:]
+            case Fixed(shared):
+                &shared[:]
+
+    def copy(self) -> Result[Code, AllocError]:
+        match self:
+            case Own(owner):
+                Ok(Code.Own(owner.copy()?))
+            case Fixed(shared):
+                Ok(Code.Fixed(*shared))
+
 # A template that renders without its Engine: one byte buffer and its limits,
 # so an actor's state can hold it and a spawn hook can copy it.
 pub class Compiled:
-    _code: Bytes
-    _identity: Bytes
+    _code: Code
+    _identity: Code
     _bounds: Limits
 
     # Bytes held.
     pub def len(self) -> i64:
         unchecked:
-            self._code.len() + self._identity.len()
+            len(self._code.view()) + len(self._identity.view())
 
     pub def copy(self) -> Result[Compiled, TemplateError]:
-        bounds = &self._bounds
-        saved = Limits(bounds.max_source, bounds.max_tokens, bounds.max_expression_nodes, bounds.max_templates, bounds.max_context_nodes, bounds.max_context_bytes, bounds.max_depth, bounds.max_steps, bounds.max_output)
-        Ok(Compiled(allocated(self._code.copy())?, allocated(self._identity.copy())?, saved))
+        Ok(Compiled(allocated(self._code.copy())?, allocated(self._identity.copy())?, same_limits(&self._bounds)))
+
+    # For std only: the same template with its bytes in memory that every actor
+    # can read, so a copy costs its limits and two addresses. That memory is
+    # never freed: a `bytes` value has no owner to say when the last copy has
+    # gone. Call it once for each template a program starts with, never for a
+    # request or a connection.
+    pub def keep_forever(self) -> Result[Compiled, TemplateError]:
+        code = allocated(__bytes_to_static(self._code.view()))?
+        identity = allocated(__bytes_to_static(self._identity.view()))?
+        Ok(Compiled(Code.Fixed(code), Code.Fixed(identity), same_limits(&self._bounds)))
 
     # The same text as Engine.render_html.
     pub def render_html(self, context: &Json) -> Result[str, TemplateError]:
@@ -1896,12 +1926,12 @@ pub class Compiled:
     # keeps it and compares a later render with it. The change from a snapshot
     # of another template, or from `snapshot()`, is the whole tree.
     pub def render_change(self, context: &Json, previous: &Snapshot) -> Result[(Option[Bytes], Snapshot), TemplateError]:
-        if not previous._state.matches(0, &self._identity):
+        if not previous._state.matches(0, self._identity.view()):
             (tree, whole) = self.render_tree(context)?
             return Ok((Some(tree), whole))
         (started, root) = self.start(context, as_tree)?
         mut walk = started
-        walk.old = self._identity.len()
+        walk.old = len(self._identity.view())
         changed = self.change_node(root, &mut walk, &previous._state)?
         (change, next) = finish_walk(walk)?
         Ok((Some(change) if changed else Nothing, next))
@@ -1915,15 +1945,15 @@ pub class Compiled:
         mut state = State(allocated(list[Node]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, 0, allocated(std.bytes.empty())?, True, Nothing)
         drop(flatten(&mut state, "", context, 0, &self._bounds)?)
         mut at = 0
-        count = take_number(&self._code, &mut at)
+        count = take_number(self._code.view(), &mut at)
         mut expressions = allocated(list[Expression]())?
         for _ in range(count):
-            allocated(expressions.append(take_expression(&self._code, &mut at)?))?
-        next = allocated(self._identity.copy() if mode == as_tree else std.bytes.empty())?
+            allocated(expressions.append(take_expression(self._code.view(), &mut at)?))?
+        next = allocated(std.bytes.from_bytes(self._identity.view()) if mode == as_tree else std.bytes.empty())?
         Ok((Walk(state, expressions, mode, next, 0), at))
 
     def node(self, start: i64, walk: &mut Walk) -> Result[(), TemplateError]:
-        parts = layout(&self._code, start)
+        parts = layout(self._code.view(), start)
         if walk.mode == as_html:
             # A tail call cannot pass a value held in this frame.
             self.row(parts, walk)?
@@ -1940,19 +1970,19 @@ pub class Compiled:
         while at < parts.values:
             if at != parts.texts:
                 put(walk, b",", &self._bounds)?
-            size = take_number(&self._code, &mut at)
+            size = take_number(self._code.view(), &mut at)
             start = at
             unchecked:
                 at += size
-            put_json(walk, &self._code[start:at], &self._bounds)?
+            put_json(walk, &self._code.view()[start:at], &self._bounds)?
         put(walk, b"]", &self._bounds)
 
     def html_text(self, at: &mut i64, walk: &mut Walk) -> Result[(), TemplateError]:
-        size = take_number(&self._code, at)
+        size = take_number(self._code.view(), at)
         start = *at
         unchecked:
             *at += size
-        put(walk, &self._code[start:*at], &self._bounds)
+        put(walk, &self._code.view()[start:*at], &self._bounds)
 
     # One node's or list row's values: an array, or as HTML the texts too.
     def row(self, parts: Layout, walk: &mut Walk) -> Result[(), TemplateError]:
@@ -1996,9 +2026,9 @@ pub class Compiled:
     def select(self, at: &mut i64, walk: &mut Walk) -> Result[(i64, i64), TemplateError]:
         mut chosen = 0
         mut node = 0
-        count = take_number(&self._code, at)
+        count = take_number(self._code.view(), at)
         for position in range(count):
-            (index, start) = take_part(&self._code, at)
+            (index, start) = take_part(self._code.view(), at)
             if chosen != 0:
                 continue
             mut taken = index == 0
@@ -2014,19 +2044,19 @@ pub class Compiled:
         Ok((chosen, node))
 
     def loop(self, at: &mut i64, walk: &mut Walk) -> Result[Loop, TemplateError]:
-        count = take_number(&self._code, at)
-        name = take_text(&self._code, at)?
-        (index, body) = take_part(&self._code, at)
+        count = take_number(self._code.view(), at)
+        name = take_text(self._code.view(), at)?
+        (index, body) = take_part(self._code.view(), at)
         mut otherwise = -1
         if count > 1:
-            (_, start) = take_part(&self._code, at)
+            (_, start) = take_part(self._code.view(), at)
             otherwise = start
         expression = unchecked:
             index - 1
         value = evaluate(&walk.expressions[expression], &mut walk.state, &self._bounds)?
         if value.kind != 5:
             return Err(TemplateError.TypeMismatch)
-        Ok(Loop(name, body, layout(&self._code, body), otherwise, value.node, len(walk.state.nodes[value.node].children)))
+        Ok(Loop(name, body, layout(self._code.view(), body), otherwise, value.node, len(walk.state.nodes[value.node].children)))
 
     # Binds the loop's name to one item, until the caller pops it.
     def bind(self, loop: &Loop, item: i64, walk: &mut Walk) -> Result[(), TemplateError]:
@@ -2035,8 +2065,8 @@ pub class Compiled:
 
     # Enters an include's scope: its object, and no loop names of the caller.
     def enter(self, at: &mut i64, walk: &mut Walk) -> Result[(i64, i64, i64), TemplateError]:
-        drop(take_number(&self._code, at))
-        (index, start) = take_part(&self._code, at)
+        drop(take_number(self._code.view(), at))
+        (index, start) = take_part(self._code.view(), at)
         root = walk.state.root
         first = walk.state.binding_start
         if index != 0:
@@ -2050,10 +2080,10 @@ pub class Compiled:
         Ok((start, root, first))
 
     def value(self, at: &mut i64, walk: &mut Walk) -> Result[(), TemplateError]:
-        operation = take_number(&self._code, at)
+        operation = take_number(self._code.view(), at)
         html = walk.mode == as_html
         if operation < op_if:
-            text = self.text(operation, take_number(&self._code, at), walk)?
+            text = self.text(operation, take_number(self._code.view(), at), walk)?
             if html:
                 return put(walk, text.as_bytes(), &self._bounds)
             drop(self.record(&text, walk)?)
@@ -2107,7 +2137,7 @@ pub class Compiled:
     # leave walk.old after the old values.
     def change_node(self, start: i64, walk: &mut Walk, previous: &Bytes) -> Result[bool, TemplateError]:
         mark = walk.state.output.len()
-        parts = layout(&self._code, start)
+        parts = layout(self._code.view(), start)
         put(walk, b"{\"p\":", &self._bounds)?
         if not self.change_row(parts, walk, previous)?:
             walk.state.output.truncate(mark)
@@ -2137,9 +2167,9 @@ pub class Compiled:
         Ok(changed)
 
     def change_value(self, at: &mut i64, walk: &mut Walk, previous: &Bytes) -> Result[bool, TemplateError]:
-        operation = take_number(&self._code, at)
+        operation = take_number(self._code.view(), at)
         if operation < op_if:
-            text = self.text(operation, take_number(&self._code, at), walk)?
+            text = self.text(operation, take_number(self._code.view(), at), walk)?
             start = self.record(&text, walk)?
             old = walk.old
             skip_text(previous, &mut walk.old)
@@ -2227,7 +2257,7 @@ pub class Compiled:
             self.skip_node(start, walk, previous)
 
     def skip_node(self, start: i64, walk: &mut Walk, previous: &Bytes) -> ():
-        parts = layout(&self._code, start)
+        parts = layout(self._code.view(), start)
         mut at = parts.values
         for _ in range(parts.count):
             self.skip_value(&mut at, walk, previous)
@@ -2236,30 +2266,30 @@ pub class Compiled:
     # `start`.
     def skip_branch(self, start: i64, old: i64, walk: &mut Walk, previous: &Bytes) -> ():
         mut at = start
-        count = take_number(&self._code, &mut at)
+        count = take_number(self._code.view(), &mut at)
         for position in range(count):
-            (_, node) = take_part(&self._code, &mut at)
+            (_, node) = take_part(self._code.view(), &mut at)
             number = unchecked:
                 position + 1
             if number == old:
                 self.skip_node(node, walk, previous)
 
     def skip_value(self, at: &mut i64, walk: &mut Walk, previous: &Bytes) -> ():
-        operation = take_number(&self._code, at)
+        operation = take_number(self._code.view(), at)
         if operation < op_if:
-            drop(take_number(&self._code, at))
+            drop(take_number(self._code.view(), at))
             skip_text(previous, &mut walk.old)
             return
         parts = *at
-        count = take_number(&self._code, at)
+        count = take_number(self._code.view(), at)
         if operation == op_for:
-            size = take_number(&self._code, at)
+            size = take_number(self._code.view(), at)
             unchecked:
                 *at += size
         mut first = 0
         mut last = 0
         for position in range(count):
-            (_, node) = take_part(&self._code, at)
+            (_, node) = take_part(self._code.view(), at)
             if position == 0:
                 first = node
             last = node

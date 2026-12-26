@@ -57,12 +57,17 @@ impl Header {
         destroy: unsafe extern "C" fn(*mut Header),
     ) -> Self {
         if _allocator.bulk() {
-            return Self {
-                refs: AtomicU64::new(u64::MAX),
-                destroy: None,
-            };
+            return Self::immortal();
         }
         Self::new(destroy)
+    }
+
+    /// A value no owner releases, as for literals.
+    pub(crate) fn immortal() -> Self {
+        Self {
+            refs: AtomicU64::new(u64::MAX),
+            destroy: None,
+        }
     }
 
     pub fn new(destroy: unsafe extern "C" fn(*mut Header)) -> Self {

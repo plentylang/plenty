@@ -13,6 +13,25 @@ pub(crate) struct Text {
 const _: () = assert!(std::mem::offset_of!(Text, data) == 32);
 const _: () = assert!(std::mem::offset_of!(Text, byte_len) == 16);
 
+/// Fill a fresh block as the compiler lays out a `bytes` literal
+/// (`string_literal_bytes`), with the reference count that is never changed.
+///
+/// # Safety
+/// `text` is an exclusive block of a `Text` followed by `source.len()` bytes.
+pub(crate) unsafe fn write_literal(text: *mut Text, source: &[u8]) {
+    let count = source.len() as u64;
+    // SAFETY: the caller's block holds the header and the bytes after it.
+    unsafe {
+        text.write(Text {
+            header: Header::immortal(),
+            byte_len: count,
+            scalar_len: count,
+            data: [],
+        });
+        ptr::copy_nonoverlapping(source.as_ptr(), text.cast::<u8>().add(32), source.len());
+    }
+}
+
 /// Strings of at most this many UTF-8 bytes live in the value word itself:
 /// the low byte holds `len << 1 | 1` and the next seven bytes hold the data.
 /// Heap and literal Text pointers are 8-aligned, so their low bit is clear.

@@ -49,6 +49,9 @@ pub enum BytesOp {
     /// Compiler-only scan against an immortal, precomputed 256-byte predicate.
     FindTable,
     EmptyLike,
+    /// std-only: copy a view into a `bytes` value that is never freed, so
+    /// actors can share it. Not for values made per request or connection.
+    ToStatic,
 }
 
 impl BytesOp {
@@ -62,6 +65,7 @@ impl BytesOp {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "__bytes_empty_like" => Self::EmptyLike,
+            "__bytes_to_static" => Self::ToStatic,
             "__bytes_new" => Self::New,
             "__bytes_len" => Self::Len,
             "__bytes_capacity" => Self::Capacity,
@@ -143,6 +147,7 @@ impl BytesOp {
             // The run's length. The operand selects ASCII (0) or valid UTF-8 (1).
             Self::Run => return (vec![view(), Ty::U8], Ty::I64),
             Self::EmptyLike => (vec![storage()], storage()),
+            Self::ToStatic => (vec![view()], Ty::ByteStr),
             Self::New => (vec![Ty::I64], storage()),
             // Buffer growth uses the exclusive borrow already held by the caller.
             Self::Reserve => (vec![storage_ref(true), Ty::I64], Ty::Unit),
@@ -191,6 +196,7 @@ impl BytesOp {
         match self {
             Self::EmptyLike => crate::collection_opcodes::BYTES_EMPTY_LIKE,
             Self::FindTable => crate::collection_opcodes::BYTES_FIND_TABLE,
+            Self::ToStatic => crate::collection_opcodes::BYTES_TO_STATIC,
             Self::WriteFloat => 280,
             Self::WriteFloatSpec => 281,
             Self::CopyWithin => 282,

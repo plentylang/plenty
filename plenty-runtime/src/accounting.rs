@@ -118,6 +118,18 @@ pub(crate) fn system_alloc(layout: Layout, allocate: impl FnOnce() -> *mut u8) -
     }
     pointer
 }
+/// Storage meant to live as long as the process: injected failures and
+/// allocation-free regions see it, and the balance at exit leaves it out.
+pub(crate) fn process_alloc(allocate: impl FnOnce() -> *mut u8) -> *mut u8 {
+    if injected_failure() {
+        return std::ptr::null_mut();
+    }
+    let pointer = allocate();
+    if !pointer.is_null() {
+        record_allocation();
+    }
+    pointer
+}
 pub(crate) unsafe fn system_dealloc(pointer: *mut u8, layout: Layout) {
     LIVE.fetch_sub(layout.size(), Relaxed);
     // SAFETY: pointer/layout match an explicit system_alloc call.
