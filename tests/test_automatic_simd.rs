@@ -1,5 +1,5 @@
-//! Filter/count and folds over lists and views, which optimized builds may run
-//! in vector lanes. Every result is compared with an indexed scalar loop.
+//! Filter/count and folds over lists, borrowed or consumed, and views, which
+//! optimized builds may run in vector lanes. Every result is compared with an indexed scalar loop.
 mod support;
 use rstest::rstest;
 use std::process::{Command, Output};
@@ -51,8 +51,10 @@ fn counts_match_scalar_loops(
         source.push_str(&format!(
             "def list_{i}(xs: &list[{ty}]) -> i64:\n    iter(xs).filter(def(x: &{ty}) -> bool: *x {op} 100{ty}).count()\n\
              def view_{i}(xs: &[{ty}]) -> i64:\n    iter(xs).filter(def(x: &{ty}) -> bool: *x {op} 100{ty}).count()\n\
+             def owned_{i}(xs: list[{ty}]) -> i64:\n    iter(xs).filter(def(x: &{ty}) -> bool: *x {op} 100{ty}).count()\n\
+             def owned_captured_{i}(xs: list[{ty}], limit: {ty}) -> i64:\n    iter(xs).filter(def [limit](x: &{ty}) -> bool: *x {op} limit).count()\n\
              def captured_{i}(xs: &[{ty}], limit: {ty}) -> i64:\n    iter(xs).filter(def [limit](x: &{ty}) -> bool: *x {op} limit).count()\n\
-             def check_{i}(xs: &list[{ty}], start: i64) -> ():\n    mut whole = 0\n    mut part = 0\n    for n in range(len(xs)):\n        if xs[n] {op} 100{ty}:\n            whole = whole.wrapping_add(1)\n            if n >= start:\n                part = part.wrapping_add(1)\n    check(list_{i}(xs) == whole, \"list {op}\").unwrap()\n    check(view_{i}(&xs[start:]) == part, \"view {op}\").unwrap()\n    check(captured_{i}(&xs[start:], 100{ty}) == part, \"captured {op}\").unwrap()\n"
+             def check_{i}(xs: &list[{ty}], start: i64) -> ():\n    mut whole = 0\n    mut part = 0\n    for n in range(len(xs)):\n        if xs[n] {op} 100{ty}:\n            whole = whole.wrapping_add(1)\n            if n >= start:\n                part = part.wrapping_add(1)\n    check(list_{i}(xs) == whole, \"list {op}\").unwrap()\n    check(view_{i}(&xs[start:]) == part, \"view {op}\").unwrap()\n    check(captured_{i}(&xs[start:], 100{ty}) == part, \"captured {op}\").unwrap()\n    check(owned_{i}(copy(xs).unwrap()) == whole, \"owned {op}\").unwrap()\n    check(owned_captured_{i}(xs[start:].unwrap(), 100{ty}) == part, \"owned captured {op}\").unwrap()\n"
         ));
         checks.push_str(&format!("            check_{i}(&xs, start)\n"));
     }
@@ -66,7 +68,8 @@ fn range_counts_match_scalar_loops(#[values(false, true)] release: bool) {
         let source = format!(
             "from std.test import check\n{MIN_OF}\
              def scan(xs: &[{ty}]) -> i64:\n    iter(xs).filter(def(x: &{ty}) -> bool: *x >= 20{ty} and *x < 90{ty}).count()\n\
-             def verify(xs: &list[{ty}], start: i64) -> ():\n    mut expected = 0\n    for n in range(start, len(xs)):\n        if xs[n] >= 20{ty} and xs[n] < 90{ty}:\n            expected = expected.wrapping_add(1)\n    check(scan(&xs[start:]) == expected, \"range\").unwrap()\n{}",
+             def owned(xs: list[{ty}]) -> i64:\n    iter(xs).filter(def(x: &{ty}) -> bool: *x >= 20{ty} and *x < 90{ty}).count()\n\
+             def verify(xs: &list[{ty}], start: i64) -> ():\n    mut expected = 0\n    for n in range(start, len(xs)):\n        if xs[n] >= 20{ty} and xs[n] < 90{ty}:\n            expected = expected.wrapping_add(1)\n    check(scan(&xs[start:]) == expected, \"range\").unwrap()\n    check(owned(xs[start:].unwrap()) == expected, \"owned range\").unwrap()\n{}",
             main_over(ty, "            verify(&xs, start)\n")
         );
         passes(&source, release);
@@ -123,33 +126,31 @@ fn folds_match_scalar_loops(
     for (i, (first, step, map)) in folds.iter().enumerate() {
         let step = step.replace('T', ty);
         let map = map.map(|map| map.replace('T', ty));
-        let (stage, item) = match &map {
-            Some(map) => (
-                format!(
-                    ".map(def [k](x: &{ty}) -> {ty}: {})",
-                    map.replace('x', "(*x)")
-                        .replace("wrapping_(*x)", "wrapping_x")
-                ),
-                "x",
-            ),
-            None => (String::new(), "(*x)"),
-        };
-        let param = if map.is_some() {
-            ty.to_string()
-        } else {
-            format!("&{ty}")
-        };
-        let spelled = step
-            .replace("(x)", &format!("({item})"))
-            .replace("x.", &format!("{item}."))
-            .replace("^ x", &format!("^ {item}"))
-            .replace("& x", &format!("& {item}"))
-            .replace("| x", &format!("| {item}"));
-        let value = map.unwrap_or_else(|| "x".into());
-        for (kind, source_ty) in [
-            ("list", format!("&list[{ty}]")),
-            ("view", format!("&[{ty}]")),
+        let value = map.clone().unwrap_or_else(|| "x".into());
+        for (kind, source_ty, element) in [
+            ("list", format!("&list[{ty}]"), format!("&{ty}")),
+            ("view", format!("&[{ty}]"), format!("&{ty}")),
+            ("owned", format!("list[{ty}]"), ty.to_string()),
         ] {
+            let read = if kind == "owned" { "x" } else { "(*x)" };
+            let (stage, item) = match &map {
+                Some(map) => (
+                    format!(
+                        ".map(def [k](x: {element}) -> {ty}: {})",
+                        map.replace('x', read)
+                            .replace(&format!("wrapping_{read}"), "wrapping_x")
+                    ),
+                    "x",
+                ),
+                None => (String::new(), read),
+            };
+            let param = if map.is_some() { ty } else { &element };
+            let spelled = step
+                .replace("(x)", &format!("({item})"))
+                .replace("x.", &format!("{item}."))
+                .replace("^ x", &format!("^ {item}"))
+                .replace("& x", &format!("& {item}"))
+                .replace("| x", &format!("| {item}"));
             source.push_str(&format!(
                 "def {kind}_{i}(xs: {source_ty}, k: {ty}) -> {ty}:\n    iter(xs){stage}.fold({first}{ty}, def(acc: {ty}, x: {param}) -> {ty}: {spelled})\n"
             ));
@@ -159,7 +160,7 @@ fn folds_match_scalar_loops(
             step.replace("(x)", "(y)").replace("x.", "y.").replace("^ x", "^ y").replace("& x", "& y").replace("| x", "| y")
         ));
         source.push_str(&format!(
-            "def check_{i}(xs: &list[{ty}], start: i64) -> ():\n    check(list_{i}(xs, 9{ty}) == expected_{i}(xs, 0, 9{ty}), \"list fold {i}\").unwrap()\n    check(view_{i}(&xs[start:], 9{ty}) == expected_{i}(xs, start, 9{ty}), \"view fold {i}\").unwrap()\n"
+            "def check_{i}(xs: &list[{ty}], start: i64) -> ():\n    check(list_{i}(xs, 9{ty}) == expected_{i}(xs, 0, 9{ty}), \"list fold {i}\").unwrap()\n    check(view_{i}(&xs[start:], 9{ty}) == expected_{i}(xs, start, 9{ty}), \"view fold {i}\").unwrap()\n    check(owned_{i}(xs[start:].unwrap(), 9{ty}) == expected_{i}(xs, start, 9{ty}), \"owned fold {i}\").unwrap()\n"
         ));
         checks.push_str(&format!("            check_{i}(&xs, start)\n"));
     }
@@ -187,6 +188,16 @@ def previous(xs: &list[u32]) -> (u32, u32):
         total = total.wrapping_add(before)
         before = *x
     (total, before)
+def consumed(xs: list[u32]) -> (u32, u32, u32):
+    mut total = 1u32
+    mut last = 0u32
+    mut tripled = 0u32
+    for mut x in xs:
+        last = x
+        x = x.wrapping_mul(3u32)
+        tripled = x
+        total = total.wrapping_add(x)
+    (total, last, tripled)
 def main() -> ():
     mut xs = list[u32]().unwrap()
     mut total = 1u32
@@ -199,6 +210,7 @@ def main() -> ():
         lagged = lagged.wrapping_add(before)
         before = x
         check(scan(&xs) == (total, x, x.wrapping_mul(3u32)), "last values").unwrap()
+        check(consumed(copy(&xs).unwrap()) == (total, x, x.wrapping_mul(3u32)), "consumed last values").unwrap()
         check(previous(&xs) == (lagged, x), "carried value").unwrap()
     print("ok").unwrap()
 "#,
@@ -239,6 +251,93 @@ def main() -> ():
     assert_eq!(String::from_utf8_lossy(&out.stdout), printed);
 }
 
+/// A consumed list is freed once however its loop ends; the allocation-checks
+/// runtime checks the balance at exit under `--all-features`.
+#[rstest]
+fn consumed_lists_end_like_scalar_loops(#[values(false, true)] release: bool) {
+    passes(
+        r#"from std.test import check
+def make(n: i64) -> list[i32]:
+    [i32.wrapping_from(k) for k in range(n)].unwrap()
+class Holder:
+    rows: list[i32]
+    label: str
+def temporary(n: i64) -> i32:
+    mut total = 0i32
+    for x in make(n):
+        total = total.wrapping_add(x)
+    total
+def field(holder: Holder) -> i32:
+    mut total = 0i32
+    for x in holder.rows:
+        total = total.wrapping_add(x)
+    total
+def nested(n: i64) -> i32:
+    mut total = 0i32
+    for _ in range(3):
+        for x in make(n):
+            total = total.wrapping_add(x)
+    total
+def breaks(xs: list[i32], stop: i32) -> i32:
+    mut total = 0i32
+    for x in xs:
+        if x == stop:
+            break
+        total = total.wrapping_add(x)
+    total
+def returns(xs: list[i32], stop: i32) -> i32:
+    mut total = 0i32
+    for x in xs:
+        if x == stop:
+            return total
+        total = total.wrapping_add(x)
+    -1i32
+def checked_sum(xs: list[i32]) -> Result[i32, OverflowError[i32]]:
+    mut total = 0i32
+    for x in xs:
+        total += x
+    Ok(total)
+def main() -> ():
+    for n in range(70):
+        mut sum = 0i32
+        for k in range(n):
+            sum = sum.wrapping_add(i32(k))
+        check(temporary(n) == sum, "temporary").unwrap()
+        check(field(Holder(make(n), f"{n}".unwrap())) == sum, "field").unwrap()
+        check(nested(n) == sum.wrapping_mul(3i32), "nested").unwrap()
+        check(checked_sum(make(n)).unwrap() == sum, "checked").unwrap()
+        mut before = 0i32
+        for k in range(n):
+            check(breaks(make(n), i32(k)) == before, "break").unwrap()
+            check(returns(make(n), i32(k)) == before, "return").unwrap()
+            before = before.wrapping_add(i32(k))
+        check(breaks(make(n), -1i32) == sum, "no break").unwrap()
+        check(returns(make(n), -1i32) == -1i32, "no return").unwrap()
+        drop(iter(make(n)).filter(def(x: &i32) -> bool: *x > 2i32))
+    check(checked_sum([2147483647i32, 1i32, -1i32].unwrap()).is_err(), "an intermediate overflow is reported").unwrap()
+    print("ok").unwrap()
+"#,
+        release,
+    );
+}
+
+#[rstest]
+fn a_trap_in_a_consuming_loop_keeps_earlier_effects(#[values(false, true)] release: bool) {
+    let out = run_mode(
+        r#"def main() -> ():
+    mut total = 0i32
+    for x in [1i32, 2i32, 0i32, 4i32, 5i32, 6i32].unwrap():
+        print(x).unwrap()
+        unchecked:
+            total = total.wrapping_add(12i32 // x)
+    print(total).unwrap()
+"#,
+        release,
+    );
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"1\n2\n0\n");
+}
+
 /// The reference promises which loops use lanes, which results cannot show.
 #[test]
 fn documented_loops_use_vector_loads() {
@@ -259,6 +358,29 @@ def lanes_loop(xs: &list[u8]) -> u8:
     for x in xs:
         total = total.wrapping_add(*x)
     total
+def lanes_owned_count(xs: list[i32], low: i32) -> i64:
+    iter(xs).filter(def [low](x: &i32) -> bool: *x >= low).count()
+def lanes_owned_named(xs: list[i32]) -> i64:
+    iter(xs).filter(big).count()
+def lanes_owned_map(xs: list[u32], k: u32) -> u32:
+    iter(xs).map(def [k](x: u32) -> u32: x.wrapping_mul(k)).fold(1u32, def(a: u32, x: u32) -> u32: a ^ x)
+def lanes_owned_loop(xs: list[u8]) -> u8:
+    mut total = 0u8
+    for x in xs:
+        total = total.wrapping_add(x)
+    total
+def lanes_owned_slice(xs: &list[i64]) -> i64:
+    mut total = 0
+    for x in xs[1:].unwrap():
+        total = total ^ x
+    total
+def scalar_owned_break(xs: list[i32]) -> i32:
+    mut total = 0i32
+    for x in xs:
+        if x == 7i32:
+            break
+        total = total.wrapping_add(x)
+    total
 def scalar_checked(xs: &[u32]) -> Result[u32, OverflowError[u32]]:
     mut total = 0u32
     for x in xs:
@@ -276,6 +398,7 @@ def main() -> ():
     e = [1u32, 2u32].unwrap()
     f = [1.0, 2.0].unwrap()
     print(lanes_named(&a), lanes_closure(&b[:]), lanes_range(&c[:], 1i16, 2i16), lanes_fold(&d[:]), lanes_map(&e, 3u32), lanes_loop(&b)).unwrap()
+    print(lanes_owned_count(copy(&a).unwrap(), 2i32), lanes_owned_named(copy(&a).unwrap()), lanes_owned_map(copy(&e).unwrap(), 3u32), lanes_owned_loop(copy(&b).unwrap()), lanes_owned_slice(&d), scalar_owned_break(copy(&a).unwrap())).unwrap()
     print(scalar_checked(&e[:]).unwrap(), scalar_float(&f[:]), scalar_ordered(&e[:])).unwrap()
 "#;
     let dir = tempfile::tempdir().unwrap();
@@ -305,5 +428,5 @@ def main() -> ():
             seen += 1;
         }
     }
-    assert_eq!(seen, 9, "{dump}");
+    assert_eq!(seen, 15, "{dump}");
 }

@@ -239,6 +239,9 @@ struct Header<'a> {
     index: u8,
     length: u8,
     item: u8,
+    /// `item` holds the element itself, as in a consumed list, not a
+    /// reference to its row.
+    loaded: bool,
     ty: Ty,
     /// The body after the element read.
     rest: Vec<&'a Op>,
@@ -276,25 +279,22 @@ impl Lowerer<'_, '_> {
             return None;
         };
         let body = operations(body);
-        let (source, position, ty, item, rest) = match body.as_slice() {
+        let (source, position, ty, rest) = match body.as_slice() {
             [
                 Op::LoadLocal(address),
                 Op::LoadLocal(position),
                 Op::Collection(CollectionOp::Clist(ClistOp::Load(ty))),
-                Op::StoreLocal(item),
                 rest @ ..,
-            ] => (Source::Column(*address), position, ty.clone(), item, rest),
+            ] => (Source::Column(*address), position, ty.clone(), rest),
             [
                 Op::LoadLocal(view),
                 Op::LoadLocal(position),
                 Op::Collection(CollectionOp::ViewItem(ty @ Ty::View(element, _), false)),
-                Op::StoreLocal(item),
                 rest @ ..,
             ] if self.locals[*view as usize].1 == *ty => (
                 Source::View(*view),
                 position,
                 (**element).clone(),
-                item,
                 rest,
             ),
             [
@@ -302,7 +302,6 @@ impl Lowerer<'_, '_> {
                 Op::LoadLocal(bytes),
                 Op::LoadLocal(position),
                 Op::Collection(CollectionOp::ListRowRef(Ty::List(element), false)),
-                Op::StoreLocal(item),
                 rest @ ..,
             ]// Lanes need elements packed to the scalar's own size.
                 if metadata::list_row_bytes(element)
@@ -310,9 +309,19 @@ impl Lowerer<'_, '_> {
                 Source::Rows(*rows, *bytes),
                 position,
                 (**element).clone(),
-                item,
                 rest,
             ),
+            _ => return None,
+        };
+        // A consumed list copies each scalar out of its row.
+        let (loaded, item, rest) = match (source, rest) {
+            (Source::Column(_), [Op::StoreLocal(item), rest @ ..]) => (true, item, rest),
+            (Source::Rows(..), [Op::ReadRef(read), Op::StoreLocal(item), rest @ ..])
+                if *read == ty =>
+            {
+                (true, item, rest)
+            }
+            (_, [Op::StoreLocal(item), rest @ ..]) => (false, item, rest),
             _ => return None,
         };
         let header = Header {
@@ -320,6 +329,7 @@ impl Lowerer<'_, '_> {
             index: *index,
             length: *length,
             item: *item,
+            loaded,
             ty,
             rest: rest.to_vec(),
         };
@@ -340,9 +350,8 @@ impl Lowerer<'_, '_> {
             .iter()
             .any(|&slot| self.locals[slot as usize].1 != Ty::I64)
             || slots.iter().any(|&slot| {
-                // A column's item is a scalar whose address the predicate takes.
-                !(slot == *item && matches!(source, Source::Column(_)))
-                    && self.local_address(slot).is_some()
+                // The predicate takes a loaded item's address.
+                !(slot == *item && loaded) && self.local_address(slot).is_some()
             })
         {
             return None;
@@ -373,20 +382,17 @@ impl Lowerer<'_, '_> {
             environment,
             predicate,
         };
-        // Columns hand the predicate a borrow of the loaded scalar; lists and
-        // views pass on the reference they iterate with.
+        // A loaded item is lent to the predicate; otherwise the predicate gets
+        // the reference the loop iterates with.
         let reference = Ty::Ref(Ty::arc(ty.clone()), false);
-        let argument = |ops: &[&Op]| match (header.source, ops) {
-            (Source::Column(_), [Op::BorrowLocal(slot, false)]) => *slot == header.item,
-            (Source::View(_) | Source::Rows(..), [Op::LoadLocal(slot), Op::Reborrow(to)]) => {
+        let argument = |ops: &[&Op]| match (header.loaded, ops) {
+            (true, [Op::BorrowLocal(slot, false)]) => *slot == header.item,
+            (false, [Op::LoadLocal(slot), Op::Reborrow(to)]) => {
                 *slot == header.item && *to == reference
             }
             _ => false,
         };
-        let width = match header.source {
-            Source::Column(_) => 1,
-            _ => 2,
-        };
+        let width = if header.loaded { 1 } else { 2 };
         // A closure literal spliced into the pipeline binds its `&T` parameter
         // to the item and reads immutable scalar captures as plain locals.
         let (passed, applied) = call.split_at_checked(width)?;
@@ -782,8 +788,13 @@ impl Lowerer<'_, '_> {
         if !step(advance, header.index) {
             return None;
         }
+        let item = if header.loaded {
+            Known::Number(Arc::new(Term::Item))
+        } else {
+            Known::Element
+        };
         let mut stack: Vec<Known> = Vec::new();
-        let mut written: Vec<(u8, Known)> = vec![(header.item, Known::Element)];
+        let mut written: Vec<(u8, Known)> = vec![(header.item, item)];
         let mut carried: Vec<u8> = Vec::new();
         for op in ops {
             match op {
