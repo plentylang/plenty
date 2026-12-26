@@ -178,7 +178,7 @@ After an error, end the handler with it so that the shard restarts.
 A client holds one actor's subscriptions, up to `per_client`. Give an actor one
 client at a time: a new one, for example after a restart, ends the
 subscriptions of the client before it as soon as it subscribes on the same
-shard. Otherwise they end after four checks.
+shard. Otherwise they end after [`silence()`](#limits).
 
 | Method | Contract |
 |---|---|
@@ -191,11 +191,14 @@ shard. Otherwise they end after four checks.
 | `close(context)` | Ends every subscription. Call it when the connection ends |
 | `topic(subscription)` | `Option[&list[u8]]`: the name of a current subscription |
 | `subscriptions()` | `i64`: how many are current |
+| `shard_for(topic)` | `Address`: the shard that keeps the topic. What an actor sends to it arrives after what it published on the topic |
+| `confirmed(subscription)` | `Option[Instant]`: see [Knowing that nothing was missed](#knowing-that-nothing-was-missed) |
 
 Pass every packet to `receive` and every timer to `timer`. A client that does
 not see its timers loses its subscriptions.
 
-A subscription made while its shard has no room is kept and sent again shortly.
+A subscription made while its shard has no room is kept and sent again after 10
+to 30 ms. While the shard stays full, the pause grows to at most a second.
 `unsubscribe` likewise: until the shard has been told, the ended subscription
 counts towards `per_client`.
 
@@ -222,15 +225,33 @@ message loads its state again at that point.
 |---|---|
 | The subscriber's mailbox was full, or its heap had no room for the copy | The number lost |
 | The shard restarted | 0 |
-| The shard had not heard from the client for four `check` intervals, for example because its handler ran that long | 0 |
+| The shard had not heard from the client for `silence()`, for example because its handler ran that long | 0 |
 
 A client asks each of its shards at irregular intervals, `check` on average,
-whether it is still known. A shard that restarted answers that it is not, and
-the client subscribes again. Recovery after a restart therefore takes up to one
+whether it is still known. Each check costs two messages, the question and the
+answer. A shard that restarted answers that it does not know the client, and the
+client subscribes again. Recovery after a restart therefore takes up to one
 and a half `check` intervals, and clients do not all return at once. Publications
 during that time are lost, and `Missed(subscription, 0)` replaces `Subscribed`.
 
 A larger `check` costs less traffic and recovers later.
+
+## Knowing that nothing was missed
+
+`Missed` reports a restarted shard only when the client learns of it. An actor
+that must not go on without its messages, such as one that waits to be told that
+a login has ended, can look at `confirmed(subscription)`. It is the time at which
+the client sent the last request or check that the shard agreed to.
+
+- What was published before that time was delivered, will be delivered, is
+  reported as `Missed`, or was lost with the shard after that time.
+- It is `Nothing` until the shard first agrees, and from when the client learns
+  that the shard forgot it until the shard agrees again.
+- A shard that owes the client a `Missed` does not agree until it has sent it.
+
+End the actor's work when `confirmed` is older than `Settings.silence()`. A
+running shard forgets a client only later than that. A shard that restarts
+forgets its clients at once.
 
 ## Limits
 
@@ -241,6 +262,9 @@ A larger `check` costs less traffic and recovers later.
 | `topic_bytes` | 256 | Longest topic name; names have at least 1 byte |
 | `per_client` | 64 | Subscriptions of one client |
 | `check` | 5 s | How often a client checks its shards |
+
+`Settings.silence()` is four times `check`: how long a shard remembers a client
+that it does not hear from.
 
 - One shard serves at most 1,024 subscribing actors. A process cannot have more
   actor heaps than that.
