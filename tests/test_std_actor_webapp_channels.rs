@@ -1774,8 +1774,13 @@ fn a_socket_whose_identity_finds_no_room_is_closed() {
 
 /// Runs `act` while the only shard's mailbox is full most of the time.
 fn crowded(act: impl FnOnce(&Server)) {
-    let source = program(&[OPEN, "settings.shards = 1", "settings.max_events = 1000000"])
-        .replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let source = program(&[
+        OPEN,
+        "settings.shards = 1",
+        "settings.max_events = 1000000",
+        LONG_LEASE,
+    ])
+    .replace("const workers: i64 = 0", "const workers: i64 = 3");
     let server = Server::start_program(&source);
     let stop = std::sync::atomic::AtomicBool::new(false);
     let fillers: Vec<_> = (0..40)
@@ -2444,4 +2449,111 @@ fn everybody_agrees_on_who_is_present_after_the_service_restarts() {
     );
     mingle(&server, "room:a", 5, Trouble::Crash);
     server.finish();
+}
+
+/// phoenix.js joins again a second after phx_error. This client does so at
+/// once: it is told of a loss only after it has read what waited for it, so
+/// that its own reading speed limits how often it starts again.
+#[test]
+fn a_client_that_is_always_too_slow_does_not_start_again_quickly() {
+    let server = start(&[OPEN, "settings.max_events = 100000", PATIENT]);
+    let mut slow = connect(&server);
+    join(&mut slow, "1", "room:a");
+    let mut healthy = connect(&server);
+    join(&mut healthy, "1", "room:a");
+    let joins = std::sync::atomic::AtomicUsize::new(1);
+    const ENOUGH: usize = 4;
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            // Bytes that it read since it joined.
+            let (mut read, mut least) = (0, usize::MAX);
+            while joins.load(std::sync::atomic::Ordering::Relaxed) < ENOUGH {
+                let frame = hear(&mut slow);
+                if frame.contains("phx_error") {
+                    least = least.min(read);
+                    read = 0;
+                    let next = joins.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    join(&mut slow, &next.to_string(), "room:a");
+                }
+                read += frame.len();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            least
+        });
+        let text = "x".repeat(60000);
+        let start = std::time::Instant::now();
+        let mut longest = std::time::Duration::ZERO;
+        while joins.load(std::sync::atomic::Ordering::Relaxed) < ENOUGH {
+            assert!(start.elapsed() < 2 * HALF_MINUTE, "it is not slow");
+            let sent = std::time::Instant::now();
+            say(
+                &mut healthy,
+                &format!(r#"["1","2","room:a","shout","{text}"]"#),
+            );
+            assert!(hear(&mut healthy).contains("shout"));
+            longest = longest.max(sent.elapsed());
+        }
+        let least = reader.join().unwrap();
+        // Half of what may wait in the server.
+        assert!(least > 131072, "only {least} bytes");
+        assert!(
+            longest.as_secs() < 2,
+            "the healthy client waited {longest:?}"
+        );
+    });
+    drop((slow, healthy));
+    server.finish();
+}
+
+#[test]
+fn a_presence_watcher_that_falls_behind_catches_up() {
+    let server = start(&[OPEN, "settings.max_events = 100000", PATIENT]);
+    let text = "x".repeat(60000);
+    for topic in ["room:tolerant", "room:a"] {
+        let mut slow = Visitor::new(&server, topic);
+        let mut busy = Visitor::new(&server, topic);
+        for n in 0..400 {
+            busy.send("2", "track", &format!(r#"["k1",{{"n":{n}}}]"#));
+            let change = if n % 2 == 0 { "track" } else { "untrack" };
+            let payload = if n % 2 == 0 {
+                r#"["k2",{"n":0}]"#
+            } else {
+                r#""k2""#
+            };
+            busy.send("3", change, payload);
+            busy.send("4", "shout", &format!("\"{n}-{text}\""));
+            let start = format!(r#"[null,null,"{topic}","shout","{n}-"#);
+            loop {
+                let frame = hear(&mut busy.client);
+                if frame.starts_with(&start) {
+                    break;
+                }
+                busy.here.take(&frame);
+            }
+        }
+        busy.agree(r#"k1:{"n":399}"#);
+        loop {
+            let frame = hear(&mut slow.client);
+            if frame.contains(r#""missed""#) {
+                break;
+            }
+            if frame.contains("phx_error") {
+                slow.enter();
+                break;
+            }
+            assert!(!frame.contains(r#""shout","399-"#), "it lost nothing");
+            slow.here.take(&frame);
+        }
+        slow.agree(r#"k1:{"n":399}"#);
+    }
+    server.finish();
+}
+
+/// The presence service finds no room for some of its broadcasts then, and
+/// nobody else knows of these losses.
+#[test]
+fn everybody_agrees_on_who_is_present_while_a_shard_is_overloaded() {
+    crowded(|server| {
+        mingle(server, "room:tolerant", 10, Trouble::None);
+    });
 }
