@@ -310,7 +310,7 @@ follow-up, and all candidates require scope and acceptance checks.
 | B79 | Markdown | GFM tables, strikethrough/task lists and parser throughput beyond the recorded ~1 MB/s. |
 | B82 | Graphs | Weak components, Prim/Floyd–Warshall, flow/matching, compaction, non-`f64` weights and `()` type arguments. |
 | B100 | [Bigint arithmetic and radix conversion performance](backlog/bigint-performance.md) | Deferred after issue #987. Revisit decimal rendering or unequal multiplication below 256 limbs when a workload warrants it. |
-| B102 | Live pages | An asynchronous first mount, so that the first HTML of a [live page](design/stdlib/actor-webapp-live.md#mounting) can contain data held by another actor. |
+| B102 | Live web applications | An asynchronous first mount, so that the first HTML of a [live page](design/stdlib/actor-webapp-live.md#mounting) can contain data held by another actor. Let an ordinary [`Application`](design/stdlib/actor-webapp.md#serving) page wait for a service's answer: a "later" reply that the site handler holds, a message to a service that carries the connection's address, and a second callback; only a `Host` can wait today. Clustering, uploads in live pages, nested live components, code reload and a generator need a workload first. Channel timers are B85. [Design](proposals/actor-webapp.md); [delivered subset](completed-work/libraries.md#live-web-applications). |
 
 ## Reconciled completed work
 

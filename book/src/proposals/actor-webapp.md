@@ -2,21 +2,24 @@
 
 Many browsers connected to actors, topics that broadcast to them, presence,
 and server-rendered pages that update in place. The model is
-[Phoenix](https://www.phoenixframework.org/). This page fixes the interfaces
-between the parts; each part's reference page is authoritative once it lands.
+[Phoenix](https://www.phoenixframework.org/). This version is
+[delivered](../completed-work/libraries.md#live-web-applications); the
+reference pages are authoritative, and this page records why the parts are
+shaped as they are.
 
 ## Modules
 
 | Module | Contents |
 |---|---|
-| `std.actor.http.server` | Application services beside the connections |
-| `std.actor.pubsub` | Topics on one stage; no HTTP dependency |
-| `std.actor.webapp` | Configuration, routes, channels, serving |
-| `std.actor.webapp.wire` | Channel message encoding, without I/O |
-| `std.actor.webapp.token` | Signed, expiring tokens |
-| `std.actor.webapp.presence` | Who is on each topic |
-| `std.actor.webapp.live` | Live pages |
-| `std.template` | Segmented rendering and differences |
+| [`std.actor.http.server`](../design/stdlib/actor-http-services.md) | Application services beside the connections |
+| [`std.actor.pubsub`](../design/stdlib/actor-pubsub.md) | Topics on one stage; no HTTP dependency |
+| [`std.actor.webapp`](../design/stdlib/actor-webapp.md) | Configuration, channels, services, serving |
+| [`std.actor.webapp.wire`](../design/stdlib/actor-webapp-wire.md) | Channel message encoding, without I/O |
+| [`std.actor.webapp.token`](../design/stdlib/actor-webapp-token.md), [`session`](../design/stdlib/actor-webapp-session.md), [`origin`](../design/stdlib/actor-webapp-origin.md) | Who a client is, and which pages may connect |
+| [`std.actor.webapp.presence`](../design/stdlib/actor-webapp-presence.md) | Who is on each topic |
+| [`std.actor.webapp.site`](../design/stdlib/actor-webapp-site.md), [`page`](../design/stdlib/actor-webapp-page.md), [`reply`](../design/stdlib/actor-webapp-reply.md), [`assets`](../design/stdlib/actor-webapp-assets.md) | Ordinary requests, page shells and scripts |
+| [`std.actor.webapp.live`](../design/stdlib/actor-webapp-live.md) | Live pages |
+| [`std.template`](../design/stdlib/template-segments.md) | Segmented rendering and differences |
 
 PubSub and segmented templates are useful alone, so they sit outside
 `webapp`. Dependencies point from `webapp` to them, never back.
@@ -27,93 +30,46 @@ PubSub and segmented templates are useful alone, so they sit outside
   connections. A channel is therefore state inside its connection's actor,
   not an actor of its own. An error returned by a channel ends that channel;
   a trap ends the socket, and the client reconnects and rejoins.
-- A node cannot hold `str`, so application state that outlives a callback
-  keeps text in `Bytes`. Callbacks still receive ordinary `str` and `Json`.
+- A message between actors cannot hold `str` or `Bytes`, so text travels as
+  `list[u8]`.
 - A stage has one message type, copied per receiver. Mailboxes are bounded.
 - A restarted actor keeps its address and loses its state.
 
-## Services
+## Decisions
 
-A program starts a fixed number of services when the server starts. Each is a
-supervised child of the acceptor, restarted in place, so its address stays
-valid. Every service and connection factory receives the list of service
-addresses. Connections are admitted after all services have started. If a
-service exceeds its restart limit, serving ends with an error. During a drain,
-services outlive the connections. Services work on serial and parallel
-servers, with and without TLS and a blocking pool.
-
-## PubSub
-
-Topics are divided by hash among a fixed number of shard services. The
-stage's message type is `Packet[P]`, where `P` is the application payload:
-subscription commands, publications, deliveries, and direct messages.
-
-- Order is promised per publisher and topic only. Delivery is at most once.
-- A publisher never waits. A full subscriber misses the message; the drop is
-  counted, and the subscriber learns that it missed messages.
-- A subscriber that has gone is removed at the next delivery.
-- Fan-out runs in bounded slices, so a large topic cannot hold a worker.
-- A publisher can exclude one address, for broadcasts to everyone else.
-- A restarted shard has no subscribers. Subscribers detect this and
-  subscribe again, without a burst that overflows the shard's mailbox.
-
-## Channels
-
-The wire format is Phoenix's version 2: JSON text
-`[join_ref, ref, topic, event, payload]`, and its binary frames. The published
-`phoenix.js` client works unchanged. The reserved events are `phx_join`,
-`phx_leave`, `phx_reply`, `phx_error`, `phx_close`, and `heartbeat` on topic
-`phoenix`. A reply's payload is `{"status": "ok" | "error", "response": {}}`.
-
-The application supplies one channel type, usually an enum, and a factory that
-maps a topic to a channel or refuses it. A channel has callbacks for join,
-an incoming event, an application message, and leaving. Its socket argument
-can push, reply, broadcast, broadcast to others, and read the connection's
-verified identity.
-
-## Live pages
-
-A page is a state type with callbacks for mounting, events and messages, and
-one that returns the template context as `Json`. The first request renders
-ordinary HTML. The client then joins topic `lv:<id>` with the page's signed
-token, and the server sends differences.
-
-A rendered template is a tree. `value` is escaped text, a node or a list:
-
-| Form | Meaning |
+| Decision | Reason |
 |---|---|
-| `{"s": [text...], "d": [value...]}` | Node: static text around dynamic values |
-| `{"s": [text...], "e": [[value...]...]}` | List: one row of values per item |
-| `{"p": {"<index>": change}}` | Change some values of a node |
-| `{"n": length, "r": {"<row>": {"<index>": change}}, "a": [[value...]...]}` | Change a list: its new length, changed rows, appended rows |
+| Services are supervised children of the acceptor, restarted in place | Their addresses stay valid, so connections need no registry |
+| Connections are admitted after all services start, and services outlive them in a drain | No handler meets a missing service |
+| Topics are hashed onto a fixed number of shard services | One actor orders each topic, and more shards add capacity |
+| A publisher never waits; a full subscriber misses the message and learns of it | One slow client cannot delay the others |
+| Fan-out runs in bounded slices | A large topic cannot hold a worker |
+| Channels use Phoenix's version 2 format | The published `phoenix.js` works without changes |
+| Live pages have their own difference format and client, over channels | Phoenix LiveView's format follows its own template engine and is not a public interface |
+| Page shells and script tags come from `webapp`, not a template | Pages need no inline script, so a strict content security policy works |
+| Every join is authorized; a client without an identity is refused outside allowed prefixes | Forgetting the check fails closed |
 
-A `change` is a `value` that replaces the old one, or a `p` or `n` form. `r`
-and `a` may be absent. `s` always has one more entry than its values.
+### Logging out
 
-| Channel event | Direction | Payload |
-|---|---|---|
-| `phx_join` | client | `{"session": token, "url": text}`; the reply is `{"rendered": node}` |
-| `event` | client | `{"type": "click" \| "change" \| "submit" \| "key", "event": name, "value": object}`; the reply is `{"diff": change}`, or `{}` |
-| `diff` | server | `{"diff": change}` |
-| `redirect` | server | `{"to": path}` |
+A logout must not report success while a socket of that identity can stay open
+unnoticed. Three cases break a simple broadcast: a shard that failed has
+forgotten its subscribers, a shard's mailbox can be full, and a socket's
+mailbox can be full.
 
-The page root is `<div data-live="<id>" data-session="<token>">`. Elements
-bind events with `data-live-click`, `data-live-change`, `data-live-submit` and
-`data-live-key`, whose value is the event name. `data-value-<name>` attributes
-become the click's `value`. The checked template engine already accepts
-`data-` attributes. The document shell and script tags come from `webapp`, not
-from a template, and need no inline script.
+- The shard, not the publisher, confirms that every subscriber it knows has the
+  disconnect. Until then the HTTP reply is held; without confirmation it is a
+  `503`.
+- A shard that replaced a failed one confirms nothing for 21 seconds.
+- A socket that gets no answer from its shard for 20 seconds closes itself, so
+  none outlives that time unknown to the new shard.
 
-## Security
-
-- A socket is refused unless its `Origin` matches the request's host or a
-  configured origin.
-- Tokens carry a purpose and an expiry, and are compared in constant time.
-- Every join is authorized by the application's factory or `join`.
-- Topics per socket, message size, and events per interval are bounded.
-- Dynamic values are escaped by position in full renders and differences.
+A `200` therefore means that each open socket has the disconnect queued.
+[Logging out](../design/stdlib/actor-webapp-logout.md) states what the
+application still has to do. The checks cost about 0.5% of a core for each
+1,000 identified clients.
 
 ## Not in this version
 
-Clustering between machines, uploads, nested live components, code reload,
-and a project generator.
+Clustering between machines, uploads in live pages, nested live components,
+code reload, and a project generator. The [backlog](../backlog.md) (B102) lists
+the scheduled extensions.
