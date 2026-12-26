@@ -97,6 +97,10 @@ request. `value` is a JSON object whose members depend on the page's markup:
   Accept both, because a visitor can send either.
 - An unchecked checkbox with `data-live-change` of its own gives `""`.
 
+A message may hold 1024 values, counting lists, objects and everything in them,
+and 32 levels. `Config.max_values` sets the first. The server counts them before
+it parses the message.
+
 Every event is answered, with the difference if the page changed. An error
 reply has one of these reasons. Only for `too_large` did the event reach the
 page:
@@ -106,6 +110,7 @@ page:
 | `rate` | More than `Pages.max_events` in one second |
 | `unknown` | Not an `event` message |
 | `invalid` | Unknown type, no name or one over 255 bytes, or a value that is not an object |
+| `too many values` | The message holds more values or levels than allowed |
 | `too_large` | The page now [does not fit](#page-size) |
 
 ### Lost messages
@@ -178,7 +183,8 @@ settings.sessions = Some(app.sessions.copy()?)
 ```
 
 `prepare` lets visitors without a session join; the page's token still decides.
-It also records the [memory](#memory) that the pages need, which serving checks.
+It also records the [memory](#memory) and the [message size](#page-size) that
+the pages need. Serving fails with `InvalidConfig` if the `Config` allows less.
 `sessions` reads the [session cookie](actor-webapp-session.md) that a page with
 an identity requires.
 
@@ -219,11 +225,18 @@ connection counts it as four messages against its rate.
 
 A page is sent to its socket as a [tree](template-segments.md#trees-and-changes)
 in JSON, and each update as a difference. The tree and the difference may each
-take `Pages.max_tree` bytes, and no more than one message to a client may hold
-(`Config.server.pending_output`). The page's context may have one value for each 16 of these bytes, 8192 by
-default, counting lists and objects. The page's HTML may take four times
-`max_tree`, because rows repeat text that the tree holds once.
-A difference that would be longer than that is replaced by the whole tree when
+take `Pages.max_tree` bytes. The page's HTML may take four times as many,
+because rows repeat text that the tree holds once.
+
+**The page's context may take `max_tree` bytes too:** 64 for each value,
+counting lists and objects, and the length of each text and key. The default
+allows 2048 values without any text. A row `{"id": 1, "name": "..."}` with a
+name of 20 bytes takes 218 bytes, so a page can show about 600 of them.
+
+`max_tree` must be at least 5389 bytes less than `server.pending_output`,
+because one message to a client holds a whole page.
+
+A difference longer than `max_tree` is replaced by the whole tree when
 the tree fits. Above the limit:
 
 | When | Result |
@@ -271,9 +284,9 @@ heap_limit >= 768 KiB + 4 * pending_output + (28 + 3 * max_pages) * max_tree
 | 28 × `max_tree` | One render at its peak; a connection renders one page at a time |
 | 3 × `max_tree` for each page | What the browser shows, and the page's own state |
 
-The defaults need 6.8 MiB of the 8 MiB `heap_limit`. In measurements, four
-pages with the most values allowed took 5.2 MiB, and random large updates to
-four pages 5.9 MiB.
+The defaults need 6.8 MiB of the 8 MiB `heap_limit`. In measurements,
+random large updates to four pages ended no connection at 60% of the formula,
+and some at 50%.
 
 **The last part allows each page `max_tree` bytes of its own**, for its fields
 and the context it builds. The framework cannot limit these. Raise `heap_limit`
@@ -290,8 +303,6 @@ pages.max_pages = 2
 settings.server.pending_output = 65536
 settings.server.heap_limit = 3145728
 ```
-
-Keep `max_tree` at least 6 KiB below `pending_output`.
 
 ## Slow clients
 
@@ -314,7 +325,8 @@ trap ends the connection with all its pages; other connections continue.
 | Redirect path | 2048 bytes |
 | Subscriptions, broadcasts and messages waiting for the connection | 64 |
 | Rendered tree, or one difference | `Pages.max_tree`; 128 KiB by default |
-| Values in a page's context | `max_tree` / 16 |
+| A page's context | `max_tree`, at 64 bytes for each value plus its text and keys |
+| A message from the browser | 1024 values, 32 levels |
 | HTML of a page | 4 × `max_tree` |
 | Pages on one connection | `Pages.max_pages`; 4 by default |
 

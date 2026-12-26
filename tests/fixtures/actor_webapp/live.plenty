@@ -107,8 +107,14 @@ pub class Board:
                 mut wanted = 1000
                 if Some(Json.Int(count)) = value.get("count"):
                     wanted = *count
+                mut marks = 0
+                if Some(Json.Int(found)) = value.get("marks"):
+                    marks = *found
                 for _ in range(wanted):
-                    self.notes.append(std.bytes.from_text(&str.from(self.count).map_error(BoardError.Allocation)?.repeat(wide).map_error(BoardError.Allocation)?).map_error(BoardError.Allocation)?).map_error(BoardError.Allocation)?
+                    mut row = std.bytes.from_text(&str.from(self.count).map_error(BoardError.Allocation)?.repeat(wide).map_error(BoardError.Allocation)?).map_error(BoardError.Allocation)?
+                    for _ in range(marks):
+                        row.push(38u8).map_error(BoardError.Allocation)?
+                    self.notes.append(row).map_error(BoardError.Allocation)?
             case "burst":
                 for _ in range(60):
                     view.broadcast("board", News.Count(7), others=True).map_error(BoardError.View)?

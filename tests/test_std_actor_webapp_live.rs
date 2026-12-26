@@ -681,16 +681,16 @@ fn a_page_too_large_to_join_is_refused_as_such() {
 
 #[test]
 fn a_difference_longer_than_the_page_is_sent_as_the_page() {
-    // A tree of 1000 six-digit rows takes 11 KB, and changing each 18 KB.
+    // Each of 200 rows takes 81 bytes in the tree, and about 88 to change.
     let server = start("pages.max_tree = 16384");
     let page = page(&server, "/", "");
     let mut socket = Socket::open(&server, "");
     socket.joined(&page);
     for value in ["1", "2", "3"] {
-        let (status, response) = socket.event(&page, "rows", json!({"wide": 6}));
+        let (status, response) = socket.event(&page, "rows", json!({"count": 200, "marks": 15}));
         assert_eq!(status, "ok", "{response}");
         let diff = &response["diff"];
-        let rows = json!(vec![[value.repeat(6)]; 1000]);
+        let rows = json!(vec![[value.to_owned() + &"&amp;".repeat(15)]; 200]);
         if value == "1" {
             assert!(diff["p"]["1"]["a"] == rows);
         } else {
@@ -734,8 +734,8 @@ fn small_updates_do_not_build_a_page_that_cannot_be_joined() {
     let mut socket = Socket::open(&server, "");
     let empty = socket.joined(&page).to_string().len();
     // Each note adds ["..."] and a comma to the tree, whatever its update takes.
-    let note = "x".repeat(100);
-    let fitting = (2000 - empty + 1) / 105;
+    let note = "&".repeat(100);
+    let fitting = (2000 - empty + 1) / 505;
     for _ in 0..fitting {
         let (status, response) = socket.event(&page, "note", json!({"text": note}));
         assert_eq!(status, "ok", "{response}");
@@ -818,14 +818,15 @@ fn many_rows_and_a_text_of_ampersands_end_no_page() {
 fn the_largest_pages_fit_a_full_connection() {
     let server = start("");
     let (mut socket, pages) = full_socket(&server);
-    // A page has at most 8192 values: these, their list, the count and the root.
+    // Each row takes 65 bytes of the context, and the rest of it 202: the list,
+    // the count, the root and two keys of five letters.
     for value in [
-        json!({"count": 8189}),
-        json!({"count": 8190}),
-        json!({"count": 8189}),
+        json!({"count": 2013}),
+        json!({"count": 2014}),
+        json!({"count": 2013}),
     ] {
         for page in &pages {
-            let expected = if value["count"] == 8189 {
+            let expected = if value["count"] == 2013 {
                 "ok"
             } else {
                 "error"
@@ -858,7 +859,7 @@ fn any_events_on_a_full_connection_end_no_page() {
         for step in 0..100 {
             let page = &pages[next(4)];
             let (name, value) = if next(3) == 0 {
-                let rows = [10, 1000, 4000, 8189, 9000][next(5)];
+                let rows = [10, 500, 1000, 2013, 9000][next(5)];
                 ("rows", json!({"count": rows}))
             } else {
                 let (text, bytes) = [("a", 1), ("&", 1), ("<", 1), ("\"", 2), ("\\", 2)][next(5)];
@@ -873,6 +874,60 @@ fn any_events_on_a_full_connection_end_no_page() {
         }
     }
     ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_message_with_too_many_values_fails_alone() {
+    let server = start("");
+    let (mut socket, pages) = full_socket(&server);
+    let refusal = ("error".to_owned(), json!({"reason": "too many values"}));
+    let mut nested = json!(0);
+    for _ in 0..40 {
+        nested = json!([nested]);
+    }
+    let deep: Value = std::iter::repeat_n(json!([[[[[[[[0]]]]]]]]), 2000).collect();
+    let empty: Value = std::iter::repeat_n(json!([]), 20000).collect();
+    for hostile in [nested, deep, empty] {
+        for page in &pages {
+            let answer = socket.event(page, "add", json!({"text": hostile}));
+            assert_eq!(answer, refusal);
+        }
+    }
+    // Every page still works, and none has seen those events.
+    for page in &pages {
+        socket.click(page, "nothing", json!({}));
+    }
+    // A form of 1000 fields is fine.
+    let form: serde_json::Map<String, Value> =
+        (0..1000).map(|at| (format!("f{at}"), json!("x"))).collect();
+    let (status, response) = socket.event(&pages[0], "nothing", Value::Object(form));
+    assert_eq!(status, "ok", "{response}");
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_tree_that_no_frame_holds_is_refused_at_the_start() {
+    // A frame holds pending_output less 5376 bytes, of which 13 go to the
+    // object around a page.
+    let server = start_with(
+        "early = CancellationToken().unwrap()
+    early.cancel()
+    for limit in [60147, 60148].unwrap():
+        mut small = settings.copy().unwrap()
+        small.server.pending_output = 65536
+        mut pages = app.pages.copy().unwrap()
+        pages.max_tree = Positive.try_from(limit).unwrap()
+        pages.prepare(&mut small).unwrap()
+        other = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+        match std.actor.webapp.serve_with_services(other, Nothing, app.duplicate().unwrap(), small, &early, Nothing):
+            case Ok(_):
+                print(\"served\", limit).unwrap()
+            case Err(cause):
+                print(cause, limit).unwrap()",
+    );
+    let summary = server.finish();
+    assert!(summary.contains("served 60147"), "{summary}");
+    assert!(summary.contains("InvalidConfig 60148"), "{summary}");
 }
 
 #[test]
