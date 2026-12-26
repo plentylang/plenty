@@ -287,6 +287,7 @@
         - [Talk over WebSockets](tutorial/11-concurrency/websockets.md)
         - [Stream events to browsers](tutorial/11-concurrency/server-sent-events.md)
         - [Push messages to browsers from actors](tutorial/11-concurrency/actor-live-connections.md)
+        - [Build a chat room with channels](tutorial/11-concurrency/chat-channels.md)
         - [Wait for I/O with a deadline](tutorial/11-concurrency/bounded-io.md)
     - [Working with C libraries (optional)](tutorial/12-c-libraries/index.md)
         - [Call C libraries](tutorial/12-c-libraries/calling-c.md)
