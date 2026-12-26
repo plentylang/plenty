@@ -1,0 +1,238 @@
+# Whole replies to page and asset requests in a connection actor. A reply is
+# chosen at Event.Head, where the request can be read, and sent at Event.End,
+# where the server can still keep the connection. Large bodies are sent in
+# pieces as the client reads.
+# See book/src/design/stdlib/actor-webapp-reply.md.
+import std.actor.http.server
+import std.bytes
+import std.http
+import std.http.server
+from std.actor.http.server import Event, Response, ServerError
+from std.bytes import Bytes
+from std.http import Framing, HttpError, RequestHead
+
+class Field:
+    name: Bytes
+    value: Bytes
+
+enum Body:
+    Static(bytes)
+    Owned(Bytes)
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, ServerError]:
+    result.map_error(ServerError.Allocation)
+
+def http[T](result: Result[T, HttpError]) -> Result[T, ServerError]:
+    result.map_error(ServerError.Http)
+
+def text_of(source: &Bytes) -> Result[str, ServerError]:
+    source.to_text().map_error(ServerError.Bytes)
+
+# The characters of a field name (RFC 9110 section 5.6.2).
+def is_name(source: &[u8]) -> bool:
+    for index in range(len(source)):
+        byte = source[index]
+        letter = byte | 32u8
+        if (letter < 97u8 or letter > 122u8) and (byte < 48u8 or byte > 57u8) and std.bytes.find_byte(b"!#$%&'*+-.^_`|~", byte).is_none():
+            return False
+    len(source) > 0
+
+# Visible text, spaces and tabs; no other control character.
+pub def is_value(source: &[u8]) -> bool:
+    for index in range(len(source)):
+        if (source[index] < 32u8 and source[index] != 9u8) or source[index] == 127u8:
+            return False
+    True
+
+# A complete response. Its text is kept as bytes, so a value can be stored in
+# an actor node.
+pub class Reply:
+    _status: i64
+    _fields: list[Field]
+    _body: Body
+
+    # Adds a response field. The server sets Content-Length, Connection and
+    # Transfer-Encoding. A character that could end the field, such as a line
+    # break, fails with HttpError.InvalidHeader and adds nothing.
+    pub def add(self: &mut Reply, name: &strview, value: &strview) -> Result[(), ServerError]:
+        if not is_name(name.as_bytes()) or not is_value(value.as_bytes()):
+            return Err(ServerError.Http(HttpError.InvalidHeader))
+        field = Field(allocated(std.bytes.from_bytes(name.as_bytes()))?, allocated(std.bytes.from_bytes(value.as_bytes()))?)
+        allocated(self._fields.append(field))
+
+    pub def status(self) -> i64:
+        self._status
+
+    def size(self) -> i64:
+        match &self._body:
+            case Body.Static(data):
+                len(data)
+            case Body.Owned(data):
+                data.len()
+
+    # Queues what fits from `at` on, and returns the new position.
+    def write_from(self, at: i64, response: &mut Response) -> Result[i64, ServerError]:
+        count = match &self._body:
+            case Body.Static(data):
+                response.write(&data[at:])?
+            case Body.Owned(data):
+                response.write(&data[at:])?
+        # At most the body's length.
+        unchecked:
+            Ok(at + count)
+
+    def start(self, response: &mut Response) -> Result[(), ServerError]:
+        mut head = http(std.http.response(self._status, std.http.server.reason(self._status)))?
+        for index in range(len(self._fields)):
+            field = &self._fields[index]
+            http(head.add(text_of(&field.name)?, text_of(&field.value)?))?
+        if not bodiless(self._status):
+            http(head.add("Content-Length", allocated(str.from(self.size()))?))?
+        response.start(head)
+
+def bodiless(status: i64) -> bool:
+    status == 204 or status == 304
+
+def built(status: i64, content_type: &strview, body: Body) -> Result[Reply, ServerError]:
+    mut reply = Reply(status, allocated(list[Field].new())?, body)
+    reply.add("Content-Type", content_type)?
+    Ok(reply)
+
+# A reply that owns `body`. The body counts towards the actor's heap limit
+# until it is sent.
+pub def reply(status: i64, content_type: &strview, body: Bytes) -> Result[Reply, ServerError]:
+    built(status, content_type, Body.Owned(body))
+
+# A reply whose body is part of the program, such as a module constant from
+# include_bytes. The body is not copied.
+pub def constant(status: i64, content_type: &strview, body: bytes) -> Result[Reply, ServerError]:
+    built(status, content_type, Body.Static(body))
+
+pub def text(status: i64, body: &strview) -> Result[Reply, ServerError]:
+    reply(status, "text/plain; charset=utf-8", allocated(std.bytes.from_bytes(body.as_bytes()))?)
+
+# An empty body and no Content-Type, for 204, 304 and redirects.
+pub def empty(status: i64) -> Result[Reply, ServerError]:
+    Ok(Reply(status, allocated(list[Field].new())?, Body.Static(b"")))
+
+# 303 tells the browser to fetch `location` with GET. A location from the
+# client can lead to any site: check it with is_local first.
+pub def see_other(location: &strview) -> Result[Reply, ServerError]:
+    mut out = empty(303)?
+    out.add("Location", location)?
+    Ok(out)
+
+# Whether a redirect or link to `url` stays on this server: it starts with one
+# `/`. A browser reads `//host` and `/\host` as another server, and drops tabs
+# and newlines before it looks.
+pub def is_local(url: &strview) -> bool:
+    raw = url.as_bytes()
+    for index in range(len(raw)):
+        if raw[index] <= 32u8 or raw[index] == 92u8 or raw[index] == 127u8:
+            return False
+    if len(raw) == 0 or raw[0] != 47u8:
+        return False
+    len(raw) == 1 or raw[1] != 47u8
+
+pub def bad_request() -> Result[Reply, ServerError]:
+    text(400, "Bad Request\n")
+
+pub def not_found() -> Result[Reply, ServerError]:
+    text(404, "Not Found\n")
+
+# `allow` is the text of std.http.routes.Match.MethodNotAllowed.
+pub def method_not_allowed(allow: &strview) -> Result[Reply, ServerError]:
+    mut out = text(405, "Method Not Allowed\n")?
+    out.add("Allow", allow)?
+    Ok(out)
+
+@copy
+enum Phase:
+    # Nothing to do for this request.
+    Idle
+    # Chosen, waiting for the end of the request.
+    Held
+    # Started; the body may need more room.
+    Sending
+    # Sent. Later events of the same request are ignored.
+    Sent
+
+# The reply in progress on one connection.
+pub class Replies:
+    _reply: Option[Reply]
+    _phase: Phase
+    _at: i64
+
+    # Takes the answer to the request whose head is `head`; call it at
+    # Event.Head. It is sent at Event.End, after the request's body has been
+    # received and ignored, so the connection can be kept. An error status for
+    # a request with a body is sent at once instead: the body is not read and
+    # the connection closes.
+    pub def offer(self: &mut Replies, reply: Reply, head: &RequestHead, response: &mut Response) -> Result[(), ServerError]:
+        has_body = match http(std.http.request_framing(head))?:
+            case Framing.Empty:
+                False
+            case Framing.Length(size):
+                size > 0
+            case _:
+                True
+        if reply._status >= 400 and has_body:
+            return self.send(reply, response)
+        self._reply = Some(reply)
+        self._phase = Phase.Held
+        Ok(())
+
+    # Starts a reply now, for a handler that has read the request's body
+    # itself. Before Event.End this closes the connection afterwards.
+    pub def send(self: &mut Replies, reply: Reply, response: &mut Response) -> Result[(), ServerError]:
+        reply.start(response)?
+        self._reply = Some(reply)
+        self._phase = Phase.Sending
+        self._at = 0
+        self.advance(response)
+
+    # Pass every event here first. True means that the event belonged to a
+    # reply in progress and needs nothing more.
+    pub def handle[M](self: &mut Replies, event: &Event[M], response: &mut Response) -> Result[bool, ServerError]:
+        match event:
+            case Event.Head(_, _):
+                self._reply = Nothing
+                self._phase = Phase.Idle
+                return Ok(False)
+            case Event.Body(_):
+                return Ok(self._phase != Phase.Idle)
+            case Event.Trailers(_):
+                return Ok(self._phase != Phase.Idle)
+            case Event.End:
+                if self._phase == Phase.Held:
+                    match replace(self._reply, Nothing):
+                        case Some(reply):
+                            self.send(reply, response)?
+                        case Nothing:
+                            pass
+                return Ok(self._phase != Phase.Idle)
+            case Event.Writable:
+                if self._phase == Phase.Sending:
+                    self.advance(response)?
+                return Ok(self._phase != Phase.Idle)
+            case _:
+                return Ok(False)
+
+    def advance(self: &mut Replies, response: &mut Response) -> Result[(), ServerError]:
+        mut done = False
+        match &self._reply:
+            case Some(reply):
+                if not bodiless(reply._status):
+                    self._at = reply.write_from(self._at, response)?
+                done = bodiless(reply._status) or self._at == reply.size()
+            case Nothing:
+                pass
+        if done:
+            response.finish()?
+            # Free the body before the next request.
+            self._reply = Nothing
+            self._phase = Phase.Sent
+        Ok(())
+
+pub def replies() -> Replies:
+    Replies(Nothing, Phase.Idle, 0)
