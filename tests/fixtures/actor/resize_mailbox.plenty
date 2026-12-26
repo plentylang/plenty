@@ -1,0 +1,169 @@
+# A parent resizes its children's mailboxes, on a serial and on a parallel
+# stage. Actors cannot print, so each expectation that holds adds one to
+# `passed`, and each message a child handles adds one to `handled`.
+from std.actor import Address, Context, Mail, StageCounter, StartError, parallel_stage, stage_with_budget
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+const parallel: bool = False
+# A turn is long enough that no child runs while its mailbox is being filled.
+const budget: Positive[i64] = 1000000
+
+type Fault = AllocError | OverflowError[i64]
+
+@copy
+pub enum Note:
+    Work
+    # Try to resize an actor that is not the receiver's child.
+    Resize(Address)
+    # A child has started.
+    Up(i64)
+    # The first child has handled everything it was sent.
+    Drained
+
+pub class Child:
+    pub parent: Address
+    pub tag: i64
+    pub count: i64
+
+    pub def work(self: &mut Child, mail: Mail[Note, Fault], passed: StageCounter, handled: StageCounter, ctx: &mut Context[Note, Fault]) -> Result[(), Fault]:
+        match mail:
+            case Mail.Message(Note.Resize(actor)):
+                expect(refused(actor, ctx), passed, ctx)
+            case Mail.Message(Note.Work):
+                drop(ctx.increment(handled))
+                self.count += 1
+                if self.tag == 0 and self.count == 40:
+                    ctx.send(self.parent, Note.Drained).unwrap()
+                elif self.count == (42 if self.tag == 0 else 4):
+                    ctx.stop()
+            case Mail.Message(Note.Drained):
+                missing: Option[i64] = Nothing
+                self.count = missing.unwrap()
+            case _:
+                pass
+        Ok(())
+
+pub class Parent:
+    pub address: Option[Address]
+    pub first: Option[Address]
+    pub other: Option[Address]
+    pub drained: i64
+    pub ended: i64
+
+    pub def lead(self: &mut Parent, mail: Mail[Note, Fault], passed: StageCounter, ctx: &mut Context[Note, Fault]) -> Result[(), Fault]:
+        first = self.first.unwrap()
+        other = self.other.unwrap()
+        match mail:
+            case Mail.Message(Note.Up(0)):
+                # The second time it has restarted, and kept its size.
+                expect(fill(first, ctx) == 40, passed, ctx)
+                # It has mail. That is not lost: see `handled`.
+                expect(refused(first, ctx), passed, ctx)
+            case Mail.Message(Note.Drained):
+                self.drained += 1
+                if self.drained == 1:
+                    # Ends it, so that it restarts.
+                    ctx.send(first, Note.Drained).unwrap()
+                else:
+                    expect(ctx.resize_mailbox(first, 2).is_ok(), passed, ctx)
+                    expect(fill(first, ctx) == 2, passed, ctx)
+            case Mail.Down(_, 0, _):
+                expect(refused(first, ctx), passed, ctx)
+                match ctx.resize_mailbox(other, 4611686018427387904):
+                    case Err(StartError.Mailbox):
+                        expect(True, passed, ctx)
+                    case _:
+                        pass
+                # That left the mailbox as it was.
+                expect(fill(other, ctx) == 4, passed, ctx)
+                last = ctx.spawn(2, 262144).unwrap()
+                expect(fill(last, ctx) == 4, passed, ctx)
+            case Mail.Down(_, _, _):
+                self.ended += 1
+                if self.ended == 2:
+                    ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+pub enum Role:
+    Leading(Parent)
+    Working(Child)
+
+pub class Actor:
+    pub role: Role
+    pub passed: StageCounter
+    pub handled: StageCounter
+
+    pub def started(self: &mut Actor, ctx: &mut Context[Note, Fault]) -> Result[(), Fault]:
+        me = ctx.address()
+        passed = self.passed
+        match &mut self.role:
+            case Role.Leading(parent):
+                first = ctx.spawn(0, 262144).unwrap()
+                other = ctx.spawn(1, 262144).unwrap()
+                parent.address = Some(me)
+                parent.first = Some(first)
+                parent.other = Some(other)
+                expect(ctx.restart(first, 1, &seconds(60u32)), passed, ctx)
+                expect(ctx.resize_mailbox(first, 40).is_ok(), passed, ctx)
+                expect(refused(me, ctx), passed, ctx)
+                ctx.send(other, Note.Resize(first)).unwrap()
+                ctx.send(other, Note.Resize(me)).unwrap()
+            case Role.Working(child):
+                ctx.send(child.parent, Note.Up(child.tag)).unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Actor, mail: Mail[Note, Fault], ctx: &mut Context[Note, Fault]) -> Result[(), Fault]:
+        match &mut self.role:
+            case Role.Leading(parent):
+                parent.lead(mail, self.passed, ctx)
+            case Role.Working(child):
+                child.work(mail, self.passed, self.handled, ctx)
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Note, Fault]) -> Result[Option[Actor], Fault]:
+        match &self.role:
+            case Role.Leading(parent):
+                Ok(Some(Actor(Role.Working(Child(parent.address.unwrap(), tag, 0)), self.passed, self.handled)))
+            case Role.Working(_):
+                Ok(Nothing)
+
+def expect(holds: bool, passed: StageCounter, ctx: &mut Context[Note, Fault]) -> ():
+    if holds:
+        drop(ctx.increment(passed))
+
+# Whether `actor` cannot be resized by the running one.
+def refused(actor: Address, ctx: &mut Context[Note, Fault]) -> bool:
+    match ctx.resize_mailbox(actor, 50):
+        case Err(StartError.Capacity):
+            True
+        case _:
+            False
+
+# Sends until the mailbox refuses, and returns how many it took.
+def fill(actor: Address, ctx: &mut Context[Note, Fault]) -> i64:
+    for count in range(1000):
+        if ctx.send(actor, Note.Work).is_err():
+            return count
+    1000
+
+def main() -> ():
+    cancel = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(8u32)).unwrap()
+    leading = Role.Leading(Parent(Nothing, Nothing, Nothing, 0, 0))
+    # Three slots, so the last child takes the slot of the first.
+    if parallel:
+        mut actors = parallel_stage[Actor, Note, Fault](3, 4, 1, 1, budget).unwrap()
+        passed = actors.add_counter().unwrap()
+        handled = actors.add_counter().unwrap()
+        drop(actors.start(Actor(leading, passed, handled), 262144).unwrap())
+        actors.run(&deadline, &cancel).unwrap()
+        print(actors.counter_value(passed).unwrap(), actors.counter_value(handled).unwrap()).unwrap()
+    else:
+        mut actors = stage_with_budget[Actor, Note, Fault](3, 4, 1, budget).unwrap()
+        passed = actors.add_counter().unwrap()
+        handled = actors.add_counter().unwrap()
+        drop(actors.start(Actor(leading, passed, handled), 262144).unwrap())
+        actors.run(&deadline, &cancel).unwrap()
+        print(actors.counter_value(passed).unwrap(), actors.counter_value(handled).unwrap()).unwrap()

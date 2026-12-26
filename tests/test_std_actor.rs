@@ -647,6 +647,30 @@ fn timers_requests_and_restarts() {
     assert_eq!(lines, expected, "{stdout}");
 }
 
+/// `Context.resize_mailbox`: a fresh child, a drained one, a restarted one,
+/// one with mail, a stopped one, actors that are no children, a size that
+/// cannot be allocated, and a new child in the slot of a resized one.
+#[test]
+fn a_parent_resizes_the_empty_mailbox_of_a_live_child() {
+    let source = include_str!("fixtures/actor/resize_mailbox.plenty");
+    for parallel in ["False", "True"] {
+        let source = source.replace(
+            "parallel: bool = False",
+            &format!("parallel: bool = {parallel}"),
+        );
+        let (_dir, executable) = support::build_file(&source);
+        let output = Command::new(executable).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr.matches("unwrap on Nothing").count(), 1, "{stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "15 90\n",
+            "parallel {parallel}: {stderr}"
+        );
+    }
+}
+
 /// The two sockets' readiness arrives in epoll order, so those lines are
 /// compared sorted.
 #[test]
