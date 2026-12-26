@@ -175,11 +175,15 @@ After an error, end the handler with it so that the shard restarts.
 
 ## `Client[P, W]`
 
-A client holds one actor's subscriptions, up to `per_client`.
+A client holds one actor's subscriptions, up to `per_client`. Give an actor one
+client at a time: a new one, for example after a restart, ends the
+subscriptions of the client before it as soon as it subscribes on the same
+shard. Otherwise they end after four checks.
 
 | Method | Contract |
 |---|---|
 | `subscribe(topic, context)` | `Result[Subscription, PubSubError]`. `Event.Subscribed` or `Event.Refused` follows. Two subscriptions to one topic each receive its messages |
+| `was_delayed(subscription)` | `bool`: whether messages published between `subscribe` and `Event.Subscribed` may be missing without a `Missed` event, because the shard had no room for the request or had to be asked again. It stays available until the subscription ends |
 | `unsubscribe(subscription, context)` | `Result[bool, PubSubError]`: whether it was current. No event for it follows |
 | `publish(topic, &message, exclude, context)` | `Result[(), PublishError]`. `exclude` is an `Option[Subscription]` of this client that does not receive the message |
 | `receive(packet, context)` | `Result[Option[Event[P]], PubSubError]`: what a packet means |

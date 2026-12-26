@@ -37,6 +37,10 @@ a Seen.Heard(0, 5)
 known at first True
 a Seen.Closed
 (0, 0, 0)
+-- subscribing again after closing
+c Seen.Closed
+c Seen.Joined(1)
+(1, 1, 0)
 -- one full subscriber
 quick Seen.Heard(0, 1)
 quick Seen.Heard(0, 2)
@@ -49,11 +53,27 @@ speaker Seen.Unsaid(7)
 quick Seen.Heard(0, 8)
 -- subscribing to a full shard
 speaker Seen.Joined(0)
+delayed 1 0
+-- subscribing with a full mailbox
+full Seen.Joined(0)
+full Seen.Missed(0, 2)
+(1, 1, 2)
+-- unsubscribing while a busy shard still has the request
+asked again True
+left 1
 -- a shard that restarts
 a 0 heard 1
 topics 3 subscriptions 4
 a gaps 4 joined 2
 b gaps 2 joined 2
+-- a subscriber that restarts
+some delayed True
+delayed 0
+a Seen.Joined(0)
+a Seen.Joined(1)
+a Seen.Heard(0, 2)
+a Seen.Heard(1, 3)
+(2, 2, 0)
 -- limits
 a Seen.Invalid
 a Seen.Invalid

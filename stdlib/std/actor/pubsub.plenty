@@ -66,8 +66,9 @@ pub class Except:
 pub enum Packet[P]:
     # An application message to one actor.
     Direct(P)
-    # To a shard.
-    Attach(Address, list[Join])
+    # To a shard. Attach carries the client's oldest valid ticket: what the
+    # actor subscribed to before, closed or restarted, has ended.
+    Attach(Address, u64, list[Join])
     Detach(Address, u64)
     Leave(Address)
     Check(Address, u64)
@@ -353,6 +354,21 @@ class Table[A]:
             case Nothing:
                 False
 
+    # Ends the subscriptions of `key` that are older than `ticket`.
+    pub def end_before(self: &mut Table[A], key: u64, ticket: u64) -> ():
+        slot = match self._index.get(key):
+            case Some(slot):
+                slot
+            case Nothing:
+                return
+        # Ending one moves the last, already visited, to its place.
+        mut at = len(self.at(slot).entries)
+        while at > 0:
+            at = at.wrapping_sub(1)
+            found = self.at(slot).entries[at].ticket
+            if found < ticket:
+                drop(self.end(slot, found))
+
     def entry(self, slot: i64, ticket: u64) -> Option[i64]:
         record = self.at(slot)
         for index, entry in enumerate(&record.entries):
@@ -440,15 +456,13 @@ class Table[A]:
                     take_out(&mut self._debtors, index)
                     return
 
-    # Records that a message for this subscription was lost. Returns False
-    # while its Attached notice is still owed: it is not active yet.
+    # Records that a message for this subscription was lost, and returns
+    # whether it exists. While Attached is owed, Missed follows it.
     pub def miss(self: &mut Table[A], slot: i64, ticket: u64) -> bool:
         match self.entry(slot, ticket):
             case Some(index):
                 record = self.at_mut(slot)
                 entry = &mut record.entries[index]
-                if entry.unannounced:
-                    return False
                 entry.missed = entry.missed.wrapping_add(1u64)
                 self.owe(slot)
                 True
@@ -473,17 +487,19 @@ class Table[A]:
 
     # That notice was delivered.
     pub def settle(self: &mut Table[A], slot: i64, notice: Notice) -> ():
-        ticket = match notice:
+        (ticket, attached) = match notice:
             case Notice.Attached(ticket):
-                ticket
+                (ticket, True)
             case Notice.Missed(ticket, _):
-                ticket
+                (ticket, False)
         match self.entry(slot, ticket):
             case Some(index):
                 record = self.at_mut(slot)
                 entry = &mut record.entries[index]
-                entry.unannounced = False
-                entry.missed = 0u64
+                if attached:
+                    entry.unannounced = False
+                else:
+                    entry.missed = 0u64
             case Nothing:
                 pass
         if self.notice(slot).is_none():
@@ -624,8 +640,9 @@ def handle[P, W, M, E](known: &mut Table[Address], wrap: &W, packet: Packet[P], 
     match packet:
         case Packet.Publish(topic, message, exclude):
             return fan_out[P, W, M, E](known, wrap, &topic[:], &message, exclude, context)
-        case Packet.Attach(client, joins):
+        case Packet.Attach(client, first, joins):
             time = now()
+            known.end_before(client.key(), first)
             for join in joins:
                 ticket = join._ticket
                 match known.subscribe(client, client.key(), join._topic, ticket, time):
@@ -784,6 +801,8 @@ class Wanted:
     progress: Progress
     # It was active before its shard forgot it.
     interrupted: bool
+    # Its shard was not asked at once, or had to be asked again.
+    delayed: bool
 
     def is_unsent(self) -> bool:
         match self.progress:
@@ -815,7 +834,11 @@ pub class Client[P, W]:
     # What each shard called this client, or 0.
     _sessions: list[u64]
     _wanted: list[Wanted]
+    # The last ticket given, and the oldest that is still valid. An actor
+    # keeps its address when it restarts, so tickets start at the clock and
+    # never repeat an earlier client's.
     _tickets: u64
+    _oldest: u64
     _timer: Option[Timer]
     # The timer retries a send that a full mailbox refused.
     _hurried: bool
@@ -836,11 +859,29 @@ pub class Client[P, W]:
             case Nothing:
                 Nothing
 
+    # Whether messages published between `subscribe` and the event Subscribed
+    # may be missing without a Missed event: the shard had no room for the
+    # request, or had to be asked again. The answer stays until the
+    # subscription ends.
+    pub def was_delayed(self, subscription: Subscription) -> bool:
+        match self.position(subscription._ticket):
+            case Some(at):
+                self._wanted[at].delayed
+            case Nothing:
+                False
+
     def position(self, ticket: u64) -> Option[i64]:
         for index, wanted in enumerate(&self._wanted):
             if wanted.ticket == ticket and not wanted.is_leaving():
                 return Some(index)
         Nothing
+
+    # Whether the ticket is current, or its end has yet to be sent.
+    def is_wanted(self, ticket: u64) -> bool:
+        for wanted in &self._wanted:
+            if wanted.ticket == ticket:
+                return True
+        False
 
     # Asks for a topic's messages; the event Subscribed or Refused follows.
     # Two subscriptions to one topic each receive its messages.
@@ -858,7 +899,7 @@ pub class Client[P, W]:
         self._tickets = self._tickets.wrapping_add(1u64)
         made = Subscription(self._tickets)
         shard = shard_of(topic, len(self._shards))
-        self._wanted.append(Wanted(name, made._ticket, shard, Progress.Unsent, False)).map_error(PubSubError.Allocation)?
+        self._wanted.append(Wanted(name, made._ticket, shard, Progress.Unsent, False, False)).map_error(PubSubError.Allocation)?
         self.flush(context)?
         Ok(made)
 
@@ -900,6 +941,7 @@ pub class Client[P, W]:
                 drop(context.send(self._shards[shard], self._wrap(Packet[P].Leave(context.address()))))
             self._sessions[shard] = 0u64
         self._wanted.clear()
+        self._oldest = self._tickets.wrapping_add(1u64)
         self.disarm(context)
 
     # What a received packet means to the application, if anything.
@@ -937,8 +979,13 @@ pub class Client[P, W]:
         Ok(Nothing)
 
     def attached[M, E](self: &mut Client[P, W], sender: Address, session: u64, ticket: u64, context: &mut Context[M, E]) -> Result[Option[Event[P]], PubSubError]:
+        if ticket < self._oldest:
+            return Ok(Nothing)
         match self.shard_at(sender):
             case Some(shard):
+                if not self.is_wanted(ticket):
+                    # It ended while a repeated request was on its way.
+                    self._wanted.append(Wanted(list[u8]().map_error(PubSubError.Allocation)?, ticket, shard, Progress.Leaving, False, False)).map_error(PubSubError.Allocation)?
                 before = self._sessions[shard]
                 if before != session:
                     self._sessions[shard] = session
@@ -980,6 +1027,7 @@ pub class Client[P, W]:
             if self._wanted[at].is_active():
                 self._wanted[at].interrupted = True
             self._wanted[at].progress = Progress.Unsent
+            self._wanted[at].delayed = True
 
     # Whether `timer` was the client's own, which has tag 0. It keeps the
     # client known to its shards, and finds out when one has restarted.
@@ -994,6 +1042,7 @@ pub class Client[P, W]:
                         wanted.progress = Progress.Late
                     case Progress.Late:
                         wanted.progress = Progress.Unsent
+                        wanted.delayed = True
                     case _:
                         pass
             for shard in range(len(self._shards)):
@@ -1011,6 +1060,9 @@ pub class Client[P, W]:
         for shard in range(len(self._shards)):
             if not self.tell(shard, context).map_error(PubSubError.Allocation)?:
                 waiting = True
+        for wanted in &mut self._wanted:
+            if wanted.is_unsent():
+                wanted.delayed = True
         if len(self._wanted) == 0 or (waiting and not self._hurried):
             self.disarm(context)
         if self._timer.is_none() and len(self._wanted) > 0:
@@ -1049,7 +1101,7 @@ pub class Client[P, W]:
             return Ok(True)
         # `attached` relies on the shard handling them in ticket order.
         joins.sort_by_key(def(join: &Join) -> u64: join._ticket)
-        match context.send(target, self._wrap(Packet[P].Attach(context.address(), joins))):
+        match context.send(target, self._wrap(Packet[P].Attach(context.address(), self._oldest, joins))):
             case Ok(_):
                 for wanted in &mut self._wanted:
                     if wanted.shard == shard and wanted.is_unsent():
@@ -1075,7 +1127,8 @@ pub class Client[P, W]:
 
 # `shards` are the addresses of every shard, in the same order for all clients
 # and publishers. `wrap` must be a named function. `seed` should differ
-# between clients: an actor's address key does.
+# between clients: an actor's address key does. An actor has one client at a
+# time.
 pub def client[P, W](shards: &[Address], wrap: W, settings: &Settings, seed: u64) -> Result[Client[P, W], PubSubError]:
     if len(shards) == 0:
         return Err(PubSubError.NoShards)
@@ -1084,4 +1137,5 @@ pub def client[P, W](shards: &[Address], wrap: W, settings: &Settings, seed: u64
     for shard in shards:
         known.append(*shard).map_error(PubSubError.Allocation)?
         sessions.append(0u64).map_error(PubSubError.Allocation)?
-    Ok(Client[P, W](wrap, copy(settings).map_error(PubSubError.Allocation)?, known, sessions, list[Wanted]().map_error(PubSubError.Allocation)?, 0u64, Nothing, False, mix(seed ^ now())))
+    time = now()
+    Ok(Client[P, W](wrap, copy(settings).map_error(PubSubError.Allocation)?, known, sessions, list[Wanted]().map_error(PubSubError.Allocation)?, time, time.wrapping_add(1u64), Nothing, False, mix(seed ^ time)))
