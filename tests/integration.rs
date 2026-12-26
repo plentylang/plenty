@@ -749,6 +749,8 @@ mod test_std_template_expressions;
 mod test_std_template_html;
 #[path = "test_std_template_schema.rs"]
 mod test_std_template_schema;
+#[path = "test_std_template_segments.rs"]
+mod test_std_template_segments;
 #[path = "test_std_template_whitespace.rs"]
 mod test_std_template_whitespace;
 #[path = "test_std_test.rs"]

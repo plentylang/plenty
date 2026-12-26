@@ -1,0 +1,114 @@
+# The documented JSON forms, and failures.
+import std.json
+import std.template
+import std.test
+from std.json import Json, JsonError
+from std.template import Compiled, Engine, Snapshot, TemplateError
+from std.test import TestError
+
+type AppError = AllocError | IoError | TemplateError | JsonError | TestError
+
+def data(text: &strview) -> Result[Json, JsonError]:
+    std.json.parse_text(text, &std.json.limits())
+
+def compiled(source: &strview) -> Result[Compiled, TemplateError]:
+    mut pages = std.template.engine(&std.template.limits())?
+    pages.add("page", source)?
+    pages.compile_html("page")
+
+def check_tree(page: &Compiled, context: &strview, expected: &strview) -> Result[Snapshot, AppError]:
+    (tree, snapshot) = page.render_tree(&data(context)?)?
+    std.test.check(tree.matches_text(0, expected) and tree.len() == expected.byte_len(), &f"{tree}"?)?
+    Ok(snapshot)
+
+def check_change(page: &Compiled, context: &strview, previous: &Snapshot, expected: &strview) -> Result[(), AppError]:
+    (change, _) = page.render_change(&data(context)?, previous)?
+    found = change.unwrap()
+    std.test.check(found.matches_text(0, expected) and found.len() == expected.byte_len(), &f"{found}"?)?
+    Ok(())
+
+def forms() -> Result[(), AppError]:
+    page = compiled("<p>{{ n }}</p>{% if n == 1 %}one{% endif %}<ul>{% for x in xs %}<li title='{{ x }}'>{{ x }}</li>{% endfor %}</ul>")?
+    empty = check_tree(&page, '{"n":0,"xs":[]}', "{\"s\":[\"<p>\",\"</p>\",\"<ul>\",\"</ul>\"],\"d\":[\"0\",\"\",{\"s\":[\"<li title='\",\"'>\",\"</li>\"],\"e\":[]}]}")?
+    check_change(&page, '{"n":1,"xs":[]}', &empty, '{"p":{"0":"1","1":{"s":["one"],"d":[]}}}')?
+    check_change(&page, "{\"n\":0,\"xs\":[\"<'\"]}", &empty, "{\"p\":{\"2\":{\"n\":1,\"a\":[[\"<&#x27;\",\"&lt;'\"]]}}}")?
+    two = check_tree(&page, '{"n":1,"xs":["a","b"]}', "{\"s\":[\"<p>\",\"</p>\",\"<ul>\",\"</ul>\"],\"d\":[\"1\",{\"s\":[\"one\"],\"d\":[]},{\"s\":[\"<li title='\",\"'>\",\"</li>\"],\"e\":[[\"a\",\"a\"],[\"b\",\"b\"]]}]}")?
+    check_change(&page, '{"n":1,"xs":["a","c","d"]}', &two, '{"p":{"2":{"n":3,"r":{"1":{"0":"c","1":"c"}},"a":[["d","d"]]}}}')?
+    check_change(&page, '{"n":1,"xs":["a"]}', &two, '{"p":{"2":{"n":1}}}')?
+    check_change(&page, '{"n":1,"xs":["a","c"]}', &two, '{"p":{"2":{"n":2,"r":{"1":{"0":"c","1":"c"}}}}}')?
+    check_change(&page, '{"n":0,"xs":["a","b"]}', &two, '{"p":{"0":"0","1":""}}')?
+    (same, _) = page.render_change(&data('{"n":1,"xs":["a","b"]}')?, &two)?
+    std.test.check(same.is_none(), "no change")?
+    # No previous render, and a render of another template: the whole tree.
+    check_change(&page, '{"n":1,"xs":[]}', &std.template.snapshot()?, "{\"s\":[\"<p>\",\"</p>\",\"<ul>\",\"</ul>\"],\"d\":[\"1\",{\"s\":[\"one\"],\"d\":[]},{\"s\":[\"<li title='\",\"'>\",\"</li>\"],\"e\":[]}]}")?
+    other = compiled("{{ n }}")?
+    check_change(&other, '{"n":1,"xs":[]}', &two, '{"s":["",""],"d":["1"]}')?
+    check_change(&page.copy()?, '{"n":1,"xs":["a","c"]}', &two, '{"p":{"2":{"n":2,"r":{"1":{"0":"c","1":"c"}}}}}')?
+    Ok(())
+
+def same_error(source: &strview, context: &strview) -> Result[(), AppError]:
+    mut pages = std.template.engine(&std.template.limits())?
+    pages.add("page", source)?
+    page = pages.compile_html("page")?
+    value = data(context)?
+    # One failure, reported alike by all three renderers.
+    reference = pages.render_html("page", &value)
+    expected = reason(&reference)?
+    std.test.check(expected != "", source)?
+    text = page.render_html(&value)
+    std.test.check(reason(&text)? == expected, source)?
+    match page.render_tree(&value):
+        case Err(error):
+            std.test.check(f"{error}"? == expected, source)?
+        case Ok(_):
+            std.test.check(False, source)?
+    Ok(())
+
+def reason(result: &Result[str, TemplateError]) -> Result[str, AllocError]:
+    match result:
+        case Err(error):
+            f"{error}"
+        case Ok(_):
+            Ok("")
+
+def failures() -> Result[(), AppError]:
+    same_error("{{ missing }}", "{}")?
+    same_error("{{ x.y }}", '{"x":1}')?
+    same_error("{{ x }}", '{"x":[]}')?
+    same_error("{{ x | upper }}", '{"x":1}')?
+    same_error("{% for x in y %}{% endfor %}", '{"y":1}')?
+    same_error("{{ x }}", "[]")?
+    mut pages = std.template.engine(&std.template.limits())?
+    pages.add("bad", "<p>{{ x | safe }}</p>")?
+    std.test.check(pages.compile_html("bad").is_err(), "unsafe filter")?
+    std.test.check(pages.compile_html("absent").is_err(), "unknown template")?
+    # A failed change leaves the previous snapshot usable.
+    page = compiled("{{ x }}{{ y }}")?
+    old = check_tree(&page, '{"x":1,"y":2}', '{"s":["","",""],"d":["1","2"]}')?
+    std.test.check(page.render_change(&data('{"x":3}')?, &old).is_err(), "missing y")?
+    check_change(&page, '{"x":1,"y":3}', &old, '{"p":{"1":"3"}}')?
+    # Limits bound compiled code, output and work.
+    mut tight = std.template.limits()
+    tight.max_output = 40
+    mut small = std.template.engine(&tight)?
+    small.add("large", "<p>a paragraph that is longer than the output limit</p>")?
+    std.test.check(small.compile_html("large").is_err(), "compiled size")?
+    small.add("value", "{{ x }}")?
+    value = small.compile_html("value")?
+    std.test.check(value.render_tree(&data('{"x":"0123456789"}')?).is_ok(), "fits")?
+    std.test.check(value.render_tree(&data('{"x":"01234567890123456789"}')?).is_err(), "JSON output size")?
+    tight = std.template.limits()
+    tight.max_steps = 200
+    mut busy = std.template.engine(&tight)?
+    busy.add("page", "{% for x in xs %}{{ x }}{% endfor %}")?
+    loop = busy.compile_html("page")?
+    std.test.check(loop.render_tree(&data('{"xs":[1,2]}')?).is_ok(), "few steps")?
+    many = data('{"xs":[1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9]}')?
+    std.test.check(loop.render_tree(&many).is_err(), "too many steps")?
+    Ok(())
+
+def main() -> Result[(), AppError]:
+    forms()?
+    failures()?
+    print("ok")?
+    Ok(())

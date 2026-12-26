@@ -2,6 +2,7 @@
 # Strict HTML grammar terminology follows WHATWG HTML syntax (independent code):
 # https://html.spec.whatwg.org/multipage/syntax.html
 import std.bytes
+import std.crypto
 import std.math
 from std.bytes import Bytes, BytesError
 from std.json import Json
@@ -23,6 +24,7 @@ pub enum TemplateError:
     InvalidHtml(str, i64)
     Allocation(AllocError)
     Bytes(BytesError)
+    Digest(std.crypto.CryptoError)
 
 @copy
 pub enum Presence:
@@ -931,18 +933,22 @@ def append(state: &mut State, text: &strview, bounds: &Limits) -> Result[(), Tem
     encoded = text.as_bytes()
     allocated(state.output.extend(encoded))
 
-def emit(state: &mut State, value: &Value, bounds: &Limits, name: &str, at: i64) -> Result[(), TemplateError]:
-    mut text = ""
-    if value.kind == 1:
-        text = "true" if value.integer != 0 else "false"
+def value_text(value: &Value) -> Result[str, TemplateError]:
+    if value.kind == 0:
+        Ok("")
+    elif value.kind == 1:
+        Ok("true" if value.integer != 0 else "false")
     elif value.kind == 2:
-        text = allocated(str.from(value.integer))?
+        allocated(str.from(value.integer))
     elif value.kind == 3:
-        text = allocated(str.from(value.real))?
+        allocated(str.from(value.real))
     elif value.kind == 4:
-        text = value.text
-    elif value.kind != 0:
-        return Err(TemplateError.TypeMismatch)
+        Ok(value.text)
+    else:
+        Err(TemplateError.TypeMismatch)
+
+def emit(state: &mut State, value: &Value, bounds: &Limits, name: &str, at: i64) -> Result[(), TemplateError]:
+    mut text = value_text(value)?
     mut context: Option[HtmlContext] = match value.emission:
         case Emission.Default:
             Some(HtmlContext.TextAndAttributes) if state.html else Nothing
@@ -1239,6 +1245,7 @@ class HtmlCheck:
     html: HtmlState
     active: list[i64]
     steps: i64
+    build: Option[Build]
 
 def html_state() -> Result[HtmlState, TemplateError]:
     Ok(HtmlState(0, "", "", False, allocated(list[str]())?, allocated(list[str]())?, True, "", 0))
@@ -1506,6 +1513,785 @@ def html_preserved(check: &HtmlCheck, stack: &list[str], name: &str, at: i64) ->
             return Err(TemplateError.InvalidHtml(*name, at))
     Ok(())
 
+# A compiled template is one byte buffer, so an actor can copy it and render
+# without parsing. All integers are LEB128. The buffer holds the number of
+# expressions, the expressions, then the root node.
+#
+#   node   value count, byte size of the texts, count + 1 texts, count values
+#   text   byte length, UTF-8 bytes
+#   value  an op_* number, then its operands
+#   part   expression index + 1 or 0, byte size of the node, node
+#
+# op_text + escape mode: expression index
+# op_if and op_include: part count, parts
+# op_for: part count, loop name as a text, the body part, optional else part
+const op_text: i64 = 0
+const op_if: i64 = 3
+const op_for: i64 = 4
+const op_include: i64 = 5
+
+# One node, or the parts of one value, under construction.
+class Piece:
+    count: i64
+    text: Bytes
+    texts: Bytes
+    values: Bytes
+
+class Build:
+    pieces: list[Piece]
+    expressions: Bytes
+    expression_count: i64
+    size: i64
+    limit: i64
+
+def piece() -> Result[Piece, TemplateError]:
+    Ok(Piece(0, allocated(std.bytes.empty())?, allocated(std.bytes.empty())?, allocated(std.bytes.empty())?))
+
+def build(limit: i64) -> Result[Build, TemplateError]:
+    Ok(Build(allocated([piece()?])?, allocated(std.bytes.empty())?, 0, 0, limit))
+
+def put_number(output: &mut Bytes, value: i64) -> Result[(), TemplateError]:
+    mut rest = value
+    while rest >= 128:
+        allocated(output.push(u8(rest & 127) | 128u8))?
+        rest = rest >> 7
+    allocated(output.push(u8(rest & 127)))
+
+# Reads what put_number wrote; `at` is inside a buffer this module built.
+def take_number(source: &[u8], at: &mut i64) -> i64:
+    mut value = 0
+    mut shift = 0
+    while True:
+        byte = source[*at]
+        unchecked:
+            *at += 1
+            value |= i64(byte & 127u8) << shift
+            shift += 7
+        if byte < 128u8:
+            break
+    value
+
+def put_text(output: &mut Bytes, text: &strview) -> Result[(), TemplateError]:
+    put_number(output, text.byte_len())?
+    allocated(output.extend(text.as_bytes()))
+
+def take_text(source: &Bytes, at: &mut i64) -> Result[str, TemplateError]:
+    size = take_number(source, at)
+    start = *at
+    unchecked:
+        *at += size
+    bytes_result(source.to_text_range(start, *at))
+
+def put_expression(output: &mut Bytes, expr: &Expression) -> Result[(), TemplateError]:
+    put_number(output, len(expr.nodes))?
+    put_number(output, expr.root)?
+    for node in &expr.nodes:
+        put_number(output, node.kind)?
+        put_number(output, node.depth)?
+        if node.kind != 0:
+            put_number(output, node.left)?
+            if node.kind != 1:
+                put_number(output, node.right)?
+        put_number(output, node.literal.kind)?
+        if node.literal.kind == 1 or node.literal.kind == 2:
+            put_text(output, &allocated(str.from(node.literal.integer))?)?
+        elif node.literal.kind == 3:
+            # The spelling is the shortest that parses back to the same value.
+            put_text(output, &allocated(str.from(node.literal.real))?)?
+        elif node.literal.kind == 4:
+            put_text(output, &node.literal.text)?
+        put_number(output, len(node.path))?
+        for part in &node.path:
+            put_text(output, part)?
+        put_number(output, len(node.filters))?
+        for filter in &node.filters:
+            put_text(output, filter)?
+    Ok(())
+
+def take_texts(source: &Bytes, at: &mut i64) -> Result[list[str], TemplateError]:
+    count = take_number(source, at)
+    mut texts = allocated(list[str]())?
+    for _ in range(count):
+        allocated(texts.append(take_text(source, at)?))?
+    Ok(texts)
+
+def take_expression(source: &Bytes, at: &mut i64) -> Result[Expression, TemplateError]:
+    count = take_number(source, at)
+    root = take_number(source, at)
+    mut nodes = allocated(list[ExprNode]())?
+    for _ in range(count):
+        kind = take_number(source, at)
+        depth = take_number(source, at)
+        left = take_number(source, at) if kind != 0 else -1
+        right = take_number(source, at) if kind > 1 else -1
+        mut value = empty_value()
+        value.kind = take_number(source, at)
+        if value.kind != 0:
+            text = take_text(source, at)?
+            if value.kind == 3:
+                value.real = f64.parse(text).unwrap()
+            elif value.kind == 4:
+                value.text = text
+            else:
+                value.integer = i64.parse(text).unwrap()
+        path = take_texts(source, at)?
+        filters = take_texts(source, at)?
+        allocated(nodes.append(ExprNode(kind, value, path, filters, left, right, depth)))?
+    Ok(Expression(nodes, root))
+
+def grow(target: &mut Build, amount: i64) -> Result[(), TemplateError]:
+    target.size = bounded_total(target.size, amount, target.limit)?
+    Ok(())
+
+def top_piece(target: &mut Build) -> &mut Piece:
+    last = unchecked:
+        len(target.pieces) - 1
+    &mut target.pieces[last]
+
+def build_text(target: &mut Option[Build], text: &str) -> Result[(), TemplateError]:
+    match target:
+        case Some(build):
+            grow(build, text.byte_len())?
+            allocated(top_piece(build).text.extend(text.as_bytes()))
+        case Nothing:
+            Ok(())
+
+# Ends the static text before a value and counts the value.
+def end_text(target: &mut Piece) -> Result[(), TemplateError]:
+    put_number(&mut target.texts, target.text.len())?
+    allocated(target.texts.extend(&target.text))?
+    target.text.clear()
+    unchecked:
+        target.count += 1
+    Ok(())
+
+def add_expression(target: &mut Build, expr: &Expression) -> Result[i64, TemplateError]:
+    index = target.expression_count
+    before = target.expressions.len()
+    put_expression(&mut target.expressions, expr)?
+    unchecked:
+        added = target.expressions.len() - before
+        grow(target, added)?
+        target.expression_count += 1
+    Ok(index)
+
+def build_value(target: &mut Option[Build], expr: &Expression, context: HtmlContext) -> Result[(), TemplateError]:
+    match target:
+        case Some(build):
+            index = add_expression(build, expr)?
+            # A value costs at most a text length, an operation and an index.
+            grow(build, 20)?
+            mode = 0 if context == HtmlContext.Text else (1 if context == HtmlContext.DoubleQuotedAttribute else 2)
+            top = top_piece(build)
+            end_text(top)?
+            put_number(&mut top.values, op_text + mode)?
+            put_number(&mut top.values, index)
+        case Nothing:
+            Ok(())
+
+def build_open(target: &mut Option[Build]) -> Result[(), TemplateError]:
+    match target:
+        case Some(build):
+            allocated(build.pieces.append(piece()?))
+        case Nothing:
+            Ok(())
+
+# Encodes a finished node: values, then the text after the last value.
+def put_node(output: &mut Bytes, node: &Piece) -> Result[(), TemplateError]:
+    put_number(output, node.count)?
+    mut last = allocated(std.bytes.empty())?
+    put_number(&mut last, node.text.len())?
+    allocated(last.extend(&node.text))?
+    size = unchecked:
+        node.texts.len() + last.len()
+    put_number(output, size)?
+    allocated(output.extend(&node.texts))?
+    allocated(output.extend(&last))?
+    allocated(output.extend(&node.values))
+
+# Moves the finished node on top into the value below it, as one part.
+def build_part(target: &mut Option[Build], expr: Option[&Expression]) -> Result[(), TemplateError]:
+    match target:
+        case Some(build):
+            mut index = 0
+            match expr:
+                case Some(found):
+                    unchecked:
+                        index = add_expression(build, found)? + 1
+                case Nothing:
+                    pass
+            grow(build, 40)?
+            node = build.pieces.pop().unwrap()
+            mut encoded = allocated(std.bytes.empty())?
+            put_node(&mut encoded, &node)?
+            value = top_piece(build)
+            put_number(&mut value.values, index)?
+            put_number(&mut value.values, encoded.len())?
+            allocated(value.values.extend(&encoded))?
+            unchecked:
+                value.count += 1
+            Ok(())
+        case Nothing:
+            Ok(())
+
+# Moves the finished parts on top into the enclosing node, as one value.
+def build_close(target: &mut Option[Build], operation: i64, name: &strview) -> Result[(), TemplateError]:
+    match target:
+        case Some(build):
+            grow(build, 40)?
+            grow(build, name.byte_len())?
+            parts = build.pieces.pop().unwrap()
+            top = top_piece(build)
+            end_text(top)?
+            put_number(&mut top.values, operation)?
+            put_number(&mut top.values, parts.count)?
+            if operation == op_for:
+                put_text(&mut top.values, name)?
+            allocated(top.values.extend(&parts.values))
+        case Nothing:
+            Ok(())
+
+def finish_build(build: Build, bounds: &Limits) -> Result[Compiled, TemplateError]:
+    mut code = allocated(std.bytes.empty())?
+    put_number(&mut code, build.expression_count)?
+    allocated(code.extend(&build.expressions))?
+    put_node(&mut code, &build.pieces[0])?
+    if code.len() > bounds.max_output.get():
+        return Err(TemplateError.LimitExceeded)
+    exact = allocated(code.slice(0, code.len()))?
+    identity = short_digest(&exact)?
+    saved = Limits(bounds.max_source, bounds.max_tokens, bounds.max_expression_nodes, bounds.max_templates, bounds.max_context_nodes, bounds.max_context_bytes, bounds.max_depth, bounds.max_steps, bounds.max_output)
+    Ok(Compiled(exact, identity, saved))
+
+# 128 bits of SHA-256. Finding two inputs that share them takes about 2^64
+# hashes, and a second input for a given one about 2^128.
+const digest_size: i64 = 16
+
+def short_digest(source: &[u8]) -> Result[Bytes, TemplateError]:
+    mut digest = std.crypto.sha256(source).map_error(TemplateError.Digest)?
+    digest.truncate(digest_size)
+    Ok(digest)
+
+# The values of one render, enough to find what a later render changed. After
+# the template's identity, in template order:
+#
+#   op_text      byte count and the escaped text if at most digest_size bytes,
+#                otherwise digest_size + 1 and its short digest
+#   op_if        rendered part + 1 or 0, then that part's values
+#   op_for       row count, then each row's values or the else part's
+#   op_include   the part's values
+pub class Snapshot:
+    _state: Bytes
+
+    # Bytes held.
+    pub def len(self) -> i64:
+        self._state.len()
+
+# A snapshot of nothing: the change from it is the whole tree.
+pub def snapshot() -> Result[Snapshot, TemplateError]:
+    Ok(Snapshot(allocated(std.bytes.empty())?))
+
+const as_html: i64 = 0
+const as_tree: i64 = 1
+
+class Walk:
+    state: State
+    expressions: list[Expression]
+    # Tree output also records the next snapshot.
+    mode: i64
+    next: Bytes
+    old: i64
+
+def put(walk: &mut Walk, source: &[u8], bounds: &Limits) -> Result[(), TemplateError]:
+    drop(bounded_total(walk.state.output.len(), len(source), bounds.max_output.get())?)
+    allocated(walk.state.output.extend(source))
+
+def put_index(walk: &mut Walk, value: i64, bounds: &Limits) -> Result[(), TemplateError]:
+    text = allocated(str.from(value))?
+    put(walk, text.as_bytes(), bounds)
+
+def put_json(walk: &mut Walk, text: &[u8], bounds: &Limits) -> Result[(), TemplateError]:
+    put(walk, b"\"", bounds)?
+    mut run = 0
+    for index, value in enumerate(text):
+        byte = *value
+        if byte >= 32u8 and byte != 34u8 and byte != 92u8:
+            continue
+        put(walk, &text[run:index], bounds)?
+        unchecked:
+            run = index + 1
+        if byte == 34u8:
+            put(walk, b"\\\"", bounds)?
+        elif byte == 92u8:
+            put(walk, b"\\\\", bounds)?
+        elif byte == 10u8:
+            put(walk, b"\\n", bounds)?
+        elif byte == 13u8:
+            put(walk, b"\\r", bounds)?
+        elif byte == 9u8:
+            put(walk, b"\\t", bounds)?
+        else:
+            put(walk, b"\\u000" if byte < 16u8 else b"\\u001", bounds)?
+            digit = i64(byte & 15u8)
+            put(walk, &b"0123456789abcdef"[digit:digit + 1], bounds)?
+    put(walk, &text[run:len(text)], bounds)?
+    put(walk, b"\"", bounds)
+
+# Positions of one node's parts in the code.
+@copy
+class Layout:
+    count: i64
+    texts: i64
+    values: i64
+
+def layout(code: &[u8], start: i64) -> Layout:
+    mut at = start
+    count = take_number(code, &mut at)
+    size = take_number(code, &mut at)
+    unchecked:
+        Layout(count, at, at + size)
+
+# A part's expression index + 1 and node, leaving `at` after it.
+def take_part(code: &[u8], at: &mut i64) -> (i64, i64):
+    index = take_number(code, at)
+    size = take_number(code, at)
+    start = *at
+    unchecked:
+        *at += size
+    (index, start)
+
+# A template that renders without its Engine: one byte buffer and its limits,
+# so an actor's state can hold it and a spawn hook can copy it.
+pub class Compiled:
+    _code: Bytes
+    _identity: Bytes
+    _bounds: Limits
+
+    # Bytes held.
+    pub def len(self) -> i64:
+        unchecked:
+            self._code.len() + self._identity.len()
+
+    pub def copy(self) -> Result[Compiled, TemplateError]:
+        bounds = &self._bounds
+        saved = Limits(bounds.max_source, bounds.max_tokens, bounds.max_expression_nodes, bounds.max_templates, bounds.max_context_nodes, bounds.max_context_bytes, bounds.max_depth, bounds.max_steps, bounds.max_output)
+        Ok(Compiled(allocated(self._code.copy())?, allocated(self._identity.copy())?, saved))
+
+    # The same text as Engine.render_html.
+    pub def render_html(self, context: &Json) -> Result[str, TemplateError]:
+        (started, root) = self.start(context, as_html)?
+        mut walk = started
+        self.node(root, &mut walk)?
+        bytes_result(walk.state.output.to_text())
+
+    # The whole tree as JSON, and the snapshot to compare later renders with.
+    pub def render_tree(self, context: &Json) -> Result[(Bytes, Snapshot), TemplateError]:
+        (started, root) = self.start(context, as_tree)?
+        mut walk = started
+        self.node(root, &mut walk)?
+        finish_walk(walk)
+
+    # The change from `previous` as JSON, or Nothing if the output is the
+    # same. `previous` is not modified, so a caller that cannot send the change
+    # keeps it and compares a later render with it. The change from a snapshot
+    # of another template, or from `snapshot()`, is the whole tree.
+    pub def render_change(self, context: &Json, previous: &Snapshot) -> Result[(Option[Bytes], Snapshot), TemplateError]:
+        if not previous._state.matches(0, &self._identity):
+            (tree, whole) = self.render_tree(context)?
+            return Ok((Some(tree), whole))
+        (started, root) = self.start(context, as_tree)?
+        mut walk = started
+        walk.old = self._identity.len()
+        changed = self.change_node(root, &mut walk, &previous._state)?
+        (change, next) = finish_walk(walk)?
+        Ok((Some(change) if changed else Nothing, next))
+
+    def start(self, context: &Json, mode: i64) -> Result[(Walk, i64), TemplateError]:
+        match context:
+            case Json.Object(_):
+                pass
+            case _:
+                return Err(TemplateError.TypeMismatch)
+        mut state = State(allocated(list[Node]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, 0, allocated(std.bytes.empty())?, True, Nothing)
+        drop(flatten(&mut state, "", context, 0, &self._bounds)?)
+        mut at = 0
+        count = take_number(&self._code, &mut at)
+        mut expressions = allocated(list[Expression]())?
+        for _ in range(count):
+            allocated(expressions.append(take_expression(&self._code, &mut at)?))?
+        next = allocated(self._identity.copy() if mode == as_tree else std.bytes.empty())?
+        Ok((Walk(state, expressions, mode, next, 0), at))
+
+    def node(self, start: i64, walk: &mut Walk) -> Result[(), TemplateError]:
+        parts = layout(&self._code, start)
+        if walk.mode == as_html:
+            # A tail call cannot pass a value held in this frame.
+            self.row(parts, walk)?
+            return Ok(())
+        put(walk, b"{\"s\":", &self._bounds)?
+        self.texts(parts, walk)?
+        put(walk, b",\"d\":", &self._bounds)?
+        self.row(parts, walk)?
+        put(walk, b"}", &self._bounds)
+
+    def texts(self, parts: Layout, walk: &mut Walk) -> Result[(), TemplateError]:
+        put(walk, b"[", &self._bounds)?
+        mut at = parts.texts
+        while at < parts.values:
+            if at != parts.texts:
+                put(walk, b",", &self._bounds)?
+            size = take_number(&self._code, &mut at)
+            start = at
+            unchecked:
+                at += size
+            put_json(walk, &self._code[start:at], &self._bounds)?
+        put(walk, b"]", &self._bounds)
+
+    def html_text(self, at: &mut i64, walk: &mut Walk) -> Result[(), TemplateError]:
+        size = take_number(&self._code, at)
+        start = *at
+        unchecked:
+            *at += size
+        put(walk, &self._code[start:*at], &self._bounds)
+
+    # One node's or list row's values: an array, or as HTML the texts too.
+    def row(self, parts: Layout, walk: &mut Walk) -> Result[(), TemplateError]:
+        step(&mut walk.state, &self._bounds)?
+        html = walk.mode == as_html
+        mut text = parts.texts
+        mut at = parts.values
+        if not html:
+            put(walk, b"[", &self._bounds)?
+        for index in range(parts.count):
+            if html:
+                self.html_text(&mut text, walk)?
+            elif index != 0:
+                put(walk, b",", &self._bounds)?
+            self.value(&mut at, walk)?
+        if html:
+            self.html_text(&mut text, walk)
+        else:
+            put(walk, b"]", &self._bounds)
+
+    # The escaped text of an expression in the position `mode` names.
+    def text(self, mode: i64, index: i64, walk: &mut Walk) -> Result[str, TemplateError]:
+        value = evaluate(&walk.expressions[index], &mut walk.state, &self._bounds)?
+        context = HtmlContext.Text if mode == 0 else (HtmlContext.DoubleQuotedAttribute if mode == 1 else HtmlContext.SingleQuotedAttribute)
+        # Output has only grown through budget-checked appends.
+        remaining = unchecked:
+            self._bounds.max_output.get() - walk.state.output.len()
+        escape_bounded(&value_text(&value)?, context, remaining)
+
+    # Records a text in the next snapshot and returns where.
+    def record(self, text: &strview, walk: &mut Walk) -> Result[i64, TemplateError]:
+        start = walk.next.len()
+        if text.byte_len() <= digest_size:
+            put_text(&mut walk.next, text)?
+        else:
+            put_number(&mut walk.next, digest_size + 1)?
+            allocated(walk.next.extend(&short_digest(text.as_bytes())?))?
+        Ok(start)
+
+    # The part of an op_if to render, as its number + 1 and node, or 0.
+    def select(self, at: &mut i64, walk: &mut Walk) -> Result[(i64, i64), TemplateError]:
+        mut chosen = 0
+        mut node = 0
+        count = take_number(&self._code, at)
+        for position in range(count):
+            (index, start) = take_part(&self._code, at)
+            if chosen != 0:
+                continue
+            mut taken = index == 0
+            if index != 0:
+                expression = unchecked:
+                    index - 1
+                value = evaluate(&walk.expressions[expression], &mut walk.state, &self._bounds)?
+                taken = truth(&value, &walk.state)
+            if taken:
+                unchecked:
+                    chosen = position + 1
+                node = start
+        Ok((chosen, node))
+
+    def loop(self, at: &mut i64, walk: &mut Walk) -> Result[Loop, TemplateError]:
+        count = take_number(&self._code, at)
+        name = take_text(&self._code, at)?
+        (index, body) = take_part(&self._code, at)
+        mut otherwise = -1
+        if count > 1:
+            (_, start) = take_part(&self._code, at)
+            otherwise = start
+        expression = unchecked:
+            index - 1
+        value = evaluate(&walk.expressions[expression], &mut walk.state, &self._bounds)?
+        if value.kind != 5:
+            return Err(TemplateError.TypeMismatch)
+        Ok(Loop(name, body, layout(&self._code, body), otherwise, value.node, len(walk.state.nodes[value.node].children)))
+
+    # Binds the loop's name to one item, until the caller pops it.
+    def bind(self, loop: &Loop, item: i64, walk: &mut Walk) -> Result[(), TemplateError]:
+        child = walk.state.nodes[loop.items].children[item]
+        allocated(walk.state.bindings.append(Binding(loop.name, child, item, loop.count)))
+
+    # Enters an include's scope: its object, and no loop names of the caller.
+    def enter(self, at: &mut i64, walk: &mut Walk) -> Result[(i64, i64, i64), TemplateError]:
+        drop(take_number(&self._code, at))
+        (index, start) = take_part(&self._code, at)
+        root = walk.state.root
+        first = walk.state.binding_start
+        if index != 0:
+            expression = unchecked:
+                index - 1
+            value = evaluate(&walk.expressions[expression], &mut walk.state, &self._bounds)?
+            if value.kind != 6:
+                return Err(TemplateError.TypeMismatch)
+            walk.state.root = value.node
+        walk.state.binding_start = len(walk.state.bindings)
+        Ok((start, root, first))
+
+    def value(self, at: &mut i64, walk: &mut Walk) -> Result[(), TemplateError]:
+        operation = take_number(&self._code, at)
+        html = walk.mode == as_html
+        if operation < op_if:
+            text = self.text(operation, take_number(&self._code, at), walk)?
+            if html:
+                return put(walk, text.as_bytes(), &self._bounds)
+            drop(self.record(&text, walk)?)
+            put_json(walk, text.as_bytes(), &self._bounds)
+        elif operation == op_if:
+            (chosen, start) = self.select(at, walk)?
+            self.branch(chosen, start, walk)
+        elif operation == op_for:
+            loop = self.loop(at, walk)?
+            self.rows(&loop, walk)?
+            Ok(())
+        else:
+            (start, root, first) = self.enter(at, walk)?
+            self.node(start, walk)?
+            walk.state.root = root
+            walk.state.binding_start = first
+            Ok(())
+
+    def branch(self, chosen: i64, start: i64, walk: &mut Walk) -> Result[(), TemplateError]:
+        html = walk.mode == as_html
+        if not html:
+            put_number(&mut walk.next, chosen)?
+        if chosen != 0:
+            return self.node(start, walk)
+        if html:
+            return Ok(())
+        put(walk, b"\"\"", &self._bounds)
+
+    def rows(self, loop: &Loop, walk: &mut Walk) -> Result[(), TemplateError]:
+        html = walk.mode == as_html
+        if not html:
+            put_number(&mut walk.next, loop.count)?
+        if loop.count == 0 and loop.otherwise >= 0:
+            return self.node(loop.otherwise, walk)
+        if not html:
+            put(walk, b"{\"s\":", &self._bounds)?
+            self.texts(loop.body, walk)?
+            put(walk, b",\"e\":[", &self._bounds)?
+        for item in range(loop.count):
+            if not html and item != 0:
+                put(walk, b",", &self._bounds)?
+            self.bind(loop, item, walk)?
+            self.row(loop.body, walk)?
+            drop(walk.state.bindings.pop())
+        if html:
+            return Ok(())
+        put(walk, b"]}", &self._bounds)
+
+    # Each change function renders like its counterpart above, writes a change
+    # and returns True, or leaves the output as it was and returns False. Both
+    # leave walk.old after the old values.
+    def change_node(self, start: i64, walk: &mut Walk, previous: &Bytes) -> Result[bool, TemplateError]:
+        mark = walk.state.output.len()
+        parts = layout(&self._code, start)
+        put(walk, b"{\"p\":", &self._bounds)?
+        if not self.change_row(parts, walk, previous)?:
+            walk.state.output.truncate(mark)
+            return Ok(False)
+        put(walk, b"}", &self._bounds)?
+        Ok(True)
+
+    def change_row(self, parts: Layout, walk: &mut Walk, previous: &Bytes) -> Result[bool, TemplateError]:
+        step(&mut walk.state, &self._bounds)?
+        start = walk.state.output.len()
+        put(walk, b"{", &self._bounds)?
+        mut at = parts.values
+        mut changed = False
+        for index in range(parts.count):
+            mark = walk.state.output.len()
+            put(walk, b",\"" if changed else b"\"", &self._bounds)?
+            put_index(walk, index, &self._bounds)?
+            put(walk, b"\":", &self._bounds)?
+            if self.change_value(&mut at, walk, previous)?:
+                changed = True
+            else:
+                walk.state.output.truncate(mark)
+        if changed:
+            put(walk, b"}", &self._bounds)?
+        else:
+            walk.state.output.truncate(start)
+        Ok(changed)
+
+    def change_value(self, at: &mut i64, walk: &mut Walk, previous: &Bytes) -> Result[bool, TemplateError]:
+        operation = take_number(&self._code, at)
+        if operation < op_if:
+            text = self.text(operation, take_number(&self._code, at), walk)?
+            start = self.record(&text, walk)?
+            old = walk.old
+            skip_text(previous, &mut walk.old)
+            if walk.next.matches(start, &previous[old:walk.old]):
+                return Ok(False)
+            put_json(walk, text.as_bytes(), &self._bounds)?
+            Ok(True)
+        elif operation == op_if:
+            parts = *at
+            (chosen, start) = self.select(at, walk)?
+            old = take_number(previous, &mut walk.old)
+            if old == chosen:
+                put_number(&mut walk.next, chosen)?
+                return Ok(chosen != 0 and self.change_node(start, walk, previous)?)
+            self.skip_branch(parts, old, walk, previous)
+            self.branch(chosen, start, walk)?
+            Ok(True)
+        elif operation == op_for:
+            loop = self.loop(at, walk)?
+            changed = self.change_rows(&loop, walk, previous)?
+            Ok(changed)
+        else:
+            (start, root, first) = self.enter(at, walk)?
+            changed = self.change_node(start, walk, previous)?
+            walk.state.root = root
+            walk.state.binding_start = first
+            Ok(changed)
+
+    def change_rows(self, loop: &Loop, walk: &mut Walk, previous: &Bytes) -> Result[bool, TemplateError]:
+        old = take_number(previous, &mut walk.old)
+        if loop.otherwise >= 0 and (old == 0 or loop.count == 0):
+            if old == loop.count:
+                put_number(&mut walk.next, 0)?
+                return Ok(self.change_node(loop.otherwise, walk, previous)?)
+            # A list and the else part have different static text.
+            if old == 0:
+                self.skip_node(loop.otherwise, walk, previous)
+            else:
+                self.skip_rows(loop.start, old, walk, previous)
+            self.rows(loop, walk)?
+            return Ok(True)
+        put_number(&mut walk.next, loop.count)?
+        start = walk.state.output.len()
+        put(walk, b"{\"n\":", &self._bounds)?
+        put_index(walk, loop.count, &self._bounds)?
+        rows = walk.state.output.len()
+        put(walk, b",\"r\":{", &self._bounds)?
+        mut changed = False
+        shared = std.math.min(old, loop.count)
+        for item in range(shared):
+            mark = walk.state.output.len()
+            put(walk, b",\"" if changed else b"\"", &self._bounds)?
+            put_index(walk, item, &self._bounds)?
+            put(walk, b"\":", &self._bounds)?
+            self.bind(loop, item, walk)?
+            if self.change_row(loop.body, walk, previous)?:
+                changed = True
+            else:
+                walk.state.output.truncate(mark)
+            drop(walk.state.bindings.pop())
+        if changed:
+            put(walk, b"}", &self._bounds)?
+        else:
+            walk.state.output.truncate(rows)
+        if old == loop.count and not changed:
+            walk.state.output.truncate(start)
+            return Ok(False)
+        removed = unchecked:
+            old - shared
+        self.skip_rows(loop.start, removed, walk, previous)
+        if loop.count > old:
+            put(walk, b",\"a\":[", &self._bounds)?
+            for item in range(old, loop.count):
+                if item != old:
+                    put(walk, b",", &self._bounds)?
+                self.bind(loop, item, walk)?
+                self.row(loop.body, walk)?
+                drop(walk.state.bindings.pop())
+            put(walk, b"]", &self._bounds)?
+        put(walk, b"}", &self._bounds)?
+        Ok(True)
+
+    def skip_rows(self, start: i64, count: i64, walk: &mut Walk, previous: &Bytes) -> ():
+        for _ in range(count):
+            self.skip_node(start, walk, previous)
+
+    def skip_node(self, start: i64, walk: &mut Walk, previous: &Bytes) -> ():
+        parts = layout(&self._code, start)
+        mut at = parts.values
+        for _ in range(parts.count):
+            self.skip_value(&mut at, walk, previous)
+
+    # Skips the old values of part `old` - 1 of the op_if whose parts are at
+    # `start`.
+    def skip_branch(self, start: i64, old: i64, walk: &mut Walk, previous: &Bytes) -> ():
+        mut at = start
+        count = take_number(&self._code, &mut at)
+        for position in range(count):
+            (_, node) = take_part(&self._code, &mut at)
+            number = unchecked:
+                position + 1
+            if number == old:
+                self.skip_node(node, walk, previous)
+
+    def skip_value(self, at: &mut i64, walk: &mut Walk, previous: &Bytes) -> ():
+        operation = take_number(&self._code, at)
+        if operation < op_if:
+            drop(take_number(&self._code, at))
+            skip_text(previous, &mut walk.old)
+            return
+        parts = *at
+        count = take_number(&self._code, at)
+        if operation == op_for:
+            size = take_number(&self._code, at)
+            unchecked:
+                *at += size
+        mut first = 0
+        mut last = 0
+        for position in range(count):
+            (_, node) = take_part(&self._code, at)
+            if position == 0:
+                first = node
+            last = node
+        if operation == op_if:
+            old = take_number(previous, &mut walk.old)
+            self.skip_branch(parts, old, walk, previous)
+        elif operation == op_for:
+            old = take_number(previous, &mut walk.old)
+            if old == 0 and count > 1:
+                self.skip_node(last, walk, previous)
+            else:
+                self.skip_rows(first, old, walk, previous)
+        else:
+            self.skip_node(first, walk, previous)
+
+class Loop:
+    name: str
+    start: i64
+    body: Layout
+    otherwise: i64
+    items: i64
+    count: i64
+
+def skip_text(previous: &[u8], at: &mut i64) -> ():
+    size = take_number(previous, at)
+    unchecked:
+        *at += size if size <= digest_size else digest_size
+
+def finish_walk(walk: Walk) -> Result[(Bytes, Snapshot), TemplateError]:
+    exact = allocated(walk.next.slice(0, walk.next.len()))?
+    Ok((walk.state.output, Snapshot(exact)))
+
 pub class Engine:
     _bounds: Limits
     _templates: list[Template]
@@ -1585,8 +2371,18 @@ pub class Engine:
         self.render_registered(name, &mut state, 0)?
         bytes_result(state.output.to_text())
 
-    def html_preflight(self, name: &strview) -> Result[HtmlCheck, TemplateError]:
-        mut check = HtmlCheck(html_state()?, allocated(list[i64]())?, 0)
+    # The checked template `name` with its layout and fragments resolved, as
+    # one buffer that renders without this engine.
+    pub def compile_html(self, name: &strview) -> Result[Compiled, TemplateError]:
+        check = self.html_preflight(name, Some(build(self._bounds.max_output.get())?))?
+        match check.build:
+            case Some(build):
+                finish_build(build, &self._bounds)
+            case Nothing:
+                __trap("std.template: preflight lost its build")
+
+    def html_preflight(self, name: &strview, build: Option[Build] = Nothing) -> Result[HtmlCheck, TemplateError]:
+        mut check = HtmlCheck(html_state()?, allocated(list[i64]())?, 0, build)
         self.html_registered(name, &mut check, 0)?
         if check.html.mode != 0 or len(check.html.stack) != 0:
             return Err(TemplateError.InvalidHtml(check.html.source, check.html.offset))
@@ -1648,12 +2444,15 @@ pub class Engine:
             if token.kind == 0:
                 check.steps = bounded_total(check.steps, token.text.byte_len(), self._bounds.max_steps.get())?
                 html_text(&mut check.html, &token.text, &name, token.at, &self._bounds)?
+                build_text(&mut check.build, &token.text)?
             elif token.kind == 1:
                 context = html_context(&check.html, &name, token.at)?
                 html_policy(&token.expr, context, &name, token.at, check, &self._bounds)?
                 check.html.start = False
+                build_value(&mut check.build, &token.expr, context)?
             elif token.kind == 2:
                 stack = html_boundary(check, &name, token.at)?
+                build_open(&mut check.build)?
                 mut branch = index
                 while True:
                     candidate = &self._templates[template].tokens[branch]
@@ -1661,7 +2460,9 @@ pub class Engine:
                     stop = candidate.jump if candidate.alternate < 0 else candidate.alternate
                     after_branch = unchecked:
                         branch + 1
+                    build_open(&mut check.build)?
                     self.html_run(template, after_branch, stop, check, overrides, next_depth)?
+                    build_part(&mut check.build, Some(&candidate.expr))?
                     html_preserved(check, &stack, &name, candidate.at)?
                     if candidate.alternate < 0:
                         break
@@ -1669,30 +2470,43 @@ pub class Engine:
                     if self._templates[template].tokens[alternate].kind == 3:
                         after_else = unchecked:
                             alternate + 1
+                        build_open(&mut check.build)?
                         self.html_run(template, after_else, candidate.jump, check, overrides, next_depth)?
+                        build_part(&mut check.build, Nothing)?
                         html_preserved(check, &stack, &name, candidate.at)?
                         break
                     # Each flat elif is visited once, without recursive depth.
                     check.steps = bounded_total(check.steps, 1, self._bounds.max_steps.get())?
                     branch = alternate
+                build_close(&mut check.build, op_if, "")?
                 index = token.jump
             elif token.kind == 5:
                 stack = html_boundary(check, &name, token.at)?
                 html_policy(&token.expr, HtmlContext.Text, &name, token.at, check, &self._bounds)?
                 stop = token.jump if token.alternate < 0 else token.alternate
+                build_open(&mut check.build)?
+                build_open(&mut check.build)?
                 self.html_run(template, next, stop, check, overrides, next_depth)?
+                build_part(&mut check.build, Some(&token.expr))?
                 html_preserved(check, &stack, &name, token.at)?
                 if token.alternate >= 0:
                     after_else = unchecked:
                         token.alternate + 1
+                    build_open(&mut check.build)?
                     self.html_run(template, after_else, token.jump, check, overrides, next_depth)?
+                    build_part(&mut check.build, Nothing)?
                     html_preserved(check, &stack, &name, token.at)?
+                build_close(&mut check.build, op_for, &token.text)?
                 index = token.jump
             elif token.kind == 9:
                 stack = html_boundary(check, &name, token.at)?
                 if token.alternate == 1:
                     html_policy(&token.expr, HtmlContext.Text, &name, token.at, check, &self._bounds)?
+                build_open(&mut check.build)?
+                build_open(&mut check.build)?
                 self.html_registered(&token.text, check, next_depth)?
+                build_part(&mut check.build, Some(&token.expr) if token.alternate == 1 else Nothing)?
+                build_close(&mut check.build, op_include, "")?
                 html_preserved(check, &stack, &name, token.at)?
             elif token.kind == 7:
                 stack = html_boundary(check, &name, token.at)?

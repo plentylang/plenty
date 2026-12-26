@@ -523,6 +523,7 @@
         - [`std.template`](design/stdlib/template.md)
             - [Declared context shapes](design/stdlib/template-schema.md)
             - [Checked HTML templates](design/stdlib/template-html.md)
+            - [Compiled and segmented templates](design/stdlib/template-segments.md)
         - [`std.math`](design/stdlib/math.md)
         - [`std.mime`](design/stdlib/mime.md)
         - [`std.net`](design/stdlib/net.md)
