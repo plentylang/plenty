@@ -162,6 +162,19 @@ describe("live page client", {skip: skipReason()}, () => {
     assert.equal(await page.run(`${$("input")}.value`), "one two")
   })
 
+  test("the reply decides whether the form is reset", async () => {
+    await open(node(["<form data-live-submit=save data-live-reset='", "'><input name=t></form>"], "true"))
+    await page.run(`${$("input")}.focus()`)
+    await page.type("hi")
+    for(const [index, reset] of ["false", "true"].entries()){
+      server.onEvent = () => ["ok", {diff: {p: {0: reset}}}]
+      await page.key("Enter", "Enter", "\r")
+      await event(index)
+      await page.until(`${$("form")}.dataset.liveReset === '${reset}' && ${ROOT}.className === 'live-connected'`)
+      assert.equal(await page.run(`${$("input")}.value`), reset === "true" ? "" : "hi")
+    }
+  })
+
   test("an event the server refuses leaves the page running and the form filled", async () => {
     expected = ["failed"]
     await open(node(["<form data-live-submit=save data-live-reset><input name=t></form><p>", "</p>"], "0"))
@@ -378,14 +391,31 @@ describe("live page client", {skip: skipReason()}, () => {
     assert.equal(server.requests.filter(url => url === "/path").length, 2)
   })
 
-  test("an unauthorized page neither joins again nor reloads", async () => {
-    expected = ["live page refused"]
-    server.onJoin = () => ["error", {reason: "unauthorized"}]
-    await page.open(`${server.origin}/path`)
-    await page.until(`${ROOT}?.className === 'live-error'`)
-    await sleep(PAST_FIRST_RETRY_MS)
+  for(const reason of ["unauthorized", "too_large", "too_many"]){
+    test(`a page refused as ${reason} neither joins again nor reloads`, async () => {
+      expected = ["live page refused"]
+      server.onJoin = () => ["error", {reason}]
+      await page.open(`${server.origin}/path`)
+      await page.until(`${ROOT}?.className === 'live-error'`)
+      await sleep(PAST_FIRST_RETRY_MS)
+      assert.equal(server.joins.length, 1)
+      assert.equal(server.requests.filter(url => url === "/path").length, 1)
+    })
+  }
+
+  test("a page too large to update is marked until it fits again", async () => {
+    expected = ["live page too large"]
+    await open(node(["<p>", "</p>"], "one"))
+    const marked = `${ROOT}.classList.contains('live-error')`
+    for(const [diff, text] of [[{p: {}}, "one"], [node(["<b>", "</b>"], "all"), "all"]]){
+      server.push("too_large", {})
+      await page.until(marked)
+      assert.equal(await page.run(`${ROOT}.classList.contains('live-connected')`), true)
+      server.push("diff", {diff})
+      await page.until(`!${marked}`)
+      assert.equal(await page.run(`${ROOT}.textContent`), text)
+    }
     assert.equal(server.joins.length, 1)
-    assert.equal(server.requests.filter(url => url === "/path").length, 1)
   })
 
   test("a page that fails on the server is joined again", async () => {

@@ -344,6 +344,7 @@
       this.pending = new Map() // push -> the element that caused it
       this.hooked = new Map() // element -> its hook
       this.failures = 0
+      this.stopped = false // the server's page is too large to send
       noteOpen(root)
       this.callHooks(new Set())
       this.join()
@@ -358,6 +359,12 @@
       // A channel this view has replaced can still deliver callbacks.
       const current = callback => payload => { if(channel === this.channel){ callback(payload) } }
       channel.on("diff", current(payload => this.change(payload)))
+      // The next difference says that the page fits again.
+      channel.on("too_large", current(() => {
+        this.stopped = true
+        this.setStatus(this.status)
+        console.error("live page too large to update")
+      }))
       channel.on("redirect", current(payload => redirect(payload)))
       channel.onError(current(() => this.setStatus("loading")))
       channel.onClose(current(() => this.setStatus("closed")))
@@ -373,13 +380,14 @@
       const classes = this.root.classList
       classes.toggle("live-connected", status === "connected")
       classes.toggle("live-loading", status === "loading" || this.pending.size > 0)
-      classes.toggle("live-error", status === "error")
+      classes.toggle("live-error", status === "error" || this.stopped)
     }
 
     // Every join starts a new page on the server. What the user has typed
     // since the last one is kept and sent again.
     joined(reply){
       const again = this.tree !== null
+      this.stopped = false
       this.setStatus("connected")
       if(!this.attempt(() => {
         const tree = checkValue(reply.rendered)
@@ -393,13 +401,14 @@
       }
     }
 
-    // An expired token needs a new page, and a token that was never valid ends
-    // the matter. Phoenix's client tries again by itself after other reasons.
+    // An expired token needs a new page. A token that was never valid, a page
+    // too large to send, or more pages than one connection holds, ends the
+    // matter. Phoenix's client tries again by itself after other reasons.
     refused(reply){
       this.setStatus("error")
       console.error("live page refused", reply)
       const reason = isObject(reply) ? reply.reason : null
-      if(reason !== "expired" && reason !== "unauthorized"){ return }
+      if(!["expired", "unauthorized", "too_large", "too_many"].includes(reason)){ return }
       this.leave()
       if(reason === "expired" && (this.tree !== null || !reloaded)){ reload() }
     }
@@ -415,7 +424,12 @@
         check(isObject(payload) && has(payload, "diff"), "expected a difference")
         return apply(this.tree, payload.diff)
       }, false)
-      if(shown){ this.failures = 0 }
+      if(!shown){ return }
+      this.failures = 0
+      if(this.stopped){
+        this.stopped = false
+        this.setStatus(this.status)
+      }
     }
 
     // Shows the tree `next` returns. If it throws, the page stays as it is.
@@ -601,7 +615,7 @@
     const sent = JSON.stringify(formValue(target, null))
     view.push("submit", target, formValue(target, event.submitter), () => {
       // Read after the patch, so the server decides; keep anything newer.
-      if(target.hasAttribute("data-live-reset") && JSON.stringify(formValue(target, null)) === sent){
+      if((target.getAttribute("data-live-reset") ?? "false") !== "false" && JSON.stringify(formValue(target, null)) === sent){
         target.reset()
       }
     })

@@ -36,7 +36,7 @@ These attributes work inside the element:
 | `data-value-<name>="text"` | Add `<name>` to the value of a click or key event |
 | `data-live-keys="Enter Escape"` | Limit `data-live-key` to these [key names](https://developer.mozilla.org/en-US/docs/Web/API/UI_Events/Keyboard_event_key_values); `Space` is the space key |
 | `data-live-debounce="ms"` | Quiet time before a text edit is sent; 250 by default |
-| `data-live-reset` | Clear the form after a successful submit, unless it was edited since |
+| `data-live-reset` | Clear the form after a submit is answered, unless it was edited since. The answer can set it to `"false"` to keep the form, such as after a mistake |
 | `data-live-ignore` | Leave the element and its contents alone after the first render |
 | `data-live-hook="Name"` | Call the hook `Name` for this element |
 | `id`, `data-key` | Identify an element among its siblings, so a reordered list keeps its elements |
@@ -51,7 +51,9 @@ Event values are objects of text:
 | Change of a single control | Its `name`, or `value` if unnamed. An unchecked checkbox gives `""` |
 
 The live element has the class `live-connected`, `live-loading` (joining, or
-waiting for a reply) or `live-error`.
+waiting for a reply) or `live-error`. A connected page that has become too
+large to send has both `live-connected` and `live-error`, and keeps its last
+contents until the server's page fits again.
 
 ## Updates
 
@@ -60,14 +62,16 @@ waiting for a reply) or `live-error`.
   never while it has the focus. A focused checkbox or radio button does follow
   the server.
 - Events are dropped while the page is disconnected.
+- A hidden page that loses its connection reconnects when it is shown again.
 - After a reconnect the server starts a new page. Text the user has typed is
   kept, and edited `data-live-change` forms are sent again.
 - An update that does not fit the page changes nothing; the client joins again
   for a complete page. It does the same if an event has no reply in 10 seconds.
 - Redirects are followed only to paths on the same origin.
 
-A refused join is retried with increasing delays, except for two reasons.
-`expired` reloads the page, once. `unauthorized` stops.
+A refused join is retried with increasing delays, except for some reasons:
+`expired` reloads the page, once, and `unauthorized`, `too_large` and
+`too_many` stop.
 
 ## Hooks
 
