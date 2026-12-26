@@ -1,0 +1,666 @@
+# Live pages: server state rendered to HTML by an ordinary request, then kept
+# current over a channel by sending only what each render changes. The model is
+# Phoenix LiveView (MIT). A page is state inside its connection's actor.
+# See book/src/design/stdlib/actor-webapp-live.md.
+import std.actor.http.server
+import std.actor.webapp
+import std.actor.webapp.page
+import std.actor.webapp.reply
+import std.actor.webapp.token
+import std.bytes
+import std.crypto
+import std.encoding
+import std.json
+import std.secrets
+import std.template
+import std.time
+from std.actor.webapp import Event, Join, Socket, SocketError
+from std.actor.webapp.page import PageError, Shell
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.token import Keys, TokenError
+from std.actor.webapp.wire import Payload
+from std.bytes import Bytes
+from std.crypto import CryptoError
+from std.json import Json, JsonError, Member
+from std.secrets import SecretsError
+from std.template import Compiled, Snapshot, TemplateError
+from std.time import Duration, Instant, Timestamp
+
+const purpose: str = "std.actor.webapp.live"
+# Bytes of a template name.
+const max_name: i64 = 64
+const max_topic: i64 = 255
+const hex_digits: bytes = b"0123456789abcdef"
+const max_path: i64 = 2048
+# Bytes of a page with the document around it.
+const max_document: NonNegative[i64] = 1048576
+const max_event_name: i64 = 255
+# Subscriptions and broadcasts one page may have waiting for its connection.
+const max_actions: i64 = 64
+# Replies one page may owe to a client that reads too slowly.
+const max_owed: i64 = 64
+
+pub enum LiveError[E]:
+    # The page's own error.
+    Page(E)
+    Template(TemplateError)
+    Token(TokenError)
+    Socket(SocketError)
+    # The page's `template()` was not added.
+    UnknownTemplate
+    # The page's id could not be made.
+    Id(CryptoError)
+    # The document around the page, or its reply, could not be built.
+    Document(PageError)
+    Allocation(AllocError)
+
+pub enum PagesError:
+    # A template name that is not 1 to 64 of a-z, 0-9 and _, or is taken.
+    InvalidName
+    Template(TemplateError)
+    Secrets(SecretsError)
+    Token(TokenError)
+    Allocation(AllocError)
+
+pub enum ViewError:
+    # Not an absolute path on this site, or longer than 2048 bytes.
+    InvalidPath
+    # An empty topic, or one over 255 bytes.
+    InvalidTopic
+    # 64 subscriptions and broadcasts wait for the connection.
+    Full
+    Allocation(AllocError)
+
+enum Action[M]:
+    Subscribe(Bytes)
+    Unsubscribe(Bytes)
+    Broadcast(Bytes, M, bool)
+
+# What a page's callbacks can do besides changing the page. M is the
+# application's PubSub payload.
+pub class View[M]:
+    _connected: bool
+    _identity: Option[Bytes]
+    _redirect: Option[Bytes]
+    _actions: list[Action[M]]
+
+    # False in the first HTTP render, whose page is discarded once rendered.
+    # Topic calls then do nothing.
+    pub def is_connected(self) -> bool:
+        self._connected
+
+    # The `identity` given to `Pages.render`, which the page's token carries to
+    # the socket.
+    pub def identity(self) -> Option[&Bytes]:
+        match &self._identity:
+            case Some(found):
+                Some(found)
+            case Nothing:
+                Nothing
+
+    # Sends the browser to another page of this site after the callback.
+    pub def redirect(self: &mut View[M], path: &strview) -> Result[(), ViewError]:
+        source = path.as_bytes()
+        if not local_path(source):
+            return Err(ViewError.InvalidPath)
+        self._redirect = Some(kept(std.bytes.from_bytes(source))?)
+        Ok(())
+
+    # Delivers messages published to `topic` to `Page.message`.
+    pub def subscribe(self: &mut View[M], topic: &strview) -> Result[(), ViewError]:
+        name = checked_topic(topic)?
+        self.add(Action[M].Subscribe(name))
+
+    pub def unsubscribe(self: &mut View[M], topic: &strview) -> Result[(), ViewError]:
+        name = checked_topic(topic)?
+        self.add(Action[M].Unsubscribe(name))
+
+    # Publishes to every channel and page subscribed to `topic`, this page
+    # included. `others` leaves out this connection.
+    pub def broadcast(self: &mut View[M], topic: &strview, message: M, others: bool = False) -> Result[(), ViewError]:
+        name = checked_topic(topic)?
+        self.add(Action[M].Broadcast(name, message, others))
+
+    def add(self: &mut View[M], action: Action[M]) -> Result[(), ViewError]:
+        if not self._connected:
+            return Ok(())
+        if len(self._actions) >= max_actions:
+            return Err(ViewError.Full)
+        kept(self._actions.append(action))
+
+# A page's state and behaviour. One type, usually an enum, holds every kind of
+# page a connection can show; `mount` picks the kind from the session.
+pub protocol Page[M, E]:
+    # Sets the state from the session signed into the page. Runs for the HTTP
+    # response, again when the browser's socket joins, and after each
+    # reconnect. While view.is_connected() is False it must have no effect
+    # beyond this state.
+    def mount(self: &mut Page[M, E], session: &Json, view: &mut View[M]) -> Result[(), E]:
+        pass
+    # An event from the browser. `name` and `value` are untrusted; `value` is
+    # an object.
+    def event(self: &mut Page[M, E], name: &strview, value: &Json, view: &mut View[M]) -> Result[(), E]:
+        pass
+    # A message published to a topic the page subscribed to.
+    def message(self: &mut Page[M, E], message: M, view: &mut View[M]) -> Result[(), E]:
+        pass
+    # Messages on some subscribed topic were lost: read again, from its
+    # source, whatever they would have updated. A page without subscriptions
+    # has nothing to do.
+    def missed(self: &mut Page[M, E], view: &mut View[M]) -> Result[(), E]:
+        pass
+    # The name given to `Pages.add`. Read once, after mounting.
+    def template(self) -> bytes:
+        pass
+    # The template's context for the present state.
+    def context(self) -> Result[Json, E]:
+        pass
+
+def kept[T](result: Result[T, AllocError]) -> Result[T, ViewError]:
+    result.map_error(ViewError.Allocation)
+
+def same(left: &[u8], right: &[u8]) -> bool:
+    len(left) == len(right) and std.bytes.starts_with(left, right)
+
+def checked_topic(topic: &strview) -> Result[Bytes, ViewError]:
+    source = topic.as_bytes()
+    if len(source) == 0 or len(source) > max_topic:
+        return Err(ViewError.InvalidTopic)
+    kept(std.bytes.from_bytes(source))
+
+# Browsers read two leading slashes, or a slash and a backslash, as another
+# site, after dropping tabs and line breaks.
+def local_path(path: &[u8]) -> bool:
+    if len(path) == 0 or len(path) > max_path or path[0] != 47u8:
+        return False
+    if len(path) > 1 and (path[1] == 47u8 or path[1] == 92u8):
+        return False
+    for byte in path:
+        if *byte < 32u8 or *byte == 127u8:
+            return False
+    True
+
+def is_name(source: &[u8]) -> bool:
+    for byte in source:
+        if not (*byte >= 97u8 and *byte <= 122u8 or *byte >= 48u8 and *byte <= 57u8 or *byte == 95u8):
+            return False
+    len(source) > 0 and len(source) <= max_name
+
+def encoded(result: Result[str, std.encoding.EncodingError]) -> Result[str, TokenError]:
+    match result:
+        case Ok(text):
+            Ok(text)
+        case Err(std.encoding.EncodingError.Allocation(cause)):
+            Err(TokenError.Allocation(cause))
+        case Err(_):
+            Err(TokenError.InvalidClaims)
+
+def member(value: &Json, name: &strview) -> Option[&Json]:
+    match value:
+        case Json.Object(members):
+            match std.json.find(members, name):
+                case Some(found):
+                    Some(&found.value)
+                case Nothing:
+                    Nothing
+        case _:
+            Nothing
+
+def text_member(value: &Json, name: &strview) -> Option[str]:
+    match member(value, name):
+        case Some(found):
+            match found:
+                case Json.Text(text):
+                    Some(*text)
+                case _:
+                    Nothing
+        case Nothing:
+            Nothing
+
+# {"<name>":<encoded>}
+def wrapped(name: bytes, encoded: &[u8]) -> Result[Bytes, AllocError]:
+    mut output = std.bytes.empty()?
+    output.extend(b"{\"")?
+    output.extend(name)?
+    output.extend(b"\":")?
+    output.extend(encoded)?
+    output.extend(b"}")?
+    Ok(output)
+
+def new_view[M](connected: bool, identity: Option[&Bytes]) -> Result[View[M], AllocError]:
+    held = match identity:
+        case Some(source):
+            Some(source.copy()?)
+        case Nothing:
+            Nothing
+    actions: list[Action[M]] = []?
+    Ok(View[M](connected, held, Nothing, actions))
+
+# What `Pages.render` made.
+pub enum First:
+    # The page inside its data-live root, for the document's body.
+    Html(str)
+    # `mount` asked for another page: answer with a redirect to this path.
+    Redirect(str)
+
+# The templates, signing keys and settings of an application's live pages. An
+# actor's state can hold it, and a spawn hook copies it to each connection.
+pub class Pages:
+    # How long after rendering a page its socket can join.
+    pub lifetime: Duration
+    # Browser events accepted from one page in a second.
+    pub max_events: Positive[i64]
+    _keys: Keys
+    # Random, and the number of pages rendered: together with the time they
+    # make page ids.
+    _seed: Bytes
+    _rendered: u64
+    _names: list[bytes]
+    _templates: list[Compiled]
+
+    # `name` is what a page's `template()` returns: 1 to 64 of a-z, 0-9 and _.
+    # The template's bytes are never freed: add templates when the program
+    # starts, not for a request or a connection.
+    pub def add(self: &mut Pages, name: bytes, template: Compiled) -> Result[(), PagesError]:
+        if not is_name(name) or self.find(name).is_some():
+            return Err(PagesError.InvalidName)
+        self._names.reserve(1).map_error(PagesError.Allocation)?
+        # Every connection holds a copy of these, so the copies share one buffer.
+        kept = template.keep_forever().map_error(PagesError.Template)?
+        self._templates.append(kept).map_error(PagesError.Allocation)?
+        self._names.append(name).map_error(PagesError.Allocation)
+
+    pub def copy(self) -> Result[Pages, PagesError]:
+        mut templates = list[Compiled]().map_error(PagesError.Allocation)?
+        for template in &self._templates:
+            templates.append(template.copy().map_error(PagesError.Template)?).map_error(PagesError.Allocation)?
+        names = copy(self._names).map_error(PagesError.Allocation)?
+        keys = self._keys.copy().map_error(PagesError.Token)?
+        lifetime = copy(self.lifetime).map_error(PagesError.Allocation)?
+        Ok(Pages(lifetime, self.max_events, keys, self._seed.copy().map_error(PagesError.Allocation)?, self._rendered, names, templates))
+
+    # Mounts `page` and renders it for an HTTP response. The browser then
+    # joins with a token of `session` and `identity`, both of which it can read.
+    # A page with an `identity`, the user this request was verified to come
+    # from, joins only on a socket whose own session names the same user.
+    # Without one the token is enough, so whoever has the HTML can join until
+    # it expires: send the page with Cache-Control: no-store, as `reply` does.
+    # `now` is wall time.
+    pub def render[P: Page[M, E], M, E](self: &mut Pages, page: P, session: Json, now: &Timestamp, identity: Option[&Bytes] = Nothing) -> Result[First, LiveError[E]]:
+        mut view = new_view[M](False, identity).map_error(LiveError[E].Allocation)?
+        mut shown = page
+        shown.mount(&session, &mut view).map_error(LiveError[E].Page)?
+        match &view._redirect:
+            case Some(path):
+                return Ok(First.Redirect(path.to_text_lossy().map_error(LiveError[E].Allocation)?))
+            case Nothing:
+                pass
+        name = shown.template()
+        match self.find(name):
+            case Nothing:
+                Err(LiveError[E].UnknownTemplate)
+            case Some(index):
+                context = shown.context().map_error(LiveError[E].Page)?
+                html = self._templates[index].render_html(&context).map_error(LiveError[E].Template)?
+                id = self.page_id(name, now).map_error(LiveError[E].Id)?
+                mut claims = [Member("id", Json.Text(id)), Member("session", session)].map_error(LiveError[E].Allocation)?
+                match identity:
+                    case Some(source):
+                        user = encoded(std.encoding.base64_text(source)).map_error(LiveError[E].Token)?
+                        claims.append(Member("user", Json.Text(user))).map_error(LiveError[E].Allocation)?
+                    case Nothing:
+                        pass
+                body = Json.Object(claims)
+                token = self._keys.sign_json(purpose, &body, now, &self.lifetime).map_error(LiveError[E].Token)?
+                Ok(First.Html(std.actor.webapp.page.live_root(&id, &token, &html, max_document).map_error(LiveError[E].Document)?))
+
+    # The whole answer to a request for a live page: `render` in the document
+    # of `shell`, or a redirect.
+    pub def reply[P: Page[M, E], M, E](self: &mut Pages, shell: &Shell, title: &strview, page: P, session: Json, identity: Option[&Bytes] = Nothing) -> Result[Reply, LiveError[E]]:
+        match self.render(page, session, &std.time.wall_now(), identity)?:
+            case First.Html(html):
+                shell.reply(200, title, &html, max_document).map_error(LiveError[E].Document)
+            case First.Redirect(path):
+                std.actor.webapp.reply.see_other(&path).map_error(def(cause: std.actor.http.server.ServerError) -> LiveError[E]: LiveError[E].Document(PageError.Reply(cause)))
+
+    # The channel for a live page's topic, or Nothing for any other topic.
+    # `page` is a blank state for `mount` to set.
+    pub def channel[P: Page[M, E], M, E](self, topic: &strview, page: P) -> Result[Option[Live[P, M, E]], LiveError[E]]:
+        source = topic.as_bytes()
+        if not std.bytes.starts_with(source, b"lv:") or len(source) > max_topic:
+            return Ok(Nothing)
+        id = &source[3:]
+        # The template's name ends at the first "-", which names cannot have.
+        mut stop = len(id)
+        for index, byte in enumerate(id):
+            if *byte == 45u8:
+                stop = index
+                break
+        match self.find(&id[:stop]):
+            case Nothing:
+                Ok(Nothing)
+            case Some(index):
+                template = self._templates[index].copy().map_error(LiveError[E].Template)?
+                view = new_view[M](True, Nothing).map_error(LiveError[E].Allocation)?
+                before = std.template.snapshot().map_error(LiveError[E].Template)?
+                held = std.bytes.from_bytes(id).map_error(LiveError[E].Allocation)?
+                keys = self._keys.copy().map_error(LiveError[E].Token)?
+                Ok(Some(Live[P, M, E](page, held, self._names[index], keys, template, view, before, list[Owed]().map_error(LiveError[E].Allocation)?, False, False, False, self.max_events.get(), 0, std.time.monotonic_now())))
+
+    # Unique for each rendered page, so that a document can hold several, and
+    # not guessable. Neither is needed for access, which the token decides.
+    # Copies of this value share a seed and a count, and differ by the time.
+    def page_id(self: &mut Pages, name: bytes, now: &Timestamp) -> Result[str, CryptoError]:
+        self._rendered = self._rendered.wrapping_add(1u64)
+        mut source = self._seed.copy().map_error(CryptoError.Allocation)?
+        parts = f"{self._rendered} {std.time.monotonic_now().saturating_duration_since(&std.time.instant_at(0u64)).as_nanoseconds()} {now.seconds}".map_error(CryptoError.Allocation)?
+        source.extend(parts.as_bytes()).map_error(CryptoError.Allocation)?
+        digest = std.crypto.sha256(&source)?
+        mut id = std.bytes.from_bytes(name).map_error(CryptoError.Allocation)?
+        id.extend(b"-").map_error(CryptoError.Allocation)?
+        for byte in &digest[:12]:
+            id.push(hex_digits[i64(*byte >> 4u8)]).map_error(CryptoError.Allocation)?
+            id.push(hex_digits[i64(*byte & 15u8)]).map_error(CryptoError.Allocation)?
+        id.to_text_lossy().map_error(CryptoError.Allocation)
+
+    def find(self, name: &[u8]) -> Option[i64]:
+        for index, known in enumerate(&self._names):
+            if same(*known, name):
+                return Some(index)
+        Nothing
+
+# Defaults: a lifetime of one day and 50 events a second. Reads 16 bytes of
+# system entropy: call it when the program starts, not in a callback.
+pub def pages(keys: Keys) -> Result[Pages, PagesError]:
+    names = list[bytes]().map_error(PagesError.Allocation)?
+    templates = list[Compiled]().map_error(PagesError.Allocation)?
+    Ok(Pages(std.time.seconds(86400u32), 50, keys, std.secrets.token_bytes(16).map_error(PagesError.Secrets)?, 0u64, names, templates))
+
+enum Claim:
+    # The session, and the user the page was rendered for.
+    Session(Json, Option[Bytes])
+    Refused(str)
+
+# An event answered later. An empty reason means it was handled.
+class Owed:
+    request: Bytes
+    reason: bytes
+
+# One live page on one connection: a Channel for topic lv:<id>.
+pub class Live[P, M, E]:
+    _page: P
+    _id: Bytes
+    _name: bytes
+    _keys: Keys
+    _template: Compiled
+    _view: View[M]
+    # What the browser shows. Changed only when a frame has been queued.
+    _before: Snapshot
+    # Events whose replies found no room, oldest first.
+    _owed: list[Owed]
+    # The page may differ from `_before`.
+    _dirty: bool
+    # The connection had no room; Event.Writable will come.
+    _waiting: bool
+    # Messages were lost since the page last read its sources.
+    _missed: bool
+    _max_events: i64
+    # Events since `_window`, which restarts after a second.
+    _events: i64
+    _window: Instant
+
+    pub def join(self: &mut Live[P, M, E], payload: &Payload, socket: &mut Socket[M]) -> Result[Join, LiveError[E]]:
+        (session, user) = match self.claim(payload, socket)?:
+            case Claim.Refused(reason):
+                return Ok(Join.Refuse(reason))
+            case Claim.Session(found, identity):
+                (found, identity)
+        socket.handle_missed()
+        self._view = new_view[M](True, Nothing).map_error(LiveError[E].Allocation)?
+        self._view._identity = user
+        self._page.mount(&session, &mut self._view).map_error(LiveError[E].Page)?
+        if not same(self._page.template(), self._name):
+            # The session now leads to another page, or away: load it.
+            if self._view._redirect.is_none():
+                return Ok(Join.Refuse("expired"))
+        context = self._page.context().map_error(LiveError[E].Page)?
+        (tree, next) = self._template.render_tree(&context).map_error(LiveError[E].Template)?
+        response = wrapped(b"rendered", &tree).map_error(LiveError[E].Allocation)?
+        self._before = next
+        self.act(socket)?
+        Ok(Join.Encoded(response))
+
+    pub def receive(self: &mut Live[P, M, E], event: Event[M], socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        match event:
+            case Event.Incoming(name, payload):
+                self.incoming(&name, &payload, socket)?
+            case Event.Message(message):
+                self._page.message(message, &mut self._view).map_error(LiveError[E].Page)?
+                self._dirty = True
+                self.settle(socket)?
+            case Event.Missed:
+                self._missed = True
+                self.settle(socket)?
+            case Event.Writable:
+                self._waiting = False
+                self.settle(socket)?
+            case Event.Closing:
+                pass
+        Ok(())
+
+    # The token's session, or why the join is refused.
+    def claim(self, payload: &Payload, socket: &Socket[M]) -> Result[Claim, LiveError[E]]:
+        token = match payload:
+            case Payload.Json(value):
+                text_member(value, "session").unwrap_or("")
+            case _:
+                ""
+        claims = match self._keys.verify_json(purpose, &token, &std.time.wall_now()):
+            case Ok(found):
+                found
+            case Err(TokenError.Expired):
+                return Ok(Claim.Refused("expired"))
+            case Err(TokenError.Allocation(cause)):
+                return Err(LiveError[E].Allocation(cause))
+            case Err(_):
+                return Ok(Claim.Refused("unauthorized"))
+        id = text_member(&claims, "id").unwrap_or("")
+        if not same(id.as_bytes(), &self._id):
+            return Ok(Claim.Refused("unauthorized"))
+        user = match text_member(&claims, "user"):
+            case Some(text):
+                match std.encoding.base64_from_text(&text):
+                    case Ok(identity):
+                        Some(identity)
+                    case Err(_):
+                        return Ok(Claim.Refused("unauthorized"))
+            case Nothing:
+                Nothing
+        # The page's token alone proves no user: whoever has read the HTML has
+        # it. The browser's own session must name the same one.
+        if Some(expected) = &user:
+            matching = match socket.identity():
+                case Some(actual):
+                    same(expected, actual)
+                case Nothing:
+                    False
+            if not matching:
+                return Ok(Claim.Refused("unauthorized"))
+        match claims:
+            case Json.Object(members):
+                for item in members:
+                    if item.key == "session":
+                        return Ok(Claim.Session(item.value, user))
+            case _:
+                pass
+        Ok(Claim.Refused("unauthorized"))
+
+    def incoming(self: &mut Live[P, M, E], name: &str, payload: &Payload, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        if not self.admit():
+            return self.refuse(b"rate", socket)
+        if *name != "event":
+            return self.refuse(b"unknown", socket)
+        match payload:
+            case Payload.Json(body):
+                kind = text_member(body, "type").unwrap_or("")
+                event = text_member(body, "event").unwrap_or("")
+                known = kind == "click" or kind == "change" or kind == "submit" or kind == "key"
+                match member(body, "value"):
+                    case Some(value):
+                        object = match value:
+                            case Json.Object(_):
+                                True
+                            case _:
+                                False
+                        if not known or not object or event == "" or event.byte_len() > max_event_name:
+                            return self.refuse(b"invalid", socket)
+                        self._page.event(&event, value, &mut self._view).map_error(LiveError[E].Page)?
+                    case Nothing:
+                        return self.refuse(b"invalid", socket)
+            case _:
+                return self.refuse(b"invalid", socket)
+        self._dirty = True
+        self.act(socket)?
+        self.show(True, socket)
+
+    # Counts one browser event against the second it arrives in.
+    def admit(self: &mut Live[P, M, E]) -> bool:
+        now = std.time.monotonic_now()
+        if now.saturating_duration_since(&self._window).as_nanoseconds() >= 1000000000u64:
+            self._window = now
+            self._events = 0
+        if self._events >= self._max_events:
+            return False
+        # Below max_events.
+        unchecked:
+            self._events += 1
+        True
+
+    # Brings the connection and the browser up to date when no client waits.
+    # Without room this is all left to Event.Writable, which then shows the
+    # latest state once however many messages came in between.
+    def settle(self: &mut Live[P, M, E], socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        if self._waiting:
+            return Ok(())
+        if self._missed:
+            self._missed = False
+            self._dirty = True
+            self._page.missed(&mut self._view).map_error(LiveError[E].Page)?
+        self.act(socket)?
+        if len(self._owed) > 0:
+            owed = replace(self._owed, list[Owed]().map_error(LiveError[E].Allocation)?)
+            for item in owed:
+                if self._waiting:
+                    self._owed.append(item).map_error(LiveError[E].Allocation)?
+                    continue
+                socket.set_request(item.request)
+                if len(item.reason) > 0:
+                    self.refuse(item.reason, socket)?
+                else:
+                    self.show(True, socket)?
+        if self._dirty and not self._waiting:
+            self.show(False, socket)?
+        Ok(())
+
+    # Hands the callbacks' subscriptions, broadcasts and redirect to the
+    # connection, in order, keeping what does not fit.
+    def act(self: &mut Live[P, M, E], socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        if self._waiting:
+            return Ok(())
+        if len(self._view._actions) > 0:
+            actions = replace(self._view._actions, list[Action[M]]().map_error(LiveError[E].Allocation)?)
+            for action in actions:
+                if self._waiting or not socket.has_room():
+                    self._waiting = True
+                    self._view._actions.append(action).map_error(LiveError[E].Allocation)?
+                    continue
+                result = match action:
+                    case Action.Subscribe(topic):
+                        socket.subscribe(&topic.to_text_lossy().map_error(LiveError[E].Allocation)?)
+                    case Action.Unsubscribe(topic):
+                        socket.unsubscribe(&topic.to_text_lossy().map_error(LiveError[E].Allocation)?)
+                    case Action.Broadcast(topic, message, others):
+                        socket.publish(&topic.to_text_lossy().map_error(LiveError[E].Allocation)?, message, others)
+                result.map_error(LiveError[E].Socket)?
+        target = match &self._view._redirect:
+            case Some(path):
+                path.to_text_lossy().map_error(LiveError[E].Allocation)?
+            case Nothing:
+                return Ok(())
+        body = Json.Object([Member("to", Json.Text(target))].map_error(LiveError[E].Allocation)?)
+        match socket.push("redirect", &body):
+            case Ok(_):
+                self._view._redirect = Nothing
+            case Err(SocketError.Full):
+                self._waiting = True
+            case Err(cause):
+                return Err(LiveError[E].Socket(cause))
+        Ok(())
+
+    # Renders and sends what changed, as the reply to an event or as a push.
+    # Without room `_before` stays, so the next difference covers this one.
+    def show(self: &mut Live[P, M, E], replying: bool, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        if self._waiting:
+            return self.owe(b"", socket) if replying else Ok(())
+        mut result: Result[(), SocketError] = Ok(())
+        if self._dirty:
+            self._dirty = False
+            context = self._page.context().map_error(LiveError[E].Page)?
+            (change, next) = self._template.render_change(&context, &self._before).map_error(LiveError[E].Template)?
+            match change:
+                case Some(encoded):
+                    payload = wrapped(b"diff", &encoded).map_error(LiveError[E].Allocation)?
+                    result = deliver(&payload, replying, socket)
+                    match &result:
+                        case Ok(_):
+                            self._before = next
+                        case Err(_):
+                            # Any error but Full ends the page.
+                            self._dirty = True
+                case Nothing:
+                    if replying:
+                        result = socket.reply_encoded(b"{}")
+        elif replying:
+            result = socket.reply_encoded(b"{}")
+        self.settled(result, b"", replying, socket)
+
+    # Rejects one event. The page is as it was, and goes on.
+    def refuse(self: &mut Live[P, M, E], reason: bytes, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        if self._waiting:
+            return self.owe(reason, socket)
+        text = std.bytes.from_bytes(reason).map_error(LiveError[E].Allocation)?
+        rejected = socket.reply_error(text.to_text_lossy().map_error(LiveError[E].Allocation)?)
+        self.settled(rejected, reason, True, socket)
+
+    # Without room, waits for Event.Writable and answers the event then.
+    def settled(self: &mut Live[P, M, E], result: Result[(), SocketError], reason: bytes, replying: bool, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        match result:
+            case Err(SocketError.Full):
+                self._waiting = True
+                if replying:
+                    self.owe(reason, socket)?
+                Ok(())
+            case Err(SocketError.NoRequest):
+                Ok(())
+            case _ as other:
+                other.map_error(LiveError[E].Socket)
+
+    # A client that sends more while reading nothing loses the page.
+    def owe(self: &mut Live[P, M, E], reason: bytes, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        match socket.take_request():
+            case Some(request):
+                if len(self._owed) >= max_owed:
+                    return Err(LiveError[E].Socket(SocketError.Full))
+                self._owed.append(Owed(request, reason)).map_error(LiveError[E].Allocation)
+            case Nothing:
+                Ok(())
+
+# Sends a difference, in the reply when the client asked for one.
+def deliver[M](payload: &[u8], replying: bool, socket: &mut Socket[M]) -> Result[(), SocketError]:
+    if replying:
+        match socket.reply_encoded(payload):
+            case Err(SocketError.NoRequest):
+                pass
+            case _ as other:
+                return other
+    socket.push_encoded("diff", payload)
