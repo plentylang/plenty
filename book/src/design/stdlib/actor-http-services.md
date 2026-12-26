@@ -80,8 +80,8 @@ sets a timer, or uses [`Context.request`](actor.md#request-and-reply).
 |---|---|
 | `serve_with_services(listener, tls, service, factory, settings, config, stop, pool)` | `Result[Report, ServerError]`, on one thread |
 | `serve_with_services_parallel(listener, tls, service, factory, settings, config, stop, workers, pool)` | `Result[ParallelReport, ServerError]`, on `workers` threads |
-| `serve_application(listener, tls, application, settings, config, stop, pool)` | `Result[Report, ServerError]` |
-| `serve_application_parallel(listener, tls, application, settings, config, stop, workers, pool)` | `Result[ParallelReport, ServerError]` |
+| `serve_application(listener, tls, application, settings, config, stop, pool, own_pool)` | `Result[Report, ServerError]` |
+| `serve_application_parallel(listener, tls, application, settings, config, stop, workers, pool, own_pool)` | `Result[ParallelReport, ServerError]` |
 
 `tls` is `Option[ServerConfig]` and `pool` is `Option[&Pool]`, a
 [blocking pool](actor-blocking.md) for services and connections. The other
@@ -94,7 +94,8 @@ restarts. `factory(&services)` builds the handler of one connection. Both get
 | Field | Meaning |
 |---|---|
 | `addresses: list[Address]` | Every service, by index. An address stays valid when its service restarts |
-| `pool: Option[PoolKey]` | The attached pool, for `Context.submit_blocking` |
+| `pool: Option[PoolKey]` | The attached pool, for `Context.submit_blocking`, or `submit_native_blocking` if it is a native pool |
+| `own_pool: Option[PoolKey]` | The second pool of `serve_application`; `Nothing` with `serve_with_services` |
 
 `service` and `factory` must be named functions, so they cannot carry settings.
 To give services and connections settings that the program computed, pass a
@@ -105,6 +106,12 @@ value with these methods to `serve_application`:
 | `service(self, index, &services)` | As the function above |
 | `connection(self, &services)` | As the function above |
 | `duplicate(self) -> Result[A, AllocError]` | An independent copy |
+
+`own_pool` is also `Option[&Pool]`, for a framework that wraps applications. It
+lets the framework run jobs that the application's pool would refuse, such as
+writing to standard error, which only a
+[native pool](actor-blocking.md#native-pools) allows. An application passes
+`Nothing`.
 
 The server duplicates the value for every connection it admits and every
 service start, in the new actor's heap. Keep it small. Like every actor value

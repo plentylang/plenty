@@ -388,7 +388,8 @@ fn each_application(settings: &[(&str, &str)], check: impl Fn(Server)) {
     for driver in [SERIAL, PARALLEL] {
         let driver = driver
             .replace("serve_with_services", "serve_application")
-            .replace("counter, connect,", "settled(),");
+            .replace("counter, connect,", "settled(),")
+            .replace("attached):", "attached, Nothing):");
         check(Server::start(
             &format!("{APP}\n{VALUE}\n{driver}"),
             settings,
@@ -422,5 +423,47 @@ fn a_service_the_application_cannot_build_ends_serving() {
         wait_until_refused(&server);
         let summary = server.finish();
         assert!(summary.contains("ServerError.ServiceStopped"), "{summary}");
+    });
+}
+
+fn each_pair_of_pools(check: impl Fn(Server)) {
+    const PROGRAM: &str = include_str!("fixtures/actor_http/two_pools.plenty");
+    for workers in [0, 2] {
+        check(Server::start_program(&PROGRAM.replace(
+            "const workers: i64 = 0",
+            &format!("const workers: i64 = {workers}"),
+        )));
+    }
+}
+
+#[test]
+fn a_framework_and_its_application_each_use_their_pool() {
+    each_pair_of_pools(|server| {
+        for _ in 0..3 {
+            assert_eq!(text(&server, "/compute"), "computed");
+            assert_eq!(text(&server, "/warn"), "done");
+        }
+        assert_eq!(server.errors(), "warned\n".repeat(3));
+        let summary = server.finish();
+        assert!(has(&summary, "pool_idle True"), "{summary}");
+        assert!(has(&summary, "own_pool_idle True"), "{summary}");
+    });
+}
+
+#[test]
+fn shutdown_cancels_an_outstanding_job_of_the_framework() {
+    each_pair_of_pools(|server| {
+        assert_eq!(text(&server, "/hang"), "done");
+        let until = Instant::now() + WAIT;
+        while server.errors() != "hanging\n" {
+            assert!(Instant::now() < until, "job did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The application's pool is not held up.
+        assert_eq!(text(&server, "/compute"), "computed");
+        let summary = server.finish();
+        assert!(has(&summary, "pool_idle True"), "{summary}");
+        // Within 5 s, though the job had a minute.
+        assert!(has(&summary, "own_pool_idle True"), "{summary}");
     });
 }

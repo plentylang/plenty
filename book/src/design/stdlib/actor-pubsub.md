@@ -117,7 +117,7 @@ def main() -> Result[(), AllocError | std.net.NetError | ServerError]:
     services.timers = 260
     services.connection_mailbox = 64
     stop = CancellationToken()?
-    drop(std.actor.http.server.serve_application(listener, Nothing, Chat(wrap), &services, &config, &stop, Nothing)?)
+    drop(std.actor.http.server.serve_application(listener, Nothing, Chat(wrap), &services, &config, &stop, Nothing, Nothing)?)
     Ok(())
 ```
 

@@ -2111,6 +2111,8 @@ pub class Services:
     pub addresses: list[Address]
     # The attached blocking pool, for Context.submit_blocking.
     pub pool: Option[PoolKey]
+    # A pool of the framework that wraps the application; Nothing otherwise.
+    pub own_pool: Option[PoolKey]
 
 pub enum ServiceEvent[M]:
     Message(M)
@@ -2353,8 +2355,8 @@ def service_sizes(settings: &ServiceConfig, config: &Config) -> Result[(i64, i64
         (slots + settings.count, timers + settings.timers + settings.count)
     Ok(sizes)
 
-def supervisor_node[A, H, FE, S](listener: TcpListener, running: A, tls: Option[ServerConfig], settings: &ServiceConfig, config: &Config, counters: AdmissionCounters, failed: StageCounter, pool: Option[PoolKey]) -> Result[ServiceNode[A, H, FE, S], AllocError]:
-    connections = ServicesFactory[A, H, FE](running, Services([]?, pool))
+def supervisor_node[A, H, FE, S](listener: TcpListener, running: A, tls: Option[ServerConfig], settings: &ServiceConfig, config: &Config, counters: AdmissionCounters, failed: StageCounter, pool: Option[PoolKey], own_pool: Option[PoolKey]) -> Result[ServiceNode[A, H, FE, S], AllocError]:
+    connections = ServicesFactory[A, H, FE](running, Services([]?, pool, own_pool))
     acceptor = Acceptor(factory=connections, socket=listener, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, supervised=True, mailbox=settings.connection_mailbox.get())
     Ok(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Supervising(Supervisor[A, H, FE](acceptor, copy(settings)?, 0u64, 0, False, failed))))
 
@@ -2374,10 +2376,12 @@ def service_result[T, S](ran: Result[T, ServerError], actors: &S, failed: StageC
 # takes at most config.drain_timeout, also when a client or service does not
 # finish.
 pub def serve_with_services[G: Callable[[i64, &Services], Result[S, SE]], F: Callable[[&Services], Result[H, FE]], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], service: G, factory: F, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
-    serve_application(listener, tls, Functions[G, F, S, H, SE, FE](service, factory), settings, config, stop, pool)
+    serve_application(listener, tls, Functions[G, F, S, H, SE, FE](service, factory), settings, config, stop, pool, Nothing)
 
-# As serve_with_services, for an application with settings of its own.
-pub def serve_application[A: Application[M, S, H, SE, FE], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], running: A, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
+# As serve_with_services, for an application with settings of its own. A
+# framework that wraps an application passes the application's pool as `pool`
+# and one for its own jobs as `own_pool`.
+pub def serve_application[A: Application[M, S, H, SE, FE], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], running: A, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, pool: Option[&Pool], own_pool: Option[&Pool]) -> Result[Report, ServerError]:
     slots, timers = service_sizes(settings, config)?
     mut actors = network(std.actor.stage_with_budget[ServiceNode[A, H, FE, S], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget))?
     key = match pool:
@@ -2385,10 +2389,15 @@ pub def serve_application[A: Application[M, S, H, SE, FE], S: Service[M, SF], H:
             Some(actors.attach_blocking(offered).map_error(ServerError.Blocking)?)
         case Nothing:
             Nothing
+    own_key = match own_pool:
+        case Some(offered):
+            Some(actors.attach_blocking(offered).map_error(ServerError.Blocking)?)
+        case Nothing:
+            Nothing
     storage(actors.add_timers(timers))?
     counters = storage(admission_counters(&mut actors))?
     failed = storage(actors.add_counter(0u64))?
-    node = storage(supervisor_node[A, H, FE, S](listener, running, tls, settings, config, counters, failed, key))?
+    node = storage(supervisor_node[A, H, FE, S](listener, running, tls, settings, config, counters, failed, key, own_key))?
     root = network(actors.start(node, 1048576))?
     ran = network(drive[std.actor.Stage[ServiceNode[A, H, FE, S], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, serial_root_live[ServiceNode[A, H, FE, S], M], True))
     drop(service_result(ran, &actors, failed)?)

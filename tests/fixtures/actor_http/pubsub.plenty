@@ -180,9 +180,9 @@ def run(listener: std.net.TcpListener, shared: &std.actor.http.server.Config, st
         tls = Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
     mut report = std.actor.http.server.Report(Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0u64, 0u64, 0u64)
     if workers == 0:
-        report = std.actor.http.server.serve_application(listener, tls, Rooming(wrap), &settings, &config, stop, Nothing).unwrap()
+        report = std.actor.http.server.serve_application(listener, tls, Rooming(wrap), &settings, &config, stop, Nothing, Nothing).unwrap()
     else:
-        served = std.actor.http.server.serve_application_parallel(listener, tls, Rooming(wrap), &settings, &config, stop, workers, Nothing).unwrap()
+        served = std.actor.http.server.serve_application_parallel(listener, tls, Rooming(wrap), &settings, &config, stop, workers, Nothing, Nothing).unwrap()
         report.requests = served.requests
         report.protocol_errors = served.protocol_errors
         observations.record(&f"drained {served.drained}".unwrap())
