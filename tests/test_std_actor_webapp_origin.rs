@@ -296,3 +296,33 @@ fn no_single_edit_of_an_origin_is_mistaken_for_it() {
         );
     }
 }
+
+#[test]
+fn a_copy_has_the_same_rules_and_is_independent() {
+    let output = run(r#"
+mut rules = configured(SameHost.HttpsOnly, &["https://a.com", "http://*.b.com:81"]?)?
+before = rules.copy()?
+rules.allow_missing()
+rules.allow("https://c.com")?
+after = rules.copy()?
+drop(rules)
+for origin in ["https://a.com", "http://x.b.com:81", "http://b.com:81", "https://h.com", "http://h.com", "https://c.com"]?:
+    show(&before, "h.com", origin)?
+print(name(judge(&before, "h.com", &[]?)?))?
+print(name(judge(&after, "h.com", &[]?)?))?
+show(&after, "h.com", "https://c.com")?
+"#);
+    assert_eq!(
+        output,
+        "allowed h.com https://a.com
+allowed h.com http://x.b.com:81
+refused h.com http://b.com:81
+allowed h.com https://h.com
+refused h.com http://h.com
+refused h.com https://c.com
+missing
+allowed
+allowed h.com https://c.com
+"
+    );
+}

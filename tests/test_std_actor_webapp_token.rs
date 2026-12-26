@@ -256,3 +256,30 @@ fn an_actor_handler_signs_and_verifies() {
     assert_eq!(ask(&format!("/{token}A")), "refused");
     server.finish();
 }
+
+#[test]
+fn a_copy_has_both_secrets_and_is_independent() {
+    let output = run(r#"
+hour = std.time.seconds(3600u32)
+old = std.actor.webapp.token.keys(second)?
+mut keys = std.actor.webapp.token.keys(first)?
+only = keys.copy()?
+keys.accept_previous(second)?
+both = keys.copy()?
+print(str.repr(only)?, str.repr(both)?)?
+current = keys.sign("p", b"new", &at(0), &hour)?
+previous = old.sign("p", b"old", &at(0), &hour)?
+print(both.sign("p", b"new", &at(0), &hour)? == current)?
+show(both.verify("p", &current, &at(0)))?
+show(both.verify("p", &previous, &at(0)))?
+# Copied before the previous secret was added.
+show(only.verify("p", &current, &at(0)))?
+show(only.verify("p", &previous, &at(0)))?
+drop(keys)
+show(both.verify("p", &previous, &at(0)))?
+"#);
+    assert_eq!(
+        output,
+        "std.actor.webapp.token.Keys(@redacted) std.actor.webapp.token.Keys(@redacted)\nTrue\nok new\nok old\nok new\nInvalid\nok old\n"
+    );
+}
