@@ -1302,3 +1302,197 @@ fn a_full_topic_refuses_a_presence_and_leases_are_renewed() {
     drop(other);
     server.finish();
 }
+
+/// The lines for the operator, once `enough` accepts them.
+fn warned(server: &Server, wait: u64, enough: impl Fn(&[String]) -> bool) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+    loop {
+        let lines: Vec<_> = server
+            .errors()
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_prefix("webapp: ")?.strip_suffix('\n'))
+            .map(str::to_owned)
+            .collect();
+        if enough(&lines) {
+            return lines;
+        }
+        assert!(std::time::Instant::now() < deadline, "{lines:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Joins `room:a` and has its channel fail, `times` times.
+fn fail(server: &Server, times: usize) {
+    let mut client = connect(server);
+    for _ in 0..times {
+        join(&mut client, "1", "room:a");
+        say(&mut client, r#"["1","3","room:a","fail",{}]"#);
+        assert!(hear(&mut client).contains("last words"));
+        assert!(hear(&mut client).contains("phx_error"));
+    }
+}
+
+#[test]
+fn the_operator_hears_of_failed_channels() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    say(&mut client, r#"["1","1","room:broken","phx_join",{}]"#);
+    assert!(hear(&mut client).contains("join crashed"));
+    // None of these is a failure.
+    join(&mut client, "2", "room:a");
+    say(&mut client, r#"["1","1","room:refused","phx_join",{}]"#);
+    assert!(hear(&mut client).contains("not you"));
+    say(&mut client, r#"["1","1","elsewhere","phx_join",{}]"#);
+    assert!(hear(&mut client).contains("unmatched topic"));
+    say(&mut client, r#"["2","3","room:a","fail",{}]"#);
+    assert!(hear(&mut client).contains("last words"));
+    let lines = warned(&server, 8, |lines| lines.len() >= 2);
+    drop(client);
+    server.finish();
+    // No topic, identity or payload.
+    let expected = [
+        "Channel.join returned an error",
+        "a channel ended with an error",
+    ];
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn the_operator_hears_of_services_and_dropped_messages() {
+    for workers in [0, 2] {
+        let source = SERVICES.replace(
+            "const workers: i64 = 0",
+            &format!("const workers: i64 = {workers}"),
+        );
+        let server = Server::start_program(&source);
+        let mut client = connect(&server);
+        enter(&mut client, "room:a");
+        say(&mut client, r#"["1","2","room:a","big",5000000]"#);
+        let dropped = warned(&server, 8, |lines| !lines.is_empty());
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert!(dropped[0].contains("tally"), "{dropped:?}");
+        say(&mut client, r#"["1","2","room:a","fail",0]"#);
+        let lines = warned(&server, 8, |lines| lines.len() >= 2);
+        assert!(lines[1].contains("tally"), "{lines:?}");
+        assert!(lines[1].contains("error"), "{lines:?}");
+        drop(client);
+        server.finish();
+    }
+}
+
+#[test]
+fn a_service_that_cannot_be_made_is_reported() {
+    let source = SERVICES.replace(
+        "        Ok(Tally(name",
+        "        if name == \"mirror\":\n            return Err(AllocError.OutOfMemory)\n        Ok(Tally(name",
+    );
+    assert_ne!(source, SERVICES);
+    let server = Server::start_program(&source);
+    let lines = warned(&server, 8, |lines| !lines.is_empty());
+    assert!(
+        lines
+            .iter()
+            .all(|line| line == "service mirror could not be made"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn lines_for_the_operator_are_limited_and_counted() {
+    let server = start(&[OPEN]);
+    fail(&server, 8);
+    let failed = "a channel ended with an error";
+    // The connection has ended, so its count needs no further line.
+    let lines = warned(&server, 8, |lines| lines.len() >= 6);
+    assert_eq!(lines[..5], [failed; 5]);
+    assert_eq!(lines[5], "3 lines left out");
+    assert_eq!(lines.len(), 6);
+    for _ in 0..12 {
+        fail(&server, 5);
+    }
+    // The rest is counted when the ten seconds are over.
+    let lines = warned(&server, 25, |lines| lines.len() >= 51);
+    assert_eq!(lines.len(), 51, "{lines:?}");
+    assert_eq!(lines[6..50], [failed; 44]);
+    assert_eq!(lines[50], "16 lines left out");
+    server.finish();
+}
+
+#[test]
+fn lines_for_the_operator_can_be_turned_off() {
+    let server = start(&[OPEN, "settings.warnings = False"]);
+    fail(&server, 3);
+    // The writer would have had time while these were served.
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    for id in 0..50 {
+        beat(&mut client, &id.to_string());
+    }
+    let errors = server.errors();
+    drop(client);
+    server.finish();
+    assert_eq!(errors, "");
+}
+
+/// The server serves and stops in good time although nobody can read what it
+/// writes to standard error, which the shell sets up in `before`.
+fn serve_unread(before: &str, stderr: Option<std::io::PipeWriter>) {
+    let server = Server::start_command(&program(&[OPEN]), |executable, file| {
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "{before}exec \"$0\"{}",
+                if stderr.is_none() { " 2>&-" } else { "" }
+            ))
+            .arg(executable);
+        match stderr {
+            Some(pipe) => command.stderr(pipe),
+            None => command.stderr(file),
+        };
+        command
+    });
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        fail(&server, 8);
+    }
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    // Long enough for the writer to try again.
+    while start.elapsed().as_millis() < 1500 {
+        let asked = std::time::Instant::now();
+        beat(&mut client, "1");
+        assert!(asked.elapsed().as_millis() < 1000);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    fail(&server, 1);
+    drop(client);
+    let stop = std::time::Instant::now();
+    server.finish();
+    assert!(stop.elapsed().as_millis() < 2000, "{:?}", stop.elapsed());
+}
+
+#[test]
+fn a_full_standard_error_delays_nobody() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    // dd fills the pipe without waiting. Its own description of the pipe is
+    // nonblocking, not that of the server.
+    let fill = "dd if=/dev/zero of=/proc/self/fd/3 bs=4096 oflag=nonblock 3>&2 2>/dev/null; ";
+    serve_unread(fill, Some(writer));
+    // It was full, and got no line.
+    let mut held = Vec::new();
+    let mut reader = reader;
+    std::io::Read::read_to_end(&mut reader, &mut held).unwrap();
+    assert!(held.len() >= 4096);
+    assert!(held.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn a_closed_standard_error_delays_nobody() {
+    // The other end is closed.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    serve_unread("", Some(writer));
+    // The server starts without standard error.
+    serve_unread("", None);
+}

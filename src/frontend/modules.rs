@@ -163,6 +163,14 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/actor/blocking.plentyi"),
     ),
     (
+        "std.actor.webapp.operator",
+        include_str!("../../stdlib/std/actor/webapp/operator.plenty"),
+    ),
+    (
+        "std.actor.webapp.stderr",
+        include_str!("../../stdlib/std/actor/webapp/stderr.plentyi"),
+    ),
+    (
         "std.actor.webapp.wire",
         include_str!("../../stdlib/std/actor/webapp/wire.plenty"),
     ),
@@ -428,6 +436,7 @@ impl ModuleSource {
                 // Engine facades and the allocator experiment use trusted C
                 // declarations. The latter keeps raw storage private to std.
                 let extension = if *name == "std.actor.blocking"
+                    || *name == "std.actor.webapp.stderr"
                     || *name == "std.experimental.alloc"
                     || *name == "std.alloc"
                     || *name == "std.bigint"

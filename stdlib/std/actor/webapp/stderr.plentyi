@@ -1,0 +1,45 @@
+# The one place where std.actor.webapp writes to standard error. It runs on a
+# blocking pool, whose thread the server joins when it stops, so a write must
+# not wait for a reader that never comes.
+import std.io
+from std.actor.blocking import NativeContext
+from std.bytes import Bytes
+
+if const target.os == "linux":
+    # poll(2) from libc. Thread-safe: it only touches `entry`, which this call
+    # owns. Not @may_block: the timeout is always zero. `count` is nfds_t,
+    # unsigned long on Linux; other systems use another width.
+    @thread_safe
+    extern def poll_raw(entry: &mut u64, count: u64, timeout: i32) -> i32 = "poll"
+
+pub enum Unwritten:
+    # Nobody has read what was written before.
+    Full
+    # Standard error is closed or broken, or this system has no poll.
+    Gone
+
+# Writes one line of at most 4096 bytes if standard error can take it now. A
+# pipe that can has room for such a write. Only another process that fills the
+# same pipe just after poll can make it wait.
+pub def write_line(line: Bytes, native: &NativeContext) -> Result[Bytes, Unwritten]:
+    if const target.os == "linux":
+        # struct pollfd { int fd = 2; short events = POLLOUT; short revents; }
+        # in little-endian order, which every supported Linux target has.
+        mut entry = 2u64 | 4u64 << 32
+        # Full also after EINTR; the caller tries again.
+        if poll_raw(&mut entry, 1u64, 0i32) != 1i32:
+            return Err(Unwritten.Full)
+        found = entry >> 48
+        # POLLERR, POLLHUP and POLLNVAL.
+        if found & 56u64 != 0u64:
+            return Err(Unwritten.Gone)
+        if found & 4u64 == 0u64:
+            return Err(Unwritten.Full)
+        mut out = std.io.stderr()
+        # A descriptor that another process made nonblocking can refuse too.
+        # It is not told apart from a broken one.
+        if out.write(&line).is_err():
+            return Err(Unwritten.Gone)
+        Ok(line)
+    else:
+        Err(Unwritten.Gone)

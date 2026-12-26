@@ -35,12 +35,23 @@ impl Server {
     }
 
     pub(super) fn start_program(source: &str) -> Self {
+        Self::start_command(source, |executable, stderr| {
+            let mut command = Command::new(executable);
+            command.stderr(stderr);
+            command
+        })
+    }
+
+    /// `make` gets the executable and the file that `errors` reads.
+    pub(super) fn start_command(
+        source: &str,
+        make: impl FnOnce(&std::path::Path, std::fs::File) -> Command,
+    ) -> Self {
         let (dir, executable) = support::build_file(source);
         let stderr = dir.path().join("stderr");
-        let mut child = Command::new(executable)
+        let mut child = make(executable.as_ref(), std::fs::File::create(&stderr).unwrap())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(std::fs::File::create(&stderr).unwrap())
             .spawn()
             .unwrap();
         let output = child.stdout.take().unwrap();

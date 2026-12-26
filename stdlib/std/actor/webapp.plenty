@@ -4,8 +4,10 @@
 # hands them to the server and to std.actor.pubsub when the callback returns.
 # The protocol and its behaviour follow Phoenix (MIT); see
 # book/src/design/stdlib/actor-webapp.md.
+import std.actor.blocking
 import std.actor.http.server
 import std.actor.pubsub
+import std.actor.webapp.operator
 import std.actor.webapp.origin
 import std.actor.webapp.presence
 import std.actor.webapp.site
@@ -20,9 +22,10 @@ import std.math
 import std.time
 import std.url
 from std.actor import Address, Context, Mail, Timer, Undelivered, max_heap_limit
-from std.actor.blocking import Pool
+from std.actor.blocking import BlockingError, NativeLimits, Pool
 from std.actor.http.server import Kind, Message, Notice, ParallelReport, Report, Response, ServerError, Services
 from std.actor.pubsub import Client, Packet, PubSubError, PublishError, Shard, Subscription
+from std.actor.webapp.operator import Line, Operator, Reporter, reporter
 from std.actor.webapp.origin import OriginError, Origins, Verdict
 from std.actor.webapp.presence import Output, Presence, PresenceError, Track
 from std.actor.webapp.reply import Reply
@@ -186,47 +189,6 @@ def author[P](task: &Task[P]) -> Author:
             Author.Channel(*seat)
         case Task.Answer(caller, _):
             Author.Service(Some(*caller))
-
-# Lines for the operator from one actor. Clients can cause them, so only a few
-# are written and the rest are counted.
-class Reporter:
-    since: Option[Instant]
-    written: i64
-    omitted: i64
-
-    def say(self: &mut Reporter, what: &strview) -> ():
-        now = std.time.monotonic_now()
-        is_new = match &self.since:
-            case Some(first):
-                now.saturating_duration_since(first) >= seconds(report_seconds)
-            case Nothing:
-                True
-        if is_new:
-            self.since = Some(now)
-            self.written = 0
-        if self.written >= report_lines:
-            unchecked:
-                self.omitted += 1
-            return
-        self.written = std.math.min(self.written, report_lines) + 1
-        self.write(what)
-
-    def write(self: &mut Reporter, what: &strview) -> ():
-        # An actor may not write to stderr, so lines go nowhere yet.
-        self.omitted = 0
-
-    # The last line, if some were left out.
-    def finish(self: &mut Reporter) -> ():
-        if self.omitted > 0:
-            self.write("a connection ended")
-
-const report_lines: i64 = 5
-const report_seconds: u32 = 10
-
-def reporter() -> Reporter:
-    Reporter(Nothing, 0, 0)
-
-
 
 # The subscriptions and unfinished work of one actor's callbacks.
 class Desk[P]:
@@ -529,11 +491,11 @@ pub class Socket[P]:
             case Nothing:
                 Nothing
 
-    # For failures that only an operator can see. Not finished: it writes
-    # nothing yet.
-    # `what` is fixed text: no topic, identity, token or other data of a
-    # client. A connection writes at most 5 lines in 10 seconds, and then the
-    # number of those left out.
+    # Has the server write a line to standard error, for a failure that only
+    # an operator can see. `what` is fixed text: no topic, identity, token or
+    # other data of a client. Only its first 200 bytes are used, and only 5
+    # lines of one connection in 10 seconds; more are counted.
+    # Config.warnings turns the lines off.
     pub def report(self: &mut Socket[P], what: &strview) -> ():
         self._reporter.say(what)
 
@@ -767,6 +729,8 @@ pub enum Traffic[P]:
     # of a presence it refused.
     State(i64, list[u8])
     Untracked(i64, list[u8])
+    # To the service that writes to standard error.
+    Note(Line)
 
 # The form in which pubsub's packets travel between this server's actors.
 def carry[P](packet: Packet[Post[P]]) -> Notice[Traffic[P]]:
@@ -976,7 +940,7 @@ pub class Bus[P]:
     _caller: Option[Caller]
     _reporter: Reporter
 
-    # Socket.report, for a service. It writes nothing yet either.
+    # Socket.report, for a service.
     pub def report(self: &mut Bus[P], what: &strview) -> ():
         self._reporter.say(what)
 
@@ -1075,6 +1039,10 @@ pub class Config:
     # with less room than this besides the connection's own needs. 0 checks
     # nothing. std.actor.webapp.live sets it.
     pub channel_heap: i64
+    # Write lines about failures to standard error: a callback that returned
+    # an error, a message that was dropped, and what Socket.report is given.
+    # True at first.
+    pub warnings: bool
 
     _keys: Keys
     _purpose: Bytes
@@ -1112,11 +1080,11 @@ pub class Config:
                 Some(copy(limits)?)
             case Nothing:
                 Nothing
-        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.shard_topics, self.shard_subscriptions, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, presence, self.max_tracks, self.service_timers, self.channel_heap, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
+        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.shard_topics, self.shard_subscriptions, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, presence, self.max_tracks, self.service_timers, self.channel_heap, self.warnings, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
 
     def is_valid(self) -> bool:
-        # One is for presence.
-        most = std.actor.http.server.max_services - 1
+        # One is for presence, and one for warnings.
+        most = std.actor.http.server.max_services - 2
         if self.shards.get() > most or len(self._services) > most - self.shards.get():
             return False
         if self.max_tracks < 0 or self.max_tracks > 1000:
@@ -1160,7 +1128,7 @@ pub def config(keys: Keys, purpose: &strview) -> Result[Config, ServerError]:
     # A limit, which only a connection with several large live pages gets
     # near.
     server.heap_limit = 8388608
-    mut result = Config(server, made, Nothing, 65536, 1, 16384, 65536, 100, 128, 64, 65536, 500, seconds(5u32), seconds(60u32), 256, Some(std.actor.webapp.presence.limits()), 16, 64, 0, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
+    mut result = Config(server, made, Nothing, 65536, 1, 16384, 65536, 100, 128, 64, 65536, 500, seconds(5u32), seconds(60u32), 256, Some(std.actor.webapp.presence.limits()), 16, 64, 0, True, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
     kept(result.set_socket_path("/socket"))?
     Ok(result)
 
@@ -1282,6 +1250,9 @@ pub class Connection[H, C, P, W]:
     _host: H
     _config: Config
     _services: list[Address]
+    # The services for presence and for warnings.
+    _keeper: Option[Address]
+    _operator: Option[Address]
     _client: Client[Post[P], W]
     _socket: Socket[P]
     # The channel of each seat of the socket.
@@ -1303,6 +1274,13 @@ pub class Connection[H, C, P, W]:
     _received: i64
 
     pub def receive(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        ran = self.handle(event, response, context)
+        if ran.is_err():
+            self._socket._reporter.finish()
+        tell[P](&mut self._socket._reporter, &self._operator, context)
+        ran
+
+    def handle(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         match self._phase:
             case Phase.Open:
                 return self.on_socket(event, response, context)
@@ -1438,7 +1416,7 @@ pub class Connection[H, C, P, W]:
         self._socket._reporter.finish()
         self._client.close(context)
         if self._socket._roster.told:
-            keeper = self._services.get(-1).ok_or(ServerError.InvalidConfig)?
+            keeper = self._keeper.ok_or(ServerError.InvalidConfig)?
             # If it is not told, the leases end.
             drop(context.send(keeper, Notice[Traffic[P]].Message(Traffic[P].Presence(std.actor.webapp.presence.Request.Gone(context.address())))))
         drop(settled?)
@@ -1449,7 +1427,7 @@ pub class Connection[H, C, P, W]:
     def greet(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[bool, ServerError]:
         if not self._socket._roster.enabled:
             return Ok(True)
-        keeper = self._services.get(-1).ok_or(ServerError.InvalidConfig)?
+        keeper = self._keeper.ok_or(ServerError.InvalidConfig)?
         address = context.address()
         while len(self._socket._roster.farewells) > 0:
             request = kept(copy(self._socket._roster.farewells[0]))?
@@ -1962,6 +1940,26 @@ const unmatched: bytes = b"{\"reason\":\"unmatched topic\"}"
 const too_large: bytes = b"{\"reason\":\"too_large\"}"
 const crashed: bytes = b"{\"reason\":\"join crashed\"}"
 
+# Sends an actor's lines on. A full mailbox costs lines, never time.
+def tell[P](source: &mut Reporter, operator: &Option[Address], context: &mut Context[Notice[Traffic[P]], ServerError]) -> ():
+    if Some(address) = operator:
+        while Some(line) = source.next():
+            lost = std.actor.webapp.operator.sum_of(line.omitted, 1)
+            if context.send(*address, Notice[Traffic[P]].Message(Traffic[P].Note(line))).is_err():
+                source.omit(lost)
+
+# Where the services for presence and for warnings are, after those of the
+# application.
+def place(settings: &Config, for_warnings: bool) -> Option[i64]:
+    if not (settings.warnings if for_warnings else settings.presence.is_some()):
+        return Nothing
+    # At most max_services.
+    unchecked:
+        Some(settings.shards.get() + len(settings._services) + (1 if for_warnings and settings.presence.is_some() else 0))
+
+def address_at(known_actors: &Services, index: Option[i64]) -> Option[Address]:
+    known_actors.addresses.get(index?)
+
 # Whether the presence service has the request, or never will: one lost to a
 # service that is ending or restarting is replaced by the next renewal.
 def told[P](keeper: Address, request: std.actor.webapp.presence.Request, context: &mut Context[Notice[Traffic[P]], ServerError]) -> bool:
@@ -2005,8 +2003,10 @@ def connection[H, C, P, W](host: H, settings: Config, known_actors: &Services, w
     bounds.max_message = NonNegative.try_from(most).map_error(ServerError.Range)?
     work = kept(desk[P](kept(copies(&settings._services))?, 0, settings.max_subscriptions, settings.max_tasks, 0))?
     roster = Roster(kept(list[Tracked]())?, kept(list[std.actor.webapp.presence.Request]())?, Nothing, settings.presence.is_some(), False, settings.max_tracks)
-    socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, roster, reporter(), 0, Nothing)
-    Ok(Connection[H, C, P, W](host, settings, services, client, socket, kept(list[C]())?, Phase.Pages, kept(Deque[Frame]())?, 0, 0, 1, Nothing, Nothing, Nothing, std.time.monotonic_now(), 0))
+    socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, roster, kept(reporter(settings.warnings))?, 0, Nothing)
+    keeper = address_at(known_actors, place(&settings, False))
+    operator = address_at(known_actors, place(&settings, True))
+    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, kept(Deque[Frame]())?, 0, 0, 1, Nothing, Nothing, Nothing, std.time.monotonic_now(), 0))
 
 # Service names are the application's own, so they can be written.
 def complain(to: &mut Reporter, name: &Bytes, what: &strview) -> ():
@@ -2174,38 +2174,84 @@ enum Duty[P, S, W]:
     Shard(Shard[Post[P], W])
     Keep(Keeper[P, W])
     Work(Worker[P, S, W])
+    Write(Operator)
+    # A service that the application could not make.
+    Failed(Bytes)
 
 # One service of the server: a shard, or one of the application's own.
 pub class Station[P, S, W]:
     _duty: Duty[P, S, W]
+    _reporter: Reporter
+    _operator: Option[Address]
 
     pub def started(self: &mut Station[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        match &mut self._duty:
+        ran = match &mut self._duty:
             case Duty.Shard(shard):
                 known(shard.started(context))
-            case Duty.Keep(_):
-                Ok(())
             case Duty.Work(worker):
                 worker.started(context)
+            case Duty.Failed(name):
+                complain(&mut self._reporter, name, "could not be made")
+                Err(ServerError.Handler)
+            case _:
+                Ok(())
+        self.speak(ran.is_err(), context)
+        ran
 
     pub def receive(self: &mut Station[P, S, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        match &mut self._duty:
+        ran = match &mut self._duty:
             case Duty.Shard(shard):
-                match event:
-                    case std.actor.http.server.ServiceEvent.Message(Traffic.Bus(packet)):
-                        known(shard.receive(packet, context))
-                    case std.actor.http.server.ServiceEvent.Actor(Mail.Timer(timer)):
-                        drop(known(shard.timer(timer, context))?)
-                        Ok(())
-                    case _:
-                        Ok(())
+                routed(shard, event, context)
             case Duty.Keep(keeper):
                 keeper.receive(event, context)
             case Duty.Work(worker):
                 worker.receive(event, context)
+            case Duty.Write(operator):
+                match event:
+                    case std.actor.http.server.ServiceEvent.Message(Traffic.Note(line)):
+                        operator.take(line, context)
+                    case std.actor.http.server.ServiceEvent.Actor(Mail.Timer(_)):
+                        operator.timer(context)
+                    case std.actor.http.server.ServiceEvent.Actor(Mail.Blocking(_)):
+                        operator.finished(context)
+                    case _:
+                        pass
+                Ok(())
+            case Duty.Failed(_):
+                Ok(())
+        if ran.is_err():
+            match &self._duty:
+                case Duty.Shard(_):
+                    self._reporter.say("a topic shard failed and restarts")
+                case Duty.Keep(_):
+                    self._reporter.say("the presence service failed and restarts")
+                case _:
+                    pass
+        self.speak(ran.is_err(), context)
+        ran
+
+    def speak(self: &mut Station[P, S, W], ends: bool, context: &mut Context[Notice[Traffic[P]], ServerError]) -> ():
+        source = match &mut self._duty:
+            case Duty.Work(worker):
+                &mut worker.bus._reporter
+            case _:
+                &mut self._reporter
+        if ends:
+            source.finish()
+        tell[P](source, &self._operator, context)
+
+def routed[P, W](shard: &mut Shard[Post[P], W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+    match event:
+        case std.actor.http.server.ServiceEvent.Message(Traffic.Bus(packet)):
+            known(shard.receive(packet, context))
+        case std.actor.http.server.ServiceEvent.Actor(Mail.Timer(timer)):
+            drop(known(shard.timer(timer, context))?)
+            Ok(())
+        case _:
+            Ok(())
 
 # What std.actor.http.server runs: shards first, then the services by name,
-# then the one for presence.
+# then those for presence and for warnings.
 pub class Platform[H, C, P, S, W]:
     _host: H
     _config: Config
@@ -2216,26 +2262,31 @@ pub class Platform[H, C, P, S, W]:
         rules = pubsub_settings(&self._config)
         if index < shards:
             made = kept(std.actor.pubsub.shard[Post[P], W](self._wrap, &rules))?
-            return Ok(Station[P, S, W](Duty[P, S, W].Shard(made)))
+            return self.station(Duty[P, S, W].Shard(made), known_actors)
         # index is at least shards.
         at = unchecked:
             index - shards
         if at >= len(self._config._services):
+            if Some(own) = place(&self._config, True):
+                if own == index:
+                    pool = known_actors.own_pool.ok_or(ServerError.InvalidConfig)?
+                    return self.station(Duty[P, S, W].Write(kept(std.actor.webapp.operator.operator(pool))?), known_actors)
             return self.keeper(known_actors)
         name = kept(self._config._services[at].copy())?
         service = match self._host.service(name.to_text().map_error(ServerError.Bytes)?):
             case Ok(made):
                 made
             case Err(_):
-                mut told_by = reporter()
-                complain(&mut told_by, &name, "could not be made")
-                return Err(ServerError.Handler)
+                return self.station(Duty[P, S, W].Failed(name), known_actors)
         client = known(std.actor.pubsub.client[Post[P], W](&known_actors.addresses[:shards], self._wrap, &rules, 0u64))?
         work = kept(desk[P](kept(copies(&self._config._services))?, -1, self._config.max_subscriptions, self._config.max_tasks, self._config.service_timers))?
         mut bounds = std.actor.webapp.wire.limits()
         bounds.max_message = NonNegative.try_from(largest_frame(&self._config)).map_error(ServerError.Range)?
-        worker = Worker[P, S, W](service, Bus[P](work, bounds, Nothing, reporter()), client, kept(list(&known_actors.addresses[shards:]))?, name, Nothing, Nothing)
-        Ok(Station[P, S, W](Duty[P, S, W].Work(worker)))
+        worker = Worker[P, S, W](service, Bus[P](work, bounds, Nothing, kept(reporter(self._config.warnings))?), client, kept(list(&known_actors.addresses[shards:]))?, name, Nothing, Nothing)
+        self.station(Duty[P, S, W].Work(worker), known_actors)
+
+    def station(self, duty: Duty[P, S, W], known_actors: &Services) -> Result[Station[P, S, W], ServerError]:
+        Ok(Station[P, S, W](duty, kept(reporter(self._config.warnings))?, address_at(known_actors, place(&self._config, True))))
 
     def keeper(self, known_actors: &Services) -> Result[Station[P, S, W], ServerError]:
         mut limits = match &self._config.presence:
@@ -2256,7 +2307,7 @@ pub class Platform[H, C, P, S, W]:
         part = lease_part(&limits, 20u64)
         pause = milliseconds(250u32 if part > 250u32 else part)
         record = kept(std.actor.webapp.presence.presence(limits))?
-        Ok(Station[P, S, W](Duty[P, S, W].Keep(Keeper[P, W](record, client, bounds, pause, Nothing, std.time.monotonic_now()))))
+        self.station(Duty[P, S, W].Keep(Keeper[P, W](record, client, bounds, pause, Nothing, std.time.monotonic_now())), known_actors)
 
     pub def connection(self, known_actors: &Services) -> Result[Connection[H, C, P, W], ServerError]:
         connection[H, C, P, W](kept(self._host.duplicate())?, kept(self._config.copy())?, known_actors, self._wrap)
@@ -2326,21 +2377,48 @@ def crew(settings: &Config) -> Result[std.actor.http.server.ServiceConfig, Serve
         return Err(ServerError.InvalidConfig)
     # At most max_services.
     count = unchecked:
-        settings.shards.get() + len(settings._services) + (1 if settings.presence.is_some() else 0)
+        settings.shards.get() + len(settings._services) + (1 if settings.presence.is_some() else 0) + (1 if settings.warnings else 0)
     mut made = std.actor.http.server.service_config(count)
     made.connection_mailbox = settings.mailbox
     made.timers = timers(settings)
     Ok(made)
 
-def run_host[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, W: Callable[[Packet[Post[P]]], Notice[Traffic[P]]], HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, settings: Config, stop: &CancellationToken, pool: Option[&Pool], wrap: W) -> Result[Report, ServerError]:
-    services = crew(&settings)?
-    server = kept(copy(settings.server))?
-    std.actor.http.server.serve_application(listener, tls, Platform[H, C, P, S, W](host, settings, wrap), &services, &server, stop, pool)
+# The pool that writes warnings, for a server that has them. Without support
+# for such pools the server runs without warnings.
+def writer(settings: &mut Config) -> Result[Option[Pool], ServerError]:
+    if not settings.warnings:
+        return Ok(Nothing)
+    # One line at a time, of at most 512 bytes with its count. The error needs
+    # 8 bytes of output.
+    match std.actor.blocking.open_native_pool(&NativeLimits(1, 1, 512, 512)):
+        case Ok(pool):
+            Ok(Some(pool))
+        case Err(BlockingError.Unsupported):
+            settings.warnings = False
+            Ok(Nothing)
+        case Err(cause):
+            Err(ServerError.Blocking(cause))
 
-def run_host_parallel[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, W: Callable[[Packet[Post[P]]], Notice[Traffic[P]]], HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, settings: Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool], wrap: W) -> Result[ParallelReport, ServerError]:
+def lent(pool: &Option[Pool]) -> Option[&Pool]:
+    match pool:
+        case Some(own):
+            Some(own)
+        case Nothing:
+            Nothing
+
+def run_host[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, W: Callable[[Packet[Post[P]]], Notice[Traffic[P]]], HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, wanted: Config, stop: &CancellationToken, pool: Option[&Pool], wrap: W) -> Result[Report, ServerError]:
+    mut settings = wanted
+    own = writer(&mut settings)?
     services = crew(&settings)?
     server = kept(copy(settings.server))?
-    std.actor.http.server.serve_application_parallel(listener, tls, Platform[H, C, P, S, W](host, settings, wrap), &services, &server, stop, workers, pool)
+    std.actor.http.server.serve_application(listener, tls, Platform[H, C, P, S, W](host, settings, wrap), &services, &server, stop, pool, lent(&own))
+
+def run_host_parallel[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, W: Callable[[Packet[Post[P]]], Notice[Traffic[P]]], HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, wanted: Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool], wrap: W) -> Result[ParallelReport, ServerError]:
+    mut settings = wanted
+    own = writer(&mut settings)?
+    services = crew(&settings)?
+    server = kept(copy(settings.server))?
+    std.actor.http.server.serve_application_parallel(listener, tls, Platform[H, C, P, S, W](host, settings, wrap), &services, &server, stop, workers, pool, lent(&own))
 
 # Serves `app` on this thread until `stop`.
 pub def serve[A: Application[C, PE, CE], C: Channel[P, JE], P, PE, CE, JE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:

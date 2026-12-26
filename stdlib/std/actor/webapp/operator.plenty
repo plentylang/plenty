@@ -1,0 +1,197 @@
+# Lines for whoever runs the server. Actors must not wait for standard error,
+# so they send lines to one service, which has a pool thread write them.
+# Clients can cause lines, so each step limits and counts them. See
+# book/src/design/stdlib/actor-webapp.md.
+import std.actor.blocking
+import std.bytes
+import std.math
+import std.time
+from std.actor import Context, Timer
+from std.actor.blocking import Job, PoolKey
+from std.actor.http.server import Notice, ServerError
+from std.actor.webapp.stderr import Unwritten, write_line
+from std.bytes import Bytes, BytesError
+from std.time import Instant, seconds
+
+# What one actor, and then the whole server, may write in one span.
+const actor_lines: i64 = 5
+const server_lines: i64 = 50
+const span: u32 = 10
+# The longest text of a line.
+const most_text: i64 = 200
+
+# Each counted line took a call, so the counts stay far below 2**63.
+pub def sum_of(left: i64, right: i64) -> i64:
+    unchecked:
+        left + right
+
+# One line, and how many were left out before it.
+pub class Line:
+    pub text: list[u8]
+    pub omitted: i64
+
+# The lines of one actor that have yet to be sent.
+pub class Reporter:
+    _enabled: bool
+    _lines: list[Line]
+    _since: Option[Instant]
+    _taken: i64
+    _omitted: i64
+
+    pub def say(self: &mut Reporter, what: &strview) -> ():
+        if not self._enabled:
+            return
+        now = std.time.monotonic_now()
+        if is_over(&self._since, &now):
+            self._since = Some(now)
+            self._taken = 0
+        if self._taken >= actor_lines:
+            self.omit(1)
+            return
+        self._taken = std.math.min(self._taken, actor_lines) + 1
+        self.append(what)
+
+    def append(self: &mut Reporter, what: &strview) -> ():
+        text = what.as_bytes()
+        match list(&text[:most_text]):
+            case Ok(kept):
+                if self._lines.append(Line(kept, self._omitted)).is_ok():
+                    self._omitted = 0
+                    return
+            case Err(_):
+                pass
+        self.omit(1)
+
+    pub def omit(self: &mut Reporter, count: i64) -> ():
+        self._omitted = sum_of(self._omitted, count)
+
+    # Before the actor ends, so that its count is not lost.
+    pub def finish(self: &mut Reporter) -> ():
+        if self._omitted > 0:
+            self.append("")
+
+    pub def next(self: &mut Reporter) -> Option[Line]:
+        self._lines.pop(0)
+
+pub def reporter(enabled: bool) -> Result[Reporter, AllocError]:
+    Ok(Reporter(enabled, list[Line]()?, Nothing, 0, 0))
+
+def is_over(since: &Option[Instant], now: &Instant) -> bool:
+    match since:
+        case Some(first):
+            now.saturating_duration_since(first) >= seconds(span)
+        case Nothing:
+            True
+
+# The service that has the lines written, one at a time.
+pub class Operator:
+    _pool: PoolKey
+    _lines: list[Line]
+    _since: Option[Instant]
+    _taken: i64
+    _omitted: i64
+    _job: Option[Job[Unwritten]]
+    _pause: Option[Timer]
+    # Standard error is closed.
+    _gone: bool
+
+    pub def take[M](self: &mut Operator, line: Line, context: &mut Context[Notice[M], ServerError]) -> ():
+        if self._gone:
+            return
+        now = std.time.monotonic_now()
+        if is_over(&self._since, &now):
+            self._since = Some(now)
+            self._taken = 0
+        lost = sum_of(line.omitted, 1)
+        # Lines of earlier spans remain while standard error is full.
+        if self._taken >= server_lines or len(self._lines) >= server_lines or self._lines.append(line).is_err():
+            self._omitted = sum_of(self._omitted, lost)
+        else:
+            self._taken = std.math.min(self._taken, server_lines) + 1
+        self.write(context)
+
+    def write[M](self: &mut Operator, context: &mut Context[Notice[M], ServerError]) -> ():
+        if self._gone or self._job.is_some() or self._pause.is_some():
+            return
+        if len(self._lines) == 0:
+            if self._omitted == 0:
+                return
+            # The next line would carry the count; there may be none.
+            if not is_over(&self._since, &std.time.monotonic_now()):
+                return self.wait(context)
+            match list[u8]():
+                case Ok(text):
+                    drop(self._lines.append(Line(text, 0)))
+                case Err(_):
+                    pass
+            if len(self._lines) == 0:
+                return self.wait(context)
+        self._lines[0].omitted = sum_of(self._lines[0].omitted, self._omitted)
+        self._omitted = 0
+        match written(&self._lines[0]):
+            case Ok(line):
+                deadline = std.time.deadline_after(&std.time.monotonic_now(), &seconds(5u32))
+                if Ok(due) = deadline:
+                    match context.submit_native_blocking(self._pool, write_line, line, &due):
+                        case Ok(job):
+                            self._job = Some(job)
+                            return
+                        case Err(_):
+                            pass
+            case Err(_):
+                pass
+        self.wait(context)
+
+    def wait[M](self: &mut Operator, context: &mut Context[Notice[M], ServerError]) -> ():
+        # Without a timer, the next line tries again.
+        if Ok(timer) = context.after(&seconds(1u32), 0):
+            self._pause = Some(timer)
+
+    pub def timer[M](self: &mut Operator, context: &mut Context[Notice[M], ServerError]) -> ():
+        self._pause = Nothing
+        self.write(context)
+
+    pub def finished[M](self: &mut Operator, context: &mut Context[Notice[M], ServerError]) -> ():
+        match replace(self._job, Nothing):
+            case Some(done):
+                mut job = done
+                match context.take_blocking(&mut job):
+                    case Ok(Some(Ok(_))):
+                        drop(self._lines.pop(0))
+                        self.write(context)
+                    case Ok(Some(Err(Unwritten.Gone))):
+                        self._gone = True
+                        self._lines.clear()
+                    case Ok(Some(Err(Unwritten.Full))):
+                        self.wait(context)
+                    case Ok(Nothing):
+                        self._job = Some(job)
+                    case Err(_):
+                        if Some(lost) = self._lines.pop(0):
+                            self._omitted = sum_of(sum_of(self._omitted, lost.omitted), 1)
+                        self.wait(context)
+            case Nothing:
+                pass
+
+pub def operator(pool: PoolKey) -> Result[Operator, AllocError]:
+    Ok(Operator(pool, list[Line]()?, Nothing, 0, 0, Nothing, Nothing, False))
+
+# Only printable ASCII, so that no text can forge a line or drive a terminal.
+def written(line: &Line) -> Result[Bytes, AllocError | BytesError]:
+    mut made = std.bytes.from_text("webapp: ")?
+    for unit in &line.text:
+        made.push(*unit if *unit >= 32u8 and *unit < 127u8 else 63u8)?
+    if line.omitted > 0:
+        noun = "line" if line.omitted == 1 else "lines"
+        count = f"{line.omitted}"?
+        if len(line.text) == 0:
+            made.extend(count.as_bytes())?
+            made.extend(b" ")?
+            made.extend(noun.as_bytes())?
+            made.extend(b" left out")?
+        else:
+            made.extend(b" (")?
+            made.extend(count.as_bytes())?
+            made.extend(b" before this left out)")?
+    made.push(10u8)?
+    Ok(made)
