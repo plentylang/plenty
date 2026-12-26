@@ -15,31 +15,6 @@ pub class App:
     pub sent: i64
     pub ticks: i64
     pub block: Bytes
-    # Times still to ask for Writable, and Writable events so far.
-    pub asks: i64
-    pub writables: i64
-
-    pub def ask(self: &mut App, times: i64, response: &mut Response) -> ():
-        self.asks = times
-        # Asking twice is asking once.
-        response.request_writable()
-        response.request_writable()
-
-    pub def writable(self: &mut App, response: &mut Response) -> Result[(), AppError]:
-        self.writables += 1
-        if self.asks == 0:
-            return Ok(())
-        self.asks -= 1
-        text = f"writable {self.asks}"?
-        if self.mode == 1:
-            response.send_message_text(&text)?
-        else:
-            response.send_event(&text)?
-        if self.asks > 0:
-            response.request_writable()
-        elif self.mode == 2:
-            response.finish()?
-        Ok(())
 
     # Sends numbered messages until the queue refuses one; Writable resumes.
     pub def pump(self: &mut App, response: &mut Response) -> Result[(), AppError]:
@@ -85,18 +60,6 @@ pub class App:
         elif text == "flood":
             self.flood = 200
             self.pump(response)?
-        elif text == "ask":
-            self.ask(3, response)
-        elif text == "answer and ask":
-            self.ask(1, response)
-            response.send_message_text("answered")?
-        elif text == "crowd and ask":
-            # More than half of the output queue, so Writable waits.
-            for _ in range(5):
-                response.send_message(Kind.Binary, &self.block)?
-            self.ask(1, response)
-        elif text == "writables":
-            response.send_message_text(&f"{self.writables}"?)?
         elif text == "later":
             drop(context.after(&std.time.milliseconds(50u32), 7).unwrap())
         elif text == "stop":
@@ -148,11 +111,6 @@ pub class App:
                         outcome(response.send_event("x", "a\nb"))?
                         outcome(response.send_message_text("x"))?
                         drop(context.after(&std.time.milliseconds(50u32), 7).unwrap())
-                elif target.path == "/sseask":
-                    self.mode = 2
-                    self.asks = 3
-                    drop(response.start_sse()?)
-                    drop(context.after(&std.time.milliseconds(50u32), 8).unwrap())
                 elif target.path == "/quiet":
                     self.mode = 2
                     drop(response.start_sse()?)
@@ -179,7 +137,6 @@ pub class App:
                 observations.record(&f"disconnected {response.is_open()}"?)
             case Event.Writable:
                 self.pump(response)?
-                self.writable(response)?
             case Event.Stopping:
                 observations.record(&f"stopping {response.is_open()}"?)
                 if self.mode == 1:
@@ -188,11 +145,8 @@ pub class App:
                     response.send_event("going")?
             case Event.Actor(mail):
                 match mail:
-                    case Mail.Timer(timer):
-                        if timer.tag() == 8:
-                            # Nothing is unsent now.
-                            self.ask(3, response)
-                        elif self.mode == 1:
+                    case Mail.Timer(_):
+                        if self.mode == 1:
                             response.send_message_text("later")?
                         elif self.mode == 2:
                             response.send_event("last")?
@@ -206,7 +160,7 @@ pub class App:
 def factory() -> Result[App, AppError]:
     mut block = std.bytes.empty()?
     block.resize(600, 120u8)?
-    Ok(App(0, 0, 0, 0, block, 0, 0))
+    Ok(App(0, 0, 0, 0, block))
 
 def run(listener: std.net.TcpListener, shared: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
     mut config = copy(shared).unwrap()

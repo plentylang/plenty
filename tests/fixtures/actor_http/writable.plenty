@@ -1,0 +1,88 @@
+# Handlers that ask for Writable though none of their output was refused.
+import std.http.websocket.session
+from std.actor import Stats
+from std.actor.http.server import Kind
+
+const workers: i64 = 0
+
+pub class App:
+    pub websocket: bool
+    pub block: Bytes
+    # Times still to ask for Writable, and Writable events so far.
+    pub asks: i64
+    pub writables: i64
+
+    pub def ask(self: &mut App, times: i64, response: &mut Response) -> ():
+        self.asks = times
+        # Asking twice is asking once.
+        response.request_writable()
+        response.request_writable()
+
+    pub def writable(self: &mut App, response: &mut Response) -> Result[(), AppError]:
+        self.writables += 1
+        if self.asks == 0:
+            return Ok(())
+        self.asks -= 1
+        text = f"writable {self.asks}"?
+        if self.websocket:
+            response.send_message_text(&text)?
+        else:
+            response.send_event(&text)?
+        if self.asks > 0:
+            response.request_writable()
+        elif not self.websocket:
+            response.finish()?
+        Ok(())
+
+    pub def command(self: &mut App, data: &Bytes, response: &mut Response) -> Result[(), AppError]:
+        text = data.to_text_lossy()?
+        if text == "ask":
+            self.ask(3, response)
+        elif text == "answer and ask":
+            self.ask(1, response)
+            response.send_message_text("answered")?
+        elif text == "crowd and ask":
+            # More than half of the output queue, so Writable waits.
+            for _ in range(5):
+                response.send_message(Kind.Binary, &self.block)?
+            self.ask(1, response)
+        elif text == "writables":
+            response.send_message_text(&f"{self.writables}"?)?
+        Ok(())
+
+    pub def receive(self: &mut App, event: Event[i64], response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(head, target):
+                if target.path == "/ws":
+                    self.websocket = True
+                    drop(response.accept_websocket(&head, &std.http.websocket.session.config())?)
+                else:
+                    drop(response.start_sse()?)
+                    drop(context.after(&std.time.milliseconds(50u32), 1).unwrap())
+            case Event.WebSocket(_, data):
+                self.command(&data, response)?
+            case Event.Writable:
+                self.writable(response)?
+            case Event.Actor(Mail.Timer(_)):
+                # The stream's head has left, so nothing is unsent.
+                self.ask(3, response)
+            case _:
+                pass
+        Ok(())
+
+def factory() -> Result[App, AppError]:
+    mut block = std.bytes.empty()?
+    block.resize(600, 120u8)?
+    Ok(App(False, block, 0, 0))
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    mut report = std.actor.http.server.Report(Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0u64, 0u64, 0u64)
+    if workers > 0:
+        served = std.actor.http.server.serve_events_parallel(listener, factory, config, stop, workers).unwrap()
+        report.requests = served.requests
+        report.protocol_errors = served.protocol_errors
+        observations.record(&f"drained {served.drained}".unwrap())
+    else:
+        report = std.actor.http.server.serve_events(listener, factory, config, stop).unwrap()
+    observations.flush()
+    report

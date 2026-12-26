@@ -11,6 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const SOCKETS: &str = include_str!("fixtures/actor_http/sockets.plenty");
+const WRITABLE: &str = include_str!("fixtures/actor_http/writable.plenty");
 const TEXT: u8 = 1;
 const BINARY: u8 = 2;
 const CLOSE: u8 = 8;
@@ -667,39 +668,42 @@ fn streams_run_on_parallel_workers() {
 /// A handler can ask for Writable though none of its output was refused.
 #[test]
 fn a_requested_writable_event_arrives_once_in_a_later_turn() {
-    let server = Server::start(SOCKETS, &[]);
-    let mut client = open(&server, "/ws", b"");
-    let mut expect = |command: &str, answers: &[(u8, &[u8])]| {
-        send(&mut client, &masked(TEXT, command.as_bytes()));
-        for (opcode, payload) in answers {
-            assert_eq!(receive(&mut client), (*opcode, payload.to_vec()));
-        }
-    };
-    // Nothing is unsent, and each event asks for the next.
-    expect(
-        "ask",
-        &[
-            (TEXT, b"writable 2"),
-            (TEXT, b"writable 1"),
-            (TEXT, b"writable 0"),
-        ],
-    );
-    expect("writables", &[(TEXT, b"3")]);
-    expect(
-        "answer and ask",
-        &[(TEXT, b"answered"), (TEXT, b"writable 0")],
-    );
-    let block = [b'x'; 600];
-    let mut crowded = vec![(BINARY, &block[..]); 5];
-    crowded.push((TEXT, b"writable 0"));
-    expect("crowd and ask", &crowded);
-    expect("writables", &[(TEXT, b"5")]);
+    for workers in ["0", "3"] {
+        let server = Server::start(WRITABLE, &[("workers", workers)]);
+        let mut client = open(&server, "/ws", b"");
+        let mut expect = |command: &str, answers: &[(u8, &[u8])]| {
+            send(&mut client, &masked(TEXT, command.as_bytes()));
+            for (opcode, payload) in answers {
+                assert_eq!(receive(&mut client), (*opcode, payload.to_vec()));
+            }
+        };
+        // Nothing is unsent, and each event asks for the next.
+        expect(
+            "ask",
+            &[
+                (TEXT, b"writable 2"),
+                (TEXT, b"writable 1"),
+                (TEXT, b"writable 0"),
+            ],
+        );
+        expect("writables", &[(TEXT, b"3")]);
+        expect(
+            "answer and ask",
+            &[(TEXT, b"answered"), (TEXT, b"writable 0")],
+        );
+        let block = [b'x'; 600];
+        let mut crowded = vec![(BINARY, &block[..]); 5];
+        crowded.push((TEXT, b"writable 0"));
+        expect("crowd and ask", &crowded);
+        expect("writables", &[(TEXT, b"5")]);
 
-    let mut client = get(&server, "GET", "/sseask");
-    assert_eq!(
-        response(&mut client, false).body,
-        b"data: writable 2\n\ndata: writable 1\n\ndata: writable 0\n\n"
-    );
-    let summary = server.finish();
-    assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+        let mut client = get(&server, "GET", "/sseask");
+        assert_eq!(
+            response(&mut client, false).body,
+            b"data: writable 2\n\ndata: writable 1\n\ndata: writable 0\n\n"
+        );
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "requests"), 2, "{summary}");
+        assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+    }
 }
