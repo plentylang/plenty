@@ -35,7 +35,7 @@ const max_path: i64 = 2048
 # Bytes of a page with the document around it.
 const max_document: NonNegative[i64] = 1048576
 const max_event_name: i64 = 255
-# Subscriptions and broadcasts one page may have waiting for its connection.
+# Subscriptions, broadcasts and messages one page may have waiting for its connection.
 const max_actions: i64 = 64
 # Replies one page may owe to a client that reads too slowly.
 const max_owed: i64 = 64
@@ -65,9 +65,9 @@ pub enum PagesError:
 pub enum ViewError:
     # Not an absolute path on this site, or longer than 2048 bytes.
     InvalidPath
-    # An empty topic, or one over 255 bytes.
+    # An empty topic or service name, or one over 255 bytes.
     InvalidTopic
-    # 64 subscriptions and broadcasts wait for the connection.
+    # 64 subscriptions, broadcasts and messages wait for the connection.
     Full
     Allocation(AllocError)
 
@@ -75,6 +75,7 @@ enum Action[M]:
     Subscribe(Bytes)
     Unsubscribe(Bytes)
     Broadcast(Bytes, M, bool)
+    Send(Bytes, M)
 
 # What a page's callbacks can do besides changing the page. M is the
 # application's PubSub payload.
@@ -85,7 +86,7 @@ pub class View[M]:
     _actions: list[Action[M]]
 
     # False in the first HTTP render, whose page is discarded once rendered.
-    # Topic calls then do nothing.
+    # Topic calls and `send` then do nothing.
     pub def is_connected(self) -> bool:
         self._connected
 
@@ -121,6 +122,12 @@ pub class View[M]:
         name = checked_topic(topic)?
         self.add(Action[M].Broadcast(name, message, others))
 
+    # Sends a message to the application service `service`, whose answer
+    # arrives in `Page.message` of this page only. A page cannot wait for it.
+    pub def send(self: &mut View[M], service: &strview, message: M) -> Result[(), ViewError]:
+        name = checked_topic(service)?
+        self.add(Action[M].Send(name, message))
+
     def add(self: &mut View[M], action: Action[M]) -> Result[(), ViewError]:
         if not self._connected:
             return Ok(())
@@ -141,7 +148,8 @@ pub protocol Page[M, E]:
     # an object.
     def event(self: &mut Page[M, E], name: &strview, value: &Json, view: &mut View[M]) -> Result[(), E]:
         pass
-    # A message published to a topic the page subscribed to.
+    # A message published to a topic the page subscribed to, or a service's
+    # answer to `View.send`.
     def message(self: &mut Page[M, E], message: M, view: &mut View[M]) -> Result[(), E]:
         pass
     # Messages on some subscribed topic were lost: read again, from its
@@ -420,9 +428,8 @@ pub class Live[P, M, E]:
         self._view._identity = user
         self._page.mount(&session, &mut self._view).map_error(LiveError[E].Page)?
         if not same(self._page.template(), self._name):
-            # The session now leads to another page, or away: load it.
-            if self._view._redirect.is_none():
-                return Ok(Join.Refuse("expired"))
+            # The session now leads to another page: the browser loads it.
+            return Ok(Join.Refuse("expired"))
         context = self._page.context().map_error(LiveError[E].Page)?
         (tree, next) = self._template.render_tree(&context).map_error(LiveError[E].Template)?
         response = wrapped(b"rendered", &tree).map_error(LiveError[E].Allocation)?
@@ -581,6 +588,8 @@ pub class Live[P, M, E]:
                         socket.unsubscribe(&topic.to_text_lossy().map_error(LiveError[E].Allocation)?)
                     case Action.Broadcast(topic, message, others):
                         socket.publish(&topic.to_text_lossy().map_error(LiveError[E].Allocation)?, message, others)
+                    case Action.Send(service, message):
+                        socket.send(&service.to_text_lossy().map_error(LiveError[E].Allocation)?, message)
                 result.map_error(LiveError[E].Socket)?
         target = match &self._view._redirect:
             case Some(path):

@@ -1,0 +1,203 @@
+# Live pages over real sockets. The query of "/" becomes the page's session,
+# which chooses what the page does. Tests put their settings for SETTINGS.
+import std.actor.webapp
+import std.actor.webapp.live
+import std.actor.webapp.page
+import std.actor.webapp.reply
+import std.actor.webapp.session
+import std.actor.webapp.token
+import std.bytes
+import std.net
+import std.template
+import std.time
+from std.actor import heap_bytes_used, heaps_live
+from std.actor.webapp.live import First, Live, LiveError, Pages, View, ViewError
+from std.actor.webapp.page import Shell
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.session import Sessions
+from std.actor.webapp.site import Request
+from std.bytes import Bytes
+from std.json import Json, Member
+from std.sync import CancellationToken
+from std.thread import spawn
+from std.time import Timestamp
+
+pub enum News:
+    Count(i64)
+    Ask
+    Answer(i64)
+
+pub enum BoardError:
+    View(ViewError)
+    Allocation(AllocError)
+    Asked
+
+pub class Board:
+    pub kind: Bytes
+    pub count: i64
+    pub notes: list[Bytes]
+    pub missed_runs: i64
+
+    pub def mount(self: &mut Board, session: &Json, view: &mut View[News]) -> Result[(), BoardError]:
+        match session:
+            case Json.Text(kind):
+                self.kind = std.bytes.from_text(kind).map_error(BoardError.Allocation)?
+            case _:
+                pass
+        if self.is_kind(b"shared") or self.is_kind(b"bulky"):
+            view.subscribe("board").map_error(BoardError.View)?
+        if self.is_kind(b"asks"):
+            view.send("store", News.Ask).map_error(BoardError.View)?
+        if self.is_kind(b"away") and view.is_connected():
+            view.redirect("/elsewhere").map_error(BoardError.View)?
+        if self.is_kind(b"broken") and view.is_connected():
+            return Err(BoardError.Asked)
+        Ok(())
+
+    def is_kind(self, name: bytes) -> bool:
+        len(&self.kind) == len(name) and std.bytes.starts_with(&self.kind, name)
+
+    # One large note, different for each count, so that an unread client's
+    # queue fills.
+    def fill(self: &mut Board) -> Result[(), BoardError]:
+        self.notes.clear()
+        mut text = std.bytes.empty().map_error(BoardError.Allocation)?
+        # The count is a small positive number.
+        letter = unchecked:
+            u8(97 + self.count % 26)
+        text.resize(60000, letter).map_error(BoardError.Allocation)?
+        self.notes.append(text).map_error(BoardError.Allocation)
+
+    pub def event(self: &mut Board, name: &strview, value: &Json, view: &mut View[News]) -> Result[(), BoardError]:
+        if name == "add":
+            unchecked:
+                self.count += 1
+            view.broadcast("board", News.Count(self.count), others=True).map_error(BoardError.View)?
+        elif name == "note":
+            if Some(Json.Text(text)) = value.get("text"):
+                self.notes.append(std.bytes.from_text(text).map_error(BoardError.Allocation)?).map_error(BoardError.Allocation)?
+        elif name == "leave":
+            view.redirect("/elsewhere").map_error(BoardError.View)?
+        elif name == "fail":
+            return Err(BoardError.Asked)
+        elif name == "trap":
+            nothing = list[i64]().map_error(BoardError.Allocation)?
+            self.count = nothing[self.count]
+        Ok(())
+
+    pub def message(self: &mut Board, message: News, view: &mut View[News]) -> Result[(), BoardError]:
+        match message:
+            case News.Count(count):
+                self.count = count
+                if self.is_kind(b"bulky"):
+                    self.fill()?
+            case News.Answer(count):
+                self.count = count
+            case News.Ask:
+                pass
+        Ok(())
+
+    pub def missed(self: &mut Board, view: &mut View[News]) -> Result[(), BoardError]:
+        unchecked:
+            self.missed_runs += 1
+        Ok(())
+
+    pub def template(self) -> bytes:
+        b"other" if self.is_kind(b"other") else b"board"
+
+    pub def context(self) -> Result[Json, BoardError]:
+        mut notes = list[Json]().map_error(BoardError.Allocation)?
+        for note in &self.notes:
+            notes.append(Json.Text(note.to_text_lossy().map_error(BoardError.Allocation)?)).map_error(BoardError.Allocation)?
+        Ok(Json.Object([Member("count", Json.Int(self.count)), Member("notes", Json.Array(notes))].map_error(BoardError.Allocation)?))
+
+def blank() -> Result[Board, AllocError]:
+    Ok(Board(std.bytes.empty()?, 0, list[Bytes]()?, 0))
+
+pub enum SiteFailure:
+    Any
+
+def any[T, E](result: Result[T, E]) -> Result[T, SiteFailure]:
+    result.map_error(def(cause: E) -> SiteFailure: SiteFailure.Any)
+
+type BoardLive = Live[Board, News, BoardError]
+
+pub class Site:
+    pub pages: Pages
+    pub shell: Shell
+    pub sessions: Sessions
+
+    # /page?kind, /old?kind with an expired token, /login?user, /expired?user.
+    pub def answer(self: &mut Site, request: &Request) -> Result[Reply, SiteFailure]:
+        now = std.time.wall_now()
+        # Two days ago: longer than pages and sessions last.
+        past = unchecked:
+            Timestamp(now.seconds - 172800, 0u32)
+        query = request.target.query
+        path = &request.target.path
+        if path == "/login" or path == "/expired":
+            mut reply = any(std.actor.webapp.reply.text(200, "in"))?
+            cookie = any(self.sessions.start(query.as_bytes(), &now if path == "/login" else &past))?
+            any(reply.add("Set-Cookie", &cookie))?
+            return Ok(reply)
+        found = any(self.sessions.read(&request.head, &now))?
+        identity = match &found:
+            case Some(session):
+                Some(any(std.bytes.from_bytes(session.identity()))?)
+            case Nothing:
+                Nothing
+        user = match &identity:
+            case Some(name):
+                Some(name)
+            case Nothing:
+                Nothing
+        if path == "/old":
+            match any(self.pages.render(any(blank())?, Json.Text(query), &past, user))?:
+                case First.Html(html):
+                    return any(self.shell.reply(200, "Old", &html))
+                case First.Redirect(target):
+                    return any(std.actor.webapp.reply.see_other(&target))
+        any(self.pages.reply(&self.shell, "Board", any(blank())?, Json.Text(query), user))
+
+    pub def channel(self: &mut Site, topic: str) -> Result[Option[BoardLive], LiveError[BoardError]]:
+        self.pages.channel(&topic, blank().map_error(LiveError[BoardError].Allocation)?)
+
+    pub def duplicate(self) -> Result[Site, AllocError]:
+        Ok(Site(self.pages.copy().unwrap(), std.actor.webapp.page.shell("en").unwrap(), self.sessions.copy().unwrap()))
+
+const board: str = "<b>{{ count }}</b><ul>{% for note in notes %}<li>{{ note }}</li>{% endfor %}</ul>"
+
+def site() -> Result[Site, AllocError]:
+    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
+    mut engine = std.template.engine(&std.template.limits()).unwrap()
+    engine.add("board", board).unwrap()
+    engine.add("other", "<i>{{ count }}</i>").unwrap()
+    mut pages = std.actor.webapp.live.pages(keys.copy().unwrap()).unwrap()
+    pages.add(b"board", engine.compile_html("board").unwrap()).unwrap()
+    pages.add(b"other", engine.compile_html("other").unwrap()).unwrap()
+    # PAGES
+    mut sessions = std.actor.webapp.session.sessions(keys, "site").unwrap()
+    sessions.allow_plain_http()
+    Ok(Site(pages, std.actor.webapp.page.shell("en").unwrap(), sessions))
+
+def cancel_from_stdin(stop: CancellationToken) -> ():
+    mut byte = std.bytes.with_capacity(1).unwrap()
+    byte.resize(1, 0u8).unwrap()
+    drop(byte.read_stdin(0, 1))
+    stop.cancel()
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
+    mut settings = std.actor.webapp.config(keys, "socket").unwrap()
+    settings.allow_anonymous("lv:").unwrap()
+    app = site().unwrap()
+    settings.sessions = Some(app.sessions.copy().unwrap())
+    # SETTINGS
+    stop = CancellationToken().unwrap()
+    with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
+        report = std.actor.webapp.serve(listener, Nothing, app, settings, &stop, Nothing).unwrap()
+        print("trapped", report.actors.trapped).unwrap()
+        print("heaps", heaps_live()).unwrap()
+        print("heap_bytes", heap_bytes_used()).unwrap()
