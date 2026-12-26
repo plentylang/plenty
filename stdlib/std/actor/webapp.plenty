@@ -911,9 +911,15 @@ pub protocol Host[P, C, S, HE, CE, SE]:
     # The server's events, except those of a channel socket.
     def receive(self: &mut Host[P, C, S, HE, CE, SE], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), HE]:
         pass
-    # Called after `receive`: identities whose sockets are to close, such as
-    # those of Reply.take_disconnects.
+    # Called after `receive`: identities whose sockets are to close. A Host
+    # with a Replies returns its `disconnects`.
     def disconnects(self: &mut Host[P, C, S, HE, CE, SE]) -> Option[list[Bytes]]:
+        pass
+    # Called once after `disconnects` returned identities: whether all of them
+    # are on their way, or some were dropped for want of room. It comes at
+    # once or up to about a second later, and the response is held meanwhile.
+    # Send the reply here, or pass the call on to Replies.settled.
+    def settled(self: &mut Host[P, C, S, HE, CE, SE], accepted: bool, response: &mut Response) -> Result[(), HE]:
         pass
     # The channel for a topic. Nothing refuses it as an unmatched topic.
     def channel(self: &mut Host[P, C, S, HE, CE, SE], topic: str) -> Result[Option[C], CE]:
@@ -1336,6 +1342,9 @@ pub class Connection[H, C, P, W]:
     # The channel of each seat of the socket.
     _channels: list[C]
     _phase: Phase
+    # The host waits for `settled`, and whether a disconnect was dropped.
+    _holding: bool
+    _refused: bool
     # Replies and endings that wait for room, and their size.
     _pending: Deque[Frame]
     _pending_size: i64
@@ -1381,12 +1390,14 @@ pub class Connection[H, C, P, W]:
             if self.is_due(&self._retry, *timer):
                 self._retry = Nothing
                 self.settle(context, True)?
-                return self.complain(context)
+                return self.release(response)
         match event:
             case std.actor.http.server.Event.Head(head, target):
                 if same(&self._config._path, target.path.as_bytes()):
                     return self.open(&head, &target, response, context)
                 self._phase = Phase.Pages
+                # A Host that did not wait has sent its reply already.
+                self._holding = False
                 self.page(std.actor.http.server.Event[Traffic[P]].Head(head, target), response, context)
             case _ as other:
                 match self._phase:
@@ -1399,15 +1410,22 @@ pub class Connection[H, C, P, W]:
         match self._host.receive(event, response, context):
             case Ok(_):
                 if Some(identities) = self._host.disconnects():
-                    self.disconnect(&identities, context)?
+                    self.disconnect(&identities, response, context)?
                 Ok(())
             case Err(_):
-                self._socket.report("a request handler returned an error")
-                Err(ServerError.Handler)
+                self.broken()
 
-    # Publishes what a reply asked for. The connection may end with the reply,
-    # without notice, so an operator hears at once of what has to wait.
-    def disconnect(self: &mut Connection[H, C, P, W], identities: &list[Bytes], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+    def broken(self: &mut Connection[H, C, P, W]) -> Result[(), ServerError]:
+        self._socket.report("a request handler returned an error")
+        Err(ServerError.Handler)
+
+    # Publishes what a reply asked for. The reply waits until the shards have
+    # it, because the connection can end with the reply, and even if its
+    # client leaves meanwhile.
+    def disconnect(self: &mut Connection[H, C, P, W], identities: &list[Bytes], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self._holding = True
+        self._refused = False
+        response.hold(True)
         most = self._socket._desk.max_tasks
         # A limit for channels, which may be smaller.
         self._socket._desk.max_tasks = std.math.max(most, max_disconnects)
@@ -1418,24 +1436,32 @@ pub class Connection[H, C, P, W]:
                 case Err(SocketError.Wire(WireError.Allocation(cause))):
                     return Err(ServerError.Allocation(cause))
                 case Err(_):
-                    self._socket._reporter.warn(disconnect_dropped)
+                    self.missed()
         self._socket._desk.max_tasks = most
         self.settle(context)?
-        if len(self._socket._desk.tasks) > 0:
-            self._socket._reporter.warn("a reply's disconnect waits for room, and is lost if its connection closes")
-        self.complain(context)
+        self.release(response)
+
+    def missed(self: &mut Connection[H, C, P, W]) -> ():
+        self._refused = True
+        self._socket._reporter.warn("a reply's disconnect was lost: no room")
+
+    # Lets the reply go once none of its disconnects waits for room.
+    def release(self: &mut Connection[H, C, P, W], response: &mut Response) -> Result[(), ServerError]:
+        for _ in replace(self._socket._desk.dropped, kept(list[(Author, bool)]())?):
+            self.missed()
+        if not self._holding or len(self._socket._desk.tasks) > 0:
+            return Ok(())
+        self._holding = False
+        response.hold(False)
+        if self._host.settled(not self._refused, response).is_err():
+            return self.broken()
+        Ok(())
 
     def lost(self: &mut Connection[H, C, P, W], was_disconnect: bool) -> ():
         if was_disconnect:
             self._socket._reporter.warn(disconnect_dropped)
         else:
             self._socket.report("a closing connection dropped a message: no room")
-
-    # Reports what was dropped before the socket opened.
-    def complain(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        for _ in replace(self._socket._desk.dropped, kept(list[(Author, bool)]())?):
-            self._socket._reporter.warn(disconnect_dropped)
-        Ok(())
 
     def open(self: &mut Connection[H, C, P, W], head: &RequestHead, target: &RequestTarget, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         self._phase = Phase.Refused
@@ -2261,7 +2287,7 @@ def connection[H, C, P, W](host: H, settings: Config, known_actors: &Services, w
     socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, roster, kept(reporter(settings.warnings))?, 0, Nothing)
     keeper = address_at(known_actors, place(&settings, False))
     operator = address_at(known_actors, place(&settings, True))
-    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, False, std.time.monotonic_now(), first_repeat, std.time.monotonic_now(), 0))
+    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, False, False, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, False, std.time.monotonic_now(), first_repeat, std.time.monotonic_now(), 0))
 
 # Service names are the application's own, so they can be written.
 def complain(to: &mut Reporter, name: &Bytes, what: &strview) -> ():
@@ -2282,11 +2308,19 @@ class Worker[P, S, W]:
 
     def started(self: &mut Worker[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         if self.service.started(&mut self.bus).is_err():
-            return self.failed("returned an error from `started`")
+            return self.failed("returned an error from `started`", context)
         self.settle(context)
 
-    def failed(self: &mut Worker[P, S, W], how: &strview) -> Result[(), ServerError]:
+    def failed(self: &mut Worker[P, S, W], how: &strview, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         complain(&mut self.bus._reporter, &self.name, how)
+        # The restart forgets what waits. Disconnects get one more try.
+        for entry in replace(self.bus._desk.tasks, kept(list[Waiting[P]]())?):
+            if is_disconnect(&entry.task):
+                if attempt(&self.bus._desk, &mut self.client, &self.services, entry.task, context)?.is_some():
+                    self.bus._reporter.warn(disconnect_dropped)
+        for _, was_disconnect in &self.bus._desk.dropped:
+            if *was_disconnect:
+                self.bus._reporter.warn(disconnect_dropped)
         Err(ServerError.Handler)
 
     def settle(self: &mut Worker[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError], again: bool = False) -> Result[(), ServerError]:
@@ -2297,7 +2331,7 @@ class Worker[P, S, W]:
 
     def call(self: &mut Worker[P, S, W], event: BusEvent[P], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         if self.service.receive(event, &mut self.bus).is_err():
-            return self.failed("returned an error and restarts")
+            return self.failed("returned an error and restarts", context)
         self.settle(context)
 
     def receive(self: &mut Worker[P, S, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
@@ -2573,19 +2607,9 @@ pub class Platform[H, C, P, S, W]:
     pub def duplicate(self) -> Result[Platform[H, C, P, S, W], AllocError]:
         Ok(Platform[H, C, P, S, W](self._host.duplicate()?, self._config.copy()?, self._wrap))
 
-# An application's answers, without what they ask of this module.
-pub class Front[A, PE]:
-    pub app: A
-    pub leaving: Option[list[Bytes]]
-
-    pub def answer(self: &mut Front[A, PE], request: &Request) -> Result[Reply, PE]:
-        mut reply = self.app.answer(request)?
-        self.leaving = reply.take_disconnects()
-        Ok(reply)
-
 # The Host of an application without services.
 pub class Paged[A, C, PE, CE, P]:
-    _pages: SiteHandler[Front[A, PE], PE, Traffic[P]]
+    _pages: SiteHandler[A, PE, Traffic[P]]
     _origins: Origins
     _max_body: NonNegative[i64]
 
@@ -2593,19 +2617,22 @@ pub class Paged[A, C, PE, CE, P]:
         self._pages.receive(event, response, context)
 
     pub def disconnects(self: &mut Paged[A, C, PE, CE, P]) -> Option[list[Bytes]]:
-        replace(self._pages.site.leaving, Nothing)
+        self._pages.disconnects()
+
+    pub def settled(self: &mut Paged[A, C, PE, CE, P], accepted: bool, response: &mut Response) -> Result[(), PE | ServerError]:
+        self._pages.settled(accepted, response)
 
     pub def channel(self: &mut Paged[A, C, PE, CE, P], topic: str) -> Result[Option[C], CE]:
-        self._pages.site.app.channel(topic)
+        self._pages.site.channel(topic)
 
     pub def service(self, name: str) -> Result[NoService[P], ServerError]:
         Err(ServerError.InvalidConfig)
 
     pub def duplicate(self) -> Result[Paged[A, C, PE, CE, P], AllocError]:
-        paged[A, C, PE, CE, P](self._pages.site.app.duplicate()?, &self._origins, self._max_body)
+        paged[A, C, PE, CE, P](self._pages.site.duplicate()?, &self._origins, self._max_body)
 
 def paged[A, C, PE, CE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]) -> Result[Paged[A, C, PE, CE, P], AllocError]:
-    pages = match std.actor.webapp.site.site_handler[Front[A, PE], PE, Traffic[P]](Front[A, PE](app, Nothing), allowed.copy()?, max_body):
+    pages = match std.actor.webapp.site.site_handler[A, PE, Traffic[P]](app, allowed.copy()?, max_body):
         case Ok(made):
             made
         case Err(ServerError.Allocation(cause)):
@@ -2616,7 +2643,7 @@ def paged[A, C, PE, CE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]
 
 # The Host of an application with services.
 pub class Crewed[A, C, S, PE, CE, SE, P]:
-    _pages: SiteHandler[Front[A, PE], PE, Traffic[P]]
+    _pages: SiteHandler[A, PE, Traffic[P]]
     _origins: Origins
     _max_body: NonNegative[i64]
 
@@ -2624,19 +2651,22 @@ pub class Crewed[A, C, S, PE, CE, SE, P]:
         self._pages.receive(event, response, context)
 
     pub def disconnects(self: &mut Crewed[A, C, S, PE, CE, SE, P]) -> Option[list[Bytes]]:
-        replace(self._pages.site.leaving, Nothing)
+        self._pages.disconnects()
+
+    pub def settled(self: &mut Crewed[A, C, S, PE, CE, SE, P], accepted: bool, response: &mut Response) -> Result[(), PE | ServerError]:
+        self._pages.settled(accepted, response)
 
     pub def channel(self: &mut Crewed[A, C, S, PE, CE, SE, P], topic: str) -> Result[Option[C], CE]:
-        self._pages.site.app.channel(topic)
+        self._pages.site.channel(topic)
 
     pub def service(self, name: str) -> Result[S, SE]:
-        self._pages.site.app.service(name)
+        self._pages.site.service(name)
 
     pub def duplicate(self) -> Result[Crewed[A, C, S, PE, CE, SE, P], AllocError]:
-        crewed[A, C, S, PE, CE, SE, P](self._pages.site.app.duplicate()?, &self._origins, self._max_body)
+        crewed[A, C, S, PE, CE, SE, P](self._pages.site.duplicate()?, &self._origins, self._max_body)
 
 def crewed[A, C, S, PE, CE, SE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]) -> Result[Crewed[A, C, S, PE, CE, SE, P], AllocError]:
-    pages = match std.actor.webapp.site.site_handler[Front[A, PE], PE, Traffic[P]](Front[A, PE](app, Nothing), allowed.copy()?, max_body):
+    pages = match std.actor.webapp.site.site_handler[A, PE, Traffic[P]](app, allowed.copy()?, max_body):
         case Ok(made):
             made
         case Err(ServerError.Allocation(cause)):

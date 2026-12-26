@@ -202,7 +202,17 @@ pub class Chat:
     pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, PageFailed]:
         if request.target.path == "/logout":
             mut reply = std.actor.webapp.reply.text(200, "bye")?
+            reply.add("Set-Cookie", "session=; Max-Age=0")?
             reply.disconnect(b"nobody")?
+            reply.disconnect(b"ann")?
+            return Ok(reply)
+        if request.target.path == "/logout/broken":
+            # Its head is larger than the output queue.
+            mut reply = std.actor.webapp.reply.text(200, "bye")?
+            mut large = std.bytes.empty()?
+            large.resize(400000, 97u8)?
+            if Ok(value) = large.to_text():
+                reply.add("X-Large", value)?
             reply.disconnect(b"ann")?
             return Ok(reply)
         if request.target.path == "/logout/many":

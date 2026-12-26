@@ -69,7 +69,9 @@ pub class Reply:
     # on all workers: for a logout, or a user who is blocked. It revokes
     # nothing. A cookie or token that is still valid opens a new socket, so
     # clear the cookie in the same reply, and have Channel.join refuse a
-    # blocked user. Fails with OutputFull after max_disconnects identities.
+    # blocked user. The reply waits until the disconnect is on its way, for
+    # about a second at most: see Replies.settled. Fails with OutputFull after
+    # max_disconnects identities.
     pub def disconnect(self: &mut Reply, identity: &[u8]) -> Result[(), ServerError]:
         if self._leaving.is_none():
             self._leaving = Some(allocated(list[Bytes]())?)
@@ -79,8 +81,8 @@ pub class Reply:
             allocated(leaving.append(allocated(std.bytes.from_bytes(identity))?))?
         Ok(())
 
-    # The identities given to `disconnect`, for std.actor.webapp or a Host
-    # that sends replies itself; see its method `disconnects`.
+    # The identities given to `disconnect`, for a Host that sends replies
+    # without Replies; see its method `disconnects`.
     pub def take_disconnects(self: &mut Reply) -> Option[list[Bytes]]:
         replace(self._leaving, Nothing)
 
@@ -176,6 +178,8 @@ enum Phase:
     Idle
     # Chosen, waiting for the end of the request.
     Held
+    # Due, waiting for `settled`.
+    Waiting
     # Started; the body may need more room.
     Sending
     # Sent. Later events of the same request are ignored.
@@ -186,6 +190,8 @@ pub class Replies:
     _reply: Option[Reply]
     _phase: Phase
     _at: i64
+    # The reply disconnects identities, and `settled` has not been called.
+    _unsettled: bool
 
     # Takes the answer to the request whose head is `head`; call it at
     # Event.Head. It is sent at Event.End, after the request's body has been
@@ -202,13 +208,46 @@ pub class Replies:
                 True
         if reply._status >= 400 and has_body:
             return self.send(reply, response)
+        self._unsettled = reply._leaving.is_some()
         self._reply = Some(reply)
         self._phase = Phase.Held
         Ok(())
 
     # Starts a reply now, for a handler that has read the request's body
-    # itself. Before Event.End this closes the connection afterwards.
+    # itself. Before Event.End this closes the connection afterwards. A reply
+    # that disconnects identities waits for `settled`.
     pub def send(self: &mut Replies, reply: Reply, response: &mut Response) -> Result[(), ServerError]:
+        self._unsettled = reply._leaving.is_some()
+        self.begin(reply, response)
+
+    # The identities to disconnect for the reply in progress, once, as soon as
+    # it is chosen. Call `settled` afterwards: until then nothing is sent.
+    pub def disconnects(self: &mut Replies) -> Option[list[Bytes]]:
+        match &mut self._reply:
+            case Some(reply):
+                reply.take_disconnects()
+            case Nothing:
+                Nothing
+
+    # Lets a reply with disconnects be sent. If they were not `accepted`, a
+    # plain 503 is sent instead, so that a logout keeps its cookie and the
+    # visitor can try again.
+    pub def settled(self: &mut Replies, accepted: bool, response: &mut Response) -> Result[(), ServerError]:
+        if not self._unsettled:
+            return Ok(())
+        self._unsettled = False
+        if not accepted:
+            self._reply = Some(text(503, "Service Unavailable\n")?)
+        if self._phase == Phase.Waiting:
+            if Some(reply) = replace(self._reply, Nothing):
+                return self.begin(reply, response)
+        Ok(())
+
+    def begin(self: &mut Replies, reply: Reply, response: &mut Response) -> Result[(), ServerError]:
+        if self._unsettled:
+            self._reply = Some(reply)
+            self._phase = Phase.Waiting
+            return Ok(())
         reply.start(response)?
         self._reply = Some(reply)
         self._phase = Phase.Sending
@@ -222,6 +261,7 @@ pub class Replies:
             case Event.Head(_, _):
                 self._reply = Nothing
                 self._phase = Phase.Idle
+                self._unsettled = False
                 return Ok(False)
             case Event.Body(_):
                 return Ok(self._phase != Phase.Idle)
@@ -231,7 +271,7 @@ pub class Replies:
                 if self._phase == Phase.Held:
                     match replace(self._reply, Nothing):
                         case Some(reply):
-                            self.send(reply, response)?
+                            self.begin(reply, response)?
                         case Nothing:
                             pass
                 return Ok(self._phase != Phase.Idle)
@@ -259,4 +299,4 @@ pub class Replies:
         Ok(())
 
 pub def replies() -> Replies:
-    Replies(Nothing, Phase.Idle, 0)
+    Replies(Nothing, Phase.Idle, 0, False)

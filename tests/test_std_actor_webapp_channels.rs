@@ -1772,18 +1772,18 @@ fn a_socket_whose_identity_finds_no_room_is_closed() {
     server.finish();
 }
 
-#[test]
-fn an_operator_hears_of_a_disconnect_that_finds_no_room() {
-    let source = program(&["settings.shards = 1", "settings.max_events = 1000000"])
+/// Runs `act` while the only shard's mailbox is full most of the time.
+fn crowded(act: impl FnOnce(&Server)) {
+    let source = program(&[OPEN, "settings.shards = 1", "settings.max_events = 1000000"])
         .replace("const workers: i64 = 0", "const workers: i64 = 3");
     let server = Server::start_program(&source);
-    let mut client = connect_as(&server, "/token/bob");
-    join(&mut client, "1", "room:a");
     let stop = std::sync::atomic::AtomicBool::new(false);
     let fillers: Vec<_> = (0..40)
         .map(|_| {
-            let mut filler = connect_as(&server, "/token/bob");
-            join(&mut filler, "1", "room:b");
+            // Without an identity, and in a channel that survives a loss: a
+            // shard this busy may fail to confirm subscriptions in time.
+            let mut filler = connect(&server);
+            join(&mut filler, "1", "room:tolerant");
             filler
         })
         .collect();
@@ -1791,7 +1791,7 @@ fn an_operator_hears_of_a_disconnect_that_finds_no_room() {
         for mut filler in fillers {
             let stop = &stop;
             scope.spawn(move || {
-                let fill = masked(TEXT, br#"["1","2","room:b","fill",64]"#).repeat(20);
+                let fill = masked(TEXT, br#"["1","2","room:tolerant","fill",64]"#).repeat(20);
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     filler.get_mut().write_all(&fill).unwrap();
                     let mut replies = 0;
@@ -1801,30 +1801,142 @@ fn an_operator_hears_of_a_disconnect_that_finds_no_room() {
                 }
             });
         }
+        // A panic must stop them too.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&server)));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Err(cause) = ran {
+            std::panic::resume_unwind(cause);
+        }
+    });
+    server.finish();
+}
+
+const HALF_MINUTE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[test]
+fn an_operator_hears_of_a_disconnect_that_finds_no_room() {
+    crowded(|server| {
+        let mut client = connect(server);
+        join(&mut client, "1", "room:tolerant");
         // The fillers' own lines, far more than the limit, do not crowd out
-        // these.
-        let mut errors = String::new();
-        let mut until = |line: &str, act: &mut dyn FnMut()| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            while !errors.contains(line) && std::time::Instant::now() < deadline {
-                act();
-                errors = server.errors();
-            }
-            errors.contains(line)
-        };
-        let dropped = until("webapp: a disconnect was dropped: no room", &mut || {
+        // this one.
+        let line = "webapp: a disconnect was dropped: no room";
+        let start = std::time::Instant::now();
+        while !server.errors().contains(line) {
+            assert!(start.elapsed() < HALF_MINUTE, "{}", server.errors());
             // The channel hears of it too. Its own queue must not fill, as
             // that ends it.
-            say(&mut client, r#"["1","2","room:a","disconnect","nobody"]"#);
+            say(
+                &mut client,
+                r#"["1","2","room:tolerant","disconnect","nobody"]"#,
+            );
             std::thread::sleep(std::time::Duration::from_millis(25));
-        });
-        let waited = until("webapp: a reply's disconnect waits for room", &mut || {
-            page(&server, "/logout");
-        });
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(dropped && waited, "{dropped} {waited}: {errors}");
+        }
         hear_until(&mut client, "unsent");
     });
+}
+
+/// The next close of a socket, for whatever reason.
+fn hear_end(client: &mut Client) -> u16 {
+    loop {
+        let (_, opcode, _, payload) = read_frame(client);
+        if opcode == CLOSE {
+            return close_code(&payload);
+        }
+    }
+}
+
+#[test]
+fn a_logout_is_answered_once_its_disconnect_is_on_its_way() {
+    crowded(|server| {
+        for _ in 0..40 {
+            let mut ann = connect_as(server, "/token");
+            // The connection closes after the reply.
+            let reply = server.ask("/logout");
+            if reply.status == 503 {
+                continue;
+            }
+            assert_eq!(reply.status, 200);
+            assert!(reply.header("set-cookie").is_some());
+            // 1013 if its subscription had to wait for room as well.
+            let code = hear_end(&mut ann);
+            assert!(code == 4001 || code == 1013, "{code}");
+        }
+    });
+}
+
+/// The visitor keeps the cookie and can try again.
+#[test]
+fn a_logout_fails_if_its_disconnect_finds_no_room() {
+    crowded(|server| {
+        let start = std::time::Instant::now();
+        let mut refused = 0;
+        // Most find room within the second that they wait.
+        while refused == 0 {
+            assert!(start.elapsed() < 3 * HALF_MINUTE);
+            let mut clients: Vec<_> = (0..60).map(|_| server.connect()).collect();
+            for client in &mut clients {
+                let request = "GET /logout HTTP/1.1\r\nHost: x\r\n\r\n";
+                client.get_mut().write_all(request.as_bytes()).unwrap();
+            }
+            for client in &mut clients {
+                let reply = response(client, false);
+                if reply.status == 200 {
+                    continue;
+                }
+                assert_eq!(reply.status, 503);
+                assert_eq!(reply.header("set-cookie"), None);
+                assert_eq!(reply.body, b"Service Unavailable\n");
+                refused += 1;
+            }
+        }
+        let line = "webapp: a reply's disconnect was lost: no room";
+        while !server.errors().contains(line) {
+            assert!(start.elapsed() < 4 * HALF_MINUTE, "{}", server.errors());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+}
+
+#[test]
+fn a_disconnect_outlasts_the_client_that_asked_for_it() {
+    crowded(|server| {
+        let lost = || server.errors().matches("disconnect was lost").count();
+        for _ in 0..20 {
+            let mut ann = connect_as(server, "/token");
+            let before = lost();
+            let mut client = server.connect();
+            client
+                .get_mut()
+                .write_all(b"GET /logout HTTP/1.1\r\nHost: x\r\n\r\n")
+                .unwrap();
+            // Resets the connection if the reply has arrived, else closes it.
+            drop(client);
+            ann.get_ref()
+                .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+                .unwrap();
+            let ended =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hear_end(&mut ann)));
+            assert!(ended.is_ok() || lost() > before, "{}", server.errors());
+        }
+    });
+}
+
+#[test]
+fn a_reply_that_cannot_be_sent_still_disconnects() {
+    let server = start(&[]);
+    for request in [
+        "GET /logout/broken HTTP/1.1\r\nHost: x\r\n\r\n",
+        // Answered when its body has arrived.
+        "POST /logout/broken HTTP/1.1\r\nHost: x\r\nOrigin: http://x\r\nContent-Length: 1\r\n\r\nx",
+    ] {
+        let mut ann = connect_as(&server, "/token");
+        join(&mut ann, "1", "room:a");
+        let mut client = server.connect();
+        client.get_mut().write_all(request.as_bytes()).unwrap();
+        assert_eq!(response(&mut client, false).status, 500, "{request}");
+        assert_eq!(hear_close(&mut ann), 4001);
+    }
     server.finish();
 }
 
