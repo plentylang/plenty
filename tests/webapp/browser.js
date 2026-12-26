@@ -44,6 +44,8 @@ class Browser {
       "--headless=new", `--user-data-dir=${browser.profile}`, "--remote-debugging-port=0",
       "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
       "--disable-component-update", "--disable-sync", "--disable-extensions", "--disable-gpu",
+      // Pages behind another one keep their timers on time.
+      "--disable-background-timer-throttling",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "about:blank"
     ], {stdio: "ignore", detached: true})
     browser.exited = new Promise(resolve => {
@@ -116,7 +118,8 @@ class Browser {
 
 class Page {
   constructor(browser, targetId, sessionId){
-    Object.assign(this, {browser, targetId, sessionId, errors: []})
+    // `frames` are the texts received on WebSockets, once Network is enabled.
+    Object.assign(this, {browser, targetId, sessionId, errors: [], frames: []})
   }
 
   send(method, params){ return this.browser.send(method, params, this.sessionId) }
@@ -128,6 +131,8 @@ class Page {
       this.errors.push(params.args.map(a => a.value ?? a.description).join(" "))
     } else if(method === "Log.entryAdded" && params.entry.level === "error"){
       this.errors.push(`${params.entry.text} ${params.entry.url || ""}`.trim())
+    } else if(method === "Network.webSocketFrameReceived"){
+      this.frames.push(params.response.payloadData)
     }
   }
 
@@ -141,9 +146,16 @@ class Page {
     return result.value
   }
 
-  until(expression, ms){
-    // An evaluation fails while the page is being replaced.
-    return until(expression, () => this.run(expression).catch(() => false), ms)
+  async until(expression, ms){
+    try {
+      // An evaluation fails while the page is being replaced.
+      return await until(expression, () => this.run(expression).catch(() => false), ms)
+    } catch(error){
+      const state = await this.run(`JSON.stringify({url: location.href, hidden: document.hidden,
+        focus: document.activeElement?.outerHTML.slice(0, 200), value: document.activeElement?.value,
+        text: document.body?.innerText.slice(0, 1000)})`).catch(String)
+      throw new Error(`${error.message}\nthe page: ${state}\nits errors: ${JSON.stringify(this.errors)}`)
+    }
   }
 
   // Types as a user would, into whatever has the focus.

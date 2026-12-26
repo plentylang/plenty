@@ -14,6 +14,7 @@ from std.actor.http.server import Event, Notice, Response, ServerError
 from std.actor.webapp.origin import OriginError, Origins, Verdict
 from std.actor.webapp.page import PageError
 from std.actor.webapp.reply import Replies, Reply
+from std.actor.webapp.session import SessionError
 from std.actor.webapp.token import TokenError
 from std.bytes import Bytes
 from std.fmt import FormatError
@@ -25,7 +26,7 @@ from std.url import Pair, UrlError
 
 # Everything the modules a page normally uses can fail with, so that `?` works
 # in Site.answer. Extend it with an application's own errors by a union.
-pub type SiteError = AllocError | BodyError | FormatError | OriginError | PageError | RouteError | ServerError | TemplateError | TokenError | UrlError
+pub type SiteError = AllocError | BodyError | FormatError | OriginError | PageError | RouteError | ServerError | SessionError | TemplateError | TokenError | UrlError
 
 def allocated[T](result: Result[T, AllocError]) -> Result[T, ServerError]:
     result.map_error(ServerError.Allocation)

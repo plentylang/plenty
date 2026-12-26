@@ -25,6 +25,7 @@ webapp-client-test:
     cargo build --locked --bin plenty
     PLENTY_BROWSER_TESTS=1 node --test tests/webapp/channels.browser.js
     PLENTY_BROWSER_TESTS=1 node --test tests/webapp/chat.browser.js
+    PLENTY_BROWSER_TESTS=1 node --test tests/webapp/poll.browser.js
 
 # Compare six compilers on 10,000 ordinary and generic functions.
 compiler-benchmark harness="../compiler-benchmark":
