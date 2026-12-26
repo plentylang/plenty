@@ -2054,7 +2054,7 @@ def solve_tr_svd(
 class CurveData:
     xs: list[f64]
     ys: list[f64]
-    inv_sigma: list[f64]
+    sigma: list[f64]
 
 # Compute finite-difference Jacobian respecting box bounds [lo, hi].
 def fd_jacobian_bounded[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f64]], Result[(), E]]](
@@ -2068,12 +2068,13 @@ def fd_jacobian_bounded[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f
     jac: &mut la.Matrix,
     x_work: &mut list[f64],
     r_work: &mut list[f64],
-) -> Result[i64, NumericError | E]:
+    evals: &mut i64,
+    eval_limit: i64,
+) -> Result[bool, NumericError | E]:
     n = len(x)
     m = len(r0)
     for i in range(n):
         x_work[i] = x[i]
-    mut evals = 0
     for j in range(n):
         xj = x[j]
         if lo[j] == hi[j]:
@@ -2104,10 +2105,13 @@ def fd_jacobian_bounded[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f
             for i in range(m):
                 jac.set(i, j, 0.0).map_error(map_linalg)?
             continue
+        # Fixed columns require no callback, even when the budget is spent.
+        if *evals >= eval_limit:
+            return Ok(False)
         x_work[j] = x_new_j
         eval(model, ctx, x_work, r_work)?
         unchecked:
-            evals += 1
+            *evals += 1
         x_work[j] = xj
         if len(r_work) != m:
             return Err(NumericError.Domain)
@@ -2118,7 +2122,7 @@ def fd_jacobian_bounded[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f
             if not math.isfinite(d_ij):
                 return Err(NumericError.Overflow)
             jac.set(i, j, d_ij).map_error(map_linalg)?
-    Ok(evals)
+    Ok(True)
 
 # Compute covariance matrix scale * (J^T J)^{-1} via thin SVD of J.
 # Returns Nothing when rank < n or any entry overflows.
@@ -2436,9 +2440,9 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
     if not math.isfinite(cost):
         return Err(NumericError.Overflow)
 
-    j_evals = fd_jacobian_bounded(eval, model, ctx, &x, &r, lo, hi, &mut jac, &mut x_work, &mut r_new)?
-    unchecked:
-        evals += j_evals
+    mut complete = fd_jacobian_bounded(eval, model, ctx, &x, &r, lo, hi, &mut jac, &mut x_work, &mut r_new, &mut evals, eval_limit)?
+    if not complete:
+        return Err(unconverged_vec(&x, cost, 0, evals))
 
     # Initial trust-region radius and initial KKT check before entering budget loop.
     mut iters = 0
@@ -2571,9 +2575,9 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
         if not step_accepted:
             break
         if evals < eval_limit:
-            j_ev = fd_jacobian_bounded(eval, model, ctx, &x, &r, lo, hi, &mut jac, &mut x_work, &mut r_new)?
-            unchecked:
-                evals += j_ev
+            complete = fd_jacobian_bounded(eval, model, ctx, &x, &r, lo, hi, &mut jac, &mut x_work, &mut r_new, &mut evals, eval_limit)?
+            if not complete:
+                break
             jac_stale = False
             for j in range(n):
                 mut acc = 0.0
@@ -2592,9 +2596,9 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
 
     # Recompute Jacobian at final point for accurate covariance if x updated on final step.
     if jac_stale:
-        j_ev = fd_jacobian_bounded(eval, model, ctx, &x, &r, lo, hi, &mut jac, &mut x_work, &mut r_new)?
-        unchecked:
-            evals += j_ev
+        complete = fd_jacobian_bounded(eval, model, ctx, &x, &r, lo, hi, &mut jac, &mut x_work, &mut r_new, &mut evals, eval_limit)?
+        if not complete:
+            return Err(unconverged_vec(&x, cost, iters, evals))
     cov_scale = if scale_cov_by_dof:
         if m_val > n:
             (r_norm / f64(sub_i(m_val, n))) * r_norm
@@ -2658,7 +2662,7 @@ pub def curve_fit[E, F: Callable[[f64, &list[f64]], Result[f64, E]]](
         return Err(NumericError.Domain)
     xs = copy_slice_finite(x)?
     ys = copy_slice_finite(y)?
-    mut inv_sigma = alloc_vec(m_val, 1.0)?
+    mut scales = alloc_vec(m_val, 1.0)?
     match sigma:
         case Some(sig):
             if len(sig) != m_val:
@@ -2669,18 +2673,20 @@ pub def curve_fit[E, F: Callable[[f64, &list[f64]], Result[f64, E]]](
                     return Err(NumericError.NonFinite)
                 if si <= 0.0:
                     return Err(NumericError.Domain)
-                inv_s = 1.0 / si
-                if not math.isfinite(inv_s):
-                    return Err(NumericError.Overflow)
-                inv_sigma[i] = inv_s
+                scales[i] = si
         case Nothing:
             pass
     (lo, hi, has_bounds) = validate_bounds(n, lower, upper)?
-    data = CurveData(xs, ys, inv_sigma)
+    data = CurveData(xs, ys, scales)
     eval_fn = def(m: &F, d: &CurveData, params: &list[f64], out: &mut list[f64]) -> Result[(), E]:
         for i in range(len(d.xs)):
             pred = m(d.xs[i], params)?
-            out[i] = (pred - d.ys[i]) * d.inv_sigma[i]
+            # A finite residual can survive an overflowing reciprocal or difference.
+            delta = pred - d.ys[i]
+            out[i] = if math.isfinite(delta):
+                delta / d.sigma[i]
+            else:
+                pred / d.sigma[i] - d.ys[i] / d.sigma[i]
         Ok(())
     least_squares_impl(
         &eval_fn, model, &data, p0, m_val, &lo, &hi, has_bounds,
@@ -2910,9 +2916,9 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
             unit = ()
             root_eval = def(rf: &F, _ctx: &(), rx: &list[f64], rout: &mut list[f64]) -> Result[(), E]:
                 rf(rx, rout)
-            j_ev = fd_jacobian_bounded(&root_eval, f, &unit, &x, &fx, &lo_inf, &hi_inf, &mut jac, &mut x_work, &mut f_new)?
-            unchecked:
-                evals += j_ev
+            complete = fd_jacobian_bounded(&root_eval, f, &unit, &x, &fx, &lo_inf, &hi_inf, &mut jac, &mut x_work, &mut f_new, &mut evals, eval_limit)?
+            if not complete or evals >= eval_limit:
+                break
             update_root_scale(&jac, &mut d_scale, &mut col_buf, delta_init)?
             if not delta_init:
                 dxn_raw = scaled_prod_norm(&d_scale, &x)

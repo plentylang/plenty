@@ -497,6 +497,23 @@ def gammainc_temme(a: f64, x: f64, want_upper: bool) -> f64:
         return 1.0
     val
 
+# Keep the constant term separate when integrating the Taylor series of
+# exp(-t). For tiny a, P rounds to one long before Q underflows.
+def gammaincc_small(a: f64, x: f64) -> Result[f64, NumericError]:
+    mut term = -x
+    mut total = term / (a + 1.0)
+    for k in range(2, 64):
+        term *= -x / f64(k)
+        addend = term / (a + f64(k))
+        total += addend
+        if addend.fabs() <= total.fabs() * F64_EPS:
+            break
+    if a < F64_EPS:
+        return Ok(a * (-x.log() - EULER_GAMMA - total))
+    lg1 = lgamma_near_one(a) if a <= 1e-3 else lgamma(1.0 + a)?
+    log_p = a * x.log() - lg1 + (a * total).log1p()
+    Ok(-log_p.expm1())
+
 # Power series for regularized lower incomplete gamma P(a, x), used for x < a + 1.
 # Uses lgamma(a + 1) directly for a < 10 so tiny subnormal a avoids +744 / -744 cancellation.
 def gammainc_series(a: f64, x: f64) -> Result[f64, NumericError]:
@@ -584,7 +601,11 @@ pub def gammaincc(a: f64, x: f64) -> Result[f64, NumericError]:
         return Ok(0.0)
     if a >= 100.0 and ((x - a) / a).fabs() <= 0.5:
         return Ok(gammainc_temme(a, x, True))
-    if x < a + 1.0 and not (a < 1.0 and x >= 0.5):
+    if a < 1.0:
+        if x < 0.5:
+            return gammaincc_small(a, x)
+        return gammaincc_cf(a, x)
+    if x < a + 1.0:
         p = gammainc_series(a, x)?
         return Ok(1.0 - p)
     gammaincc_cf(a, x)
@@ -600,10 +621,11 @@ def gammainc_inv_guess(a: f64, p: f64, q: f64) -> Result[f64, NumericError]:
             x = a * t * t * t
             if x > 0.0 and math.isfinite(x):
                 return Ok(x)
-    lga1 = lgamma(a + 1.0)?
+    lga1 = lgamma_near_one(a) if a <= 1e-3 else lgamma(a + 1.0)?
     # For small a (< 1), the small-x power law works well across p up to ~0.95.
     if p <= 0.5 or (a < 1.0 and -q.log() - lgamma(a)? <= 0.0):
-        r = (p.log() + lga1) / a
+        log_p = p.log() if p <= 0.5 else (-q).log1p()
+        r = (log_p + lga1) / a
         if r < -745.0:
             return Ok(F64_MIN_SUBNORMAL)
         x = r.exp()

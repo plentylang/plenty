@@ -474,6 +474,19 @@ pub def quad[E, F: Callable[[f64], Result[f64, E]]](
             return Err(NumericError.Allocation(error))
     Err(NumericError.Unconverged(Report(empty, sign * final_val, subintervals, evals)))
 
+# Halve the larger factor so that neither a subnormal height nor a
+# subnormal width disappears before multiplication.
+def trapezoid_area(x0: f64, x1: f64, y0: f64, y1: f64) -> f64:
+    dx = x1 - x0
+    sy = y0 + y1
+    if not math.isfinite(dx):
+        return (0.5 * x1 - 0.5 * x0) * sy
+    if not math.isfinite(sy):
+        return dx * (0.5 * y0 + 0.5 * y1)
+    if dx.fabs() > sy.fabs():
+        return (0.5 * dx) * sy
+    dx * (0.5 * sy)
+
 # Composite trapezoidal rule over samples y at positions x.
 pub def trapezoid(y: &[f64], x: &[f64]) -> Result[f64, NumericError]:
     n = len(y)
@@ -488,9 +501,7 @@ pub def trapezoid(y: &[f64], x: &[f64]) -> Result[f64, NumericError]:
         n - 1
     mut terms = alloc_list(last)?
     for i in range(last):
-        mid_y = 0.5 * y[i] + 0.5 * y[i + 1]
-        half_dx = 0.5 * x[i + 1] - 0.5 * x[i]
-        area = 0.0 if mid_y == 0.0 else 2.0 * (mid_y * half_dx)
+        area = trapezoid_area(x[i], x[i + 1], y[i], y[i + 1])
         if not math.isfinite(area):
             return Err(NumericError.Overflow)
         append_f64(&mut terms, area)?
@@ -509,8 +520,12 @@ pub def trapezoid_uniform(y: &[f64], dx: f64 = 1.0) -> Result[f64, NumericError]
     last = unchecked:
         n - 1
     interior = fsum(&y[1:last])?
-    endpoints = 0.5 * y[0] + 0.5 * y[last]
-    total = (endpoints + interior) * dx
+    sy = y[0] + y[last]
+    total = if sy.fabs() < 2.0 * F64_MIN_POS:
+        trapezoid_area(0.0, dx, y[0], y[last]) + interior * dx
+    else:
+        endpoints = 0.5 * sy if math.isfinite(sy) else 0.5 * y[0] + 0.5 * y[last]
+        (endpoints + interior) * dx
     if not math.isfinite(total):
         return Err(NumericError.Overflow)
     Ok(total)
@@ -530,11 +545,17 @@ def scaled_ratio_prod(scale: f64, num: f64, den: f64, dy: f64) -> f64:
         return (scale * dy_over_den) * num
     ((scale * num) * dy) / den
 
+# Keep division by the Simpson weights in the normal range, then undo
+# the exact power-of-two scaling after multiplying by the sample values.
+def simpson_width_scale(width: f64) -> f64:
+    18446744073709551616.0 if width.fabs() < 12.0 * F64_MIN_POS else 1.0
+
 # Overflow-safe 3-point Simpson panel over (x0, y0), (x1, y1), (x2, y2) with h0 = x1 - x0, h1 = x2 - x1.
 # Grouping differences around y1 cancels opposite infinities when h0 / h1 is extreme.
 def simpson_panel(h0: f64, h1: f64, y0: f64, y1: f64, y2: f64) -> f64:
     hsum = h0 + h1
-    scale = hsum / 6.0
+    factor = simpson_width_scale(hsum)
+    scale = (hsum * factor) / 6.0
     dy0 = y0 - y1
     dy2 = y2 - y1
     mut delta = 0.0
@@ -549,7 +570,7 @@ def simpson_panel(h0: f64, h1: f64, y0: f64, y1: f64, y2: f64) -> f64:
         else:
             delta += (2.0 * scale) * dy2 - scaled_ratio_prod(scale, h0, h1, dy2)
     base = 0.0 if y1 == 0.0 else hsum * y1
-    base + delta
+    base + delta / factor
 
 # Composite Simpson's rule over samples y at strictly monotone positions x.
 # Difference form around y1 prevents overflow/NaN on extreme step ratios; allocates nothing.
@@ -565,9 +586,7 @@ pub def simpson(y: &[f64], x: &[f64]) -> Result[f64, NumericError]:
     if n == 2:
         if x[1] == x[0]:
             return Err(NumericError.Domain)
-        mid_y = 0.5 * y[0] + 0.5 * y[1]
-        half_dx = 0.5 * x[1] - 0.5 * x[0]
-        area = 0.0 if mid_y == 0.0 else 2.0 * (mid_y * half_dx)
+        area = trapezoid_area(x[0], x[1], y[0], y[1])
         if not math.isfinite(area):
             return Err(NumericError.Overflow)
         return Ok(area)
@@ -611,20 +630,22 @@ pub def simpson(y: &[f64], x: &[f64]) -> Result[f64, NumericError]:
         hm1 = x[nm1] - x[nm2]
         dy_end = y[nm1] - y[nm2]
         dy_prev = y[nm2] - y[nm3]
-        mut tail = 0.0 if y[nm2] == 0.0 else hm1 * y[nm2]
+        factor = simpson_width_scale(hm1)
+        width = hm1 * factor
+        mut tail = 0.0 if y[nm2] == 0.0 else width * y[nm2]
         if hm1.fabs() <= hm2.fabs():
             r = hm1 / hm2
             if dy_end != 0.0:
-                tail += hm1 * ((2.0 * r + 3.0) / (6.0 * (1.0 + r))) * dy_end
+                tail += width * ((2.0 * r + 3.0) / (6.0 * (1.0 + r))) * dy_end
             if dy_prev != 0.0:
-                tail += hm1 * ((r * r) / (6.0 * (1.0 + r))) * dy_prev
+                tail += width * ((r * r) / (6.0 * (1.0 + r))) * dy_prev
         else:
             inv_r = hm2 / hm1
             if dy_end != 0.0:
-                tail += hm1 * ((2.0 + 3.0 * inv_r) / (6.0 * (inv_r + 1.0))) * dy_end
+                tail += width * ((2.0 + 3.0 * inv_r) / (6.0 * (inv_r + 1.0))) * dy_end
             if dy_prev != 0.0:
-                tail += scaled_ratio_prod(hm1 / (6.0 * (inv_r + 1.0)), hm1, hm2, dy_prev)
-        fwd += tail
+                tail += scaled_ratio_prod(width / (6.0 * (inv_r + 1.0)), hm1, hm2, dy_prev)
+        fwd += tail / factor
         acc = fwd
     if not math.isfinite(acc):
         return Err(NumericError.Overflow)
@@ -641,7 +662,7 @@ pub def simpson_uniform(y: &[f64], dx: f64 = 1.0) -> Result[f64, NumericError]:
     if n <= 1 or dx == 0.0:
         return Ok(0.0)
     if n == 2:
-        val = (0.5 * y[0] + 0.5 * y[1]) * dx
+        val = trapezoid_area(0.0, dx, y[0], y[1])
         if not math.isfinite(val):
             return Err(NumericError.Overflow)
         return Ok(val)
@@ -1002,6 +1023,23 @@ def weighted_rms_norm_scaled(
         sum_sq = sum_sq + r * r
     s_max * (sum_sq / f64(n)).sqrt()
 
+def ode_step_end(t: f64, end: f64, direction: f64, size: f64, cap: f64) -> f64:
+    mut candidate = t + direction * size
+    if size >= (end - t).fabs() or direction * (candidate - end) >= 0.0:
+        candidate = end
+    if (candidate - t).fabs() > cap:
+        # Addition rounded away from t. Move one representable time back
+        # toward t using a decrement between 0.625 and 1.25 units in the
+        # last place (also across a power of two), with a subnormal floor.
+        gap = math.max(5e-324, 0.625 * F64_EPS * candidate.fabs())
+        adjusted = candidate - direction * gap
+        # A subnormal gap can round to exactly half a spacing and tie back
+        # to candidate. In that case twice the gap is one full spacing.
+        if adjusted == candidate:
+            return candidate - direction * (2.0 * gap)
+        return adjusted
+    candidate
+
 # Hairer & Wanner Vol. I Sec. II.4 automatic initial step-size selector.
 def select_initial_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
     rhs: &F,
@@ -1033,18 +1071,18 @@ def select_initial_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result
     h0 = math.min(h0, cap)
     if not math.isfinite(h0) or h0 <= 0.0:
         h0 = math.min(1e-6, cap)
-    signed_h0 = t_dir * h0
+    t_probe = ode_step_end(t0, t1, t_dir, h0, cap)
+    signed_h0 = t_probe - t0
+    if signed_h0 == 0.0:
+        return Ok((h0, 0))
     for i in range(n):
         y_tmp[i] = y0[i] + signed_h0 * f0[i]
     if not vec_all_finite(y_tmp):
         return Ok((h0, 0))
-    mut t_probe = t0 + signed_h0
-    if (t_dir > 0.0 and t_probe > t1) or (t_dir < 0.0 and t_probe < t1):
-        t_probe = t1
     eval_rhs(rhs, t_probe, y_tmp, f_tmp, n)?
     for i in range(n):
         y_tmp[i] = f_tmp[i] - f0[i]
-    d2_raw = weighted_rms_norm(y_tmp, y0, y0, atol, rtol) / h0
+    d2_raw = weighted_rms_norm(y_tmp, y0, y0, atol, rtol) / signed_h0.fabs()
     d2 = d2_raw if math.isfinite(d2_raw) else d1
     max_d = math.max(d1, d2)
     mut h1 = math.max(1e-6, h0 * 1e-3)
@@ -1251,22 +1289,13 @@ pub def solve_ivp[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E
     while t != t1:
         if steps >= step_limit:
             return Err(unconverged_ode(&y, t, steps, evals))
-        rem = (t1 - t).fabs()
-        rem_finite = math.isfinite(rem)
         min_step = 10.0 * F64_EPS * t.fabs()
-        mut h = 0.0
-        mut t_new = 0.0
-        cand_t = t + t_dir * h_abs
-        overshoot = (not math.isfinite(cand_t)) or (t_dir > 0.0 and cand_t >= t1) or (t_dir < 0.0 and cand_t <= t1)
-        if rem_finite and (h_abs >= rem or overshoot):
-            h_abs = rem
-            h = t1 - t
-            t_new = t1
-        else:
-            t_new = cand_t
-            if not math.isfinite(t_new) or t_new == t or h_abs < min_step:
-                return Err(unconverged_ode(&y, t, steps, evals))
-            h = t_new - t
+        t_new = ode_step_end(t, t1, t_dir, h_abs, max_step_eff)
+        if t_new == t or (t_new != t1 and h_abs < min_step):
+            return Err(unconverged_ode(&y, t, steps, evals))
+        h = t_new - t
+        if t_new == t1:
+            h_abs = h.fabs()
 
         (step_ok, step_ev) = dopri5_step(rhs, t, t_new, h, &y, &mut ws)?
         evals = add_i(evals, step_ev)
@@ -1812,22 +1841,13 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
     while t != t1:
         if steps >= step_limit:
             return Err(unconverged_ode(&y, t, steps, evals))
-        rem = (t1 - t).fabs()
-        rem_finite = math.isfinite(rem)
         min_step = 10.0 * F64_EPS * t.fabs()
-        mut h = 0.0
-        mut t_new = 0.0
-        cand_t = t + t_dir * h_abs
-        overshoot = (not math.isfinite(cand_t)) or (t_dir > 0.0 and cand_t >= t1) or (t_dir < 0.0 and cand_t <= t1)
-        if rem_finite and (h_abs >= rem or overshoot):
-            h_abs = rem
-            h = t1 - t
-            t_new = t1
-        else:
-            t_new = cand_t
-            if not math.isfinite(t_new) or t_new == t or h_abs < min_step:
-                return Err(unconverged_ode(&y, t, steps, evals))
-            h = t_new - t
+        t_new = ode_step_end(t, t1, t_dir, h_abs, max_step_eff)
+        if t_new == t or (t_new != t1 and h_abs < min_step):
+            return Err(unconverged_ode(&y, t, steps, evals))
+        h = t_new - t
+        if t_new == t1:
+            h_abs = h.fabs()
 
         if need_jac:
             (jev_rhs, jev_jac) = jac_eval(

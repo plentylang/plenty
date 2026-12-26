@@ -226,6 +226,12 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
 ) -> Result[Root, NumericError | E]
 ```
 
+For these three solvers, `max_evaluations` counts residual vectors, including
+finite differences for each free parameter and the final Jacobian used for
+covariance. One `curve_fit` evaluation calls the model once per observation.
+If the budget runs out before the Jacobian is complete, the solver returns
+`Unconverged` with the last iterate and the number of evaluations used.
+
 - `least_squares` minimizes `0.5 * ||r(x)||_2^2` over `m` residuals using
   SVD-based Levenberg–Marquardt when unbounded and Coleman–Li Trust-Region
   Reflective (TRF) when finite bounds are supplied. Passing `0` selects

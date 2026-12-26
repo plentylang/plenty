@@ -162,7 +162,9 @@ so callback errors propagate directly without per-call workspace allocation.
   each requested time is interpolated via dense output without constraining
   internal step sizes; `times` must lie in `[min(t0, t1), max(t0, t1)]` and be
   strictly monotonic in the integration direction.
-- **Step bounds:** `first_step = 0.0` selects the initial step automatically;
+- **Step bounds** apply to accepted steps in either direction. The distance
+  between consecutive solver times is at most `max_step`, including after
+  rounding. Set `first_step = 0.0` for automatic initial step selection.
   `max_steps = 0` defaults to `100_000` accepted steps.
 - **Allocation:** Allocates fixed-size stage workspaces once per call plus the
   `Solution.t` and `Solution.y` output lists (and `n × n` / `2n × 2n`

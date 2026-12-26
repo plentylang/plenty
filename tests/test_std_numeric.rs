@@ -3182,3 +3182,160 @@ print(close(sol4.fun, -1.5))?
         "True True\nTrue True\nTrue\nTrue",
     );
 }
+
+#[test]
+fn gamma_upper_tail_survives_rounding_of_the_lower_tail_to_one() {
+    native(
+        r#"
+# Q(a,x) / a tends to the exponential integral E1(x) as a approaches zero.
+q = 1.8229239584193906e-20
+print(close(sp.gammaincc(1e-20, 0.1)?, q, abs_tol=0.0), close(sp.gammainccinv(1e-20, q)?, 0.1))?
+q_far = 2.2968129363450304e-18
+print(close(sp.gammaincc(1e-20, 1e-100)?, q_far, abs_tol=0.0), close(sp.gammainccinv(1e-20, q_far)?, 1e-100, abs_tol=0.0))?
+"#,
+        "True True\nTrue True",
+    );
+}
+
+#[test]
+fn jacobian_evaluations_respect_the_residual_budget() {
+    native_linalg(
+        r#"
+f = def(x: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    # The second perturbation must never be attempted with a budget of two.
+    if x[1] != 0.0:
+        return Err(NumericError.Domain)
+    out[0] = x[0] - 1.0
+    out[1] = x[1] - 2.0
+    Ok(())
+x0 = [0.0, 0.0]?
+match opt.root(&f, &x0, max_evaluations=2):
+    case Err(NumericError.Unconverged(r)):
+        print(r.evaluations, r.iterations)?
+    case _:
+        print("root overran")?
+match opt.least_squares(&f, &x0, 2, max_evaluations=2):
+    case Err(NumericError.Unconverged(r)):
+        print(r.evaluations, r.iterations)?
+    case _:
+        print("least squares overran")?
+fixed = opt.least_squares(&f, &x0, 2, lower=Some(&x0[:]), upper=Some(&x0[:]), max_evaluations=1)?
+print(fixed.evaluations)?
+one = def(x: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = x[0] - 1.0
+    Ok(())
+match opt.root(&one, &[0.0]?, max_evaluations=2):
+    case Err(NumericError.Unconverged(r)):
+        print(r.evaluations, r.iterations)?
+    case _:
+        print("no budget for trial")?
+model = def(t: f64, x: &list[f64]) -> Result[f64, NumericError]:
+    Ok(t * x[0])
+# The last residual evaluation finds the minimizer. Its covariance needs one more.
+match opt.curve_fit(&model, &[1.0]?, &[1.0]?, &[0.0]?, max_evaluations=3):
+    case Err(NumericError.Unconverged(r)):
+        print(r.evaluations, close(r.x[0], 1.0))?
+    case _:
+        print("curve fit overran")?
+fit = opt.curve_fit(&model, &[1.0]?, &[1.0]?, &[0.0]?, absolute_sigma=True, max_evaluations=4)?
+print(fit.evaluations, fit.covariance.is_some())?
+"#,
+        "2 0\n2 0\n1\n2 0\n3 True\n4 True",
+    );
+}
+
+#[test]
+fn curve_fit_weights_avoid_intermediate_overflow() {
+    native_linalg(
+        r#"
+model = def(t: f64, x: &list[f64]) -> Result[f64, NumericError]:
+    Ok(t * x[0])
+tiny = [1e-310]?
+big = [1e308]?
+a = opt.curve_fit(&model, &tiny, &[2e-310]?, &[0.0]?, sigma=Some(&tiny[:]))?
+b = opt.curve_fit(&model, &big, &[-1e308]?, &[1.0]?, sigma=Some(&big[:]))?
+print(close(a.x[0], 2.0, rel=1e-9), close(b.x[0], -1.0))?
+"#,
+        "True True",
+    );
+}
+
+#[test]
+fn ode_rounded_step_lengths_obey_max_step_in_both_directions() {
+    native_linalg(
+        r#"
+unit = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 1.0
+    Ok(())
+# Here a step of 2.34 rounds up to 2.375, including at the final endpoint.
+s = integ.solve_ivp(&unit, 1e15, 1e15 + 9.5, &[0.0]?, max_step=2.34, first_step=2.34)?
+r = integ.solve_ivp_radau(&unit, 1e15 + 9.5, 1e15, &[0.0]?, max_step=2.34, first_step=2.34)?
+mut bounded = True
+for i in range(1, len(s.t)):
+    bounded = bounded and s.t[i] - s.t[i - 1] <= 2.34
+for i in range(1, len(r.t)):
+    bounded = bounded and r.t[i - 1] - r.t[i] <= 2.34
+print(bounded, close(s.y[0][len(s.t) - 1], 9.5), close(r.y[0][len(r.t) - 1], -9.5))?
+"#,
+        "True True True",
+    );
+}
+
+#[test]
+fn interpolants_preserve_knots_and_tiny_secants() {
+    native(
+        r#"
+x = [0.0, 1.0]?
+y = [1e20, 1.0]?
+s = ip.cubic_spline(&x, &y)?
+p = ip.pchip(&x, &y)?
+print(s.at(1.0)? == 1.0, p.at_all(&x)?[1] == 1.0)?
+# The slope rounds to the least positive f64. The values have full precision.
+wide = [0.0, 1e308]?
+tiny = [0.0, 7e-16]?
+lin = ip.linear(&wide, &tiny)?
+spl = ip.cubic_spline(&wide, &tiny)?
+pc = ip.pchip(&wide, &tiny)?
+print(close(lin.at(2.5e307)?, 1.75e-16, abs_tol=0.0), close(spl.at(2.5e307)?, 1.75e-16, abs_tol=0.0), close(pc.at(2.5e307)?, 1.75e-16, abs_tol=0.0))?
+flat = ip.linear(&wide, &[5e-324, 5e-324]?)?
+print(close(flat.integrate(0.0, 1e308)?, 5e-324 * 1e308, abs_tol=0.0))?
+"#,
+        "True True\nTrue True True\nTrue",
+    );
+}
+
+#[test]
+fn sample_areas_preserve_subnormal_widths_and_heights() {
+    native(
+        r#"
+area = 5e-324 * 1e308
+wide = [0.0, 1e308]?
+low = [5e-324, 5e-324]?
+print(integ.trapezoid(&low, &wide)? == area, integ.simpson(&low, &wide)? == area)?
+print(integ.trapezoid_uniform(&low, 1e308)? == area, integ.simpson_uniform(&low, 1e308)? == area)?
+narrow = [0.0, 5e-324]?
+high = [1e308, 1e308]?
+print(integ.trapezoid(&high, &narrow)? == area, integ.simpson(&high, &narrow)? == area)?
+grid = [0.0, 5e-324, 1e-323, 1.5e-323]?
+samples = [0.0, 1e308, 0.0, 0.0]?
+print(close(integ.simpson(&samples[:3], &grid[:3])?, area * (4.0 / 3.0), abs_tol=0.0), close(integ.simpson(&samples, &grid)?, area * 1.25, abs_tol=0.0))?
+"#,
+        "True True\nTrue True\nTrue True\nTrue True",
+    );
+}
+
+#[test]
+fn ode_step_correction_survives_a_subnormal_half_spacing() {
+    native(
+        r#"
+unit = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 1.0
+    Ok(())
+t = 4.708979534525607e-308
+h = 2.7911483e-317
+s = integ.solve_ivp(&unit, t, t + 3.0 * h, &[0.0]?, max_step=h, first_step=h)?
+print(s.t[1] > t, s.t[1] - t <= h, s.t[len(s.t) - 1] == t + 3.0 * h)?
+"#,
+        "True True True",
+    );
+}

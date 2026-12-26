@@ -67,7 +67,11 @@ retaining near-machine precision into deep tails such as `erfcinv(1e-100)`.
 `gammainc` and `gammaincc` combine a power series (`x < a + 1`), Lentz's
 modified continued fraction (`x >= a + 1`, plus `gammaincc` for `a < 1` and
 `x >= 0.5`), and Temme's uniform asymptotic expansion when `a >= 100` and
-`|x - a| / a <= 0.5`. `betainc` uses the symmetry relation
+`|x - a| / a <= 0.5`. For `a < 1` and `x < 0.5`, `gammaincc` evaluates the
+upper tail directly so that small probabilities survive when the lower tail
+rounds to one.
+
+`betainc` uses the symmetry relation
 `I_x(a, b) = 1 - I_{1-x}(b, a)` above `(a + 1) / (a + b + 2)`, ratio-form Lentz
 continued fractions, DiDonato–Morris `bgrat` for skewed large parameters, and
 Temme's uniform asymptotic expansion for `a, b >= 1e6` near the mean. Both
