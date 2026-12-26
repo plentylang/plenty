@@ -17,7 +17,7 @@ from std.actor.webapp.reply import Reply
 from std.actor.webapp.session import Sessions
 from std.actor.webapp.site import Request
 from std.actor.webapp.token import Keys
-from std.actor.webapp.wire import Payload
+from std.actor.webapp.wire import Payload, WireError
 from std.json import Json
 from std.sync import CancellationToken
 from std.thread import spawn
@@ -32,7 +32,7 @@ const not_text: bytes = b"\xff\x00\xfe"
 
 const secret: bytes = b"0123456789abcdef0123456789abcdef"
 
-type Failed = SocketError | AllocError | std.bytes.BytesError
+type Failed = SocketError | AllocError | std.bytes.BytesError | WireError
 
 def text(value: &Json) -> str:
     match value:
@@ -48,10 +48,33 @@ def number(value: &Json) -> i64:
         case _:
             0
 
+# Text of `size` bytes, as JSON.
+def filled(size: i64) -> Result[list[u8], AllocError]:
+    mut made = list(b"\"")?
+    for _ in range(2, size):
+        made.append(120u8)?
+    made.append(34u8)?
+    Ok(made)
+
 pub class Room:
     # Pushes of "burst" that did not fit yet, and the size of each.
     pub left: i64
     pub size: i64
+    # Publications of "publish many" that found no room yet.
+    pub unpublished: i64
+
+    # Publishes until there is no room; Writable continues.
+    def publish_many(self: &mut Room, socket: &mut Socket[list[u8]]) -> Result[(), Failed]:
+        while self.unpublished > 0:
+            match socket.publish("room:a", list(b"one of many")?):
+                case Err(SocketError.Full):
+                    return Ok(())
+                case _ as sent:
+                    sent?
+            unchecked:
+                self.unpublished -= 1
+        socket.push_encoded("published", b"{}")?
+        Ok(())
 
     def pump(self: &mut Room, socket: &mut Socket[list[u8]]) -> Result[(), Failed]:
         mut data = std.bytes.from_bytes(b"\"")?
@@ -92,6 +115,10 @@ pub class Room:
             socket.track("ann", &Json.Object(list[std.json.Member]()?))?
         if topic == "room:reply":
             return Ok(Join.Reply(Json.Bool(True)))
+        if topic == "room:encoded":
+            return Ok(Join.Encoded(std.bytes.from_text("[1]")?))
+        if topic == "room:refused in detail":
+            return Ok(Join.RefuseWith(Json.Int(7)))
         Ok(Join.Accept)
 
     pub def receive(self: &mut Room, event: Event[list[u8]], socket: &mut Socket[list[u8]]) -> Result[(), Failed]:
@@ -107,6 +134,40 @@ pub class Room:
                             case Nothing:
                                 Json.Null
                         socket.reply(&named)?
+                    case "session":
+                        named = match socket.session():
+                            case Some(session):
+                                Json.Text(std.bytes.to_text(session.identity())?)
+                            case Nothing:
+                                Json.Null
+                        socket.reply(&named)?
+                    case "bad in detail":
+                        socket.reply_error_with(&value)?
+                    case "twice":
+                        socket.reply(&value)?
+                        accepted = socket.reply(&value).is_ok()
+                        socket.push("again", &Json.Bool(accepted))?
+                    case "binary":
+                        socket.push_binary("bytes", not_text)?
+                    case "report":
+                        socket.report("the channel says so")
+                    case "largest":
+                        largest = socket.largest_payload()
+                        most = filled(largest)?
+                        socket.push_encoded("fits", &most)?
+                        more = filled(1000000)?
+                        refused = match socket.push_encoded("no", &more):
+                            case Err(SocketError.TooLarge):
+                                True
+                            case _:
+                                False
+                        socket.push("too large", &Json.Bool(refused))?
+                    case "post":
+                        # One frame for this topic, and one of encoded JSON
+                        # for the others on it.
+                        topic = socket.topic()?
+                        socket.publish_post(&topic, std.actor.webapp.frame(&topic, "post", &Payload.Json(Json.Int(1)))?)?
+                        socket.publish_post(&topic, std.actor.webapp.frame_encoded(&topic, "post", b"[2]")?, others=True)?
                     case "bad":
                         socket.reply_error("no good")?
                     case "shout":
@@ -164,6 +225,9 @@ pub class Room:
                             unchecked:
                                 made += 1
                         socket.reply(&Json.Int(made))?
+                    case "publish many":
+                        self.unpublished = number(&value)
+                        self.publish_many(socket)?
                     case "fill":
                         # Publishes at most this often, while there is room.
                         for _ in range(number(&value)):
@@ -185,6 +249,8 @@ pub class Room:
             case Event.Writable:
                 if self.left > 0:
                     self.pump(socket)?
+                if self.unpublished > 0:
+                    self.publish_many(socket)?
             case Event.Missed:
                 socket.push_encoded("missed", b"{}")?
             case Event.Unsent:
@@ -247,7 +313,7 @@ pub class Chat:
         Ok(std.actor.webapp.reply.text(200, &body)?)
 
     pub def channel(self: &mut Chat, topic: str) -> Result[Option[Room], AllocError]:
-        Ok(Some(Room(0, 1000)) if topic.startswith("room:") else Nothing)
+        Ok(Some(Room(0, 1000, 0)) if topic.startswith("room:") else Nothing)
 
     pub def duplicate(self) -> Result[Chat, AllocError]:
         Ok(Chat(self.keys.copy()?))

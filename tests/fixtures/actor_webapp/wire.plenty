@@ -76,6 +76,8 @@ def main() -> Result[(), AppError]:
             show_frame(std.actor.webapp.wire.reply(optional(&parts[2])?, optional(&parts[3])?, &field(&parts[4])?, &field(&parts[5])?, &payload(&parts[6], &parts[7])?, &bounds))?
         elif operation == "reply_encoded":
             show_frame(std.actor.webapp.wire.reply_encoded(optional(&parts[2])?, optional(&parts[3])?, &field(&parts[4])?, &field(&parts[5])?, &std.encoding.hex_from_text(&parts[7])?, &bounds))?
+        elif operation == "ending":
+            show_frame(std.actor.webapp.wire.ending(&field(&parts[2])?, &field(&parts[4])?, &field(&parts[5])?, &std.encoding.hex_from_text(&parts[7])?, &bounds))?
         elif operation == "broadcast":
             show_frame(std.actor.webapp.wire.broadcast(&field(&parts[4])?, &field(&parts[5])?, &payload(&parts[6], &parts[7])?, &bounds))?
         elif operation == "broadcast_encoded":

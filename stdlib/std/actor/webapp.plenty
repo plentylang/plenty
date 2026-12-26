@@ -2406,6 +2406,9 @@ def idle[P]() -> Result[BusState[P], AllocError]:
 class Worker[P, S, W]:
     service: S
     bus: BusState[P]
+    # Stands in for `bus` during a callback, so that no event allocates one.
+    # Nothing only while a callback runs.
+    spare: Option[BusState[P]]
     client: Client[Post[P], W]
     services: list[Address]
     name: Bytes
@@ -2414,9 +2417,9 @@ class Worker[P, S, W]:
     again: Option[Timer]
 
     def started(self: &mut Worker[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        mut bus = Bus[P](context, replace(self.bus, kept(idle[P]())?))
+        mut bus = Bus[P](context, replace(self.bus, replace(self.spare, Nothing).unwrap()))
         failed = self.service.started(&mut bus).is_err()
-        self.bus = bus._state
+        self.spare = Some(replace(self.bus, bus._state))
         if failed:
             return self.failed("returned an error from `started`", context)
         self.settle(context)
@@ -2440,9 +2443,9 @@ class Worker[P, S, W]:
         Ok(())
 
     def call(self: &mut Worker[P, S, W], event: BusEvent[P], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        mut bus = Bus[P](context, replace(self.bus, kept(idle[P]())?))
+        mut bus = Bus[P](context, replace(self.bus, replace(self.spare, Nothing).unwrap()))
         failed = self.service.receive(event, &mut bus).is_err()
-        self.bus = bus._state
+        self.spare = Some(replace(self.bus, bus._state))
         if failed:
             return self.failed("returned an error and restarts", context)
         self.settle(context)
@@ -2689,7 +2692,7 @@ pub class Platform[H, C, P, S, W]:
         work = kept(desk[P](kept(copies(&self._config._services))?, -1, self._config.max_subscriptions, self._config.max_tasks, self._config.service_timers))?
         mut bounds = std.actor.webapp.wire.limits()
         bounds.max_message = NonNegative.try_from(largest_frame(&self._config)).map_error(ServerError.Range)?
-        worker = Worker[P, S, W](service, BusState[P](work, bounds, Nothing, kept(reporter(self._config.warnings))?, known_actors.pool, kept(list[Submitted]())?, Nothing, self._config.service_jobs), client, kept(list(&known_actors.addresses[shards:]))?, name, Nothing, Nothing)
+        worker = Worker[P, S, W](service, BusState[P](work, bounds, Nothing, kept(reporter(self._config.warnings))?, known_actors.pool, kept(list[Submitted]())?, Nothing, self._config.service_jobs), Some(kept(idle[P]())?), client, kept(list(&known_actors.addresses[shards:]))?, name, Nothing, Nothing)
         self.station(Duty[P, S, W].Work(worker), known_actors)
 
     def station(self, duty: Duty[P, S, W], known_actors: &Services) -> Result[Station[P, S, W], ServerError]:

@@ -13,6 +13,7 @@ const SERVICES: &str = include_str!("fixtures/actor_webapp/services.plenty");
 const ORIGIN: &str = "Origin: http://127.0.0.1\r\n";
 const SOCKET: &str = "/socket/websocket?vsn=2.0.0";
 const TEXT: u8 = 1;
+const BINARY: u8 = 2;
 const CLOSE: u8 = 8;
 const PING: u8 = 9;
 const PONG: u8 = 10;
@@ -69,14 +70,25 @@ fn say(client: &mut Client, frame: &str) {
 /// The next message. Answers pings, as a browser does: the server sends them
 /// to a client that has been silent.
 fn hear(client: &mut Client) -> String {
-    let (last, opcode, is_masked, payload) = read_frame(client);
-    if opcode == PING {
-        client.get_mut().write_all(&masked(PONG, &payload)).unwrap();
-        return hear(client);
+    let mut message = Vec::new();
+    loop {
+        let (last, opcode, is_masked, payload) = read_frame(client);
+        if opcode == PING {
+            client.get_mut().write_all(&masked(PONG, &payload)).unwrap();
+            continue;
+        }
+        // A large message comes in fragments.
+        let expected = if message.is_empty() { TEXT } else { 0 };
+        assert!(
+            !is_masked && opcode == expected,
+            "{opcode}: {}",
+            String::from_utf8_lossy(&payload)
+        );
+        message.extend(payload);
+        if last {
+            return String::from_utf8_lossy(&message).into_owned();
+        }
     }
-    let text = String::from_utf8_lossy(&payload).into_owned();
-    assert!(last && !is_masked && opcode == TEXT, "{opcode}: {text}");
-    text
 }
 
 /// Joins `topic` with its reference as the join reference, and reads the
@@ -434,6 +446,134 @@ fn tokens_and_sessions_give_a_socket_its_identity() {
                 }
             }
         }
+    }
+    server.finish();
+}
+
+#[test]
+fn a_channel_knows_the_session_apart_from_the_identity() {
+    let source = program(&[OPEN]).replace(NO_SESSIONS, SESSIONS);
+    let server = Server::start_program(&source);
+    let with_token = auth(&page(&server, "/token"));
+    for (extra, name) in [(cookie(&server, ""), "\"ann\""), (with_token, "null")] {
+        let mut client = connect_with(&server, SOCKET, &extra);
+        // A topic of its own, where nobody else is heard.
+        let topic = format!("room:{}", name.len());
+        join(&mut client, "1", &topic);
+        say(
+            &mut client,
+            &format!(r#"["1","2","{topic}","session",{{}}]"#),
+        );
+        assert_eq!(hear(&mut client), ok("1", "2", &topic, name));
+    }
+    server.finish();
+}
+
+#[test]
+fn channels_answer_in_every_form() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    let mut asked = |frame: &str, answers: &[&str]| {
+        say(&mut client, frame);
+        for answer in answers {
+            assert_eq!(hear(&mut client), *answer, "{frame}");
+        }
+    };
+    asked(
+        r#"["1","1","room:encoded","phx_join",{}]"#,
+        &[
+            &ok("1", "1", "room:encoded", "[1]"),
+            r#"["1",null,"room:encoded","welcome",{}]"#,
+        ],
+    );
+    asked(
+        r#"["1","1","room:refused in detail","phx_join",{}]"#,
+        &[r#"["1","1","room:refused in detail","phx_reply",{"status":"error","response":7}]"#],
+    );
+    asked(
+        r#"["1","2","room:encoded","bad in detail",[true]]"#,
+        &[r#"["1","2","room:encoded","phx_reply",{"status":"error","response":[true]}]"#],
+    );
+    // A second reply to one request is refused.
+    asked(
+        r#"["1","3","room:encoded","twice",5]"#,
+        &[
+            &ok("1", "3", "room:encoded", "5"),
+            r#"["1",null,"room:encoded","again",false]"#,
+        ],
+    );
+    say(&mut client, r#"["1","4","room:encoded","binary",{}]"#);
+    let (last, opcode, _, payload) = read_frame(&mut client);
+    assert!(last && opcode == BINARY);
+    assert_eq!(payload, b"\x00\x01\x0c\x051room:encodedbytes\xff\x00\xfe");
+    server.finish();
+}
+
+#[test]
+fn a_binary_push_is_answered_in_binary() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    let push = b"\x00\x01\x01\x06\x0512room:abytes\xff\x00\xfe";
+    client.get_mut().write_all(&masked(BINARY, push)).unwrap();
+    let (last, opcode, _, payload) = read_frame(&mut client);
+    assert!(last && opcode == BINARY);
+    assert_eq!(payload, b"\x01\x01\x01\x06\x0212room:aok\xff\x00\xfe");
+    server.finish();
+}
+
+#[test]
+fn a_channel_knows_what_fits_a_frame() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    say(&mut client, r#"["1","2","room:a","largest",{}]"#);
+    let most = hear(&mut client);
+    // server.pending_output is 264 KiB, less what is kept for control frames
+    // and for the longest topic and references.
+    let size = most.len();
+    assert!(
+        size > 264 * 1024 - 256 - 5120 && size <= 264 * 1024 - 256,
+        "{size}"
+    );
+    assert_eq!(hear(&mut client), r#"["1",null,"room:a","too large",true]"#);
+    beat(&mut client, "3");
+    server.finish();
+}
+
+#[test]
+fn a_frame_made_once_reaches_every_client_or_the_others() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    let mut other = connect(&server);
+    join(&mut client, "1", "room:a");
+    join(&mut other, "9", "room:a");
+    say(&mut client, r#"["1","2","room:a","post",{}]"#);
+    let all = r#"[null,null,"room:a","post",1]"#;
+    assert_eq!(hear(&mut client), all);
+    assert_eq!(hear(&mut other), all);
+    assert_eq!(hear(&mut other), r#"[null,null,"room:a","post",[2]]"#);
+    beat(&mut client, "3");
+    server.finish();
+}
+
+#[test]
+fn a_channel_continues_to_publish_when_there_is_room() {
+    // More than Config.max_tasks, which one event cannot publish.
+    const MANY: usize = 200;
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    let mut other = connect(&server);
+    join(&mut client, "1", "room:b");
+    join(&mut other, "9", "room:a");
+    say(
+        &mut client,
+        &format!(r#"["1","2","room:b","publish many",{MANY}]"#),
+    );
+    assert_eq!(hear(&mut client), r#"["1",null,"room:b","published",{}]"#);
+    for _ in 0..MANY {
+        let message = r#"["9",null,"room:a","message","one of many"]"#;
+        assert_eq!(hear(&mut other), message);
     }
     server.finish();
 }
@@ -1454,6 +1594,17 @@ fn the_operator_hears_of_services_and_dropped_messages() {
 }
 
 #[test]
+fn a_channel_can_write_a_line_for_the_operator() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    say(&mut client, r#"["1","2","room:a","report",{}]"#);
+    let lines = warned(&server, 8, |lines| !lines.is_empty());
+    assert_eq!(lines, ["the channel says so"]);
+    server.finish();
+}
+
+#[test]
 fn a_service_that_cannot_be_made_is_reported() {
     let source = SERVICES.replace(
         "        Ok(Tally(name",
@@ -1677,6 +1828,8 @@ fn a_service_can_disconnect() {
     say(&mut other, r#"["1","2","room:a","out",0]"#);
     assert_eq!(hear_close(&mut ann), 4001);
     beat(&mut other, "3");
+    let lines = warned(&server, 8, |lines| !lines.is_empty());
+    assert_eq!(lines, ["somebody logged out"]);
     server.finish();
 }
 

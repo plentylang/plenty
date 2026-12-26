@@ -235,6 +235,7 @@ fn bounds_encoded_frames() {
             ("reply", ["1", "1", "t", &long]),
             ("broadcast", ["-", "-", "t", &long]),
             ("broadcast", ["-", "-", &long, "e"]),
+            ("ending", ["1", "-", &long, "phx_close"]),
         ] {
             cases.push((encode(999, operation, fields, kind, payload), too_long));
         }
@@ -251,6 +252,14 @@ fn bounds_encoded_frames() {
             (json(text.len()), text_wire.as_str()),
         ]);
     }
+    // Phoenix repeats the join reference as the message's own.
+    let closing = r#"["1","1","t","phx_close",{}]"#;
+    let closing_wire = format!("text\t{}", hex(closing.as_bytes()));
+    let ending = |limit| encode(limit, "ending", ["1", "-", "t", "phx_close"], "json", b"{}");
+    cases.extend([
+        (ending(closing.len() - 1), too_large),
+        (ending(closing.len()), closing_wire.as_str()),
+    ]);
     let binary = |limit| encode(limit, "broadcast", fields, "binary", b"abc");
     cases.extend([
         (binary(2), too_large),

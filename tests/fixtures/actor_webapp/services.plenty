@@ -122,6 +122,7 @@ pub class Tally:
             case BusEvent.Timer(-2):
                 pass
             case BusEvent.Message(Talk.Out):
+                bus.report("somebody logged out")
                 bus.disconnect(b"ann")?
             case BusEvent.Message(Talk.Fail):
                 return Err(AllocError.OutOfMemory)
@@ -129,7 +130,8 @@ pub class Tally:
                 missing: Option[i64] = Nothing
                 drop(missing.unwrap())
             case BusEvent.Timer(n):
-                bus.broadcast("room:a", "tick", &Json.Int(n))?
+                text = f"{n}"?
+                bus.broadcast_encoded("room:a", "tick", text.as_bytes())?
             case _:
                 pass
         Ok(())
