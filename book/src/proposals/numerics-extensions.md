@@ -21,7 +21,8 @@ The shipped core covers [`std.numeric`](../design/stdlib/numeric.md),
 Any extension added here keeps the core numerics rules:
 
 - **Exchange types:** `f64`, `list[f64]` / `&[f64]`, `Complex`, and
-  `la.Matrix`. No new N-dimensional array type.
+  `la.Matrix`. No new N-dimensional array type; `f32` and generic float code
+  wait until there is demand and a numeric protocol to bound them.
 - **Fallible callbacks and pre-allocated workspace:** Callbacks return
   `Result[T, E]`, propagate caller errors `E` unchanged, and write vector or
   matrix outputs into solver-owned `&mut` buffers.
@@ -46,7 +47,7 @@ The core ships `quad` (finite and infinite 1-D), sample rules (`trapezoid`,
 
 | Candidate | Scope and design questions |
 | --- | --- |
-| **ODE event detection** | Root-finding along dense-output polynomials during `solve_ivp` and `solve_ivp_radau`. Needs event callback shape (`g(t, y) -> Result[f64, E]`), crossing-direction filter (rising, falling, either), terminal vs. non-terminal events, and how event times and states are returned in `Solution`. |
+| **ODE event detection** | Root-finding along dense-output polynomials during `solve_ivp`, `solve_ivp_radau`, and `solve_ivp_radau_jac`. Needs event callback shape (`g(t, y) -> Result[f64, E]`), crossing-direction filter (rising, falling, either), terminal vs. non-terminal events, and how event times and states are returned in `Solution`. |
 | **Boundary-value problems (`solve_bvp`)** | Two-point collocation solver (Kierzenka–Shampine 4th-order Lobatto IIIA, as in SciPy) on an adaptive mesh, with residual and boundary-condition callbacks plus optional analytical Jacobians. Needs `std.linalg` solves (banded or dense) and a mesh-size cap. |
 | **Multidimensional quadrature (`dblquad`, `nquad`)** | Nested adaptive `quad` over variable inner bounds, or cubature rules (Genz–Malik) for low-dimensional regions. Must bound total evaluations and propagate inner callback errors cleanly. |
 | **Additional ODE methods** | Higher-order explicit pairs (DOP853) or alternative stiff solvers (BDF, Rosenbrock/RODAS4) only when concrete benchmarks show workloads where DOPRI5 and Radau IIA fall short. |
@@ -124,12 +125,15 @@ revisited:
 
 - **N-dimensional arrays and broadcasting (`ndarray`):** Needs indexing
   overloads, strided views, and a broadcasting model.
-- **Sparse matrices and iterative PDE solvers:** Needs a sparse storage format
-  and linear-operator contract.
+- **Sparse matrices and iterative sparse solvers:** Needs a sparse storage
+  format and linear-operator contract.
 - **Scattered-data interpolation and triangulation:** Delaunay triangulation
   and radial-basis interpolation.
 - **Long-tail special functions:** General hypergeometric functions and
   arbitrary-precision special evaluation.
+- **Unrelated SciPy subpackages (`ndimage`, `io`, `odr`, `cluster`,
+  `datasets`):** [`std.image`](../design/stdlib/image.md) covers images and
+  [`std.units`](../design/stdlib/units.md) provides physical constants.
 
 ## Acceptance gates
 
