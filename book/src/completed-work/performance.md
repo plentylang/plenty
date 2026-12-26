@@ -1419,8 +1419,9 @@ operands and up to two immutable same-type scalar captures are supported.
 [List and view pipelines](../design/language/09-iteration/06-pipelines.md#automatic-simd)
 use the same lanes for `filter`/`count()` and for wrapping or bitwise folds with
 total maps, over 8- to 64-bit integers. The fold recognizer evaluates the
-straight-line loop body symbolically, so a plain `for` loop over a borrowed list
-or shared view with the same body also qualifies. Cycles per element on x86-64, one pinned core, best of three:
+straight-line loop body symbolically, so a plain `for` loop over a list or shared
+view with the same body also qualifies. Cycles per element on x86-64, one pinned
+core, best of three:
 
 | Kernel | 3 elements | 17 | 100 | 100,000 |
 |---|---:|---:|---:|---:|
@@ -1429,6 +1430,18 @@ or shared view with the same body also qualifies. Cycles per element on x86-64, 
 | Sum `u8` | 5.44 → 6.84 | 1.81 → 1.21 | 1.35 → 0.39 | 1.31 → 0.29 |
 | Multiply, add and sum `u32` | 5.95 → 6.61 | 2.67 → 1.81 | 2.18 → 1.18 | 2.11 → 1.11 |
 | Sum `i64` | 5.43 → 5.79 | 1.80 → 1.82 | 1.35 → 1.15 | 2.12 → 1.12 |
+
+Consumed lists, including temporaries, use the same lanes. Their loop copies each
+scalar out of its row, a shape the recognizer first missed. Per element,
+instructions exclude building the list, and nanoseconds also exclude freeing it:
+
+| Consuming kernel | 3 elements, instructions | 17, instructions | 100, ns | 100,000, ns |
+|---|---:|---:|---:|---:|
+| Count equal bytes | 23.7 → 27.0 | 14.1 → 5.9 | 0.61 → 0.06 | 0.67 → 0.03 |
+| Count `i32` above a bound | 23.7 → 27.0 | 14.7 → 6.5 | 0.61 → 0.13 | 0.62 → 0.12 |
+| Sum `u8` | 10.7 → 19.0 | 6.0 → 3.3 | 0.25 → 0.05 | 0.27 → 0.06 |
+| Multiply, add and sum `u32` | 11.7 → 16.7 | 7.0 → 6.0 | 0.42 → 0.17 | 0.43 → 0.17 |
+| Sum `i64` | 10.7 → 12.7 | 6.0 → 5.9 | 0.60 → 0.33 | 0.32 → 0.34 |
 
 No program in the tree has such a loop on a hot path, so these are kernel
 results only.
