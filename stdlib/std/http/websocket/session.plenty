@@ -240,9 +240,9 @@ pub class Session:
     pub def closed(self: &mut Session) -> ():
         self._owes = False
         self._sent = True
+        # `_kind` stays set, so the peer's close removes a partial message.
         if self._state == state_open:
             self._state = state_closing
-            self._kind = op_continuation
 
     # Ends the session; later feeds return Closed.
     pub def fail(self: &mut Session) -> ():
@@ -478,7 +478,8 @@ pub class Session:
                     code = given
                     reason = 2
             if self._kind != op_continuation:
-                out.truncate(self._base)
+                if self._base <= out.len():
+                    out.truncate(self._base)
                 self._kind = op_continuation
             allocated(out.extend(&self._control[reason:length]))?
             self._owes = not answering

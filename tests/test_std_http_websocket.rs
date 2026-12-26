@@ -1067,3 +1067,33 @@ fn session_results_do_not_depend_on_how_input_is_split() {
     let expected: Vec<_> = cases.iter().map(|(_, text)| *text).collect();
     assert_eq!(output(&source).lines().collect::<Vec<_>>(), expected);
 }
+
+#[test]
+fn websocket_session_close_replaces_a_partial_message() {
+    let source = r#"
+import std.http.websocket.session
+import std.bytes
+from std.http.websocket.session import SessionError
+from std.bytes import BytesError
+
+def main() -> Result[(), SessionError | BytesError | AllocError | IoError]:
+    for closing in [False, True]?:
+        mut session = std.http.websocket.session.session(std.http.websocket.session.config(), client=True)?
+        mut out = std.bytes.from_text("keep")?
+        # The first fragment of a text message.
+        print(session.feed(b"\x01\x04part", &mut out)?)?
+        if closing:
+            session.closed()
+            # The rest of the message is discarded.
+            print(session.feed(b"\x80\x04rest", &mut out)?)?
+        print(session.feed(b"\x88\x05\x03\xe8bye", &mut out)?)?
+        print(out.to_text()?)?
+    Ok(())
+"#;
+    let more = "(6, std.http.websocket.session.Step.More)";
+    let close = "(7, std.http.websocket.session.Step.Message(std.http.websocket.session.Message.Close(1000)))";
+    assert_eq!(
+        output(source).lines().collect::<Vec<_>>(),
+        [more, close, "keepbye", more, more, close, "keepbye"]
+    );
+}
