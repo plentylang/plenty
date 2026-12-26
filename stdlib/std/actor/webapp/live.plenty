@@ -11,17 +11,18 @@ import std.bytes
 import std.crypto
 import std.encoding
 import std.json
+import std.math
 import std.secrets
 import std.template
 import std.time
-from std.actor.webapp import Event, Join, Socket, SocketError
+from std.actor.webapp import Config, Event, Join, Socket, SocketError
 from std.actor.webapp.page import PageError, Shell
 from std.actor.webapp.reply import Reply
 from std.actor.webapp.token import Keys, TokenError
 from std.actor.webapp.wire import Payload
 from std.bytes import Bytes
 from std.crypto import CryptoError
-from std.json import Json, JsonError, Member
+from std.json import Json, Member
 from std.secrets import SecretsError
 from std.template import Compiled, Snapshot, TemplateError
 from std.time import Duration, Instant, Timestamp
@@ -32,8 +33,17 @@ const max_name: i64 = 64
 const max_topic: i64 = 255
 const hex_digits: bytes = b"0123456789abcdef"
 const max_path: i64 = 2048
-# Bytes of a page with the document around it.
-const max_document: NonNegative[i64] = 1048576
+# A page's HTML can be this many times `Pages.max_tree`: rows share their
+# static text in the tree, and repeat it in HTML.
+const html_factor: i64 = 4
+# What one render or one HTTP reply takes at its peak, in units of `max_tree`:
+# the context's values, the output, the snapshot being made, escaped text and
+# the frame. The allocator rounds each up to a power of two, and does not use
+# a freed block for another size.
+const render_factor: i64 = 28
+# What a joined page keeps: its snapshot, rounded up, and as much for the
+# page's own state as a full tree.
+const page_factor: i64 = 3
 const max_event_name: i64 = 255
 # Subscriptions, broadcasts and messages one page may have waiting for its connection.
 const max_actions: i64 = 64
@@ -48,10 +58,17 @@ pub enum LiveError[E]:
     Socket(SocketError)
     # The page's `template()` was not added.
     UnknownTemplate
+    # `Pages.prepare` was not called, or `max_tree` or `max_pages` was raised
+    # after it, so that serving has not checked the memory they need.
+    Unprepared
     # The page's id could not be made.
     Id(CryptoError)
     # The document around the page, or its reply, could not be built.
     Document(PageError)
+    # The page of the template with this name does not fit in this many bytes,
+    # its context has more values than `Pages.max_tree` allows, or it is over
+    # the template engine's own limits.
+    TooLarge(bytes, i64)
     Allocation(AllocError)
 
 pub enum PagesError:
@@ -144,15 +161,15 @@ pub protocol Page[M, E]:
         pass
     # An event from the browser. `name` and `value` are untrusted; `value` is
     # an object.
-    def event(self: &mut Page[M, E], name: &strview, value: &Json, view: &mut View[M]) -> Result[(), E]:
+    def event(self: &mut Page[M, E], name: str, value: &Json, view: &mut View[M]) -> Result[(), E]:
         pass
     # A message published to a topic the page subscribed to, or a service's
     # answer to `View.send`.
     def message(self: &mut Page[M, E], message: M, view: &mut View[M]) -> Result[(), E]:
         pass
-    # Messages on some subscribed topic were lost: read again, from its
-    # source, whatever they would have updated. A page without subscriptions
-    # has nothing to do.
+    # Messages on some subscribed topic were lost, or one that the page sent
+    # or broadcast was dropped: read again, from its source, whatever they
+    # would have updated. A page that does neither has nothing to do.
     def missed(self: &mut Page[M, E], view: &mut View[M]) -> Result[(), E]:
         pass
     # The name given to `Pages.add`. Read once, after mounting.
@@ -225,7 +242,9 @@ def text_member(value: &Json, name: &strview) -> Option[str]:
 
 # {"<name>":<encoded>}
 def wrapped(name: bytes, encoded: &[u8]) -> Result[Bytes, AllocError]:
-    mut output = std.bytes.empty()?
+    # Exact room: the encoded page can be the largest buffer of a connection.
+    mut output = unchecked:
+        std.bytes.with_capacity(len(encoded) + len(name) + 5)?
     output.extend(b"{\"")?
     output.extend(name)?
     output.extend(b"\":")?
@@ -242,6 +261,35 @@ def new_view[M](connected: bool, identity: Option[&Bytes]) -> Result[View[M], Al
     actions: list[Action[M]] = []?
     Ok(View[M](connected, held, Nothing, actions))
 
+def limit_of(most: i64) -> NonNegative[i64]:
+    NonNegative.try_from(most).unwrap_or(0)
+
+def nodes_for(most: i64) -> Positive[i64]:
+    Positive.try_from(most // 16).unwrap_or(1)
+
+# What the page's id, its token and the shell add is not the page's to limit.
+def document_limit(size: i64) -> NonNegative[i64]:
+    unchecked:
+        limit_of(size + 1048576)
+
+# A copy of a template that stops as soon as its output is over `most` bytes,
+# or its context has more than one value for each 16 of them. A render's memory
+# is then a small multiple of `most`.
+def bounded(template: &Compiled, most: i64) -> Result[Compiled, TemplateError]:
+    mut made = template.copy().map_error(TemplateError.Allocation)?
+    made.limit(limit_of(most), nodes_for(most))
+    Ok(made)
+
+# The whole page, unless it is over the template's limits.
+def whole(template: &Compiled, context: &Json) -> Result[Option[(Bytes, Snapshot)], TemplateError]:
+    match template.render_tree(context):
+        case Ok((tree, next)):
+            Ok(Some((tree, next)))
+        case Err(TemplateError.LimitExceeded):
+            Ok(Nothing)
+        case Err(cause):
+            Err(cause)
+
 # What `Pages.render` made.
 pub enum First:
     # The page inside its data-live root, for the document's body.
@@ -256,11 +304,18 @@ pub class Pages:
     pub lifetime: Duration
     # Browser events accepted from one page in a second.
     pub max_events: Positive[i64]
+    # Bytes of one page's rendered tree, or of one difference, as JSON. A
+    # page's context may have one value for each 16 of them.
+    pub max_tree: Positive[i64]
+    # Live pages joined on one connection. A document opens its own connection.
+    pub max_pages: Positive[i64]
     _keys: Keys
     # Random, and the number of pages rendered: together with the time they
     # make page ids.
     _seed: Bytes
     _rendered: u64
+    # Heap that `prepare` recorded in the server's settings; 0 before.
+    _prepared: i64
     _names: list[bytes]
     _templates: list[Compiled]
 
@@ -280,7 +335,7 @@ pub class Pages:
         mut templates = list[Compiled]()?
         for template in &self._templates:
             templates.append(template.copy()?)?
-        Ok(Pages(copy(self.lifetime)?, self.max_events, self._keys.copy()?, self._seed.copy()?, self._rendered, copy(self._names)?, templates))
+        Ok(Pages(copy(self.lifetime)?, self.max_events, self.max_tree, self.max_pages, self._keys.copy()?, self._seed.copy()?, self._rendered, self._prepared, copy(self._names)?, templates))
 
     # Mounts `page` and renders it for an HTTP response. The browser then
     # joins with a token of `session` and `identity`, both of which it can read.
@@ -290,6 +345,8 @@ pub class Pages:
     # it expires: send the page with Cache-Control: no-store, as `reply` does.
     # `now` is wall time.
     pub def render[P: Page[M, E], M, E](self: &mut Pages, page: P, session: Json, now: &Timestamp, identity: Option[&Bytes] = Nothing) -> Result[First, LiveError[E]]:
+        if self.heap() > self._prepared:
+            return Err(LiveError[E].Unprepared)
         mut view = new_view[M](False, identity).map_error(LiveError[E].Allocation)?
         mut shown = page
         shown.mount(&session, &mut view).map_error(LiveError[E].Page)?
@@ -304,7 +361,27 @@ pub class Pages:
                 Err(LiveError[E].UnknownTemplate)
             case Some(index):
                 context = shown.context().map_error(LiveError[E].Page)?
-                html = self._templates[index].render_html(&context).map_error(LiveError[E].Template)?
+                most = self.max_tree.get()
+                # The same tree as for the socket: a page that could not join
+                # fails here.
+                mut template = bounded(&self._templates[index], most).map_error(LiveError[E].Template)?
+                match whole(&template, &context).map_error(LiveError[E].Template)?:
+                    case Some(_):
+                        pass
+                    case Nothing:
+                        return Err(LiveError[E].TooLarge(name, most))
+                # A template's own limits are far below the lesser of these.
+                largest = unchecked:
+                    std.math.min(most, 1073741824) * html_factor
+                template = self._templates[index].copy().map_error(LiveError[E].Allocation)?
+                template.limit(limit_of(largest), nodes_for(most))
+                html = match template.render_html(&context):
+                    case Ok(found):
+                        found
+                    case Err(TemplateError.LimitExceeded):
+                        return Err(LiveError[E].TooLarge(name, largest))
+                    case Err(cause):
+                        return Err(LiveError[E].Template(cause))
                 id = self.page_id(name, now).map_error(LiveError[E].Id)?
                 mut claims = [Member("id", Json.Text(id)), Member("session", session)].map_error(LiveError[E].Allocation)?
                 match identity:
@@ -315,16 +392,34 @@ pub class Pages:
                         pass
                 body = Json.Object(claims)
                 token = self._keys.sign_json(purpose, &body, now, &self.lifetime).map_error(LiveError[E].Token)?
-                Ok(First.Html(std.actor.webapp.page.live_root(&id, &token, &html, max_document).map_error(LiveError[E].Document)?))
+                Ok(First.Html(std.actor.webapp.page.live_root(&id, &token, &html, document_limit(html.byte_len())).map_error(LiveError[E].Document)?))
 
     # The whole answer to a request for a live page: `render` in the document
     # of `shell`, or a redirect.
     pub def reply[P: Page[M, E], M, E](self: &mut Pages, shell: &Shell, title: &strview, page: P, session: Json, identity: Option[&Bytes] = Nothing) -> Result[Reply, LiveError[E]]:
         match self.render(page, session, &std.time.wall_now(), identity)?:
             case First.Html(html):
-                shell.reply(200, title, &html, max_document).map_error(LiveError[E].Document)
+                shell.reply(200, title, &html, document_limit(html.byte_len())).map_error(LiveError[E].Document)
             case First.Redirect(path):
                 std.actor.webapp.reply.see_other(&path).map_error(def(cause: std.actor.http.server.ServerError) -> LiveError[E]: LiveError[E].Document(PageError.Reply(cause)))
+
+    # Prepares a server's settings for these pages: visitors without a session
+    # can join, and serving fails with InvalidConfig unless `heap_limit` covers
+    # the worst case of a connection. Call it once the limits here are set.
+    # Without it, `render` fails with LiveError.Unprepared.
+    pub def prepare(self: &mut Pages, settings: &mut Config) -> Result[(), AllocError]:
+        settings.allow_anonymous("lv:")?
+        settings.channel_heap = self.heap()
+        self._prepared = settings.channel_heap
+        Ok(())
+
+    # What these pages can need of a connection's heap.
+    def heap(self) -> i64:
+        # Far above any heap_limit, and small enough to multiply.
+        most = std.math.min(self.max_tree.get(), 1073741824)
+        pages = std.math.min(self.max_pages.get(), 1000)
+        unchecked:
+            most * (render_factor + page_factor * pages)
 
     # The channel for a live page's topic, or Nothing for any other topic.
     # `page` is a blank state for `mount` to set.
@@ -343,12 +438,12 @@ pub class Pages:
             case Nothing:
                 Ok(Nothing)
             case Some(index):
-                template = self._templates[index].copy().map_error(LiveError[E].Allocation)?
+                template = bounded(&self._templates[index], self.max_tree.get()).map_error(LiveError[E].Template)?
                 view = new_view[M](True, Nothing).map_error(LiveError[E].Allocation)?
                 before = std.template.snapshot().map_error(LiveError[E].Template)?
                 held = std.bytes.from_bytes(id).map_error(LiveError[E].Allocation)?
                 keys = self._keys.copy().map_error(LiveError[E].Allocation)?
-                Ok(Some(Live[P, M, E](page, held, self._names[index], keys, template, view, before, list[Owed]().map_error(LiveError[E].Allocation)?, False, False, False, self.max_events.get(), 0, std.time.monotonic_now())))
+                Ok(Some(Live[P, M, E](page, held, self._names[index], keys, template, view, before, list[Owed]().map_error(LiveError[E].Allocation)?, False, False, False, self.max_events.get(), self.max_tree.get(), self.max_pages.get(), False, 0, std.time.monotonic_now())))
 
     # Unique for each rendered page, so that a document can hold several, and
     # not guessable. Neither is needed for access, which the token decides.
@@ -372,17 +467,23 @@ pub class Pages:
                 return Some(index)
         Nothing
 
-# Defaults: a lifetime of one day and 50 events a second. Reads 16 bytes of
-# system entropy: call it when the program starts, not in a callback.
+# Defaults: a lifetime of one day, 50 events a second, trees of 128 KiB and
+# 4 pages for each connection. Reads 16 bytes of system entropy: call it when
+# the program starts, not in a callback.
 pub def pages(keys: Keys) -> Result[Pages, PagesError]:
     names = list[bytes]().map_error(PagesError.Allocation)?
     templates = list[Compiled]().map_error(PagesError.Allocation)?
-    Ok(Pages(std.time.seconds(86400u32), 50, keys, std.secrets.token_bytes(16).map_error(PagesError.Secrets)?, 0u64, names, templates))
+    Ok(Pages(std.time.seconds(86400u32), 50, 131072, 4, keys, std.secrets.token_bytes(16).map_error(PagesError.Secrets)?, 0u64, 0, names, templates))
 
 enum Claim:
     # The session, and the user the page was rendered for.
     Session(Json, Option[Bytes])
     Refused(str)
+
+enum Difference:
+    Same
+    Changed(Bytes, Snapshot)
+    TooLarge
 
 # An event answered later. An empty reason means it was handled.
 class Owed:
@@ -408,6 +509,11 @@ pub class Live[P, M, E]:
     # Messages were lost since the page last read its sources.
     _missed: bool
     _max_events: i64
+    # Bytes of a tree or a difference.
+    _most: i64
+    _max_pages: i64
+    # The page did not fit when last rendered, and the browser knows it.
+    _large: bool
     # Events since `_window`, which restarts after a second.
     _events: i64
     _window: Instant
@@ -418,6 +524,8 @@ pub class Live[P, M, E]:
                 return Ok(Join.Refuse(reason))
             case Claim.Session(found, identity):
                 (found, identity)
+        if socket.channels("lv:") > self._max_pages:
+            return Ok(Join.Refuse("too_many"))
         socket.handle_missed()
         self._view = new_view[M](True, Nothing).map_error(LiveError[E].Allocation)?
         self._view._identity = user
@@ -425,8 +533,17 @@ pub class Live[P, M, E]:
         if not same(self._page.template(), self._name):
             # The session now leads to another page: the browser loads it.
             return Ok(Join.Refuse("expired"))
+        # What fits a frame, in the object that `wrapped` makes.
+        self._most = unchecked:
+            std.math.min(self._most, socket.largest_payload() - 13)
+        self._template.limit(limit_of(self._most), nodes_for(self._most))
         context = self._page.context().map_error(LiveError[E].Page)?
-        (tree, next) = self._template.render_tree(&context).map_error(LiveError[E].Template)?
+        (tree, next) = match whole(&self._template, &context).map_error(LiveError[E].Template)?:
+            case Some(found):
+                found
+            case Nothing:
+                self.report(socket)?
+                return Ok(Join.Refuse("too_large"))
         response = wrapped(b"rendered", &tree).map_error(LiveError[E].Allocation)?
         self._before = next
         self.act(socket)?
@@ -440,7 +557,10 @@ pub class Live[P, M, E]:
                 self._page.message(message, &mut self._view).map_error(LiveError[E].Page)?
                 self._dirty = True
                 self.settle(socket)?
-            case Event.Missed:
+            # A message from this page that never arrived may have been a
+            # question to a service, which the page asks again when it reads
+            # its sources.
+            case Event.Missed | Event.Unsent:
                 self._missed = True
                 self.settle(socket)?
             case Event.Writable:
@@ -517,7 +637,7 @@ pub class Live[P, M, E]:
                                 False
                         if not known or not object or event == "" or event.byte_len() > max_event_name:
                             return self.refuse(b"invalid", socket)
-                        self._page.event(&event, value, &mut self._view).map_error(LiveError[E].Page)?
+                        self._page.event(event, value, &mut self._view).map_error(LiveError[E].Page)?
                     case Nothing:
                         return self.refuse(b"invalid", socket)
             case _:
@@ -607,27 +727,75 @@ pub class Live[P, M, E]:
     def show(self: &mut Live[P, M, E], replying: bool, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
         if self._waiting:
             return self.owe(b"", socket) if replying else Ok(())
-        mut result: Result[(), SocketError] = Ok(())
-        if self._dirty:
-            self._dirty = False
-            context = self._page.context().map_error(LiveError[E].Page)?
-            (change, next) = self._template.render_change(&context, &self._before).map_error(LiveError[E].Template)?
-            match change:
-                case Some(encoded):
-                    payload = wrapped(b"diff", &encoded).map_error(LiveError[E].Allocation)?
-                    result = deliver(&payload, replying, socket)
-                    match &result:
-                        case Ok(_):
-                            self._before = next
-                        case Err(_):
-                            # Any error but Full ends the page.
-                            self._dirty = True
-                case Nothing:
-                    if replying:
-                        result = socket.reply_encoded(b"{}")
-        elif replying:
-            result = socket.reply_encoded(b"{}")
+        if not self._dirty:
+            if not replying:
+                return Ok(())
+            if self._large:
+                return self.refuse(b"too_large", socket)
+            return self.settled(socket.reply_encoded(b"{}"), b"", True, socket)
+        context = self._page.context().map_error(LiveError[E].Page)?
+        mut shown: Option[Snapshot] = Nothing
+        payload = match self.difference(&context).map_error(LiveError[E].Template)?:
+            case Difference.TooLarge:
+                return self.outgrow(replying, socket)
+            case Difference.Changed(encoded, next):
+                shown = Some(next)
+                wrapped(b"diff", &encoded).map_error(LiveError[E].Allocation)?
+            case Difference.Same:
+                if not self._large:
+                    self._dirty = False
+                    result: Result[(), SocketError] = socket.reply_encoded(b"{}") if replying else Ok(())
+                    return self.settled(result, b"", replying, socket)
+                # Tells the browser that what it shows is current again.
+                wrapped(b"diff", b"{\"p\":{}}").map_error(LiveError[E].Allocation)?
+        result = deliver(&payload, replying, socket)
+        match &result:
+            case Ok(_):
+                self._dirty = False
+                self._large = False
+                if Some(next) = shown:
+                    self._before = next
+            case Err(_):
+                # Any error but Full ends the page.
+                pass
         self.settled(result, b"", replying, socket)
+
+    # Tells the operator that the page does not fit. A template's name is the
+    # application's own text, not a visitor's.
+    def report(self, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        name = std.bytes.from_bytes(self._name).map_error(LiveError[E].Allocation)?.to_text_lossy().map_error(LiveError[E].Allocation)?
+        socket.report(&f"live page {name} is over its limit of {self._most} bytes".map_error(LiveError[E].Allocation)?)
+        Ok(())
+
+    # What the browser lacks. Many small changes can take more bytes than the
+    # page itself, which then replaces them.
+    def difference(self, context: &Json) -> Result[Difference, TemplateError]:
+        match self._template.render_change(context, &self._before):
+            case Ok((Nothing, _)):
+                return Ok(Difference.Same)
+            case Ok((Some(change), next)):
+                return Ok(Difference.Changed(change, next))
+            case Err(TemplateError.LimitExceeded):
+                pass
+            case Err(cause):
+                return Err(cause)
+        match whole(&self._template, context)?:
+            case Some((tree, next)):
+                Ok(Difference.Changed(tree, next))
+            case Nothing:
+                Ok(Difference.TooLarge)
+
+    # The page as it is now cannot be sent. The browser keeps what it shows
+    # and is told once, until an update fits.
+    def outgrow(self: &mut Live[P, M, E], replying: bool, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        if not self._large:
+            pushed = socket.push("too_large", &Json.Object(list[Member]().map_error(LiveError[E].Allocation)?))
+            if pushed.is_err():
+                return self.settled(pushed, b"", replying, socket)
+            self._large = True
+            self.report(socket)?
+        self._dirty = False
+        self.refuse(b"too_large", socket) if replying else Ok(())
 
     # Rejects one event. The page is as it was, and goes on.
     def refuse(self: &mut Live[P, M, E], reason: bytes, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:

@@ -133,8 +133,15 @@ impl Socket {
 
     /// The next frame: its topic, event, reference and payload.
     fn hear(&mut self) -> (String, String, Value, Value) {
-        let (_, opcode, _, payload) = read_frame(&mut self.client);
+        let (mut last, opcode, _, mut payload) = read_frame(&mut self.client);
         assert_eq!(opcode, TEXT, "{payload:?}");
+        // Long messages come in several frames.
+        while !last {
+            let (fin, opcode, _, more) = read_frame(&mut self.client);
+            assert_eq!(opcode, 0);
+            payload.extend(more);
+            last = fin;
+        }
         let mut frame: Vec<Value> = serde_json::from_slice(&payload).unwrap();
         let payload = frame.pop().unwrap();
         let text = |value: &Value| value.as_str().unwrap().to_owned();
@@ -172,6 +179,30 @@ impl Socket {
     fn click(&mut self, page: &Page, name: &str, response: Value) {
         let reference = self.send(page, name);
         assert_eq!(self.reply(&reference), ("ok".to_owned(), response));
+    }
+
+    /// An event with a value, and its reply. A page that became too large
+    /// says so first.
+    fn event(&mut self, page: &Page, name: &str, value: Value) -> (String, Value) {
+        let payload = json!({"type": "submit", "event": name, "value": value});
+        let reference = self.say(&page.topic, "event", &payload);
+        loop {
+            let (topic, event, answered, mut payload) = self.hear();
+            assert_eq!(topic, page.topic);
+            if event == "too_large" {
+                continue;
+            }
+            assert_eq!((&*event, answered), ("phx_reply", json!(reference)));
+            let status = payload["status"].as_str().unwrap().to_owned();
+            return (status, payload["response"].take());
+        }
+    }
+
+    /// An event with a text.
+    fn write(&mut self, page: &Page, name: &str, text: &str) -> (String, Value) {
+        let payload = json!({"type": "submit", "event": name, "value": {"text": text}});
+        let reference = self.say(&page.topic, "event", &payload);
+        self.reply(&reference)
     }
 
     /// The payload of the push that comes next.
@@ -500,4 +531,335 @@ fn a_slow_client_gets_every_reply_and_the_latest_state() {
     // Once it reads again, it is an ordinary client.
     slow.click(&bulky, "add", count(last + 1));
     ends_cleanly(server, 0);
+}
+
+/// The difference for a board that shows one note, after none.
+fn first_note(text: &str) -> Value {
+    json!({"diff": {"p": {"1": {"n": 1, "a": [[text]]}}}})
+}
+
+#[test]
+fn text_that_grows_when_escaped_reaches_every_viewer() {
+    let server = start("");
+    let mut viewers: Vec<(Page, Socket)> = (0..3)
+        .map(|_| (page(&server, "/?shared", ""), Socket::open(&server, "")))
+        .collect();
+    for (page, socket) in &mut viewers {
+        socket.joined(page);
+    }
+    let (page, socket) = &mut viewers[0];
+    let answer = socket.write(page, "say", &"<".repeat(20000));
+    assert_eq!(answer, ("ok".to_owned(), json!({})));
+    // 20 KB sent, 80 KB shown.
+    let shown = first_note(&"&lt;".repeat(20000));
+    for (page, socket) in &mut viewers {
+        assert!(socket.push(page, "diff") == shown);
+        socket.click(page, "nothing", json!({}));
+    }
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn stored_text_that_grows_when_escaped_can_be_joined() {
+    let server = start("");
+    let page = page(&server, "/?stored", "");
+    let text = "&lt;".repeat(20000);
+    assert!(page.html.contains(&format!("<li>{text}</li>")));
+    let tree = Socket::open(&server, "").joined(&page);
+    assert!(tree["d"][1]["e"] == json!([[text]]));
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn an_update_that_is_too_large_leaves_the_last_page_until_one_fits() {
+    let server = start("");
+    let page = page(&server, "/", "");
+    let mut socket = Socket::open(&server, "");
+    socket.joined(&page);
+    // Just below the limit of 128 KiB, then above it.
+    let (status, response) = socket.write(&page, "set", &"&".repeat(26000));
+    assert_eq!(status, "ok");
+    assert!(response == first_note(&"&amp;".repeat(26000)));
+    let row = |text: &str| json!({"n": 1, "r": {"0": {"0": text}}});
+    let (status, response) = socket.write(&page, "set", "a");
+    assert_eq!(
+        (status.as_str(), response),
+        ("ok", json!({"diff": {"p": {"1": row("a")}}}))
+    );
+
+    let too_large = "&".repeat(60000);
+    let send = |socket: &mut Socket| {
+        let payload = json!({"type": "submit", "event": "set", "value": {"text": too_large}});
+        socket.say(&page.topic, "event", &payload)
+    };
+    let reference = send(&mut socket);
+    assert_eq!(socket.push(&page, "too_large"), json!({}));
+    assert_eq!(socket.reply(&reference), refused("too_large"));
+    // The browser has been told once. Each event is still answered, and handled.
+    let reference = socket.send(&page, "add");
+    assert_eq!(socket.reply(&reference), refused("too_large"));
+    let change = json!({"diff": {"p": {"0": "1", "1": row("b")}}});
+    assert_eq!(socket.write(&page, "set", "b"), ("ok".to_owned(), change));
+    socket.click(&page, "nothing", json!({}));
+
+    // Back to what the browser shows: an empty difference ends the notice.
+    let reference = send(&mut socket);
+    assert_eq!(socket.push(&page, "too_large"), json!({}));
+    assert_eq!(socket.reply(&reference), refused("too_large"));
+    let nothing = json!({"diff": {"p": {}}});
+    assert_eq!(socket.write(&page, "set", "b"), ("ok".to_owned(), nothing));
+    socket.click(&page, "nothing", json!({}));
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_broadcast_that_is_too_large_ends_no_page() {
+    let server = start("");
+    let mut viewers: Vec<(Page, Socket)> = (0..3)
+        .map(|_| (page(&server, "/?shared", ""), Socket::open(&server, "")))
+        .collect();
+    for (page, socket) in &mut viewers {
+        socket.joined(page);
+    }
+    // The sender's page still does not fit when the second text is answered.
+    for (text, answer, event, payload) in [
+        (
+            "&".repeat(60000),
+            ("ok".to_owned(), json!({})),
+            "too_large",
+            json!({}),
+        ),
+        (
+            "x".to_owned(),
+            refused("too_large"),
+            "diff",
+            first_note("x"),
+        ),
+    ] {
+        let (page, socket) = &mut viewers[0];
+        assert_eq!(socket.write(page, "say", &text), answer);
+        for (page, socket) in &mut viewers {
+            assert_eq!(socket.push(page, event), payload);
+        }
+    }
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_page_too_large_to_join_is_refused_as_such() {
+    let server = start("");
+    // The HTML fails instead of showing a page that could never join.
+    assert_ne!(get(&server, "/?huge", "").status, 200);
+    let page = page(&server, "/?grown", "");
+    let mut socket = Socket::open(&server, "");
+    assert_eq!(socket.join(&page.topic, &page.token), refused("too_large"));
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_difference_longer_than_the_page_is_sent_as_the_page() {
+    // A tree of 1000 six-digit rows takes 11 KB, and changing each 18 KB.
+    let server = start("pages.max_tree = 16384");
+    let page = page(&server, "/", "");
+    let mut socket = Socket::open(&server, "");
+    socket.joined(&page);
+    for value in ["1", "2", "3"] {
+        let (status, response) = socket.event(&page, "rows", json!({"wide": 6}));
+        assert_eq!(status, "ok", "{response}");
+        let diff = &response["diff"];
+        let rows = json!(vec![[value.repeat(6)]; 1000]);
+        if value == "1" {
+            assert!(diff["p"]["1"]["a"] == rows);
+        } else {
+            assert_eq!(diff["s"], json!(["<b>", "</b><ul>", "</ul>"]));
+            assert!(diff["d"][0] == value && diff["d"][1]["e"] == rows);
+        }
+    }
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_page_is_told_that_its_message_was_dropped() {
+    let server = start_with("settings.server.heap_limit = 67108864");
+    let page = page(&server, "/", "");
+    let mut socket = Socket::open(&server, "");
+    socket.joined(&page);
+    socket.click(&page, "swamp", json!({}));
+    // `missed` sets the count to 1000.
+    let change = json!({"diff": {"p": {"0": "1000"}}});
+    assert_eq!(socket.push(&page, "diff"), change);
+    socket.click(&page, "nothing", json!({}));
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn small_updates_do_not_build_a_page_that_cannot_be_joined() {
+    let server = start("pages.max_tree = 2000");
+    let page = page(&server, "/", "");
+    let mut socket = Socket::open(&server, "");
+    let empty = socket.joined(&page).to_string().len();
+    // Each note adds ["..."] and a comma to the tree, whatever its update takes.
+    let note = "x".repeat(100);
+    let fitting = (2000 - empty + 1) / 105;
+    for _ in 0..fitting {
+        let (status, response) = socket.event(&page, "note", json!({"text": note}));
+        assert_eq!(status, "ok", "{response}");
+    }
+    let (status, response) = socket.event(&page, "note", json!({"text": note}));
+    assert_eq!((status, response), refused("too_large"));
+    let (status, _) = socket.event(&page, "set", json!({"text": note}));
+    assert_eq!(status, "ok");
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_page_that_publishes_more_than_fits_while_joining_goes_on() {
+    let server = start_with("settings.max_tasks = 2");
+    let page = page(&server, "/?busy", "");
+    let mut socket = Socket::open(&server, "");
+    socket.joined(&page);
+    // What did not fit is published once there is room.
+    let mut shown = json!(null);
+    while shown != "3" {
+        shown = socket.push(&page, "diff")["diff"]["p"]["0"].take();
+    }
+    socket.click(&page, "nothing", json!({}));
+    ends_cleanly(server, 0);
+}
+
+/// Pages on one socket, as many as the default allows.
+fn full_socket(server: &Server) -> (Socket, Vec<Page>) {
+    let mut socket = Socket::open(server, "");
+    let pages: Vec<Page> = (0..4).map(|_| page(server, "/", "")).collect();
+    for page in &pages {
+        socket.joined(page);
+    }
+    (socket, pages)
+}
+
+#[test]
+fn a_connection_holds_a_limited_number_of_pages() {
+    let server = start("");
+    let (mut socket, pages) = full_socket(&server);
+    let more = page(&server, "/", "");
+    assert_eq!(socket.join(&more.topic, &more.token), refused("too_many"));
+    for page in &pages {
+        socket.click(page, "add", count(1));
+    }
+    // Leaving one makes room.
+    let reference = socket.say(&pages[0].topic, "phx_leave", &json!({}));
+    assert_eq!(socket.reply(&reference).0, "ok");
+    socket.push(&pages[0], "phx_close");
+    socket.joined(&more);
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn many_rows_and_a_text_of_ampersands_end_no_page() {
+    let server = start("");
+    let rows = || ("rows", json!({}));
+    let text = |name, text: &str, count| (name, json!({"text": text.repeat(count)}));
+    for events in [
+        vec![text("set", "&", 60000), rows(), text("set", "&", 20000)],
+        vec![rows(), text("note", "a", 20000), text("note", "&", 60000)],
+        vec![rows(), text("note", "&", 20000)],
+        vec![rows(), text("note", "a", 60000), text("note", "a", 60000)],
+        vec![text("note", "a", 60000); 4],
+    ] {
+        let page = page(&server, "/", "");
+        let mut socket = Socket::open(&server, "");
+        socket.joined(&page);
+        for (name, value) in events {
+            let (status, response) = socket.event(&page, name, value);
+            assert!(status == "ok" || response["reason"] == "too_large");
+        }
+        let small = json!({"text": "short"});
+        assert_eq!(socket.event(&page, "set", small).0, "ok");
+    }
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn the_largest_pages_fit_a_full_connection() {
+    let server = start("");
+    let (mut socket, pages) = full_socket(&server);
+    // A page has at most 8192 values: these, their list, the count and the root.
+    for value in [
+        json!({"count": 8189}),
+        json!({"count": 8190}),
+        json!({"count": 8189}),
+    ] {
+        for page in &pages {
+            let expected = if value["count"] == 8189 {
+                "ok"
+            } else {
+                "error"
+            };
+            let (status, response) = socket.event(page, "rows", value.clone());
+            assert_eq!(status, expected, "{response}");
+        }
+    }
+    for _ in 0..3 {
+        for page in &pages {
+            let (status, response) = socket.event(page, "set", json!({"text": "&".repeat(25000)}));
+            assert_eq!(status, "ok", "{response}");
+        }
+    }
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn any_events_on_a_full_connection_end_no_page() {
+    let server = start("pages.max_events = 1000");
+    for seed in 1..=3u64 {
+        let (mut socket, pages) = full_socket(&server);
+        let mut state = seed;
+        let mut next = |most: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % most as u64) as usize
+        };
+        for step in 0..100 {
+            let page = &pages[next(4)];
+            let (name, value) = if next(3) == 0 {
+                let rows = [10, 1000, 4000, 8189, 9000][next(5)];
+                ("rows", json!({"count": rows}))
+            } else {
+                let (text, bytes) = [("a", 1), ("&", 1), ("<", 1), ("\"", 2), ("\\", 2)][next(5)];
+                let text = text.repeat(next(60000 / bytes));
+                (["set", "note"][next(2)], json!({"text": text}))
+            };
+            let (status, response) = socket.event(page, name, value);
+            assert!(
+                status == "ok" || response["reason"] == "too_large",
+                "seed {seed}, step {step}: {response}"
+            );
+        }
+    }
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_heap_limit_too_small_for_the_pages_is_refused() {
+    // 768 KiB, four times pending_output, and 40 times max_tree.
+    let needed = 786432 + 4 * 270336 + 40 * 131072;
+    let server = start_with(&format!(
+        "early = CancellationToken().unwrap()
+    early.cancel()
+    for limit in [{needed}, {}].unwrap():
+        mut tight = settings.copy().unwrap()
+        tight.server.heap_limit = limit
+        other = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+        match std.actor.webapp.serve_with_services(other, Nothing, app.duplicate().unwrap(), tight, &early, Nothing):
+            case Ok(_):
+                print(\"served\", limit).unwrap()
+            case Err(cause):
+                print(cause, limit).unwrap()",
+        needed - 1
+    ));
+    let summary = server.finish();
+    assert!(summary.contains(&format!("served {needed}")), "{summary}");
+    let refused = format!("InvalidConfig {}", needed - 1);
+    assert!(summary.contains(&refused), "{summary}");
 }

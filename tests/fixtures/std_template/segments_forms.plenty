@@ -1,5 +1,6 @@
 # The documented JSON forms, and failures.
 import std.json
+import std.math
 import std.template
 import std.test
 from std.json import Json, JsonError
@@ -44,6 +45,44 @@ def forms() -> Result[(), AppError]:
     other = compiled("{{ n }}")?
     check_change(&other, '{"n":1,"xs":[]}', &two, '{"s":["",""],"d":["1"]}')?
     check_change(&page.copy()?, '{"n":1,"xs":["a","c"]}', &two, '{"p":{"2":{"n":2,"r":{"1":{"0":"c","1":"c"}}}}}')?
+    Ok(())
+
+# max_output bounds the whole tree that a change leads to, to the byte, however
+# small the change is.
+def whole_tree() -> Result[(), AppError]:
+    mut pages = std.template.engine(&std.template.limits())?
+    pages.add("part", "<i>{{ t }}\\</i>")?
+    pages.add("page", "<p>{{ t }}\t\"</p>{% if a %}{{ t }}{% elif b %}b{% endif %}{% include \"part\" %}<ul>{% for x in xs %}<li title='{{ x }}'>{% if a %}{{ x }}{% endif %}{% for y in ys %}{{ y }}{% endfor %}</li>{% else %}none {{ t }}{% endfor %}</ul>")?
+    page = pages.compile_html("page")?
+    contexts = [
+        '{"t":"","a":false,"b":false,"xs":[],"ys":[]}',
+        '{"t":"","a":false,"b":true,"xs":["1"],"ys":[]}',
+        '{"t":"x","a":true,"b":false,"xs":["1","2","<&>"],"ys":["a","b"]}',
+        '{"t":"x","a":true,"b":false,"xs":["1","3"],"ys":["a"]}',
+        '{"t":"\\"\\\\\\n\\t\\u0001\\u001f é","a":true,"b":true,"xs":["\\r\\"\\u0002"],"ys":["\\\\"]}',
+        '{"t":"a text that is longer than the digest which a snapshot keeps","a":false,"b":false,"xs":[],"ys":["1"]}',
+    ]?
+    for old in &contexts:
+        (_, before) = page.render_tree(&data(old)?)?
+        for new in &contexts:
+            context = data(new)?
+            (tree, _) = page.render_tree(&context)?
+            (change, _) = page.render_change(&context, &before)?
+            sent = match change:
+                case Some(found):
+                    found.len()
+                case Nothing:
+                    0
+            mut least = page.copy()?
+            # A change may itself be longer than the tree.
+            least.limit(NonNegative.try_from(std.math.max(tree.len(), sent)).unwrap(), 1000)
+            # An unfinished change can take a few bytes more than its result.
+            (spare, below) = unchecked:
+                (tree.len() - 100, tree.len() - 1)
+            if sent < spare:
+                std.test.check(least.render_change(&context, &before).is_ok(), &f"{old} to {new} fits"?)?
+            least.limit(NonNegative.try_from(below).unwrap(), 1000)
+            std.test.check(least.render_change(&context, &before).is_err(), &f"{old} to {new} is too large"?)?
     Ok(())
 
 def same_error(source: &strview, context: &strview) -> Result[(), AppError]:
@@ -109,6 +148,7 @@ def failures() -> Result[(), AppError]:
 
 def main() -> Result[(), AppError]:
     forms()?
+    whole_tree()?
     failures()?
     print("ok")?
     Ok(())

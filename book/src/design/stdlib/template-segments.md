@@ -101,8 +101,10 @@ startup; `copy` costs one allocation and a byte copy.
 
 A compiled template keeps its engine's [limits](template.md). `max_output`
 bounds the compiled size, the escaped text and, separately, the encoded JSON.
+For `render_change` it bounds the whole tree as well as the change.
 `max_steps`, `max_context_nodes`, `max_context_bytes` and `max_depth` apply to
-each render.
+each render. `limit(max_output, max_context_nodes)` lowers these two for one
+`Compiled`, to bound the memory of its renders.
 
 ## Acknowledgements
 

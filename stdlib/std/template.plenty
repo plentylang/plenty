@@ -644,10 +644,17 @@ def parse(name: str, source: &strview, bounds: &Limits, node_budget: i64) -> Res
         push_token(&mut tokens, Token(0, text, empty_expression()?, -1, -1, start), bounds)?
     Ok(Template(name, parent, tokens))
 
+# One value of the context, kept small because there are as many as the
+# context has values.
 class Node:
     key: str
-    value: Value
-    children: list[i64]
+    kind: i64
+    text: str
+    # The value of a bool or an int. For an array or an object, its items are
+    # `count` entries of State.items from here.
+    integer: i64
+    real: f64
+    count: i64
 
 class Binding:
     name: str
@@ -662,6 +669,8 @@ class Override:
 
 class State:
     nodes: list[Node]
+    # Indexes of nodes, those of one array or object side by side.
+    items: list[i64]
     bindings: list[Binding]
     root: i64
     binding_start: i64
@@ -691,42 +700,95 @@ def flatten(state: &mut State, key: str, data: &Json, depth: i64, bounds: &Limit
     step(state, bounds)?
     context_bytes(state, &key, bounds)?
     node = len(state.nodes)
-    allocated(state.nodes.append(Node(key, empty_value(), allocated(list[i64]())?)))?
-    state.nodes[node].value.node = node
+    allocated(state.nodes.append(Node(key, 0, "", 0, 0.0, 0)))?
     match data:
         case Json.Null:
             pass
         case Json.Bool(value):
-            state.nodes[node].value.kind = 1
-            state.nodes[node].value.integer = 1 if *value else 0
+            state.nodes[node].kind = 1
+            state.nodes[node].integer = 1 if *value else 0
         case Json.Int(value):
-            state.nodes[node].value.kind = 2
-            state.nodes[node].value.integer = *value
+            state.nodes[node].kind = 2
+            state.nodes[node].integer = *value
         case Json.Float(value):
             if not std.math.isfinite(*value):
                 return Err(TemplateError.TypeMismatch)
-            state.nodes[node].value.kind = 3
-            state.nodes[node].value.real = *value
+            state.nodes[node].kind = 3
+            state.nodes[node].real = *value
         case Json.Text(value):
             context_bytes(state, value, bounds)?
-            state.nodes[node].value.kind = 4
-            state.nodes[node].value.text = *value
+            state.nodes[node].kind = 4
+            state.nodes[node].text = *value
         case Json.Array(items):
-            state.nodes[node].value.kind = 5
-            for item in items:
+            state.nodes[node].kind = 5
+            first = place(state, node, len(items))?
+            for position, item in enumerate(items):
                 child = flatten(state, "", item, next_depth, bounds)?
-                allocated(state.nodes[node].children.append(child))?
+                # place made room for every position.
+                unchecked:
+                    state.items[first + position] = child
         case Json.Object(items):
-            state.nodes[node].value.kind = 6
-            for item in items:
-                for position in range(len(state.nodes[node].children)):
-                    child = state.nodes[node].children[position]
+            state.nodes[node].kind = 6
+            first = place(state, node, len(items))?
+            for index, item in enumerate(items):
+                for position in range(index):
+                    child = child_at(state, node, position)
                     step(state, bounds)?
                     if state.nodes[child].key == item.key:
                         return Err(TemplateError.TypeMismatch)
                 child = flatten(state, item.key, &item.value, next_depth, bounds)?
-                allocated(state.nodes[node].children.append(child))?
+                unchecked:
+                    state.items[first + index] = child
     Ok(node)
+
+# Room for the items of `node`, which are still to be flattened.
+def place(state: &mut State, node: i64, count: i64) -> Result[i64, TemplateError]:
+    first = len(state.items)
+    state.nodes[node].integer = first
+    state.nodes[node].count = count
+    for _ in range(count):
+        allocated(state.items.append(0))?
+    Ok(first)
+
+# `position` is below the node's count.
+def child_at(state: &State, node: i64, position: i64) -> i64:
+    unchecked:
+        state.items[state.nodes[node].integer + position]
+
+# Values in `data`, or `most` + 1 when there are more.
+def node_count(data: &Json, depth: i64, most: i64) -> i64:
+    # flatten refuses a deeper context.
+    if depth > 64:
+        return 1
+    mut total = 1
+    # total and depth stay far below i64.MAX.
+    unchecked:
+        match data:
+            case Json.Array(items):
+                for item in items:
+                    if total > most:
+                        break
+                    total += node_count(item, depth + 1, most - total)
+            case Json.Object(items):
+                for item in items:
+                    if total > most:
+                        break
+                    total += node_count(&item.value, depth + 1, most - total)
+            case _:
+                pass
+    total
+
+# Fills `state` from the context. The nodes get their exact room at once: an
+# actor's heap keeps the smaller buffers that a growing list leaves behind.
+def load(state: &mut State, context: &Json, bounds: &Limits) -> Result[(), TemplateError]:
+    most = bounds.max_context_nodes.get()
+    count = node_count(context, 0, most)
+    if count > most:
+        return Err(TemplateError.LimitExceeded)
+    allocated(state.nodes.reserve(count))?
+    allocated(state.items.reserve(count))?
+    drop(flatten(state, "", context, 0, bounds)?)
+    Ok(())
 
 def value_copy(value: &Value) -> Value:
     Value(value.kind, value.text, value.integer, value.real, value.node, value.emission)
@@ -741,7 +803,7 @@ def truth(value: &Value, state: &State) -> bool:
     elif value.kind == 4:
         len(value.text) != 0
     else:
-        len(state.nodes[value.node].children) != 0
+        state.nodes[value.node].count != 0
 
 def path_value(path: &list[str], state: &mut State, bounds: &Limits) -> Result[Value, TemplateError]:
     mut node = state.root
@@ -778,11 +840,11 @@ def path_value(path: &list[str], state: &mut State, bounds: &Limits) -> Result[V
             break
     for part in range(start, len(path)):
         step(state, bounds)?
-        kind = state.nodes[node].value.kind
+        kind = state.nodes[node].kind
         if kind == 6:
             mut found = -1
-            for position in range(len(state.nodes[node].children)):
-                child = state.nodes[node].children[position]
+            for position in range(state.nodes[node].count):
+                child = child_at(state, node, position)
                 step(state, bounds)?
                 if state.nodes[child].key == path[part]:
                     found = child
@@ -793,14 +855,15 @@ def path_value(path: &list[str], state: &mut State, bounds: &Limits) -> Result[V
         elif kind == 5:
             match i64.parse(path[part]):
                 case Ok(position):
-                    if position < 0 or position >= len(state.nodes[node].children):
+                    if position < 0 or position >= state.nodes[node].count:
                         return Err(TemplateError.MissingValue(path[part]))
-                    node = state.nodes[node].children[position]
+                    node = child_at(state, node, position)
                 case Err(_):
                     return Err(TemplateError.MissingValue(path[part]))
         else:
             return Err(TemplateError.TypeMismatch)
-    Ok(value_copy(&state.nodes[node].value))
+    found = &state.nodes[node]
+    Ok(Value(found.kind, found.text, found.integer, found.real, node, Emission.Default))
 
 pub def escape(text: &strview, context: HtmlContext, max_bytes: NonNegative[i64] = 16777216) -> Result[str, TemplateError]:
     escape_bounded(text, context, max_bytes.get())
@@ -894,7 +957,7 @@ def evaluate_node(expr: &Expression, index: i64, state: &mut State, bounds: &Lim
             if value.kind == 4:
                 count = len(value.text)
             elif value.kind == 5 or value.kind == 6:
-                count = len(state.nodes[value.node].children)
+                count = state.nodes[value.node].count
             else:
                 return Err(TemplateError.TypeMismatch)
             value = Value(2, "", count, 0.0, -1, Emission.Default)
@@ -1193,13 +1256,13 @@ def shape_match(schema: i64, actual: i64, path: str, shapes: &SchemaState, state
                 case Some(_):
                     pass
         return Ok(Some(path))
-    if node.kind != state.nodes[actual].value.kind:
+    if node.kind != state.nodes[actual].kind:
         return Ok(Some(path))
     if node.kind == 5:
-        if len(state.nodes[actual].children) < node.minimum:
+        if state.nodes[actual].count < node.minimum:
             return Ok(Some(path))
-        for position in range(len(state.nodes[actual].children)):
-            child = state.nodes[actual].children[position]
+        for position in range(state.nodes[actual].count):
+            child = child_at(state, actual, position)
             location = allocated(f"{path}.{position}")?
             match shape_match(node.children[0], child, location, shapes, state, bounds, next_depth)?:
                 case Some(error):
@@ -1210,9 +1273,9 @@ def shape_match(schema: i64, actual: i64, path: str, shapes: &SchemaState, state
         for field in &node.children:
             step(state, bounds)?
             mut found = -1
-            for position in range(len(state.nodes[actual].children)):
+            for position in range(state.nodes[actual].count):
                 step(state, bounds)?
-                child = state.nodes[actual].children[position]
+                child = child_at(state, actual, position)
                 if state.nodes[child].key == shapes.nodes[*field].name:
                     found = child
                     break
@@ -1810,6 +1873,37 @@ class Walk:
     mode: i64
     next: Bytes
     old: i64
+    # Bytes so far of the whole tree that a change describes.
+    tree: i64
+
+def add_tree(walk: &mut Walk, size: i64) -> ():
+    # check_tree stops a walk long before this overflows.
+    unchecked:
+        walk.tree += size
+
+# Counts output that is also part of the whole tree, from `start` on.
+def add_written(walk: &mut Walk, start: i64) -> ():
+    unchecked:
+        walk.tree += walk.state.output.len() - start
+
+# Bytes that put_json writes.
+def json_size(text: &[u8]) -> i64:
+    mut size = 2
+    for value in text:
+        byte = *value
+        unchecked:
+            if byte >= 32u8 and byte != 34u8 and byte != 92u8:
+                size += 1
+            elif byte >= 32u8 or byte == 9u8 or byte == 10u8 or byte == 13u8:
+                size += 2
+            else:
+                size += 6
+    size
+
+# Bytes that separate `count` array elements.
+def commas(count: i64) -> i64:
+    unchecked:
+        std.math.max(count - 1, 0)
 
 def put(walk: &mut Walk, source: &[u8], bounds: &Limits) -> Result[(), TemplateError]:
     drop(bounded_total(walk.state.output.len(), len(source), bounds.max_output.get())?)
@@ -1916,6 +2010,14 @@ pub class Compiled:
         identity = __bytes_to_static(self._identity.view())?
         Ok(Compiled(Code.Fixed(code), Code.Fixed(identity), same_limits(&self._bounds)))
 
+    # Lowers the engine's limits for this copy, which bounds the memory that a
+    # render uses before it fails with LimitExceeded.
+    pub def limit(self: &mut Compiled, max_output: NonNegative[i64], max_context_nodes: Positive[i64]) -> ():
+        if max_output.get() < self._bounds.max_output.get():
+            self._bounds.max_output = max_output
+        if max_context_nodes.get() < self._bounds.max_context_nodes.get():
+            self._bounds.max_context_nodes = max_context_nodes
+
     # The same text as Engine.render_html.
     pub def render_html(self, context: &Json) -> Result[str, TemplateError]:
         (started, root) = self.start(context, as_html)?
@@ -1928,7 +2030,7 @@ pub class Compiled:
         (started, root) = self.start(context, as_tree)?
         mut walk = started
         self.node(root, &mut walk)?
-        finish_walk(walk)
+        finish_walk(walk, &self._bounds)
 
     # The change from `previous` as JSON, or Nothing if the output is the
     # same. `previous` is not modified, so a caller that cannot send the change
@@ -1942,7 +2044,7 @@ pub class Compiled:
         mut walk = started
         walk.old = len(self._identity.view())
         changed = self.change_node(root, &mut walk, &previous._state)?
-        (change, next) = finish_walk(walk)?
+        (change, next) = finish_walk(walk, &self._bounds)?
         Ok((Some(change) if changed else Nothing, next))
 
     def start(self, context: &Json, mode: i64) -> Result[(Walk, i64), TemplateError]:
@@ -1951,15 +2053,15 @@ pub class Compiled:
                 pass
             case _:
                 return Err(TemplateError.TypeMismatch)
-        mut state = State(allocated(list[Node]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, 0, allocated(std.bytes.empty())?, True, Nothing)
-        drop(flatten(&mut state, "", context, 0, &self._bounds)?)
+        mut state = State(allocated(list[Node]())?, allocated(list[i64]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, 0, allocated(std.bytes.empty())?, True, Nothing)
+        load(&mut state, context, &self._bounds)?
         mut at = 0
         count = take_number(self._code.view(), &mut at)
         mut expressions = allocated(list[Expression]())?
         for _ in range(count):
             allocated(expressions.append(take_expression(self._code.view(), &mut at)?))?
         next = allocated(std.bytes.from_bytes(self._identity.view()) if mode == as_tree else std.bytes.empty())?
-        Ok((Walk(state, expressions, mode, next, 0), at))
+        Ok((Walk(state, expressions, mode, next, 0, 0), at))
 
     def node(self, start: i64, walk: &mut Walk) -> Result[(), TemplateError]:
         parts = layout(self._code.view(), start)
@@ -1986,6 +2088,19 @@ pub class Compiled:
             put_json(walk, &self._code.view()[start:at], &self._bounds)?
         put(walk, b"]", &self._bounds)
 
+    # Bytes that `texts` writes.
+    def texts_size(self, parts: Layout) -> i64:
+        mut size = 1
+        mut at = parts.texts
+        while at < parts.values:
+            length = take_number(self._code.view(), &mut at)
+            start = at
+            unchecked:
+                at += length
+                size += 1 + json_size(&self._code.view()[start:at])
+        # No text has a comma to come before it, but the array still closes.
+        std.math.max(size, 2)
+
     def html_text(self, at: &mut i64, walk: &mut Walk) -> Result[(), TemplateError]:
         size = take_number(self._code.view(), at)
         start = *at
@@ -1996,6 +2111,7 @@ pub class Compiled:
     # One node's or list row's values: an array, or as HTML the texts too.
     def row(self, parts: Layout, walk: &mut Walk) -> Result[(), TemplateError]:
         step(&mut walk.state, &self._bounds)?
+        check_tree(walk, &self._bounds)?
         html = walk.mode == as_html
         mut text = parts.texts
         mut at = parts.values
@@ -2065,11 +2181,11 @@ pub class Compiled:
         value = evaluate(&walk.expressions[expression], &mut walk.state, &self._bounds)?
         if value.kind != 5:
             return Err(TemplateError.TypeMismatch)
-        Ok(Loop(name, body, layout(self._code.view(), body), otherwise, value.node, len(walk.state.nodes[value.node].children)))
+        Ok(Loop(name, body, layout(self._code.view(), body), otherwise, value.node, walk.state.nodes[value.node].count))
 
     # Binds the loop's name to one item, until the caller pops it.
     def bind(self, loop: &Loop, item: i64, walk: &mut Walk) -> Result[(), TemplateError]:
-        child = walk.state.nodes[loop.items].children[item]
+        child = child_at(&walk.state, loop.items, item)
         allocated(walk.state.bindings.append(Binding(loop.name, child, item, loop.count)))
 
     # Enters an include's scope: its object, and no loop names of the caller.
@@ -2143,10 +2259,14 @@ pub class Compiled:
 
     # Each change function renders like its counterpart above, writes a change
     # and returns True, or leaves the output as it was and returns False. Both
-    # leave walk.old after the old values.
+    # leave walk.old after the old values, and add to walk.tree what the
+    # counterpart writes.
     def change_node(self, start: i64, walk: &mut Walk, previous: &Bytes) -> Result[bool, TemplateError]:
         mark = walk.state.output.len()
         parts = layout(self._code.view(), start)
+        # {"s":TEXTS,"d":ROW}
+        add_tree(walk, 11)
+        add_tree(walk, self.texts_size(parts))
         put(walk, b"{\"p\":", &self._bounds)?
         if not self.change_row(parts, walk, previous)?:
             walk.state.output.truncate(mark)
@@ -2156,6 +2276,10 @@ pub class Compiled:
 
     def change_row(self, parts: Layout, walk: &mut Walk, previous: &Bytes) -> Result[bool, TemplateError]:
         step(&mut walk.state, &self._bounds)?
+        check_tree(walk, &self._bounds)?
+        # [VALUE,...]
+        add_tree(walk, 2)
+        add_tree(walk, commas(parts.count))
         start = walk.state.output.len()
         put(walk, b"{", &self._bounds)?
         mut at = parts.values
@@ -2180,6 +2304,7 @@ pub class Compiled:
         if operation < op_if:
             text = self.text(operation, take_number(self._code.view(), at), walk)?
             start = self.record(&text, walk)?
+            add_tree(walk, json_size(text.as_bytes()))
             old = walk.old
             skip_text(previous, &mut walk.old)
             if walk.next.matches(start, &previous[old:walk.old]):
@@ -2192,9 +2317,14 @@ pub class Compiled:
             old = take_number(previous, &mut walk.old)
             if old == chosen:
                 put_number(&mut walk.next, chosen)?
+                if chosen == 0:
+                    # ""
+                    add_tree(walk, 2)
                 return Ok(chosen != 0 and self.change_node(start, walk, previous)?)
             self.skip_branch(parts, old, walk, previous)
+            whole = walk.state.output.len()
             self.branch(chosen, start, walk)?
+            add_written(walk, whole)
             Ok(True)
         elif operation == op_for:
             loop = self.loop(at, walk)?
@@ -2218,9 +2348,15 @@ pub class Compiled:
                 self.skip_node(loop.otherwise, walk, previous)
             else:
                 self.skip_rows(loop.start, old, walk, previous)
+            whole = walk.state.output.len()
             self.rows(loop, walk)?
+            add_written(walk, whole)
             return Ok(True)
         put_number(&mut walk.next, loop.count)?
+        # {"s":TEXTS,"e":[ROW,...]}
+        add_tree(walk, 13)
+        add_tree(walk, self.texts_size(loop.body))
+        add_tree(walk, commas(loop.count))
         start = walk.state.output.len()
         put(walk, b"{\"n\":", &self._bounds)?
         put_index(walk, loop.count, &self._bounds)?
@@ -2255,7 +2391,9 @@ pub class Compiled:
                 if item != old:
                     put(walk, b",", &self._bounds)?
                 self.bind(loop, item, walk)?
+                added = walk.state.output.len()
                 self.row(loop.body, walk)?
+                add_written(walk, added)
                 drop(walk.state.bindings.pop())
             put(walk, b"]", &self._bounds)?
         put(walk, b"}", &self._bounds)?
@@ -2327,7 +2465,16 @@ def skip_text(previous: &[u8], at: &mut i64) -> ():
     unchecked:
         *at += size if size <= digest_size else digest_size
 
-def finish_walk(walk: Walk) -> Result[(Bytes, Snapshot), TemplateError]:
+# Changes that each fit must not build a tree that does not, because the whole
+# tree is what a new or reconnecting reader needs. A snapshot has no more bytes
+# than its tree, so this bounds both.
+def check_tree(walk: &Walk, bounds: &Limits) -> Result[(), TemplateError]:
+    if std.math.max(walk.tree, walk.next.len()) > bounds.max_output.get():
+        return Err(TemplateError.LimitExceeded)
+    Ok(())
+
+def finish_walk(walk: Walk, bounds: &Limits) -> Result[(Bytes, Snapshot), TemplateError]:
+    check_tree(&walk, bounds)?
     exact = allocated(walk.next.slice(0, walk.next.len()))?
     Ok((walk.state.output, Snapshot(exact)))
 
@@ -2370,8 +2517,8 @@ pub class Engine:
     pub def render_checked(self, name: &strview, context: &Json, schema: &Shape, html: bool = True) -> Result[str, TemplateError]:
         mut shapes = schema_state(schema, &self._bounds)?
         self.schema_registered(name, &mut shapes, 0)?
-        mut state = State(allocated(list[Node]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, shapes.steps, allocated(std.bytes.empty())?, html, Nothing)
-        drop(flatten(&mut state, "", context, 0, &self._bounds)?)
+        mut state = State(allocated(list[Node]())?, allocated(list[i64]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, shapes.steps, allocated(std.bytes.empty())?, html, Nothing)
+        load(&mut state, context, &self._bounds)?
         # The first declared node follows the seven canonical result types.
         match shape_match(7, 0, "$", &shapes, &mut state, &self._bounds, 0)?:
             case Some(path):
@@ -2382,13 +2529,13 @@ pub class Engine:
         bytes_result(state.output.to_text())
 
     pub def render(self, name: &strview, context: &Json, html: bool = True) -> Result[str, TemplateError]:
-        mut state = State(allocated(list[Node]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, 0, allocated(std.bytes.empty())?, html, Nothing)
+        mut state = State(allocated(list[Node]())?, allocated(list[i64]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, 0, allocated(std.bytes.empty())?, html, Nothing)
         match context:
             case Json.Object(_):
                 pass
             case _:
                 return Err(TemplateError.TypeMismatch)
-        drop(flatten(&mut state, "", context, 0, &self._bounds)?)
+        load(&mut state, context, &self._bounds)?
         self.render_registered(name, &mut state, 0)?
         bytes_result(state.output.to_text())
 
@@ -2400,13 +2547,13 @@ pub class Engine:
 
     pub def render_html(self, name: &strview, context: &Json) -> Result[str, TemplateError]:
         check = self.html_preflight(name)?
-        mut state = State(allocated(list[Node]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, check.steps, allocated(std.bytes.empty())?, True, Some(html_state()?))
+        mut state = State(allocated(list[Node]())?, allocated(list[i64]())?, allocated(list[Binding]())?, 0, 0, allocated(list[i64]())?, 0, check.steps, allocated(std.bytes.empty())?, True, Some(html_state()?))
         match context:
             case Json.Object(_):
                 pass
             case _:
                 return Err(TemplateError.TypeMismatch)
-        drop(flatten(&mut state, "", context, 0, &self._bounds)?)
+        load(&mut state, context, &self._bounds)?
         self.render_registered(name, &mut state, 0)?
         bytes_result(state.output.to_text())
 
@@ -2711,11 +2858,11 @@ pub class Engine:
                 value = evaluate(&token.expr, state, &self._bounds)?
                 if value.kind != 5:
                     return Err(TemplateError.TypeMismatch)
-                count = len(state.nodes[value.node].children)
+                count = state.nodes[value.node].count
                 stop = token.jump if token.alternate < 0 else token.alternate
                 for item in range(count):
                     step(state, &self._bounds)?
-                    child = state.nodes[value.node].children[item]
+                    child = child_at(state, value.node, item)
                     allocated(state.bindings.append(Binding(token.text, child, item, count)))?
                     self.run(template, next, stop, state, overrides, next_depth)?
                     drop(state.bindings.pop())

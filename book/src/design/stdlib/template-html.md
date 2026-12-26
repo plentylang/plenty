@@ -90,6 +90,10 @@ A balanced fragment can render inside an already open element. A fragment cannot
 open an element for its caller to close, or continue an attribute begun outside
 it. These restrictions make composition independent of runtime values.
 
+So a tag cannot contain `{% if %}`, and an attribute such as `disabled` cannot
+be added on a condition. Put the whole element in each branch, or, when only
+the appearance changes, interpolate a value: `class="{{ state }}"`.
+
 Preflight follows the effective inherited layout with isolated override sets and
 resolves literal includes, retaining their ordinary context/loop isolation.
 Unused registered templates and overridden block bodies are not rendered or

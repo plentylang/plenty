@@ -6,17 +6,23 @@ and receives only the parts of the page that changed. The application writes no
 JavaScript.
 
 ```plenty fragment
+type CounterError = AllocError | ViewError
+
 pub class Counter:
     pub count: i64
 
     pub def mount(self: &mut Counter, session: &Json, view: &mut View[Note]) -> Result[(), CounterError]:
-        view.subscribe("counter").map_error(CounterError.View)
+        view.subscribe("counter")?
+        Ok(())
 
-    pub def event(self: &mut Counter, name: &strview, value: &Json, view: &mut View[Note]) -> Result[(), CounterError]:
-        if name == "inc":
-            unchecked:
-                self.count += 1
-            view.broadcast("counter", Note.Total(self.count), others=True).map_error(CounterError.View)?
+    pub def event(self: &mut Counter, name: str, value: &Json, view: &mut View[Note]) -> Result[(), CounterError]:
+        match name:
+            case "inc":
+                unchecked:
+                    self.count += 1
+                view.broadcast("counter", Note.Total(self.count), others=True)?
+            case _:
+                pass
         Ok(())
 
     pub def message(self: &mut Counter, message: Note, view: &mut View[Note]) -> Result[(), CounterError]:
@@ -32,7 +38,7 @@ pub class Counter:
         b"counter"
 
     pub def context(self) -> Result[Json, CounterError]:
-        Ok(Json.Object([Member("count", Json.Int(self.count))].map_error(CounterError.Allocation)?))
+        Ok(Json.Object([Member("count", Json.Int(self.count))]?))
 ```
 
 Its template uses the [attributes of the browser client](actor-webapp-assets.md#page-attributes):
@@ -52,9 +58,14 @@ page's error. Messages are copied to each receiver, so hold text in them as
 | `mount(session, view)` | To set the state from the session signed into the page |
 | `event(name, value, view)` | For a browser event |
 | `message(message, view)` | For a message published to a topic the page subscribed to, or a service's answer |
-| `missed(view)` | When messages on such a topic were lost |
+| `missed(view)` | When messages on such a topic, or messages from the page, were lost |
 | `template()` | After mounting, for the name given to `Pages.add` |
 | `context()` | To render: the template's context for the present state |
+
+If the template uses a class's fields as they are, mark the class
+[`@serial`](serial-derive.md), and `context()` can make the tree with
+[`std.json.to_value`](json-codecs.md). A `list[u8]` field becomes an array of
+numbers, not text.
 
 A connection's pages share one type. An application with several kinds of page
 makes that type an enum, and `mount` selects the kind from the session.
@@ -86,19 +97,23 @@ request. `value` is a JSON object whose members depend on the page's markup:
   Accept both, because a visitor can send either.
 - An unchecked checkbox with `data-live-change` of its own gives `""`.
 
-Every event is answered, with the difference if the page changed. An event that
-is refused reaches no callback, and its reply has one of these reasons:
+Every event is answered, with the difference if the page changed. An error
+reply has one of these reasons. Only for `too_large` did the event reach the
+page:
 
 | Reason | Cause |
 |---|---|
 | `rate` | More than `Pages.max_events` in one second |
 | `unknown` | Not an `event` message |
 | `invalid` | Unknown type, no name or one over 255 bytes, or a value that is not an object |
+| `too_large` | The page now [does not fit](#page-size) |
 
 ### Lost messages
 
 A page that subscribes should read its data again from the source in `missed`.
-A page without subscriptions returns `Ok(())`. One call covers all messages
+The same call follows when a message the page sent or broadcast found no room
+for a second and was dropped, so ask a service again there if its answer is
+still due. A page that does none of this returns `Ok(())`. One call covers all messages
 lost since the last, and one render follows it.
 
 ### View
@@ -114,7 +129,14 @@ Callbacks act on the connection through `View[M]`:
 | `broadcast(topic, message, others=False)` | Publish to a topic, this page included. `others=True` leaves out this connection |
 | `send(service, message)` | Send to a service of the application. A name the server's `Config` lacks ends the page |
 
-These calls take effect after the callback returns `Ok`, in order.
+These calls take effect after the callback returns `Ok`, in order. At most 64
+can wait for the connection; more give `ViewError.Full`, as can happen when a
+client reads slowly.
+
+A callback that returns this error ends the page. Where a message is only a
+hint, such as "the list changed", ignore the error instead. Otherwise keep the
+work in the page's state and try again in a later callback, or send one message
+that covers many changes.
 
 ## Serving pages
 
@@ -128,12 +150,17 @@ These calls take effect after the callback returns `Ok`, in order.
 | `Pages.copy()` | A copy for another connection |
 | `Pages.lifetime` | How long after rendering a page can join; one day |
 | `Pages.max_events` | Events accepted from one page in a second; 50 |
+| `Pages.max_tree` | Bytes of a page's [rendered tree](#page-size); 128 KiB |
+| `Pages.max_pages` | Pages joined on [one connection](#memory); 4 |
+| `Pages.prepare(&mut settings)` | Fits the server's `Config` to these pages. Call it before serving, after setting the limits above. Without it, rendering fails with `LiveError.Unprepared` |
 
 `page` is a blank state that `mount` sets.
 
 Call `Pages.add` only while the program starts. The memory of an added template
 is never freed, because every connection reads the same bytes and none of them
 owns them. Copying `Pages` adds no template.
+
+A template cannot [add an attribute on a condition](template-html.md#composition-and-failure).
 
 The application makes the channel in `Application.channel`, and copies its
 `Pages` in `duplicate`:
@@ -143,15 +170,16 @@ The application makes the channel in `Application.channel`, and copies its
         self.pages.channel(&topic, Counter(0))
 ```
 
-Two settings of the server's `Config` concern live pages:
+The server's `Config` needs two things for live pages:
 
 ```plenty fragment
-settings.allow_anonymous("lv:")?
+app.pages.prepare(&mut settings)?
 settings.sessions = Some(app.sessions.copy()?)
 ```
 
-The first lets visitors without a session join; the page's token still decides.
-The second reads the [session cookie](actor-webapp-session.md) that a page with
+`prepare` lets visitors without a session join; the page's token still decides.
+It also records the [memory](#memory) that the pages need, which serving checks.
+`sessions` reads the [session cookie](actor-webapp-session.md) that a page with
 an identity requires.
 
 ## Sessions and identity
@@ -175,12 +203,91 @@ you use `Pages.render`.
 |---|---|---|
 | `expired` | The token has expired, or the session now selects another template | Reloads the page, once |
 | `unauthorized` | A changed or missing token, another page's token, or another user's socket | Stops |
+| `too_large` | The page [does not fit](#page-size) | Stops |
+| `too_many` | The connection has `Pages.max_pages` pages. One document opens one connection, so tabs do not share the limit | Stops |
 
 Two risks remain:
 
 - Logging out does not close sockets that are open. They work until they close
   or the application ends them.
 - A stolen session cookie works until it expires.
+
+A join costs more than an event, because it mounts and renders the page. The
+connection counts it as four messages against its rate.
+
+## Page size
+
+A page is sent to its socket as a [tree](template-segments.md#trees-and-changes)
+in JSON, and each update as a difference. The tree and the difference may each
+take `Pages.max_tree` bytes, and no more than one message to a client may hold
+(`Config.server.pending_output`). The page's context may have one value for each 16 of these bytes, 8192 by
+default, counting lists and objects. The page's HTML may take four times
+`max_tree`, because rows repeat text that the tree holds once.
+A difference that would be longer than that is replaced by the whole tree when
+the tree fits. Above the limit:
+
+| When | Result |
+|---|---|
+| The HTTP request | `Pages.render` and `Pages.reply` return `LiveError.TooLarge(template, limit)` |
+| The join | Refused with `too_large` |
+| An update | The page keeps its state, and the browser keeps what it shows and gets one `too_large` event. The next update that fits brings it up to date |
+
+The limit applies to the whole page after each update, however small the
+difference is, so a page that is shown can also be loaded and joined again.
+
+**Bound any text that a visitor submits before you store it or show it to
+others.** Escaping makes text longer:
+
+| Character | Bytes in the tree |
+|---|---|
+| `&` | 5 |
+| `<`, `>` | 4 |
+| `"` and `'` in an attribute | 6 |
+| `"` in text, `\`, line break, tab | 2 |
+| Other control characters | up to 6 |
+
+One 64 KiB message can so take 384 KiB, three times the default limit, for
+everyone who sees it. A bound of a few thousand bytes for each text, and a
+bound on how many are shown, keeps every page small.
+
+## Memory
+
+A connection that needs more than `server.heap_limit` ends, with all its pages.
+Serving therefore fails with `InvalidConfig` unless the limit covers the worst
+case that `prepare` recorded:
+
+```text
+heap_limit >= 768 KiB + 4 * pending_output + (28 + 3 * max_pages) * max_tree
+```
+
+| Part | For |
+|---|---|
+| 768 KiB | The connection itself |
+| 4 × `pending_output` | Output waiting for a slow client |
+| 28 × `max_tree` | One render at its peak; a connection renders one page at a time |
+| 3 × `max_tree` for each page | What the browser shows, and the page's own state |
+
+The defaults need 6.8 MiB of the 8 MiB `heap_limit`. In measurements, four
+pages with the most values allowed took 5.2 MiB, and random large updates to
+four pages 5.9 MiB.
+
+**The last part allows each page `max_tree` bytes of its own**, for its fields
+and the context it builds. The framework cannot limit these. Raise `heap_limit`
+for pages that keep more, such as many rows of which they show a few.
+
+`heap_limit` is a ceiling, not a reservation. A connection with one small page
+takes about 600 KiB. If every one of the default 256 connections reached the
+ceiling at once, they would take 2 GiB. For a server with less memory, lower
+the limits together:
+
+```plenty fragment
+pages.max_tree = 32768
+pages.max_pages = 2
+settings.server.pending_output = 65536
+settings.server.heap_limit = 3145728
+```
+
+Keep `max_tree` at least 6 KiB below `pending_output`.
 
 ## Slow clients
 
@@ -202,8 +309,10 @@ trap ends the connection with all its pages; other connections continue.
 | Topic | 255 bytes |
 | Redirect path | 2048 bytes |
 | Subscriptions, broadcasts and messages waiting for the connection | 64 |
-| Rendered tree, or one difference | `config.server.pending_output` less 256 bytes; 64 KiB by default |
-| Rendered page, with its document | 1 MiB |
+| Rendered tree, or one difference | `Pages.max_tree`; 128 KiB by default |
+| Values in a page's context | `max_tree` / 16 |
+| HTML of a page | 4 × `max_tree` |
+| Pages on one connection | `Pages.max_pages`; 4 by default |
 
 Each open page also keeps a [snapshot](template-segments.md#storage-and-cost)
 of what the browser shows, usually a small fraction of the HTML. That section
@@ -213,7 +322,7 @@ explains why comparing digests is safe.
 
 | Type | Variants |
 |---|---|
-| `LiveError[E]` | `Page(E)`, `Template`, `Token`, `Socket`, `UnknownTemplate`, `Id`, `Document`, `Allocation` |
+| `LiveError[E]` | `Page(E)`, `Template`, `Token`, `Socket`, `UnknownTemplate`, `Unprepared`, `Id`, `Document`, `TooLarge(template, limit)`, `Allocation` |
 | `PagesError` | `InvalidName` (also for a name already added), `Secrets`, `Allocation` |
 | `ViewError` | `InvalidPath`, `InvalidTopic`, `Full`, `Allocation` |
 

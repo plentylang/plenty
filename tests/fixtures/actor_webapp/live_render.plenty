@@ -1,4 +1,6 @@
 # Live pages without a socket: the first render, its token, and refused input.
+import std.actor.http.server
+import std.actor.webapp
 import std.actor.webapp.live
 import std.actor.webapp.page
 import std.actor.webapp.token
@@ -40,7 +42,7 @@ pub class Note:
             view.redirect(&self.text[3:]).map_error(NoteError.View)?
         Ok(())
 
-    pub def event(self: &mut Note, name: &strview, value: &Json, view: &mut View[i64]) -> Result[(), NoteError]:
+    pub def event(self: &mut Note, name: str, value: &Json, view: &mut View[i64]) -> Result[(), NoteError]:
         Ok(())
 
     pub def message(self: &mut Note, message: i64, view: &mut View[i64]) -> Result[(), NoteError]:
@@ -50,16 +52,32 @@ pub class Note:
         Ok(())
 
     pub def template(self) -> bytes:
-        b"missing" if self.text == "missing" else b"note"
+        if self.text == "missing":
+            return b"missing"
+        if self.text.startswith("rich:"):
+            return b"rich"
+        b"wide" if self.text == "wide" else b"note"
 
     pub def context(self) -> Result[Json, NoteError]:
-        Ok(Json.Object([Member("text", Json.Text(self.text)), Member("connected", Json.Bool(self.connected)), Member("user", Json.Bool(self.user))].map_error(NoteError.Allocation)?))
+        Ok(Json.Object([Member("text", Json.Text(self.text)), Member("connected", Json.Bool(self.connected)), Member("user", Json.Bool(self.user)), Member("rows", Json.Array(rows(&self.text).map_error(NoteError.Allocation)?))].map_error(NoteError.Allocation)?))
+
+# One row for each "|" in the text, holding the text and nested rows.
+def rows(text: &str) -> Result[list[Json], AllocError]:
+    mut result = list[Json]()?
+    count = 1000 if *text == "wide" else text.as_bytes().count(124u8)
+    for index in range(count):
+        cells = [Json.Text(*text), Json.Int(index)]? if index % 2 == 0 else list[Json]()?
+        result.append(Json.Object([Member("name", Json.Text(*text)), Member("cells", Json.Array(cells))]?))?
+    Ok(result)
 
 type RenderError = LiveError[NoteError]
-type AppError = AllocError | IoError | PagesError | TemplateError | TestError | TokenError | PageError | RenderError
+type AppError = AllocError | IoError | PagesError | TemplateError | TestError | TokenError | PageError | RenderError | std.actor.http.server.ServerError
 
 # Every attribute the browser client reads.
 const markup: str = "<form data-live-change=\"edit\" data-live-submit=\"save\" data-live-debounce=\"100\" data-live-reset><input name=\"t\" value=\"{{ text }}\" data-live-key=\"key\" data-live-keys=\"Enter Escape\" data-live-hook=\"Hook\"><button data-live-click=\"go\" data-value-id=\"{{ text }}\">{{ connected }} {{ user }}</button><div data-live-ignore data-key=\"{{ text }}\"></div></form>"
+
+# Every construct with a value of its own in a rendered tree.
+const rich: str = "{% if connected %}on{% else %}<p>off {{ text }}</p>{% endif %}{% if user %}user{% endif %}{% include \"part\" %}{% for row in rows %}<li title=\"{{ row.name }}\">{% for cell in row.cells %}<b>{{ cell }}</b>{% else %}none {{ text }}{% endfor %}</li>{% else %}<p>empty</p>{% endfor %}"
 
 def blank() -> Note:
     Note("", True, True)
@@ -77,6 +95,20 @@ def attribute(html: &strview, name: &strview) -> Result[str, AppError]:
     rest = parts[1].split("\"")?
     Ok(rest[0])
 
+def too_large(result: Result[First, RenderError]) -> bool:
+    match result:
+        case Err(RenderError.TooLarge(_, _)):
+            True
+        case _:
+            False
+
+def unprepared(site: &mut Pages, now: &std.time.Timestamp) -> bool:
+    match site.render(blank(), Json.Text("a"), now):
+        case Err(RenderError.Unprepared):
+            True
+        case _:
+            False
+
 def refused(site: &mut Pages, text: str, now: &std.time.Timestamp) -> bool:
     shown(site, text, now).is_err()
 
@@ -86,16 +118,46 @@ def main() -> Result[(), AppError]:
     engine.add("note", markup)?
     mut site = std.actor.webapp.live.pages(std.actor.webapp.token.keys(secret)?)?
     site.add(b"note", engine.compile_html("note")?)?
+    engine.add("part", "<i>{{ text }}</i>")?
+    engine.add("rich", rich)?
+    engine.add("wide", &(("{% for row in rows %}" + "x".repeat(2000)?)? + "{% endfor %}")?)?
+    site.add(b"rich", engine.compile_html("rich")?)?
+    site.add(b"wide", engine.compile_html("wide")?)?
     for name in [b"note", b"", b"No", b"a-b", b"a.b"]?:
         std.test.check(site.add(name, engine.compile_html("note")?).is_err(), "template name")?
 
     now = std.time.wall_now()
+    # Pages whose limits a server was not told of render nothing.
+    mut settings = std.actor.webapp.config(std.actor.webapp.token.keys(secret)?, "socket")?
+    std.test.check(unprepared(&mut site, &now), "not prepared")?
+    site.prepare(&mut settings)?
+    mut other = site.copy()?
+    std.test.check(not unprepared(&mut other, &now), "a copy is prepared")?
+    other.max_pages = 5
+    std.test.check(unprepared(&mut other, &now), "more pages than prepared for")?
+    other.max_pages = 1
+    std.test.check(not unprepared(&mut other, &now), "fewer pages")?
+
     html = shown(&mut site, "<a> & \"b\"", &now)?
     std.test.check("value=\"<a> &amp; &quot;b&quot;\"" in html, html)?
     for name in ["change=\"edit\"", "submit=\"save\"", "debounce=\"100\"", "reset", "key=\"key\"", "keys=\"Enter Escape\"", "hook=\"Hook\"", "click=\"go\"", "ignore"]?:
         std.test.check(&f"data-live-{name}"? in html, name)?
     # mount saw no socket, although the blank page said otherwise.
     std.test.check(">false false<" in html, html)?
+
+    # The page is the template's own HTML, whatever its text.
+    for text in ["rich:", "rich:|", "rich:||<&\"'\\\n\t\u{1}\u{7f}é😀"]?:
+        page = Note(text, False, False)
+        expected = engine.compile_html("rich")?.render_html(&page.context().map_error(RenderError.Page)?)?
+        found = shown(&mut site, text, &now)?
+        std.test.check(&f">{expected}</div>"? in found, found)?
+
+    # Rows share static text: a small tree, but HTML of far more than four times
+    # max_tree.
+    std.test.check(too_large(site.render(blank(), Json.Text("wide"), &now)), "wide page")?
+    site.max_tree = 20
+    std.test.check(too_large(site.render(blank(), Json.Text("x"), &now)), "large tree")?
+    site.max_tree = 131072
 
     # The token holds the page's id and session.
     id = attribute(&html, "data-live")?
