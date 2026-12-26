@@ -168,6 +168,10 @@ pub class Shell:
         self._policy = allocated(std.bytes.from_bytes(policy.as_bytes()))?
         Ok(())
 
+    # An independent shell with the same settings, such as for another actor.
+    pub def copy(self) -> Result[Shell, AllocError]:
+        Ok(Shell(self._language.copy()?, self._links.copy()?, self._policy.copy()?))
+
     # The whole document. `title` is text; `body` is trusted HTML, such as
     # the output of std.template.
     pub def render(self, title: &strview, body: &strview, max_bytes: NonNegative[i64] = 1048576) -> Result[Bytes, PageError]:
@@ -213,9 +217,9 @@ class Asset:
     path: Bytes
     content: bytes
     caching: Caching
-    # The ETag, computed at the first request: a connection builds its own
-    # list and rarely serves all of it.
-    tag: Option[Bytes]
+    # The ETag, computed when the file is added: connections copy the list
+    # made at startup, so none of them has to hash a file.
+    tag: Bytes
 
 # Whether If-None-Match names `tag`, by weak comparison (RFC 9110 section
 # 13.1.2). `tag` contains no comma.
@@ -294,7 +298,16 @@ pub class Assets:
         if self.find(path) >= 0:
             return Err(PageError.DuplicateAsset)
         name = allocated(std.bytes.from_bytes(path.as_bytes()))?
-        allocated(self._entries.append(Asset(name, content, caching, Nothing)))
+        allocated(self._entries.append(Asset(name, content, caching, tag_of(content)?)))
+
+    # An independent list of the same files, such as for another actor. The
+    # files are neither copied nor hashed again.
+    pub def copy(self) -> Result[Assets, AllocError]:
+        mut entries = list[Asset].new()?
+        for index in range(len(self._entries)):
+            entry = &self._entries[index]
+            entries.append(Asset(entry.path.copy()?, entry.content, entry.caching, entry.tag.copy()?))?
+        Ok(Assets(entries))
 
     def find(self, path: &strview) -> i64:
         for index in range(len(self._entries)):
@@ -304,28 +317,22 @@ pub class Assets:
 
     # The reply when the path is an asset's: the file, 304, or 405.
     # Nothing leaves the request to the application's routes.
-    pub def answer(self: &mut Assets, head: &RequestHead, target: &RequestTarget) -> Result[Option[Reply], PageError]:
+    pub def answer(self, head: &RequestHead, target: &RequestTarget) -> Result[Option[Reply], PageError]:
         index = self.find(&target.path)
         if index < 0:
             return Ok(Nothing)
         if head.method != "GET" and head.method != "HEAD":
             return Ok(Some(replied(std.actor.webapp.reply.method_not_allowed("GET, HEAD"))?))
-        entry = &mut self._entries[index]
-        if entry.tag.is_none():
-            entry.tag = Some(tag_of(entry.content)?)
-        match &entry.tag:
-            case Some(tag):
-                Ok(Some(found(entry, tag, is_cached(head, tag))?))
-            case Nothing:
-                Ok(Nothing)
+        entry = &self._entries[index]
+        Ok(Some(found(entry, is_cached(head, &entry.tag))?))
 
-def found(entry: &Asset, tag: &Bytes, cached: bool) -> Result[Reply, PageError]:
+def found(entry: &Asset, cached: bool) -> Result[Reply, PageError]:
     mut out = if cached:
         replied(std.actor.webapp.reply.empty(304))?
     else:
         media = media_type(&finished(&entry.path)?)?
         replied(std.actor.webapp.reply.constant(200, &media, entry.content))?
-    replied(out.add("ETag", &finished(tag)?))?
+    replied(out.add("ETag", &finished(&entry.tag)?))?
     replied(out.add("Cache-Control", "public, max-age=31536000, immutable" if entry.caching == Caching.Immutable else "no-cache"))?
     replied(out.add("X-Content-Type-Options", "nosniff"))?
     Ok(out)
