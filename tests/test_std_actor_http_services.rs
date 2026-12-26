@@ -3,7 +3,8 @@
 mod support;
 
 use super::test_std_actor_http_server::{Server, WAIT, counter, response};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufReader, Write};
+use std::net::TcpStream;
 use std::process::Command;
 use std::time::Instant;
 
@@ -133,23 +134,40 @@ fn connections_wait_until_slow_services_have_started() {
     });
 }
 
-/// The handler asks a service for one more answer after the drain began.
-#[test]
-fn services_outlive_draining_connections() {
-    each_server(&[], |server, parallel| {
-        let mut client = server.connect();
-        write!(client.get_mut(), "GET /hold/0 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-        let mut line = String::new();
-        while !line.contains("data: held") {
-            line.clear();
-            assert_ne!(client.read_line(&mut line).unwrap(), 0);
+/// Sends a request whose handler asks service 0 for a count, and answers it
+/// with a further count that it asks for once the server drains.
+fn hold(server: &Server) -> (BufReader<TcpStream>, i64) {
+    let mut client = server.connect();
+    let before: i64 = text(server, "/add/0").parse().unwrap();
+    write!(client.get_mut(), "GET /hold/0 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let until = Instant::now() + WAIT;
+    let mut asked = 1;
+    loop {
+        let count: i64 = text(server, "/add/0").parse().unwrap();
+        if count == before + asked + 1 {
+            return (client, count);
         }
+        asked += 1;
+        assert!(Instant::now() < until, "the request was not received");
+    }
+}
+
+#[test]
+fn connections_finish_with_services_before_those_stop() {
+    each_server(&[], |server, parallel| {
+        let (mut client, count) = hold(&server);
+        let reading = std::thread::spawn(move || response(&mut client, false));
         let summary = server.finish();
-        let mut rest = String::new();
-        client.read_to_string(&mut rest).unwrap();
-        assert!(rest.contains("data: last 1"), "{rest:?}: {summary}");
-        if !parallel {
-            assert!(has(&summary, "stopping 0 at 1"), "{summary}");
+        let reply = reading.join().unwrap();
+        assert_eq!(reply.status, 200, "{summary}");
+        assert_eq!(reply.body, (count + 1).to_string().as_bytes());
+        if parallel {
+            assert!(has(&summary, "drained True"), "{summary}");
+        } else {
+            assert!(
+                has(&summary, &format!("stopping 0 at {}", count + 1)),
+                "{summary}"
+            );
         }
     });
 }
@@ -232,5 +250,48 @@ fn keep_alive_connections_use_one_service_in_turn() {
         }
         drop(clients);
         server.finish();
+    });
+}
+
+/// As `each_server`, serving a value with settings in place of functions.
+fn each_application(settings: &[(&str, &str)], check: impl Fn(Server)) {
+    const VALUE: &str = include_str!("fixtures/actor_http/services_application.plenty");
+    for driver in [SERIAL, PARALLEL] {
+        let driver = driver
+            .replace("serve_with_services", "serve_application")
+            .replace("counter, connect,", "settled(),");
+        check(Server::start(
+            &format!("{APP}\n{VALUE}\n{driver}"),
+            settings,
+        ));
+    }
+}
+
+#[test]
+fn an_application_value_settles_each_connection_service_and_restart() {
+    each_application(&[], |server| {
+        for _ in 0..3 {
+            assert_eq!(text(&server, "/greeting"), "hello");
+        }
+        // A service starts counting at the length of the greeting.
+        assert_eq!(text(&server, "/add/1"), "6");
+        assert_eq!(text(&server, "/add/1"), "7");
+        text(&server, "/trap/1");
+        let until = Instant::now() + WAIT;
+        while text(&server, "/add/1") != "6" {
+            assert!(Instant::now() < until, "service did not restart");
+        }
+        assert_eq!(text(&server, "/greeting"), "hello");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "heaps"), 0, "{summary}");
+    });
+}
+
+#[test]
+fn a_service_the_application_cannot_build_ends_serving() {
+    each_application(&[("refuse", "True")], |server| {
+        wait_until_refused(&server);
+        let summary = server.finish();
+        assert!(summary.contains("ServerError.ServiceStopped"), "{summary}");
     });
 }
