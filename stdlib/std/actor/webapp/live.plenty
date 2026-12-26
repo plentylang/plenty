@@ -443,7 +443,7 @@ pub class Pages:
                 before = std.template.snapshot().map_error(LiveError[E].Template)?
                 held = std.bytes.from_bytes(id).map_error(LiveError[E].Allocation)?
                 keys = self._keys.copy().map_error(LiveError[E].Allocation)?
-                Ok(Some(Live[P, M, E](page, held, self._names[index], keys, template, view, before, list[Owed]().map_error(LiveError[E].Allocation)?, False, False, False, self.max_events.get(), self.max_tree.get(), self.max_pages.get(), False, 0, std.time.monotonic_now())))
+                Ok(Some(Live[P, M, E](page, held, self._names[index], keys, template, view, before, list[Owed]().map_error(LiveError[E].Allocation)?, False, False, False, self.max_events.get(), self.max_tree.get(), self.max_pages.get(), False, False, 0, std.time.monotonic_now())))
 
     # Unique for each rendered page, so that a document can hold several, and
     # not guessable. Neither is needed for access, which the token decides.
@@ -514,6 +514,8 @@ pub class Live[P, M, E]:
     _max_pages: i64
     # The page did not fit when last rendered, and the browser knows it.
     _large: bool
+    # The operator has been told that the page does not fit.
+    _reported: bool
     # Events since `_window`, which restarts after a second.
     _events: i64
     _window: Instant
@@ -760,9 +762,13 @@ pub class Live[P, M, E]:
                 pass
         self.settled(result, b"", replying, socket)
 
-    # Tells the operator that the page does not fit. A template's name is the
-    # application's own text, not a visitor's.
-    def report(self, socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+    # Tells the operator once that the page does not fit, however often a
+    # visitor makes it so. A template's name is the application's own text, and
+    # at most 64 bytes, so the line has room for it.
+    def report(self: &mut Live[P, M, E], socket: &mut Socket[M]) -> Result[(), LiveError[E]]:
+        if self._reported:
+            return Ok(())
+        self._reported = True
         name = std.bytes.from_bytes(self._name).map_error(LiveError[E].Allocation)?.to_text_lossy().map_error(LiveError[E].Allocation)?
         socket.report(&f"live page {name} is over its limit of {self._most} bytes".map_error(LiveError[E].Allocation)?)
         Ok(())

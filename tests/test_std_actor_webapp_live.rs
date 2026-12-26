@@ -221,6 +221,22 @@ fn refused(reason: &str) -> (String, Value) {
     ("error".to_owned(), json!({ "reason": reason }))
 }
 
+/// The server's lines for the operator, once there are as many as `expected`.
+fn operator_reads(server: &Server, expected: &[&str]) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let errors = server.errors();
+        if errors.lines().count() >= expected.len() || Instant::now() > deadline {
+            let lines: Vec<&str> = errors.lines().collect();
+            assert_eq!(lines, expected);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+const OVER: &str = "webapp: live page board is over its limit of 131072 bytes";
+
 /// Stops the server, which must have freed every actor.
 fn ends_cleanly(server: Server, traps: u32) {
     let summary = server.finish();
@@ -609,6 +625,11 @@ fn an_update_that_is_too_large_leaves_the_last_page_until_one_fits() {
     let nothing = json!({"diff": {"p": {}}});
     assert_eq!(socket.write(&page, "set", "b"), ("ok".to_owned(), nothing));
     socket.click(&page, "nothing", json!({}));
+    // Once for the page, though it stopped fitting twice.
+    let mut other = Socket::open(&server, "");
+    let grown = self::page(&server, "/?grown", "");
+    assert_eq!(other.join(&grown.topic, &grown.token), refused("too_large"));
+    operator_reads(&server, &[OVER, OVER]);
     ends_cleanly(server, 0);
 }
 
@@ -653,6 +674,8 @@ fn a_page_too_large_to_join_is_refused_as_such() {
     let page = page(&server, "/?grown", "");
     let mut socket = Socket::open(&server, "");
     assert_eq!(socket.join(&page.topic, &page.token), refused("too_large"));
+    let handler = "webapp: a request handler returned an error";
+    operator_reads(&server, &[handler, OVER]);
     ends_cleanly(server, 0);
 }
 
@@ -689,6 +712,18 @@ fn a_page_is_told_that_its_message_was_dropped() {
     let change = json!({"diff": {"p": {"0": "1000"}}});
     assert_eq!(socket.push(&page, "diff"), change);
     socket.click(&page, "nothing", json!({}));
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_page_with_the_longest_name_is_reported_in_full() {
+    let name = "n".repeat(64);
+    let source = SITE.replace("b\"board\"", &format!("b\"{name}\""));
+    let server = Server::start_program(&source);
+    let page = page(&server, "/?grown", "");
+    let mut socket = Socket::open(&server, "");
+    assert_eq!(socket.join(&page.topic, &page.token), refused("too_large"));
+    operator_reads(&server, &[&OVER.replace("board", &name)]);
     ends_cleanly(server, 0);
 }
 

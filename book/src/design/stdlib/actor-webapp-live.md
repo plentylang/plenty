@@ -232,6 +232,10 @@ the tree fits. Above the limit:
 | The join | Refused with `too_large` |
 | An update | The page keeps its state, and the browser keeps what it shows and gets one `too_large` event. The next update that fits brings it up to date |
 
+Each also writes a line to standard error for the operator, unless
+`Config.warnings` is off. For a join or an update it names the template and the
+limit, once for each page.
+
 The limit applies to the whole page after each update, however small the
 difference is, so a page that is shown can also be loaded and joined again.
 
