@@ -1,0 +1,304 @@
+# Phoenix channels on std.actor.http.server. A channel is state inside its
+# connection's actor: one connection holds every topic its client joined.
+# Callbacks queue frames and publications in the Socket; the connection
+# hands them to the server and to std.actor.pubsub when the callback returns.
+# The protocol and its behaviour follow Phoenix (MIT); see
+# book/src/design/stdlib/actor-webapp.md.
+import std.actor.webapp.wire
+import std.bytes
+import std.json
+from std.actor.webapp.wire import Frame, Payload, WireError
+from std.bytes import Bytes
+from std.json import Json, JsonError
+
+pub enum SocketError:
+    # No room now. Nothing was queued; Event.Writable follows. Returned when
+    # the client reads too slowly, and when too many publications wait.
+    Full
+    # The frame can never fit the output queue.
+    TooLarge
+    # No client message waits for a reply: it had no ref, or was answered.
+    NoRequest
+    # Config.max_subscriptions topics are in use on this connection.
+    TooManySubscriptions
+    # A name over 255 bytes, or JSON that cannot be encoded.
+    Wire(WireError)
+
+# What travels between connections. An application publishes `Message`; a
+# `Frame`, made by `frame`, goes to clients without waking a channel.
+pub enum Post[P]:
+    Frame(bool, Bytes)
+    Message(P)
+
+pub enum Join:
+    Accept
+    # Accept, with this response.
+    Reply(Json)
+    # As Reply. The caller guarantees that the bytes are one JSON value.
+    Encoded(Bytes)
+    # Refuse, with this response, usually {"reason": text}.
+    Refuse(Json)
+
+pub enum Event[P]:
+    # An event the client pushed.
+    Incoming(str, Payload)
+    # A message published to a topic this channel is subscribed to.
+    Message(P)
+    # The output queue has room again after SocketError.Full.
+    Writable
+    # Broadcasts or messages were lost. Only after Socket.handle_missed;
+    # otherwise the channel ends with phx_error and the client joins again.
+    Missed
+    # The client left, joined again or disconnected. The last event; frames
+    # still reach a client that left.
+    Closing
+
+pub protocol Channel[P, E]:
+    # Decides whether the client may use the topic. Frames pushed here follow
+    # the reply, and are dropped when the join is refused.
+    def join(self: &mut Channel[P, E], payload: &Payload, socket: &mut Socket[P]) -> Result[Join, E]:
+        pass
+    # An error ends this channel only.
+    def receive(self: &mut Channel[P, E], event: Event[P], socket: &mut Socket[P]) -> Result[(), E]:
+        pass
+
+class Subscription:
+    topic: Bytes
+    # The joined channel, by its number on this connection.
+    channel: i64
+
+# Work for pubsub, done after the callback.
+enum Task[P]:
+    Subscribe(Bytes)
+    Unsubscribe(Bytes)
+    # The flag leaves this connection out.
+    Publish(Bytes, Post[P], bool)
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, SocketError]:
+    result.map_error(def(cause: AllocError) -> SocketError: SocketError.Wire(WireError.Allocation(cause)))
+
+def framed[T](result: Result[T, WireError]) -> Result[T, SocketError]:
+    match result:
+        case Err(WireError.TooLarge):
+            Err(SocketError.TooLarge)
+        case _ as other:
+            other.map_error(SocketError.Wire)
+
+def json_failed(cause: JsonError) -> SocketError:
+    SocketError.Wire(WireError.Json(cause))
+
+def text_of(source: &Bytes) -> Result[str, SocketError]:
+    source.to_text().map_error(def(_: std.bytes.BytesError) -> SocketError: SocketError.Wire(WireError.InvalidText))
+
+def same(left: &[u8], right: &[u8]) -> bool:
+    len(left) == len(right) and std.bytes.starts_with(left, right)
+
+# A connection's side of its channels. Callbacks receive it with their own
+# topic selected.
+pub class Socket[P]:
+    _identity: Option[Bytes]
+    _bounds: std.actor.webapp.wire.Limits
+    _max_subscriptions: i64
+    _max_tasks: i64
+    # Output queue bytes left to this callback, and the most one frame can use.
+    _room: i64
+    _most: i64
+    _frames: list[Frame]
+    _tasks: list[Task[P]]
+    _subscriptions: list[Subscription]
+    # The channel being called.
+    _channel: i64
+    _topic: Bytes
+    _join_ref: Bytes
+    _ref: Option[Bytes]
+    _missed: bool
+    _refused: bool
+
+    # The verified contents of the token the client connected with. Nothing
+    # when anonymous clients may connect and this one is.
+    pub def identity(self) -> Option[&Bytes]:
+        match &self._identity:
+            case Some(claims):
+                Some(claims)
+            case Nothing:
+                Nothing
+
+    pub def topic(self) -> Result[str, SocketError]:
+        text_of(&self._topic)
+
+    # Sends an event to this client.
+    pub def push(self: &mut Socket[P], event: str, payload: &Json) -> Result[(), SocketError]:
+        data = std.json.encode(payload, &self.json_limits()).map_error(json_failed)?
+        self.push_encoded(event, &data)
+
+    # `push` of bytes that are already JSON. The caller guarantees that they
+    # are one valid JSON value: they enter the frame unread.
+    pub def push_encoded(self: &mut Socket[P], event: str, payload: &[u8]) -> Result[(), SocketError]:
+        joined = text_of(&self._join_ref)?
+        topic = text_of(&self._topic)?
+        self.queue(framed(std.actor.webapp.wire.push_encoded(&joined, &topic, &event, payload, &self._bounds))?)
+
+    pub def push_binary(self: &mut Socket[P], event: str, payload: &[u8]) -> Result[(), SocketError]:
+        joined = text_of(&self._join_ref)?
+        topic = text_of(&self._topic)?
+        data = Payload.Binary(allocated(std.bytes.from_bytes(payload))?)
+        self.queue(framed(std.actor.webapp.wire.push(&joined, &topic, &event, &data, &self._bounds))?)
+
+    # Answers the Incoming event being handled with status "ok".
+    pub def reply(self: &mut Socket[P], response: &Json) -> Result[(), SocketError]:
+        data = std.json.encode(response, &self.json_limits()).map_error(json_failed)?
+        self.answer("ok", &data)
+
+    # Answers it with status "error".
+    pub def reply_error(self: &mut Socket[P], response: &Json) -> Result[(), SocketError]:
+        data = std.json.encode(response, &self.json_limits()).map_error(json_failed)?
+        self.answer("error", &data)
+
+    # `reply` of bytes that are already JSON, as for `push_encoded`.
+    pub def reply_encoded(self: &mut Socket[P], response: &[u8]) -> Result[(), SocketError]:
+        self.answer("ok", response)
+
+    pub def reply_binary(self: &mut Socket[P], response: &[u8]) -> Result[(), SocketError]:
+        if self._ref.is_none():
+            return Err(SocketError.NoRequest)
+        data = Payload.Binary(allocated(std.bytes.from_bytes(response))?)
+        joined = text_of(&self._join_ref)?
+        asked = self.request()?
+        topic = text_of(&self._topic)?
+        self.queue(framed(std.actor.webapp.wire.reply(Some(joined), Some(asked), &topic, "ok", &data, &self._bounds))?)?
+        self._ref = Nothing
+        Ok(())
+
+    # Sends an event to every client on this topic, this one included.
+    pub def broadcast(self: &mut Socket[P], event: str, payload: &Json) -> Result[(), SocketError]:
+        data = std.json.encode(payload, &self.json_limits()).map_error(json_failed)?
+        self.broadcast_encoded(event, &data)
+
+    # `broadcast` to every client but this one.
+    pub def broadcast_others(self: &mut Socket[P], event: str, payload: &Json) -> Result[(), SocketError]:
+        data = std.json.encode(payload, &self.json_limits()).map_error(json_failed)?
+        self.broadcast_encoded(event, &data, others=True)
+
+    # `broadcast` of bytes that are already JSON, as for `push_encoded`.
+    # `others` leaves out this client.
+    pub def broadcast_encoded(self: &mut Socket[P], event: str, payload: &[u8], others: bool = False) -> Result[(), SocketError]:
+        topic = text_of(&self._topic)?
+        frame = framed(std.actor.webapp.wire.broadcast_encoded(&topic, &event, payload, &self._bounds))?
+        name = allocated(std.bytes.from_bytes(&self._topic))?
+        self.add_task(Task[P].Publish(name, Post[P].Frame(frame.binary, frame.data), others))
+
+    # Publishes to any topic, for every channel subscribed to it. `others`
+    # leaves out this connection.
+    pub def publish(self: &mut Socket[P], topic: &strview, post: Post[P], others: bool = False) -> Result[(), SocketError]:
+        name = allocated(std.bytes.from_text(topic))?
+        self.add_task(Task[P].Publish(name, post, others))
+
+    # Receives Event.Message for another topic too. Its frames are ignored:
+    # clients get those only for topics they joined. A repeated call does
+    # nothing. A channel's own topic needs no call.
+    pub def subscribe(self: &mut Socket[P], topic: &strview) -> Result[(), SocketError]:
+        self.enter(topic.as_bytes(), self._max_tasks)
+
+    pub def unsubscribe(self: &mut Socket[P], topic: &strview) -> Result[(), SocketError]:
+        if len(self._tasks) >= self._max_tasks:
+            return self.refuse()
+        self.exit(topic.as_bytes())
+
+    # Deliver Event.Missed instead of ending this channel.
+    pub def handle_missed(self: &mut Socket[P]) -> ():
+        self._missed = True
+
+    def json_limits(self) -> std.json.Limits:
+        mut bounds = std.json.limits()
+        bounds.max_output = self._bounds.max_message
+        bounds
+
+    def request(self) -> Result[str, SocketError]:
+        match &self._ref:
+            case Some(ref):
+                text_of(ref)
+            case Nothing:
+                Err(SocketError.NoRequest)
+
+    def answer(self: &mut Socket[P], status: str, response: &[u8]) -> Result[(), SocketError]:
+        asked = self.request()?
+        joined = text_of(&self._join_ref)?
+        topic = text_of(&self._topic)?
+        self.queue(framed(std.actor.webapp.wire.reply_encoded(Some(joined), Some(asked), &topic, &status, response, &self._bounds))?)?
+        self._ref = Nothing
+        Ok(())
+
+    def refuse(self: &mut Socket[P]) -> Result[(), SocketError]:
+        self._refused = True
+        Err(SocketError.Full)
+
+    def queue(self: &mut Socket[P], frame: Frame) -> Result[(), SocketError]:
+        cost = frame_cost(frame.data.len())
+        if cost > self._most:
+            return Err(SocketError.TooLarge)
+        if cost > self._room:
+            return self.refuse()
+        allocated(self._frames.append(frame))?
+        # cost <= room.
+        unchecked:
+            self._room -= cost
+        Ok(())
+
+    def add_task(self: &mut Socket[P], task: Task[P]) -> Result[(), SocketError]:
+        if len(self._tasks) >= self._max_tasks:
+            return self.refuse()
+        allocated(self._tasks.append(task))
+
+    def enter(self: &mut Socket[P], topic: &[u8], most: i64) -> Result[(), SocketError]:
+        mut shared = False
+        for entry in &self._subscriptions:
+            if same(&entry.topic, topic):
+                shared = True
+                if entry.channel == self._channel:
+                    return Ok(())
+        if len(self._subscriptions) >= self._max_subscriptions:
+            return Err(SocketError.TooManySubscriptions)
+        if not shared:
+            if len(self._tasks) >= most:
+                return self.refuse()
+            allocated(self._subscriptions.reserve(1))?
+            allocated(self._tasks.append(Task[P].Subscribe(allocated(std.bytes.from_bytes(topic))?)))?
+        allocated(self._subscriptions.append(Subscription(allocated(std.bytes.from_bytes(topic))?, self._channel)))
+
+    # Ends this channel's subscription to `topic`.
+    def exit(self: &mut Socket[P], topic: &[u8]) -> Result[(), SocketError]:
+        mut found: Option[i64] = Nothing
+        mut users = 0
+        for index, entry in enumerate(&self._subscriptions):
+            if same(&entry.topic, topic):
+                # At most max_subscriptions.
+                unchecked:
+                    users += 1
+                if entry.channel == self._channel:
+                    found = Some(index)
+        match found:
+            case Some(index):
+                if users == 1:
+                    allocated(self._tasks.append(Task[P].Unsubscribe(allocated(std.bytes.from_bytes(topic))?)))?
+                drop(self._subscriptions.swap_remove(index))
+            case Nothing:
+                pass
+        Ok(())
+
+# WebSocket headers take up to 10 bytes for each frame of 65536.
+def frame_cost(size: i64) -> i64:
+    # Frames are bounded far below i64.MAX.
+    unchecked:
+        size + 10 * (size // 65536 + 1)
+
+# A broadcast for Socket.publish or for a service: clients that joined
+# `topic` receive the event.
+pub def frame[P](topic: &str, event: &str, payload: &Payload) -> Result[Post[P], WireError]:
+    made = std.actor.webapp.wire.broadcast(topic, event, payload, &std.actor.webapp.wire.limits())?
+    Ok(Post[P].Frame(made.binary, made.data))
+
+# `frame` of bytes that are already JSON. The caller guarantees that they are
+# one valid JSON value.
+pub def frame_encoded[P](topic: &str, event: &str, payload: &[u8]) -> Result[Post[P], WireError]:
+    made = std.actor.webapp.wire.broadcast_encoded(topic, event, payload, &std.actor.webapp.wire.limits())?
+    Ok(Post[P].Frame(made.binary, made.data))

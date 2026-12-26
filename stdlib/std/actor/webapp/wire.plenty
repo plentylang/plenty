@@ -320,3 +320,9 @@ def binary_frame(output: Bytes, data: &Bytes, bounds: &Limits) -> Result[Frame, 
             return Err(WireError.TooLarge)
     put(&mut done, data)?
     Ok(Frame(True, done))
+
+# phx_close or phx_error for one join, whose ref Phoenix repeats as the
+# message's own.
+pub def ending(join_ref: &str, topic: &str, event: &str, payload: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    mut output = text_head(Some(*join_ref), Some(*join_ref), topic, event, bounds)?
+    encoded_frame(&mut output, b",", payload, b"]", bounds)
