@@ -61,7 +61,7 @@ Partly implemented and unimplemented proposals stay here while work continues.
 | Columnar record storage | [Columnar lists](columnar-list.md) | [Ownership and API](columnar-list/contract.md), [chunks and deletion](columnar-list/chunks.md), [layout evidence](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/evidence.md), [Plenty implementation spike](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/implementation-spike.md) |
 | Analytical dataframes | [Polars embedding](https://github.com/plentylang/completed-proposals/blob/main/polars-dataframes.md) | [Native interface and measured costs](https://github.com/plentylang/completed-proposals/blob/main/polars-dataframes/evidence.md) |
 | Plotting and data visualisation | [`std.plot`](std-plot.md) | [Examples beside ggplot2 and plotnine](std-plot/examples.md) |
-| Scientific numerics: optimization, integration, ODEs, special functions | [Numerics core](numerics.md) | [API sketch](numerics/api.md), [crate evaluation](numerics/crates.md), [`std.linalg`](../design/stdlib/linalg.md), [`std.stat`](../design/stdlib/stat.md) |
+| Scientific numerics: optimization, integration, ODEs, special functions | [Numerics core](https://github.com/plentylang/completed-proposals/blob/main/numerics.md), [Numerics extensions](numerics-extensions.md) | [API sketch](https://github.com/plentylang/completed-proposals/blob/main/numerics/api.md), [crate evaluation](https://github.com/plentylang/completed-proposals/blob/main/numerics/crates.md), [`std.numeric`](../design/stdlib/numeric.md), [`std.linalg`](../design/stdlib/linalg.md), [`std.stat`](../design/stdlib/stat.md) |
 | Physical units and dimensional analysis | [Units of measure](https://github.com/plentylang/completed-proposals/blob/main/units-of-measure.md) | [precedents](https://github.com/plentylang/completed-proposals/blob/main/units-of-measure/precedents.md), [spike evidence](https://github.com/plentylang/completed-proposals/blob/main/units-of-measure/evidence.md), [domain types](https://github.com/plentylang/completed-proposals/blob/main/domain-types.md), [value generics](https://github.com/plentylang/completed-proposals/blob/main/value-generics.md) |
 
 Companion examples and evidence do not imply additional implementation commitments.
@@ -72,12 +72,6 @@ See [Completed proposals](https://github.com/plentylang/completed-proposals/blob
 reference pages, concluded investigations, and rejected designs. Further
 extensions remain tracked in the [backlog](../backlog.md); a rejected proposal
 does not imply an implementation commitment.
-
-Locally implemented proposals awaiting archive publication:
-
-| Proposal | Reference | Remaining |
-| --- | --- | --- |
-| [Numerics core](numerics.md) — milestones 1–3 (`std.numeric` and submodules, `std.stat` distributions, `std.linalg` additions) | [`std.numeric`](../design/stdlib/numeric.md), [`std.stat`](../design/stdlib/stat.md), [`std.linalg`](../design/stdlib/linalg.md) | B38 (future **Later** candidates only) |
 
 ## Partly implemented
 
@@ -117,6 +111,7 @@ Locally implemented proposals awaiting archive publication:
 | [GCC backend (`plenty_codegen_gcc`)](codegen-gcc.md) | B20 |
 | [Go-style scoped tasks](stackful-tasks.md), with [runtime choices](stackful-tasks/runtime.md) and [native spike evidence](stackful-tasks/evidence.md) — exploratory fixed-stack alternative; no lightweight scheduler adopted | B22 investigation; implementation uncommitted |
 | [Value-dependent types for check elimination](value-dependent-types.md) — `Index[v]` tied to an immutable view binding, after constant `Bounded` facts and a measurement gate; solver refinements and full dependent types rejected | B83 |
+| [Numerics extensions](numerics-extensions.md) — post-core ODE events/BVP/multidimensional quadrature, constrained/global optimization, 2-D interpolation/FFT, Bessel/elliptic functions, matrix functions, hypothesis tests, signal processing and spatial search | B38 |
 
 ## Design assessments with remaining implementation
 
