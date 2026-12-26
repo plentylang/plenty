@@ -40,7 +40,7 @@ completed. Feed the rest again until the step is `More`.
 `out` holds a partial message between calls, so leave it alone until the
 message completes. After an error it keeps only what it held before the
 message, the session has failed, and `close_code(&error)` is the code to
-report to the peer, or 0 when there is none.
+report to the peer, or `Nothing`.
 
 To avoid a copy, read up to `wanted()` payload bytes directly into `out` and
 call `received(&mut out, count)` instead of `feed`.
@@ -84,7 +84,7 @@ UTF-8, or enforce the order of frames sent; that is the caller's part.
 
 | Function | Result |
 |---|---|
-| `refusal(&head)` | Why a request is not a handshake: the status to refuse it with, or 0 |
+| `refusal(&head)` | Why a request is not a handshake: the status to refuse it with, or `Nothing` |
 | `refusal_head(status)` | The response head for that refusal |
 | `choose(&head, &config)` | The subprotocol to agree on, if any |
 | `accept_head(&head, &subprotocol)` | The `101` head that accepts the request |

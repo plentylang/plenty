@@ -178,6 +178,9 @@ fn websocket_refusals_leave_plain_http_answers() {
         assert_eq!(reply.status, status, "{request}");
         if status == 426 {
             assert_eq!(reply.header("sec-websocket-version"), Some("13"));
+            // RFC 9110 section 7.8: Upgrade is also named by Connection.
+            assert_eq!(reply.header("upgrade"), Some("websocket"));
+            assert_eq!(reply.header("connection"), Some("Upgrade"));
         }
     }
     let summary = server.finish();
@@ -331,10 +334,9 @@ fn event_streams_format_events_and_report_lost_clients() {
     let mut head = [0; 12];
     client.read_exact(&mut head).unwrap();
     assert_eq!(&head, b"HTTP/1.1 200");
-    drop(client);
-
-    // The disconnect is recorded before the server drains.
-    std::thread::sleep(Duration::from_millis(200));
+    // The server closes only after the handler has heard of the disconnect.
+    client.get_ref().shutdown(Shutdown::Write).unwrap();
+    client.read_to_end(&mut Vec::new()).unwrap();
     let summary = server.finish();
     assert_eq!(
         record(&summary),
@@ -345,11 +347,120 @@ fn event_streams_format_events_and_report_lost_clients() {
             "Result[(), std.actor.http.server.ServerError].Err(std.actor.http.server.ServerError.WebSocket(std.http.websocket.session.SessionError.Closed))",
             "last 41",
             "streaming False",
-            "disconnected True",
+            "disconnected False",
         ],
         "{summary}"
     );
     assert_eq!(counter(&summary, "requests"), 3, "{summary}");
+}
+
+const LOST_CLIENTS: &str = r#"import socket, ssl, struct, sys, time
+port, ca, secure = int(sys.argv[1]), sys.argv[2], sys.argv[3] == 'True'
+def masked(op, data=b''):
+    size = bytes([0x80 | len(data)]) if len(data) < 126 else b'\xfe' + struct.pack('>H', len(data))
+    return bytes([0x80 | op]) + size + bytes(4) + data
+def connect(path):
+    raw = socket.socket()
+    raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    raw.settimeout(8)
+    raw.connect(('127.0.0.1', port))
+    s = raw
+    if secure:
+        s = ssl.create_default_context(cafile=ca).wrap_socket(raw, server_hostname='localhost')
+    s.sendall((f'GET {path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+               'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
+    head = b''
+    while not head.endswith(b'\r\n\r\n'):
+        head += s.recv(1)
+    return s
+def reset(s):
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+    s.close()
+def end_tcp(s):
+    # Under TLS this omits close_notify.
+    socket.socket.shutdown(s, socket.SHUT_WR)
+    try:
+        while s.recv(4096):
+            pass
+    except OSError:
+        pass
+    s.close()
+def settle():
+    # Replies on another connection follow the events that came before.
+    s = connect('/hello')
+    for _ in range(5):
+        s.sendall(masked(9, b'?'))
+        s.recv(100)
+    s.sendall(masked(1, b'note settled') + masked(8, struct.pack('>H', 1000)))
+    end_tcp(s)
+# The handler holds the worker, the client resets, and then the handler sends.
+s = connect('/ws')
+s.sendall(masked(1, b'stall'))
+time.sleep(0.1)
+reset(s)
+# Other connections run while that handler does, so wait it out.
+time.sleep(0.5)
+# Everything sent before the end arrives, and the client's own close code.
+s = connect('/ws')
+s.sendall(b''.join(masked(1, b'note %d' % i) for i in range(60)) + masked(8, struct.pack('>H', 3001)))
+end_tcp(s)
+settle()
+# A client that never reads and then resets, with output waiting for it.
+s = connect('/ws')
+s.settimeout(0.5)
+try:
+    while True:
+        s.sendall(masked(1, b'y' * 900))
+except OSError:
+    pass
+reset(s)
+settle()
+"#;
+
+/// However a client goes away, its handler gets what arrived and then one
+/// final event, and the actor has not failed.
+fn lost_clients(secure: &str) {
+    let server = Server::start(SOCKETS, &[("secure", secure), ("timeout_ms", "30000u32")]);
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            LOST_CLIENTS,
+            &server.port.to_string(),
+            &format!("{}/ca.pem", support::tls_fixtures()),
+            secure,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        server.errors()
+    );
+    let summary = server.finish();
+    let record = record(&summary);
+    let count = |text| record.iter().filter(|line| **line == text).count();
+    assert_eq!(count("upgraded True"), 3, "{summary}");
+    assert_eq!(count("closed 1006 b\"\" False"), 2, "{summary}");
+    let mut messages: Vec<_> = (0..60).map(|index| format!("note {index}")).collect();
+    messages.push("closed 3001 b\"\" False".into());
+    let received: Vec<_> = record
+        .iter()
+        .filter(|line| line.starts_with("closed 3001") || line.starts_with("note "))
+        .filter(|line| **line != "note settled")
+        .collect();
+    assert_eq!(received, messages.iter().collect::<Vec<_>>(), "{summary}");
+    assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+}
+
+#[test]
+fn lost_clients_end_with_one_event_after_their_messages() {
+    lost_clients("False");
+}
+
+#[test]
+fn lost_tls_clients_end_with_one_event_after_their_messages() {
+    lost_clients("True");
 }
 
 /// Streams outlive the response deadline. Heartbeats keep them open and find

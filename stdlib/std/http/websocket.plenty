@@ -5,8 +5,9 @@
 # fragmented messages are reassembled into the caller's buffer, and pings
 # are answered while receiving. No extensions, such as compression, are
 # negotiated. The protocol's rules are in std.http.websocket.session; this
-# module adds the transport, deadlines and cancellation. `wss` clients are in std.http.wss, so this module does not
-# import std.tls. See book/src/design/stdlib/websocket.md.
+# module adds the transport, deadlines and cancellation. `wss` clients are in
+# std.http.wss, so this module does not import std.tls. See
+# book/src/design/stdlib/websocket.md.
 import std.bytes
 import std.encoding
 import std.http
@@ -390,9 +391,12 @@ pub class WebSocket[T]:
                 SessionError.InvalidText
             case _:
                 SessionError.Closed
-        code = std.http.websocket.session.close_code(&fault)
-        if code != 0 and not self._session.has_sent_close():
-            drop(self.send_close(code, "".as_bytes(), deadline, cancel))
+        match std.http.websocket.session.close_code(&fault):
+            case Some(code):
+                if not self._session.has_sent_close():
+                    drop(self.send_close(code, "".as_bytes(), deadline, cancel))
+            case Nothing:
+                pass
         self._failed = True
         self._session.fail()
         self.shut()
@@ -571,10 +575,12 @@ def refuse[T: Transport](exchange: &mut Exchange[T], status: i64) -> Result[(), 
 # keeps the server's tokens: shutdown ends a wait for the next message
 # with Stopping, and the drain deadline cancels every other wait.
 pub def accept[T: Transport](exchange: &mut Exchange[T], config: &Config) -> Result[WebSocket[T], WebSocketError]:
-    status = ruled(std.http.websocket.session.refusal(&exchange.request))?
-    if status != 0:
-        refuse(exchange, status)?
-        return Err(WebSocketError.Refused(status))
+    match ruled(std.http.websocket.session.refusal(&exchange.request))?:
+        case Some(status):
+            refuse(exchange, status)?
+            return Err(WebSocketError.Refused(status))
+        case Nothing:
+            pass
     chosen = ruled(std.http.websocket.session.choose(&exchange.request, config))?
     head = ruled(std.http.websocket.session.accept_head(&exchange.request, &chosen))?
     stream, input = http_of(exchange.switch_protocols(head))?

@@ -56,8 +56,8 @@ arrive as `Event.WebSocket(message, bytes)`:
 The server joins fragments, answers pings and discards pongs. A `Close`
 carries the client's code, 1005 when it gave none, or 1006 when the
 connection was lost. It is the connection's last event and arrives once,
-whichever side closed first. It does not arrive when the handler fails or
-traps, or when shutdown is forced.
+after the messages already received, whichever side closed first. It does not
+arrive when the handler fails or traps, or when shutdown is forced.
 
 The server closes the WebSocket itself in these cases:
 
@@ -129,14 +129,16 @@ ends one whose output is stalled.
 seconds by default, and zero disables it. Set it on the configuration after
 calling `config()`. A silent WebSocket is sent a ping, and is lost with code
 1006 if nothing arrives in the next interval. An event stream is sent an
-empty comment, so a lost client shows up as a failed write.
+empty comment, so a lost client shows up as a failed write. No probe is sent
+while output is waiting; `write_timeout` covers that case.
 
 When the server drains, the handler receives `Event.Stopping` and may send a
 last message or event. The server then closes the WebSocket with 1001 or
 finishes the stream.
 
 `Report.requests` counts a WebSocket when it is accepted and an event stream
-when it ends.
+when it ends. An event stream ended by a handler error counts as a failed
+actor instead.
 
 ## Limits
 

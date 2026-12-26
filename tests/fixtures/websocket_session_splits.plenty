@@ -48,7 +48,7 @@ def transcript(wire: &[u8], first: i64, size: i64) -> Result[str, CheckError]:
             case Err(error):
                 std.test.check(out.to_text()? == "keep", "an error keeps only the earlier bytes")?
                 std.test.check(session.is_done(), "an error ends the session")?
-                code = std.http.websocket.session.close_code(&error)
+                code = std.http.websocket.session.close_code(&error).unwrap_or(0)
                 match error:
                     case SessionError.InvalidText:
                         note(&mut seen, f"InvalidText {code}"?)?

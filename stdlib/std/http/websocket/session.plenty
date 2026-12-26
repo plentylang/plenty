@@ -121,17 +121,17 @@ def http_of[T](result: Result[T, HttpError]) -> Result[T, SessionError]:
 pub def is_valid_code(code: i64) -> bool:
     (code >= 1000 and code <= 1003) or (code >= 1007 and code <= 1014) or (code >= 3000 and code <= 4999)
 
-# The close code that reports `error` to the peer, or 0 when none does.
-pub def close_code(error: &SessionError) -> i64:
+# The close code that reports `error` to the peer, when one does.
+pub def close_code(error: &SessionError) -> Option[i64]:
     match error:
         case SessionError.Protocol:
-            1002
+            Some(1002)
         case SessionError.TooLarge:
-            1009
+            Some(1009)
         case SessionError.InvalidText:
-            1007
+            Some(1007)
         case _:
-            0
+            Nothing
 
 # Whether bytes[start:stop], at most three bytes that are not UTF-8, could
 # begin a character that later bytes complete.
@@ -609,44 +609,45 @@ pub def accept_key(key: &strview) -> Result[str, SessionError]:
     encoded(std.encoding.base64_text(&hash))
 
 # Why `head` is not an acceptable handshake: the status to refuse it with,
-# or 0 when it is one.
-pub def refusal(head: &RequestHead) -> Result[i64, SessionError]:
+# or Nothing when it is one.
+pub def refusal(head: &RequestHead) -> Result[Option[i64], SessionError]:
     if head.method != "GET" or head.minor != 1:
-        return Ok(400)
+        return Ok(Some(400))
     match http_of(std.http.request_framing(head))?:
         case std.http.Framing.Empty:
             pass
         case _:
-            return Ok(400)
+            return Ok(Some(400))
     if not has_token(&head.headers, "upgrade", "websocket", folded=True)?:
-        return Ok(426)
+        return Ok(Some(426))
     if not has_token(&head.headers, "connection", "upgrade", folded=True)?:
-        return Ok(400)
+        return Ok(Some(400))
     match only(&head.headers, "sec-websocket-version"):
         case Some(version):
             if version != "13":
-                return Ok(426)
+                return Ok(Some(426))
         case Nothing:
-            return Ok(426)
+            return Ok(Some(426))
     match only(&head.headers, "sec-websocket-key"):
         case Some(key):
             match std.encoding.base64_from_text(&key):
                 case Ok(nonce):
                     if nonce.len() != 16:
-                        return Ok(400)
+                        return Ok(Some(400))
                 case Err(EncodingError.Allocation(cause)):
                     return Err(SessionError.Allocation(cause))
                 case Err(_):
-                    return Ok(400)
+                    return Ok(Some(400))
         case Nothing:
-            return Ok(400)
-    Ok(0)
+            return Ok(Some(400))
+    Ok(Nothing)
 
 # The head that refuses a handshake with a status from `refusal`.
 pub def refusal_head(status: i64) -> Result[ResponseHead, SessionError]:
     phrase = "Upgrade Required" if status == 426 else "Bad Request"
     mut head = http_of(std.http.response(status, phrase))?
     if status == 426:
+        http_of(head.add("Connection", "Upgrade"))?
         http_of(head.add("Upgrade", "websocket"))?
         http_of(head.add("Sec-WebSocket-Version", "13"))?
     http_of(head.add("Content-Type", "text/plain; charset=utf-8"))?
@@ -662,7 +663,7 @@ pub def choose(head: &RequestHead, config: &Config) -> Result[Option[str], Sessi
             pass
     Ok(Nothing)
 
-# The 101 head that accepts the handshake `head`, for which `refusal` is 0.
+# The 101 head that accepts the handshake `head`, for which `refusal` is Nothing.
 pub def accept_head(head: &RequestHead, subprotocol: &Option[str]) -> Result[ResponseHead, SessionError]:
     key = only(&head.headers, "sec-websocket-key").unwrap_or("")
     mut answer = http_of(std.http.response(101, "Switching Protocols"))?

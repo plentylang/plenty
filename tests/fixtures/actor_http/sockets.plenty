@@ -64,6 +64,14 @@ pub class App:
             drop(context.after(&std.time.milliseconds(50u32), 7).unwrap())
         elif text == "stop":
             response.shutdown_server()
+        elif text == "stall":
+            # Holds the worker while the client acts, then sends.
+            until = std.time.deadline_after(&std.time.monotonic_now(), &std.time.milliseconds(300u32)).unwrap()
+            while not until.expired(&std.time.monotonic_now()):
+                pass
+            response.send_message_text("stalled")?
+        elif text.startswith("note"):
+            observations.record(&text)
         else:
             response.send_message(kind, data)?
         Ok(())
@@ -157,6 +165,10 @@ def factory() -> Result[App, AppError]:
 def run(listener: std.net.TcpListener, shared: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
     mut config = copy(shared).unwrap()
     config.heartbeat = std.time.milliseconds(heartbeat_ms)
-    report = std.actor.http.server.serve_events(listener, factory, &config, stop).unwrap()
+    report = if secure:
+        tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+        std.actor.http.server.serve_tls_events(listener, tls, factory, &config, stop).unwrap()
+    else:
+        std.actor.http.server.serve_events(listener, factory, &config, stop).unwrap()
     observations.flush()
     report
