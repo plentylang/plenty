@@ -1310,7 +1310,12 @@ def html_attribute(name: &str) -> bool:
         return True
     if name == "action" or name == "formaction" or name == "poster" or name == "cite" or name == "srcset":
         return True
-    False
+    # Limits and hints for form controls: none loads or runs anything.
+    if name == "maxlength" or name == "minlength" or name == "pattern" or name == "size" or name == "inputmode" or name == "enterkeyhint" or name == "list" or name == "form":
+        return True
+    if name == "accept" or name == "autofocus" or name == "autocapitalize" or name == "spellcheck" or name == "novalidate" or name == "formnovalidate" or name == "label":
+        return True
+    name == "low" or name == "high" or name == "optimum"
 
 def html_url(name: &str) -> bool:
     name == "href" or name == "src" or name == "action" or name == "formaction" or name == "poster" or name == "cite" or name == "srcset"

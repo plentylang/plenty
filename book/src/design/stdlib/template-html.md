@@ -55,6 +55,8 @@ attributes are:
 id class title role lang dir name value type placeholder alt for tabindex width
 height disabled checked selected multiple required readonly hidden open method
 enctype autocomplete min max step rows cols colspan rowspan scope datetime rel target media
+maxlength minlength pattern size inputmode enterkeyhint list form accept autofocus
+autocapitalize spellcheck novalidate formnovalidate label low high optimum
 ```
 
 `data-` and `aria-` names with a nonempty suffix are also supported. In these
