@@ -1,0 +1,101 @@
+import std.actor.webapp.page
+import std.actor.webapp.origin
+import std.actor.webapp.reply
+import std.actor.webapp.site
+import std.http.body
+import std.http.routes
+from std.actor.webapp.page import Assets, Caching, Shell
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.site import SiteError, SiteHandler
+from std.http.routes import Match, Routes
+
+const script: bytes = b"/* a script larger than the output queue */"
+const style: bytes = b"p { color: teal }"
+
+@copy
+pub enum Route:
+    Home
+    Large(i64)
+    User
+    Go
+    Login
+    Echo
+    Fail
+    Cookie
+
+pub class Site:
+    pub shell: Shell
+    pub assets: Assets
+    pub routes: Routes[Route]
+
+    pub def answer(self: &mut Site, request: &std.actor.webapp.site.Request) -> Result[Reply, SiteError]:
+        match self.assets.answer(&request.head, &request.target)?:
+            case Some(reply):
+                return Ok(reply)
+            case Nothing:
+                pass
+        match self.routes.find(&request.head.method, &request.target.path)?:
+            case Match.Found(index, captures):
+                match self.routes.route(index):
+                    case Route.Home:
+                        root = std.actor.webapp.page.live_root("home\"", "a&b", "<p>hello</p>")?
+                        self.shell.reply(200, "Tom & <Jerry>", &root)
+                    case Route.Large(size):
+                        mut body = std.bytes.empty()?
+                        body.resize(*size, 120u8)?
+                        std.actor.webapp.reply.reply(200, "text/plain", body)
+                    case Route.User:
+                        std.actor.webapp.reply.text(200, &captures[0])
+                    case Route.Go:
+                        std.actor.webapp.reply.see_other("/users/7")
+                    case Route.Login:
+                        match request.form(3):
+                            case Ok(form):
+                                match form.get("name"):
+                                    case Some(name):
+                                        std.actor.webapp.reply.text(200, name)
+                                    case Nothing:
+                                        std.actor.webapp.reply.text(200, "no name")
+                            case Err(error):
+                                std.actor.webapp.reply.text(std.http.body.status(&error), "bad form")
+                    case Route.Echo:
+                        std.actor.webapp.reply.reply(200, "text/plain", request.body.copy()?)
+                    case Route.Fail:
+                        # A union member that `?` passes on.
+                        root = std.actor.webapp.page.live_root("id", "s", "body", 1)?
+                        std.actor.webapp.reply.text(200, &root)
+                    case Route.Cookie:
+                        mut value = std.bytes.empty()?
+                        value.resize(4000, 99u8)?
+                        mut out = std.actor.webapp.reply.empty(204)?
+                        out.add("Set-Cookie", "a=1")?
+                        out.add("Set-Cookie", &value.to_text().unwrap())?
+                        Ok(out)
+            case Match.NotFound:
+                std.actor.webapp.reply.not_found()
+            case Match.MethodNotAllowed(allow):
+                std.actor.webapp.reply.method_not_allowed(&allow)
+
+def factory() -> Result[SiteHandler[Site, SiteError, ()], SiteError]:
+    mut shell = std.actor.webapp.page.shell("en")?
+    shell.add_style("/app.css")?
+    shell.add_script("/app.js")?
+    mut assets = std.actor.webapp.page.assets()?
+    assets.add("/app.js", script)?
+    assets.add("/app.css", style, Caching.Immutable)?
+    mut routes = std.http.routes.routes[Route]()?
+    routes.add("GET", "/", Route.Home)?
+    routes.add("GET", "/large", Route.Large(20000))?
+    routes.add("GET", "/empty", Route.Large(0))?
+    routes.add("POST", "/users", Route.Go)?
+    routes.add("GET", "/users/{id}", Route.User)?
+    routes.add("POST", "/login", Route.Login)?
+    routes.add("*", "/echo", Route.Echo)?
+    routes.add("GET", "/fail", Route.Fail)?
+    routes.add("GET", "/cookie", Route.Cookie)?
+    mut origins = std.actor.webapp.origin.origins()?
+    origins.allow("https://partner.test")?
+    Ok(std.actor.webapp.site.site_handler[Site, SiteError, ()](Site(shell, assets, routes), origins, 10000)?)
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    std.actor.http.server.serve_events(listener, factory, config, stop).unwrap()
