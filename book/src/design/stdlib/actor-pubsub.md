@@ -170,6 +170,7 @@ A shard is part of an actor's node. The node passes on what it receives:
 | `timer(timer, context)` | `Result[bool, PubSubError]`: whether the timer was the shard's own |
 | `dropped()` | `u64`: messages that subscribers missed since the shard started |
 | `topics()`, `subscriptions()` | `i64`: how many it holds now |
+| `is_told(topic)` | `bool`: whether each subscriber of the topic that this run of the shard knows has in its mailbox every message handled so far, or a `Missed` that counts it |
 
 After an error, end the handler with it so that the shard restarts.
 
