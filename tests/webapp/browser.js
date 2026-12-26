@@ -13,12 +13,14 @@ const CANDIDATES = ["brave-browser", "google-chrome", "chromium", "chromium-brow
 // Why browser tests cannot run here, or false.
 function skipReason(){
   if(process.env.PLENTY_BROWSER_TESTS !== "1"){ return "set PLENTY_BROWSER_TESTS=1 to run browser tests" }
-  return findBrowser() ? false : "no Chromium-family browser found; set PLENTY_BROWSER to one"
+  const file = findBrowser()
+  if(!file){ return "no Chromium-family browser found; set PLENTY_BROWSER to one" }
+  return fs.existsSync(file) ? false : `PLENTY_BROWSER names no file: ${file}`
 }
 
 function findBrowser(){
   if(process.env.PLENTY_BROWSER){ return process.env.PLENTY_BROWSER }
-  const directories = (process.env.PATH || "").split(path.delimiter).concat("/bin", "/usr/bin")
+  const directories = (process.env.PATH || "").split(path.delimiter)
   return directories.flatMap(d => CANDIDATES.map(name => path.join(d, name))).find(file => fs.existsSync(file))
 }
 
@@ -125,7 +127,7 @@ class Page {
     } else if(method === "Runtime.consoleAPICalled" && params.type === "error"){
       this.errors.push(params.args.map(a => a.value ?? a.description).join(" "))
     } else if(method === "Log.entryAdded" && params.entry.level === "error"){
-      this.errors.push(params.entry.text)
+      this.errors.push(`${params.entry.text} ${params.entry.url || ""}`.trim())
     }
   }
 

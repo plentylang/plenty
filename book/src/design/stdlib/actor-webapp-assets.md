@@ -9,7 +9,8 @@ only the files it names.
 | `PHOENIX_LICENSE` | `bytes` | The MIT notice to include wherever `PHOENIX_JS` is redistributed |
 | `LIVE_JS` | `bytes` | The live page client; defines the global `PlentyLive` |
 
-Load the scripts in this order, with `defer`. `data-socket` is the path of the
+[`Shell.add_client`](actor-webapp-page.md#documents) serves and loads both
+scripts. Without it, load them in this order, with `defer`. `data-socket` is the path of the
 socket, `/live` by default; the client connects to `/live/websocket`.
 
 ```html
