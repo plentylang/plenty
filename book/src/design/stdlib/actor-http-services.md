@@ -96,6 +96,7 @@ restarts. `factory(&services)` builds the handler of one connection. Both get
 | `addresses: list[Address]` | Every service, by index. An address stays valid when its service restarts |
 | `pool: Option[PoolKey]` | The attached pool, for `Context.submit_blocking`, or `submit_native_blocking` if it is a native pool |
 | `own_pool: Option[PoolKey]` | The second pool of `serve_application`; `Nothing` with `serve_with_services` |
+| `restarted: bool` | For a service: whether an earlier run of it had finished starting and then failed, so that connections may have used that run. An earlier run that failed while it started does not count. Always `False` for a connection |
 
 `service` and `factory` must be named functions, so they cannot carry settings.
 To give services and connections settings that the program computed, pass a
