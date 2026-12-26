@@ -1,11 +1,12 @@
 # Scalar root finding (Brent 1973, Chandrupatla 1997, Newton-Raphson, secant),
 # bounded scalar minimization (Brent 1973), multivariate minimization
 # (Nelder-Mead, BFGS, L-BFGS-B), nonlinear least squares (Levenberg-Marquardt
-# and Trust-Region Reflective), curve fitting, and multivariate root finding
-# (Powell hybrid). Callbacks return Result[T, E] and propagate E directly.
+# and Trust-Region Reflective), curve fitting, multivariate root finding
+# (Powell hybrid), and dense linear programming (two-phase bounded revised
+# simplex). Callbacks return Result[T, E] and propagate E directly.
 import std.linalg as la
 import std.math as math
-from std.numeric import NumericError, Report
+from std.numeric import NumericError, Report, dot, fsum
 
 const F64_EPS: f64 = 2.220446049250313e-16
 const SQRT_EPS: f64 = 1.4901161193847656e-8
@@ -32,6 +33,13 @@ pub class Fit:
     pub covariance: Option[la.Matrix]
     pub iterations: i64
     pub evaluations: i64
+
+pub class LinearProgram:
+    pub x: list[f64]
+    pub fun: f64
+    pub slack: list[f64]
+    pub residual: list[f64]
+    pub iterations: i64
 
 def scalar_list(value: f64) -> Result[list[f64], NumericError]:
     mut xs = match list[f64].with_capacity(1):
@@ -3029,3 +3037,1060 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
     if fnorm <= ftol:
         return Ok(Root(x, fnorm, iters, evals))
     Err(unconverged_vec(&x, fnorm, iters, evals))
+
+# ============================================================================
+# Dense Linear Programming (Two-Phase Bounded Revised Simplex)
+# ============================================================================
+
+const LP_VAR_FIXED: i64 = 0
+const LP_VAR_SHIFT_POS: i64 = 1
+const LP_VAR_SHIFT_NEG: i64 = 2
+const LP_VAR_SPLIT: i64 = 3
+
+const LP_AT_LOWER: i64 = 0
+const LP_AT_UPPER: i64 = 1
+const LP_BASIC: i64 = 2
+const LP_REMOVED: i64 = 3
+
+const LP_PHASE_OPTIMAL: i64 = 0
+const LP_PHASE_UNBOUNDED: i64 = 1
+const LP_PHASE_MAX_ITERS: i64 = 2
+
+const LP_ETA_LIMIT: i64 = 25
+const LP_DEGEN_BLAND: i64 = 8
+
+class LpCanon:
+    n_orig: i64
+    m_ub: i64
+    m_eq: i64
+    m: i64
+    n_struct: i64
+    n_orig_and_slack: i64
+    n_total: i64
+    a_cols: list[f64]
+    b: list[f64]
+    b_norm_inf: f64
+    c_orig: list[f64]
+    ub: list[f64]
+    lo_orig: list[f64]
+    hi_orig: list[f64]
+    var_kind: list[i64]
+    var_col1: list[i64]
+    var_col2: list[i64]
+
+class LpBasis:
+    m: i64
+    lu_b: la.Lu
+    lu_bt: la.Lu
+    eta_piv: list[i64]
+    eta_vals: list[f64]
+    num_etas: i64
+
+class LpState:
+    basis: list[i64]
+    status: list[i64]
+    y_b: list[f64]
+    iters: i64
+
+def lp_push_i64(xs: &mut list[i64], value: i64) -> Result[(), NumericError]:
+    match xs.append(value):
+        case Ok(_):
+            Ok(())
+        case Err(error):
+            Err(NumericError.Allocation(error))
+
+def lp_alloc_i64(n: i64, fill: i64) -> Result[list[i64], NumericError]:
+    mut out = match list[i64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for _ in range(n):
+        lp_push_i64(&mut out, fill)?
+    Ok(out)
+
+def lp_into_list(mat: la.Matrix) -> Result[list[f64], NumericError]:
+    match mat.into_list():
+        case Ok(items):
+            Ok(items)
+        case Err(error):
+            Err(NumericError.Allocation(error))
+
+def lp_transpose(mat: &la.Matrix) -> Result[la.Matrix, NumericError]:
+    match mat.transpose():
+        case Ok(t):
+            Ok(t)
+        case Err(error):
+            Err(NumericError.Allocation(error))
+
+def lp_validate_bounds(
+    n: i64,
+    lower: Option[&[f64]],
+    upper: Option[&[f64]],
+) -> Result[(list[f64], list[f64]), NumericError]:
+    mut lo = alloc_vec(n, 0.0)?
+    mut hi = alloc_vec(n, f64.INF)?
+    match lower:
+        case Some(lb):
+            if len(lb) != n:
+                return Err(NumericError.Domain)
+            for j in range(n):
+                v = lb[j]
+                if math.isnan(v):
+                    return Err(NumericError.NonFinite)
+                if v == f64.INF:
+                    return Err(NumericError.Domain)
+                lo[j] = v
+        case Nothing:
+            pass
+    match upper:
+        case Some(ub):
+            if len(ub) != n:
+                return Err(NumericError.Domain)
+            for j in range(n):
+                v = ub[j]
+                if math.isnan(v):
+                    return Err(NumericError.NonFinite)
+                if v == -f64.INF:
+                    return Err(NumericError.Domain)
+                hi[j] = v
+        case Nothing:
+            pass
+    for j in range(n):
+        if lo[j] > hi[j]:
+            return Err(NumericError.Domain)
+    Ok((lo, hi))
+
+def lp_validate_pair(
+    n: i64,
+    a_opt: Option[&la.Matrix],
+    b_opt: Option[&[f64]],
+) -> Result[i64, NumericError]:
+    match a_opt:
+        case Some(a):
+            match b_opt:
+                case Some(b):
+                    if a.cols() != n or a.rows() != len(b):
+                        return Err(NumericError.Domain)
+                    for i in range(len(b)):
+                        if not math.isfinite(b[i]):
+                            return Err(NumericError.NonFinite)
+                    Ok(a.rows())
+                case Nothing:
+                    Err(NumericError.Domain)
+        case Nothing:
+            match b_opt:
+                case Some(_):
+                    Err(NumericError.Domain)
+                case Nothing:
+                    Ok(0)
+
+def lp_solve_box(
+    c: &[f64],
+    lo: &list[f64],
+    hi: &list[f64],
+) -> Result[LinearProgram, NumericError]:
+    n = len(c)
+    mut x = alloc_vec(n, 0.0)?
+    for j in range(n):
+        cj = c[j]
+        if cj > 0.0:
+            if not math.isfinite(lo[j]):
+                return Err(NumericError.Unbounded)
+            x[j] = lo[j]
+        elif cj < 0.0:
+            if not math.isfinite(hi[j]):
+                return Err(NumericError.Unbounded)
+            x[j] = hi[j]
+        else:
+            x[j] = clamp_val(0.0, lo[j], hi[j])
+    fun = dot(c, &x)?
+    slack = alloc_vec(0, 0.0)?
+    residual = alloc_vec(0, 0.0)?
+    Ok(LinearProgram(x, fun, slack, residual, 0))
+
+def lp_eval_constraints(
+    x: &[f64],
+    a_ub: Option[&la.Matrix],
+    b_ub: Option[&[f64]],
+    a_eq: Option[&la.Matrix],
+    b_eq: Option[&[f64]],
+    m_ub: i64,
+    m_eq: i64,
+    tol: f64,
+) -> Result[(list[f64], list[f64]), NumericError]:
+    n = len(x)
+    mut row_buf = alloc_vec(n, 0.0)?
+    mut slack = alloc_vec(m_ub, 0.0)?
+    mut residual = alloc_vec(m_eq, 0.0)?
+    match a_ub:
+        case Some(a):
+            match b_ub:
+                case Some(b):
+                    for i in range(m_ub):
+                        mut row_abs = 0.0
+                        for j in range(n):
+                            aij = a.get(i, j).map_error(map_linalg)?
+                            row_buf[j] = aij
+                            term_abs = (aij * x[j]).fabs()
+                            if math.isfinite(term_abs):
+                                next_abs = row_abs + term_abs
+                                if math.isfinite(next_abs):
+                                    row_abs = next_abs
+                        ax_i = dot(&row_buf, x)?
+                        s_i = b[i] - ax_i
+                        if not math.isfinite(s_i):
+                            return Err(NumericError.Overflow)
+                        feas_tol = tol * math.max(1.0, b[i].fabs()) + 100.0 * F64_EPS * row_abs
+                        if s_i < -feas_tol:
+                            return Err(NumericError.Infeasible)
+                        slack[i] = s_i
+                case Nothing:
+                    pass
+        case Nothing:
+            pass
+    match a_eq:
+        case Some(a):
+            match b_eq:
+                case Some(b):
+                    for i in range(m_eq):
+                        mut row_abs = 0.0
+                        for j in range(n):
+                            aij = a.get(i, j).map_error(map_linalg)?
+                            row_buf[j] = aij
+                            term_abs = (aij * x[j]).fabs()
+                            if math.isfinite(term_abs):
+                                next_abs = row_abs + term_abs
+                                if math.isfinite(next_abs):
+                                    row_abs = next_abs
+                        ax_i = dot(&row_buf, x)?
+                        r_i = b[i] - ax_i
+                        if not math.isfinite(r_i):
+                            return Err(NumericError.Overflow)
+                        feas_tol = tol * math.max(1.0, b[i].fabs()) + 100.0 * F64_EPS * row_abs
+                        if r_i.fabs() > feas_tol:
+                            return Err(NumericError.Infeasible)
+                        residual[i] = r_i
+                case Nothing:
+                    pass
+        case Nothing:
+            pass
+    Ok((slack, residual))
+
+def lp_classify_vars(
+    lo: &list[f64],
+    hi: &list[f64],
+) -> Result[(i64, list[i64], list[i64], list[i64]), NumericError]:
+    n = len(lo)
+    mut var_kind = lp_alloc_i64(n, LP_VAR_FIXED)?
+    mut var_col1 = lp_alloc_i64(n, -1)?
+    mut var_col2 = lp_alloc_i64(n, -1)?
+    mut n_struct = 0
+    for j in range(n):
+        lo_j = lo[j]
+        hi_j = hi[j]
+        if lo_j == hi_j:
+            var_kind[j] = LP_VAR_FIXED
+        elif math.isfinite(lo_j):
+            if not math.isfinite(hi_j) or math.isfinite(hi_j - lo_j):
+                var_kind[j] = LP_VAR_SHIFT_POS
+                var_col1[j] = n_struct
+                n_struct = add_i(n_struct, 1)
+            else:
+                # Finite span hi - lo overflows f64 (lo < 0 < hi): split around 0.
+                var_kind[j] = LP_VAR_SPLIT
+                var_col1[j] = n_struct
+                var_col2[j] = add_i(n_struct, 1)
+                n_struct = add_i(n_struct, 2)
+        elif math.isfinite(hi_j):
+            var_kind[j] = LP_VAR_SHIFT_NEG
+            var_col1[j] = n_struct
+            n_struct = add_i(n_struct, 1)
+        else:
+            var_kind[j] = LP_VAR_SPLIT
+            var_col1[j] = n_struct
+            var_col2[j] = add_i(n_struct, 1)
+            n_struct = add_i(n_struct, 2)
+    Ok((n_struct, var_kind, var_col1, var_col2))
+
+def lp_compute_shifted_b(
+    a_ub: Option[&la.Matrix],
+    b_ub: Option[&[f64]],
+    a_eq: Option[&la.Matrix],
+    b_eq: Option[&[f64]],
+    m_ub: i64,
+    m_eq: i64,
+    lo: &list[f64],
+    hi: &list[f64],
+    var_kind: &list[i64],
+) -> Result[list[f64], NumericError]:
+    n = len(lo)
+    m = add_i(m_ub, m_eq)
+    mut b = alloc_vec(m, 0.0)?
+    mut terms = alloc_vec(add_i(n, 1), 0.0)?
+    match a_ub:
+        case Some(a):
+            match b_ub:
+                case Some(bv):
+                    for i in range(m_ub):
+                        terms[0] = bv[i]
+                        for j in range(n):
+                            kind = var_kind[j]
+                            shift = if kind == LP_VAR_FIXED or kind == LP_VAR_SHIFT_POS:
+                                lo[j]
+                            elif kind == LP_VAR_SHIFT_NEG:
+                                hi[j]
+                            else:
+                                0.0
+                            if shift != 0.0:
+                                prod = -a.get(i, j).map_error(map_linalg)? * shift
+                                if not math.isfinite(prod):
+                                    return Err(NumericError.Overflow)
+                                terms[add_i(j, 1)] = prod
+                            else:
+                                terms[add_i(j, 1)] = 0.0
+                        b[i] = fsum(&terms)?
+                case Nothing:
+                    pass
+        case Nothing:
+            pass
+    match a_eq:
+        case Some(a):
+            match b_eq:
+                case Some(bv):
+                    for ie in range(m_eq):
+                        terms[0] = bv[ie]
+                        for j in range(n):
+                            kind = var_kind[j]
+                            shift = if kind == LP_VAR_FIXED or kind == LP_VAR_SHIFT_POS:
+                                lo[j]
+                            elif kind == LP_VAR_SHIFT_NEG:
+                                hi[j]
+                            else:
+                                0.0
+                            if shift != 0.0:
+                                prod = -a.get(ie, j).map_error(map_linalg)? * shift
+                                if not math.isfinite(prod):
+                                    return Err(NumericError.Overflow)
+                                terms[add_i(j, 1)] = prod
+                            else:
+                                terms[add_i(j, 1)] = 0.0
+                        b[add_i(m_ub, ie)] = fsum(&terms)?
+                case Nothing:
+                    pass
+        case Nothing:
+            pass
+    Ok(b)
+
+def lp_fill_orig_cols(
+    c: &[f64],
+    a_ub: Option[&la.Matrix],
+    a_eq: Option[&la.Matrix],
+    m_ub: i64,
+    m_eq: i64,
+    lo: &list[f64],
+    hi: &list[f64],
+    var_kind: &list[i64],
+    var_col1: &list[i64],
+    var_col2: &list[i64],
+    row_sign: &list[f64],
+    a_cols: &mut list[f64],
+    c_orig: &mut list[f64],
+    ub: &mut list[f64],
+) -> Result[(), NumericError]:
+    n = len(c)
+    m = add_i(m_ub, m_eq)
+    for j in range(n):
+        kind = var_kind[j]
+        if kind == LP_VAR_FIXED:
+            continue
+        k1 = var_col1[j]
+        if kind == LP_VAR_SHIFT_POS:
+            c_orig[k1] = c[j]
+            ub[k1] = (hi[j] - lo[j]) if math.isfinite(hi[j]) else f64.INF
+        elif kind == LP_VAR_SHIFT_NEG:
+            c_orig[k1] = -c[j]
+            ub[k1] = f64.INF
+        else:
+            k2 = var_col2[j]
+            c_orig[k1] = c[j]
+            c_orig[k2] = -c[j]
+            ub[k1] = hi[j]
+            ub[k2] = -lo[j]
+    match a_ub:
+        case Some(a):
+            for j in range(n):
+                kind = var_kind[j]
+                if kind == LP_VAR_FIXED:
+                    continue
+                base1 = mul_i(var_col1[j], m)
+                if kind == LP_VAR_SHIFT_POS:
+                    for i in range(m_ub):
+                        a_cols[add_i(base1, i)] = row_sign[i] * a.get(i, j).map_error(map_linalg)?
+                elif kind == LP_VAR_SHIFT_NEG:
+                    for i in range(m_ub):
+                        a_cols[add_i(base1, i)] = -row_sign[i] * a.get(i, j).map_error(map_linalg)?
+                else:
+                    base2 = mul_i(var_col2[j], m)
+                    for i in range(m_ub):
+                        v = row_sign[i] * a.get(i, j).map_error(map_linalg)?
+                        a_cols[add_i(base1, i)] = v
+                        a_cols[add_i(base2, i)] = -v
+        case Nothing:
+            pass
+    match a_eq:
+        case Some(a):
+            for j in range(n):
+                kind = var_kind[j]
+                if kind == LP_VAR_FIXED:
+                    continue
+                base1 = mul_i(var_col1[j], m)
+                if kind == LP_VAR_SHIFT_POS:
+                    for ie in range(m_eq):
+                        row = add_i(m_ub, ie)
+                        a_cols[add_i(base1, row)] = row_sign[row] * a.get(ie, j).map_error(map_linalg)?
+                elif kind == LP_VAR_SHIFT_NEG:
+                    for ie in range(m_eq):
+                        row = add_i(m_ub, ie)
+                        a_cols[add_i(base1, row)] = -row_sign[row] * a.get(ie, j).map_error(map_linalg)?
+                else:
+                    base2 = mul_i(var_col2[j], m)
+                    for ie in range(m_eq):
+                        row = add_i(m_ub, ie)
+                        v = row_sign[row] * a.get(ie, j).map_error(map_linalg)?
+                        a_cols[add_i(base1, row)] = v
+                        a_cols[add_i(base2, row)] = -v
+        case Nothing:
+            pass
+    Ok(())
+
+def lp_build_canonical(
+    c: &[f64],
+    a_ub: Option[&la.Matrix],
+    b_ub: Option[&[f64]],
+    a_eq: Option[&la.Matrix],
+    b_eq: Option[&[f64]],
+    m_ub: i64,
+    m_eq: i64,
+    lo: list[f64],
+    hi: list[f64],
+    n_struct: i64,
+    var_kind: list[i64],
+    var_col1: list[i64],
+    var_col2: list[i64],
+) -> Result[(LpCanon, LpState), NumericError]:
+    n = len(c)
+    m = add_i(m_ub, m_eq)
+    mut b = lp_compute_shifted_b(a_ub, b_ub, a_eq, b_eq, m_ub, m_eq, &lo, &hi, &var_kind)?
+    mut row_sign = alloc_vec(m, 1.0)?
+    mut n_art = 0
+    for i in range(m):
+        if b[i] < 0.0:
+            b[i] = -b[i]
+            row_sign[i] = -1.0
+        if i >= m_ub or row_sign[i] < 0.0:
+            n_art = add_i(n_art, 1)
+    n_orig_and_slack = add_i(n_struct, m_ub)
+    n_total = add_i(n_orig_and_slack, n_art)
+    checked_entries = checked:
+        m * n_total
+    total_entries = match checked_entries:
+        case Ok(v):
+            v
+        case Err(_):
+            return Err(NumericError.Domain)
+    mut a_cols = alloc_vec(total_entries, 0.0)?
+    mut c_orig = alloc_vec(n_total, 0.0)?
+    mut ub = alloc_vec(n_total, f64.INF)?
+    mut basis = lp_alloc_i64(m, 0)?
+    mut status = lp_alloc_i64(n_total, LP_AT_LOWER)?
+    y_b = copy_vec(&b)?
+    lp_fill_orig_cols(
+        c, a_ub, a_eq, m_ub, m_eq, &lo, &hi, &var_kind, &var_col1, &var_col2,
+        &row_sign, &mut a_cols, &mut c_orig, &mut ub,
+    )?
+    for i in range(m_ub):
+        s_col = add_i(n_struct, i)
+        a_cols[add_i(mul_i(s_col, m), i)] = row_sign[i]
+    mut art_col = n_orig_and_slack
+    for i in range(m):
+        if i < m_ub and row_sign[i] > 0.0:
+            s_col = add_i(n_struct, i)
+            basis[i] = s_col
+            status[s_col] = LP_BASIC
+        else:
+            a_cols[add_i(mul_i(art_col, m), i)] = 1.0
+            basis[i] = art_col
+            status[art_col] = LP_BASIC
+            art_col = add_i(art_col, 1)
+    b_norm_inf = vec_norm_inf(&b)
+    canon = LpCanon(
+        n, m_ub, m_eq, m, n_struct, n_orig_and_slack, n_total,
+        a_cols, b, b_norm_inf, c_orig, ub, lo, hi, var_kind, var_col1, var_col2,
+    )
+    state = LpState(basis, status, y_b, 0)
+    Ok((canon, state))
+
+def lp_factor_and_yb(
+    canon: &LpCanon,
+    state: &mut LpState,
+) -> Result[(la.Lu, la.Lu), NumericError]:
+    m = canon.m
+    mut b_mat = la.zeros(m, m).map_error(map_linalg)?
+    for col in range(m):
+        var_idx = state.basis[col]
+        a_base = mul_i(var_idx, m)
+        for row in range(m):
+            b_mat.set(row, col, canon.a_cols[add_i(a_base, row)]).map_error(map_linalg)?
+    lu_b = b_mat.lu().map_error(map_linalg)?
+    bt_mat = lp_transpose(&b_mat)?
+    lu_bt = bt_mat.lu().map_error(map_linalg)?
+    mut rhs = copy_vec(&canon.b)?
+    for j in range(canon.n_orig_and_slack):
+        if state.status[j] == LP_AT_UPPER:
+            uj = canon.ub[j]
+            a_base = mul_i(j, m)
+            for i in range(m):
+                rhs[i] = rhs[i] - canon.a_cols[add_i(a_base, i)] * uj
+    if not vec_all_finite(&rhs):
+        return Err(NumericError.Overflow)
+    rhs_mat = la.vector_from(rhs).map_error(map_linalg)?
+    yb_mat = lu_b.solve(&rhs_mat).map_error(map_linalg)?
+    yb = lp_into_list(yb_mat)?
+    if not vec_all_finite(&yb):
+        return Err(NumericError.Overflow)
+    state.y_b = yb
+    Ok((lu_b, lu_bt))
+
+def lp_refactorize(canon: &LpCanon, state: &mut LpState) -> Result[LpBasis, NumericError]:
+    (lu_b, lu_bt) = lp_factor_and_yb(canon, state)?
+    eta_piv = lp_alloc_i64(LP_ETA_LIMIT, 0)?
+    eta_vals = alloc_vec(mul_i(LP_ETA_LIMIT, canon.m), 0.0)?
+    Ok(LpBasis(canon.m, lu_b, lu_bt, eta_piv, eta_vals, 0))
+
+def lp_refactorize_into(
+    canon: &LpCanon,
+    state: &mut LpState,
+    basis: &mut LpBasis,
+) -> Result[(), NumericError]:
+    (lu_b, lu_bt) = lp_factor_and_yb(canon, state)?
+    basis.lu_b = lu_b
+    basis.lu_bt = lu_bt
+    basis.num_etas = 0
+    Ok(())
+
+def lp_ftran(canon: &LpCanon, basis: &LpBasis, col: i64) -> Result[list[f64], NumericError]:
+    m = basis.m
+    mut col_vec = alloc_vec(m, 0.0)?
+    a_base = mul_i(col, m)
+    for i in range(m):
+        col_vec[i] = canon.a_cols[add_i(a_base, i)]
+    rhs_mat = la.vector_from(col_vec).map_error(map_linalg)?
+    sol_mat = basis.lu_b.solve(&rhs_mat).map_error(map_linalg)?
+    mut x = lp_into_list(sol_mat)?
+    for t in range(basis.num_etas):
+        p = basis.eta_piv[t]
+        base = mul_i(t, m)
+        piv = basis.eta_vals[add_i(base, p)]
+        xp = x[p] / piv
+        if xp != 0.0:
+            for i in range(m):
+                if i != p:
+                    x[i] = x[i] - basis.eta_vals[add_i(base, i)] * xp
+        x[p] = xp
+    Ok(x)
+
+def lp_btran(basis: &LpBasis, rhs: &[f64]) -> Result[(list[f64], bool), NumericError]:
+    m = basis.m
+    mut w = alloc_vec(m, 0.0)?
+    for i in range(m):
+        w[i] = rhs[i]
+    mut t = sub_i(basis.num_etas, 1)
+    while t >= 0:
+        p = basis.eta_piv[t]
+        base = mul_i(t, m)
+        mut acc = w[p]
+        for i in range(m):
+            if i != p:
+                acc = acc - basis.eta_vals[add_i(base, i)] * w[i]
+        w[p] = acc / basis.eta_vals[add_i(base, p)]
+        unchecked:
+            t -= 1
+    if not vec_all_finite(&w):
+        return Ok((w, False))
+    rhs_mat = la.vector_from(w).map_error(map_linalg)?
+    sol_mat = basis.lu_bt.solve(&rhs_mat).map_error(map_linalg)?
+    pi = lp_into_list(sol_mat)?
+    ok = vec_all_finite(&pi)
+    Ok((pi, ok))
+
+def lp_push_eta(basis: &mut LpBasis, piv_row: i64, d: &list[f64]) -> ():
+    t = basis.num_etas
+    basis.eta_piv[t] = piv_row
+    base = mul_i(t, basis.m)
+    for i in range(basis.m):
+        basis.eta_vals[add_i(base, i)] = d[i]
+    basis.num_etas = add_i(t, 1)
+
+def lp_price(
+    canon: &LpCanon,
+    status: &list[i64],
+    costs: &list[f64],
+    pi: &list[f64],
+    col_limit: i64,
+    tol_rc: f64,
+    use_bland: bool,
+) -> i64:
+    m = canon.m
+    mut best_q = -1
+    mut best_score = 0.0
+    for j in range(col_limit):
+        st = status[j]
+        if st != LP_AT_LOWER and st != LP_AT_UPPER:
+            continue
+        base = mul_i(j, m)
+        mut pi_a = 0.0
+        for i in range(m):
+            pi_a = pi_a + pi[i] * canon.a_cols[add_i(base, i)]
+        rc = costs[j] - pi_a
+        if st == LP_AT_LOWER:
+            if rc < -tol_rc:
+                score = -rc
+                if use_bland:
+                    return j
+                if score > best_score:
+                    best_score = score
+                    best_q = j
+        else:
+            if rc > tol_rc:
+                score = rc
+                if use_bland:
+                    return j
+                if score > best_score:
+                    best_score = score
+                    best_q = j
+    best_q
+
+def lp_ratio_test(
+    canon: &LpCanon,
+    state: &LpState,
+    q: i64,
+    s: f64,
+    d: &list[f64],
+    tol_feas: f64,
+    is_phase2: bool,
+    use_bland: bool,
+) -> (i64, bool, f64, bool, bool):
+    m = canon.m
+    ub_q = canon.ub[q]
+    d_inf = vec_norm_inf(d)
+    if d_inf == 0.0:
+        if math.isfinite(ub_q):
+            return (-1, False, ub_q, True, False)
+        return (-1, False, f64.INF, False, True)
+    tol_piv = math.max(1e-14, math.min(1e-9, 1e-11 * d_inf))
+    if use_bland:
+        mut best_theta = ub_q
+        mut best_row = -1
+        mut best_leave_var = i64.MAX
+        mut best_at_upper = False
+        mut is_flip = math.isfinite(ub_q)
+        for i in range(m):
+            bv = state.basis[i]
+            if is_phase2 and bv >= canon.n_orig_and_slack:
+                continue
+            sd = s * d[i]
+            if sd > tol_piv:
+                cand = math.max(0.0, state.y_b[i]) / sd
+                if cand < best_theta or (cand == best_theta and not is_flip and bv < best_leave_var):
+                    best_theta = cand
+                    best_row = i
+                    best_leave_var = bv
+                    best_at_upper = False
+                    is_flip = False
+            elif sd < -tol_piv and math.isfinite(canon.ub[bv]):
+                cand = math.max(0.0, canon.ub[bv] - state.y_b[i]) / (-sd)
+                if cand < best_theta or (cand == best_theta and not is_flip and bv < best_leave_var):
+                    best_theta = cand
+                    best_row = i
+                    best_leave_var = bv
+                    best_at_upper = True
+                    is_flip = False
+        if best_row == -1 and not is_flip:
+            return (-1, False, f64.INF, False, True)
+        return (best_row, best_at_upper, best_theta, is_flip, False)
+
+    # Harris two-pass ratio test for pivot stability.
+    mut theta_max = ub_q
+    for i in range(m):
+        bv = state.basis[i]
+        if is_phase2 and bv >= canon.n_orig_and_slack:
+            continue
+        sd = s * d[i]
+        if sd > tol_piv:
+            cand = (math.max(0.0, state.y_b[i]) + tol_feas) / sd
+            if cand < theta_max:
+                theta_max = cand
+        elif sd < -tol_piv and math.isfinite(canon.ub[bv]):
+            cand = (math.max(0.0, canon.ub[bv] - state.y_b[i]) + tol_feas) / (-sd)
+            if cand < theta_max:
+                theta_max = cand
+    if not math.isfinite(theta_max):
+        return (-1, False, f64.INF, False, True)
+
+    mut best_row = -1
+    mut best_at_upper = False
+    mut best_theta = theta_max
+    mut best_abs_d = 0.0
+    for i in range(m):
+        bv = state.basis[i]
+        if is_phase2 and bv >= canon.n_orig_and_slack:
+            continue
+        sd = s * d[i]
+        if sd > tol_piv:
+            exact = math.max(0.0, state.y_b[i]) / sd
+            if exact <= theta_max and sd > best_abs_d:
+                best_abs_d = sd
+                best_row = i
+                best_at_upper = False
+                best_theta = exact
+        elif sd < -tol_piv and math.isfinite(canon.ub[bv]):
+            exact = math.max(0.0, canon.ub[bv] - state.y_b[i]) / (-sd)
+            abs_sd = -sd
+            if exact <= theta_max and abs_sd > best_abs_d:
+                best_abs_d = abs_sd
+                best_row = i
+                best_at_upper = True
+                best_theta = exact
+    if best_row == -1:
+        return (-1, False, ub_q, True, False)
+    if math.isfinite(ub_q) and ub_q <= best_theta:
+        return (-1, False, ub_q, True, False)
+    (best_row, best_at_upper, best_theta, False, False)
+
+def lp_primal_drifted(canon: &LpCanon, state: &LpState, drift_tol: f64) -> bool:
+    for i in range(canon.m):
+        v = state.y_b[i]
+        if not math.isfinite(v) or v < -drift_tol:
+            return True
+        ub_v = canon.ub[state.basis[i]]
+        if math.isfinite(ub_v) and v > ub_v + drift_tol:
+            return True
+    False
+
+def lp_run_phase(
+    canon: &LpCanon,
+    state: &mut LpState,
+    basis: &mut LpBasis,
+    costs: &list[f64],
+    is_phase2: bool,
+    tol: f64,
+    iter_limit: i64,
+) -> Result[i64, NumericError]:
+    m = canon.m
+    mut c_scale = 1.0
+    for j in range(canon.n_total):
+        c_scale = math.max(c_scale, costs[j].fabs())
+    tol_rc = math.max(1e-13, math.min(tol, 1e-9)) * c_scale
+    tol_feas = math.min(1e-8, math.max(1e-12, 0.1 * tol))
+    drift_tol = 1e-7 * math.max(1.0, canon.b_norm_inf)
+    mut c_b = alloc_vec(m, 0.0)?
+    mut degen_count = 0
+    mut use_bland = False
+    mut result_code = -1
+
+    while result_code < 0:
+        for i in range(m):
+            c_b[i] = costs[state.basis[i]]
+        mut pi, pi_ok = lp_btran(basis, &c_b)?
+        if not pi_ok and basis.num_etas > 0:
+            lp_refactorize_into(canon, state, basis)?
+            pi, pi_ok = lp_btran(basis, &c_b)?
+        if not pi_ok:
+            return Err(NumericError.Overflow)
+
+        mut q = lp_price(canon, &state.status, costs, &pi, canon.n_orig_and_slack, tol_rc, use_bland)
+        if q < 0 and basis.num_etas > 0:
+            lp_refactorize_into(canon, state, basis)?
+            pi, pi_ok = lp_btran(basis, &c_b)?
+            if not pi_ok:
+                return Err(NumericError.Overflow)
+            q = lp_price(canon, &state.status, costs, &pi, canon.n_orig_and_slack, tol_rc, use_bland)
+        if q < 0:
+            result_code = LP_PHASE_OPTIMAL
+            continue
+
+        if state.iters >= iter_limit:
+            result_code = LP_PHASE_MAX_ITERS
+            continue
+
+        s = 1.0 if state.status[q] == LP_AT_LOWER else -1.0
+        mut d = lp_ftran(canon, basis, q)?
+        if not vec_all_finite(&d) and basis.num_etas > 0:
+            lp_refactorize_into(canon, state, basis)?
+            d = lp_ftran(canon, basis, q)?
+        if not vec_all_finite(&d):
+            return Err(NumericError.Overflow)
+
+        (leave_row, leave_at_upper, theta, is_flip, is_unbounded) = lp_ratio_test(
+            canon, state, q, s, &d, tol_feas, is_phase2, use_bland,
+        )
+        if is_unbounded:
+            if basis.num_etas > 0:
+                lp_refactorize_into(canon, state, basis)?
+                continue
+            result_code = LP_PHASE_UNBOUNDED if is_phase2 else LP_PHASE_OPTIMAL
+            continue
+
+        if not is_flip and leave_row >= 0:
+            d_inf = vec_norm_inf(&d)
+            if d[leave_row].fabs() < 1e-7 * math.max(1.0, d_inf) and basis.num_etas > 0:
+                lp_refactorize_into(canon, state, basis)?
+                continue
+
+        if theta <= 1e-12:
+            degen_count = add_i(degen_count, 1)
+            if degen_count >= LP_DEGEN_BLAND:
+                use_bland = True
+        else:
+            degen_count = 0
+            use_bland = False
+
+        if is_flip:
+            for i in range(m):
+                v = state.y_b[i] - s * theta * d[i]
+                state.y_b[i] = 0.0 if v.fabs() <= 1e-15 else v
+            state.status[q] = LP_AT_UPPER if s > 0.0 else LP_AT_LOWER
+            state.iters = add_i(state.iters, 1)
+            if lp_primal_drifted(canon, state, drift_tol):
+                lp_refactorize_into(canon, state, basis)?
+        else:
+            lv = state.basis[leave_row]
+            for i in range(m):
+                if i != leave_row:
+                    v = state.y_b[i] - s * theta * d[i]
+                    state.y_b[i] = 0.0 if v.fabs() <= 1e-15 else v
+            enter_val = theta if s > 0.0 else (canon.ub[q] - theta)
+            state.y_b[leave_row] = 0.0 if enter_val.fabs() <= 1e-15 else enter_val
+            state.basis[leave_row] = q
+            state.status[q] = LP_BASIC
+            if not is_phase2 and lv >= canon.n_orig_and_slack:
+                state.status[lv] = LP_REMOVED
+            else:
+                state.status[lv] = LP_AT_UPPER if leave_at_upper else LP_AT_LOWER
+            state.iters = add_i(state.iters, 1)
+            piv_abs = d[leave_row].fabs()
+            d_inf = vec_norm_inf(&d)
+            need_refac = (
+                add_i(basis.num_etas, 1) >= LP_ETA_LIMIT
+                or piv_abs < 1e-7
+                or piv_abs < 1e-7 * d_inf
+                or lp_primal_drifted(canon, state, drift_tol)
+            )
+            if need_refac:
+                lp_refactorize_into(canon, state, basis)?
+            else:
+                lp_push_eta(basis, leave_row, &d)
+    Ok(result_code)
+
+def lp_cleanup_artificials(
+    canon: &LpCanon,
+    state: &mut LpState,
+    basis: &mut LpBasis,
+    tol: f64,
+) -> Result[(), NumericError]:
+    m = canon.m
+    infeas_tol = tol * math.max(1.0, canon.b_norm_inf)
+    mut art_sum = 0.0
+    for i in range(m):
+        if state.basis[i] >= canon.n_orig_and_slack and state.y_b[i] > 0.0:
+            art_sum = art_sum + state.y_b[i]
+    if art_sum > infeas_tol:
+        return Err(NumericError.Infeasible)
+    for j in range(canon.n_orig_and_slack, canon.n_total):
+        if state.status[j] != LP_BASIC:
+            state.status[j] = LP_REMOVED
+    mut e_row = alloc_vec(m, 0.0)?
+    for r in range(m):
+        if state.basis[r] < canon.n_orig_and_slack:
+            continue
+        for i in range(m):
+            e_row[i] = 1.0 if i == r else 0.0
+        mut rho, rho_ok = lp_btran(basis, &e_row)?
+        if not rho_ok and basis.num_etas > 0:
+            lp_refactorize_into(canon, state, basis)?
+            rho, rho_ok = lp_btran(basis, &e_row)?
+        if not rho_ok:
+            return Err(NumericError.Overflow)
+        mut best_j = -1
+        mut best_abs = 0.0
+        for j in range(canon.n_orig_and_slack):
+            st = state.status[j]
+            if st != LP_AT_LOWER and st != LP_AT_UPPER:
+                continue
+            base = mul_i(j, m)
+            mut alpha = 0.0
+            for i in range(m):
+                alpha = alpha + rho[i] * canon.a_cols[add_i(base, i)]
+            a_abs = alpha.fabs()
+            if a_abs > best_abs:
+                best_abs = a_abs
+                best_j = j
+        if best_j >= 0 and best_abs > 1e-9:
+            mut d = lp_ftran(canon, basis, best_j)?
+            if (not vec_all_finite(&d) or d[r].fabs() <= 1e-9) and basis.num_etas > 0:
+                lp_refactorize_into(canon, state, basis)?
+                d = lp_ftran(canon, basis, best_j)?
+            if vec_all_finite(&d) and d[r].fabs() > 1e-9:
+                art_old = state.basis[r]
+                val_new = canon.ub[best_j] if state.status[best_j] == LP_AT_UPPER else 0.0
+                state.status[art_old] = LP_REMOVED
+                state.status[best_j] = LP_BASIC
+                state.basis[r] = best_j
+                state.y_b[r] = val_new
+                if add_i(basis.num_etas, 1) >= LP_ETA_LIMIT or d[r].fabs() < 1e-7:
+                    lp_refactorize_into(canon, state, basis)?
+                else:
+                    lp_push_eta(basis, r, &d)
+    lp_refactorize_into(canon, state, basis)?
+    polish_tol = math.max(1e-12, infeas_tol)
+    for i in range(m):
+        bv = state.basis[i]
+        if bv >= canon.n_orig_and_slack:
+            if state.y_b[i].fabs() > infeas_tol:
+                return Err(NumericError.Infeasible)
+            state.y_b[i] = 0.0
+        elif state.y_b[i] < 0.0 and state.y_b[i] >= -polish_tol:
+            state.y_b[i] = 0.0
+        elif math.isfinite(canon.ub[bv]) and state.y_b[i] > canon.ub[bv] and state.y_b[i] <= canon.ub[bv] + polish_tol:
+            state.y_b[i] = canon.ub[bv]
+    Ok(())
+
+def lp_reconstruct_x(
+    canon: &LpCanon,
+    state: &LpState,
+    tol: f64,
+    check_bounds: bool,
+) -> Result[list[f64], NumericError]:
+    mut y_full = alloc_vec(canon.n_orig_and_slack, 0.0)?
+    for j in range(canon.n_orig_and_slack):
+        if state.status[j] == LP_AT_UPPER:
+            y_full[j] = canon.ub[j]
+    clamp_tol = math.max(1e-12, tol)
+    for i in range(canon.m):
+        bv = state.basis[i]
+        if bv < canon.n_orig_and_slack:
+            mut v = state.y_b[i]
+            if v < 0.0 and v >= -clamp_tol:
+                v = 0.0
+            elif math.isfinite(canon.ub[bv]) and v > canon.ub[bv] and v <= canon.ub[bv] + clamp_tol:
+                v = canon.ub[bv]
+            y_full[bv] = v
+    n = canon.n_orig
+    mut x = alloc_vec(n, 0.0)?
+    for j in range(n):
+        kind = canon.var_kind[j]
+        lo_j = canon.lo_orig[j]
+        hi_j = canon.hi_orig[j]
+        mut xj = if kind == LP_VAR_FIXED:
+            lo_j
+        elif kind == LP_VAR_SHIFT_POS:
+            lo_j + y_full[canon.var_col1[j]]
+        elif kind == LP_VAR_SHIFT_NEG:
+            hi_j - y_full[canon.var_col1[j]]
+        else:
+            y_full[canon.var_col1[j]] - y_full[canon.var_col2[j]]
+        if not math.isfinite(xj):
+            return Err(NumericError.Overflow)
+        if check_bounds:
+            if math.isfinite(lo_j):
+                b_tol = tol * math.max(1.0, lo_j.fabs())
+                if xj < lo_j - b_tol:
+                    return Err(NumericError.Infeasible)
+                if xj < lo_j:
+                    xj = lo_j
+            if math.isfinite(hi_j):
+                b_tol = tol * math.max(1.0, hi_j.fabs())
+                if xj > hi_j + b_tol:
+                    return Err(NumericError.Infeasible)
+                if xj > hi_j:
+                    xj = hi_j
+        x[j] = xj
+    Ok(x)
+
+def lp_unconverged(
+    c: &[f64],
+    canon: &LpCanon,
+    state: &LpState,
+    tol: f64,
+) -> Result[NumericError, NumericError]:
+    cur_x = lp_reconstruct_x(canon, state, tol, False)?
+    cur_fun = match dot(c, &cur_x):
+        case Ok(v):
+            v
+        case Err(_):
+            f64.INF
+    Ok(NumericError.Unconverged(Report(cur_x, cur_fun, state.iters, state.iters)))
+
+pub def linprog(
+    c: &[f64],
+    a_ub: Option[&la.Matrix] = Nothing,
+    b_ub: Option[&[f64]] = Nothing,
+    a_eq: Option[&la.Matrix] = Nothing,
+    b_eq: Option[&[f64]] = Nothing,
+    lower: Option[&[f64]] = Nothing,
+    upper: Option[&[f64]] = Nothing,
+    tol: f64 = 1e-9,
+    max_iterations: NonNegative[i64] = 0,
+) -> Result[LinearProgram, NumericError]:
+    n = len(c)
+    if n == 0:
+        return Err(NumericError.Domain)
+    if not math.isfinite(tol):
+        return Err(NumericError.NonFinite)
+    if tol <= 0.0:
+        return Err(NumericError.Domain)
+    for j in range(n):
+        if not math.isfinite(c[j]):
+            return Err(NumericError.NonFinite)
+    m_ub = lp_validate_pair(n, a_ub, b_ub)?
+    m_eq = lp_validate_pair(n, a_eq, b_eq)?
+    (lo, hi) = lp_validate_bounds(n, lower, upper)?
+
+    if m_ub == 0 and m_eq == 0:
+        return lp_solve_box(c, &lo, &hi)
+
+    (n_struct, var_kind, var_col1, var_col2) = lp_classify_vars(&lo, &hi)?
+    if n_struct == 0:
+        (slack, residual) = lp_eval_constraints(&lo, a_ub, b_ub, a_eq, b_eq, m_ub, m_eq, tol)?
+        fun = dot(c, &lo)?
+        return Ok(LinearProgram(lo, fun, slack, residual, 0))
+
+    (canon, state0) = lp_build_canonical(
+        c, a_ub, b_ub, a_eq, b_eq, m_ub, m_eq,
+        lo, hi, n_struct, var_kind, var_col1, var_col2,
+    )?
+    mut state = state0
+    iter_limit = max_iterations.get() if max_iterations.get() > 0 else math.max(1000, mul_i(10, add_i(canon.m, canon.n_total)))
+    mut basis = lp_refactorize(&canon, &mut state)?
+
+    if canon.n_total > canon.n_orig_and_slack:
+        mut c_p1 = alloc_vec(canon.n_total, 0.0)?
+        for j in range(canon.n_orig_and_slack, canon.n_total):
+            c_p1[j] = 1.0
+        p1_code = lp_run_phase(&canon, &mut state, &mut basis, &c_p1, False, tol, iter_limit)?
+        if p1_code == LP_PHASE_MAX_ITERS:
+            return Err(lp_unconverged(c, &canon, &state, tol)?)
+        lp_cleanup_artificials(&canon, &mut state, &mut basis, tol)?
+
+    p2_code = lp_run_phase(&canon, &mut state, &mut basis, &canon.c_orig, True, tol, iter_limit)?
+    if p2_code == LP_PHASE_UNBOUNDED:
+        return Err(NumericError.Unbounded)
+    if p2_code == LP_PHASE_MAX_ITERS:
+        return Err(lp_unconverged(c, &canon, &state, tol)?)
+
+    lp_refactorize_into(&canon, &mut state, &mut basis)?
+    x = lp_reconstruct_x(&canon, &state, tol, True)?
+    (slack, residual) = lp_eval_constraints(&x, a_ub, b_ub, a_eq, b_eq, m_ub, m_eq, tol)?
+    fun = dot(c, &x)?
+    Ok(LinearProgram(x, fun, slack, residual, state.iters))

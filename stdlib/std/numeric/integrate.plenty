@@ -1,10 +1,15 @@
 # Adaptive Gauss-Kronrod quadrature (Netlib QUADPACK dqk21/dqags/dqagi/dqelg,
-# Piessens et al. 1983, public domain), plus composite trapezoid and Simpson
-# rules over samples (Cartwright 2017 for non-uniform intervals).
+# Piessens et al. 1983, public domain), composite trapezoid and Simpson rules
+# over samples (Cartwright 2017 for non-uniform intervals), and adaptive ODE
+# initial-value solvers: explicit Dormand-Prince 5(4) with Shampine 4th-order
+# dense output (Dormand & Prince 1980; Shampine 1986; Hairer & Wanner Vol. I)
+# and implicit 3-stage 5th-order Radau IIA (Hairer & Wanner Vol. II).
+import std.linalg as la
 import std.math as math
 from std.numeric import NumericError, Report, fsum
 
 const F64_EPS: f64 = 2.220446049250313e-16
+const SQRT_EPS: f64 = 1.4901161193847656e-8
 const F64_MIN_POS: f64 = 2.2250738585072014e-308
 const F64_MAX_VAL: f64 = 1.7976931348623157e308
 
@@ -675,3 +680,1319 @@ pub def simpson_uniform(y: &[f64], dx: f64 = 1.0) -> Result[f64, NumericError]:
     if not math.isfinite(total):
         return Err(NumericError.Overflow)
     Ok(total)
+
+# ============================================================================
+# Initial-value ODE solvers: Dormand-Prince 5(4) and Radau IIA 3-stage order 5
+# ============================================================================
+
+const DEFAULT_MAX_ODE_STEPS: i64 = 100000
+const RADAU_NEWTON_MAXITER: i64 = 6
+
+# Dormand-Prince 5(4) Butcher tableau and embedded error coefficients.
+const DP_C2: f64 = 0.2
+const DP_C3: f64 = 0.3
+const DP_C4: f64 = 0.8
+const DP_C5: f64 = 0.8888888888888888
+
+const DP_A21: f64 = 0.2
+const DP_A31: f64 = 0.075
+const DP_A32: f64 = 0.225
+const DP_A41: f64 = 0.9777777777777777
+const DP_A42: f64 = -3.7333333333333334
+const DP_A43: f64 = 3.5555555555555554
+const DP_A51: f64 = 2.9525986892242035
+const DP_A52: f64 = -11.595793324188385
+const DP_A53: f64 = 9.822892851699436
+const DP_A54: f64 = -0.2908093278463649
+const DP_A61: f64 = 2.8462752525252526
+const DP_A62: f64 = -10.757575757575758
+const DP_A63: f64 = 8.906422717743473
+const DP_A64: f64 = 0.2784090909090909
+const DP_A65: f64 = -0.2735313036020583
+
+const DP_B1: f64 = 0.09114583333333333
+const DP_B3: f64 = 0.44923629829290207
+const DP_B4: f64 = 0.6510416666666666
+const DP_B5: f64 = -0.322376179245283
+const DP_B6: f64 = 0.13095238095238096
+
+const DP_E1: f64 = 0.0012326388888888888
+const DP_E3: f64 = -0.0042527702905061394
+const DP_E4: f64 = 0.03697916666666667
+const DP_E5: f64 = -0.05086379716981132
+const DP_E6: f64 = 0.0419047619047619
+const DP_E7: f64 = -0.025
+
+# Shampine 4th-order dense output polynomial coefficients for Dormand-Prince 5(4).
+const DP_P01: f64 = -2.8535800653862835
+const DP_P02: f64 = 3.0717434641059005
+const DP_P03: f64 = -1.1270175653862835
+const DP_P21: f64 = 4.023133379230305
+const DP_P22: f64 = -6.249321565289
+const DP_P23: f64 = 2.675424484351598
+const DP_P31: f64 = -3.7324019615885042
+const DP_P32: f64 = 10.068970589843675
+const DP_P33: f64 = -5.685526961588504
+const DP_P41: f64 = 2.5548038301849423
+const DP_P42: f64 = -6.399112377351017
+const DP_P43: f64 = 3.5219323679207912
+const DP_P51: f64 = -1.3744241142186024
+const DP_P52: f64 = 3.272657752246729
+const DP_P53: f64 = -1.7672812570757455
+const DP_P61: f64 = 1.3824689317781436
+const DP_P62: f64 = -3.764937863556287
+const DP_P63: f64 = 2.382468931778144
+
+# Radau IIA 3-stage order-5 constants (Hairer & Wanner Vol. II, Ch. IV.8).
+const RADAU_C1: f64 = 1.55051025721682190e-1
+const RADAU_C2: f64 = 6.44948974278317810e-1
+const RADAU_GAMMA: f64 = 3.63783425274449573
+const RADAU_ALPHA: f64 = 2.68108287362775213
+const RADAU_BETA: f64 = 3.05043019924741057
+const RADAU_E1: f64 = -1.00488093998274156e+1
+const RADAU_E2: f64 = 1.38214273316074890
+const RADAU_E3: f64 = -3.33333333333333333e-1
+
+const RADAU_T00: f64 = 9.44387624889752415e-2
+const RADAU_T01: f64 = -1.41255295020954208e-1
+const RADAU_T02: f64 = -3.00291941051474245e-2
+const RADAU_T10: f64 = 2.50213122965333311e-1
+const RADAU_T11: f64 = 2.04129352293799932e-1
+const RADAU_T12: f64 = 3.82942112757261938e-1
+
+const RADAU_TI00: f64 = 4.17871859155190473
+const RADAU_TI01: f64 = 3.27682820761062387e-1
+const RADAU_TI02: f64 = 5.23376445499449548e-1
+const RADAU_TI10: f64 = -4.17871859155190473
+const RADAU_TI11: f64 = -3.27682820761062387e-1
+const RADAU_TI12: f64 = 4.76623554500550452e-1
+const RADAU_TI20: f64 = -5.02872634945786876e-1
+const RADAU_TI21: f64 = 2.57192694985560543
+const RADAU_TI22: f64 = -5.96039204828224925e-1
+
+const RADAU_D1: f64 = 0.06418163074019441
+const RADAU_D2: f64 = -0.11218163074019441
+const RADAU_D3: f64 = 0.3
+
+pub class Solution:
+    pub t: list[f64]
+    pub y: list[list[f64]]
+    pub steps: i64
+    pub evaluations: i64
+    pub jacobian_evaluations: i64
+    pub lu_decompositions: i64
+
+def add_i(a: i64, b: i64) -> i64:
+    unchecked:
+        a + b
+
+def sub_i(a: i64, b: i64) -> i64:
+    unchecked:
+        a - b
+
+def mul_i(a: i64, b: i64) -> i64:
+    unchecked:
+        a * b
+
+def alloc_vec(n: i64, fill: f64 = 0.0) -> Result[list[f64], NumericError]:
+    mut out = alloc_list(n)?
+    for _ in range(n):
+        append_f64(&mut out, fill)?
+    Ok(out)
+
+def copy_vec(xs: &list[f64]) -> Result[list[f64], NumericError]:
+    n = len(xs)
+    mut out = alloc_list(n)?
+    for i in range(n):
+        append_f64(&mut out, xs[i])?
+    Ok(out)
+
+def alloc_y_columns(n: i64, cap: i64) -> Result[list[list[f64]], NumericError]:
+    mut cols = match list[list[f64]].with_capacity(n):
+        case Ok(xs):
+            xs
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for _ in range(n):
+        col = alloc_list(cap)?
+        match cols.append(col):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(cols)
+
+def record_ode_point(
+    t_out: &mut list[f64],
+    y_out: &mut list[list[f64]],
+    t_val: f64,
+    y_val: &list[f64],
+) -> Result[(), NumericError]:
+    append_f64(t_out, t_val)?
+    for i in range(len(y_val)):
+        match y_out[i].append(y_val[i]):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(())
+
+def vec_all_finite(xs: &list[f64]) -> bool:
+    for i in range(len(xs)):
+        if not math.isfinite(xs[i]):
+            return False
+    True
+
+def clamp_f64(v: f64, lo: f64, hi: f64) -> f64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    v
+
+def unconverged_ode(y: &list[f64], t: f64, steps: i64, evals: i64) -> NumericError:
+    match copy_vec(y):
+        case Ok(y_copy):
+            NumericError.Unconverged(Report(y_copy, t, steps, evals))
+        case Err(error):
+            error
+
+def validate_ivp_inputs(
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64,
+    atol: f64,
+    t_eval: Option[&[f64]],
+    max_step: f64,
+    first_step: f64,
+) -> Result[(list[f64], list[f64], bool), NumericError]:
+    if not math.isfinite(t0) or not math.isfinite(t1) or not math.isfinite(rtol):
+        return Err(NumericError.NonFinite)
+    if not math.isfinite(atol) or not math.isfinite(first_step) or math.isnan(max_step):
+        return Err(NumericError.NonFinite)
+    n = len(y0)
+    if n == 0:
+        return Err(NumericError.Domain)
+    mut y_init = alloc_list(n)?
+    for i in range(n):
+        v = y0[i]
+        if not math.isfinite(v):
+            return Err(NumericError.NonFinite)
+        append_f64(&mut y_init, v)?
+    if rtol <= 0.0 or atol <= 0.0 or max_step <= 0.0 or first_step < 0.0 or first_step > max_step:
+        return Err(NumericError.Domain)
+    mut t_eval_list = alloc_list(0)?
+    mut has_t_eval = False
+    match t_eval:
+        case Some(te):
+            has_t_eval = True
+            m = len(te)
+            t_eval_list = alloc_list(m)?
+            t_lo = math.min(t0, t1)
+            t_hi = math.max(t0, t1)
+            for k in range(m):
+                tk = te[k]
+                if not math.isfinite(tk):
+                    return Err(NumericError.NonFinite)
+                if tk < t_lo or tk > t_hi:
+                    return Err(NumericError.Domain)
+                append_f64(&mut t_eval_list, tk)?
+            if m > 1:
+                if t0 == t1:
+                    return Err(NumericError.Domain)
+                mm1 = sub_i(m, 1)
+                forward = t1 > t0
+                for k in range(mm1):
+                    kp1 = add_i(k, 1)
+                    if forward and t_eval_list[kp1] <= t_eval_list[k]:
+                        return Err(NumericError.Domain)
+                    if not forward and t_eval_list[kp1] >= t_eval_list[k]:
+                        return Err(NumericError.Domain)
+        case Nothing:
+            pass
+    Ok((y_init, t_eval_list, has_t_eval))
+
+def trivial_ivp_solution(
+    t0: f64,
+    y_init: &list[f64],
+    t_eval_list: &list[f64],
+    has_t_eval: bool,
+) -> Result[Solution, NumericError]:
+    n = len(y_init)
+    if has_t_eval and len(t_eval_list) == 0:
+        t_empty = alloc_list(0)?
+        y_empty = alloc_y_columns(n, 0)?
+        return Ok(Solution(t_empty, y_empty, 0, 0, 0, 0))
+    mut t_out = alloc_list(1)?
+    mut y_out = alloc_y_columns(n, 1)?
+    record_ode_point(&mut t_out, &mut y_out, t0, y_init)?
+    Ok(Solution(t_out, y_out, 0, 0, 0, 0))
+
+def eval_rhs[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
+    rhs: &F,
+    t: f64,
+    y: &list[f64],
+    out: &mut list[f64],
+    n: i64,
+) -> Result[(), NumericError | E]:
+    rhs(t, y, out)?
+    if len(out) != n:
+        return Err(NumericError.Domain)
+    if not vec_all_finite(out):
+        return Err(NumericError.NonFinite)
+    Ok(())
+
+def abs_scaled_ratio(val: f64, f_abs: f64, sc: f64) -> f64:
+    a = val.fabs()
+    if a == 0.0 or f_abs == 0.0:
+        return 0.0
+    if f_abs <= 1.0:
+        return (a * f_abs) / sc
+    (a / sc) * f_abs
+
+def weighted_rms_norm(
+    v: &list[f64],
+    y_a: &list[f64],
+    y_b: &list[f64],
+    atol: f64,
+    rtol: f64,
+) -> f64:
+    n = len(v)
+    mut s_max = 0.0
+    for i in range(n):
+        sc = atol + rtol * math.max(y_a[i].fabs(), y_b[i].fabs())
+        if not math.isfinite(sc) or sc <= 0.0:
+            return f64.INF
+        q = (v[i] / sc).fabs()
+        if not math.isfinite(q):
+            return q
+        s_max = math.max(s_max, q)
+    if s_max == 0.0:
+        return 0.0
+    mut sum_sq = 0.0
+    for i in range(n):
+        sc = atol + rtol * math.max(y_a[i].fabs(), y_b[i].fabs())
+        r = (v[i] / sc) / s_max
+        sum_sq = sum_sq + r * r
+    s_max * (sum_sq / f64(n)).sqrt()
+
+def weighted_rms_norm_scaled(
+    v: &list[f64],
+    factor: f64,
+    y_a: &list[f64],
+    y_b: &list[f64],
+    atol: f64,
+    rtol: f64,
+) -> f64:
+    n = len(v)
+    f_abs = factor.fabs()
+    mut s_max = 0.0
+    for i in range(n):
+        sc = atol + rtol * math.max(y_a[i].fabs(), y_b[i].fabs())
+        if not math.isfinite(sc) or sc <= 0.0:
+            return f64.INF
+        q = abs_scaled_ratio(v[i], f_abs, sc)
+        if not math.isfinite(q):
+            return q
+        s_max = math.max(s_max, q)
+    if s_max == 0.0:
+        return 0.0
+    mut sum_sq = 0.0
+    for i in range(n):
+        sc = atol + rtol * math.max(y_a[i].fabs(), y_b[i].fabs())
+        r = abs_scaled_ratio(v[i], f_abs, sc) / s_max
+        sum_sq = sum_sq + r * r
+    s_max * (sum_sq / f64(n)).sqrt()
+
+# Hairer & Wanner Vol. I Sec. II.4 automatic initial step-size selector.
+def select_initial_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
+    rhs: &F,
+    t0: f64,
+    t1: f64,
+    y0: &list[f64],
+    f0: &list[f64],
+    t_dir: f64,
+    span_abs: f64,
+    order: i64,
+    rtol: f64,
+    atol: f64,
+    max_step: f64,
+    y_tmp: &mut list[f64],
+    f_tmp: &mut list[f64],
+) -> Result[(f64, i64), NumericError | E]:
+    n = len(y0)
+    cap = math.min(max_step, span_abs)
+    min_h = 10.0 * F64_EPS * math.max(t0.fabs(), t1.fabs())
+    d0 = weighted_rms_norm(y0, y0, y0, atol, rtol)
+    d1 = weighted_rms_norm(f0, y0, y0, atol, rtol)
+    mut h0 = 1e-6
+    if d0 >= 1e-5 and d1 >= 1e-5 and math.isfinite(d0) and math.isfinite(d1):
+        cand = 0.01 * (d0 / d1)
+        if math.isfinite(cand) and cand > 0.0:
+            h0 = cand
+    if h0 < min_h:
+        h0 = min_h
+    h0 = math.min(h0, cap)
+    if not math.isfinite(h0) or h0 <= 0.0:
+        h0 = math.min(1e-6, cap)
+    signed_h0 = t_dir * h0
+    for i in range(n):
+        y_tmp[i] = y0[i] + signed_h0 * f0[i]
+    if not vec_all_finite(y_tmp):
+        return Ok((h0, 0))
+    t_probe = t0 + signed_h0
+    eval_rhs(rhs, t_probe, y_tmp, f_tmp, n)?
+    for i in range(n):
+        y_tmp[i] = f_tmp[i] - f0[i]
+    d2_raw = weighted_rms_norm(y_tmp, y0, y0, atol, rtol) / h0
+    d2 = d2_raw if math.isfinite(d2_raw) else d1
+    max_d = math.max(d1, d2)
+    mut h1 = math.max(1e-6, h0 * 1e-3)
+    if max_d > 1e-15 and math.isfinite(max_d):
+        exp = 1.0 / f64(add_i(order, 1))
+        h1_cand = (0.01 / max_d).pow(exp)
+        if math.isfinite(h1_cand) and h1_cand > 0.0:
+            h1 = h1_cand
+    mut h = math.min(100.0 * h0, h1)
+    if not math.isfinite(h) or h <= 0.0:
+        h = h0
+    if h < min_h:
+        h = min_h
+    h = math.min(h, cap)
+    Ok((h, 1))
+
+# ============================================================================
+# Explicit Dormand-Prince 5(4) (pure Plenty, no std.linalg calls)
+# ============================================================================
+
+class DopriWorkspace:
+    k0: list[f64]
+    k1: list[f64]
+    k2: list[f64]
+    k3: list[f64]
+    k4: list[f64]
+    k5: list[f64]
+    k6: list[f64]
+    y_stage: list[f64]
+    y_new: list[f64]
+    err_buf: list[f64]
+    y_interp: list[f64]
+
+def alloc_dopri_workspace(n: i64) -> Result[DopriWorkspace, NumericError]:
+    k0 = alloc_vec(n)?
+    k1 = alloc_vec(n)?
+    k2 = alloc_vec(n)?
+    k3 = alloc_vec(n)?
+    k4 = alloc_vec(n)?
+    k5 = alloc_vec(n)?
+    k6 = alloc_vec(n)?
+    y_stage = alloc_vec(n)?
+    y_new = alloc_vec(n)?
+    err_buf = alloc_vec(n)?
+    y_interp = alloc_vec(n)?
+    Ok(DopriWorkspace(k0, k1, k2, k3, k4, k5, k6, y_stage, y_new, err_buf, y_interp))
+
+def dopri5_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
+    rhs: &F,
+    t: f64,
+    h: f64,
+    y: &list[f64],
+    ws: &mut DopriWorkspace,
+) -> Result[(bool, i64), NumericError | E]:
+    n = len(y)
+    # Stage 2
+    for i in range(n):
+        ws.y_stage[i] = y[i] + h * (DP_A21 * ws.k0[i])
+    if not vec_all_finite(&ws.y_stage):
+        return Ok((False, 0))
+    eval_rhs(rhs, t + DP_C2 * h, &ws.y_stage, &mut ws.k1, n)?
+    # Stage 3
+    for i in range(n):
+        ws.y_stage[i] = y[i] + h * (DP_A31 * ws.k0[i] + DP_A32 * ws.k1[i])
+    if not vec_all_finite(&ws.y_stage):
+        return Ok((False, 1))
+    eval_rhs(rhs, t + DP_C3 * h, &ws.y_stage, &mut ws.k2, n)?
+    # Stage 4
+    for i in range(n):
+        ws.y_stage[i] = y[i] + h * (DP_A41 * ws.k0[i] + DP_A42 * ws.k1[i] + DP_A43 * ws.k2[i])
+    if not vec_all_finite(&ws.y_stage):
+        return Ok((False, 2))
+    eval_rhs(rhs, t + DP_C4 * h, &ws.y_stage, &mut ws.k3, n)?
+    # Stage 5
+    for i in range(n):
+        ws.y_stage[i] = y[i] + h * (
+            DP_A51 * ws.k0[i] + DP_A52 * ws.k1[i] + DP_A53 * ws.k2[i] + DP_A54 * ws.k3[i]
+        )
+    if not vec_all_finite(&ws.y_stage):
+        return Ok((False, 3))
+    eval_rhs(rhs, t + DP_C5 * h, &ws.y_stage, &mut ws.k4, n)?
+    # Stage 6
+    for i in range(n):
+        ws.y_stage[i] = y[i] + h * (
+            DP_A61 * ws.k0[i] + DP_A62 * ws.k1[i] + DP_A63 * ws.k2[i] + DP_A64 * ws.k3[i] + DP_A65 * ws.k4[i]
+        )
+    if not vec_all_finite(&ws.y_stage):
+        return Ok((False, 4))
+    t_end = t + h
+    eval_rhs(rhs, t_end, &ws.y_stage, &mut ws.k5, n)?
+    # 5th-order candidate y_new and FSAL stage 7
+    for i in range(n):
+        ws.y_new[i] = y[i] + h * (
+            DP_B1 * ws.k0[i] + DP_B3 * ws.k2[i] + DP_B4 * ws.k3[i] + DP_B5 * ws.k4[i] + DP_B6 * ws.k5[i]
+        )
+    if not vec_all_finite(&ws.y_new):
+        return Ok((False, 5))
+    eval_rhs(rhs, t_end, &ws.y_new, &mut ws.k6, n)?
+    for i in range(n):
+        ws.err_buf[i] = (
+            DP_E1 * ws.k0[i] + DP_E3 * ws.k2[i] + DP_E4 * ws.k3[i]
+            + DP_E5 * ws.k4[i] + DP_E6 * ws.k5[i] + DP_E7 * ws.k6[i]
+        )
+    Ok((True, 6))
+
+def dopri5_dense_eval(
+    y_old: &list[f64],
+    h: f64,
+    ws: &mut DopriWorkspace,
+    theta: f64,
+) -> ():
+    w0 = (((DP_P03 * theta + DP_P02) * theta + DP_P01) * theta + 1.0) * theta
+    w2 = (((DP_P23 * theta + DP_P22) * theta + DP_P21) * theta) * theta
+    w3 = (((DP_P33 * theta + DP_P32) * theta + DP_P31) * theta) * theta
+    w4 = (((DP_P43 * theta + DP_P42) * theta + DP_P41) * theta) * theta
+    w5 = (((DP_P53 * theta + DP_P52) * theta + DP_P51) * theta) * theta
+    w6 = (((DP_P63 * theta + DP_P62) * theta + DP_P61) * theta) * theta
+    for i in range(len(y_old)):
+        slope = (
+            w0 * ws.k0[i] + w2 * ws.k2[i] + w3 * ws.k3[i]
+            + w4 * ws.k4[i] + w5 * ws.k5[i] + w6 * ws.k6[i]
+        )
+        ws.y_interp[i] = y_old[i] + h * slope
+
+def dopri5_emit_t_eval(
+    t_old: f64,
+    t_new: f64,
+    h: f64,
+    t_dir: f64,
+    y_old: &list[f64],
+    ws: &mut DopriWorkspace,
+    t_eval_list: &list[f64],
+    start_idx: i64,
+    t_out: &mut list[f64],
+    y_out: &mut list[list[f64]],
+) -> Result[i64, NumericError]:
+    mut idx = start_idx
+    m = len(t_eval_list)
+    while idx < m and t_dir * (t_eval_list[idx] - t_new) <= 0.0:
+        tq = t_eval_list[idx]
+        if tq == t_new:
+            record_ode_point(t_out, y_out, tq, &ws.y_new)?
+        elif tq == t_old:
+            record_ode_point(t_out, y_out, tq, y_old)?
+        else:
+            theta = (tq - t_old) / h
+            dopri5_dense_eval(y_old, h, ws, theta)
+            record_ode_point(t_out, y_out, tq, &ws.y_interp)?
+        idx = add_i(idx, 1)
+    Ok(idx)
+
+# Explicit adaptive Dormand-Prince 5(4) ODE solver with Shampine 4th-order dense output.
+pub def solve_ivp[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
+    rhs: &F,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64 = 1e-3,
+    atol: f64 = 1e-6,
+    t_eval: Option[&[f64]] = Nothing,
+    max_step: f64 = f64.INF,
+    first_step: f64 = 0.0,
+    max_steps: NonNegative[i64] = 0,
+) -> Result[Solution, NumericError | E]:
+    (y_init, t_eval_list, has_t_eval) = validate_ivp_inputs(
+        t0, t1, y0, rtol, atol, t_eval, max_step, first_step,
+    )?
+    if t0 == t1:
+        return Ok(trivial_ivp_solution(t0, &y_init, &t_eval_list, has_t_eval)?)
+    mut y = y_init
+    n = len(y)
+    step_limit = max_steps.get() if max_steps.get() > 0 else DEFAULT_MAX_ODE_STEPS
+    t_dir = 1.0 if t1 > t0 else -1.0
+    span_abs = (t1 - t0).fabs()
+
+    mut ws = alloc_dopri_workspace(n)?
+    eval_rhs(rhs, t0, &y, &mut ws.k0, n)?
+    mut evals = 1
+    mut h_abs = math.min(first_step, span_abs)
+    if first_step == 0.0:
+        (h_init, init_ev) = select_initial_step(
+            rhs, t0, t1, &y, &ws.k0, t_dir, span_abs, 4, rtol, atol, max_step,
+            &mut ws.y_stage, &mut ws.k1,
+        )?
+        h_abs = h_init
+        evals = add_i(evals, init_ev)
+
+    out_cap = len(t_eval_list) if has_t_eval else 16
+    mut t_out = alloc_list(out_cap)?
+    mut y_out = alloc_y_columns(n, out_cap)?
+    mut eval_idx = 0
+    if not has_t_eval:
+        record_ode_point(&mut t_out, &mut y_out, t0, &y)?
+    elif len(t_eval_list) > 0 and t_eval_list[0] == t0:
+        record_ode_point(&mut t_out, &mut y_out, t0, &y)?
+        eval_idx = 1
+
+    mut t = t0
+    mut steps = 0
+    mut rejected = False
+    while t != t1:
+        if steps >= step_limit:
+            return Err(unconverged_ode(&y, t, steps, evals))
+        rem = (t1 - t).fabs()
+        min_step = 10.0 * F64_EPS * math.max(t.fabs(), t1.fabs())
+        mut h = 0.0
+        mut t_new = 0.0
+        if h_abs >= rem or t_dir * (t + t_dir * h_abs - t1) >= 0.0:
+            h_abs = rem
+            h = t1 - t
+            t_new = t1
+        else:
+            h = t_dir * h_abs
+            t_new = t + h
+            if t_new == t or h_abs < min_step:
+                return Err(unconverged_ode(&y, t, steps, evals))
+
+        (step_ok, step_ev) = dopri5_step(rhs, t, h, &y, &mut ws)?
+        evals = add_i(evals, step_ev)
+        err_norm = weighted_rms_norm_scaled(&ws.err_buf, h, &y, &ws.y_new, atol, rtol) if step_ok else f64.INF
+
+        if math.isfinite(err_norm) and err_norm <= 1.0:
+            steps = add_i(steps, 1)
+            if not has_t_eval:
+                record_ode_point(&mut t_out, &mut y_out, t_new, &ws.y_new)?
+            else:
+                eval_idx = dopri5_emit_t_eval(
+                    t, t_new, h, t_dir, &y, &mut ws, &t_eval_list, eval_idx, &mut t_out, &mut y_out,
+                )?
+            t = t_new
+            for i in range(n):
+                y[i] = ws.y_new[i]
+                ws.k0[i] = ws.k6[i]
+            mut factor = 10.0
+            if err_norm > 0.0:
+                factor = clamp_f64(0.9 * err_norm.pow(-0.2), 0.2, 10.0)
+            if rejected:
+                factor = math.min(1.0, factor)
+            h_abs = math.min(max_step, h_abs * factor)
+            rejected = False
+        else:
+            rejected = True
+            mut factor = 0.5
+            if math.isfinite(err_norm):
+                factor = math.max(0.2, 0.9 * err_norm.pow(-0.2))
+            h_abs = h_abs * factor
+            if h_abs < min_step or t + t_dir * h_abs == t:
+                return Err(unconverged_ode(&y, t, steps, evals))
+
+    if has_t_eval:
+        while eval_idx < len(t_eval_list):
+            record_ode_point(&mut t_out, &mut y_out, t_eval_list[eval_idx], &y)?
+            eval_idx = add_i(eval_idx, 1)
+    Ok(Solution(t_out, y_out, steps, evals, 0, 0))
+
+# ============================================================================
+# Implicit Radau IIA 3-stage order 5 (uses std.linalg LU decompositions)
+# ============================================================================
+
+def map_linalg(error: la.LinalgError) -> NumericError:
+    match error:
+        case la.LinalgError.Allocation(alloc_err):
+            NumericError.Allocation(alloc_err)
+        case _:
+            NumericError.Linalg(error)
+
+class RadauWorkspace:
+    f0: list[f64]
+    y_new: list[f64]
+    y_tmp: list[f64]
+    f_tmp: list[f64]
+    scale: list[f64]
+    w1: list[f64]
+    w2: list[f64]
+    w3: list[f64]
+    z1: list[f64]
+    z2: list[f64]
+    z3: list[f64]
+    f1: list[f64]
+    f2: list[f64]
+    f3: list[f64]
+    y_interp: list[f64]
+
+class RadauFactors:
+    lu_r: la.Lu
+    lu_c: la.Lu
+    h: f64
+
+def alloc_radau_workspace(n: i64) -> Result[RadauWorkspace, NumericError]:
+    f0 = alloc_vec(n)?
+    y_new = alloc_vec(n)?
+    y_tmp = alloc_vec(n)?
+    f_tmp = alloc_vec(n)?
+    scale = alloc_vec(n, 1.0)?
+    w1 = alloc_vec(n)?
+    w2 = alloc_vec(n)?
+    w3 = alloc_vec(n)?
+    z1 = alloc_vec(n)?
+    z2 = alloc_vec(n)?
+    z3 = alloc_vec(n)?
+    f1 = alloc_vec(n)?
+    f2 = alloc_vec(n)?
+    f3 = alloc_vec(n)?
+    y_interp = alloc_vec(n)?
+    Ok(RadauWorkspace(f0, y_new, y_tmp, f_tmp, scale, w1, w2, w3, z1, z2, z3, f1, f2, f3, y_interp))
+
+def radau_w_to_z(ws: &mut RadauWorkspace) -> ():
+    for i in range(len(ws.w1)):
+        a = ws.w1[i]
+        b = ws.w2[i]
+        c = ws.w3[i]
+        ws.z1[i] = RADAU_T00 * a + RADAU_T01 * b + RADAU_T02 * c
+        ws.z2[i] = RADAU_T10 * a + RADAU_T11 * b + RADAU_T12 * c
+        ws.z3[i] = a + b
+
+def radau_zero_w(ws: &mut RadauWorkspace) -> ():
+    for i in range(len(ws.w1)):
+        ws.w1[i] = 0.0
+        ws.w2[i] = 0.0
+        ws.w3[i] = 0.0
+
+def radau_3stage_rms(
+    a: &list[f64],
+    b: &list[f64],
+    scale: &list[f64],
+) -> f64:
+    # a has length n (stage 1); b has length 2*n (stages 2 and 3 concatenated).
+    n = len(a)
+    mut s_max = 0.0
+    for i in range(n):
+        sc = scale[i]
+        if not math.isfinite(sc) or sc <= 0.0:
+            return f64.INF
+        q1 = (a[i] / sc).fabs()
+        q2 = (b[i] / sc).fabs()
+        q3 = (b[add_i(n, i)] / sc).fabs()
+        if not math.isfinite(q1) or not math.isfinite(q2) or not math.isfinite(q3):
+            return f64.INF
+        s_max = math.max(s_max, math.max(q1, math.max(q2, q3)))
+    if s_max == 0.0:
+        return 0.0
+    mut sum_sq = 0.0
+    for i in range(n):
+        sc = scale[i]
+        r1 = (a[i] / sc) / s_max
+        r2 = (b[i] / sc) / s_max
+        r3 = (b[add_i(n, i)] / sc) / s_max
+        sum_sq = sum_sq + r1 * r1 + r2 * r2 + r3 * r3
+    s_max * (sum_sq / f64(mul_i(3, n))).sqrt()
+
+def radau_fd_jacobian[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
+    rhs: &F,
+    t: f64,
+    y: &list[f64],
+    f0: &list[f64],
+    jac: &mut la.Matrix,
+    y_work: &mut list[f64],
+    f_work: &mut list[f64],
+) -> Result[(i64, i64), NumericError | E]:
+    n = len(y)
+    for i in range(n):
+        y_work[i] = y[i]
+    for j in range(n):
+        yj = y[j]
+        eps = SQRT_EPS * math.max(1.0, yj.fabs())
+        mut y_pert = yj + eps
+        if not math.isfinite(y_pert):
+            y_pert = yj - eps
+        if not math.isfinite(y_pert):
+            return Err(NumericError.Overflow)
+        hj = y_pert - yj
+        if hj == 0.0 or not math.isfinite(hj):
+            return Err(NumericError.Overflow)
+        y_work[j] = y_pert
+        eval_rhs(rhs, t, y_work, f_work, n)?
+        y_work[j] = yj
+        for i in range(n):
+            entry = (f_work[i] - f0[i]) / hj
+            if not math.isfinite(entry):
+                return Err(NumericError.Overflow)
+            jac.set(i, j, entry).map_error(map_linalg)?
+    Ok((n, 1))
+
+def radau_factor_lu(jac: &la.Matrix, h: f64) -> Result[Option[RadauFactors], NumericError]:
+    n = jac.rows()
+    inv_h = 1.0 / h
+    gamma_h = RADAU_GAMMA * inv_h
+    alpha_h = RADAU_ALPHA * inv_h
+    beta_h = RADAU_BETA * inv_h
+    if not math.isfinite(gamma_h) or not math.isfinite(alpha_h) or not math.isfinite(beta_h):
+        return Ok(Nothing)
+    mut m_r = la.zeros(n, n).map_error(map_linalg)?
+    n2 = mul_i(2, n)
+    mut m_c = la.zeros(n2, n2).map_error(map_linalg)?
+    for i in range(n):
+        ipn = add_i(i, n)
+        for j in range(n):
+            jpn = add_i(j, n)
+            j_ij = jac.get(i, j).map_error(map_linalg)?
+            r_val = (gamma_h - j_ij) if i == j else (-j_ij)
+            a_val = (alpha_h - j_ij) if i == j else (-j_ij)
+            if not math.isfinite(r_val) or not math.isfinite(a_val):
+                return Ok(Nothing)
+            m_r.set(i, j, r_val).map_error(map_linalg)?
+            m_c.set(i, j, a_val).map_error(map_linalg)?
+            m_c.set(ipn, jpn, a_val).map_error(map_linalg)?
+        m_c.set(i, ipn, -beta_h).map_error(map_linalg)?
+        m_c.set(ipn, i, beta_h).map_error(map_linalg)?
+    lu_r = match m_r.lu():
+        case Ok(f):
+            f
+        case Err(la.LinalgError.Allocation(alloc_err)):
+            return Err(NumericError.Allocation(alloc_err))
+        case Err(la.LinalgError.Singular):
+            return Ok(Nothing)
+        case Err(la.LinalgError.Overflow):
+            return Ok(Nothing)
+        case Err(other):
+            return Err(map_linalg(other))
+    lu_c = match m_c.lu():
+        case Ok(f):
+            f
+        case Err(la.LinalgError.Allocation(alloc_err)):
+            return Err(NumericError.Allocation(alloc_err))
+        case Err(la.LinalgError.Singular):
+            return Ok(Nothing)
+        case Err(la.LinalgError.Overflow):
+            return Ok(Nothing)
+        case Err(other):
+            return Err(map_linalg(other))
+    Ok(Some(RadauFactors(lu_r, lu_c, h)))
+
+def radau_solve_vec(lu: &la.Lu, rhs_vals: list[f64]) -> Result[Option[list[f64]], NumericError]:
+    rhs_mat = match la.vector_from(rhs_vals):
+        case Ok(m):
+            m
+        case Err(la.LinalgError.Allocation(alloc_err)):
+            return Err(NumericError.Allocation(alloc_err))
+        case Err(la.LinalgError.NonFinite):
+            return Ok(Nothing)
+        case Err(other):
+            return Err(map_linalg(other))
+    sol_mat = match lu.solve(&rhs_mat):
+        case Ok(m):
+            m
+        case Err(la.LinalgError.Allocation(alloc_err)):
+            return Err(NumericError.Allocation(alloc_err))
+        case Err(la.LinalgError.Singular):
+            return Ok(Nothing)
+        case Err(la.LinalgError.Overflow):
+            return Ok(Nothing)
+        case Err(other):
+            return Err(map_linalg(other))
+    match sol_mat.into_list():
+        case Ok(xs):
+            if not vec_all_finite(&xs):
+                return Ok(Nothing)
+            Ok(Some(xs))
+        case Err(alloc_err):
+            Err(NumericError.Allocation(alloc_err))
+
+def radau_newton[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
+    rhs: &F,
+    t: f64,
+    h: f64,
+    y: &list[f64],
+    lu_r: &la.Lu,
+    lu_c: &la.Lu,
+    newton_tol: f64,
+    ws: &mut RadauWorkspace,
+) -> Result[(bool, i64, f64, bool, i64), NumericError | E]:
+    n = len(y)
+    n2 = mul_i(2, n)
+    inv_h = 1.0 / h
+    gamma_h = RADAU_GAMMA * inv_h
+    alpha_h = RADAU_ALPHA * inv_h
+    beta_h = RADAU_BETA * inv_h
+    t1_s = t + RADAU_C1 * h
+    t2_s = t + RADAU_C2 * h
+    t3_s = t + h
+    radau_w_to_z(ws)
+
+    mut converged = False
+    mut n_iter = 0
+    mut rate = 0.0
+    mut has_rate = False
+    mut d_norm_old = 0.0
+    mut evals = 0
+
+    for k in range(RADAU_NEWTON_MAXITER):
+        n_iter = add_i(k, 1)
+        for i in range(n):
+            ws.y_tmp[i] = y[i] + ws.z1[i]
+        if not vec_all_finite(&ws.y_tmp):
+            break
+        eval_rhs(rhs, t1_s, &ws.y_tmp, &mut ws.f1, n)?
+        evals = add_i(evals, 1)
+
+        for i in range(n):
+            ws.y_tmp[i] = y[i] + ws.z2[i]
+        if not vec_all_finite(&ws.y_tmp):
+            break
+        eval_rhs(rhs, t2_s, &ws.y_tmp, &mut ws.f2, n)?
+        evals = add_i(evals, 1)
+
+        for i in range(n):
+            ws.y_tmp[i] = y[i] + ws.z3[i]
+        if not vec_all_finite(&ws.y_tmp):
+            break
+        eval_rhs(rhs, t3_s, &ws.y_tmp, &mut ws.f3, n)?
+        evals = add_i(evals, 1)
+
+        mut rhs_r = alloc_vec(n)?
+        mut rhs_c = alloc_vec(n2)?
+        for i in range(n):
+            f1i = ws.f1[i]
+            f2i = ws.f2[i]
+            f3i = ws.f3[i]
+            r1 = RADAU_TI00 * f1i + RADAU_TI01 * f2i + RADAU_TI02 * f3i
+            r2 = RADAU_TI10 * f1i + RADAU_TI11 * f2i + RADAU_TI12 * f3i
+            r3 = RADAU_TI20 * f1i + RADAU_TI21 * f2i + RADAU_TI22 * f3i
+            rhs_r[i] = r1 - gamma_h * ws.w1[i]
+            rhs_c[i] = r2 - alpha_h * ws.w2[i] + beta_h * ws.w3[i]
+            rhs_c[add_i(n, i)] = r3 - beta_h * ws.w2[i] - alpha_h * ws.w3[i]
+
+        dw1 = match radau_solve_vec(lu_r, rhs_r)?:
+            case Some(v):
+                v
+            case Nothing:
+                break
+        dw23 = match radau_solve_vec(lu_c, rhs_c)?:
+            case Some(v):
+                v
+            case Nothing:
+                break
+
+        d_norm = radau_3stage_rms(&dw1, &dw23, &ws.scale)
+        if not math.isfinite(d_norm):
+            break
+        if k > 0:
+            rate = d_norm / d_norm_old
+            has_rate = True
+            if not math.isfinite(rate) or rate >= 1.0:
+                break
+            rem_iters = sub_i(RADAU_NEWTON_MAXITER, k)
+            pred = (rate.pow(f64(rem_iters)) / (1.0 - rate)) * d_norm
+            if not math.isfinite(pred) or pred > newton_tol:
+                break
+
+        for i in range(n):
+            ws.w1[i] = ws.w1[i] + dw1[i]
+            ws.w2[i] = ws.w2[i] + dw23[i]
+            ws.w3[i] = ws.w3[i] + dw23[add_i(n, i)]
+        radau_w_to_z(ws)
+
+        if d_norm == 0.0:
+            rate = 0.0
+            has_rate = True
+            converged = True
+            break
+        if k > 0:
+            eta = rate / (1.0 - rate)
+            if eta * d_norm < newton_tol:
+                converged = True
+                break
+        d_norm_old = d_norm
+
+    Ok((converged, n_iter, rate, has_rate, evals))
+
+def radau_error_norm[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
+    rhs: &F,
+    t: f64,
+    h: f64,
+    y: &list[f64],
+    lu_r: &la.Lu,
+    atol: f64,
+    rtol: f64,
+    allow_second_est: bool,
+    ws: &mut RadauWorkspace,
+) -> Result[(f64, i64), NumericError | E]:
+    n = len(y)
+    for i in range(n):
+        ws.y_new[i] = y[i] + ws.z3[i]
+    if not vec_all_finite(&ws.y_new):
+        return Ok((f64.INF, 0))
+    inv_h = 1.0 / h
+    mut rhs_err = alloc_vec(n)?
+    for i in range(n):
+        ez = (RADAU_E1 * ws.z1[i] + RADAU_E2 * ws.z2[i] + RADAU_E3 * ws.z3[i]) * inv_h
+        rhs_err[i] = ws.f0[i] + ez
+    err_vec = match radau_solve_vec(lu_r, rhs_err)?:
+        case Some(v):
+            v
+        case Nothing:
+            return Ok((f64.INF, 0))
+    mut err_norm = weighted_rms_norm(&err_vec, y, &ws.y_new, atol, rtol)
+    mut extra_ev = 0
+    if (not math.isfinite(err_norm) or err_norm > 1.0) and allow_second_est:
+        for i in range(n):
+            ws.y_tmp[i] = y[i] + err_vec[i]
+        if vec_all_finite(&ws.y_tmp):
+            eval_rhs(rhs, t, &ws.y_tmp, &mut ws.f_tmp, n)?
+            extra_ev = 1
+            mut rhs_err2 = alloc_vec(n)?
+            for i in range(n):
+                ez = (RADAU_E1 * ws.z1[i] + RADAU_E2 * ws.z2[i] + RADAU_E3 * ws.z3[i]) * inv_h
+                rhs_err2[i] = ws.f_tmp[i] + ez
+            match radau_solve_vec(lu_r, rhs_err2)?:
+                case Some(err2):
+                    err_norm = weighted_rms_norm(&err2, y, &ws.y_new, atol, rtol)
+                case Nothing:
+                    err_norm = f64.INF
+    Ok((err_norm, extra_ev))
+
+def radau_collocation_eval(
+    y_old: &list[f64],
+    z1: &list[f64],
+    z2: &list[f64],
+    z3: &list[f64],
+    theta: f64,
+    out: &mut list[f64],
+) -> ():
+    l1 = (theta * (theta - RADAU_C2) * (theta - 1.0)) / RADAU_D1
+    l2 = (theta * (theta - RADAU_C1) * (theta - 1.0)) / RADAU_D2
+    l3 = (theta * (theta - RADAU_C1) * (theta - RADAU_C2)) / RADAU_D3
+    for i in range(len(y_old)):
+        out[i] = y_old[i] + z1[i] * l1 + z2[i] * l2 + z3[i] * l3
+
+def radau_emit_t_eval(
+    t_old: f64,
+    t_new: f64,
+    h: f64,
+    t_dir: f64,
+    y_old: &list[f64],
+    ws: &mut RadauWorkspace,
+    t_eval_list: &list[f64],
+    start_idx: i64,
+    t_out: &mut list[f64],
+    y_out: &mut list[list[f64]],
+) -> Result[i64, NumericError]:
+    mut idx = start_idx
+    m = len(t_eval_list)
+    while idx < m and t_dir * (t_eval_list[idx] - t_new) <= 0.0:
+        tq = t_eval_list[idx]
+        if tq == t_new:
+            record_ode_point(t_out, y_out, tq, &ws.y_new)?
+        elif tq == t_old:
+            record_ode_point(t_out, y_out, tq, y_old)?
+        else:
+            theta = (tq - t_old) / h
+            radau_collocation_eval(y_old, &ws.z1, &ws.z2, &ws.z3, theta, &mut ws.y_interp)
+            record_ode_point(t_out, y_out, tq, &ws.y_interp)?
+        idx = add_i(idx, 1)
+    Ok(idx)
+
+def radau_extrapolate_w(ratio: f64, ws: &mut RadauWorkspace) -> ():
+    if not math.isfinite(ratio) or ratio <= 0.0 or ratio > 10.0:
+        radau_zero_w(ws)
+        return
+    th1 = 1.0 + RADAU_C1 * ratio
+    th2 = 1.0 + RADAU_C2 * ratio
+    th3 = 1.0 + ratio
+    l1_1 = (th1 * (th1 - RADAU_C2) * (th1 - 1.0)) / RADAU_D1
+    l2_1 = (th1 * (th1 - RADAU_C1) * (th1 - 1.0)) / RADAU_D2
+    l3_1 = (th1 * (th1 - RADAU_C1) * (th1 - RADAU_C2)) / RADAU_D3 - 1.0
+    l1_2 = (th2 * (th2 - RADAU_C2) * (th2 - 1.0)) / RADAU_D1
+    l2_2 = (th2 * (th2 - RADAU_C1) * (th2 - 1.0)) / RADAU_D2
+    l3_2 = (th2 * (th2 - RADAU_C1) * (th2 - RADAU_C2)) / RADAU_D3 - 1.0
+    l1_3 = (th3 * (th3 - RADAU_C2) * (th3 - 1.0)) / RADAU_D1
+    l2_3 = (th3 * (th3 - RADAU_C1) * (th3 - 1.0)) / RADAU_D2
+    l3_3 = (th3 * (th3 - RADAU_C1) * (th3 - RADAU_C2)) / RADAU_D3 - 1.0
+    for i in range(len(ws.w1)):
+        z1i = ws.z1[i]
+        z2i = ws.z2[i]
+        z3i = ws.z3[i]
+        g1 = z1i * l1_1 + z2i * l2_1 + z3i * l3_1
+        g2 = z1i * l1_2 + z2i * l2_2 + z3i * l3_2
+        g3 = z1i * l1_3 + z2i * l2_3 + z3i * l3_3
+        w1i = RADAU_TI00 * g1 + RADAU_TI01 * g2 + RADAU_TI02 * g3
+        w2i = RADAU_TI10 * g1 + RADAU_TI11 * g2 + RADAU_TI12 * g3
+        w3i = RADAU_TI20 * g1 + RADAU_TI21 * g2 + RADAU_TI22 * g3
+        if not math.isfinite(w1i) or not math.isfinite(w2i) or not math.isfinite(w3i):
+            radau_zero_w(ws)
+            return
+        ws.w1[i] = w1i
+        ws.w2[i] = w2i
+        ws.w3[i] = w3i
+
+def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), EF]], JCtx, JFn: Callable[[&F, &JCtx, f64, &list[f64], &list[f64], &mut la.Matrix, &mut list[f64], &mut list[f64]], Result[(i64, i64), EJ]]](
+    rhs: &F,
+    jac_eval: &JFn,
+    jctx: &JCtx,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64,
+    atol: f64,
+    t_eval: Option[&[f64]],
+    max_step: f64,
+    first_step: f64,
+    max_steps: i64,
+) -> Result[Solution, NumericError | EF | EJ]:
+    (y_init, t_eval_list, has_t_eval) = validate_ivp_inputs(
+        t0, t1, y0, rtol, atol, t_eval, max_step, first_step,
+    )?
+    if t0 == t1:
+        return Ok(trivial_ivp_solution(t0, &y_init, &t_eval_list, has_t_eval)?)
+    mut y = y_init
+    n = len(y)
+    step_limit = max_steps if max_steps > 0 else DEFAULT_MAX_ODE_STEPS
+    t_dir = 1.0 if t1 > t0 else -1.0
+    span_abs = (t1 - t0).fabs()
+    eff_rtol = math.max(rtol, 100.0 * F64_EPS)
+    newton_tol = math.max(10.0 * F64_EPS / eff_rtol, math.min(0.03, rtol.sqrt()))
+
+    mut ws = alloc_radau_workspace(n)?
+    mut jac = la.zeros(n, n).map_error(map_linalg)?
+    mut factors: Option[RadauFactors] = Nothing
+
+    eval_rhs(rhs, t0, &y, &mut ws.f0, n)?
+    mut evals = 1
+    mut jac_evals = 0
+    mut lu_decomps = 0
+    mut h_abs = math.min(first_step, span_abs)
+    if first_step == 0.0:
+        (h_init, init_ev) = select_initial_step(
+            rhs, t0, t1, &y, &ws.f0, t_dir, span_abs, 3, rtol, atol, max_step,
+            &mut ws.y_tmp, &mut ws.f_tmp,
+        )?
+        h_abs = h_init
+        evals = add_i(evals, init_ev)
+
+    out_cap = len(t_eval_list) if has_t_eval else 16
+    mut t_out = alloc_list(out_cap)?
+    mut y_out = alloc_y_columns(n, out_cap)?
+    mut eval_idx = 0
+    if not has_t_eval:
+        record_ode_point(&mut t_out, &mut y_out, t0, &y)?
+    elif len(t_eval_list) > 0 and t_eval_list[0] == t0:
+        record_ode_point(&mut t_out, &mut y_out, t0, &y)?
+        eval_idx = 1
+
+    mut t = t0
+    mut steps = 0
+    mut need_jac = True
+    mut jac_current = False
+    mut need_lu = True
+    mut rejected = False
+    mut has_prev_acc = False
+    mut h_acc = 0.0
+    mut err_acc = 0.0
+
+    while t != t1:
+        if steps >= step_limit:
+            return Err(unconverged_ode(&y, t, steps, evals))
+        rem = (t1 - t).fabs()
+        min_step = 10.0 * F64_EPS * math.max(t.fabs(), t1.fabs())
+        mut h = 0.0
+        mut t_new = 0.0
+        if h_abs >= rem or t_dir * (t + t_dir * h_abs - t1) >= 0.0:
+            h_abs = rem
+            h = t1 - t
+            t_new = t1
+        else:
+            h = t_dir * h_abs
+            t_new = t + h
+            if t_new == t or h_abs < min_step:
+                return Err(unconverged_ode(&y, t, steps, evals))
+
+        if need_jac:
+            (jev_rhs, jev_jac) = jac_eval(
+                rhs, jctx, t, &y, &ws.f0, &mut jac, &mut ws.y_tmp, &mut ws.f_tmp,
+            )?
+            evals = add_i(evals, jev_rhs)
+            jac_evals = add_i(jac_evals, jev_jac)
+            need_jac = False
+            jac_current = True
+            need_lu = True
+
+        h_matches_lu = match &factors:
+            case Some(f):
+                f.h == h
+            case Nothing:
+                False
+        if need_lu or not h_matches_lu:
+            match radau_factor_lu(&jac, h)?:
+                case Some(new_fac):
+                    factors = Some(new_fac)
+                    lu_decomps = add_i(lu_decomps, 1)
+                    need_lu = False
+                case Nothing:
+                    radau_zero_w(&mut ws)
+                    if not jac_current:
+                        need_jac = True
+                    else:
+                        rejected = True
+                        h_abs = h_abs * 0.5
+                        need_lu = True
+                        if h_abs < min_step or t + t_dir * h_abs == t:
+                            return Err(unconverged_ode(&y, t, steps, evals))
+                    continue
+
+        for i in range(n):
+            ws.scale[i] = atol + rtol * y[i].fabs()
+
+        newt_res = match &factors:
+            case Some(fac):
+                radau_newton(rhs, t, h, &y, &fac.lu_r, &fac.lu_c, newton_tol, &mut ws)?
+            case Nothing:
+                return Err(unconverged_ode(&y, t, steps, evals))
+        (conv, n_iter, rate, has_rate, newt_ev) = newt_res
+        evals = add_i(evals, newt_ev)
+        if not conv:
+            radau_zero_w(&mut ws)
+            if not jac_current:
+                need_jac = True
+            else:
+                rejected = True
+                h_abs = h_abs * 0.5
+                need_lu = True
+                if h_abs < min_step or t + t_dir * h_abs == t:
+                    return Err(unconverged_ode(&y, t, steps, evals))
+            continue
+
+        allow_second = (steps == 0) or rejected
+        err_res = match &factors:
+            case Some(fac):
+                radau_error_norm(rhs, t, h, &y, &fac.lu_r, atol, rtol, allow_second, &mut ws)?
+            case Nothing:
+                return Err(unconverged_ode(&y, t, steps, evals))
+        (err_norm, err_ev) = err_res
+        evals = add_i(evals, err_ev)
+
+        safety = (0.9 * f64(add_i(mul_i(2, RADAU_NEWTON_MAXITER), 1))) / f64(add_i(mul_i(2, RADAU_NEWTON_MAXITER), n_iter))
+        if not math.isfinite(err_norm) or err_norm > 1.0:
+            rejected = True
+            mut shrink = 0.5
+            if math.isfinite(err_norm):
+                shrink = clamp_f64(safety * err_norm.pow(-0.25), 0.25, 0.9)
+            h_abs = h_abs * shrink
+            need_lu = True
+            radau_zero_w(&mut ws)
+            if h_abs < min_step or t + t_dir * h_abs == t:
+                return Err(unconverged_ode(&y, t, steps, evals))
+            continue
+
+        # Accept step and update predictive step-size controller (Gustafsson).
+        steps = add_i(steps, 1)
+        if not has_t_eval:
+            record_ode_point(&mut t_out, &mut y_out, t_new, &ws.y_new)?
+        else:
+            eval_idx = radau_emit_t_eval(
+                t, t_new, h, t_dir, &y, &mut ws, &t_eval_list, eval_idx, &mut t_out, &mut y_out,
+            )?
+
+        err_safe = math.max(err_norm, 1e-10)
+        factor_std = safety * err_safe.pow(-0.25)
+        mut factor = factor_std
+        if has_prev_acc and err_acc > 0.0 and err_norm > 0.0:
+            mult = (h_abs / h_acc) * (err_acc / err_norm).pow(0.25)
+            if math.isfinite(mult):
+                factor = math.min(1.0, mult) * factor_std
+        factor = clamp_f64(factor, 0.25, 10.0)
+        if rejected:
+            factor = math.min(1.0, factor)
+
+        h_acc = h_abs
+        err_acc = err_norm
+        has_prev_acc = True
+        t = t_new
+        for i in range(n):
+            y[i] = ws.y_new[i]
+        rejected = False
+
+        if t == t1:
+            break
+
+        eval_rhs(rhs, t, &y, &mut ws.f0, n)?
+        evals = add_i(evals, 1)
+
+        rem_next = (t1 - t).fabs()
+        h_next = math.min(max_step, math.min(h_abs * factor, rem_next))
+        jac_current = has_rate and (rate <= 0.001)
+        if not jac_current:
+            need_jac = True
+            need_lu = True
+            h_abs = h_next
+        elif h_abs <= rem_next and h_abs <= max_step and (h_next / h_abs) >= 0.8 and (h_next / h_abs) <= 1.2:
+            # Keep h_abs unchanged so the existing LU factors stay exact.
+            need_lu = False
+        else:
+            need_lu = True
+            h_abs = h_next
+
+        radau_extrapolate_w(h_abs / h_acc, &mut ws)
+
+    if has_t_eval:
+        while eval_idx < len(t_eval_list):
+            record_ode_point(&mut t_out, &mut y_out, t_eval_list[eval_idx], &y)?
+            eval_idx = add_i(eval_idx, 1)
+    Ok(Solution(t_out, y_out, steps, evals, jac_evals, lu_decomps))
+
+# Implicit stiff 3-stage 5th-order Radau IIA solver with finite-difference Jacobian.
+pub def solve_ivp_radau[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
+    rhs: &F,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64 = 1e-3,
+    atol: f64 = 1e-6,
+    t_eval: Option[&[f64]] = Nothing,
+    max_step: f64 = f64.INF,
+    first_step: f64 = 0.0,
+    max_steps: NonNegative[i64] = 0,
+) -> Result[Solution, NumericError | E]:
+    unit = ()
+    jac_fn = def(f: &F, _ctx: &(), t: f64, y: &list[f64], f0: &list[f64], jac: &mut la.Matrix, y_work: &mut list[f64], f_work: &mut list[f64]) -> Result[(i64, i64), NumericError | E]:
+        radau_fd_jacobian(f, t, y, f0, jac, y_work, f_work)
+    solve_ivp_radau_impl(
+        rhs, &jac_fn, &unit, t0, t1, y0, rtol, atol, t_eval, max_step, first_step, max_steps.get(),
+    )
+
+# Implicit stiff 3-stage 5th-order Radau IIA solver with user-supplied analytical Jacobian.
+pub def solve_ivp_radau_jac[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), EF]], J: Callable[[f64, &list[f64], &mut la.Matrix], Result[(), EJ]]](
+    rhs: &F,
+    jacobian: &J,
+    t0: f64,
+    t1: f64,
+    y0: &[f64],
+    rtol: f64 = 1e-3,
+    atol: f64 = 1e-6,
+    t_eval: Option[&[f64]] = Nothing,
+    max_step: f64 = f64.INF,
+    first_step: f64 = 0.0,
+    max_steps: NonNegative[i64] = 0,
+) -> Result[Solution, NumericError | EF | EJ]:
+    jac_fn = def(_f: &F, j_cb: &J, t: f64, y: &list[f64], _f0: &list[f64], jac: &mut la.Matrix, _y_work: &mut list[f64], _f_work: &mut list[f64]) -> Result[(i64, i64), NumericError | EJ]:
+        n = len(y)
+        j_cb(t, y, jac)?
+        if jac.rows() != n or jac.cols() != n:
+            return Err(NumericError.Domain)
+        for r in range(n):
+            for c in range(n):
+                val = jac.get(r, c).map_error(map_linalg)?
+                if not math.isfinite(val):
+                    return Err(NumericError.NonFinite)
+        Ok((0, 1))
+    solve_ivp_radau_impl(
+        rhs, &jac_fn, jacobian, t0, t1, y0, rtol, atol, t_eval, max_step, first_step, max_steps.get(),
+    )

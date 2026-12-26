@@ -1,6 +1,6 @@
 //! Integration, accuracy, ULP-bound, error-propagation, ceiling, and allocation
-//! tests for std.numeric (Milestones 1 and 2: helpers, special, optimize,
-//! integrate, differentiate, interpolate).
+//! tests for std.numeric (Milestones 1–3: helpers, special, optimize,
+//! integrate, differentiate, interpolate, fft, ODEs, linprog).
 mod support;
 use std::path::PathBuf;
 
@@ -15,7 +15,7 @@ fn native_mode(body: &str, expected: &str, optimize: bool) {
         .map(|line| format!("    {line}\n"))
         .collect::<String>();
     let source = format!(
-        "import std.linalg as la\nimport std.math as math\nimport std.numeric as num\nimport std.numeric.special as sp\nimport std.numeric.optimize as opt\nimport std.numeric.integrate as integ\nimport std.numeric.differentiate as diff\nimport std.numeric.interpolate as ip\nfrom std.math import MathError\nfrom std.numeric import NumericError\n\nconst EPS: f64 = 2.220446049250313e-16\n\ndef close(a: f64, b: f64, rel: f64 = 1e-12, abs_tol: f64 = 1e-14) -> bool:\n    (a - b).fabs() <= math.max(abs_tol, rel * math.max(a.fabs(), b.fabs()))\n\ndef within_ulps(a: f64, b: f64, ulps: f64) -> bool:\n    (a - b).fabs() <= ulps * EPS * math.max(1e-300, b.fabs())\n\ndef main() -> Result[(), AllocError | IoError | NumericError | MathError | la.LinalgError]:\n{body}    Ok(())\n"
+        "import std.complex as cx\nimport std.linalg as la\nimport std.math as math\nimport std.numeric as num\nimport std.numeric.special as sp\nimport std.numeric.optimize as opt\nimport std.numeric.integrate as integ\nimport std.numeric.differentiate as diff\nimport std.numeric.interpolate as ip\nimport std.numeric.fft as fft\nfrom std.complex import Complex\nfrom std.math import MathError\nfrom std.numeric import NumericError\n\nconst EPS: f64 = 2.220446049250313e-16\n\ndef close(a: f64, b: f64, rel: f64 = 1e-12, abs_tol: f64 = 1e-14) -> bool:\n    (a - b).fabs() <= math.max(abs_tol, rel * math.max(a.fabs(), b.fabs()))\n\ndef within_ulps(a: f64, b: f64, ulps: f64) -> bool:\n    (a - b).fabs() <= ulps * EPS * math.max(1e-300, b.fabs())\n\ndef main() -> Result[(), AllocError | IoError | NumericError | MathError | la.LinalgError]:\n{body}    Ok(())\n"
     );
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("main.plenty");
@@ -1050,7 +1050,7 @@ fn native_linalg(body: &str, expected: &str) {
         .map(|line| format!("    {line}\n"))
         .collect::<String>();
     let source = format!(
-        "import std.linalg as la\nimport std.math as math\nimport std.numeric as num\nimport std.numeric.special as sp\nimport std.numeric.optimize as opt\nimport std.numeric.integrate as integ\nimport std.numeric.differentiate as diff\nimport std.numeric.interpolate as ip\nfrom std.math import MathError\nfrom std.numeric import NumericError\n\nconst EPS: f64 = 2.220446049250313e-16\n\ndef close(a: f64, b: f64, rel: f64 = 1e-12, abs_tol: f64 = 1e-14) -> bool:\n    (a - b).fabs() <= math.max(abs_tol, rel * math.max(a.fabs(), b.fabs()))\n\ndef main() -> Result[(), AllocError | IoError | NumericError | MathError | la.LinalgError]:\n{body}    Ok(())\n"
+        "import std.complex as cx\nimport std.linalg as la\nimport std.math as math\nimport std.numeric as num\nimport std.numeric.special as sp\nimport std.numeric.optimize as opt\nimport std.numeric.integrate as integ\nimport std.numeric.differentiate as diff\nimport std.numeric.interpolate as ip\nimport std.numeric.fft as fft\nfrom std.complex import Complex\nfrom std.math import MathError\nfrom std.numeric import NumericError\n\nconst EPS: f64 = 2.220446049250313e-16\n\ndef close(a: f64, b: f64, rel: f64 = 1e-12, abs_tol: f64 = 1e-14) -> bool:\n    (a - b).fabs() <= math.max(abs_tol, rel * math.max(a.fabs(), b.fabs()))\n\ndef main() -> Result[(), AllocError | IoError | NumericError | MathError | la.LinalgError]:\n{body}    Ok(())\n"
     );
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("main.plenty");
@@ -1992,6 +1992,419 @@ match opt.curve_fit(&m_fn, &xs, &ys, &p0):
         denied = False
 print("__test_fail_allocations_after_0__")?
 match opt.root(&r_fn, &p0):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_restore_allocations__")?
+print(denied)?
+"#,
+        "True",
+    );
+}
+
+#[test]
+fn milestone3_fft_complex_real_arbitrary_lengths_and_errors() {
+    native(
+        r#"
+# 1. Complex FFT/IFFT across radix-2, 5-smooth Stockham, prime Bluestein, and mixed composite lengths
+lengths = [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 15, 16, 17, 24, 29, 30, 35, 60, 64, 97]?
+mut all_rt_ok = True
+mut all_dft_ok = True
+mut all_parseval_ok = True
+for lp in &lengths:
+    n = *lp
+    mut x: list[Complex] = []?
+    mut energy_x = 0.0
+    for k in range(n):
+        re = (f64(k) * 0.73 + 0.25).sin()
+        im = (f64(k) * 1.19 - 0.4).cos()
+        x.append(Complex(re, im))?
+        energy_x = energy_x + re * re + im * im
+    spec = fft.fft(&x)?
+    back = fft.ifft(&spec)?
+    if len(spec) != n or len(back) != n:
+        all_rt_ok = False
+    mut energy_spec = 0.0
+    for k in range(n):
+        if not close(back[k].re, x[k].re, rel=1e-11, abs_tol=1e-12) or not close(back[k].im, x[k].im, rel=1e-11, abs_tol=1e-12):
+            all_rt_ok = False
+        energy_spec = energy_spec + spec[k].re * spec[k].re + spec[k].im * spec[k].im
+    if not close(energy_spec, f64(n) * energy_x, rel=1e-11, abs_tol=1e-12):
+        all_parseval_ok = False
+    # Check against naive DFT on small lengths (covers radix-2, Stockham 3/5, and Bluestein primes)
+    if n <= 17:
+        for k in range(n):
+            mut sre = 0.0
+            mut sim = 0.0
+            for j in range(n):
+                ang = -2.0 * f64.PI * f64(j * k) / f64(n)
+                c = ang.cos()
+                s = ang.sin()
+                sre = sre + x[j].re * c - x[j].im * s
+                sim = sim + x[j].re * s + x[j].im * c
+            if not close(spec[k].re, sre, rel=1e-11, abs_tol=1e-12) or not close(spec[k].im, sim, rel=1e-11, abs_tol=1e-12):
+                all_dft_ok = False
+print(all_rt_ok, all_dft_ok, all_parseval_ok)?
+
+# 2. Real FFT / IRFFT for even & odd lengths, explicit n vs default n, ignored DC/Nyquist imag
+r_lengths = [1, 2, 5, 7, 8, 12, 14, 15, 29]?
+mut rfft_ok = True
+for lp in &r_lengths:
+    n = *lp
+    mut rx: list[f64] = []?
+    for k in range(n):
+        rx.append((f64(k) * 0.61 + 0.1).cos() + 0.5 * (f64(k) * 1.37).sin())?
+    rs = fft.rfft(&rx)?
+    if len(rs) != (n // 2) + 1:
+        rfft_ok = False
+    np = Positive.try_from(n).unwrap()
+    rb = fft.irfft(&rs, n=Some(np))?
+    if len(rb) != n:
+        rfft_ok = False
+    for k in range(n):
+        if not close(rb[k], rx[k], rel=1e-11, abs_tol=1e-12):
+            rfft_ok = False
+    if n >= 2 and (n % 2) == 0:
+        rb_def = fft.irfft(&rs)?
+        if len(rb_def) != n or not close(rb_def[0], rx[0], rel=1e-11, abs_tol=1e-12):
+            rfft_ok = False
+print(rfft_ok)?
+
+# Ignored DC/Nyquist imaginary parts in irfft
+noisy_spec = [Complex(4.0, 999.0), Complex(0.0, 0.0), Complex(0.0, -777.0)]?
+ir_noisy = fft.irfft(&noisy_spec)?
+print(len(ir_noisy) == 4, close(ir_noisy[0], 1.0) and close(ir_noisy[3], 1.0))?
+
+# 3. fftfreq and rfftfreq exact values
+f4 = fft.fftfreq(4, d=1.0)?
+f5 = fft.fftfreq(5, d=0.5)?
+rf5 = fft.rfftfreq(5, d=0.5)?
+print(close(f4[0], 0.0) and close(f4[1], 0.25) and close(f4[2], -0.5) and close(f4[3], -0.25), close(f5[2], 0.8) and close(f5[3], -0.8), len(rf5) == 3 and close(rf5[2], 0.8))?
+
+# 4. Extreme scaling (1e305, 1e-305, zeros) and error contracts
+big_c = [Complex(1e305, 0.0), Complex(-1e305, 0.0), Complex(1e305, 0.0), Complex(-1e305, 0.0)]?
+big_rt = fft.ifft(&fft.fft(&big_c)?)?
+tiny_c = [Complex(1e-305, 0.0), Complex(0.0, 1e-305), Complex(-1e-305, 0.0)]?
+tiny_rt = fft.ifft(&fft.fft(&tiny_c)?)?
+z_out = fft.fft(&[Complex(0.0, 0.0), Complex(0.0, 0.0), Complex(0.0, 0.0)]?)?
+print(close(big_rt[0].re, 1e305, rel=1e-12), close(tiny_rt[1].im, 1e-305, rel=1e-12, abs_tol=0.0), z_out[0].re == 0.0 and z_out[2].im == 0.0)?
+
+empty_c: list[Complex] = []?
+empty_f: list[f64] = []?
+print(fft.fft(&empty_c).is_err(), fft.rfft(&empty_f).is_err(), fft.fft(&[Complex(f64.NAN, 0.0)]?).is_err(), fft.irfft(&[Complex(1.0, 0.0)]?).is_err(), fft.fftfreq(4, d=0.0).is_err())?
+"#,
+        "True True True\nTrue\nTrue True\nTrue True True\nTrue True True\nTrue True True True True",
+    );
+}
+
+#[test]
+fn milestone3_solve_ivp_dopri5_pure_plenty() {
+    native(
+        r#"
+# 1. Exponential decay forward and backward + trivial t0 == t1
+decay = def(_t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), NumericError]:
+    dydt[0] = -0.5 * y[0]
+    Ok(())
+sol_fwd = integ.solve_ivp(&decay, 0.0, 4.0, &[2.0]?, rtol=1e-9, atol=1e-12)?
+y_end = sol_fwd.y[0][len(sol_fwd.t) - 1]
+sol_bwd = integ.solve_ivp(&decay, 4.0, 0.0, &[y_end]?, rtol=1e-9, atol=1e-12)?
+y_back = sol_bwd.y[0][len(sol_bwd.t) - 1]
+sol_triv = integ.solve_ivp(&decay, 1.5, 1.5, &[3.0]?)?
+print(close(y_end, 2.0 * math.exp(-2.0)?, rel=1e-7), close(y_back, 2.0, rel=1e-6), len(sol_triv.t) == 1 and sol_triv.steps == 0 and sol_triv.y[0][0] == 3.0)?
+
+# 2. Harmonic oscillator with dense-output t_eval (both forward and backward)
+osc = def(_t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), NumericError]:
+    dydt[0] = y[1]
+    dydt[1] = -y[0]
+    Ok(())
+te = num.linspace(0.0, 2.0 * f64.PI, 25)?
+sol_osc = integ.solve_ivp(&osc, 0.0, 2.0 * f64.PI, &[1.0, 0.0]?, rtol=1e-9, atol=1e-11, t_eval=Some(&te[:]))?
+mut osc_ok = len(sol_osc.t) == 25 and len(sol_osc.y) == 2
+for i in range(25):
+    if not close(sol_osc.y[0][i], te[i].cos(), rel=1e-6, abs_tol=1e-7) or not close(sol_osc.y[1][i], -te[i].sin(), rel=1e-6, abs_tol=1e-7):
+        osc_ok = False
+te_rev = [2.0, 1.0, 0.0]?
+sol_rev = integ.solve_ivp(&osc, 2.0, 0.0, &[(2.0).cos(), -(2.0).sin()]?, rtol=1e-9, atol=1e-11, t_eval=Some(&te_rev[:]))?
+print(osc_ok, len(sol_rev.t) == 3 and close(sol_rev.y[0][2], 1.0, rel=1e-6) and sol_rev.y[1][2].fabs() < 1e-6)?
+
+# 3. Lotka-Volterra conserved invariant + max_step / first_step
+lv = def(_t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), NumericError]:
+    dydt[0] = 1.5 * y[0] - 1.0 * y[0] * y[1]
+    dydt[1] = 1.0 * y[0] * y[1] - 3.0 * y[1]
+    Ok(())
+sol_lv = integ.solve_ivp(&lv, 0.0, 15.0, &[10.0, 5.0]?, rtol=1e-9, atol=1e-11, max_step=0.5, first_step=0.05)?
+v0 = 1.0 * 10.0 - 3.0 * math.log(10.0)? + 1.0 * 5.0 - 1.5 * math.log(5.0)?
+last_i = len(sol_lv.t) - 1
+x_end = sol_lv.y[0][last_i]
+p_end = sol_lv.y[1][last_i]
+v1 = 1.0 * x_end - 3.0 * math.log(x_end)? + 1.0 * p_end - 1.5 * math.log(p_end)?
+print(close(v1, v0, rel=1e-6), sol_lv.steps >= 30 and sol_lv.jacobian_evaluations == 0 and sol_lv.lu_decompositions == 0)?
+
+# 4. Errors: max_steps -> Unconverged, callback E propagation, resized dydt -> Domain, bad t_eval -> Domain
+mut errs_ok = True
+match integ.solve_ivp(&osc, 0.0, 100.0, &[1.0, 0.0]?, max_steps=3):
+    case Err(NumericError.Unconverged(rep)):
+        if rep.iterations != 3 or len(rep.x) != 2:
+            errs_ok = False
+    case _:
+        errs_ok = False
+fail_rhs = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), MathError]:
+    out[0] = math.log(-1.0)?
+    Ok(())
+match integ.solve_ivp(&fail_rhs, 0.0, 1.0, &[1.0]?):
+    case Err(MathError.Domain):
+        pass
+    case _:
+        errs_ok = False
+shrink_rhs = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out.clear()
+    Ok(())
+match integ.solve_ivp(&shrink_rhs, 0.0, 1.0, &[1.0]?):
+    case Err(NumericError.Domain):
+        pass
+    case _:
+        errs_ok = False
+bad_te = [0.5, 0.2]?
+out_te = [0.0, 2.0]?
+print(errs_ok, integ.solve_ivp(&decay, 0.0, 1.0, &[1.0]?, t_eval=Some(&bad_te[:])).is_err(), integ.solve_ivp(&decay, 0.0, 1.0, &[1.0]?, t_eval=Some(&out_te[:])).is_err())?
+"#,
+        "True True True\nTrue True\nTrue True\nTrue True True",
+    );
+}
+
+#[test]
+fn milestone3_solve_ivp_radau_stiff_with_linalg_engine() {
+    native_linalg(
+        r#"
+# 1. Hairer's Robertson stiff chemical kinetics problem on [0, 1e5]
+# Certified at t = 40:  y1 = 0.71582706871936, y2 = 9.18553476e-6, y3 = 0.28416374574588
+# Certified at t = 1e5: y1 = 0.01786592114212, y2 = 7.274751e-8,   y3 = 0.98213400611037
+rob_rhs = def(_t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), NumericError]:
+    dydt[0] = -0.04 * y[0] + 1.0e4 * y[1] * y[2]
+    dydt[1] = 0.04 * y[0] - 1.0e4 * y[1] * y[2] - 3.0e7 * y[1] * y[1]
+    dydt[2] = 3.0e7 * y[1] * y[1]
+    Ok(())
+rob_jac = def(_t: f64, y: &list[f64], j: &mut la.Matrix) -> Result[(), la.LinalgError]:
+    j.set(0, 0, -0.04)?
+    j.set(0, 1, 1.0e4 * y[2])?
+    j.set(0, 2, 1.0e4 * y[1])?
+    j.set(1, 0, 0.04)?
+    j.set(1, 1, -1.0e4 * y[2] - 6.0e7 * y[1])?
+    j.set(1, 2, -1.0e4 * y[1])?
+    j.set(2, 0, 0.0)?
+    j.set(2, 1, 6.0e7 * y[1])?
+    j.set(2, 2, 0.0)?
+    Ok(())
+rob_te = [0.0, 0.4, 4.0, 40.0, 400.0, 4000.0, 40000.0, 1.0e5]?
+sol_fd = integ.solve_ivp_radau(&rob_rhs, 0.0, 1.0e5, &[1.0, 0.0, 0.0]?, rtol=1e-7, atol=1e-11, t_eval=Some(&rob_te[:]))?
+sol_an = integ.solve_ivp_radau_jac(&rob_rhs, &rob_jac, 0.0, 1.0e5, &[1.0, 0.0, 0.0]?, rtol=1e-7, atol=1e-11, t_eval=Some(&rob_te[:]))?
+mass_fd = sol_fd.y[0][7] + sol_fd.y[1][7] + sol_fd.y[2][7]
+mass_an = sol_an.y[0][7] + sol_an.y[1][7] + sol_an.y[2][7]
+print(close(sol_fd.y[0][3], 0.71582706871936, rel=1e-4) and close(sol_fd.y[0][7], 0.01786592114212, rel=1e-4), close(sol_fd.y[1][7], 7.274751e-8, rel=1e-4), close(mass_fd, 1.0, rel=1e-12))?
+print(close(sol_an.y[0][7], 0.01786592114212, rel=1e-4), close(sol_an.y[2][7], 0.98213400611037, rel=1e-4), close(mass_an, 1.0, rel=1e-12))?
+print(sol_an.steps < 500, sol_an.jacobian_evaluations > 0, sol_an.lu_decompositions > 0)?
+
+# 2. Stiff linear ODE with exact closed-form solution: y' = -1000*y + 3000 - 2000*exp(-t), y(0) = 0
+stiff_lin = def(t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), MathError]:
+    dydt[0] = -1000.0 * y[0] + 3000.0 - 2000.0 * math.exp(-t)?
+    Ok(())
+sol_sl = integ.solve_ivp_radau(&stiff_lin, 0.0, 5.0, &[0.0]?, rtol=1e-8, atol=1e-10)?
+y_sl = sol_sl.y[0][len(sol_sl.t) - 1]
+exact_sl = 3.0 - (2000.0 / 999.0) * math.exp(-5.0)? - (997.0 / 999.0) * math.exp(-5000.0)?
+print(close(y_sl, exact_sl, rel=1e-6), sol_sl.steps < 250)?
+
+# 3. Hairer's stiff Van der Pol oscillator (mu = 1000) on [0, 3000]
+vdp_rhs = def(_t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), NumericError]:
+    dydt[0] = y[1]
+    dydt[1] = 1000.0 * (1.0 - y[0] * y[0]) * y[1] - y[0]
+    Ok(())
+sol_vdp = integ.solve_ivp_radau(&vdp_rhs, 0.0, 3000.0, &[2.0, 0.0]?, rtol=1e-6, atol=1e-9)?
+vdp_last = len(sol_vdp.t) - 1
+print(sol_vdp.steps < 3000, sol_vdp.y[0][vdp_last].fabs() <= 2.1 and sol_vdp.y[0][vdp_last] < -1.0)?
+
+# 4. Backward stiff integration & Jacobian callback error propagation
+bwd_rhs = def(_t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), NumericError]:
+    dydt[0] = 50.0 * y[0]
+    Ok(())
+sol_sbwd = integ.solve_ivp_radau(&bwd_rhs, 1.0, 0.0, &[1.0]?, rtol=1e-7, atol=1e-10)?
+print(close(sol_sbwd.y[0][len(sol_sbwd.t) - 1], math.exp(-50.0)?, rel=1e-4, abs_tol=1e-11))?
+"#,
+        "True True True\nTrue True True\nTrue True True\nTrue True\nTrue True\nTrue",
+    );
+}
+
+#[test]
+fn milestone3_linprog_simplex_and_errors_with_linalg_engine() {
+    native_linalg(
+        r#"
+# 1. Classic 2D inequality LP: min -x - 2y s.t. x + y <= 4, x <= 2, y <= 3, x, y >= 0
+# Optimum: x = 1, y = 3, fun = -7, slack = [0, 1, 0]
+a1 = la.matrix(3, 2, &[1.0, 1.0, 1.0, 0.0, 0.0, 1.0]?)?
+b1 = [4.0, 2.0, 3.0]?
+r1 = opt.linprog(&[-1.0, -2.0]?, a_ub=Some(&a1), b_ub=Some(&b1[:]))?
+print(close(r1.x[0], 1.0, rel=1e-8) and close(r1.x[1], 3.0, rel=1e-8), close(r1.fun, -7.0, rel=1e-8), close(r1.slack[0], 0.0, abs_tol=1e-8) and close(r1.slack[1], 1.0, rel=1e-8))?
+
+# 2. Mixed a_ub + a_eq + negative RHS + boxed/free/upper-only/fixed bounds
+# min 2x0 - 3x1 + x2 - x3
+# s.t. x0 + x1 <= 6, -x0 - x1 <= -2 (i.e. x0 + x1 >= 2), x1 + x2 = 4, x3 fixed at 3
+# bounds: x0 in [-1, 5], x1 in [-inf, 4], x2 free (-inf, +inf), x3 in [3, 3]
+# Since x1 + x2 = 4 => x2 = 4 - x1, obj = 2x0 - 4x1 + 4 - 3 = 2x0 - 4x1 + 1.
+# Want min x0 and max x1: x1 = 4, x0 >= 2 - 4 = -2 & x0 >= -1 => x0 = -1, x2 = 0, x3 = 3, fun = -2 - 16 + 1 = -17.
+a2_ub = la.matrix(2, 4, &[1.0, 1.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0]?)?
+b2_ub = [6.0, -2.0]?
+a2_eq = la.matrix(1, 4, &[0.0, 1.0, 1.0, 0.0]?)?
+b2_eq = [4.0]?
+lo2 = [-1.0, -f64.INF, -f64.INF, 3.0]?
+hi2 = [5.0, 4.0, f64.INF, 3.0]?
+r2 = opt.linprog(&[2.0, -3.0, 1.0, -1.0]?, a_ub=Some(&a2_ub), b_ub=Some(&b2_ub[:]), a_eq=Some(&a2_eq), b_eq=Some(&b2_eq[:]), lower=Some(&lo2[:]), upper=Some(&hi2[:]))?
+print(close(r2.x[0], -1.0, rel=1e-8) and close(r2.x[1], 4.0, rel=1e-8) and close(r2.x[2], 0.0, abs_tol=1e-8) and close(r2.x[3], 3.0, rel=1e-8), close(r2.fun, -17.0, rel=1e-8), r2.residual[0].fabs() < 1e-8)?
+
+# 3. Beale's famous cycling LP (tests Bland anti-cycling; exact optimum = -1.25 at x = [1, 0, 1, 0])
+# min -0.75 x0 + 20 x1 - 0.5 x2 + 6 x3
+# s.t. 0.25 x0 - 8 x1 - x2 + 9 x3 <= 0
+#      0.5  x0 - 12 x1 - 0.5 x2 + 3 x3 <= 0
+#      x2 <= 1, x >= 0
+a_beale = la.matrix(3, 4, &[0.25, -8.0, -1.0, 9.0, 0.5, -12.0, -0.5, 3.0, 0.0, 0.0, 1.0, 0.0]?)?
+b_beale = [0.0, 0.0, 1.0]?
+r_beale = opt.linprog(&[-0.75, 20.0, -0.5, 6.0]?, a_ub=Some(&a_beale), b_ub=Some(&b_beale[:]))?
+print(close(r_beale.fun, -1.25, rel=1e-7), close(r_beale.x[0], 1.0, rel=1e-7) and close(r_beale.x[2], 1.0, rel=1e-7))?
+
+# 4. Redundant equality constraints
+a_red = la.matrix(2, 2, &[1.0, 1.0, 2.0, 2.0]?)?
+b_red = [3.0, 6.0]?
+r_red = opt.linprog(&[1.0, 2.0]?, a_eq=Some(&a_red), b_eq=Some(&b_red[:]))?
+print(close(r_red.x[0], 3.0, rel=1e-8) and close(r_red.x[1], 0.0, abs_tol=1e-8), close(r_red.fun, 3.0, rel=1e-8))?
+
+# 5. Box-only LP + Infeasible, Unbounded, and Domain/NonFinite error variants
+box_lo = [1.0, -2.0]?
+box_hi = [4.0, 5.0]?
+lp_box = opt.linprog(&[2.0, -3.0]?, lower=Some(&box_lo[:]), upper=Some(&box_hi[:]))?
+print(close(lp_box.x[0], 1.0) and close(lp_box.x[1], 5.0), close(lp_box.fun, -13.0), lp_box.iterations == 0)?
+a_inf = la.matrix(2, 2, &[1.0, 1.0, -1.0, -1.0]?)?
+b_inf = [1.0, -3.0]?
+a_unb = la.matrix(1, 2, &[1.0, -1.0]?)?
+b_unb = [1.0]?
+mut lp_errs = True
+match opt.linprog(&[1.0, 1.0]?, a_ub=Some(&a_inf), b_ub=Some(&b_inf[:])):
+    case Err(NumericError.Infeasible):
+        pass
+    case _:
+        lp_errs = False
+match opt.linprog(&[-1.0, -1.0]?, a_ub=Some(&a_unb), b_ub=Some(&b_unb[:])):
+    case Err(NumericError.Unbounded):
+        pass
+    case _:
+        lp_errs = False
+match opt.linprog(&[1.0, 1.0]?, a_ub=Some(&a_unb)):
+    case Err(NumericError.Domain):
+        pass
+    case _:
+        lp_errs = False
+match opt.linprog(&[f64.NAN]?):
+    case Err(NumericError.NonFinite):
+        pass
+    case _:
+        lp_errs = False
+print(lp_errs)?
+"#,
+        "True True True\nTrue True True\nTrue True\nTrue True\nTrue True True\nTrue",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn milestone3_allocation_denial() {
+    native(
+        r#"
+cs = [Complex(1.0, 0.0), Complex(2.0, 0.0), Complex(3.0, 0.0), Complex(4.0, 0.0)]?
+rs = [1.0, 2.0, 3.0, 4.0]?
+y0_a = [1.0]?
+rhs = def(_t: f64, y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = -y[0]
+    Ok(())
+mut denied = True
+print("__test_fail_allocations_after_0__")?
+match fft.fft(&cs):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match fft.ifft(&cs):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match fft.rfft(&rs):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match fft.irfft(&cs):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match fft.fftfreq(4):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match fft.rfftfreq(4):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match integ.solve_ivp(&rhs, 0.0, 1.0, &y0_a):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_restore_allocations__")?
+print(denied)?
+"#,
+        "True",
+    );
+
+    native_linalg(
+        r#"
+y0_b = [1.0]?
+c2_b = [-1.0, -2.0]?
+rhs = def(_t: f64, y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = -y[0]
+    Ok(())
+jac = def(_t: f64, _y: &list[f64], j: &mut la.Matrix) -> Result[(), la.LinalgError]:
+    j.set(0, 0, -1.0)?
+    Ok(())
+a = la.matrix(1, 2, &[1.0, 1.0]?)?
+b = [2.0]?
+mut denied = True
+print("__test_fail_allocations_after_0__")?
+match integ.solve_ivp_radau(&rhs, 0.0, 1.0, &y0_b):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match integ.solve_ivp_radau_jac(&rhs, &jac, 0.0, 1.0, &y0_b):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match opt.linprog(&c2_b):
+    case Err(NumericError.Allocation(_)):
+        pass
+    case _:
+        denied = False
+print("__test_fail_allocations_after_0__")?
+match opt.linprog(&c2_b, a_ub=Some(&a), b_ub=Some(&b[:])):
     case Err(NumericError.Allocation(_)):
         pass
     case _:

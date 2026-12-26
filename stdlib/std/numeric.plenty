@@ -19,6 +19,8 @@ pub enum NumericError:
     NoBracket
     NonFinite
     Overflow
+    Infeasible
+    Unbounded
     Unconverged(Report)
     Linalg(la.LinalgError)
     Allocation(AllocError)

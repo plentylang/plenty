@@ -228,6 +228,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.numeric.interpolate",
         include_str!("../../stdlib/std/numeric/interpolate.plenty"),
     ),
+    (
+        "std.numeric.fft",
+        include_str!("../../stdlib/std/numeric/fft.plenty"),
+    ),
     ("std.graph", include_str!("../../stdlib/std/graph.plenty")),
     (
         "std.secrets",
