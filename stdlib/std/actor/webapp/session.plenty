@@ -1,0 +1,232 @@
+# A visitor's session in a signed cookie: std.actor.webapp.token inside
+# std.http.cookie. Nothing is stored on the server. Nothing here reads a clock,
+# so every call is valid in an actor callback.
+# See book/src/design/stdlib/actor-webapp-session.md.
+import std.actor.webapp.token
+import std.bytes
+import std.http.cookie
+import std.json
+import std.time
+from std.actor.webapp.token import Keys, TokenError
+from std.bytes import Bytes, BytesError
+from std.fmt import Formatter, FormatError
+from std.http import RequestHead
+from std.http.cookie import CookieError, SetCookie
+from std.json import Json, JsonError, JsonFault
+from std.time import Duration, Timestamp
+
+# Signed, encoded and with the longest name and attributes, the largest identity
+# and claims stay below the 4096 bytes every browser stores.
+pub const max_identity: i64 = 255
+pub const max_claims: i64 = 2048
+pub const max_name: i64 = 64
+const json_size: NonNegative[i64] = max_claims
+# Cookies read from one request, of every application on the host.
+const max_cookies: i64 = 256
+const purpose: str = "std.actor.webapp.session "
+
+pub enum SessionError:
+    # The name is not 1 to 64 bytes a cookie name may have, or starts with __,
+    # which browsers reserve.
+    InvalidName
+    # The identity is not 1 to 255 bytes.
+    InvalidIdentity
+    # The claims take over max_claims bytes as JSON.
+    TooLarge
+    # JSON cannot represent the claims, or an object repeats a key.
+    InvalidClaims
+    # The time is before 1970, or the expiry is out of range.
+    InvalidTime
+    Allocation(AllocError)
+
+    # The std.report message.
+    pub def format[W](self, output: &mut Formatter[W]) -> Result[(), FormatError]:
+        message = match self:
+            case SessionError.InvalidName:
+                "a session name needs 1 to 64 cookie name characters and no leading __"
+            case SessionError.InvalidIdentity:
+                "a session identity needs 1 to 255 bytes"
+            case SessionError.TooLarge:
+                "session claims are longer than 2048 bytes of JSON"
+            case SessionError.InvalidClaims:
+                "session claims cannot be read back as JSON"
+            case SessionError.InvalidTime:
+                "session time is out of range"
+            case SessionError.Allocation(_):
+                "out of memory"
+        output.text(message)
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, SessionError]:
+    result.map_error(SessionError.Allocation)
+
+def signed[T](result: Result[T, TokenError]) -> Result[T, SessionError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(TokenError.Allocation(cause)):
+            Err(SessionError.Allocation(cause))
+        # The purpose and the size are within the token's limits.
+        case Err(_):
+            Err(SessionError.InvalidTime)
+
+def parsed[T](result: Result[T, JsonError]) -> Result[T, SessionError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(error):
+            match &error.fault:
+                case JsonFault.Allocation(cause):
+                    Err(SessionError.Allocation(*cause))
+                case JsonFault.OutputTooLarge:
+                    Err(SessionError.TooLarge)
+                case _:
+                    Err(SessionError.InvalidClaims)
+
+def claims_limits() -> std.json.Limits:
+    mut bounds = std.json.limits()
+    bounds.max_input = json_size
+    bounds.max_output = json_size
+    bounds
+
+# Names are checked by `sessions`, and a token is always a valid value.
+def baked[T](result: Result[T, CookieError]) -> Result[T, SessionError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(CookieError.Allocation(cause)):
+            Err(SessionError.Allocation(cause))
+        case Err(_):
+            Err(SessionError.InvalidName)
+
+def text_of(source: &Bytes) -> Result[str, SessionError]:
+    match source.to_text():
+        case Ok(text):
+            Ok(text)
+        case Err(BytesError.Allocation(cause)):
+            Err(SessionError.Allocation(cause))
+        case Err(_):
+            Err(SessionError.InvalidName)
+
+# Who a request comes from. It can be stored in an actor node.
+pub class Session:
+    # The identity's length in one byte, the identity, and the claims as JSON.
+    _payload: Bytes
+
+    # The bytes given to `start`: never empty, and equal for the same visitor
+    # wherever the application uses this identity.
+    pub def identity(self) -> &[u8]:
+        &self._payload[1:self.claims_at()]
+
+    # Null when the session was started without claims.
+    pub def claims(self) -> Result[Json, SessionError]:
+        parsed(std.json.parse(&self._payload[self.claims_at():], &claims_limits()))
+
+    pub def copy(self) -> Result[Session, SessionError]:
+        Ok(Session(allocated(self._payload.copy())?))
+
+    def claims_at(self) -> i64:
+        1 + i64(self._payload.get(0))
+
+# How an application signs, names and reads its session cookie. A value can be
+# stored in an actor node.
+pub class Sessions:
+    # How long a new session lasts, for the browser and the signature alike.
+    pub lifetime: Duration
+    _keys: Keys
+    _name: Bytes
+    _secure: bool
+
+    # Also works over plain HTTP, for development: leaves out Secure and the
+    # __Host- prefix. Anyone on the network path can then take the session.
+    pub def allow_plain_http(self: &mut Sessions) -> ():
+        self._secure = False
+
+    # Independent settings with the same keys, such as for another actor.
+    pub def copy(self) -> Result[Sessions, SessionError]:
+        Ok(Sessions(allocated(copy(self.lifetime))?, signed(self._keys.copy())?, allocated(self._name.copy())?, self._secure))
+
+    # The request's session. Nothing when there is none, it is altered or
+    # expired, or the request has several cookies of this name: one of them
+    # could come from another site on the same domain.
+    pub def read(self, head: &RequestHead, now: &Timestamp) -> Result[Option[Session], SessionError]:
+        cookies = match std.http.cookie.cookies(&head.headers, max_cookies):
+            case Ok(cookies):
+                cookies
+            case Err(CookieError.Allocation(cause)):
+                return Err(SessionError.Allocation(cause))
+            case Err(_):
+                return Ok(Nothing)
+        name = self.cookie_name()?
+        mut chosen = -1
+        for index in range(len(cookies)):
+            if cookies[index].name == name:
+                if chosen >= 0:
+                    return Ok(Nothing)
+                chosen = index
+        if chosen < 0:
+            return Ok(Nothing)
+        match self._keys.verify(&self.token_purpose()?, &cookies[chosen].value, now):
+            case Ok(payload):
+                # The application could sign this purpose itself.
+                if payload.len() < 2 or payload.get(0) == 0 or payload.len() <= i64(payload.get(0)):
+                    return Ok(Nothing)
+                Ok(Some(Session(payload)))
+            case Err(TokenError.Allocation(cause)):
+                Err(SessionError.Allocation(cause))
+            case Err(TokenError.InvalidTime):
+                Err(SessionError.InvalidTime)
+            case Err(_):
+                Ok(Nothing)
+
+    # The Set-Cookie value that starts a session or replaces the present one.
+    # `identity` says who the visitor is, such as a user id. The visitor can
+    # read the identity and the claims, but not change them.
+    pub def start(self, identity: &[u8], now: &Timestamp, claims: Option[&Json] = Nothing) -> Result[str, SessionError]:
+        if len(identity) < 1 or len(identity) > max_identity:
+            return Err(SessionError.InvalidIdentity)
+        mut payload = allocated(std.bytes.with_capacity(len(identity)))?
+        allocated(payload.push(u8(len(identity))))?
+        allocated(payload.extend(identity))?
+        bounds = claims_limits()
+        encoded = match claims:
+            case Some(value):
+                parsed(std.json.encode(value, &bounds))?
+            case Nothing:
+                allocated(std.bytes.from_bytes(b"null"))?
+        # A repeated key encodes but never parses; say so now and not when the
+        # visitor returns.
+        parsed(std.json.parse(&encoded, &bounds))?
+        allocated(payload.extend(&encoded))?
+        token = signed(self._keys.sign(&self.token_purpose()?, &payload, now, &self.lifetime))?
+        mut cookie = baked(std.http.cookie.set_cookie(&self.cookie_name()?, &token))?
+        cookie.max_age = Some(allocated(copy(self.lifetime))?)
+        self.finish(cookie)
+
+    # The Set-Cookie value that makes the browser forget the session. A copy
+    # of the cookie taken earlier stays valid until it expires.
+    pub def end(self) -> Result[str, SessionError]:
+        self.finish(baked(std.http.cookie.removal(&self.cookie_name()?))?)
+
+    def finish(self, made: SetCookie) -> Result[str, SessionError]:
+        mut cookie = made
+        cookie.secure = self._secure
+        baked(cookie.to_string())
+
+    def cookie_name(self) -> Result[str, SessionError]:
+        name = text_of(&self._name)?
+        if self._secure:
+            return allocated("__Host-".concat(&name))
+        Ok(name)
+
+    # Sessions of another name, signed with the same keys, are not this one's.
+    def token_purpose(self) -> Result[str, SessionError]:
+        allocated(purpose.concat(&text_of(&self._name)?))
+
+# Sessions that last a day, in a cookie for HTTPS only. `name` tells apart the
+# sessions of applications that share a host.
+pub def sessions(keys: Keys, name: &strview) -> Result[Sessions, SessionError]:
+    if name.byte_len() > max_name or name.startswith("__"):
+        return Err(SessionError.InvalidName)
+    owned = allocated(std.bytes.from_bytes(name.as_bytes()))?
+    baked(std.http.cookie.set_cookie(&text_of(&owned)?, ""))?
+    Ok(Sessions(std.time.seconds(86400u32), keys, owned, True))

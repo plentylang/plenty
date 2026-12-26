@@ -1,0 +1,390 @@
+// The live page client in a real browser, against a scripted server. Opt-in:
+// PLENTY_BROWSER_TESTS=1 node --test tests/webapp/live.browser.js
+"use strict"
+const assert = require("node:assert/strict")
+const {after, afterEach, before, beforeEach, describe, test} = require("node:test")
+const {setTimeout: sleep} = require("node:timers/promises")
+const {Browser, skipReason, until} = require("./browser.js")
+const {FakeServer} = require("./fake_server.js")
+
+const ROOT = "document.querySelector('[data-live]')"
+const $ = selector => `document.querySelector(${JSON.stringify(selector)})`
+const node = (s, ...d) => ({s, d})
+const html = text => node([text])
+
+describe("live page client", {skip: skipReason()}, () => {
+  let browser, server, page, expected
+
+  before(async () => {
+    server = new FakeServer()
+    await server.listen()
+    browser = await Browser.launch()
+  })
+  after(async () => {
+    await browser?.close()
+    await server?.close()
+  })
+  beforeEach(async () => {
+    server.reset()
+    server.script = ""
+    expected = [] // console errors the test provokes on purpose
+    page = await browser.page()
+  })
+  afterEach(async () => {
+    await page.close()
+    server.drop()
+    const surprises = page.errors.filter(e => !expected.some(x => e.includes(x)) && !e.includes("favicon"))
+    assert.deepEqual(surprises, [])
+  })
+
+  const connected = `${ROOT}?.classList.contains('live-connected')`
+  async function open(tree){
+    server.tree = tree
+    await page.open(`${server.origin}/path?q=1`)
+    await page.until(connected)
+  }
+  // Pushes a difference and waits until the page shows it.
+  async function diff(change, shown){
+    server.push("diff", {diff: change})
+    await page.until(shown)
+  }
+  const event = index => until(`event ${index}`, () => server.events[index])
+
+  test("the fragment of the address stays in the browser", async () => {
+    server.tree = html("<p>x</p>")
+    await page.open(`${server.origin}/path?q=1#secret`)
+    await page.until(connected)
+    assert.equal(server.joins[0].payload.url, "/path?q=1")
+  })
+
+  test("joins under a strict content security policy", async () => {
+    await open(html("<p>hello</p>"))
+    assert.deepEqual(server.joins, [{topic: "lv:page1",
+      payload: {session: "token1", url: "/path?q=1"}}])
+    assert.equal(await page.run(`${ROOT}.className`), "live-connected")
+  })
+
+  test("shows the joined page if it differs from the first render", async () => {
+    server.onJoin = () => ["ok", {rendered: html("<p>newer</p>")}]
+    await open(html("<p>first</p>"))
+    assert.equal(await page.run(`${ROOT}.innerHTML`), "<p>newer</p>")
+  })
+
+  test("a click sends its values and applies the reply", async () => {
+    await open(node(["<button data-live-click=add data-value-by=2 data-value-item-id=x><i>+</i></button><b>", "</b>"], "1"))
+    server.onEvent = () => ["ok", {diff: {p: {0: "3"}}}]
+    await page.run(`window.kept = ${$("b")}; 0`)
+    await page.click("i")
+    assert.deepEqual(await event(0), {type: "click", event: "add", value: {by: "2", "item-id": "x"}})
+    await page.until(`${$("b")}.textContent === '3' && ${$("b")} === kept`)
+  })
+
+  test("the root is marked as loading until the reply", async () => {
+    server.onEvent = () => null
+    await open(html("<button data-live-click=slow>x</button>"))
+    await page.click("button")
+    await page.until(`${ROOT}.className === 'live-connected live-loading'`)
+  })
+
+  test("a link's click does not navigate", async () => {
+    await open(html("<a href='/other' data-live-click=go>x</a>"))
+    await page.click("a")
+    await event(0)
+    assert.equal(await page.run("location.pathname"), "/path")
+  })
+
+  test("typing is debounced and survives the server's answer", async () => {
+    server.onEvent = ({value}) => ["ok", {diff: {p: {0: value.q.toUpperCase(), 1: "seen"}}}]
+    await open(node(["<form data-live-change=find><input name=q value=\"", "\" data-live-debounce=80></form><p>", "</p>"], "", "-"))
+    await page.run(`${$("input")}.focus()`)
+    for(const letter of "abc"){ await page.type(letter) }
+    assert.deepEqual(await event(0), {type: "change", event: "find", value: {q: "abc"}})
+    await page.until(`${$("p")}.textContent === 'seen'`)
+    assert.deepEqual(await page.run(`(({value, selectionStart}) => [value, selectionStart])(${$("input")})`), ["abc", 3])
+    assert.equal(server.events.length, 1)
+  })
+
+  test("a server value replaces an unfocused field and not a focused one", async () => {
+    await open(node(["<input id=a value=\"", "\"><input id=b value=\"", "\"><textarea>", "</textarea><p>", "</p>"], "", "", "t", "0"))
+    await page.run(`for(const e of document.querySelectorAll('input, textarea')) e.value = 'mine'; ${$("#a")}.focus()`)
+    const values = "[...document.querySelectorAll('input, textarea')].map(e => e.value).join()"
+    await diff({p: {3: "1"}}, `${$("p")}.textContent === '1'`)
+    assert.equal(await page.run(values), "mine,mine,mine")
+    await diff({p: {0: "s", 1: "s", 2: "s", 3: "2"}}, `${$("p")}.textContent === '2'`)
+    assert.equal(await page.run(values), "mine,s,s")
+  })
+
+  test("a value is held back while a later edit is on its way", async () => {
+    server.onEvent = () => null
+    await open(node(["<form data-live-change=c><input name=x value=\"", "\"></form><button>b</button><p>", "</p>"], "", "0"))
+    await page.run(`${$("input")}.focus()`)
+    await page.type("new")
+    await event(0)
+    await page.run(`${$("input")}.blur()`)
+    await diff({p: {0: "old", 1: "1"}}, `${$("p")}.textContent === '1'`)
+    assert.equal(await page.run(`${$("input")}.value`), "new")
+  })
+
+  test("checkboxes, selects and details follow the server's changes only", async () => {
+    // Attribute names are chosen by the page, so each is a static alternative.
+    const shape = values => html(`<input type=checkbox ${values[0]}><select><option value=a ${values[1]}>a</option>` +
+      `<option value=b ${values[2]}>b</option><option value=c>c</option></select><details ${values[3]}><summary>s</summary>d</details><p>${values[4]}</p>`)
+    const state = `[${$("input")}.checked, ${$("select")}.value, ${$("details")}.open]`
+    await open(shape(["", "selected", "", "", "0"]))
+    await page.run(`${$("input")}.checked = true; ${$("select")}.value = 'c'; ${$("details")}.open = true`)
+    await diff(shape(["", "selected", "", "", "1"]), `${$("p")}.textContent === '1'`)
+    assert.deepEqual(await page.run(state), [true, "c", true])
+    await diff(shape(["checked", "", "selected", "open", "2"]), `${$("p")}.textContent === '2'`)
+    assert.deepEqual(await page.run(state), [true, "b", true])
+    await diff(shape(["", "selected", "", "", "3"]), `${$("p")}.textContent === '3'`)
+    assert.deepEqual(await page.run(state), [false, "a", false])
+  })
+
+  test("submit sends the fields, and resets only an unchanged form that asks", async () => {
+    server.onEvent = () => ["ok", {diff: {p: {0: "1"}}}]
+    await open(node(["<form data-live-submit=save data-live-reset><input name=t><input type=checkbox name=c value=1 checked>" +
+      "<input type=checkbox name=c value=2 checked><button name=how value=fast>go</button></form><p>", "</p>"], "0"))
+    await page.run(`${$("input")}.focus()`)
+    await page.type("hi")
+    await page.click("button")
+    assert.deepEqual(await event(0), {type: "submit", event: "save", value: {t: "hi", c: ["1", "2"], how: "fast"}})
+    await page.until(`${$("p")}.textContent === '1' && ${$("input")}.value === ''`)
+    assert.equal(await page.run("location.pathname"), "/path")
+
+    server.onEvent = () => null
+    await page.run(`${$("input")}.focus()`)
+    await page.type("one")
+    await page.key("Enter", "Enter", "\r")
+    await event(1)
+    await page.type(" two")
+    server.push("diff", {diff: {p: {0: "2"}}})
+    await page.until(`${$("p")}.textContent === '2'`)
+    assert.equal(await page.run(`${$("input")}.value`), "one two")
+  })
+
+  test("a waiting change is sent before a click", async () => {
+    await open(html("<form data-live-change=c><input name=x data-live-debounce=60000></form><button data-live-click=k>k</button>"))
+    await page.run(`${$("input")}.focus()`)
+    await page.type("v")
+    await page.click("button")
+    await event(1)
+    assert.deepEqual(server.events.map(e => [e.event, e.value]), [["c", {x: "v"}], ["k", {}]])
+  })
+
+  test("key events can be limited to some keys", async () => {
+    await open(html("<input data-live-key=k data-live-keys='Escape Enter' data-value-a=1>"))
+    await page.run(`${$("input")}.focus()`)
+    await page.key("a", "KeyA", "a")
+    await page.key("Escape")
+    assert.deepEqual(await event(0), {type: "key", event: "k", value: {a: "1", key: "Escape"}})
+    assert.equal(server.events.length, 1)
+  })
+
+  for(const native of [true, false]){
+    test(`keyed rows keep their elements, focus and scroll ${native ? "with" : "without"} moveBefore`, async () => {
+      const list = keys => ({s: ["<li data-key=\"", "\"><input value=\"", "\"><pre>", "</pre></li>"],
+        e: keys.map(k => [k, k, `${k}\n`.repeat(40)])})
+      await open(node(["<ul>", "</ul>"], list(["a", "b", "c", "d"])))
+      await page.run(`(() => {
+        if(!${native}){ delete Element.prototype.moveBefore }
+        const style = new CSSStyleSheet()
+        style.replaceSync("pre { height: 40px; overflow: auto }")
+        document.adoptedStyleSheets = [style]
+        window.items = Object.fromEntries([...document.querySelectorAll("li")].map(e => [e.dataset.key, e]))
+        items.b.querySelector("pre").scrollTop = 60
+        items.c.querySelector("pre").scrollTop = 70
+        items.b.querySelector("input").focus()
+        items.b.querySelector("input").setSelectionRange(0, 1)
+      })()`)
+      const keys = "[...document.querySelectorAll('li')].map(e => e.dataset.key).join('')"
+      for(const order of ["cbad", "xdcyb", "bc"]){
+        await diff({p: {0: list([...order])}}, `${keys} === '${order}'`)
+        assert.deepEqual(await page.run(`[
+          [...document.querySelectorAll("li")].every(e => !(e.dataset.key in items) || items[e.dataset.key] === e),
+          document.activeElement === items.b.querySelector("input"), document.activeElement.selectionEnd,
+          items.b.querySelector("pre").scrollTop, items.c.querySelector("pre").scrollTop
+        ]`), [true, true, 1, 60, 70], order)
+      }
+    })
+  }
+
+  test("elements that come and go around a form leave it alone", async () => {
+    const shape = (before, after) => html(`${before}<form><input></form>${after}<p>${before.length}-${after.length}</p>`)
+    await open(shape("", ""))
+    await page.run(`window.field = ${$("input")}; field.focus()`)
+    await page.type("text")
+    for(const [before, after] of [["<p>flash</p> ", ""], [" ", "<p>x</p>"], ["<p>a</p><p>b</p>", ""], ["<b>1</b>", "<b>2</b>"], ["", ""]]){
+      await diff(shape(before, after), `${ROOT}.textContent.endsWith('${before.length}-${after.length}')`)
+      assert.deepEqual(await page.run(`[field === ${$("input")}, field === document.activeElement, field.value]`),
+        [true, true, "text"], before + after)
+    }
+    assert.equal(await page.run(`${ROOT}.innerHTML`), "<form><input></form><p>0-0</p>")
+  })
+
+  test("repeated keys are shown rather than lost", async () => {
+    await open(html("<i id=a>1</i><i id=a>2</i>"))
+    await diff(html("<i id=a>3</i><i id=a>4</i><i id=a>5</i>"), `${ROOT}.textContent === '345'`)
+    await diff(html("<b id=a>6</b><i>7</i>"), `${ROOT}.innerHTML === '<b id="a">6</b><i>7</i>'`)
+  })
+
+  test("random pages always patch to the server's markup", async () => {
+    let seed = 7
+    const random = n => (seed = seed * 48271 % 0x7fffffff) % n
+    const markup = depth => Array.from({length: random(6)}, () => {
+      if(random(3) === 0){ return ["x", " ", "<!--c-->"][random(3)] }
+      const tag = ["b", "i", "div"][random(3)]
+      const name = [` id="k${random(5)}"`, ` data-key="${random(5)}"`, ` title="${random(3)}"`, ""][random(4)]
+      return `<${tag}${name}>${depth ? markup(depth - 1) : ""}</${tag}>`
+    }).join("")
+    await open(html(""))
+    for(let i = 0; i < 150; i++){
+      const wanted = `${markup(2)}<hr title="${i}">`
+      await diff(html(wanted), `${ROOT}.querySelector(":scope > hr")?.title === "${i}"`)
+      assert.equal(await page.run(`${ROOT}.innerHTML`), wanted)
+    }
+  })
+
+  test("ignored elements are left alone", async () => {
+    const shape = n => html(`<div data-live-ignore title="${n}">${n}</div><p>${n}</p>`)
+    await open(shape(1))
+    await page.run(`${$("div div")}.textContent = 'widget'`)
+    await diff(shape(2), `${$("p")}.textContent === '2'`)
+    assert.equal(await page.run(`${$("div div")}.outerHTML`), "<div data-live-ignore=\"\" title=\"1\">widget</div>")
+  })
+
+  test("hooks see their elements come, change and go", async () => {
+    server.script = `window.seen = []
+      const note = name => element => seen.push(name + element.id)
+      PlentyLive.hooks.Note = {mounted: note("+"), updated: note("~"), destroyed: note("-")}`
+    const row = (id, text) => `<div id=${id} data-live-hook=Note><b>${text}</b></div>`
+    await open(html(row("a", 1)))
+    await diff(html(row("a", 1) + row("b", 1)), "seen.includes('+b')")
+    await diff(html(row("a", 2) + row("b", 1)), "seen.includes('~a')")
+    await diff(html(row("b", 1)), "seen.includes('-a')")
+    assert.deepEqual(await page.run("seen"), ["+a", "+b", "~a", "-a"])
+  })
+
+  test("reconnects, takes the new page and sends edited forms again", async () => {
+    expected = ["WebSocket"]
+    server.onEvent = ({value}) => ["ok", {diff: {p: {0: value.x}}}]
+    const form = value => node(["<form data-live-change=c><input name=x value=\"", "\" data-live-debounce=0></form>" +
+      "<form data-live-change=other><input name=y></form><p>", "</p>"], value, "before")
+    await open(form(""))
+    await page.run(`${$("input")}.focus()`)
+    await page.type("draft")
+    await page.until(`${$("input")}.defaultValue === 'draft'`)
+    server.events = []
+    server.onJoin = () => ["ok", {rendered: {...form(""), d: ["", "after"]}}]
+    await page.run(`${$("input")}.blur(); window.states = []; new MutationObserver(() => states.push(${ROOT}.className))
+      .observe(${ROOT}, {attributes: true})`)
+    server.drop()
+    await page.until(`${$("p")}.textContent === 'after'`)
+    assert.equal(server.joins.length, 2)
+    assert.deepEqual(await event(0), {type: "change", event: "c", value: {x: "draft"}})
+    await page.until(`${$("input")}.defaultValue === 'draft'`)
+    assert.equal(await page.run(`${$("input")}.value`), "draft")
+    assert.equal(server.events.length, 1)
+    assert.ok((await page.run("states")).includes("live-loading"))
+  })
+
+  test("events are dropped while there is no connection", async () => {
+    expected = ["WebSocket"]
+    await open(html("<button data-live-click=k>x</button>"))
+    server.refuse = true
+    server.drop()
+    await page.until(`${ROOT}.className === 'live-loading'`)
+    await page.click("button")
+    await page.run("document.querySelector('button').textContent = 'clicked'")
+    server.refuse = false
+    await page.until(connected)
+    await page.click("button")
+    await event(0)
+    assert.equal(server.events.length, 1)
+  })
+
+  test("a malformed difference changes nothing and fetches the page again", async () => {
+    expected = ["live page out of step"]
+    await open(node(["<p>", "</p><i>", "</i>"], "one", "two"))
+    server.onJoin = () => ["ok", {rendered: node(["<p>", "</p><i>", "</i>"], "fresh", "two")}]
+    await page.run(`window.changes = 0; new MutationObserver(() => changes++)
+      .observe(${ROOT}, {childList: true, characterData: true, subtree: true})`)
+    await diff({p: {0: "half", 1: {n: 3}}}, `${ROOT}.className === 'live-error'`)
+    assert.deepEqual(await page.run(`[${ROOT}.textContent, changes]`), ["onetwo", 0])
+    await page.until(`${$("p")}.textContent === 'fresh' && ${connected}`)
+    assert.equal(server.joins.length, 2)
+  })
+
+  test("a refused join leaves the page readable and is tried again", async () => {
+    expected = ["live page refused"]
+    server.onJoin = () => ["error", {reason: "busy"}]
+    server.tree = html("<p>static</p>")
+    await page.open(server.origin)
+    await page.until(`${ROOT}?.className === 'live-error'`)
+    assert.equal(await page.run(`${ROOT}.textContent`), "static")
+    server.onJoin = () => ["ok", {rendered: html("<p>live</p>")}]
+    await page.until(`${connected} && ${ROOT}.textContent === 'live'`)
+  })
+
+  test("a page whose token expired is loaded again after a reconnect", async () => {
+    expected = ["WebSocket", "live page refused"]
+    await open(html("<p>x</p>"))
+    server.onJoin = () => ["error", {reason: "expired"}]
+    server.requests = []
+    server.drop()
+    await until("the page to be requested", () => server.requests.includes("/path?q=1"))
+    server.onJoin = () => ["ok", {rendered: html("<p>y</p>")}]
+  })
+
+  // Phoenix's client first retries a refused join after one second.
+  const PAST_FIRST_RETRY_MS = 1500
+
+  test("a page that is still expired after one reload stops", async () => {
+    expected = ["live page refused"]
+    server.onJoin = () => ["error", {reason: "expired"}]
+    await page.open(`${server.origin}/path`)
+    await until("both joins", () => server.joins.length === 2)
+    await page.until(`${ROOT}?.className === 'live-error'`)
+    await sleep(PAST_FIRST_RETRY_MS)
+    assert.equal(server.joins.length, 2)
+    assert.equal(server.requests.filter(url => url === "/path").length, 2)
+  })
+
+  test("an unauthorized page neither joins again nor reloads", async () => {
+    expected = ["live page refused"]
+    server.onJoin = () => ["error", {reason: "unauthorized"}]
+    await page.open(`${server.origin}/path`)
+    await page.until(`${ROOT}?.className === 'live-error'`)
+    await sleep(PAST_FIRST_RETRY_MS)
+    assert.equal(server.joins.length, 1)
+    assert.equal(server.requests.filter(url => url === "/path").length, 1)
+  })
+
+  test("a page that fails on the server is joined again", async () => {
+    await open(html("<p>one</p>"))
+    server.onJoin = () => ["ok", {rendered: html("<p>two</p>")}]
+    server.push("phx_error", {})
+    await page.until(`${connected} && ${ROOT}.textContent === 'two'`)
+    assert.equal(server.joins.length, 2)
+  })
+
+  test("follows redirects on this site and refuses others", async () => {
+    expected = ["live redirect refused"]
+    await open(html("<p>x</p>"))
+    for(const to of ["//example.com/", "/\\example.com", "/\t/example.com", "https://example.com/", "javascript:alert(1)", "x", "//", 5]){
+      const refused = page.errors.length
+      server.push("redirect", {to})
+      await until(`${to} to be refused`, () => page.errors.length > refused)
+    }
+    assert.equal(await page.run("location.pathname"), "/path")
+    server.push("redirect", {to: "/next?a=b"})
+    await page.until(`location.href === '${server.origin}/next?a=b' && ${connected}`)
+  })
+
+  test("an event without a reply makes the page join again", {timeout: 30000}, async () => {
+    expected = ["live page out of step"]
+    server.onEvent = () => null
+    await open(html("<button data-live-click=k>x</button>"))
+    await page.click("button")
+    await until("a second join", () => server.joins.length === 2, 20000)
+  })
+})

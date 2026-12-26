@@ -1,0 +1,74 @@
+# A channel application that shows a client what its channel can do. Tests put
+# their settings in place of SETTINGS.
+import std.actor.webapp
+import std.actor.webapp.reply
+import std.actor.webapp.token
+import std.bytes
+import std.json
+import std.net
+import std.time
+from std.actor import heap_bytes_used, heaps_live
+from std.actor.http.server import ServerError
+from std.actor.webapp import Event, Join, Socket, SocketError
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.site import Request
+from std.actor.webapp.wire import Payload
+from std.json import Json
+from std.sync import CancellationToken
+from std.thread import spawn
+
+const workers: i64 = 0
+
+type Failed = SocketError | AllocError
+
+pub class Room:
+    pub said: i64
+
+    pub def join(self: &mut Room, payload: &Payload, socket: &mut Socket[list[u8]]) -> Result[Join, Failed]:
+        socket.push_encoded("welcome", b"{}")?
+        Ok(Join.Accept)
+
+    pub def receive(self: &mut Room, event: Event[list[u8]], socket: &mut Socket[list[u8]]) -> Result[(), Failed]:
+        match event:
+            case Event.Incoming("echo", Payload.Json(value)):
+                socket.reply(&value)?
+            case _:
+                pass
+        Ok(())
+
+pub class Chat:
+    pub visits: i64
+
+    pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, ServerError]:
+        std.actor.webapp.reply.text(200, "a page\n")
+
+    pub def channel(self: &mut Chat, topic: str) -> Result[Option[Room], AllocError]:
+        Ok(Some(Room(0)) if topic.startswith("room:") else Nothing)
+
+    pub def duplicate(self) -> Result[Chat, AllocError]:
+        Ok(Chat(0))
+
+def cancel_from_stdin(stop: CancellationToken) -> ():
+    mut byte = std.bytes.with_capacity(1).unwrap()
+    byte.resize(1, 0u8).unwrap()
+    drop(byte.read_stdin(0, 1))
+    stop.cancel()
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
+    mut settings = std.actor.webapp.config(keys, "socket").unwrap()
+    # SETTINGS
+    stop = CancellationToken().unwrap()
+    with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
+        if workers == 0:
+            report = std.actor.webapp.serve(listener, Nothing, Chat(0), settings, &stop, Nothing).unwrap()
+            print("requests", report.requests).unwrap()
+            print("trapped", report.actors.trapped).unwrap()
+        else:
+            report = std.actor.webapp.serve_parallel(listener, Nothing, Chat(0), settings, &stop, workers, Nothing).unwrap()
+            print("requests", report.requests).unwrap()
+            print("drained", report.drained).unwrap()
+        print("heaps", heaps_live()).unwrap()
+        print("heap_bytes", heap_bytes_used()).unwrap()

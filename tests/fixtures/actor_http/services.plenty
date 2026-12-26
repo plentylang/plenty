@@ -64,7 +64,7 @@ pub class App:
     pub targets: list[Address]
     pub has_pool: bool
     pub accepted: i64
-    pub streaming: bool
+    pub held: bool
 
     pub def receive(self: &mut App, event: Event[Ask], response: &mut Response, context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
         match event:
@@ -85,8 +85,9 @@ pub class App:
                         context.send(service, Notice[Ask].Message(Ask.Trap)).unwrap()
                         response.send_text(200, "trapped")?
                     case "hold":
-                        self.streaming = response.start_sse()?
-                        response.send_event("held")?
+                        # Answered while the server drains; see Stopping.
+                        self.held = True
+                        context.send(service, Notice[Ask].Message(Ask.Add(me))).unwrap()
                     case "burst":
                         # The service cannot run while this handler does on
                         # one thread, so its mailbox holds what is accepted.
@@ -99,13 +100,10 @@ pub class App:
                     case _:
                         response.send_text(200, "ok")?
             case Event.Message(Ask.Total(total)):
-                if self.streaming:
-                    response.send_event(&f"last {total}"?)?
-                    response.finish()?
-                else:
+                if not self.held or response.is_stopping():
                     response.send_text(200, &f"{total}"?)?
             case Event.Stopping:
-                if self.streaming:
+                if self.held:
                     context.send(self.targets[0], Notice[Ask].Message(Ask.Add(context.address()))).unwrap()
             case _:
                 pass
