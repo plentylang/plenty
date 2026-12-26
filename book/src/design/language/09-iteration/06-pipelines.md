@@ -704,9 +704,9 @@ nothing and submits no jobs.
 
 ## Automatic SIMD
 
-Optimized builds use 128-bit vector lanes for two kinds of loop over a list or
-slice view of integers. No annotation is needed, and results are the same as
-with `--fast-compile`.
+Optimized builds use 128-bit vector lanes for two kinds of loop over a
+borrowed or consumed list, or a slice view, of integers. No annotation is
+needed, and results are the same as with `--fast-compile`.
 
 | Loop | Elements | Requirements |
 |---|---|---|
@@ -737,12 +737,14 @@ def main() -> Result[(), AllocError | IoError]:
   constants and captured scalars of the element type. `wrapping_mul` qualifies
   for 16- and 32-bit elements.
 - A `for x in xs:` loop with the same body qualifies as a fold.
-- `xs` must be a borrowed list or a shared view. Consuming a list or iterating
-  over a mutable view runs one element at a time.
+- The source must be a list, borrowed or consumed, or a shared view. A mutable
+  view runs one element at a time, as does consuming a
+  [`Bytes`](../../stdlib/bytes.md) buffer or looping over a `bytes` value;
+  iterate over `&data[:]` instead.
 - A `filter` predicate may be a named function. A named function in a map or
   fold runs one element at a time.
 - The scalar loop finishes the last one to sixteen elements, so inputs shorter
-  than a vector gain nothing.
+  than a vector gain nothing and pay a small setup cost.
 - Checked arithmetic, floating-point folds, conversions between types and other
   adapters run one element at a time.
 
