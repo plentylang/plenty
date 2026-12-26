@@ -310,6 +310,7 @@ follow-up, and all candidates require scope and acceptance checks.
 | B79 | Markdown | GFM tables, strikethrough/task lists and parser throughput beyond the recorded ~1 MB/s. |
 | B82 | Graphs | Weak components, Prim/Floyd–Warshall, flow/matching, compaction, non-`f64` weights and `()` type arguments. |
 | B100 | [Bigint arithmetic and radix conversion performance](backlog/bigint-performance.md) | Deferred after issue #987. Revisit decimal rendering or unequal multiplication below 256 limbs when a workload warrants it. |
+| B102 | Live pages | An asynchronous first mount, so that the first HTML of a [live page](design/stdlib/actor-webapp-live.md#mounting) can contain data held by another actor. |
 
 ## Reconciled completed work
 

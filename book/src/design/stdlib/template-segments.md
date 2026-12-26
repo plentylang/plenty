@@ -4,7 +4,7 @@
 value. It renders without its engine, either as text or as a tree that keeps
 static text apart from dynamic values. After a first render, it can produce
 only what a new context changes, so a server can update an open page with small
-messages. [`std.actor.webapp`](../../proposals/actor-webapp.md) uses it for live
+messages. [`std.actor.webapp.live`](actor-webapp-live.md) uses it for live
 pages; nothing here depends on actors or HTTP.
 
 ```plenty

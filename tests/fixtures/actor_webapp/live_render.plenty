@@ -1,0 +1,130 @@
+# Live pages without a socket: the first render, its token, and refused input.
+import std.actor.webapp.live
+import std.actor.webapp.page
+import std.actor.webapp.token
+import std.bytes
+import std.json
+import std.template
+import std.test
+import std.time
+from std.actor.webapp.live import First, LiveError, Pages, PagesError, View, ViewError
+from std.actor.webapp.page import PageError
+from std.actor.webapp.token import TokenError
+from std.json import Json, JsonError, Member
+from std.template import TemplateError
+from std.test import TestError
+
+pub enum NoteError:
+    View(ViewError)
+    Allocation(AllocError)
+    Asked
+
+# What `mount` does is chosen by the session's text.
+pub class Note:
+    pub text: str
+    pub connected: bool
+    pub user: bool
+
+    pub def mount(self: &mut Note, session: &Json, view: &mut View[i64]) -> Result[(), NoteError]:
+        self.connected = view.is_connected()
+        self.user = view.identity().is_some()
+        self.text = match session:
+            case Json.Text(text):
+                *text
+            case _:
+                ""
+        view.subscribe("notes").map_error(NoteError.View)?
+        view.broadcast("notes", 1).map_error(NoteError.View)?
+        if self.text == "fail":
+            return Err(NoteError.Asked)
+        if self.text.startswith("to:"):
+            view.redirect(&self.text[3:]).map_error(NoteError.View)?
+        Ok(())
+
+    pub def event(self: &mut Note, name: &strview, value: &Json, view: &mut View[i64]) -> Result[(), NoteError]:
+        Ok(())
+
+    pub def message(self: &mut Note, message: i64, view: &mut View[i64]) -> Result[(), NoteError]:
+        Ok(())
+
+    pub def missed(self: &mut Note, view: &mut View[i64]) -> Result[(), NoteError]:
+        Ok(())
+
+    pub def template(self) -> bytes:
+        b"missing" if self.text == "missing" else b"note"
+
+    pub def context(self) -> Result[Json, NoteError]:
+        Ok(Json.Object([Member("text", Json.Text(self.text)), Member("connected", Json.Bool(self.connected)), Member("user", Json.Bool(self.user))].map_error(NoteError.Allocation)?))
+
+type RenderError = LiveError[NoteError]
+type AppError = AllocError | IoError | PagesError | TemplateError | TestError | TokenError | PageError | RenderError
+
+# Every attribute the browser client reads.
+const markup: str = "<form data-live-change=\"edit\" data-live-submit=\"save\" data-live-debounce=\"100\" data-live-reset><input name=\"t\" value=\"{{ text }}\" data-live-key=\"key\" data-live-keys=\"Enter Escape\" data-live-hook=\"Hook\"><button data-live-click=\"go\" data-value-id=\"{{ text }}\">{{ connected }} {{ user }}</button><div data-live-ignore data-key=\"{{ text }}\"></div></form>"
+
+def blank() -> Note:
+    Note("", True, True)
+
+def shown(site: &mut Pages, text: str, now: &std.time.Timestamp) -> Result[str, AppError]:
+    match site.render(blank(), Json.Text(text), now)?:
+        case First.Html(html):
+            Ok(html)
+        case First.Redirect(path):
+            Ok(("redirect " + path)?)
+
+# The value of an attribute of the root element.
+def attribute(html: &strview, name: &strview) -> Result[str, AppError]:
+    parts = html.split(&f"{name}=\""?)?
+    rest = parts[1].split("\"")?
+    Ok(rest[0])
+
+def refused(site: &mut Pages, text: str, now: &std.time.Timestamp) -> bool:
+    shown(site, text, now).is_err()
+
+def main() -> Result[(), AppError]:
+    secret = b"0123456789abcdef0123456789abcdef"
+    mut engine = std.template.engine(&std.template.limits())?
+    engine.add("note", markup)?
+    mut site = std.actor.webapp.live.pages(std.actor.webapp.token.keys(secret)?)?
+    site.add(b"note", engine.compile_html("note")?)?
+    for name in [b"note", b"", b"No", b"a-b", b"a.b"]?:
+        std.test.check(site.add(name, engine.compile_html("note")?).is_err(), "template name")?
+
+    now = std.time.wall_now()
+    html = shown(&mut site, "<a> & \"b\"", &now)?
+    std.test.check("value=\"<a> &amp; &quot;b&quot;\"" in html, html)?
+    for name in ["change=\"edit\"", "submit=\"save\"", "debounce=\"100\"", "reset", "key=\"key\"", "keys=\"Enter Escape\"", "hook=\"Hook\"", "click=\"go\"", "ignore"]?:
+        std.test.check(&f"data-live-{name}"? in html, name)?
+    # mount saw no socket, although the blank page said otherwise.
+    std.test.check(">false false<" in html, html)?
+
+    # The token holds the page's id and session.
+    id = attribute(&html, "data-live")?
+    token = attribute(&html, "data-session")?
+    std.test.check(id.startswith("note-"), id)?
+    std.test.check(attribute(&shown(&mut site, "x", &now)?, "data-live")? != id, "ids repeat")?
+    std.test.check(site.channel(&f"lv:{id}"?, blank())?.is_some(), "own topic")?
+    for topic in ["lv:", "lv:missing-1", "note-1", "room:note-1", "LV:note-1"]?:
+        std.test.check(site.channel(topic, blank())?.is_none(), topic)?
+
+    # An identity reaches mount.
+    user = std.bytes.from_bytes(b"ann")?
+    match site.render(blank(), Json.Text("x"), &now, Some(&user))?:
+        case First.Html(text):
+            std.test.check(">false true<" in text, text)?
+        case First.Redirect(_):
+            std.test.check(False, "redirect")?
+
+    std.test.check(shown(&mut site, "to:/next?a=1", &now)? == "redirect /next?a=1", "redirect")?
+    for path in ["to:", "to:next", "to://evil", "to:/\\evil", "to:https://evil", "to:/a\nb"]?:
+        std.test.check(refused(&mut site, path, &now), path)?
+    std.test.check(refused(&mut site, "fail", &now), "page error")?
+    std.test.check(refused(&mut site, "missing", &now), "unknown template")?
+    # The token has room for 4096 bytes of claims.
+    std.test.check(refused(&mut site, "x".repeat(4096)?, &now), "large session")?
+
+    shell = std.actor.webapp.page.shell("en")?
+    std.test.check(site.reply(&shell, "Note", blank(), Json.Text("x"))?.status() == 200, "page")?
+    std.test.check(site.reply(&shell, "Note", blank(), Json.Text("to:/next"))?.status() == 303, "redirect reply")?
+    print("ok")?
+    Ok(())

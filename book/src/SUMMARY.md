@@ -433,6 +433,7 @@
         - [`std.actor.http.server`](design/stdlib/actor-http-server.md)
             - [Streaming actor HTTP](design/stdlib/actor-http-streaming.md)
             - [WebSockets and event streams on actors](design/stdlib/actor-http-sockets.md)
+        - [`std.actor.webapp.live`](design/stdlib/actor-webapp-live.md)
         - [`std.actor.webapp.origin`](design/stdlib/actor-webapp-origin.md)
         - [`std.actor.webapp.page`](design/stdlib/actor-webapp-page.md)
         - [`std.actor.webapp.reply`](design/stdlib/actor-webapp-reply.md)

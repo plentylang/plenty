@@ -20,6 +20,7 @@ toolchain and locked native dependencies.
 | [`std.actor.tls`](actor-tls.md) | TLS sessions in connection actors with plaintext backpressure | `TlsError`, `TimerError` |
 | [`std.actor.blocking`](actor-blocking.md) | Bounded offload workers with independent byte payloads, typed completions and cancellation | `BlockingError`, `BlockingSubmitError` |
 | [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, [WebSockets and event streams](actor-http-sockets.md), deadlines and draining | `ServerError` |
+| [`std.actor.webapp.live`](actor-webapp-live.md) | Pages whose state stays on the server and that send the browser only what changed | `LiveError[E]` |
 | [`std.actor.webapp.origin`](actor-webapp-origin.md) | Origin rules for WebSocket handshakes: same host, exact origins and subdomain wildcards | `OriginError` |
 | [`std.actor.webapp.page`](actor-webapp-page.md) | HTML document around a rendered page, security policy, and fixed assets with `ETag` | `PageError` |
 | [`std.actor.webapp.reply`](actor-webapp-reply.md) | Complete responses, redirects, and sending them while the client reads | `ServerError` |

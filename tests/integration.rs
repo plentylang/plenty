@@ -617,6 +617,8 @@ mod test_std_actor_http_sockets;
 mod test_std_actor_net;
 #[path = "test_std_actor_tls.rs"]
 mod test_std_actor_tls;
+#[path = "test_std_actor_webapp_live.rs"]
+mod test_std_actor_webapp_live;
 #[path = "test_std_actor_webapp_origin.rs"]
 mod test_std_actor_webapp_origin;
 #[path = "test_std_actor_webapp_reply.rs"]

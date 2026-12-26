@@ -1,0 +1,44 @@
+# Every connection copies an application's Pages. Templates are never freed, so
+# a copy that kept them again would grow the process with each connection.
+import std.actor.webapp.live
+import std.actor.webapp.token
+import std.template
+import std.test
+from std.actor.webapp.live import Pages, PagesError
+from std.actor.webapp.token import TokenError
+from std.template import TemplateError
+from std.test import TestError
+
+type AppError = AllocError | IoError | ParseError | PagesError | TemplateError | TestError | TokenError
+
+const template_bytes: i64 = 200000
+
+# Resident pages of this process: the second number of /proc/self/statm.
+def resident() -> Result[i64, AppError]:
+    text = read_text("/proc/self/statm")?
+    fields = text.split(" ")?
+    Ok(i64.parse(fields[1])?)
+
+def connections(site: &Pages, count: i64) -> Result[(), AppError]:
+    for _ in range(count):
+        first = site.copy()?
+        second = first.copy()?
+        drop(first)
+        drop(second)
+    Ok(())
+
+def main() -> Result[(), AppError]:
+    mut engine = std.template.engine(&std.template.limits())?
+    source = ("x".repeat(template_bytes)? + "{{ v }}")?
+    engine.add("large", &source)?
+    mut site = std.actor.webapp.live.pages(std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef")?)?
+    site.add(b"large", engine.compile_html("large")?)?
+    connections(&site, 10)?
+    before = resident()?
+    connections(&site, 500)?
+    # Keeping the template again would add 200 MB, over 48,000 pages of 4 KiB.
+    unchecked:
+        grown = resident()? - before
+        std.test.check(grown < 1000, &f"grew by {grown} pages"?)?
+    print("ok")?
+    Ok(())
