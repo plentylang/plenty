@@ -4,12 +4,35 @@
 # hands them to the server and to std.actor.pubsub when the callback returns.
 # The protocol and its behaviour follow Phoenix (MIT); see
 # book/src/design/stdlib/actor-webapp.md.
+import std.actor.http.server
+import std.actor.pubsub
+import std.actor.webapp.origin
+import std.actor.webapp.site
 import std.actor.webapp.wire
 import std.bytes
+import std.encoding
+import std.http
+import std.http.websocket.session
 import std.json
+import std.time
+import std.url
+from std.actor import Address, Context, Mail, Timer, Undelivered
+from std.actor.blocking import Pool
+from std.actor.http.server import Kind, Message, Notice, ParallelReport, Report, Response, ServerError, Services
+from std.actor.pubsub import Client, Packet, PubSubError, PublishError, Shard, Subscription
+from std.actor.webapp.origin import OriginError, Origins, Verdict
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.session import Session, SessionError, Sessions
+from std.actor.webapp.site import Request, SiteHandler
+from std.actor.webapp.token import Keys, TokenError
 from std.actor.webapp.wire import Frame, Payload, WireError
 from std.bytes import Bytes
+from std.http import RequestHead, RequestTarget
 from std.json import Json, JsonError, Member
+from std.net import TcpListener
+from std.sync import CancellationToken
+from std.time import Duration, Timestamp, milliseconds, seconds
+from std.tls import ServerConfig
 
 pub enum SocketError:
     # No room now. Nothing was queued; Event.Writable follows. Returned when
@@ -21,13 +44,19 @@ pub enum SocketError:
     NoRequest
     # Config.max_subscriptions topics are in use on this connection.
     TooManySubscriptions
+    # A topic has 1 to 255 bytes.
+    InvalidTopic
+    # Config.add_service was not given this name.
+    UnknownService
     # A name over 255 bytes, or JSON that cannot be encoded.
     Wire(WireError)
 
 # What travels between connections. An application publishes `Message`; a
-# `Frame`, made by `frame`, goes to clients without waking a channel.
+# `Frame`, made by `frame`, goes to clients without waking a channel. Actor
+# messages are copied and can wait in an actor's node, so P holds text as
+# list[u8]: a node has no str, and Bytes has no copy.
 pub enum Post[P]:
-    Frame(bool, Bytes)
+    Frame(bool, list[u8])
     Message(P)
 
 pub enum Join:
@@ -65,17 +94,145 @@ pub protocol Channel[P, E]:
     def receive(self: &mut Channel[P, E], event: Event[P], socket: &mut Socket[P]) -> Result[(), E]:
         pass
 
-class Subscription:
+# A subscription of one channel, or of a service.
+class Held:
     topic: Bytes
-    # The joined channel, by its number on this connection.
-    channel: i64
+    # The channel's number on this connection.
+    seat: i64
+    # Nothing until pubsub has been asked.
+    ticket: Option[Subscription]
+    # Its frames go to the client: the channel joined this topic.
+    own: bool
 
-# Work for pubsub, done after the callback.
+# Who sent a message with Socket.send: one channel of one connection.
+@copy
+pub class Caller:
+    _address: Address
+    _seat: i64
+
+# Work for other actors, done in order after the callback. What does not fit
+# a mailbox waits here.
 enum Task[P]:
-    Subscribe(Bytes)
-    Unsubscribe(Bytes)
-    # The flag leaves this connection out.
-    Publish(Bytes, Post[P], bool)
+    # The channel with this number does not receive it; -1 leaves out nobody.
+    Publish(Bytes, Post[P], i64)
+    # To this service, from the channel with this number.
+    Ask(i64, i64, P)
+    Answer(Caller, P)
+    After(Duration, i64)
+
+# The subscriptions and unfinished work of one actor's callbacks.
+class Desk[P]:
+    held: list[Held]
+    ended: list[Subscription]
+    tasks: list[Task[P]]
+    services: list[Bytes]
+    max_held: i64
+    max_tasks: i64
+    # The channel being called.
+    seat: i64
+    # A callback was told that something does not fit.
+    refused: bool
+
+    def has_room(self: &mut Desk[P]) -> bool:
+        if len(self.tasks) < self.max_tasks:
+            return True
+        self.refused = True
+        False
+
+    def refuse(self: &mut Desk[P]) -> Result[(), SocketError]:
+        self.refused = True
+        Err(SocketError.Full)
+
+    def add(self: &mut Desk[P], task: Task[P]) -> Result[(), SocketError]:
+        if len(self.tasks) >= self.max_tasks:
+            return self.refuse()
+        allocated(self.tasks.append(task))
+
+    # Puts back the task that was taken from the front.
+    def restore(self: &mut Desk[P], task: Task[P]) -> Result[(), ServerError]:
+        match self.tasks.insert(0, task):
+            case Ok(_):
+                Ok(())
+            case Err(failed):
+                match failed:
+                    case cause: AllocError:
+                        Err(ServerError.Allocation(cause))
+                    case _:
+                        Err(ServerError.Handler)
+
+    def publish(self: &mut Desk[P], topic: &[u8], post: Post[P], others: bool) -> Result[(), SocketError]:
+        name = checked_topic(topic)?
+        self.add(Task[P].Publish(name, post, self.seat if others else -1))
+
+    def ask(self: &mut Desk[P], service: &strview, message: P) -> Result[(), SocketError]:
+        for index, name in enumerate(&self.services):
+            if same(name, service.as_bytes()):
+                return self.add(Task[P].Ask(index, self.seat, message))
+        Err(SocketError.UnknownService)
+
+    def position(self, topic: &[u8], seat: i64) -> Option[i64]:
+        for index, entry in enumerate(&self.held):
+            if entry.seat == seat and same(&entry.topic, topic):
+                return Some(index)
+        Nothing
+
+    def subscribe(self: &mut Desk[P], topic: &[u8], own: bool) -> Result[(), SocketError]:
+        if self.position(topic, self.seat).is_some():
+            return Ok(())
+        name = checked_topic(topic)?
+        if len(self.held) >= self.max_held:
+            return Err(SocketError.TooManySubscriptions)
+        allocated(self.held.append(Held(name, self.seat, Nothing, own)))
+
+    def unsubscribe(self: &mut Desk[P], topic: &[u8]) -> Result[(), AllocError]:
+        match self.position(topic, self.seat):
+            case Some(index):
+                if self.held[index].own:
+                    return Ok(())
+                self.end(index)
+            case Nothing:
+                Ok(())
+
+    def end(self: &mut Desk[P], index: i64) -> Result[(), AllocError]:
+        self.ended.reserve(1)?
+        if Some(entry) = self.held.pop(index):
+            if Some(ticket) = entry.ticket:
+                self.ended.append(ticket)?
+        Ok(())
+
+    # Ends every subscription of a channel.
+    def release(self: &mut Desk[P], seat: i64) -> Result[(), AllocError]:
+        mut index = len(self.held)
+        while index > 0:
+            # The loop condition keeps index positive.
+            unchecked:
+                index -= 1
+            if self.held[index].seat == seat:
+                self.end(index)?
+        Ok(())
+
+    def ticket(self, topic: &[u8], seat: i64) -> Option[Subscription]:
+        match self.position(topic, seat):
+            case Some(index):
+                self.held[index].ticket
+            case Nothing:
+                Nothing
+
+    # The entry a message from pubsub is for.
+    def holder(self, ticket: Subscription) -> Option[i64]:
+        for index, entry in enumerate(&self.held):
+            if Some(held) = entry.ticket:
+                if held.key() == ticket.key():
+                    return Some(index)
+        Nothing
+
+def desk[P](services: list[Bytes], max_held: i64, max_tasks: i64) -> Result[Desk[P], AllocError]:
+    Ok(Desk[P](list[Held]()?, list[Subscription]()?, list[Task[P]]()?, services, max_held, max_tasks, 0, False))
+
+def checked_topic(topic: &[u8]) -> Result[Bytes, SocketError]:
+    if len(topic) < 1 or len(topic) > std.actor.webapp.wire.max_field:
+        return Err(SocketError.InvalidTopic)
+    allocated(std.bytes.from_bytes(topic))
 
 def allocated[T](result: Result[T, AllocError]) -> Result[T, SocketError]:
     result.map_error(def(cause: AllocError) -> SocketError: SocketError.Wire(WireError.Allocation(cause)))
@@ -99,29 +256,35 @@ def text_of(source: &Bytes) -> Result[str, SocketError]:
 def same(left: &[u8], right: &[u8]) -> bool:
     len(left) == len(right) and std.bytes.starts_with(left, right)
 
+# One joined topic.
+class Seat:
+    id: i64
+    topic: Bytes
+    join_ref: Bytes
+    # The channel handles Event.Missed.
+    missed: bool
+    # It was refused room, or lost something.
+    waiting: bool
+    lost: bool
+
 # A connection's side of its channels. Callbacks receive it with their own
 # topic selected.
 pub class Socket[P]:
     _identity: Option[Bytes]
+    _session: Option[Session]
     _bounds: std.actor.webapp.wire.Limits
-    _max_subscriptions: i64
-    _max_tasks: i64
     # Output queue bytes left to this callback, and the most one frame can use.
     _room: i64
     _most: i64
     _frames: list[Frame]
-    _tasks: list[Task[P]]
-    _subscriptions: list[Subscription]
-    # The channel being called.
-    _channel: i64
-    _topic: Bytes
-    _join_ref: Bytes
+    _desk: Desk[P]
+    _seats: list[Seat]
+    # The seat of the channel being called.
+    _at: i64
     _ref: Option[Bytes]
-    _missed: bool
-    _refused: bool
 
-    # The verified contents of the token the client connected with. Nothing
-    # when anonymous clients may connect and this one is.
+    # Who the client is: the verified contents of the token it connected with,
+    # or else the identity of its session. Nothing when it has neither.
     pub def identity(self) -> Option[&Bytes]:
         match &self._identity:
             case Some(claims):
@@ -129,8 +292,16 @@ pub class Socket[P]:
             case Nothing:
                 Nothing
 
+    # The session cookie the browser sent, if Config.sessions is set.
+    pub def session(self) -> Option[&Session]:
+        match &self._session:
+            case Some(session):
+                Some(session)
+            case Nothing:
+                Nothing
+
     pub def topic(self) -> Result[str, SocketError]:
-        text_of(&self._topic)
+        text_of(&self._seats[self._at].topic)
 
     # Sends an event to this client.
     pub def push(self: &mut Socket[P], event: str, payload: &Json) -> Result[(), SocketError]:
@@ -140,13 +311,13 @@ pub class Socket[P]:
     # `push` of bytes that are already JSON. The caller guarantees that they
     # are one valid JSON value: they enter the frame unread.
     pub def push_encoded(self: &mut Socket[P], event: str, payload: &[u8]) -> Result[(), SocketError]:
-        joined = text_of(&self._join_ref)?
-        topic = text_of(&self._topic)?
+        joined = text_of(&self._seats[self._at].join_ref)?
+        topic = text_of(&self._seats[self._at].topic)?
         self.queue(framed(std.actor.webapp.wire.push_encoded(&joined, &topic, &event, payload, &self._bounds))?)
 
     pub def push_binary(self: &mut Socket[P], event: str, payload: &[u8]) -> Result[(), SocketError]:
-        joined = text_of(&self._join_ref)?
-        topic = text_of(&self._topic)?
+        joined = text_of(&self._seats[self._at].join_ref)?
+        topic = text_of(&self._seats[self._at].topic)?
         data = Payload.Binary(allocated(std.bytes.from_bytes(payload))?)
         self.queue(framed(std.actor.webapp.wire.push(&joined, &topic, &event, &data, &self._bounds))?)
 
@@ -172,9 +343,9 @@ pub class Socket[P]:
         if self._ref.is_none():
             return Err(SocketError.NoRequest)
         data = Payload.Binary(allocated(std.bytes.from_bytes(response))?)
-        joined = text_of(&self._join_ref)?
+        joined = text_of(&self._seats[self._at].join_ref)?
         asked = self.request()?
-        topic = text_of(&self._topic)?
+        topic = text_of(&self._seats[self._at].topic)?
         self.queue(framed(std.actor.webapp.wire.reply(Some(joined), Some(asked), &topic, "ok", &data, &self._bounds))?)?
         self._ref = Nothing
         Ok(())
@@ -192,10 +363,9 @@ pub class Socket[P]:
     # `broadcast` of bytes that are already JSON, as for `push_encoded`.
     # `others` leaves out this client.
     pub def broadcast_encoded(self: &mut Socket[P], event: str, payload: &[u8], others: bool = False) -> Result[(), SocketError]:
-        topic = text_of(&self._topic)?
+        topic = text_of(&self._seats[self._at].topic)?
         frame = framed(std.actor.webapp.wire.broadcast_encoded(&topic, &event, payload, &self._bounds))?
-        name = allocated(std.bytes.from_bytes(&self._topic))?
-        self.add_task(Task[P].Publish(name, Post[P].Frame(frame.binary, frame.data), others))
+        self._desk.publish(topic.as_bytes(), allocated(posted[P](frame))?, others)
 
     # Sends a message to every channel and service subscribed to `topic`.
     # `others` leaves out this channel.
@@ -204,16 +374,17 @@ pub class Socket[P]:
 
     # `publish` of a post made by `frame`, for the clients on `topic`.
     pub def publish_post(self: &mut Socket[P], topic: &strview, post: Post[P], others: bool = False) -> Result[(), SocketError]:
-        name = allocated(std.bytes.from_text(topic))?
-        self.add_task(Task[P].Publish(name, post, others))
+        self._desk.publish(topic.as_bytes(), post, others)
 
-    # Whether one more subscribe, unsubscribe or publish fits. If not,
+    # Sends a message to the application service `service`. Its answer, made
+    # with Bus.send, arrives as Event.Message for this channel only.
+    pub def send(self: &mut Socket[P], service: &strview, message: P) -> Result[(), SocketError]:
+        self._desk.ask(service, message)
+
+    # Whether one more broadcast, publish or send fits. If not,
     # Event.Writable follows, as after SocketError.Full.
     pub def has_room(self: &mut Socket[P]) -> bool:
-        if len(self._tasks) < self._max_tasks:
-            return True
-        self._refused = True
-        False
+        self._desk.has_room()
 
     # Takes over the answer to the Incoming event being handled, to give it
     # in a later event: pass the result to `set_request`, then reply. Nothing
@@ -228,16 +399,14 @@ pub class Socket[P]:
     # clients get those only for topics they joined. A repeated call does
     # nothing. A channel's own topic needs no call.
     pub def subscribe(self: &mut Socket[P], topic: &strview) -> Result[(), SocketError]:
-        self.enter(topic.as_bytes(), self._max_tasks)
+        self._desk.subscribe(topic.as_bytes(), False)
 
     pub def unsubscribe(self: &mut Socket[P], topic: &strview) -> Result[(), SocketError]:
-        if len(self._tasks) >= self._max_tasks:
-            return self.refuse()
-        self.exit(topic.as_bytes())
+        allocated(self._desk.unsubscribe(topic.as_bytes()))
 
     # Deliver Event.Missed instead of ending this channel.
     pub def handle_missed(self: &mut Socket[P]) -> ():
-        self._missed = True
+        self._seats[self._at].missed = True
 
     def json_limits(self) -> std.json.Limits:
         mut bounds = std.json.limits()
@@ -253,67 +422,22 @@ pub class Socket[P]:
 
     def answer(self: &mut Socket[P], status: str, response: &[u8]) -> Result[(), SocketError]:
         asked = self.request()?
-        joined = text_of(&self._join_ref)?
-        topic = text_of(&self._topic)?
+        joined = text_of(&self._seats[self._at].join_ref)?
+        topic = text_of(&self._seats[self._at].topic)?
         self.queue(framed(std.actor.webapp.wire.reply_encoded(Some(joined), Some(asked), &topic, &status, response, &self._bounds))?)?
         self._ref = Nothing
         Ok(())
-
-    def refuse(self: &mut Socket[P]) -> Result[(), SocketError]:
-        self._refused = True
-        Err(SocketError.Full)
 
     def queue(self: &mut Socket[P], frame: Frame) -> Result[(), SocketError]:
         cost = frame_cost(frame.data.len())
         if cost > self._most:
             return Err(SocketError.TooLarge)
         if cost > self._room:
-            return self.refuse()
+            return self._desk.refuse()
         allocated(self._frames.append(frame))?
         # cost <= room.
         unchecked:
             self._room -= cost
-        Ok(())
-
-    def add_task(self: &mut Socket[P], task: Task[P]) -> Result[(), SocketError]:
-        if len(self._tasks) >= self._max_tasks:
-            return self.refuse()
-        allocated(self._tasks.append(task))
-
-    def enter(self: &mut Socket[P], topic: &[u8], most: i64) -> Result[(), SocketError]:
-        mut shared = False
-        for entry in &self._subscriptions:
-            if same(&entry.topic, topic):
-                shared = True
-                if entry.channel == self._channel:
-                    return Ok(())
-        if len(self._subscriptions) >= self._max_subscriptions:
-            return Err(SocketError.TooManySubscriptions)
-        if not shared:
-            if len(self._tasks) >= most:
-                return self.refuse()
-            allocated(self._subscriptions.reserve(1))?
-            allocated(self._tasks.append(Task[P].Subscribe(allocated(std.bytes.from_bytes(topic))?)))?
-        allocated(self._subscriptions.append(Subscription(allocated(std.bytes.from_bytes(topic))?, self._channel)))
-
-    # Ends this channel's subscription to `topic`.
-    def exit(self: &mut Socket[P], topic: &[u8]) -> Result[(), SocketError]:
-        mut found: Option[i64] = Nothing
-        mut users = 0
-        for index, entry in enumerate(&self._subscriptions):
-            if same(&entry.topic, topic):
-                # At most max_subscriptions.
-                unchecked:
-                    users += 1
-                if entry.channel == self._channel:
-                    found = Some(index)
-        match found:
-            case Some(index):
-                if users == 1:
-                    allocated(self._tasks.append(Task[P].Unsubscribe(allocated(std.bytes.from_bytes(topic))?)))?
-                drop(self._subscriptions.pop(index))
-            case Nothing:
-                pass
         Ok(())
 
 # WebSocket headers take up to 10 bytes for each frame of 65536.
@@ -322,14 +446,1140 @@ def frame_cost(size: i64) -> i64:
     unchecked:
         size + 10 * (size // 65536 + 1)
 
-# A broadcast for Socket.publish or for a service: clients that joined
+def posted[P](made: Frame) -> Result[Post[P], AllocError]:
+    Ok(Post[P].Frame(made.binary, list(&made.data[0:])?))
+
+def announced[P](made: Frame) -> Result[Post[P], WireError]:
+    posted[P](made).map_error(WireError.Allocation)
+
+# A broadcast for Socket.publish_post or for a service: clients that joined
 # `topic` receive the event.
 pub def frame[P](topic: &str, event: &str, payload: &Payload) -> Result[Post[P], WireError]:
     made = std.actor.webapp.wire.broadcast(topic, event, payload, &std.actor.webapp.wire.limits())?
-    Ok(Post[P].Frame(made.binary, made.data))
+    announced[P](made)
 
 # `frame` of bytes that are already JSON. The caller guarantees that they are
 # one valid JSON value.
 pub def frame_encoded[P](topic: &str, event: &str, payload: &[u8]) -> Result[Post[P], WireError]:
     made = std.actor.webapp.wire.broadcast_encoded(topic, event, payload, &std.actor.webapp.wire.limits())?
-    Ok(Post[P].Frame(made.binary, made.data))
+    announced[P](made)
+
+# Everything the actors of one server send each other. Only std.actor.webapp
+# makes and reads these; a Host passes them on.
+pub enum Traffic[P]:
+    Bus(Packet[Post[P]])
+    # To an application service, from a channel.
+    Ask(Caller, P)
+    # To the channel with this number.
+    Answer(i64, P)
+
+# The form in which pubsub's packets travel between this server's actors.
+def carry[P](packet: Packet[Post[P]]) -> Notice[Traffic[P]]:
+    Notice[Traffic[P]].Message(Traffic[P].Bus(packet))
+
+def kept[T](result: Result[T, AllocError]) -> Result[T, ServerError]:
+    result.map_error(ServerError.Allocation)
+
+def broken(cause: PubSubError) -> ServerError:
+    match cause:
+        case PubSubError.Allocation(inner):
+            ServerError.Allocation(inner)
+        case PubSubError.Timer(inner):
+            ServerError.Timer(inner)
+        case _:
+            ServerError.InvalidConfig
+
+def known[T](result: Result[T, PubSubError]) -> Result[T, ServerError]:
+    result.map_error(broken)
+
+def encoded[T](result: Result[T, WireError]) -> Result[T, ServerError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(WireError.Allocation(cause)):
+            Err(ServerError.Allocation(cause))
+        case Err(_):
+            Err(ServerError.Handler)
+
+# Hands a callback's subscriptions and work to the other actors. Returns
+# whether all of it was accepted; the rest stays, in order. Subscribing comes
+# first, so that a channel receives what it publishes to its own topic.
+def settle[P, W](desk: &mut Desk[P], client: &mut Client[Post[P], W], services: &[Address], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[bool, ServerError]:
+    while Some(ticket) = desk.ended.pop():
+        drop(known(client.unsubscribe(ticket, context))?)
+    mut done = True
+    for entry in &mut desk.held:
+        if entry.ticket.is_none():
+            match client.subscribe(&entry.topic, context):
+                case Ok(ticket):
+                    entry.ticket = Some(ticket)
+                case Err(PubSubError.TooMany):
+                    # Subscriptions that ended take room until their shard
+                    # has been told.
+                    done = False
+                case Err(cause):
+                    return Err(broken(cause))
+    while Some(task) = desk.tasks.pop(0):
+        match task:
+            case Task.Publish(topic, post, seat):
+                skip = desk.ticket(&topic, seat)
+                match client.publish(&topic, &post, skip, context):
+                    case Err(PublishError.Full):
+                        desk.restore(Task[P].Publish(topic, post, seat))?
+                        return Ok(False)
+                    case Err(PublishError.Allocation(cause)):
+                        return Err(ServerError.Allocation(cause))
+                    case _:
+                        # Gone: the server is ending.
+                        pass
+            case Task.Ask(service, seat, message):
+                if service < len(services):
+                    asked = Notice[Traffic[P]].Message(Traffic[P].Ask(Caller(context.address(), seat), message))
+                    match context.send(services[service], asked):
+                        case Err(Undelivered.Full(Notice.Message(Traffic.Ask(_, returned)))):
+                            desk.restore(Task[P].Ask(service, seat, returned))?
+                            return Ok(False)
+                        case _:
+                            pass
+            case Task.Answer(caller, message):
+                match context.send(caller._address, Notice[Traffic[P]].Message(Traffic[P].Answer(caller._seat, message))):
+                    case Err(Undelivered.Full(Notice.Message(Traffic.Answer(_, returned)))):
+                        desk.restore(Task[P].Answer(caller, returned))?
+                        return Ok(False)
+                    case _:
+                        # Gone: the client disconnected.
+                        pass
+            case Task.After(delay, tag):
+                drop(context.after(&delay, tag).map_error(ServerError.Timer)?)
+    Ok(done)
+
+# What the server runs for one connection. `serve` builds one from an
+# Application; `serve_host` takes any other, for uploads and streams.
+pub protocol Host[P, C, S, HE, CE, SE]:
+    # The server's events, except those of a channel socket.
+    def receive(self: &mut Host[P, C, S, HE, CE, SE], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), HE]:
+        pass
+    # The channel for a topic. Nothing refuses it as an unmatched topic.
+    def channel(self: &mut Host[P, C, S, HE, CE, SE], topic: str) -> Result[Option[C], CE]:
+        pass
+    # The service added with Config.add_service(name), at every start.
+    def service(self, name: str) -> Result[S, SE]:
+        pass
+    # Runs twice for each connection and once for each service start.
+    def duplicate(self) -> Result[Host, AllocError]:
+        pass
+
+# A whole web application: its pages and its channels. The value holds what
+# they share, such as keys, routes and compiled templates; every connection
+# has its own copy. Like all actor state it holds Bytes, not str.
+pub protocol Application[C, PE, CE]:
+    # Every request but the socket's. An Err is answered with 500.
+    def answer(self: &mut Application[C, PE, CE], request: &Request) -> Result[Reply, PE]:
+        pass
+    # The channel for a topic. Nothing refuses it as an unmatched topic. Who
+    # may join is for Channel.join to decide, which sees the identity.
+    def channel(self: &mut Application[C, PE, CE], topic: str) -> Result[Option[C], CE]:
+        pass
+    # Runs twice for each connection and once for each service start.
+    def duplicate(self) -> Result[Application, AllocError]:
+        pass
+
+# An Application whose own services run beside its connections.
+pub protocol Staffed[C, S, PE, CE, SE]:
+    def answer(self: &mut Staffed[C, S, PE, CE, SE], request: &Request) -> Result[Reply, PE]:
+        pass
+    def channel(self: &mut Staffed[C, S, PE, CE, SE], topic: str) -> Result[Option[C], CE]:
+        pass
+    # The service added with Config.add_service(name), at every start.
+    def service(self, name: str) -> Result[S, SE]:
+        pass
+    def duplicate(self) -> Result[Staffed, AllocError]:
+        pass
+
+pub enum BusEvent[P]:
+    # Published to a topic this service subscribed to, or sent by a channel.
+    Message(P)
+    # A timer of Bus.after, by its tag.
+    Timer(i64)
+    # Messages on a subscribed topic were lost.
+    Missed
+    # Every connection has ended. The last event.
+    Stopping
+
+# One actor of the application, such as a counter or a periodic publisher. An
+# error or trap restarts it with fresh state and no subscriptions.
+pub protocol Service[P, E]:
+    # Subscribes and starts timers, before connections are admitted.
+    def started(self: &mut Service[P, E], bus: &mut Bus[P]) -> Result[(), E]:
+        pass
+    def receive(self: &mut Service[P, E], event: BusEvent[P], bus: &mut Bus[P]) -> Result[(), E]:
+        pass
+
+# A service's side of the application's topics.
+pub class Bus[P]:
+    _desk: Desk[P]
+    _bounds: std.actor.webapp.wire.Limits
+    _caller: Option[Caller]
+
+    pub def subscribe(self: &mut Bus[P], topic: &strview) -> Result[(), SocketError]:
+        self._desk.subscribe(topic.as_bytes(), False)
+
+    pub def unsubscribe(self: &mut Bus[P], topic: &strview) -> Result[(), SocketError]:
+        allocated(self._desk.unsubscribe(topic.as_bytes()))
+
+    # Sends a message to every channel and service subscribed to `topic`.
+    # `others` leaves out this service. After Full, try again on a timer.
+    pub def publish(self: &mut Bus[P], topic: &strview, message: P, others: bool = False) -> Result[(), SocketError]:
+        self._desk.publish(topic.as_bytes(), Post[P].Message(message), others)
+
+    # Sends an event to every client that joined `topic`.
+    pub def broadcast(self: &mut Bus[P], topic: &str, event: &str, payload: &Json) -> Result[(), SocketError]:
+        mut bounds = std.json.limits()
+        bounds.max_output = self._bounds.max_message
+        data = std.json.encode(payload, &bounds).map_error(json_failed)?
+        self.broadcast_encoded(topic, event, &data)
+
+    # `broadcast` of bytes that the caller guarantees are one JSON value.
+    pub def broadcast_encoded(self: &mut Bus[P], topic: &str, event: &str, payload: &[u8]) -> Result[(), SocketError]:
+        made = framed(std.actor.webapp.wire.broadcast_encoded(topic, event, payload, &self._bounds))?
+        self._desk.publish(topic.as_bytes(), allocated(posted[P](made))?, False)
+
+    # The channel whose Socket.send is being handled. It can be kept.
+    pub def sender(self) -> Option[Caller]:
+        self._caller
+
+    # Answers one channel, which receives Event.Message. An answer to a
+    # channel that has ended is dropped.
+    pub def send(self: &mut Bus[P], to: Caller, message: P) -> Result[(), SocketError]:
+        self._desk.add(Task[P].Answer(to, message))
+
+    # BusEvent.Timer(tag) follows once.
+    pub def after(self: &mut Bus[P], delay: &Duration, tag: i64) -> Result[(), SocketError]:
+        self._desk.add(Task[P].After(allocated(copy(delay))?, tag))
+
+# The service type of a Host that has none.
+pub class NoService[P]:
+    pub def started(self: &mut NoService[P], bus: &mut Bus[P]) -> Result[(), ServerError]:
+        Ok(())
+
+    pub def receive(self: &mut NoService[P], event: BusEvent[P], bus: &mut Bus[P]) -> Result[(), ServerError]:
+        Ok(())
+
+pub class Config:
+    pub server: std.actor.http.server.Config
+    # Which pages may open the socket, and send forms.
+    pub origins: Origins
+    # Reads the identity of a visitor's session cookie. The origin check is
+    # what stops other sites from using that cookie.
+    pub sessions: Option[Sessions]
+    # The largest body `answer` receives.
+    pub max_body: NonNegative[i64]
+    # Actors that distribute publications; a topic belongs to one of them.
+    pub shards: Positive[i64]
+    # Joined topics on one socket.
+    pub max_topics: i64
+    # Subscriptions of one socket or service, joined topics included.
+    pub max_subscriptions: i64
+    # Publications and messages one callback, or several while mailboxes are
+    # full, can have waiting.
+    pub max_tasks: i64
+    # The largest message a client may send.
+    pub max_message: Positive[i64]
+    # A client may send this many messages per `interval`.
+    pub max_events: i64
+    pub interval: Duration
+    # A socket without a joined topic is closed after this.
+    pub idle: Duration
+    # Messages that one connection can have waiting.
+    pub mailbox: Positive[i64]
+    # Timers for the application's services together.
+    pub service_timers: i64
+    _keys: Keys
+    _purpose: Bytes
+    _path: Bytes
+    _anonymous: list[Bytes]
+    _services: list[Bytes]
+
+    # Where phoenix.js connects; "/socket" at first. The WebSocket itself is
+    # at this path followed by "/websocket".
+    pub def set_socket_path(self: &mut Config, path: &strview) -> Result[(), AllocError]:
+        self._path = std.bytes.from_text(path)?
+        self._path.extend(b"/websocket")
+
+    # Lets clients without an identity join topics that start with `prefix`;
+    # "" is every topic. For topics whose channel verifies something else,
+    # such as the page token of a live page, or needs no identity.
+    pub def allow_anonymous(self: &mut Config, prefix: &strview) -> Result[(), AllocError]:
+        self._anonymous.append(std.bytes.from_text(prefix)?)
+
+    # Runs one service under this name, for Socket.send.
+    pub def add_service(self: &mut Config, name: &strview) -> Result[(), ServerError]:
+        for known in &self._services:
+            if same(known, name.as_bytes()):
+                return Err(ServerError.InvalidConfig)
+        kept(self._services.append(kept(std.bytes.from_text(name))?))
+
+    pub def copy(self) -> Result[Config, AllocError]:
+        sessions = match &self.sessions:
+            case Some(rules):
+                Some(duplicated_session(rules.copy())?)
+            case Nothing:
+                Nothing
+        Ok(Config(copy(self.server)?, duplicated_origin(self.origins.copy())?, sessions, self.max_body, self.shards, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, self.service_timers, duplicated_keys(self._keys.copy())?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
+
+    def is_valid(self) -> bool:
+        if self.shards.get() > std.actor.http.server.max_services or len(self._services) > std.actor.http.server.max_services - self.shards.get():
+            return False
+        if self.max_topics < 1 or self.max_subscriptions < self.max_topics or self.max_subscriptions > 1000000:
+            return False
+        if self.max_tasks < 1 or self.max_events < 1 or self.server.pending_output < 16384:
+            return False
+        # The server allows a million timers in all.
+        self.server.capacity <= 300000 and self.service_timers >= 0 and self.service_timers <= 1000000
+
+# `keys` and `purpose` verify the token that phoenix.js sends as authToken;
+# its payload becomes Socket.identity.
+pub def config(keys: Keys, purpose: &strview) -> Result[Config, ServerError]:
+    made = std.actor.webapp.origin.origins().map_error(def(cause: OriginError) -> ServerError: ServerError.InvalidConfig)?
+    mut result = Config(std.actor.http.server.config(), made, Nothing, 65536, 1, 100, 128, 64, 65536, 500, seconds(5u32), seconds(60u32), 256, 64, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
+    kept(result.set_socket_path("/socket"))?
+    Ok(result)
+
+def copies(source: &list[Bytes]) -> Result[list[Bytes], AllocError]:
+    mut made = list[Bytes]()?
+    for entry in source:
+        made.append(entry.copy()?)?
+    Ok(made)
+
+# Copying these fails only for want of memory.
+def duplicated_keys(result: Result[Keys, TokenError]) -> Result[Keys, AllocError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(TokenError.Allocation(cause)):
+            Err(cause)
+        case Err(_):
+            Err(AllocError.OutOfMemory)
+
+def duplicated_origin(result: Result[Origins, OriginError]) -> Result[Origins, AllocError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(OriginError.Allocation(cause)):
+            Err(cause)
+        case Err(_):
+            Err(AllocError.OutOfMemory)
+
+def duplicated_session(result: Result[Sessions, SessionError]) -> Result[Sessions, AllocError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(SessionError.Allocation(cause)):
+            Err(cause)
+        case Err(_):
+            Err(AllocError.OutOfMemory)
+
+# Who may connect.
+enum Admission:
+    Refused(i64)
+    Open(Option[Bytes], Option[Session])
+
+def admit(head: &RequestHead, target: &RequestTarget, settings: &Config, now: &Timestamp) -> Result[Admission, ServerError]:
+    # First, because browsers send cookies along with other sites' requests.
+    if settings.origins.check(head, target) != Verdict.Allowed:
+        return Ok(Admission.Refused(403))
+    mut version = False
+    mut token: Option[str] = Nothing
+    match std.url.query_pairs(&target.query):
+        case Ok(pairs):
+            for pair in pairs:
+                if pair.key == "vsn":
+                    version = pair.value.startswith("2.")
+                elif pair.key == "token":
+                    token = Some(pair.value)
+        case Err(_):
+            return Ok(Admission.Refused(400))
+    if not version:
+        return Ok(Admission.Refused(403))
+    match header_token(head)?:
+        case Offer.Token(sent):
+            token = Some(sent)
+        case Offer.Malformed:
+            return Ok(Admission.Refused(400))
+        case Offer.Absent:
+            pass
+    mut identity: Option[Bytes] = Nothing
+    if Some(sent) = token:
+        purpose = settings._purpose.to_text().map_error(ServerError.Bytes)?
+        match settings._keys.verify(&purpose, &sent, now):
+            case Ok(payload):
+                identity = Some(payload)
+            case Err(TokenError.Expired):
+                # The page can say so and fetch another: its joins are refused.
+                pass
+            case Err(TokenError.Allocation(cause)):
+                return Err(ServerError.Allocation(cause))
+            case Err(_):
+                return Ok(Admission.Refused(403))
+    mut session: Option[Session] = Nothing
+    if Some(rules) = &settings.sessions:
+        session = match rules.read(head, now):
+            case Ok(found):
+                found
+            case Err(SessionError.Allocation(cause)):
+                return Err(ServerError.Allocation(cause))
+            case Err(_):
+                return Err(ServerError.InvalidConfig)
+    if Some(visitor) = &session:
+        match &identity:
+            case Some(named):
+                if not same(named, visitor.identity()):
+                    return Ok(Admission.Refused(403))
+            case Nothing:
+                identity = Some(kept(std.bytes.from_bytes(visitor.identity()))?)
+    Ok(Admission.Open(identity, session))
+
+enum Offer:
+    Absent
+    Malformed
+    Token(str)
+
+const token_offer: bytes = b"base64url.bearer.phx."
+
+# phoenix.js sends authToken as a second subprotocol.
+def header_token(head: &RequestHead) -> Result[Offer, ServerError]:
+    for header in &head.headers:
+        if not std.http.same_name(&header.name, "sec-websocket-protocol"):
+            continue
+        for part in kept(header.value.split(","))?:
+            offered = kept(part.strip())?
+            source = offered.as_bytes()
+            if not std.bytes.starts_with(source, token_offer):
+                continue
+            mut data = kept(std.bytes.from_bytes(&source[len(token_offer):]))?
+            # It encodes with btoa, whose alphabet differs in two characters.
+            for index in range(data.len()):
+                match data.get(index):
+                    case 43u8:
+                        data.set(index, 45u8)
+                    case 47u8:
+                        data.set(index, 95u8)
+                    case _:
+                        pass
+            match std.encoding.base64url_decode(&data):
+                case Ok(raw):
+                    match raw.to_text():
+                        case Ok(text):
+                            return Ok(Offer.Token(text))
+                        case Err(_):
+                            return Ok(Offer.Malformed)
+                case Err(_):
+                    return Ok(Offer.Malformed)
+    Ok(Offer.Absent)
+
+@copy
+enum Phase:
+    # Answering requests.
+    Pages
+    # Ignoring the rest of a refused handshake.
+    Refused
+    Open
+    Ended
+
+# The handler of one connection.
+pub class Connection[H, C, P, W]:
+    _host: H
+    _config: Config
+    _services: list[Address]
+    _client: Client[Post[P], W]
+    _socket: Socket[P]
+    # The channel of each seat of the socket.
+    _channels: list[C]
+    _phase: Phase
+    # Replies and endings that wait for room, and their size.
+    _pending: list[Frame]
+    _pending_size: i64
+    # The channel that was last told of room.
+    _served: i64
+    _next: i64
+    # The socket closes when this is due and no topic is joined.
+    _idle: Option[Timer]
+    # Due when work that did not fit should be tried again.
+    _retry: Option[Timer]
+    _window: std.time.Instant
+    _received: i64
+
+    pub def receive(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        match self._phase:
+            case Phase.Open:
+                return self.on_socket(event, response, context)
+            case Phase.Ended:
+                return Ok(())
+            case _:
+                pass
+        match event:
+            case std.actor.http.server.Event.Head(head, target):
+                if same(&self._config._path, target.path.as_bytes()):
+                    return self.open(&head, &target, response, context)
+                self._phase = Phase.Pages
+                self.page(std.actor.http.server.Event[Traffic[P]].Head(head, target), response, context)
+            case _ as other:
+                match self._phase:
+                    case Phase.Refused:
+                        Ok(())
+                    case _:
+                        self.page(other, response, context)
+
+    def page(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        match self._host.receive(event, response, context):
+            case Ok(_):
+                Ok(())
+            case Err(_):
+                Err(ServerError.Handler)
+
+    def open(self: &mut Connection[H, C, P, W], head: &RequestHead, target: &RequestTarget, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self._phase = Phase.Refused
+        match admit(head, target, &self._config, &std.time.wall_now())?:
+            case Admission.Refused(status):
+                response.close_after()
+                response.send_text(status, "Forbidden\n" if status == 403 else "Bad Request\n")
+            case Admission.Open(identity, session):
+                largest = self._config.max_message
+                rules = std.http.websocket.session.Config(largest if largest.get() > 65536 else 65536, largest, Some("phoenix"))
+                if not response.accept_websocket(head, &rules)?:
+                    return Ok(())
+                self._phase = Phase.Open
+                self._socket._identity = identity
+                self._socket._session = session
+                self._window = std.time.monotonic_now()
+                self.expect_join(context)
+
+    def expect_join(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self._idle = Some(context.after(&self._config.idle, 0).map_error(ServerError.Timer)?)
+        Ok(())
+
+    def on_socket(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        mut woken = False
+        match event:
+            case std.actor.http.server.Event.WebSocket(Message.Close(_), _):
+                return self.closed(context)
+            case std.actor.http.server.Event.WebSocket(kind, data):
+                if response.is_open():
+                    self.incoming(kind, &data, response, context)?
+            case std.actor.http.server.Event.Message(Traffic.Bus(packet)):
+                if Some(news) = known(self._client.receive(packet, context))?:
+                    self.published(news, response, context)?
+            case std.actor.http.server.Event.Message(Traffic.Answer(id, message)):
+                if Some(index) = self.seated(id):
+                    self.call(index, Event[P].Message(message), Nothing, response, context)?
+            case std.actor.http.server.Event.Writable:
+                woken = True
+                self.resume(response, context)?
+            case std.actor.http.server.Event.Actor(Mail.Timer(timer)):
+                if self.is_due(&self._idle, timer):
+                    self._idle = Nothing
+                    if len(self._channels) == 0:
+                        response.close_websocket(4000, "no topic joined")?
+                elif self.is_due(&self._retry, timer):
+                    self._retry = Nothing
+                    woken = True
+                    self.resume(response, context)?
+                else:
+                    drop(known(self._client.timer(timer, context))?)
+            case _:
+                pass
+        self.wait(woken, response, context)
+
+    def is_due(self, expected: &Option[Timer], timer: Timer) -> bool:
+        match expected:
+            case Some(own):
+                own.key() == timer.key()
+            case Nothing:
+                False
+
+    # Every channel learns that its client is gone, then its topics are ended.
+    def closed(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self._phase = Phase.Ended
+        for index in range(len(self._channels)):
+            self.begin(index, 0, Nothing)
+            drop(self._channels[index].receive(Event[P].Closing, &mut self._socket))
+            self._socket._frames.clear()
+        drop(settle(&mut self._socket._desk, &mut self._client, &self._services, context)?)
+        self._client.close(context)
+        Ok(())
+
+    def seated(self, id: i64) -> Option[i64]:
+        for index, seat in enumerate(&self._socket._seats):
+            if seat.id == id:
+                return Some(index)
+        Nothing
+
+    def joined(self, topic: &str) -> Option[i64]:
+        for index, seat in enumerate(&self._socket._seats):
+            if same(&seat.topic, topic.as_bytes()):
+                return Some(index)
+        Nothing
+
+    def refuse(self: &mut Connection[H, C, P, W], reason: str, response: &mut Response) -> Result[(), ServerError]:
+        response.close_websocket(1008, reason)
+
+    def incoming(self: &mut Connection[H, C, P, W], kind: Message, data: &Bytes, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        now = std.time.monotonic_now()
+        if now.saturating_duration_since(&self._window) >= self._config.interval:
+            self._window = now
+            self._received = 0
+        # At most max_events.
+        unchecked:
+            self._received += 1
+        if self._received > self._config.max_events:
+            return self.refuse("too many messages", response)
+        mut bounds = std.actor.webapp.wire.limits()
+        bounds.max_message = NonNegative.from(self._config.max_message)
+        decoded = match kind:
+            case Message.Binary:
+                std.actor.webapp.wire.decode_binary(data, &bounds)
+            case _:
+                std.actor.webapp.wire.decode_text(data, &bounds)
+        match decoded:
+            case Ok(message):
+                self.route(message, response, context)
+            case Err(WireError.Allocation(cause)):
+                Err(ServerError.Allocation(cause))
+            case Err(_):
+                self.refuse("malformed message", response)
+
+    def route(self: &mut Connection[H, C, P, W], message: std.actor.webapp.wire.Message, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        if message.topic == std.actor.webapp.wire.topic_control and message.event == std.actor.webapp.wire.event_heartbeat:
+            return self.reply(Nothing, message.ref, &message.topic, "ok", b"{}", response)
+        if message.event == std.actor.webapp.wire.event_join:
+            return self.join(message, response, context)
+        match self.joined(&message.topic):
+            case Some(index):
+                # A client that has joined again since does not mean this
+                # channel.
+                if Some(joined) = message.join_ref:
+                    if not same(&self._socket._seats[index].join_ref, joined.as_bytes()):
+                        return Ok(())
+                if message.event == std.actor.webapp.wire.event_leave:
+                    return self.leave(index, message.ref, response, context)
+                ref = match message.ref:
+                    case Some(text):
+                        Some(kept(std.bytes.from_text(&text))?)
+                    case Nothing:
+                        Nothing
+                self.call(index, Event[P].Incoming(message.event, message.payload), ref, response, context)
+            case Nothing:
+                if message.event == std.actor.webapp.wire.event_leave:
+                    return self.reply(message.join_ref, message.ref, &message.topic, "ok", b"{}", response)
+                self.reply(Nothing, message.ref, &message.topic, "error", unmatched, response)
+
+    def leave(self: &mut Connection[H, C, P, W], index: i64, ref: Option[str], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self.part(index, response, context)?
+        seat = self.vacate(index, context)?
+        joined = seat.join_ref.to_text().map_error(ServerError.Bytes)?
+        topic = seat.topic.to_text().map_error(ServerError.Bytes)?
+        self.reply(Some(joined), ref, &topic, "ok", b"{}", response)?
+        self.ending(&seat, std.actor.webapp.wire.event_close, b"{}", response)
+
+    # Lets a channel finish. Its error has no one left to hear it.
+    def part(self: &mut Connection[H, C, P, W], index: i64, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self.begin(index, self.room(response), Nothing)
+        drop(self._channels[index].receive(Event[P].Closing, &mut self._socket))
+        self.flush(response)
+
+    # Ends a channel's subscriptions and frees its place.
+    def vacate(self: &mut Connection[H, C, P, W], index: i64, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[Seat, ServerError]:
+        drop(self._channels.pop(index))
+        seat = self._socket._seats.pop(index).ok_or(ServerError.Handler)?
+        kept(self._socket._desk.release(seat.id))?
+        if len(self._channels) == 0:
+            self.expect_join(context)?
+        Ok(seat)
+
+    def join(self: &mut Connection[H, C, P, W], message: std.actor.webapp.wire.Message, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        joined = message.join_ref.unwrap_or("")
+        ref = message.ref
+        topic = message.topic
+        if len(joined) == 0:
+            return self.refuse("malformed message", response)
+        if Some(index) = self.joined(&topic):
+            self.part(index, response, context)?
+            seat = self.vacate(index, context)?
+            self.ending(&seat, std.actor.webapp.wire.event_close, b"{}", response)?
+        if len(self._channels) >= self._config.max_topics:
+            return self.reply(Some(joined), ref, &topic, "error", b"{\"reason\":\"too many channels joined\"}", response)
+        if self._socket._identity.is_none() and not self.is_open_to_all(&topic):
+            return self.reply(Some(joined), ref, &topic, "error", b"{\"reason\":\"unauthorized\"}", response)
+        channel = match self._host.channel(topic):
+            case Ok(Some(made)):
+                made
+            case Ok(Nothing):
+                return self.reply(Nothing, ref, &topic, "error", unmatched, response)
+            case Err(_):
+                return self.reply(Some(joined), ref, &topic, "error", crashed, response)
+        id = self._next
+        # One per join on one connection.
+        unchecked:
+            self._next += 1
+        seat = Seat(id, kept(std.bytes.from_text(&topic))?, kept(std.bytes.from_text(&joined))?, False, False, False)
+        kept(self._channels.append(channel))?
+        kept(self._socket._seats.append(seat))?
+        # The seat was just added.
+        index = unchecked:
+            len(self._channels) - 1
+        before = len(self._socket._desk.tasks)
+        self.begin(index, self.room(response), Nothing)
+        outcome = match self._socket._desk.subscribe(topic.as_bytes(), True):
+            case Ok(_):
+                match self._channels[index].join(&message.payload, &mut self._socket):
+                    case Ok(decision):
+                        self.decide(decision)?
+                    case Err(_):
+                        (False, kept(std.bytes.from_bytes(crashed))?)
+            case Err(_):
+                (False, kept(std.bytes.from_bytes(crashed))?)
+        accepted, body = outcome
+        frame = encoded(std.actor.webapp.wire.reply_encoded(Some(joined), ref, &topic, "ok" if accepted else "error", &body, &self._socket._bounds))?
+        if not accepted:
+            # Nothing of a refused join leaves this connection: not a frame,
+            # a publication or a subscription.
+            self._socket._frames.clear()
+            while len(self._socket._desk.tasks) > before:
+                drop(self._socket._desk.tasks.pop(-1))
+            drop(self.vacate(index, context)?)
+            return self.emit(frame, response)
+        if Some(timer) = replace(self._idle, Nothing):
+            drop(context.cancel(timer))
+        # Subscribed before the client hears of it, so that it misses nothing
+        # published after the reply.
+        self.settle(context)?
+        self.emit(frame, response)?
+        self.flush(response)
+
+    # Whether a join is accepted, and the response as JSON. One that cannot
+    # be sent refuses it.
+    def decide(self, decision: Join) -> Result[(bool, Bytes), ServerError]:
+        match decision:
+            case Join.Accept:
+                Ok((True, kept(std.bytes.from_bytes(b"{}"))?))
+            case Join.Encoded(data):
+                self.fitted(True, data)
+            case Join.Reply(value):
+                self.written(True, &value)
+            case Join.Refuse(reason):
+                self.written(False, &kept(because(reason))?)
+            case Join.RefuseWith(value):
+                self.written(False, &value)
+
+    def written(self, accepted: bool, value: &Json) -> Result[(bool, Bytes), ServerError]:
+        match std.json.encode(value, &self._socket.json_limits()):
+            case Ok(data):
+                self.fitted(accepted, data)
+            case Err(_):
+                Ok((False, kept(std.bytes.from_bytes(crashed))?))
+
+    def fitted(self, accepted: bool, data: Bytes) -> Result[(bool, Bytes), ServerError]:
+        # The frame also has the topic and two refs, of up to 255 bytes each,
+        # which JSON escapes can make six times as long.
+        limit = unchecked:
+            self._socket._most - 5120
+        if data.len() > limit:
+            return Ok((False, kept(std.bytes.from_bytes(crashed))?))
+        Ok((accepted, data))
+
+    def is_open_to_all(self, topic: &str) -> bool:
+        for prefix in &self._config._anonymous:
+            if std.bytes.starts_with(topic.as_bytes(), prefix):
+                return True
+        False
+
+    def published(self: &mut Connection[H, C, P, W], news: std.actor.pubsub.Event[Post[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        match news:
+            case std.actor.pubsub.Event.Message(ticket, post):
+                match self._socket._desk.holder(ticket):
+                    case Some(at):
+                        own = self._socket._desk.held[at].own
+                        match self.seated(self._socket._desk.held[at].seat):
+                            case Some(index):
+                                match post:
+                                    case Post.Message(message):
+                                        self.call(index, Event[P].Message(message), Nothing, response, context)
+                                    case Post.Frame(binary, data):
+                                        if own:
+                                            self.forward(index, binary, &data, response)?
+                                        Ok(())
+                            case Nothing:
+                                Ok(())
+                    case Nothing:
+                        Ok(())
+            case std.actor.pubsub.Event.Missed(ticket, _):
+                if Some(at) = self._socket._desk.holder(ticket):
+                    if Some(index) = self.seated(self._socket._desk.held[at].seat):
+                        self.lose(index)
+                Ok(())
+            case std.actor.pubsub.Event.Refused(ticket):
+                # The shard is full. The channel cannot work without it.
+                if Some(at) = self._socket._desk.holder(ticket):
+                    self._socket._desk.held[at].ticket = Nothing
+                    if Some(index) = self.seated(self._socket._desk.held[at].seat):
+                        return self.fail(index, response, context)
+                Ok(())
+            case _:
+                Ok(())
+
+    def lose(self: &mut Connection[H, C, P, W], index: i64) -> ():
+        self._socket._seats[index].lost = True
+        self._socket._seats[index].waiting = True
+
+    # A broadcast for the client. Once one is lost the rest are too, until
+    # the channel has been told.
+    def forward(self: &mut Connection[H, C, P, W], index: i64, binary: bool, data: &[u8], response: &mut Response) -> Result[(), ServerError]:
+        if self._socket._seats[index].lost or not response.is_open():
+            return Ok(())
+        if frame_cost(len(data)) > self.room(response):
+            self.lose(index)
+            return Ok(())
+        response.send_message(Kind.Binary if binary else Kind.Text, data)
+
+    # What a callback may queue. Replies that wait go first.
+    def room(self, response: &Response) -> i64:
+        if len(self._pending) > 0 or not response.is_open():
+            return 0
+        response.space()
+
+    def begin(self: &mut Connection[H, C, P, W], index: i64, room: i64, ref: Option[Bytes]) -> ():
+        self._socket._at = index
+        self._socket._room = room
+        self._socket._ref = ref
+        self._socket._desk.seat = self._socket._seats[index].id
+        self._socket._desk.refused = False
+
+    def call(self: &mut Connection[H, C, P, W], index: i64, event: Event[P], ref: Option[Bytes], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self.begin(index, self.room(response), ref)
+        finished = self._channels[index].receive(event, &mut self._socket).is_ok()
+        self.settle(context)?
+        self.flush(response)?
+        if not finished:
+            return self.fail(index, response, context)
+        if self._socket._desk.refused:
+            self._socket._seats[index].waiting = True
+        Ok(())
+
+    # Sends a callback's frames, which `room` made sure will fit.
+    def flush(self: &mut Connection[H, C, P, W], response: &mut Response) -> Result[(), ServerError]:
+        for frame in replace(self._socket._frames, kept(list[Frame]())?):
+            self.emit(frame, response)?
+        Ok(())
+
+    # Ends a channel that failed. phoenix.js joins again after a delay.
+    def fail(self: &mut Connection[H, C, P, W], index: i64, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        seat = self.vacate(index, context)?
+        self.ending(&seat, std.actor.webapp.wire.event_error, b"{\"reason\":\"channel_crash\"}", response)
+
+    def settle(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        done = settle(&mut self._socket._desk, &mut self._client, &self._services, context)?
+        if not done and self._retry.is_none():
+            self._retry = Some(context.after(&milliseconds(5u32), 0).map_error(ServerError.Timer)?)
+        Ok(())
+
+    def reply(self: &mut Connection[H, C, P, W], joined: Option[str], ref: Option[str], topic: &str, status: str, body: &[u8], response: &mut Response) -> Result[(), ServerError]:
+        self.emit(encoded(std.actor.webapp.wire.reply_encoded(joined, ref, topic, &status, body, &self._socket._bounds))?, response)
+
+    def ending(self: &mut Connection[H, C, P, W], seat: &Seat, event: str, body: &[u8], response: &mut Response) -> Result[(), ServerError]:
+        joined = seat.join_ref.to_text().map_error(ServerError.Bytes)?
+        topic = seat.topic.to_text().map_error(ServerError.Bytes)?
+        self.emit(encoded(std.actor.webapp.wire.ending(&joined, &topic, &event, body, &self._socket._bounds))?, response)
+
+    # Sends a frame the client must not miss, or keeps it until there is
+    # room. A client that lets these pile up is disconnected.
+    def emit(self: &mut Connection[H, C, P, W], frame: Frame, response: &mut Response) -> Result[(), ServerError]:
+        if not response.is_open():
+            return Ok(())
+        cost = frame_cost(frame.data.len())
+        if cost <= self.room(response):
+            return response.send_message(Kind.Binary if frame.binary else Kind.Text, &frame.data)
+        # Both are bounded by the output queue's size.
+        size = unchecked:
+            self._pending_size + cost
+        if size > self._socket._most:
+            return response.close_websocket(1013, "too slow")
+        kept(self._pending.append(frame))?
+        self._pending_size = size
+        Ok(())
+
+    # Continues what waited: first replies, then other actors, then channels
+    # in turn, so that no channel takes all the room.
+    def resume(self: &mut Connection[H, C, P, W], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        while len(self._pending) > 0 and response.is_open():
+            cost = frame_cost(self._pending[0].data.len())
+            if cost > response.space():
+                break
+            if Some(frame) = self._pending.pop(0):
+                # Each was added by `emit`.
+                unchecked:
+                    self._pending_size -= cost
+                response.send_message(Kind.Binary if frame.binary else Kind.Text, &frame.data)?
+        self.settle(context)?
+        for _ in range(len(self._channels)):
+            if len(self._pending) > 0 or not response.is_open() or response.pending() > self._socket._most // 2:
+                return Ok(())
+            match self.next_waiting():
+                case Some(index):
+                    self.notify(index, response, context)?
+                case Nothing:
+                    return Ok(())
+        Ok(())
+
+    def next_waiting(self) -> Option[i64]:
+        full = len(self._socket._desk.tasks) >= self._socket._desk.max_tasks
+        mut first: Option[i64] = Nothing
+        for index, seat in enumerate(&self._socket._seats):
+            if seat.waiting and (seat.lost or not full):
+                # Seats are in the order of their numbers.
+                if seat.id > self._served:
+                    return Some(index)
+                if first.is_none():
+                    first = Some(index)
+        first
+
+    def notify(self: &mut Connection[H, C, P, W], index: i64, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        seat = &mut self._socket._seats[index]
+        lost = seat.lost
+        handled = seat.missed
+        seat.waiting = False
+        seat.lost = False
+        self._served = seat.id
+        if lost and not handled:
+            return self.fail(index, response, context)
+        self.call(index, Event[P].Missed if lost else Event[P].Writable, Nothing, response, context)
+
+    # Makes sure that something follows for whatever still waits.
+    def wait(self: &mut Connection[H, C, P, W], woken: bool, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        if not response.is_open() or (len(self._pending) == 0 and not self.is_waiting()):
+            return Ok(())
+        if woken and response.pending() <= self._socket._most // 2:
+            # Writable would come at once, and again.
+            if self._retry.is_none():
+                self._retry = Some(context.after(&milliseconds(20u32), 0).map_error(ServerError.Timer)?)
+        else:
+            response.request_writable()
+        Ok(())
+
+    def is_waiting(self) -> bool:
+        for seat in &self._socket._seats:
+            if seat.waiting:
+                return True
+        False
+
+const unmatched: bytes = b"{\"reason\":\"unmatched topic\"}"
+const crashed: bytes = b"{\"reason\":\"join crashed\"}"
+
+def pubsub_settings(settings: &Config) -> std.actor.pubsub.Settings:
+    mut made = std.actor.pubsub.settings()
+    # Ended subscriptions count until their shard has been told.
+    # is_valid allows a million.
+    unchecked:
+        made.per_client = settings.max_subscriptions * 2
+    made
+
+# The server keeps 256 bytes of the output queue for control frames.
+def largest_frame(settings: &Config) -> i64:
+    # is_valid sets a minimum.
+    unchecked:
+        settings.server.pending_output - 256
+
+def connection[H, C, P, W](host: H, settings: Config, known_actors: &Services, wrap: W) -> Result[Connection[H, C, P, W], ServerError]:
+    shards = settings.shards.get()
+    services = kept(list(&known_actors.addresses[shards:]))?
+    client = known(std.actor.pubsub.client[Post[P], W](&known_actors.addresses[:shards], wrap, &pubsub_settings(&settings), 0u64))?
+    most = largest_frame(&settings)
+    mut bounds = std.actor.webapp.wire.limits()
+    bounds.max_message = NonNegative.try_from(most).map_error(ServerError.Range)?
+    work = kept(desk[P](kept(copies(&settings._services))?, settings.max_subscriptions, settings.max_tasks))?
+    socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, 0, Nothing)
+    Ok(Connection[H, C, P, W](host, settings, services, client, socket, kept(list[C]())?, Phase.Pages, kept(list[Frame]())?, 0, 0, 1, Nothing, Nothing, std.time.monotonic_now(), 0))
+
+# An application service, with what connects it to the topics.
+class Worker[P, S, W]:
+    service: S
+    bus: Bus[P]
+    client: Client[Post[P], W]
+    services: list[Address]
+    retry: Option[Timer]
+
+    def started(self: &mut Worker[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        if self.service.started(&mut self.bus).is_err():
+            return Err(ServerError.Handler)
+        self.settle(context)
+
+    def settle(self: &mut Worker[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        done = settle(&mut self.bus._desk, &mut self.client, &self.services, context)?
+        if not done and self.retry.is_none():
+            self.retry = Some(context.after(&milliseconds(5u32), 0).map_error(ServerError.Timer)?)
+        Ok(())
+
+    def call(self: &mut Worker[P, S, W], event: BusEvent[P], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        if self.service.receive(event, &mut self.bus).is_err():
+            return Err(ServerError.Handler)
+        self.settle(context)
+
+    def receive(self: &mut Worker[P, S, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self.bus._caller = Nothing
+        match event:
+            case std.actor.http.server.ServiceEvent.Message(Traffic.Bus(packet)):
+                match known(self.client.receive(packet, context))?:
+                    case Some(std.actor.pubsub.Event.Message(_, Post.Message(message))):
+                        self.call(BusEvent[P].Message(message), context)
+                    case Some(std.actor.pubsub.Event.Missed(_, _)):
+                        self.call(BusEvent[P].Missed, context)
+                    case Some(std.actor.pubsub.Event.Refused(_)):
+                        # The shard is full: Config.shards or fewer topics.
+                        Err(ServerError.Handler)
+                    case _:
+                        Ok(())
+            case std.actor.http.server.ServiceEvent.Message(Traffic.Ask(caller, message)):
+                self.bus._caller = Some(caller)
+                self.call(BusEvent[P].Message(message), context)
+            case std.actor.http.server.ServiceEvent.Actor(Mail.Timer(timer)):
+                if known(self.client.timer(timer, context))?:
+                    return self.settle(context)
+                if Some(own) = self.retry:
+                    if own.key() == timer.key():
+                        self.retry = Nothing
+                        return self.settle(context)
+                self.call(BusEvent[P].Timer(timer.tag()), context)
+            case std.actor.http.server.ServiceEvent.Stopping:
+                self.call(BusEvent[P].Stopping, context)
+            case _:
+                Ok(())
+
+enum Duty[P, S, W]:
+    Shard(Shard[Post[P], W])
+    Work(Worker[P, S, W])
+
+# One service of the server: a shard, or one of the application's own.
+pub class Station[P, S, W]:
+    _duty: Duty[P, S, W]
+
+    pub def started(self: &mut Station[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        match &mut self._duty:
+            case Duty.Shard(shard):
+                known(shard.started(context))
+            case Duty.Work(worker):
+                worker.started(context)
+
+    pub def receive(self: &mut Station[P, S, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        match &mut self._duty:
+            case Duty.Shard(shard):
+                match event:
+                    case std.actor.http.server.ServiceEvent.Message(Traffic.Bus(packet)):
+                        known(shard.receive(packet, context))
+                    case std.actor.http.server.ServiceEvent.Actor(Mail.Timer(timer)):
+                        drop(known(shard.timer(timer, context))?)
+                        Ok(())
+                    case _:
+                        Ok(())
+            case Duty.Work(worker):
+                worker.receive(event, context)
+
+# What std.actor.http.server runs: shards first, then the services by name.
+pub class Platform[H, C, P, S, W]:
+    _host: H
+    _config: Config
+    _wrap: W
+
+    pub def service(self, index: i64, known_actors: &Services) -> Result[Station[P, S, W], ServerError]:
+        shards = self._config.shards.get()
+        rules = pubsub_settings(&self._config)
+        if index < shards:
+            made = kept(std.actor.pubsub.shard[Post[P], W](self._wrap, &rules))?
+            return Ok(Station[P, S, W](Duty[P, S, W].Shard(made)))
+        # index is at least shards.
+        at = unchecked:
+            index - shards
+        name = self._config._services[at].to_text().map_error(ServerError.Bytes)?
+        service = match self._host.service(name):
+            case Ok(made):
+                made
+            case Err(_):
+                return Err(ServerError.Handler)
+        client = known(std.actor.pubsub.client[Post[P], W](&known_actors.addresses[:shards], self._wrap, &rules, 0u64))?
+        work = kept(desk[P](kept(copies(&self._config._services))?, self._config.max_subscriptions, self._config.max_tasks))?
+        mut bounds = std.actor.webapp.wire.limits()
+        bounds.max_message = NonNegative.try_from(largest_frame(&self._config)).map_error(ServerError.Range)?
+        worker = Worker[P, S, W](service, Bus[P](work, bounds, Nothing), client, kept(list(&known_actors.addresses[shards:]))?, Nothing)
+        Ok(Station[P, S, W](Duty[P, S, W].Work(worker)))
+
+    pub def connection(self, known_actors: &Services) -> Result[Connection[H, C, P, W], ServerError]:
+        connection[H, C, P, W](kept(self._host.duplicate())?, kept(self._config.copy())?, known_actors, self._wrap)
+
+    pub def duplicate(self) -> Result[Platform[H, C, P, S, W], AllocError]:
+        Ok(Platform[H, C, P, S, W](self._host.duplicate()?, self._config.copy()?, self._wrap))
+
+# The Host of an application without services.
+pub class Paged[A, C, PE, CE, P]:
+    _pages: SiteHandler[A, PE, Traffic[P]]
+    _origins: Origins
+    _max_body: NonNegative[i64]
+
+    pub def receive(self: &mut Paged[A, C, PE, CE, P], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), PE | ServerError]:
+        self._pages.receive(event, response, context)
+
+    pub def channel(self: &mut Paged[A, C, PE, CE, P], topic: str) -> Result[Option[C], CE]:
+        self._pages.site.channel(topic)
+
+    pub def service(self, name: str) -> Result[NoService[P], ServerError]:
+        Err(ServerError.InvalidConfig)
+
+    pub def duplicate(self) -> Result[Paged[A, C, PE, CE, P], AllocError]:
+        paged[A, C, PE, CE, P](self._pages.site.duplicate()?, &self._origins, self._max_body)
+
+def paged[A, C, PE, CE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]) -> Result[Paged[A, C, PE, CE, P], AllocError]:
+    pages = match std.actor.webapp.site.site_handler[A, PE, Traffic[P]](app, duplicated_origin(allowed.copy())?, max_body):
+        case Ok(made):
+            made
+        case Err(ServerError.Allocation(cause)):
+            return Err(cause)
+        case Err(_):
+            return Err(AllocError.OutOfMemory)
+    Ok(Paged[A, C, PE, CE, P](pages, duplicated_origin(allowed.copy())?, max_body))
+
+# How the server runs the shards and services of `settings`.
+def crew(settings: &Config) -> Result[std.actor.http.server.ServiceConfig, ServerError]:
+    if not settings.is_valid():
+        return Err(ServerError.InvalidConfig)
+    # At most max_services.
+    count = unchecked:
+        settings.shards.get() + len(settings._services)
+    mut made = std.actor.http.server.service_config(count)
+    made.connection_mailbox = settings.mailbox
+    # Three for each connection: idle, retry and pubsub's. Two for each
+    # service, besides those of Bus.after.
+    # is_valid bounds each term.
+    unchecked:
+        made.timers = settings.server.capacity * 3 + count * 2 + settings.service_timers
+    Ok(made)
+
+def run_host[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, W: Callable[[Packet[Post[P]]], Notice[Traffic[P]]], HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, settings: Config, stop: &CancellationToken, pool: Option[&Pool], wrap: W) -> Result[Report, ServerError]:
+    services = crew(&settings)?
+    server = kept(copy(settings.server))?
+    std.actor.http.server.serve_application(listener, tls, Platform[H, C, P, S, W](host, settings, wrap), &services, &server, stop, pool)
+
+def run_host_parallel[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, W: Callable[[Packet[Post[P]]], Notice[Traffic[P]]], HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, settings: Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool], wrap: W) -> Result[ParallelReport, ServerError]:
+    services = crew(&settings)?
+    server = kept(copy(settings.server))?
+    std.actor.http.server.serve_application_parallel(listener, tls, Platform[H, C, P, S, W](host, settings, wrap), &services, &server, stop, workers, pool)
+
+# Serves `app` on this thread until `stop`.
+pub def serve[A: Application[C, PE, CE], C: Channel[P, JE], P, PE, CE, JE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
+    if len(settings._services) > 0:
+        return Err(ServerError.InvalidConfig)
+    host = kept(paged[A, C, PE, CE, P](app, &settings.origins, settings.max_body))?
+    run_host(listener, tls, host, settings, stop, pool, carry[P])
+
+# `serve` on this many threads.
+pub def serve_parallel[A: Application[C, PE, CE], C: Channel[P, JE], P, PE, CE, JE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool]) -> Result[ParallelReport, ServerError]:
+    if len(settings._services) > 0:
+        return Err(ServerError.InvalidConfig)
+    host = kept(paged[A, C, PE, CE, P](app, &settings.origins, settings.max_body))?
+    run_host_parallel(listener, tls, host, settings, stop, workers, pool, carry[P])

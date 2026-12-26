@@ -621,6 +621,8 @@ mod test_std_actor_pubsub;
 mod test_std_actor_tls;
 #[path = "test_std_actor_webapp_assets.rs"]
 mod test_std_actor_webapp_assets;
+#[path = "test_std_actor_webapp_channels.rs"]
+mod test_std_actor_webapp_channels;
 #[path = "test_std_actor_webapp_origin.rs"]
 mod test_std_actor_webapp_origin;
 #[path = "test_std_actor_webapp_reply.rs"]
