@@ -123,6 +123,16 @@ pub class Keys:
         self._previous = Some(checked_secret(secret)?)
         Ok(())
 
+    # Independent keys with the same secrets, such as for another actor.
+    pub def copy(self) -> Result[Keys, TokenError]:
+        mut previous: Option[Bytes] = Nothing
+        match &self._previous:
+            case Some(secret):
+                previous = Some(allocated(secret.copy())?)
+            case Nothing:
+                pass
+        Ok(Keys(allocated(self._current.copy())?, previous))
+
     # Signs `payload` for `purpose`. The token is accepted before
     # now + lifetime, rounded up to a whole second. The payload is readable
     # by whoever holds the token. The result needs no escaping in a URL,
