@@ -1,6 +1,7 @@
 # A channel application that shows a client what its channel can do. Tests put
 # their settings in place of SETTINGS.
 import std.actor.webapp
+import std.actor.webapp.presence
 import std.actor.webapp.reply
 import std.actor.webapp.session
 import std.actor.webapp.token
@@ -65,6 +66,7 @@ pub class Room:
         topic = socket.topic()?
         socket.push_encoded("welcome", b"{}")?
         if topic == "room:refused" or topic == "room:broken":
+            socket.track("ghost", &Json.Object(list[std.json.Member]()?))?
             # None of this may be seen by anyone.
             socket.subscribe("room:a")?
             socket.publish("room:a", list(b"from a refused join")?)?
@@ -80,6 +82,8 @@ pub class Room:
             self.pump(socket)?
         if topic == "room:tolerant":
             socket.handle_missed()
+        if topic == "room:here":
+            socket.track("ann", &Json.Object(list[std.json.Member]()?))?
         if topic == "room:reply":
             return Ok(Join.Reply(Json.Bool(True)))
         Ok(Join.Accept)
@@ -119,6 +123,26 @@ pub class Room:
                         for _ in range(number(&value)):
                             if socket.has_room():
                                 socket.broadcast_encoded("flood", b"{}")?
+                    case "track":
+                        # A key and its metadata.
+                        if Json.Array(pair) = &value:
+                            match socket.track(&text(&pair[0]), &pair[1]):
+                                case Err(SocketError.TooManyTracks):
+                                    return Ok(socket.reply_error("too many")?)
+                                case Err(SocketError.NoPresence):
+                                    return Ok(socket.reply_error("off")?)
+                                case Err(SocketError.Presence(_)):
+                                    return Ok(socket.reply_error("invalid")?)
+                                case _ as tracked:
+                                    tracked?
+                        socket.reply_encoded(b"{}")?
+                    case "untrack":
+                        socket.untrack(&text(&value))?
+                        socket.reply_encoded(b"{}")?
+                    case "watch":
+                        if Err(SocketError.NoPresence) = socket.watch_presence():
+                            return Ok(socket.reply_error("off")?)
+                        socket.reply_encoded(b"{}")?
                     case "fail":
                         socket.push_encoded("last words", b"{}")?
                         return Err(AllocError.OutOfMemory)
@@ -136,6 +160,8 @@ pub class Room:
                     self.pump(socket)?
             case Event.Missed:
                 socket.push_encoded("missed", b"{}")?
+            case Event.Untracked(key):
+                socket.push("untracked", &Json.Text(key))?
             case Event.Closing:
                 socket.push_encoded("bye", b"{}")?
                 socket.broadcast_others("left", &Json.Null)?

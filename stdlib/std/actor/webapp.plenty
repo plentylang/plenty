@@ -7,6 +7,7 @@
 import std.actor.http.server
 import std.actor.pubsub
 import std.actor.webapp.origin
+import std.actor.webapp.presence
 import std.actor.webapp.site
 import std.actor.webapp.wire
 import std.bytes
@@ -21,6 +22,7 @@ from std.actor.blocking import Pool
 from std.actor.http.server import Kind, Message, Notice, ParallelReport, Report, Response, ServerError, Services
 from std.actor.pubsub import Client, Packet, PubSubError, PublishError, Shard, Subscription
 from std.actor.webapp.origin import OriginError, Origins, Verdict
+from std.actor.webapp.presence import Output, Presence, PresenceError, Track
 from std.actor.webapp.reply import Reply
 from std.actor.webapp.session import Session, SessionError, Sessions
 from std.actor.webapp.site import Request, SiteHandler
@@ -48,6 +50,12 @@ pub enum SocketError:
     InvalidTopic
     # Config.add_service was not given this name.
     UnknownService
+    # This connection has Config.max_tracks presences.
+    TooManyTracks
+    # Config.presence is Nothing.
+    NoPresence
+    # A key or metadata that cannot be tracked.
+    Presence(PresenceError)
     # A name over 255 bytes, or JSON that cannot be encoded.
     Wire(WireError)
 
@@ -81,6 +89,9 @@ pub enum Event[P]:
     # Broadcasts or messages were lost. Only after Socket.handle_missed;
     # otherwise the channel ends with phx_error and the client joins again.
     Missed
+    # The presence with this key is no longer shown: there are too many. See
+    # std.actor.webapp.presence.Limits.
+    Untracked(str)
     # The client left, joined again or disconnected. The last event; frames
     # still reach a client that left.
     Closing
@@ -226,6 +237,83 @@ class Desk[P]:
                     return Some(index)
         Nothing
 
+# One Socket.track, sent again until untracked.
+class Tracked:
+    item: Track
+    seat: i64
+    # The service should be sent it, now or as a renewal.
+    due: bool
+    # The service has not had this metadata.
+    fresh: bool
+    # The service has had an earlier one or this one.
+    known: bool
+
+# What one connection told the presence service, or has yet to tell it.
+# Everything here may be sent twice or late, so it needs no place in the
+# queue of tasks.
+class Roster:
+    entries: list[Tracked]
+    # Untrack and Leave. Sent before any Track.
+    farewells: list[std.actor.webapp.presence.Request]
+    # Set when the connection opens. The service answers this address.
+    address: Option[Address]
+    enabled: bool
+    # The service has been told something.
+    told: bool
+    most: i64
+
+    def find(self, seat: i64, key: &[u8]) -> Option[i64]:
+        for index, entry in enumerate(&self.entries):
+            if entry.seat == seat and same(&entry.item.key, key):
+                return Some(index)
+        Nothing
+
+    def add(self: &mut Roster, seat: i64, item: Track) -> Result[(), SocketError]:
+        match self.find(seat, &item.key):
+            case Some(index):
+                entry = &mut self.entries[index]
+                entry.item = item
+                entry.due = True
+                entry.fresh = True
+                Ok(())
+            case Nothing:
+                if len(self.entries) >= self.most:
+                    return Err(SocketError.TooManyTracks)
+                allocated(self.entries.append(Tracked(item, seat, True, True, False)))
+
+    # Whether a farewell fits. One that does not is replaced by the end of
+    # the lease.
+    def has_room(self) -> bool:
+        # is_valid allows a thousand.
+        most = unchecked:
+            2 * self.most + 16
+        len(self.farewells) < most
+
+    def remove(self: &mut Roster, index: i64) -> Result[(), AllocError]:
+        self.farewells.reserve(1)?
+        if Some(entry) = self.entries.pop(index):
+            if entry.known:
+                item = entry.item
+                self.farewells.append(std.actor.webapp.presence.Request.Untrack(item.owner, item.channel, item.topic, item.key))?
+        Ok(())
+
+    # Ends every presence of a channel.
+    def release(self: &mut Roster, seat: i64) -> Result[(), AllocError]:
+        mut told: Option[Track] = Nothing
+        mut index = len(self.entries)
+        while index > 0:
+            # The loop condition keeps index positive.
+            unchecked:
+                index -= 1
+            if self.entries[index].seat == seat:
+                if Some(entry) = self.entries.pop(index):
+                    if entry.known:
+                        told = Some(entry.item)
+        if Some(item) = told:
+            if self.has_room():
+                self.farewells.append(std.actor.webapp.presence.Request.Leave(item.owner, seat, item.topic))?
+        Ok(())
+
 def desk[P](services: list[Bytes], max_held: i64, max_tasks: i64) -> Result[Desk[P], AllocError]:
     Ok(Desk[P](list[Held]()?, list[Subscription]()?, list[Task[P]]()?, services, max_held, max_tasks, 0, False))
 
@@ -256,6 +344,16 @@ def text_of(source: &Bytes) -> Result[str, SocketError]:
 def same(left: &[u8], right: &[u8]) -> bool:
     len(left) == len(right) and std.bytes.starts_with(left, right)
 
+# How far a client is with the list of who is present.
+@copy
+enum Watch:
+    Off
+    # To be asked for, once the topic's shard has confirmed the subscription:
+    # what changes after the state then follows it.
+    Due
+    Asked
+    Shown
+
 # One joined topic.
 class Seat:
     id: i64
@@ -266,6 +364,9 @@ class Seat:
     # It was refused room, or lost something.
     waiting: bool
     lost: bool
+    # The shard has confirmed its topic.
+    live: bool
+    watch: Watch
 
 # A connection's side of its channels. Callbacks receive it with their own
 # topic selected.
@@ -279,6 +380,7 @@ pub class Socket[P]:
     _frames: list[Frame]
     _desk: Desk[P]
     _seats: list[Seat]
+    _roster: Roster
     # The seat of the channel being called.
     _at: i64
     _ref: Option[Bytes]
@@ -381,6 +483,39 @@ pub class Socket[P]:
     pub def send(self: &mut Socket[P], service: &strview, message: P) -> Result[(), SocketError]:
         self._desk.ask(service, message)
 
+    # Shows this client as present on the topic, under `key`, until `untrack`
+    # or the end of the channel. `meta` is a JSON object. A second call with
+    # the same key replaces it. Includes `watch_presence`.
+    pub def track(self: &mut Socket[P], key: &strview, meta: &Json) -> Result[(), SocketError]:
+        self.watch_presence()?
+        data = std.json.encode(meta, &self.json_limits()).map_error(json_failed)?
+        seat = &self._seats[self._at]
+        owner = self._roster.address.ok_or(SocketError.NoPresence)?
+        item = std.actor.webapp.presence.track(owner, seat.id, &seat.topic, key, &data).map_error(SocketError.Presence)?
+        self._roster.add(seat.id, item)
+
+    pub def untrack(self: &mut Socket[P], key: &strview) -> Result[(), SocketError]:
+        match self._roster.find(self._seats[self._at].id, key.as_bytes()):
+            case Some(index):
+                if not self._roster.has_room():
+                    return self._desk.refuse()
+                allocated(self._roster.remove(index))
+            case Nothing:
+                Ok(())
+
+    # Sends the client presence_state now, and presence_diff when it changes,
+    # as phoenix.js's Presence class expects.
+    pub def watch_presence(self: &mut Socket[P]) -> Result[(), SocketError]:
+        if not self._roster.enabled:
+            return Err(SocketError.NoPresence)
+        seat = &mut self._seats[self._at]
+        match seat.watch:
+            case Watch.Off:
+                seat.watch = Watch.Due
+            case _:
+                pass
+        Ok(())
+
     # Whether one more broadcast, publish or send fits. If not,
     # Event.Writable follows, as after SocketError.Full.
     pub def has_room(self: &mut Socket[P]) -> bool:
@@ -472,6 +607,12 @@ pub enum Traffic[P]:
     Ask(Caller, P)
     # To the channel with this number.
     Answer(i64, P)
+    # To the presence service.
+    Presence(std.actor.webapp.presence.Request)
+    # From it, to the channel with this number: a presence_state, and the key
+    # of a presence it refused.
+    State(i64, list[u8])
+    Untracked(i64, list[u8])
 
 # The form in which pubsub's packets travel between this server's actors.
 def carry[P](packet: Packet[Post[P]]) -> Notice[Traffic[P]]:
@@ -692,6 +833,10 @@ pub class Config:
     pub idle: Duration
     # Messages that one connection can have waiting.
     pub mailbox: Positive[i64]
+    # What the service behind Socket.track may hold; Nothing runs none.
+    pub presence: Option[std.actor.webapp.presence.Limits]
+    # Presences of one connection, on all its topics.
+    pub max_tracks: i64
     # Timers for the application's services together.
     pub service_timers: i64
     _keys: Keys
@@ -725,23 +870,32 @@ pub class Config:
                 Some(rules.copy()?)
             case Nothing:
                 Nothing
-        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, self.service_timers, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
+        presence = match &self.presence:
+            case Some(limits):
+                Some(copy(limits)?)
+            case Nothing:
+                Nothing
+        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, presence, self.max_tracks, self.service_timers, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
 
     def is_valid(self) -> bool:
-        if self.shards.get() > std.actor.http.server.max_services or len(self._services) > std.actor.http.server.max_services - self.shards.get():
+        # One is for presence.
+        most = std.actor.http.server.max_services - 1
+        if self.shards.get() > most or len(self._services) > most - self.shards.get():
+            return False
+        if self.max_tracks < 0 or self.max_tracks > 1000:
             return False
         if self.max_topics < 1 or self.max_subscriptions < self.max_topics or self.max_subscriptions > 1000000:
             return False
         if self.max_tasks < 1 or self.max_events < 1 or self.server.pending_output < 16384:
             return False
         # The server allows a million timers in all.
-        self.server.capacity <= 300000 and self.service_timers >= 0 and self.service_timers <= 1000000
+        self.server.capacity <= 240000 and self.service_timers >= 0 and self.service_timers <= 1000000
 
 # `keys` and `purpose` verify the token that phoenix.js sends as authToken;
 # its payload becomes Socket.identity.
 pub def config(keys: Keys, purpose: &strview) -> Result[Config, ServerError]:
     made = std.actor.webapp.origin.origins().map_error(def(cause: OriginError) -> ServerError: ServerError.InvalidConfig)?
-    mut result = Config(std.actor.http.server.config(), made, Nothing, 65536, 1, 100, 128, 64, 65536, 500, seconds(5u32), seconds(60u32), 256, 64, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
+    mut result = Config(std.actor.http.server.config(), made, Nothing, 65536, 1, 100, 128, 64, 65536, 500, seconds(5u32), seconds(60u32), 256, Some(std.actor.webapp.presence.limits()), 16, 64, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
     kept(result.set_socket_path("/socket"))?
     Ok(result)
 
@@ -878,6 +1032,8 @@ pub class Connection[H, C, P, W]:
     _idle: Option[Timer]
     # Due when work that did not fit should be tried again.
     _retry: Option[Timer]
+    # Due when presences must be sent again.
+    _renew: Option[Timer]
     _window: std.time.Instant
     _received: i64
 
@@ -923,6 +1079,7 @@ pub class Connection[H, C, P, W]:
                 self._phase = Phase.Open
                 self._socket._identity = identity
                 self._socket._session = session
+                self._socket._roster.address = Some(context.address())
                 self._window = std.time.monotonic_now()
                 self.expect_join(context)
 
@@ -947,6 +1104,11 @@ pub class Connection[H, C, P, W]:
             case std.actor.http.server.Event.Message(Traffic.Answer(id, message)):
                 if Some(index) = self.seated(id):
                     self.call(index, Event[P].Message(message), Nothing, response, context)?
+            case std.actor.http.server.Event.Message(Traffic.State(id, state)):
+                if Some(index) = self.seated(id):
+                    self.show(index, &state, response)?
+            case std.actor.http.server.Event.Message(Traffic.Untracked(id, key)):
+                self.untracked(id, &key, response, context)?
             case std.actor.http.server.Event.Writable:
                 woken = True
                 self.resume(response, context)?
@@ -959,6 +1121,9 @@ pub class Connection[H, C, P, W]:
                     self._retry = Nothing
                     woken = True
                     self.resume(response, context)?
+                elif self.is_due(&self._renew, timer):
+                    self._renew = Nothing
+                    self.renew()
                 else:
                     drop(known(self._client.timer(timer, context))?)
             case _:
@@ -966,6 +1131,8 @@ pub class Connection[H, C, P, W]:
         # Channels that ended left subscriptions, and perhaps publications.
         if len(self._socket._desk.ended) > 0 or len(self._socket._desk.tasks) > 0:
             self.settle(context)?
+        if not self.greet(context)? and self._retry.is_none():
+            self._retry = Some(context.after(&milliseconds(5u32), 0).map_error(ServerError.Timer)?)
         self.wait(woken, response, context)
 
     def is_due(self, expected: &Option[Timer], timer: Timer) -> bool:
@@ -986,6 +1153,92 @@ pub class Connection[H, C, P, W]:
             self._socket._frames.clear()
         drop(settle(&mut self._socket._desk, &mut self._client, &self._services, context)?)
         self._client.close(context)
+        if self._socket._roster.told:
+            keeper = self._services.get(-1).ok_or(ServerError.InvalidConfig)?
+            # If it is not told, the leases end.
+            drop(context.send(keeper, Notice[Traffic[P]].Message(Traffic[P].Presence(std.actor.webapp.presence.Request.Gone(context.address())))))
+        Ok(())
+
+    # Tells the presence service what it does not know yet. False if it has
+    # no room.
+    def greet(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[bool, ServerError]:
+        if not self._socket._roster.enabled:
+            return Ok(True)
+        keeper = self._services.get(-1).ok_or(ServerError.InvalidConfig)?
+        address = context.address()
+        while len(self._socket._roster.farewells) > 0:
+            request = kept(copy(self._socket._roster.farewells[0]))?
+            if not told[P](keeper, request, context):
+                return Ok(False)
+            self._socket._roster.told = True
+            drop(self._socket._roster.farewells.pop(0))
+        mut watching = False
+        for seat in &mut self._socket._seats:
+            match seat.watch:
+                case Watch.Off:
+                    continue
+                case Watch.Due:
+                    if seat.live:
+                        topic = kept(list(&seat.topic[:]))?
+                        if not told[P](keeper, std.actor.webapp.presence.Request.Watch(address, seat.id, topic), context):
+                            return Ok(False)
+                        seat.watch = Watch.Asked
+                        self._socket._roster.told = True
+                case _:
+                    pass
+            watching = True
+        # After the watches, so that nobody misses the change this makes.
+        for entry in &mut self._socket._roster.entries:
+            if entry.due:
+                item = kept(copy(entry.item) if entry.fresh else entry.item.renewal())?
+                if not told[P](keeper, std.actor.webapp.presence.Request.Track(item), context):
+                    return Ok(False)
+                entry.due = False
+                entry.fresh = False
+                entry.known = True
+        if watching and self._renew.is_none():
+            self._renew = Some(context.after(&self.renewal(), 0).map_error(ServerError.Timer)?)
+        Ok(True)
+
+    # A third of the lease.
+    def renewal(self) -> Duration:
+        match &self._config.presence:
+            case Some(limits):
+                milliseconds(lease_part(limits, 3u64))
+            case Nothing:
+                seconds(10u32)
+
+    # Presences are leases, and the service forgets them when it restarts.
+    def renew(self: &mut Connection[H, C, P, W]) -> ():
+        for entry in &mut self._socket._roster.entries:
+            entry.due = True
+        for seat in &mut self._socket._seats:
+            match seat.watch:
+                case Watch.Asked:
+                    # The request or the answer was lost.
+                    seat.watch = Watch.Due
+                case _:
+                    pass
+
+    def show(self: &mut Connection[H, C, P, W], index: i64, state: &[u8], response: &mut Response) -> Result[(), ServerError]:
+        seat = &mut self._socket._seats[index]
+        joined = seat.join_ref.to_text().map_error(ServerError.Bytes)?
+        topic = seat.topic.to_text().map_error(ServerError.Bytes)?
+        frame = encoded(std.actor.webapp.wire.push_encoded(&joined, &topic, std.actor.webapp.presence.state_event, state, &self._socket._bounds))?
+        # It must not wait behind a later presence_diff. Without room it is
+        # asked for again.
+        if frame_cost(frame.data.len()) <= self.room(response):
+            self._socket._seats[index].watch = Watch.Shown
+            return response.send_message(Kind.Text, &frame.data)
+        Ok(())
+
+    def untracked(self: &mut Connection[H, C, P, W], id: i64, key: &[u8], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        if Some(at) = self._socket._roster.find(id, key):
+            # Earlier metadata may have been accepted.
+            kept(self._socket._roster.remove(at))?
+            if Some(index) = self.seated(id):
+                name = kept(std.bytes.from_bytes(key))?.to_text().map_error(ServerError.Bytes)?
+                return self.call(index, Event[P].Untracked(name), Nothing, response, context)
         Ok(())
 
     def seated(self, id: i64) -> Option[i64]:
@@ -1087,6 +1340,7 @@ pub class Connection[H, C, P, W]:
         drop(self._channels.pop(index))
         seat = self._socket._seats.pop(index).ok_or(ServerError.Handler)?
         kept(self._socket._desk.release(seat.id))?
+        kept(self._socket._roster.release(seat.id))?
         if len(self._channels) == 0:
             self.expect_join(context)?
         Ok(seat)
@@ -1119,7 +1373,7 @@ pub class Connection[H, C, P, W]:
         # One per join on one connection.
         unchecked:
             self._next += 1
-        seat = Seat(id, kept(std.bytes.from_text(&topic))?, kept(std.bytes.from_text(&joined))?, False, False, False)
+        seat = Seat(id, kept(std.bytes.from_text(&topic))?, kept(std.bytes.from_text(&joined))?, False, False, False, False, Watch.Off)
         kept(self._channels.append(channel))?
         kept(self._socket._seats.append(seat))?
         # The seat was just added.
@@ -1218,6 +1472,15 @@ pub class Connection[H, C, P, W]:
                     if Some(index) = self.seated(self._socket._desk.held[at].seat):
                         self.lose(index)
                 Ok(())
+            case std.actor.pubsub.Event.Subscribed(ticket):
+                # Also after the shard restarted, when changes may have been
+                # lost.
+                if Some(at) = self._socket._desk.holder(ticket):
+                    if self._socket._desk.held[at].own:
+                        if Some(index) = self.seated(self._socket._desk.held[at].seat):
+                            self._socket._seats[index].live = True
+                            self.look_again(index)
+                Ok(())
             case std.actor.pubsub.Event.Refused(ticket):
                 # The shard is full. The channel cannot work without it.
                 if Some(at) = self._socket._desk.holder(ticket):
@@ -1227,6 +1490,15 @@ pub class Connection[H, C, P, W]:
                 Ok(())
             case _:
                 Ok(())
+
+    # The client may lack a change to who is present.
+    def look_again(self: &mut Connection[H, C, P, W], index: i64) -> ():
+        seat = &mut self._socket._seats[index]
+        match seat.watch:
+            case Watch.Off:
+                pass
+            case _:
+                seat.watch = Watch.Due
 
     def lose(self: &mut Connection[H, C, P, W], index: i64) -> ():
         self._socket._seats[index].lost = True
@@ -1352,6 +1624,8 @@ pub class Connection[H, C, P, W]:
         self._served = seat.id
         if lost and not handled:
             return self.fail(index, response, context)
+        if lost:
+            self.look_again(index)
         self.call(index, Event[P].Missed if lost else Event[P].Writable, Nothing, response, context)
 
     # Makes sure that something follows for whatever still waits.
@@ -1375,6 +1649,24 @@ pub class Connection[H, C, P, W]:
 const unmatched: bytes = b"{\"reason\":\"unmatched topic\"}"
 const crashed: bytes = b"{\"reason\":\"join crashed\"}"
 
+# Whether the presence service has the request, or never will: one lost to a
+# service that is ending or restarting is replaced by the next renewal.
+def told[P](keeper: Address, request: std.actor.webapp.presence.Request, context: &mut Context[Notice[Traffic[P]], ServerError]) -> bool:
+    match context.send(keeper, Notice[Traffic[P]].Message(Traffic[P].Presence(request))):
+        case Err(Undelivered.Full(_)):
+            False
+        case _:
+            True
+
+# The part of a lease in milliseconds, within the bounds that
+# std.actor.webapp.presence sets for leases.
+def lease_part(limits: &std.actor.webapp.presence.Limits, parts: u64) -> u32:
+    lease = limits.lease.as_milliseconds()
+    bounded = 1000u64 if lease < 1000u64 else (86400000u64 if lease > 86400000u64 else lease)
+    # Callers pass a small constant.
+    unchecked:
+        u32(bounded // parts)
+
 def pubsub_settings(settings: &Config) -> std.actor.pubsub.Settings:
     mut made = std.actor.pubsub.settings()
     # Ended subscriptions count until their shard has been told.
@@ -1397,8 +1689,9 @@ def connection[H, C, P, W](host: H, settings: Config, known_actors: &Services, w
     mut bounds = std.actor.webapp.wire.limits()
     bounds.max_message = NonNegative.try_from(most).map_error(ServerError.Range)?
     work = kept(desk[P](kept(copies(&settings._services))?, settings.max_subscriptions, settings.max_tasks))?
-    socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, 0, Nothing)
-    Ok(Connection[H, C, P, W](host, settings, services, client, socket, kept(list[C]())?, Phase.Pages, kept(list[Frame]())?, 0, 0, 1, Nothing, Nothing, std.time.monotonic_now(), 0))
+    roster = Roster(kept(list[Tracked]())?, kept(list[std.actor.webapp.presence.Request]())?, Nothing, settings.presence.is_some(), False, settings.max_tracks)
+    socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, roster, 0, Nothing)
+    Ok(Connection[H, C, P, W](host, settings, services, client, socket, kept(list[C]())?, Phase.Pages, kept(list[Frame]())?, 0, 0, 1, Nothing, Nothing, Nothing, std.time.monotonic_now(), 0))
 
 # An application service, with what connects it to the topics.
 class Worker[P, S, W]:
@@ -1454,8 +1747,61 @@ class Worker[P, S, W]:
             case _:
                 Ok(())
 
+# The service behind Socket.track.
+class Keeper[P, W]:
+    record: Presence
+    client: Client[Post[P], W]
+    bounds: std.actor.webapp.wire.Limits
+    pause: Duration
+    # Runs while anyone is present.
+    timer: Option[Timer]
+    last: std.time.Instant
+
+    def receive(self: &mut Keeper[P, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        match event:
+            case std.actor.http.server.ServiceEvent.Message(Traffic.Presence(request)):
+                if Some(output) = kept(self.record.receive(request))?:
+                    self.give(output, context)?
+            case std.actor.http.server.ServiceEvent.Actor(Mail.Timer(_)):
+                self.timer = Nothing
+                now = std.time.monotonic_now()
+                self.record.tick(&now.saturating_duration_since(&self.last))
+                self.last = now
+                while Some(output) = kept(self.record.next())?:
+                    self.give(output, context)?
+            case _:
+                return Ok(())
+        if self.timer.is_none() and self.record.topics() > 0:
+            self.last = std.time.monotonic_now()
+            self.timer = Some(context.after(&self.pause, 0).map_error(ServerError.Timer)?)
+        Ok(())
+
+    # A state goes straight to the connection's mailbox, so it is there
+    # before any broadcast that this service makes afterwards.
+    def give(self: &mut Keeper[P, W], output: Output, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        match output:
+            case Output.Push(owner, channel, _, state):
+                # The connection asks again if it hears nothing.
+                drop(context.send(owner, Notice[Traffic[P]].Message(Traffic[P].State(channel, state))))
+            case Output.Refused(owner, channel, _, key, _):
+                # Every renewal is refused again.
+                drop(context.send(owner, Notice[Traffic[P]].Message(Traffic[P].Untracked(channel, key))))
+            case Output.Broadcast(topic, event, change):
+                name = kept(std.bytes.from_bytes(&topic[:]))?.to_text().map_error(ServerError.Bytes)?
+                made = encoded(std.actor.webapp.wire.broadcast_encoded(&name, &event, &change, &self.bounds))?
+                post = kept(posted[P](made))?
+                match self.client.publish(&topic, &post, Nothing, context):
+                    case Err(PublishError.Full):
+                        kept(self.record.resync(&topic))?
+                    case Err(PublishError.Allocation(cause)):
+                        return Err(ServerError.Allocation(cause))
+                    case _:
+                        pass
+        Ok(())
+
 enum Duty[P, S, W]:
     Shard(Shard[Post[P], W])
+    Keep(Keeper[P, W])
     Work(Worker[P, S, W])
 
 # One service of the server: a shard, or one of the application's own.
@@ -1466,6 +1812,8 @@ pub class Station[P, S, W]:
         match &mut self._duty:
             case Duty.Shard(shard):
                 known(shard.started(context))
+            case Duty.Keep(_):
+                Ok(())
             case Duty.Work(worker):
                 worker.started(context)
 
@@ -1480,10 +1828,13 @@ pub class Station[P, S, W]:
                         Ok(())
                     case _:
                         Ok(())
+            case Duty.Keep(keeper):
+                keeper.receive(event, context)
             case Duty.Work(worker):
                 worker.receive(event, context)
 
-# What std.actor.http.server runs: shards first, then the services by name.
+# What std.actor.http.server runs: shards first, then the services by name,
+# then the one for presence.
 pub class Platform[H, C, P, S, W]:
     _host: H
     _config: Config
@@ -1498,6 +1849,8 @@ pub class Platform[H, C, P, S, W]:
         # index is at least shards.
         at = unchecked:
             index - shards
+        if at >= len(self._config._services):
+            return self.keeper(known_actors)
         name = self._config._services[at].to_text().map_error(ServerError.Bytes)?
         service = match self._host.service(name):
             case Ok(made):
@@ -1510,6 +1863,27 @@ pub class Platform[H, C, P, S, W]:
         bounds.max_message = NonNegative.try_from(largest_frame(&self._config)).map_error(ServerError.Range)?
         worker = Worker[P, S, W](service, Bus[P](work, bounds, Nothing), client, kept(list(&known_actors.addresses[shards:]))?, Nothing)
         Ok(Station[P, S, W](Duty[P, S, W].Work(worker)))
+
+    def keeper(self, known_actors: &Services) -> Result[Station[P, S, W], ServerError]:
+        mut limits = match &self._config.presence:
+            case Some(rules):
+                kept(copy(rules))?
+            case Nothing:
+                return Err(ServerError.InvalidConfig)
+        # A state must fit the output queue, with its topic and join_ref.
+        # is_valid sets a minimum.
+        most = unchecked:
+            largest_frame(&self._config) - 5120
+        if limits.topic_bytes > most:
+            limits.topic_bytes = most
+        client = known(std.actor.pubsub.client[Post[P], W](&known_actors.addresses[:self._config.shards.get()], self._wrap, &pubsub_settings(&self._config), 0u64))?
+        mut bounds = std.actor.webapp.wire.limits()
+        bounds.max_message = NonNegative.try_from(largest_frame(&self._config)).map_error(ServerError.Range)?
+        # The record wants ten ticks in a lease.
+        part = lease_part(&limits, 20u64)
+        pause = milliseconds(250u32 if part > 250u32 else part)
+        record = kept(std.actor.webapp.presence.presence(limits))?
+        Ok(Station[P, S, W](Duty[P, S, W].Keep(Keeper[P, W](record, client, bounds, pause, Nothing, std.time.monotonic_now()))))
 
     pub def connection(self, known_actors: &Services) -> Result[Connection[H, C, P, W], ServerError]:
         connection[H, C, P, W](kept(self._host.duplicate())?, kept(self._config.copy())?, known_actors, self._wrap)
@@ -1579,14 +1953,14 @@ def crew(settings: &Config) -> Result[std.actor.http.server.ServiceConfig, Serve
         return Err(ServerError.InvalidConfig)
     # At most max_services.
     count = unchecked:
-        settings.shards.get() + len(settings._services)
+        settings.shards.get() + len(settings._services) + (1 if settings.presence.is_some() else 0)
     mut made = std.actor.http.server.service_config(count)
     made.connection_mailbox = settings.mailbox
-    # Three for each connection: idle, retry and pubsub's. Two for each
+    # Four for each connection: idle, retry, renew and pubsub's. Two for each
     # service, besides those of Bus.after.
     # is_valid bounds each term.
     unchecked:
-        made.timers = settings.server.capacity * 3 + count * 2 + settings.service_timers
+        made.timers = settings.server.capacity * 4 + count * 2 + settings.service_timers
     Ok(made)
 
 def run_host[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, W: Callable[[Packet[Post[P]]], Notice[Traffic[P]]], HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, settings: Config, stop: &CancellationToken, pool: Option[&Pool], wrap: W) -> Result[Report, ServerError]:

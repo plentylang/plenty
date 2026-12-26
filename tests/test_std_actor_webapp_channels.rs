@@ -4,6 +4,7 @@ mod support;
 
 use super::test_std_actor_http_server::{Reply, Server, closed, counter, response};
 use super::test_std_http_websocket::{KEY, close_code, masked, read_frame, upgrade};
+use std::collections::BTreeMap;
 use std::io::{BufReader, Write};
 use std::net::TcpStream;
 
@@ -754,5 +755,252 @@ fn services_work_across_workers() {
     let source = SERVICES.replace("const workers: i64 = 0", "const workers: i64 = 3");
     let server = Server::start_program(&source);
     use_services(&server);
+    server.finish();
+}
+
+/// Who is present, kept as phoenix.js's Presence class keeps it: a diff does
+/// nothing for a reference it knows, and one that comes before the state is
+/// used after it.
+#[derive(Default)]
+struct Here {
+    synced: bool,
+    early: Vec<serde_json::Value>,
+    metas: BTreeMap<String, Vec<serde_json::Value>>,
+}
+
+impl Here {
+    fn join(&mut self, joins: &serde_json::Value) {
+        for (key, shown) in joins.as_object().unwrap() {
+            let metas = self.metas.entry(key.clone()).or_default();
+            for meta in shown["metas"].as_array().unwrap() {
+                metas.retain(|known| known["phx_ref"] != meta["phx_ref"]);
+                metas.push(meta.clone());
+            }
+        }
+    }
+
+    fn diff(&mut self, diff: &serde_json::Value) {
+        self.join(&diff["joins"]);
+        for (key, shown) in diff["leaves"].as_object().unwrap() {
+            if let Some(metas) = self.metas.get_mut(key) {
+                let gone = shown["metas"].as_array().unwrap();
+                metas.retain(|known| !gone.iter().any(|meta| meta["phx_ref"] == known["phx_ref"]));
+            }
+        }
+        self.metas.retain(|_, metas| !metas.is_empty());
+    }
+
+    /// Takes a presence frame; false for any other.
+    fn take(&mut self, frame: &str) -> bool {
+        let frame: serde_json::Value = serde_json::from_str(frame).unwrap();
+        match frame[3].as_str().unwrap() {
+            "presence_state" => {
+                self.metas.clear();
+                self.join(&frame[4]);
+                self.synced = true;
+                for diff in std::mem::take(&mut self.early) {
+                    self.diff(&diff);
+                }
+            }
+            "presence_diff" if self.synced => self.diff(&frame[4]),
+            "presence_diff" => self.early.push(frame[4].clone()),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Each presence as `key:meta`, without the reference.
+    fn shown(&self) -> String {
+        let mut shown = Vec::new();
+        for (key, metas) in &self.metas {
+            for meta in metas {
+                let mut meta = meta.clone();
+                meta.as_object_mut().unwrap().remove("phx_ref");
+                shown.push(format!("{key}:{meta}"));
+            }
+        }
+        shown.sort();
+        shown.join(" ")
+    }
+
+    /// Reads presence frames until exactly `expected` are shown, past the last
+    /// broadcasts of channels that ended. The client's read timeout is the
+    /// deadline.
+    fn until(&mut self, client: &mut Client, expected: &str) {
+        while !self.synced || self.shown() != expected {
+            let frame = hear(client);
+            assert!(
+                self.take(&frame) || frame.contains(r#""left""#),
+                "{frame}, waiting for {expected:?}"
+            );
+        }
+    }
+
+    /// Asks for `event` and reads to its reply, through presence frames.
+    fn ask(&mut self, client: &mut Client, join: &str, event: &str, payload: &str) -> String {
+        say(
+            client,
+            &format!(r#"["{join}","77","room:a","{event}",{payload}]"#),
+        );
+        loop {
+            let frame = hear(client);
+            if !self.take(&frame) {
+                return frame;
+            }
+        }
+    }
+}
+
+/// Clients come, change and go in each way there is.
+fn attend(server: &Server) {
+    let done = |join: &str| ok(join, "77", "room:a", "{}");
+    let mut first = connect(server);
+    join(&mut first, "1", "room:a");
+    let mut seen = Here::default();
+    assert_eq!(seen.ask(&mut first, "1", "watch", "0"), done("1"));
+    seen.until(&mut first, "");
+    // One who shows itself also sees the others.
+    let mut second = connect(server);
+    join(&mut second, "2", "room:a");
+    let mut also = Here::default();
+    let ann = r#"["ann",{"at":"desk"}]"#;
+    assert_eq!(also.ask(&mut second, "2", "track", ann), done("2"));
+    seen.until(&mut first, r#"ann:{"at":"desk"}"#);
+    also.until(&mut second, r#"ann:{"at":"desk"}"#);
+    // The same key again replaces the metadata; on another socket it adds.
+    let ann = r#"["ann",{"at":"door"}]"#;
+    assert_eq!(also.ask(&mut second, "2", "track", ann), done("2"));
+    seen.until(&mut first, r#"ann:{"at":"door"}"#);
+    let ann = r#"["ann",{"at":"home"}]"#;
+    assert_eq!(seen.ask(&mut first, "1", "track", ann), done("1"));
+    let both = r#"ann:{"at":"door"} ann:{"at":"home"}"#;
+    seen.until(&mut first, both);
+    also.until(&mut second, both);
+    assert_eq!(seen.ask(&mut first, "1", "untrack", r#""ann""#), done("1"));
+    let door = r#"ann:{"at":"door"}"#;
+    seen.until(&mut first, door);
+    // Someone who comes later gets the state. A refused join shows nobody.
+    let mut third = connect(server);
+    say(&mut third, r#"["1","1","room:refused","phx_join",{}]"#);
+    hear(&mut third);
+    join(&mut third, "3", "room:a");
+    let mut late = Here::default();
+    assert_eq!(late.ask(&mut third, "3", "watch", "0"), done("3"));
+    late.until(&mut third, door);
+    // Leaving, failing, joining again and a lost connection each end
+    // what the channel showed.
+    let bob = r#"["bob",{}]"#;
+    let with_bob = r#"ann:{"at":"door"} bob:{}"#;
+    let ends: [&dyn Fn(&mut Client); 4] = [
+        &|client| say(client, r#"["5","6","room:a","phx_leave",{}]"#),
+        &|client| say(client, r#"["5","6","room:a","fail",{}]"#),
+        &|client| say(client, r#"["6","6","room:a","phx_join",{}]"#),
+        &|client| client.get_ref().shutdown(std::net::Shutdown::Both).unwrap(),
+    ];
+    for end in ends {
+        let mut brief = connect(server);
+        join(&mut brief, "5", "room:a");
+        let mut own = Here::default();
+        assert_eq!(own.ask(&mut brief, "5", "track", bob), done("5"));
+        late.until(&mut third, with_bob);
+        end(&mut brief);
+        late.until(&mut third, door);
+    }
+}
+
+#[test]
+fn presence_follows_who_is_there() {
+    let server = start(&[OPEN]);
+    attend(&server);
+    server.finish();
+}
+
+#[test]
+fn presence_spans_workers_and_shards() {
+    let source = program(&[OPEN, "settings.shards = 3"])
+        .replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let server = Server::start_program(&source);
+    attend(&server);
+    let summary = server.finish();
+    assert!(summary.contains("drained True"), "{summary}");
+}
+
+#[test]
+fn presences_are_limited_and_can_be_off() {
+    let reason = |text| error("\"1\"", "77", "room:a", text);
+    let server = start(&[OPEN, "settings.max_tracks = 2"]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    let mut here = Here::default();
+    for pair in [r#"["",{}]"#, r#"["ann",1]"#, r#"["ann",{"phx_ref":"1"}]"#] {
+        let reply = here.ask(&mut client, "1", "track", pair);
+        assert_eq!(reply, reason("invalid"), "{pair}");
+    }
+    for pair in [r#"["ann",{}]"#, r#"["bob",{}]"#, r#"["ann",{"n":1}]"#] {
+        let reply = here.ask(&mut client, "1", "track", pair);
+        assert_eq!(reply, ok("1", "77", "room:a", "{}"), "{pair}");
+    }
+    let reply = here.ask(&mut client, "1", "track", r#"["cat",{}]"#);
+    assert_eq!(reply, reason("too many"));
+    here.until(&mut client, r#"ann:{"n":1} bob:{}"#);
+    // One that was given up makes room.
+    here.ask(&mut client, "1", "untrack", r#""bob""#);
+    let reply = here.ask(&mut client, "1", "track", r#"["cat",{}]"#);
+    assert_eq!(reply, ok("1", "77", "room:a", "{}"));
+    here.until(&mut client, r#"ann:{"n":1} cat:{}"#);
+    drop(client);
+    server.finish();
+
+    let server = start(&[OPEN, "settings.presence = Nothing"]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    let reply = here.ask(&mut client, "1", "track", r#"["ann",{}]"#);
+    assert_eq!(reply, reason("off"));
+    assert_eq!(here.ask(&mut client, "1", "watch", "0"), reason("off"));
+    drop(client);
+    server.finish();
+}
+
+#[test]
+fn a_full_topic_refuses_a_presence_and_leases_are_renewed() {
+    let server = start(&[
+        OPEN,
+        "mut few = std.actor.webapp.presence.limits()",
+        "few.entries = 1",
+        "few.lease = std.time.seconds(1u32)",
+        "settings.presence = Some(few)",
+    ]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    let mut here = Here::default();
+    here.ask(&mut client, "1", "track", r#"["ann",{}]"#);
+    here.until(&mut client, "ann:{}");
+    let mut other = connect(&server);
+    join(&mut other, "2", "room:a");
+    let mut seen = Here::default();
+    seen.ask(&mut other, "2", "track", r#"["bob",{}]"#);
+    let refused = loop {
+        let frame = hear(&mut other);
+        if !seen.take(&frame) {
+            break frame;
+        }
+    };
+    assert_eq!(refused, r#"["2",null,"room:a","untracked","bob"]"#);
+    seen.until(&mut other, "ann:{}");
+    // Silence for three leases: nobody is shown as gone, even for a moment.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    say(&mut other, r#"["2","9","room:a","echo",1]"#);
+    loop {
+        let frame = hear(&mut other);
+        if !seen.take(&frame) {
+            assert_eq!(frame, ok("2", "9", "room:a", "1"));
+            break;
+        }
+        assert_eq!(seen.shown(), "ann:{}");
+    }
+    // An actor that trapped cannot say so; its lease ends instead.
+    say(&mut client, r#"["1","9","room:a","trap",{}]"#);
+    seen.until(&mut other, "");
+    drop(other);
     server.finish();
 }
