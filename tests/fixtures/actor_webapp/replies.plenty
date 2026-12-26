@@ -1,0 +1,32 @@
+# A handler that uses Replies itself: it echoes request bodies.
+import std.actor.webapp.reply
+from std.actor.webapp.reply import Replies
+
+pub class App:
+    pub replies: Replies
+    pub body: Bytes
+    pub echo: bool
+
+    pub def receive(self: &mut App, event: Event[()], response: &mut Response, context: &mut Context[Notice[()], ServerError]) -> Result[(), AppError]:
+        if self.replies.handle(&event, response)?:
+            return Ok(())
+        match event:
+            case Event.Head(head, target):
+                self.echo = target.path == "/echo"
+                self.body = std.bytes.empty()?
+                if not self.echo:
+                    self.replies.offer(std.actor.webapp.reply.not_found()?, &head, response)?
+            case Event.Body(part):
+                self.body.extend(&part)?
+            case Event.End:
+                body = replace(self.body, std.bytes.empty()?)
+                self.replies.send(std.actor.webapp.reply.reply(200, "text/plain", body)?, response)?
+            case _:
+                pass
+        Ok(())
+
+def factory() -> Result[App, AppError]:
+    Ok(App(std.actor.webapp.reply.replies(), std.bytes.empty()?, False))
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    std.actor.http.server.serve_events(listener, factory, config, stop).unwrap()

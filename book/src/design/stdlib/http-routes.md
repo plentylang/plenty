@@ -64,7 +64,11 @@ fails with `DuplicateRoute`.
   match `/a`. There is no `..` normalization, and `/a` and `/a/` differ.
 - `path` excludes the query string. `RequestTarget.path` fits.
 
-Lookup takes time proportional to the number of routes.
+Lookup takes time proportional to the number of routes. `find` tries
+`find_literal` first, so a route without captures needs no text copies.
+
+A decoded capture can contain `/`, `..` or a NUL character, because `%2F` and
+the like are decoded after matching. Never use one as a file path unchecked.
 
 ## Acknowledgements
 
