@@ -597,7 +597,9 @@ def format_scientific(value: f64, step: f64) -> Result[str, PlotError]:
     trim_scientific(allocated(f"{rounded:.16e}")?)
 
 def accuracy_decimals(accuracy: f64) -> Result[i64, PlotError]:
-    spec = allocated(f"{accuracy:.12g}")?
+    if accuracy == accuracy.round():
+        return Ok(0)
+    spec = allocated(str.from(accuracy))?
     e_pos = spec.find("e")
     mantissa = match e_pos:
         case Some(pos):
@@ -623,10 +625,10 @@ def accuracy_decimals(accuracy: f64) -> Result[i64, PlotError]:
                 len(mantissa) - dot - 1
         case Nothing:
             0
-    # frac_digits is in 0..15 and exp_val is in -308..308.
+    # Both terms are bounded by the decimal spelling of a finite f64.
     raw = unchecked:
         frac_digits - exp_val
-    Ok(std.math.max(0, std.math.min(12, raw)))
+    Ok(std.math.max(0, raw))
 
 def format_number(value: f64, accuracy: f64) -> Result[str, PlotError]:
     if not finite(accuracy) or accuracy <= 0.0:
@@ -637,8 +639,6 @@ def format_number(value: f64, accuracy: f64) -> Result[str, PlotError]:
     rounded = scaled.round() * accuracy if finite(scaled) and finite(scaled.round() * accuracy) else value
     clean = 0.0 if rounded == 0.0 else rounded
     decimals = accuracy_decimals(accuracy)?
-    if std.math.abs_float(clean) >= 1.0e15:
-        return allocated(f"{clean:.6g}")
     match f"{clean:z.{decimals}f}":
         case Ok(text):
             Ok(text)

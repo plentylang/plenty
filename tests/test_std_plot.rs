@@ -1219,6 +1219,8 @@ fn facet_panel_and_setting_extremes_keep_existing_errors() {
         r#"
 for count in range(1000, 1002):
     data = gg.table([("x", Column.Int([i for i in range(count)]?)), ("key", Column.Int([i for i in range(count)]?))]?)?
+    wrapped = gg.ggplot(data.share(), gg.aes("x"), [gg.geom_bar(), gg.facet_wrap(["x", "key"]?)]?)
+    print(wrapped.is_ok() == (count == 1000))?
     value = gg.ggplot(data, gg.aes("x"), [gg.geom_bar(), gg.facet_wrap("key")]?)
     if count == 1000:
         print(value.is_ok())?
@@ -1241,7 +1243,7 @@ for count in [i64.MIN, i64.MAX]?:
     for optimize in [false, true] {
         assert_eq!(
             output_with_optimization(&source, optimize),
-            ["True"; 5].join("\n")
+            ["True"; 7].join("\n")
         );
     }
 }
@@ -1777,6 +1779,72 @@ p = gg.ggplot(data, gg.aes("x", "y", colour=gg.factor("g")), [gg.geom_point(), g
     assert_eq!(smooth_g.matches("<polygon ").count(), 2);
     assert!(smooth_g.contains("stroke=\"#F8766D\""));
     assert!(smooth_g.contains("stroke=\"#00BFC4\""));
+}
+
+#[test]
+fn smooth_preserves_adjacent_large_coordinates() {
+    // The true mean lies halfway between two representable x values.
+    for (extra_x, extra_y, se) in [
+        ("", "", "False"),
+        (
+            ", 10000000000000000.0, 10000000000000002.0",
+            ", 0.0, 2.0",
+            "True",
+        ),
+    ] {
+        let svg = render(&format!(
+            r#"
+data = gg.table([
+    ("x", Column.Num([10000000000000000.0, 10000000000000002.0{extra_x}]?)),
+    ("y", Column.Num([0.0, 2.0{extra_y}]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(), gg.geom_smooth(n=2, se={se}),
+    gg.scale_x_continuous(breaks=Some([]?)),
+]?)?
+"#
+        ));
+        let points: Vec<_> = geom_section(&svg, "point")
+            .split("<circle ")
+            .skip(1)
+            .map(|tag| (parse_attr(tag, "cx"), parse_attr(tag, "cy")))
+            .collect();
+        let smooth = geom_section(&svg, "smooth");
+        let fit = parse_points_attr(smooth.split_once("<polyline ").unwrap().1);
+        assert_eq!(fit, points[..2]);
+        if se == "True" {
+            let band = parse_points_attr(smooth.split_once("<polygon ").unwrap().1);
+            assert_eq!(band, [fit[0], fit[1], fit[1], fit[0]]);
+        }
+    }
+}
+
+#[test]
+fn smooth_band_uses_mapped_alpha_unless_overridden() {
+    let body = r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 1.0, 2.0, 3.0]?)),
+    ("y", Column.Num([1.0, 3.0, 2.0, 5.0, 7.0, 6.0]?)),
+    ("a", Column.Num([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", alpha="a", group="a"), [
+    gg.geom_smooth(n=3), gg.scale_alpha(name="Opacity", range=(0.2, 0.9)),
+]?)?
+"#;
+    let mapped = render(body);
+    let smooth = geom_section(&mapped, "smooth");
+    assert!(mapped.contains(">Opacity</text>"));
+    assert!(smooth.contains(r#"fill-opacity="0.20""#));
+    assert!(smooth.contains(r#"fill-opacity="0.90""#));
+
+    let fixed = render(&body.replace("n=3", "n=3, alpha=0.4"));
+    assert!(!fixed.contains(">Opacity</text>"));
+    assert_eq!(
+        geom_section(&fixed, "smooth")
+            .matches(r#"fill-opacity="0.40""#)
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -2725,6 +2793,36 @@ p = gg.ggplot(data, gg.aes("x", "y", linetype="g"), [gg.geom_line(), gg.scale_li
 }
 
 #[test]
+fn number_labels_preserve_large_integers_and_fine_decimal_steps() {
+    let svg = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1000000000000000.0, 1000000000000001.0]?)),
+    ("y", Column.Num([1.0e-13, 2.0e-13]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.scale_x_continuous(breaks=Some([1000000000000000.0, 1000000000000001.0]?), labels=gg.LabelFormat.Number(1.0)),
+    gg.scale_y_continuous(breaks=Some([1.0e-13, 2.0e-13]?), labels=gg.LabelFormat.Number(1.0e-13)),
+]?)?
+"#,
+        10.0,
+        5.0,
+    );
+    for label in [
+        "1000000000000000",
+        "1000000000000001",
+        "0.0000000000001",
+        "0.0000000000002",
+    ] {
+        assert!(
+            svg.contains(&format!(">{label}</text>")),
+            "{label} missing from {svg}"
+        );
+    }
+}
+
+#[test]
 fn label_formats_and_unknown_column_diagnostics() {
     let svg_pct = render(
         r#"
@@ -2971,6 +3069,29 @@ match gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.labs(colour="A", co
 // ============================================================================
 
 #[test]
+fn sparse_wrap_limits_observed_tuples_and_preserves_level_order() {
+    let svg = render_size(
+        r#"
+values = [i for i in range(31, -1, -1)]?
+data = gg.table([("a", Column.Int(copy(&values)?)), ("b", Column.Int(values))]?)?
+p = gg.ggplot(data, gg.aes("a", "b"), [
+    gg.geom_point(), gg.facet_wrap(["a", "b"]?, ncol=8),
+]?)?
+"#,
+        32.0,
+        16.0,
+    );
+    assert_eq!(svg.matches("data-panel=").count(), 32);
+    let mut rest = svg.as_str();
+    for i in 0..32 {
+        rest = rest
+            .split_once(&format!("a = {i}, b = {i}</text>"))
+            .unwrap()
+            .1;
+    }
+}
+
+#[test]
 fn multivar_facet_wrap_and_facet_grid_free_space() {
     // 3 observed combinations out of 4 possible (a, b) pairs -> 3 panels.
     let svg_mw = render_size(
@@ -3015,7 +3136,7 @@ p = gg.ggplot(data, gg.aes("x", "y"), [
     let (_, _, w_narrow, _) = parse_clip_rect(&svg_free, "panel-0");
     let (_, _, w_wide, _) = parse_clip_rect(&svg_free, "panel-1");
     assert!(
-        w_wide > w_narrow * 2.5,
+        (w_wide - w_narrow * 3.0).abs() < 0.03,
         "space=FreeX should make wide column proportionally wider: narrow={w_narrow}, wide={w_wide}"
     );
 
@@ -3375,7 +3496,7 @@ p = gg.ggplot(data, gg.aes("x", "y"), [
     let (_, _, _, h_narrow) = parse_clip_rect(&svg_flip, "panel-0");
     let (_, _, _, h_wide) = parse_clip_rect(&svg_flip, "panel-1");
     assert!(
-        h_wide > h_narrow * 2.0,
+        (h_wide - h_narrow * 3.0).abs() < 0.03,
         "coord_flip + facet_grid(rows=..., scales=FreeX, space=FreeX) should give R2 taller panel: {h_narrow} vs {h_wide}"
     );
 

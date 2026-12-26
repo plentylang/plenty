@@ -162,7 +162,9 @@ mappings; an explicit group mixing different mapped colours reports `Conflict`.
 
 `geom_smooth(method=Smooth.Lm)` fits ordinary least squares per group over `n`
 grid points (`[2, 1000]`) and, when `se=True`, draws a pointwise Student-t
-confidence band at `level` (`(0, 1)`). Rendering records a method note; groups
+confidence band at `level` (`(0, 1)`). The band uses the first valid row’s
+mapped `alpha` in each group, or 0.4 without a mapping. An explicit `alpha`
+overrides the mapping. Rendering records a method note. Groups
 with fewer than 3 finite observations omit the band with a note, and groups with
 fewer than 2 distinct `x` values are skipped with a note.
 

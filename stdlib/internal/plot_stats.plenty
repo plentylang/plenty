@@ -101,9 +101,11 @@ def compute_smooth_lm(xs: &[f64], ys: &[f64], se: bool, level: f64, n_grid: i64)
         dx_corr += x - x_mean
         dy_corr += y - y_mean
     nf = f64(n)
-    x_mean += dx_corr / nf
-    y_mean += dy_corr / nf
-    if not finite(x_mean) or not finite(y_mean):
+    # The exact mean may fall between adjacent representable coordinates.
+    # Add the correction only after subtracting the large common offset.
+    dx_corr /= nf
+    dy_corr /= nf
+    if not finite(dx_corr) or not finite(dy_corr):
         return Ok(Nothing)
 
     mut sxx = 0.0
@@ -113,8 +115,8 @@ def compute_smooth_lm(xs: &[f64], ys: &[f64], se: bool, level: f64, n_grid: i64)
         y = ys[i]
         if not finite(x) or not finite(y):
             continue
-        dx = x - x_mean
-        dy = y - y_mean
+        dx = (x - x_mean) - dx_corr
+        dy = (y - y_mean) - dy_corr
         sxx += dx * dx
         sxy += dx * dy
 
@@ -131,7 +133,7 @@ def compute_smooth_lm(xs: &[f64], ys: &[f64], se: bool, level: f64, n_grid: i64)
         y = ys[i]
         if not finite(x) or not finite(y):
             continue
-        residual = (y - y_mean) - slope * (x - x_mean)
+        residual = ((y - y_mean) - dy_corr) - slope * ((x - x_mean) - dx_corr)
         rss += residual * residual
     if not finite(rss):
         return Ok(Nothing)
@@ -158,8 +160,8 @@ def compute_smooth_lm(xs: &[f64], ys: &[f64], se: bool, level: f64, n_grid: i64)
                 xmax
             else:
                 xmin + span * (f64(j) / f64(last_grid))
-            dx = x_j - x_mean
-            y_j = y_mean + slope * dx
+            dx = (x_j - x_mean) - dx_corr
+            y_j = y_mean + (dy_corr + slope * dx)
             leverage = std.math.max(0.0, inv_n + (dx * dx) / sxx)
             se_j = s * leverage.sqrt()
             margin = t_crit * se_j
@@ -177,7 +179,8 @@ def compute_smooth_lm(xs: &[f64], ys: &[f64], se: bool, level: f64, n_grid: i64)
             xmax
         else:
             xmin + span * (f64(j) / f64(last_grid))
-        y_j = y_mean + slope * (x_j - x_mean)
+        dx = (x_j - x_mean) - dx_corr
+        y_j = y_mean + (dy_corr + slope * dx)
         if not finite(y_j):
             return Ok(Nothing)
         allocated(points.append(SmoothPoint(x_j, y_j, y_j, y_j, 0.0)))?

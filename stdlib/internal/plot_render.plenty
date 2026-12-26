@@ -1113,21 +1113,22 @@ def facet_scenes(plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, keys: &Fac
         scene.yhi = yr[1]
     Ok(scenes)
 
-def facet_cell_sizes(count: i64, total: f64, weights: &list[f64], free_space: bool) -> Result[list[f64], PlotError]:
+def facet_cell_sizes(count: i64, total: f64, weights: &list[f64], free_space: bool, margin: f64) -> Result[list[f64], PlotError]:
     mut sizes = allocated(list[f64]())?
     if not free_space or count <= 1:
         each = total / f64(count)
         for _ in range(count):
             allocated(sizes.append(each))?
         return Ok(sizes)
+    available = total - f64(count) * margin
     mut wsum = 0.0
     for wt in weights:
-        wsum += std.math.max(1.0e-6, *wt)
+        wsum += *wt
     for wt in weights:
-        s = total * (std.math.max(1.0e-6, *wt) / wsum)
+        s = available * (*wt / wsum)
         if s < 40.0:
             return Err(PlotError.InvalidSetting("facet panels are too small for free space; increase dimensions"))
-        allocated(sizes.append(s))?
+        allocated(sizes.append(margin + s))?
     Ok(sizes)
 
 def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, writer: &mut W, w: f64, h: f64) -> Result[list[str], PlotError]:
@@ -1192,7 +1193,7 @@ def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, 
         for idx, k in enumerate(&keys.keys):
             if k.col_index == ci:
                 raw_span = (scenes[idx].yhi - scenes[idx].ylo) if scenes[idx].flip else (scenes[idx].xhi - scenes[idx].xlo)
-                span = std.math.max(1.0e-6, raw_span)
+                span = raw_span if raw_span > 0.0 else 1.0
                 break
         allocated(col_weights.append(span))?
     mut row_weights = allocated(list[f64]())?
@@ -1201,14 +1202,14 @@ def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, 
         for idx, k in enumerate(&keys.keys):
             if k.row_index == ri:
                 raw_span = (scenes[idx].xhi - scenes[idx].xlo) if scenes[idx].flip else (scenes[idx].yhi - scenes[idx].ylo)
-                span = std.math.max(1.0e-6, raw_span)
+                span = raw_span if raw_span > 0.0 else 1.0
                 break
         allocated(row_weights.append(span))?
     flipped = scenes[0].flip
     free_x_space = facet._grid and (facet._space == Scales.Free or (facet._space == Scales.FreeY if flipped else facet._space == Scales.FreeX))
     free_y_space = facet._grid and (facet._space == Scales.Free or (facet._space == Scales.FreeX if flipped else facet._space == Scales.FreeY))
-    col_widths = facet_cell_sizes(keys.ncol, grid_w, &col_weights, free_x_space)?
-    row_heights = facet_cell_sizes(keys.nrow, grid_h, &row_weights, free_y_space)?
+    mut col_widths = allocated(list[f64]())?
+    mut row_heights = allocated(list[f64]())?
 
     mut notes = allocated(list[str]())?
     for index, scene in enumerate(&mut scenes):
@@ -1222,7 +1223,11 @@ def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, 
     mut margins = (0.0, 0.0, 0.0, 0.0)
     mut plans = allocated(list[Layout]())?
     mut converged = False
-    for attempt in range(8):
+    # Measure common margins on equal cells first. Only the space inside
+    # those margins is proportional, and wrapping can change them again.
+    for attempt in range(16):
+        col_widths = facet_cell_sizes(keys.ncol, grid_w, &col_weights, free_x_space and attempt > 0, margins[0] + margins[1])?
+        row_heights = facet_cell_sizes(keys.nrow, grid_h, &row_weights, free_y_space and attempt > 0, margins[2] + margins[3])?
         plans = allocated(list[Layout]())?
         mut left = margins[0]
         mut right = margins[1]

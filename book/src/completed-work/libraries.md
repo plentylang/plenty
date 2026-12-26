@@ -779,8 +779,8 @@ Milestone 1 of [`std.plot`](../design/stdlib/plot.md) delivers owned tables and
 typed record accessors, layer-specific data and inherited mappings, `factor`
 with explicit levels, `after_stat`, all 15 milestone-1 geoms (points, lines,
 paths, columns, bars, histograms with `binwidth`/`boundary`/`center`, supplied
-errorbars/lineranges/ribbons, OLS `geom_smooth` with Student-t 95% confidence
-bands, reference lines `hline`/`vline`/`abline`, segments, and text),
+errorbars/lineranges/ribbons, OLS `geom_smooth` with Student-t confidence
+bands and per-group opacity, reference lines `hline`/`vline`/`abline`, segments, and text),
 continuous/discrete position scales with transforms, Wilkinson extended breaks,
 `LabelFormat`, `expand`, and `xlim`/`ylim`/`lims`, 657 R/X11 named colours with
 HCL hue, `gradient`/`gradient2`, Viridis, ColorBrewer 2.0, grey, and manual

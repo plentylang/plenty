@@ -143,7 +143,8 @@ True True
 `gg.factor("cyl")` treats the integer column as discrete categories rather than
 a continuous gradient. Setting `colour="grey30"` on `geom_smooth` overrides the
 inherited `colour` mapping for that layer, fitting one line across all points
-instead of one per cylinder count.
+instead of one per cylinder count. To make the confidence band lighter while
+keeping the line opaque, pass `alpha=0.2` to `geom_smooth`.
 
 Missing and non-finite mapped values are omitted, with a note returned by the
 renderer alongside statistical defaults such as the smoothing method. See the

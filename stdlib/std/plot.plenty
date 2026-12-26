@@ -1024,9 +1024,10 @@ pub def geom_ribbon(colour: str = "", color: str = "", fill: str = "", linewidth
     lt = linetype_option(&linetype)
     make_layer(GEOM_RIBBON(), colour, color, fill, numeric(&linewidth), al.unwrap_or(0.3), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some())
 
-pub def geom_smooth(method: Smooth = Smooth.Lm, se: bool = True, level: f64 | i64 = 0.95, n: i64 = 80, colour: str = "", color: str = "", fill: str = "", linewidth: f64 | i64 = 1.0, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 = 0.4, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+pub def geom_smooth(method: Smooth = Smooth.Lm, se: bool = True, level: f64 | i64 = 0.95, n: i64 = 80, colour: str = "", color: str = "", fill: str = "", linewidth: f64 | i64 = 1.0, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
     lt = linetype_option(&linetype)
-    make_layer(GEOM_SMOOTH(), colour, color, fill, numeric(&linewidth), numeric(&alpha), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), method, se, numeric(&level), n, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, True, lt.is_some())
+    make_layer(GEOM_SMOOTH(), colour, color, fill, numeric(&linewidth), al.unwrap_or(0.4), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), method, se, numeric(&level), n, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some())
 
 pub def geom_hline(yintercept: f64 | i64 | list[f64] | Unset = Unset.Unset, colour: str = "", color: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = False) -> Component:
     single, many = intercept_option(yintercept)
@@ -1930,6 +1931,58 @@ def facet_combinations(resolved: &ResolvedPlot, names: &list[str]) -> Result[lis
         combos = next_combos
     Ok(combos)
 
+def wrap_combinations(resolved: &ResolvedPlot, names: &list[str]) -> Result[list[list[Option[str]]], PlotError]:
+    # Only complete layers define wrap panels. A sparse set of observed
+    # tuples can fit even when the Cartesian product is arbitrarily large.
+    mut combos = allocated(list[list[Option[str]]]())?
+    for item in &resolved.layers:
+        data = &*item.data._data
+        if not has_all_columns(data, names):
+            continue
+        mut indices = allocated(list[i64]())?
+        for name in names:
+            allocated(indices.append(column_index(data, *name)?))?
+        for row in range(data.height):
+            mut values = allocated(list[Option[str]]())?
+            for index in &indices:
+                allocated(values.append(data.columns[*index][1].label(row)?))?
+            if values not in combos:
+                if len(combos) >= 1000:
+                    return Err(PlotError.InvalidSetting("at most 1000 facet panels are supported"))
+                allocated(combos.append(values))?
+    if len(combos) == 0:
+        mut empty = allocated(list[Option[str]]())?
+        for name in names:
+            levels = facet_levels(resolved, *name)?
+            allocated(empty.append(levels[0]))?
+        allocated(combos.append(empty))?
+    # Stable passes from the last variable preserve numeric level order
+    # and place missing values after the literal text levels.
+    mut order = allocated(list[i64]())?
+    for index in range(len(combos)):
+        allocated(order.append(index))?
+    for i in range(len(names) - 1, -1, -1):
+        levels = facet_levels(resolved, names[i])?
+        mut ranks = allocated(dict[str, i64]())?
+        for rank, level in enumerate(&levels):
+            if Some(value) = *level:
+                allocated(ranks.insert(value, rank))?
+        mut ranked = allocated(list[(i64, i64, i64)]())?
+        for pos, index in enumerate(&order):
+            rank = match combos[*index][i]:
+                case Some(value):
+                    ranks[value]
+                case Nothing:
+                    len(ranks)
+            allocated(ranked.append((rank, pos, *index)))?
+        ranked.sort()
+        for pos, entry in enumerate(&ranked):
+            order[pos] = entry[2]
+    mut ordered = allocated(list[list[Option[str]]]())?
+    for index in order:
+        allocated(ordered.append(allocated(copy(&combos[index]))?))?
+    Ok(ordered)
+
 def facet_title_part(names: &list[str], values: &list[Option[str]]) -> Result[str, PlotError]:
     mut parts = allocated(list[str]())?
     for i in range(len(names)):
@@ -1947,7 +2000,7 @@ def facet_keys(resolved: &ResolvedPlot, facet: &Facet) -> Result[FacetKeys, Plot
     if not complete:
         return Err(PlotError.InvalidSetting("at least one layer must contain all facet columns"))
     row_combos = facet_combinations(resolved, &rnames)?
-    col_combos = facet_combinations(resolved, &cnames)?
+    col_combos = wrap_combinations(resolved, &cnames)? if not facet._grid and len(cnames) > 1 else facet_combinations(resolved, &cnames)?
     if len(row_combos) > 1000 or len(col_combos) > 1000:
         return Err(PlotError.InvalidSetting("at most 1000 facet panels are supported"))
     panels = unchecked:
@@ -1957,21 +2010,6 @@ def facet_keys(resolved: &ResolvedPlot, facet: &Facet) -> Result[FacetKeys, Plot
     mut keys = allocated(list[PanelKey]())?
     for ri, rv in enumerate(&row_combos):
         for ci, cv in enumerate(&col_combos):
-            # For multi-var facet_wrap, skip combinations unobserved across all layers.
-            if not facet._grid and len(cnames) > 1:
-                mut observed = False
-                for item in &resolved.layers:
-                    data = &*item.data._data
-                    if not has_all_columns(data, &cnames):
-                        continue
-                    for r in range(data.height):
-                        if panel_matches_all(data, r, &cnames, cv)?:
-                            observed = True
-                            break
-                    if observed:
-                        break
-                if not observed:
-                    continue
             rt = facet_title_part(&rnames, rv)?
             ct = facet_title_part(&cnames, cv)?
             title = if rt != "" and ct != "":
@@ -1981,12 +2019,6 @@ def facet_keys(resolved: &ResolvedPlot, facet: &Facet) -> Result[FacetKeys, Plot
             else:
                 ct
             allocated(keys.append(PanelKey(allocated(copy(rv))?, allocated(copy(cv))?, title, ri, ci)))?
-    if len(keys) == 0:
-        # Retain at least one panel for empty data.
-        rt = facet_title_part(&rnames, &row_combos[0])?
-        ct = facet_title_part(&cnames, &col_combos[0])?
-        title = ct if rt == "" else rt
-        allocated(keys.append(PanelKey(allocated(copy(row_combos[0]))?, allocated(copy(col_combos[0]))?, title, 0, 0)))?
     mut nrow = len(row_combos)
     mut ncol = len(col_combos)
     unchecked:
@@ -2550,6 +2582,7 @@ def prepare_smooth_rows(result: &list[Row], geom: &Layer, group_count: i64, note
         mut gys = allocated(list[f64]())?
         mut g_colour = svg_colour(geom._colour if geom._colour != "" else "#3366FF")?
         mut g_fill = svg_colour(geom._fill if geom._fill != "" else "#999999")?
+        mut g_alpha = geom._alpha
         mut g_lt = geom._linetype
         mut has_style = False
         for r in result:
@@ -2559,6 +2592,7 @@ def prepare_smooth_rows(result: &list[Row], geom: &Layer, group_count: i64, note
                 if not has_style:
                     g_colour = r.colour
                     g_fill = r.fill
+                    g_alpha = r.alpha
                     g_lt = r.linetype
                     has_style = True
         match compute_smooth_lm(&gxs, &gys, geom._se, geom._level, geom._smooth_n)?:
@@ -2566,7 +2600,7 @@ def prepare_smooth_rows(result: &list[Row], geom: &Layer, group_count: i64, note
                 if fit.note != "":
                     allocated(notes.append(fit.note))?
                 for pt in &fit.points:
-                    allocated(smooth_rows.append(Row(pt.x, pt.y, pt.ymin, pt.x, pt.ymax, 0.0, g_colour, g_fill, geom._size, geom._alpha, Shape.Circle, g_lt, "", gid, 0, True, fit.has_se)))?
+                    allocated(smooth_rows.append(Row(pt.x, pt.y, pt.ymin, pt.x, pt.ymax, 0.0, g_colour, g_fill, geom._size, g_alpha, Shape.Circle, g_lt, "", gid, 0, True, fit.has_se)))?
             case Nothing:
                 allocated(notes.append("`geom_smooth()` skipped a group with fewer than 2 distinct x values."))?
     Ok(smooth_rows)

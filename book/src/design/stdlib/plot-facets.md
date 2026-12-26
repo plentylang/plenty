@@ -9,7 +9,8 @@ with a hint.
   and `ncol` default to zero (automatic) and must lie in `[0, 1000]`; when both
   are nonzero, `nrow * ncol` must accommodate every panel. With multiple facet
   variables, only combinations observed in at least one complete layer produce
-  panels (at least one panel is kept for empty data).
+  panels. The 1,000-panel limit counts these observed combinations. Empty
+  data keeps one panel.
 - `facet_grid(rows="", cols="", scales=Scales.Fixed, space=Scales.Fixed)`
   accepts `str | list[str]` for `rows` and `cols`. Either dimension may be
   omitted, and every row/column combination is retained, including empty
@@ -51,8 +52,8 @@ independently within each scale group.
 
 `facet_grid` also accepts `space=Scales.Fixed` (default), `Free`, `FreeX`, or
 `FreeY`. When `space` is free on an axis, column widths or row heights scale
-proportionally to each column or row's displayed axis span instead of staying
-equal. Every panel must still be at least 40 pt on each axis.
+proportionally to each column or row's displayed axis span after reserving
+space for axes and labels. Every panel must still be at least 40 pt on each axis.
 
 `coord_flip` swaps displayed axes after scale training; `FreeX` always refers to
 the `x` mapping, so its displayed direction flips accordingly.
