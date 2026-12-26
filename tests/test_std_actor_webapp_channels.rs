@@ -2,21 +2,28 @@
 //! phoenix.js sends and receives them.
 mod support;
 
-use super::test_std_actor_http_server::{Reply, Server, response};
-use super::test_std_http_websocket::{KEY, masked, read_frame, upgrade};
+use super::test_std_actor_http_server::{Reply, Server, closed, counter, response};
+use super::test_std_http_websocket::{KEY, close_code, masked, read_frame, upgrade};
 use std::io::{BufReader, Write};
 use std::net::TcpStream;
 
 const FIXTURE: &str = include_str!("fixtures/actor_webapp/channels.plenty");
+const SERVICES: &str = include_str!("fixtures/actor_webapp/services.plenty");
 const ORIGIN: &str = "Origin: http://127.0.0.1\r\n";
 const SOCKET: &str = "/socket/websocket?vsn=2.0.0";
 const TEXT: u8 = 1;
+const CLOSE: u8 = 8;
+/// Every topic is open to everyone.
+const OPEN: &str = "settings.allow_anonymous(\"\").unwrap()";
 
 type Client = BufReader<TcpStream>;
 
+fn program(settings: &[&str]) -> String {
+    FIXTURE.replace("# SETTINGS", &settings.join("\n    "))
+}
+
 fn start(settings: &[&str]) -> Server {
-    let lines = settings.join("\n    ");
-    Server::start_program(&FIXTURE.replace("# SETTINGS", &lines))
+    Server::start_program(&program(settings))
 }
 
 fn handshake(server: &Server, path: &str, extra: &str) -> (Client, Reply) {
@@ -30,13 +37,19 @@ fn handshake(server: &Server, path: &str, extra: &str) -> (Client, Reply) {
 }
 
 fn connect(server: &Server) -> Client {
+    connect_with(server, SOCKET, "")
+}
+
+fn connect_with(server: &Server, path: &str, extra: &str) -> Client {
     let mut client = server.connect();
-    client
-        .get_mut()
-        .write_all(upgrade(SOCKET, KEY, ORIGIN).as_bytes())
-        .unwrap();
+    let request = upgrade(path, KEY, &format!("{ORIGIN}{extra}"));
+    client.get_mut().write_all(request.as_bytes()).unwrap();
     // A 101 has no body, as an answer to HEAD has none.
-    assert_eq!(response(&mut client, true).status, 101);
+    let reply = response(&mut client, true);
+    assert_eq!(reply.status, 101, "{path} {extra}");
+    if extra.contains("Protocol") {
+        assert_eq!(reply.header("sec-websocket-protocol"), Some("phoenix"));
+    }
     client
 }
 
@@ -54,30 +67,675 @@ fn hear(client: &mut Client) -> String {
     text
 }
 
+/// Joins `topic` with its reference as the join reference, and reads the
+/// reply and the fixture's first push.
+fn join(client: &mut Client, id: &str, topic: &str) {
+    say(
+        client,
+        &format!(r#"["{id}","{id}","{topic}","phx_join",{{}}]"#),
+    );
+    assert_eq!(hear(client), ok(id, id, topic, "{}"));
+    let welcome = format!(r#"["{id}",null,"{topic}","welcome",{{}}]"#);
+    assert_eq!(hear(client), welcome);
+}
+
+fn ok(join: &str, id: &str, topic: &str, response: &str) -> String {
+    format!(r#"["{join}","{id}","{topic}","phx_reply",{{"status":"ok","response":{response}}}]"#)
+}
+
+/// An error reply; `join` is JSON.
+fn error(join: &str, id: &str, topic: &str, reason: &str) -> String {
+    format!(
+        r#"[{join},"{id}","{topic}","phx_reply",{{"status":"error","response":{{"reason":"{reason}"}}}}]"#
+    )
+}
+
+/// The next frame answers this heartbeat, so nothing else was waiting.
+fn beat(client: &mut Client, id: &str) {
+    say(
+        client,
+        &format!(r#"[null,"{id}","phoenix","heartbeat",{{}}]"#),
+    );
+    let reply = format!(r#"[null,"{id}","phoenix","phx_reply",{{"status":"ok","response":{{}}}}]"#);
+    assert_eq!(hear(client), reply);
+}
+
+fn hear_close(client: &mut Client) -> u16 {
+    let (_, opcode, _, payload) = read_frame(client);
+    assert_eq!(opcode, CLOSE, "{}", String::from_utf8_lossy(&payload));
+    // The server may have gone already.
+    let _ = client.get_mut().write_all(&masked(CLOSE, &payload[..2]));
+    closed(client);
+    close_code(&payload)
+}
+
+/// Sends a frame every 10 ms until the server closes the socket.
+fn until_closed(client: &mut Client, frame: &str) -> u16 {
+    for _ in 0..500 {
+        let sent = masked(TEXT, frame.as_bytes());
+        let _ = client.get_mut().write_all(&sent);
+        let (_, opcode, _, payload) = read_frame(client);
+        if opcode == CLOSE {
+            return close_code(&payload);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the socket stayed open");
+}
+
+fn page(server: &Server, path: &str) -> String {
+    String::from_utf8(server.ask(path).body).unwrap()
+}
+
+/// The header with which phoenix.js sends its authToken: base64 as btoa makes
+/// it, without padding.
+fn auth(token: &str) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for part in token.as_bytes().chunks(3) {
+        let bits = part
+            .iter()
+            .fold(0, |bits, byte| bits << 8 | u32::from(*byte));
+        let bits = bits << (8 * (3 - part.len()));
+        for index in 0..=part.len() {
+            text.push(LETTERS[(bits >> (18 - 6 * index)) as usize & 63] as char);
+        }
+    }
+    format!("Sec-WebSocket-Protocol: phoenix, base64url.bearer.phx.{text}\r\n")
+}
+
 #[test]
 fn a_client_joins_and_receives_replies() {
-    let server = start(&["settings.allow_anonymous(\"room:\").unwrap()"]);
+    let server = start(&[OPEN]);
     let mut client = connect(&server);
-    say(&mut client, r#"["1","2","room:a","phx_join",{}]"#);
-    let joined = r#"["1","2","room:a","phx_reply",{"status":"ok","response":{}}]"#;
-    assert_eq!(hear(&mut client), joined);
-    assert_eq!(hear(&mut client), r#"["1",null,"room:a","welcome",{}]"#);
+    join(&mut client, "1", "room:a");
     say(&mut client, r#"["1","3","room:a","echo",{"n":[1,"é"]}]"#);
     assert_eq!(
         hear(&mut client),
-        r#"["1","3","room:a","phx_reply",{"status":"ok","response":{"n":[1,"é"]}}]"#
+        ok("1", "3", "room:a", r#"{"n":[1,"é"]}"#)
     );
+    say(&mut client, r#"["1","4","room:a","bad",{}]"#);
+    assert_eq!(hear(&mut client), error("\"1\"", "4", "room:a", "no good"));
+    say(&mut client, r#"["5","5","room:reply","phx_join",{}]"#);
+    assert_eq!(hear(&mut client), ok("5", "5", "room:reply", "true"));
     // Pages are served beside the socket, by the same value.
-    assert_eq!(server.ask("/").body, b"a page\n");
+    assert_eq!(page(&server, "/"), "a page");
+    drop(client);
+    assert_eq!(counter(&server.finish(), "trapped"), 0);
+}
+
+#[test]
+fn leaving_and_joining_again_follow_phoenix() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    let bye = |id: &str| format!(r#"["{id}",null,"room:a","bye",{{}}]"#);
+    let close = |id: &str| format!(r#"["{id}","{id}","room:a","phx_close",{{}}]"#);
+    say(&mut client, r#"["1","1","room:a","echo",{}]"#);
+    assert_eq!(
+        hear(&mut client),
+        error("null", "1", "room:a", "unmatched topic")
+    );
+    say(&mut client, r#"["1","2","other","phx_join",{}]"#);
+    assert_eq!(
+        hear(&mut client),
+        error("null", "2", "other", "unmatched topic")
+    );
+    say(&mut client, r#"["1","3","room:a","phx_leave",{}]"#);
+    assert_eq!(hear(&mut client), ok("1", "3", "room:a", "{}"));
+    join(&mut client, "4", "room:a");
+    // The second join ends the first, whose last broadcast it does not hear.
+    say(&mut client, r#"["5","5","room:a","phx_join",{}]"#);
+    assert_eq!(hear(&mut client), bye("4"));
+    assert_eq!(hear(&mut client), close("4"));
+    assert_eq!(hear(&mut client), ok("5", "5", "room:a", "{}"));
+    assert_eq!(hear(&mut client), r#"["5",null,"room:a","welcome",{}]"#);
+    say(&mut client, r#"["5","6","room:a","publish","room:a"]"#);
+    assert_eq!(hear(&mut client), r#"["5",null,"room:a","message","news"]"#);
+    // What the client sent for the first join is ignored.
+    say(&mut client, r#"["4","6","room:a","echo",1]"#);
+    say(&mut client, r#"["4","7","room:a","phx_leave",{}]"#);
+    beat(&mut client, "8");
+    say(&mut client, r#"[null,"9","room:a","echo",2]"#);
+    assert_eq!(hear(&mut client), ok("5", "9", "room:a", "2"));
+    say(&mut client, r#"["5","10","room:a","phx_leave",{}]"#);
+    assert_eq!(hear(&mut client), bye("5"));
+    assert_eq!(hear(&mut client), ok("5", "10", "room:a", "{}"));
+    assert_eq!(hear(&mut client), close("5"));
+    beat(&mut client, "11");
+    drop(client);
+    server.finish();
+}
+
+#[test]
+fn a_channel_that_ends_is_announced_while_its_client_is_silent() {
+    let server = start(&[OPEN]);
+    let mut other = connect(&server);
+    join(&mut other, "1", "room:a");
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    join(&mut client, "2", "room:b");
+    let left = r#"[null,null,"room:a","left",null]"#;
+    say(&mut client, r#"["1","3","room:a","phx_leave",{}]"#);
+    assert_eq!(hear(&mut other), left);
+    // The same when a rejoin is refused.
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    say(&mut client, r#"["2","2","room:a","phx_join","refuse"]"#);
+    assert_eq!(hear(&mut other), left);
+    for _ in 0..2 {
+        hear(&mut client);
+    }
+    assert_eq!(hear(&mut client), error("\"2\"", "2", "room:a", "not you"));
+    drop((client, other));
+    server.finish();
+}
+
+/// Clients on each topic, with broadcasts, messages and departures.
+fn talk(server: &Server) {
+    let mut others: Vec<_> = (0..6).map(|_| connect(server)).collect();
+    let mut client = connect(server);
+    join(&mut client, "1", "room:a");
+    for other in &mut others {
+        join(other, "9", "room:a");
+    }
+    let shout = |n: i64| format!(r#"[null,null,"room:a","shout",{n}]"#);
+    say(&mut client, r#"["1","2","room:a","shout",1]"#);
+    say(&mut client, r#"["1","3","room:a","others",2]"#);
+    say(&mut client, r#"["1","4","room:a","shout",3]"#);
+    assert_eq!(hear(&mut client), shout(1));
+    assert_eq!(hear(&mut client), shout(3));
+    for other in &mut others {
+        for n in 1..=3 {
+            assert_eq!(hear(other), shout(n));
+        }
+    }
+    // A message for the channels, which each passes on to its client.
+    say(&mut client, r#"["1","5","room:a","publish","room:a"]"#);
+    assert_eq!(hear(&mut client), r#"["1",null,"room:a","message","news"]"#);
+    for other in &mut others {
+        assert_eq!(hear(other), r#"["9",null,"room:a","message","news"]"#);
+    }
+    // Another topic, for as long as the channel asks.
+    let news = r#"["9",null,"room:a","message","news"]"#;
+    let last = &mut others[5];
+    say(last, r#"["9","10","room:a","follow","elsewhere"]"#);
+    assert_eq!(hear(last), ok("9", "10", "room:a", "{}"));
+    say(last, r#"["9","11","room:a","publish","elsewhere"]"#);
+    assert_eq!(hear(last), news);
+    say(last, r#"["9","12","room:a","forget","elsewhere"]"#);
+    assert_eq!(hear(last), ok("9", "12", "room:a", "{}"));
+    say(last, r#"["9","13","room:a","publish","elsewhere"]"#);
+    say(last, r#"["9","14","room:a","publish","room:a"]"#);
+    assert_eq!(hear(last), news);
+    beat(last, "15");
+    // A lost client leaves, and can come back.
+    drop(others);
+    assert_eq!(hear(&mut client), r#"["1",null,"room:a","message","news"]"#);
+    for _ in 0..6 {
+        assert_eq!(hear(&mut client), r#"[null,null,"room:a","left",null]"#);
+    }
+    let mut again = connect(server);
+    join(&mut again, "1", "room:a");
+    say(&mut client, r#"["1","20","room:a","others",4]"#);
+    assert_eq!(hear(&mut again), shout(4));
+}
+
+#[test]
+fn channels_talk_through_topics() {
+    let server = start(&[OPEN]);
+    talk(&server);
+    server.finish();
+}
+
+#[test]
+fn channels_talk_across_workers_and_shards() {
+    let source = program(&[OPEN, "settings.shards = 3"])
+        .replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let server = Server::start_program(&source);
+    talk(&server);
     let summary = server.finish();
-    assert!(summary.contains("trapped 0"), "{summary}");
+    assert!(summary.contains("drained True"), "{summary}");
+}
+
+#[test]
+fn a_refused_join_leaves_nothing_behind() {
+    let server = start(&[OPEN]);
+    let mut witness = connect(&server);
+    join(&mut witness, "1", "room:a");
+    let mut client = connect(&server);
+    for (topic, reason) in [("room:refused", "not you"), ("room:broken", "join crashed")] {
+        say(
+            &mut client,
+            &format!(r#"["1","1","{topic}","phx_join",{{}}]"#),
+        );
+        assert_eq!(hear(&mut client), error("\"1\"", "1", topic, reason));
+        say(&mut client, &format!(r#"["1","2","{topic}","echo",1]"#));
+        assert_eq!(
+            hear(&mut client),
+            error("null", "2", topic, "unmatched topic")
+        );
+        // The client is not subscribed, and the first thing the witness hears
+        // is its own message.
+        say(&mut witness, r#"["1","2","room:a","publish","room:a"]"#);
+        assert_eq!(
+            hear(&mut witness),
+            r#"["1",null,"room:a","message","news"]"#
+        );
+        beat(&mut client, "3");
+    }
+    drop((client, witness));
+    server.finish();
+}
+
+#[test]
+fn a_failed_channel_ends_alone_and_a_trap_ends_its_socket() {
+    let server = start(&[OPEN]);
+    let mut other = connect(&server);
+    join(&mut other, "1", "room:a");
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    join(&mut client, "2", "room:b");
+    say(&mut client, r#"["1","3","room:a","fail",{}]"#);
+    assert_eq!(hear(&mut client), r#"["1",null,"room:a","last words",{}]"#);
+    let failed = r#"["1","1","room:a","phx_error",{"reason":"channel_crash"}]"#;
+    assert_eq!(hear(&mut client), failed);
+    say(&mut client, r#"["2","4","room:b","echo",1]"#);
+    assert_eq!(hear(&mut client), ok("2", "4", "room:b", "1"));
+    join(&mut client, "5", "room:a");
+    say(&mut client, r#"["2","6","room:b","trap",{}]"#);
+    closed(&mut client);
+    say(&mut other, r#"["1","7","room:a","echo",1]"#);
+    assert_eq!(hear(&mut other), ok("1", "7", "room:a", "1"));
+    let mut back = connect(&server);
+    join(&mut back, "1", "room:a");
+    drop((client, other, back));
+    assert_eq!(counter(&server.finish(), "trapped"), 1);
 }
 
 #[test]
 fn another_site_cannot_open_the_socket() {
-    let server = start(&[]);
+    let source = program(&[OPEN]).replace(NO_SESSIONS, SESSIONS);
+    let server = Server::start_program(&source);
+    let known = auth(&page(&server, "/token")) + &cookie(&server, "");
     for origin in ["", "Origin: http://evil.example\r\n", "Origin: null\r\n"] {
-        assert_eq!(handshake(&server, SOCKET, origin).1.status, 403, "{origin}");
+        let extra = format!("{origin}{known}");
+        assert_eq!(handshake(&server, SOCKET, &extra).1.status, 403, "{origin}");
     }
+    for query in ["", "?vsn=1.0.0"] {
+        let path = format!("/socket/websocket{query}");
+        assert_eq!(handshake(&server, &path, ORIGIN).1.status, 403, "{query}");
+    }
+    server.finish();
+}
+
+const NO_SESSIONS: &str = "const with_sessions: bool = False";
+const SESSIONS: &str = "const with_sessions: bool = True";
+
+/// The session cookie as a browser sends it back.
+fn cookie(server: &Server, kind: &str) -> String {
+    let line = page(server, &format!("/session{kind}"));
+    format!("Cookie: {}\r\n", line.split(';').next().unwrap())
+}
+
+#[test]
+fn tokens_and_sessions_give_a_socket_its_identity() {
+    let source = program(&[OPEN]).replace(NO_SESSIONS, SESSIONS);
+    let server = Server::start_program(&source);
+    let token = |kind: &str| auth(&page(&server, &format!("/token{kind}")));
+    let cookie = |kind: &str| cookie(&server, kind);
+    let plain = format!("{SOCKET}&token={}", page(&server, "/token"));
+    let ann = Ok("\"ann\"");
+    let cases = [
+        (SOCKET, String::new(), Ok("null")),
+        (SOCKET, token(""), ann),
+        (&plain, String::new(), ann),
+        (SOCKET, token("/expired"), Ok("null")),
+        (SOCKET, token("/other"), Err(403)),
+        (SOCKET, auth(&(page(&server, "/token") + "x")), Err(403)),
+        (SOCKET, auth("nonsense"), Err(403)),
+        (SOCKET, token("").replace("phx.", "phx.*"), Err(400)),
+        (SOCKET, cookie(""), ann),
+        (SOCKET, cookie("/expired"), Ok("null")),
+        (SOCKET, cookie("").replace("\r\n", "x\r\n"), Ok("null")),
+        (SOCKET, cookie("") + &token(""), ann),
+        (SOCKET, cookie("") + &token("/bob"), Err(403)),
+        (SOCKET, cookie("/expired") + &token("/bob"), Ok("\"bob\"")),
+        (SOCKET, cookie("") + &token("/expired"), ann),
+        (SOCKET, cookie("") + &token("/other"), Err(403)),
+    ];
+    for (path, extra, expected) in cases {
+        match expected {
+            Err(status) => {
+                let reply = handshake(&server, path, &format!("{ORIGIN}{extra}")).1;
+                assert_eq!(reply.status, status, "{path} {extra}");
+            }
+            Ok(identity) => {
+                let mut client = connect_with(&server, path, &extra);
+                join(&mut client, "1", "room:a");
+                say(&mut client, r#"["1","2","room:a","who",{}]"#);
+                let reply = ok("1", "2", "room:a", identity);
+                assert_eq!(hear(&mut client), reply, "{path} {extra}");
+                // The others would hear it leave.
+                say(&mut client, r#"["1","3","room:a","phx_leave",{}]"#);
+                for _ in 0..3 {
+                    hear(&mut client);
+                }
+            }
+        }
+    }
+    server.finish();
+}
+
+#[test]
+fn a_topic_needs_an_identity_unless_it_was_opened() {
+    let server = start(&["settings.allow_anonymous(\"room:open\").unwrap()"]);
+    for extra in [String::new(), auth(&page(&server, "/token/expired"))] {
+        let mut client = connect_with(&server, SOCKET, &extra);
+        for topic in ["room:a", "room:", "nonsense"] {
+            say(
+                &mut client,
+                &format!(r#"["1","1","{topic}","phx_join",{{}}]"#),
+            );
+            assert_eq!(
+                hear(&mut client),
+                error("\"1\"", "1", topic, "unauthorized")
+            );
+        }
+        join(&mut client, "2", "room:open:1");
+    }
+    let known = auth(&page(&server, "/token"));
+    join(&mut connect_with(&server, SOCKET, &known), "1", "room:a");
+    server.finish();
+}
+
+#[test]
+fn a_socket_without_a_topic_is_closed() {
+    let server = start(&[OPEN, "settings.idle = std.time.milliseconds(300u32)"]);
+    let mut joined = connect(&server);
+    join(&mut joined, "1", "room:a");
+    let mut left = connect(&server);
+    join(&mut left, "1", "room:a");
+    say(&mut left, r#"["1","2","room:a","phx_leave",{}]"#);
+    for _ in 0..3 {
+        hear(&mut left);
+    }
+    assert_eq!(hear_close(&mut left), 4000);
+    // Neither heartbeats nor refused joins keep a socket.
+    for frame in [
+        r#"[null,"1","phoenix","heartbeat",{}]"#,
+        r#"["1","1","room:refused","phx_join",{}]"#,
+        r#"["1","1","nonsense","phx_join",{}]"#,
+    ] {
+        assert_eq!(until_closed(&mut connect(&server), frame), 4000, "{frame}");
+    }
+    // This one is older than all of them.
+    assert_eq!(hear(&mut joined), r#"[null,null,"room:a","left",null]"#);
+    say(&mut joined, r#"["1","3","room:a","echo",1]"#);
+    assert_eq!(hear(&mut joined), ok("1", "3", "room:a", "1"));
+    drop(joined);
+    server.finish();
+}
+
+#[test]
+fn refused_joins_do_not_use_up_the_timers_of_others() {
+    let server = start(&[
+        OPEN,
+        "settings.server.capacity = 4",
+        "settings.max_events = 100000",
+    ]);
+    let mut client = connect(&server);
+    for _ in 0..2000 {
+        say(&mut client, r#"["1","1","room:refused","phx_join",{}]"#);
+        assert_eq!(
+            hear(&mut client),
+            error("\"1\"", "1", "room:refused", "not you")
+        );
+    }
+    let mut other = connect(&server);
+    join(&mut other, "1", "room:a");
+    join(&mut client, "2", "room:a");
+    drop((client, other));
+    server.finish();
+}
+
+#[test]
+fn a_client_cannot_exceed_its_limits() {
+    let server = start(&[
+        OPEN,
+        "settings.max_topics = 2",
+        "settings.max_events = 6",
+        "settings.interval = std.time.seconds(600u32)",
+        "settings.max_message = 1000",
+    ]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    join(&mut client, "2", "room:b");
+    say(&mut client, r#"["3","3","room:c","phx_join",{}]"#);
+    let refused = error("\"3\"", "3", "room:c", "too many channels joined");
+    assert_eq!(hear(&mut client), refused);
+    for id in ["4", "5", "6"] {
+        beat(&mut client, id);
+    }
+    say(&mut client, r#"[null,"7","phoenix","heartbeat",{}]"#);
+    assert_eq!(hear_close(&mut client), 1008);
+
+    let mut client = connect(&server);
+    let long = "x".repeat(1000);
+    say(
+        &mut client,
+        &format!(r#"[null,"7","phoenix","heartbeat","{long}"]"#),
+    );
+    assert_eq!(hear_close(&mut client), 1009);
+    for malformed in ["{}", "[]", "nonsense", r#"["1",null,"room:a",7,{}]"#] {
+        let mut client = connect(&server);
+        say(&mut client, malformed);
+        assert_eq!(hear_close(&mut client), 1008, "{malformed}");
+    }
+    server.finish();
+}
+
+/// Reads bursts of 9000 until each of `rooms` is done, and one echo reply.
+fn hear_bursts(client: &mut Client, rooms: usize) {
+    let (mut bursts, mut done, mut replies) = ([0, 0], 0, 0);
+    while done < rooms || replies < 1 {
+        let frame = hear(client);
+        if frame.contains("phx_reply") {
+            replies += 1;
+        } else if frame.contains("burst done") {
+            done += 1;
+        } else {
+            assert!(frame.contains(r#""burst","xxx"#), "{frame}");
+            bursts[usize::from(frame.contains("room:b"))] += 1;
+        }
+    }
+    assert_eq!(bursts[..rooms], [9000, 9000][..rooms]);
+}
+
+#[test]
+fn a_channel_continues_when_its_client_has_read() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    join(&mut client, "2", "room:b");
+    // Both send far more than the output queue holds; the reply waits in line.
+    say(&mut client, r#"["1","3","room:a","burst",9000]"#);
+    say(&mut client, r#"["2","4","room:b","burst",9000]"#);
+    say(&mut client, r#"["2","5","room:b","echo",1]"#);
+    hear_bursts(&mut client, 2);
+    beat(&mut client, "6");
+    // The same from within a join.
+    let mut client = connect(&server);
+    say(&mut client, r#"["1","1","room:eager","phx_join",{}]"#);
+    assert_eq!(hear(&mut client), ok("1", "1", "room:eager", "{}"));
+    assert_eq!(hear(&mut client), r#"["1",null,"room:eager","welcome",{}]"#);
+    say(&mut client, r#"["1","2","room:eager","echo",1]"#);
+    hear_bursts(&mut client, 1);
+    drop(client);
+    server.finish();
+}
+
+/// Broadcasts far more than an idle client's buffers hold, and returns that
+/// client's first frame after the broadcasts it still received.
+fn overwhelm(server: &Server, topic: &str) -> (Client, Client, String) {
+    const COUNT: usize = 400;
+    let mut slow = connect(server);
+    join(&mut slow, "1", topic);
+    let mut healthy = connect(server);
+    join(&mut healthy, "1", topic);
+    let text = "x".repeat(60000);
+    for n in 0..COUNT {
+        say(
+            &mut healthy,
+            &format!(r#"["1","2","{topic}","shout","{n}-{text}"]"#),
+        );
+        let start = format!(r#"[null,null,"{topic}","shout","{n}-"#);
+        assert!(hear(&mut healthy).starts_with(&start));
+    }
+    for n in 0..COUNT {
+        let frame = hear(&mut slow);
+        if !frame.contains("shout") {
+            return (slow, healthy, frame);
+        }
+        // In order, without a gap.
+        assert!(frame.starts_with(&format!(r#"[null,null,"{topic}","shout","{n}-"#)));
+    }
+    panic!("the client was never slow");
+}
+
+#[test]
+fn a_slow_client_loses_its_channel_once_and_no_one_waits_for_it() {
+    let server = start(&[OPEN, "settings.max_events = 100000"]);
+    let (mut slow, mut healthy, frame) = overwhelm(&server, "room:a");
+    let failed = r#"["1","1","room:a","phx_error",{"reason":"channel_crash"}]"#;
+    assert_eq!(frame, failed);
+    // Nothing more until it joins again.
+    beat(&mut slow, "3");
+    join(&mut slow, "4", "room:a");
+    say(&mut healthy, r#"["1","5","room:a","others",1]"#);
+    assert_eq!(hear(&mut slow), r#"[null,null,"room:a","shout",1]"#);
+    drop((slow, healthy));
+    server.finish();
+}
+
+#[test]
+fn a_channel_can_ask_to_be_told_of_losses() {
+    let server = start(&[OPEN, "settings.max_events = 100000"]);
+    let (mut slow, mut healthy, frame) = overwhelm(&server, "room:tolerant");
+    assert_eq!(frame, r#"["1",null,"room:tolerant","missed",{}]"#);
+    say(&mut healthy, r#"["1","5","room:tolerant","others",1]"#);
+    assert_eq!(hear(&mut slow), r#"[null,null,"room:tolerant","shout",1]"#);
+    drop((slow, healthy));
+    server.finish();
+}
+
+#[test]
+fn stopping_closes_every_socket() {
+    let server = start(&[OPEN]);
+    let clients: Vec<_> = (0..4)
+        .map(|_| {
+            let mut client = connect(&server);
+            join(&mut client, "1", "room:a");
+            // Reads on while the server stops.
+            std::thread::spawn(move || {
+                loop {
+                    let (_, opcode, _, payload) = read_frame(&mut client);
+                    if opcode == CLOSE {
+                        let _ = client.get_mut().write_all(&masked(CLOSE, &payload[..2]));
+                        return close_code(&payload);
+                    }
+                }
+            })
+        })
+        .collect();
+    server.finish();
+    for client in clients {
+        assert_eq!(client.join().unwrap(), 1001);
+    }
+}
+
+/// Asks the tally until it answers, since what is sent while it restarts can
+/// be lost. Returns its total.
+fn ask_until_answered(client: &mut Client) -> String {
+    for _ in 0..500 {
+        say(client, r#"["1","2","room:a","add",0]"#);
+        say(client, r#"[null,"3","phoenix","heartbeat",{}]"#);
+        let mut total = None;
+        loop {
+            let frame = hear(client);
+            if frame.contains("total") {
+                total = Some(frame);
+            } else if frame.contains("phoenix") {
+                break;
+            }
+        }
+        if let Some(total) = total {
+            return total;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the service never answered");
+}
+
+fn use_services(server: &Server) {
+    let mut client = connect(server);
+    let mut other = connect(server);
+    for client in [&mut client, &mut other] {
+        say(client, r#"["1","1","room:a","phx_join",{}]"#);
+        assert_eq!(hear(client), ok("1", "1", "room:a", "{}"));
+    }
+    let total = |n: i64| format!(r#"["1",null,"room:a","total",{n}]"#);
+    // Only the channel that asked hears the answer.
+    say(&mut client, r#"["1","2","room:a","add",5]"#);
+    assert_eq!(hear(&mut client), total(5));
+    say(&mut client, r#"["1","3","room:a","mirror",7]"#);
+    assert_eq!(hear(&mut client), total(7));
+    beat(&mut other, "2");
+    say(&mut other, r#"["1","3","room:a","publish",2]"#);
+    say(&mut other, r#"["1","4","room:a","nobody",2]"#);
+    let (mut counted, mut refused) = (false, false);
+    while !(counted && refused) {
+        match hear(&mut other) {
+            frame if frame == r#"[null,null,"room:a","counted",7]"# => counted = true,
+            frame => {
+                assert_eq!(frame, error("\"1\"", "4", "room:a", "unknown service"));
+                refused = true;
+            }
+        }
+    }
+    assert_eq!(hear(&mut client), r#"[null,null,"room:a","counted",7]"#);
+    say(&mut client, r#"["1","5","room:a","tick",3]"#);
+    for client in [&mut client, &mut other] {
+        assert_eq!(hear(client), r#"[null,null,"room:a","tick",3]"#);
+    }
+    // A failed service starts afresh, and subscribes again.
+    for ending in ["fail", "trap"] {
+        say(&mut client, &format!(r#"["1","6","room:a","{ending}",0]"#));
+        assert_eq!(ask_until_answered(&mut client), total(0));
+        say(&mut other, r#"["1","7","room:a","publish",4]"#);
+        let counted = r#"[null,null,"room:a","counted",4]"#;
+        assert_eq!(hear(&mut other), counted);
+        // Answers to the questions repeated above may come first.
+        loop {
+            let frame = hear(&mut client);
+            if frame != total(0) {
+                assert_eq!(frame, counted);
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn channels_use_the_services_of_the_application() {
+    let server = Server::start_program(SERVICES);
+    use_services(&server);
+    server.finish();
+}
+
+#[test]
+fn services_work_across_workers() {
+    let source = SERVICES.replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let server = Server::start_program(&source);
+    use_services(&server);
     server.finish();
 }

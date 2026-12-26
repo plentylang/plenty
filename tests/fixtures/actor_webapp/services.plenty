@@ -1,0 +1,134 @@
+# An application with two services of its own: a tally that every connection
+# shares, and one that answers with the number it was sent.
+import std.actor.webapp
+import std.actor.webapp.reply
+import std.actor.webapp.token
+import std.bytes
+import std.net
+import std.time
+from std.actor import heap_bytes_used, heaps_live
+from std.actor.http.server import ServerError
+from std.actor.webapp import Bus, BusEvent, Event, Join, Socket, SocketError
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.site import Request
+from std.actor.webapp.wire import Payload
+from std.json import Json
+from std.sync import CancellationToken
+from std.thread import spawn
+
+const workers: i64 = 0
+
+pub enum Talk:
+    Add(i64)
+    Total(i64)
+    # Broadcast after a delay.
+    Tick(i64)
+    Fail
+    Trap
+
+type Failed = SocketError | AllocError | OverflowError[i64]
+
+pub class Tally:
+    pub is_mirror: bool
+    pub total: i64
+
+    pub def started(self: &mut Tally, bus: &mut Bus[Talk]) -> Result[(), Failed]:
+        if not self.is_mirror:
+            bus.subscribe("counts")?
+        Ok(())
+
+    pub def receive(self: &mut Tally, event: BusEvent[Talk], bus: &mut Bus[Talk]) -> Result[(), Failed]:
+        match event:
+            case BusEvent.Message(Talk.Add(n)):
+                self.total = n if self.is_mirror else self.total + n
+                match bus.sender():
+                    case Some(channel):
+                        bus.send(channel, Talk.Total(self.total))?
+                    case Nothing:
+                        bus.broadcast("room:a", "counted", &Json.Int(self.total))?
+            case BusEvent.Message(Talk.Tick(n)):
+                bus.after(&std.time.milliseconds(10u32), n)?
+            case BusEvent.Message(Talk.Fail):
+                return Err(AllocError.OutOfMemory)
+            case BusEvent.Message(Talk.Trap):
+                missing: Option[i64] = Nothing
+                drop(missing.unwrap())
+            case BusEvent.Timer(n):
+                bus.broadcast("room:a", "tick", &Json.Int(n))?
+            case _:
+                pass
+        Ok(())
+
+pub class Room:
+    pub joined: bool
+
+    pub def join(self: &mut Room, payload: &Payload, socket: &mut Socket[Talk]) -> Result[Join, Failed]:
+        self.joined = True
+        Ok(Join.Accept)
+
+    pub def receive(self: &mut Room, event: Event[Talk], socket: &mut Socket[Talk]) -> Result[(), Failed]:
+        match event:
+            case Event.Incoming(name, Payload.Json(Json.Int(n))):
+                match name:
+                    case "add":
+                        socket.send("tally", Talk.Add(n))?
+                    case "mirror":
+                        socket.send("mirror", Talk.Add(n))?
+                    case "publish":
+                        socket.publish("counts", Talk.Add(n))?
+                    case "tick":
+                        socket.send("tally", Talk.Tick(n))?
+                    case "fail":
+                        socket.send("tally", Talk.Fail)?
+                    case "trap":
+                        socket.send("tally", Talk.Trap)?
+                    case _:
+                        match socket.send("no such service", Talk.Fail):
+                            case Err(SocketError.UnknownService):
+                                socket.reply_error("unknown service")?
+                            case _ as sent:
+                                sent?
+            case Event.Message(Talk.Total(n)):
+                socket.push("total", &Json.Int(n))?
+            case _:
+                pass
+        Ok(())
+
+pub class Chat:
+    pub visits: i64
+
+    pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, ServerError]:
+        std.actor.webapp.reply.text(200, "a page")
+
+    pub def channel(self: &mut Chat, topic: str) -> Result[Option[Room], AllocError]:
+        Ok(Some(Room(False)))
+
+    pub def service(self, name: str) -> Result[Tally, AllocError]:
+        Ok(Tally(name == "mirror", 0))
+
+    pub def duplicate(self) -> Result[Chat, AllocError]:
+        Ok(Chat(0))
+
+def cancel_from_stdin(stop: CancellationToken) -> ():
+    mut byte = std.bytes.with_capacity(1).unwrap()
+    byte.resize(1, 0u8).unwrap()
+    drop(byte.read_stdin(0, 1))
+    stop.cancel()
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
+    mut settings = std.actor.webapp.config(keys, "socket").unwrap()
+    settings.allow_anonymous("").unwrap()
+    settings.add_service("tally").unwrap()
+    settings.add_service("mirror").unwrap()
+    settings.shards = 2
+    stop = CancellationToken().unwrap()
+    with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
+        if workers == 0:
+            drop(std.actor.webapp.serve_with_services(listener, Nothing, Chat(0), settings, &stop, Nothing).unwrap())
+        else:
+            drop(std.actor.webapp.serve_with_services_parallel(listener, Nothing, Chat(0), settings, &stop, workers, Nothing).unwrap())
+        print("heaps", heaps_live()).unwrap()
+        print("heap_bytes", heap_bytes_used()).unwrap()

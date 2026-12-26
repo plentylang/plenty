@@ -2,6 +2,7 @@
 # their settings in place of SETTINGS.
 import std.actor.webapp
 import std.actor.webapp.reply
+import std.actor.webapp.session
 import std.actor.webapp.token
 import std.bytes
 import std.json
@@ -11,42 +12,171 @@ from std.actor import heap_bytes_used, heaps_live
 from std.actor.http.server import ServerError
 from std.actor.webapp import Event, Join, Socket, SocketError
 from std.actor.webapp.reply import Reply
+from std.actor.webapp.session import Sessions
 from std.actor.webapp.site import Request
+from std.actor.webapp.token import Keys
 from std.actor.webapp.wire import Payload
 from std.json import Json
 from std.sync import CancellationToken
 from std.thread import spawn
 
 const workers: i64 = 0
+const with_sessions: bool = False
 
-type Failed = SocketError | AllocError
+const secret: bytes = b"0123456789abcdef0123456789abcdef"
+
+type Failed = SocketError | AllocError | std.bytes.BytesError
+
+def text(value: &Json) -> str:
+    match value:
+        case Json.Text(found):
+            *found
+        case _:
+            ""
+
+def number(value: &Json) -> i64:
+    match value:
+        case Json.Int(found):
+            *found
+        case _:
+            0
 
 pub class Room:
-    pub said: i64
+    # Pushes of "burst" that did not fit yet, and the size of each.
+    pub left: i64
+    pub size: i64
+
+    def pump(self: &mut Room, socket: &mut Socket[list[u8]]) -> Result[(), Failed]:
+        mut data = std.bytes.from_bytes(b"\"")?
+        data.resize(self.size, 120u8)?
+        data.extend(b"\"")?
+        while self.left > 0:
+            match socket.push_encoded("burst", &data):
+                case Err(SocketError.Full):
+                    return Ok(())
+                case _ as sent:
+                    sent?
+            unchecked:
+                self.left -= 1
+        socket.push_encoded("burst done", b"{}")?
+        Ok(())
 
     pub def join(self: &mut Room, payload: &Payload, socket: &mut Socket[list[u8]]) -> Result[Join, Failed]:
+        topic = socket.topic()?
         socket.push_encoded("welcome", b"{}")?
+        if topic == "room:refused" or topic == "room:broken":
+            # None of this may be seen by anyone.
+            socket.subscribe("room:a")?
+            socket.publish("room:a", list(b"from a refused join")?)?
+            socket.broadcast_encoded("refused", b"{}")?
+            if topic == "room:broken":
+                return Err(AllocError.OutOfMemory)
+            return Ok(Join.Refuse("not you"))
+        if Payload.Json(Json.Text(asked)) = payload:
+            if *asked == "refuse":
+                return Ok(Join.Refuse("not you"))
+        if topic == "room:eager":
+            self.left = 9000
+            self.pump(socket)?
+        if topic == "room:tolerant":
+            socket.handle_missed()
+        if topic == "room:reply":
+            return Ok(Join.Reply(Json.Bool(True)))
         Ok(Join.Accept)
 
     pub def receive(self: &mut Room, event: Event[list[u8]], socket: &mut Socket[list[u8]]) -> Result[(), Failed]:
         match event:
-            case Event.Incoming("echo", Payload.Json(value)):
-                socket.reply(&value)?
-            case _:
-                pass
+            case Event.Incoming(name, Payload.Json(value)):
+                match name:
+                    case "echo":
+                        socket.reply(&value)?
+                    case "who":
+                        named = match socket.identity():
+                            case Some(identity):
+                                Json.Text(identity.to_text()?)
+                            case Nothing:
+                                Json.Null
+                        socket.reply(&named)?
+                    case "bad":
+                        socket.reply_error("no good")?
+                    case "shout":
+                        socket.broadcast("shout", &value)?
+                    case "others":
+                        socket.broadcast_others("shout", &value)?
+                    case "publish":
+                        # To the topic named by the payload.
+                        socket.publish(&text(&value), list(b"news")?)?
+                    case "follow":
+                        socket.subscribe(&text(&value))?
+                        socket.reply_encoded(b"{}")?
+                    case "forget":
+                        socket.unsubscribe(&text(&value))?
+                        socket.reply_encoded(b"{}")?
+                    case "burst":
+                        self.left = number(&value)
+                        self.pump(socket)?
+                    case "flood":
+                        for _ in range(number(&value)):
+                            if socket.has_room():
+                                socket.broadcast_encoded("flood", b"{}")?
+                    case "fail":
+                        socket.push_encoded("last words", b"{}")?
+                        return Err(AllocError.OutOfMemory)
+                    case "trap":
+                        missing: Option[i64] = Nothing
+                        drop(missing.unwrap())
+                    case _:
+                        pass
+            case Event.Incoming(_, Payload.Binary(data)):
+                socket.reply_binary(&data)?
+            case Event.Message(message):
+                socket.push("message", &Json.Text(std.bytes.to_text(&message)?))?
+            case Event.Writable:
+                if self.left > 0:
+                    self.pump(socket)?
+            case Event.Missed:
+                socket.push_encoded("missed", b"{}")?
+            case Event.Closing:
+                socket.push_encoded("bye", b"{}")?
+                socket.broadcast_others("left", &Json.Null)?
         Ok(())
 
-pub class Chat:
-    pub visits: i64
+type PageFailed = ServerError | std.actor.webapp.token.TokenError | std.actor.webapp.session.SessionError
 
-    pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, ServerError]:
-        std.actor.webapp.reply.text(200, "a page\n")
+pub class Chat:
+    pub keys: Keys
+
+    # Hands out what a page would hold.
+    pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, PageFailed]:
+        now = std.time.wall_now()
+        hour = std.time.seconds(3600u32)
+        body = match request.target.path:
+            case "/token":
+                self.keys.sign("socket", b"ann", &now, &hour)?
+            case "/token/bob":
+                self.keys.sign("socket", b"bob", &now, &hour)?
+            case "/token/expired":
+                self.keys.sign("socket", b"ann", &std.time.Timestamp(1000, 0u32), &hour)?
+            case "/token/other":
+                self.keys.sign("elsewhere", b"ann", &now, &hour)?
+            case "/session":
+                visitors(self.keys.copy()?)?.start(b"ann", &now)?
+            case "/session/expired":
+                visitors(self.keys.copy()?)?.start(b"ann", &std.time.Timestamp(1000, 0u32))?
+            case _:
+                "a page"
+        Ok(std.actor.webapp.reply.text(200, &body)?)
 
     pub def channel(self: &mut Chat, topic: str) -> Result[Option[Room], AllocError]:
-        Ok(Some(Room(0)) if topic.startswith("room:") else Nothing)
+        Ok(Some(Room(0, 1000)) if topic.startswith("room:") else Nothing)
 
     pub def duplicate(self) -> Result[Chat, AllocError]:
-        Ok(Chat(0))
+        Ok(Chat(self.keys.copy().map_error(def(_: std.actor.webapp.token.TokenError) -> AllocError: AllocError.OutOfMemory)?))
+
+def visitors(keys: Keys) -> Result[Sessions, std.actor.webapp.session.SessionError]:
+    mut made = std.actor.webapp.session.sessions(keys, "chat")?
+    made.allow_plain_http()
+    Ok(made)
 
 def cancel_from_stdin(stop: CancellationToken) -> ():
     mut byte = std.bytes.with_capacity(1).unwrap()
@@ -57,17 +187,19 @@ def cancel_from_stdin(stop: CancellationToken) -> ():
 def main() -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
     print(listener.local_address().unwrap().port).unwrap()
-    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
-    mut settings = std.actor.webapp.config(keys, "socket").unwrap()
+    keys = std.actor.webapp.token.keys(secret).unwrap()
+    mut settings = std.actor.webapp.config(keys.copy().unwrap(), "socket").unwrap()
     # SETTINGS
+    if with_sessions:
+        settings.sessions = Some(visitors(keys.copy().unwrap()).unwrap())
     stop = CancellationToken().unwrap()
     with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
         if workers == 0:
-            report = std.actor.webapp.serve(listener, Nothing, Chat(0), settings, &stop, Nothing).unwrap()
+            report = std.actor.webapp.serve(listener, Nothing, Chat(keys), settings, &stop, Nothing).unwrap()
             print("requests", report.requests).unwrap()
             print("trapped", report.actors.trapped).unwrap()
         else:
-            report = std.actor.webapp.serve_parallel(listener, Nothing, Chat(0), settings, &stop, workers, Nothing).unwrap()
+            report = std.actor.webapp.serve_parallel(listener, Nothing, Chat(keys), settings, &stop, workers, Nothing).unwrap()
             print("requests", report.requests).unwrap()
             print("drained", report.drained).unwrap()
         print("heaps", heaps_live()).unwrap()
