@@ -26,7 +26,7 @@
   room.onError(() => { status.textContent = "Reconnecting"; });
   room.join()
     .receive("ok", ({ name }) => { byId("name").textContent = name; status.textContent = "Connected"; })
-    .receive("error", ({ reason }) => { room.leave(); status.textContent = `Refused: ${reason}`; });
+    .receive("error", ({ reason }) => { socket.disconnect(); status.textContent = `Refused: ${reason}`; });
 
   let told = 0;
   field.addEventListener("input", () => {

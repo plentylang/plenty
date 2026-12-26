@@ -20,7 +20,7 @@ import std.secrets
 import std.signal
 import std.time
 from std.actor.webapp import Event, Join, Socket, SocketError
-from std.actor.webapp.page import Assets, PageError, Shell
+from std.actor.webapp.page import Assets, Shell
 from std.actor.webapp.reply import Reply
 from std.actor.webapp.session import SessionError, Sessions
 from std.actor.webapp.site import Request, SiteError
@@ -55,17 +55,6 @@ const chat_page: str = """<main id="chat"><h1>Lobby</h1>
 
 def field(name: str, value: str) -> Result[Json, AllocError]:
     Ok(Json.Object([Member(name, Json.Text(value))]?))
-
-# The page layout, and the files it loads.
-def files() -> Result[(Shell, Assets), PageError]:
-    mut assets = std.actor.webapp.page.assets()?
-    assets.add("/chat.js", script)?
-    assets.add("/chat.css", style)?
-    mut shell = std.actor.webapp.page.shell("en")?
-    shell.add_client(&mut assets, "/socket")?
-    shell.add_style("/chat.css")?
-    shell.add_script("/chat.js")?
-    Ok((shell, assets))
 
 # What all connections share. Each connection's actor has its own copy.
 pub class Chat:
@@ -117,21 +106,7 @@ pub class Chat:
         Ok(Some(Room(std.bytes.empty()?)) if topic == "room:lobby" else Nothing)
 
     pub def duplicate(self) -> Result[Chat, AllocError]:
-        sessions = match self.sessions.copy():
-            case Ok(sessions):
-                sessions
-            case Err(SessionError.Allocation(cause)):
-                return Err(cause)
-            case Err(_):
-                return Err(AllocError.OutOfMemory)
-        # main has already made these files once, so only memory can fail.
-        match files():
-            case Ok((shell, assets)):
-                Ok(Chat(shell, assets, sessions))
-            case Err(PageError.Allocation(cause)):
-                Err(cause)
-            case Err(_):
-                Err(AllocError.OutOfMemory)
+        Ok(Chat(self.shell.copy()?, self.assets.copy()?, self.sessions.copy()?))
 
 # One visitor in the room.
 pub class Room:
@@ -207,7 +182,13 @@ def main() -> Result[(), StartFailure | SpawnError[()]]:
     # this out and the cookie is for HTTPS alone.
     sessions.allow_plain_http()
 
-    (shell, assets) = files()?
+    mut assets = std.actor.webapp.page.assets()?
+    assets.add("/chat.js", script)?
+    assets.add("/chat.css", style)?
+    mut shell = std.actor.webapp.page.shell("en")?
+    shell.add_client(&mut assets, "/socket")?
+    shell.add_style("/chat.css")?
+    shell.add_script("/chat.js")?
 
     # The session cookie says who opens a socket.
     mut settings = std.actor.webapp.config(keys, "socket")?

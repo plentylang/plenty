@@ -7,14 +7,22 @@ const {Browser, skipReason} = require("./browser.js")
 const {Program} = require("./program.js")
 
 const SECRET = "the browser tests' own secret, 32 bytes or more"
+// The same program on several workers, so that visitors land on different ones.
+function onFourThreads(source){
+  const changed = source.replace(/webapp\.serve\((.*), Nothing\)\?/, "webapp.serve_parallel($1, 4, Nothing)?")
+  assert.notEqual(changed, source)
+  return changed
+}
+
 const connected = "document.getElementById('status')?.textContent === 'Connected'"
 const messages = "[...document.querySelectorAll('#messages li')].map(e => e.textContent)"
 
-describe("the chat example", {skip: skipReason()}, () => {
+for(const [name, edit] of [["one thread"], ["four threads", onFourThreads]]){
+describe(`the chat example on ${name}`, {skip: skipReason()}, () => {
   let program, server, browsers, pages, expected
 
   before(async () => {
-    program = new Program("examples/actor_chat.plenty")
+    program = new Program("examples/actor_chat.plenty", edit)
     server = await program.start({PORT: "0", SECRET})
     // Cookies are per browser, so each visitor needs one.
     browsers = [await Browser.launch(), await Browser.launch()]
@@ -116,6 +124,42 @@ describe("the chat example", {skip: skipReason()}, () => {
     assert.equal(await page.run("location.pathname"), "/")
   })
 
+  test("a user's two tabs both get what either sends", async () => {
+    const first = await login(browsers[0], "Ada")
+    const second = await visit(browsers[0], "/chat")
+    await second.until(connected)
+    assert.equal(await second.run("document.getElementById('name').textContent"), "Ada")
+    await say(first, "one")
+    await second.until("document.querySelectorAll('#messages li').length === 1")
+    await say(second, "two")
+    for(const page of [first, second]){
+      await page.until("document.querySelectorAll('#messages li').length === 2")
+      assert.deepEqual(await page.run(messages), ["Ada: one", "Ada: two"])
+    }
+    // Closing one tab leaves the other in the room.
+    await second.close()
+    pages.splice(pages.indexOf(second), 1)
+    await say(first, "three")
+    await first.until("document.querySelectorAll('#messages li').length === 3")
+  })
+
+  test("a socket opened before logging out cannot be opened again", async () => {
+    const first = await login(browsers[0], "Ada")
+    const second = await visit(browsers[0], "/chat")
+    await second.until(connected)
+    await first.click("form[action='/logout'] button")
+    await first.until("location.pathname === '/' && document.readyState === 'complete'")
+    // The other tab's connection keeps the identity it was opened with.
+    await say(second, "still here")
+    await second.until("document.querySelectorAll('#messages li').length === 1")
+    expected = ["WebSocket"]
+    server.stop("SIGTERM")
+    await second.until("document.getElementById('status').textContent === 'Reconnecting'")
+    await server.exited
+    server = await program.start({PORT: String(server.port), SECRET})
+    await second.until("document.getElementById('status').textContent === 'Refused: unauthorized'", 30000)
+  })
+
   test("open pages rejoin after the server restarts", async () => {
     const ada = await login(browsers[0], "Ada")
     const bob = await login(browsers[1], "Bob")
@@ -130,3 +174,4 @@ describe("the chat example", {skip: skipReason()}, () => {
     assert.deepEqual(await ada.run(messages), ["Bob: back"])
   })
 })
+}

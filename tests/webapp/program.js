@@ -17,10 +17,19 @@ class Program {
     let source = path.join(ROOT, file)
     if(edit){
       const changed = edit(fs.readFileSync(source, "utf8"))
+      // include_bytes reads from the source's directory.
+      for(const [, name] of changed.matchAll(/include_bytes\("([^"]+)"\)/g)){
+        fs.copyFileSync(path.join(path.dirname(source), name), path.join(this.directory, name))
+      }
       source = path.join(this.directory, "server.plenty")
       fs.writeFileSync(source, changed)
     }
-    execFileSync(COMPILER, ["--compile", source, "-o", this.binary], {stdio: ["ignore", "ignore", "inherit"]})
+    try {
+      execFileSync(COMPILER, ["--compile", source, "-o", this.binary], {stdio: ["ignore", "ignore", "inherit"]})
+    } catch(error){
+      this.remove()
+      throw error
+    }
   }
 
   // Resolves once the program has printed its port, alone or in a URL.

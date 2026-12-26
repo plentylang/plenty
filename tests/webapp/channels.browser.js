@@ -38,6 +38,11 @@ describe("phoenix.js and the channel server", {skip: skipReason()}, () => {
   })
   beforeEach(async () => {
     page = await browser.page()
+    await prepare(page)
+  })
+  afterEach(() => page.close())
+
+  async function prepare(page){
     await page.open(`${server.origin}/`)
     await page.until("document.readyState === 'complete' && location.protocol === 'http:'")
     await page.run(`${PHOENIX};
@@ -55,11 +60,10 @@ describe("phoenix.js and the channel server", {skip: skipReason()}, () => {
           .receive("error", ({reason}) => { log.push(topic + " " + reason); channel.leave() })
         return channel
       }
-      window.ask = (channel, payload) => new Promise((resolve, reject) => channel.push("echo", payload)
+      window.ask = (channel, payload, event = "echo") => new Promise((resolve, reject) => channel.push(event, payload)
         .receive("ok", resolve).receive("error", reject).receive("timeout", () => reject(new Error("timeout"))));
       0`)
-  })
-  afterEach(() => page.close())
+  }
 
   const logged = entry => page.until(`log.includes(${JSON.stringify(entry)})`)
 
@@ -100,7 +104,7 @@ describe("phoenix.js and the channel server", {skip: skipReason()}, () => {
   test("authToken identifies the client", async () => {
     await page.run(`open({authToken: ${JSON.stringify(token("ada"))}}); window.room = join("room:private"); join("elsewhere"); 0`)
     await logged("room:private ok")
-    assert.deepEqual(await page.run("ask(room, {n: 1})"), {n: 1})
+    assert.equal(await page.run("ask(room, {}, 'who')"), "ada")
     await page.until("log.some(e => e.startsWith('elsewhere '))")
     assert.equal(await page.run("log.includes('elsewhere ok')"), false)
   })
@@ -110,6 +114,58 @@ describe("phoenix.js and the channel server", {skip: skipReason()}, () => {
     await page.until("log.some(e => e.startsWith('room:private '))")
     assert.equal(await page.run("log.includes('room:private ok')"), false)
     assert.equal(await page.run("log.includes('open')"), true)
+  })
+
+  test("an authToken that expires ends no connection but admits no new one", async () => {
+    const seconds = 3
+    await page.run(`window.expiry = Date.now() + ${(seconds + 1) * 1000}
+      open({authToken: ${JSON.stringify(token("ada", {seconds}))}}); window.room = join("room:private"); 0`)
+    await logged("room:private ok")
+    await page.until("Date.now() > expiry")
+    assert.deepEqual(await page.run("ask(room, {n: 1})"), {n: 1})
+    await page.run("log.length = 0; socket.conn.close(3000, 'dropped'); 0")
+    await logged("open")
+    await page.until("log.some(e => e.startsWith('room:private '))")
+    assert.equal(await page.run("log.includes('room:private ok')"), false)
+  })
+
+  test("topics and payloads carry any text, up to 255 bytes of topic", async () => {
+    const accents = "room:open/caf\u00e9 \u65e5\u672c \u{1f600} \"quoted\\"
+    const longest = "room:open/" + "\u00e9".repeat(122) + "x" // 255 bytes
+    assert.equal(Buffer.byteLength(longest), 255)
+    await page.run(`open(); window.rooms = [${JSON.stringify(accents)}, ${JSON.stringify(longest)}].map(join); 0`)
+    for(const [index, topic] of [accents, longest].entries()){
+      await logged(`${topic} ok`)
+      await logged(`${topic} welcome`)
+      const payload = {"cl\u00e9 \u{1f600}": "\u2028\u0000\u007f<\/script>\ud83d\ude00", deep: [[["\u05d0"]]]}
+      assert.deepEqual(await page.run(`ask(rooms[${index}], ${JSON.stringify(payload)})`), payload)
+    }
+  })
+
+  test("binary payloads go both ways", async () => {
+    await page.run("open(); window.room = join('room:open'); 0")
+    await logged("room:open ok")
+    assert.deepEqual(await page.run("ask(room, new Uint8Array([0, 255, 10, 34]).buffer).then(r => [...new Uint8Array(r)])"),
+      [0, 255, 10, 34])
+  })
+
+  test("a broadcast reaches both users of a topic", async () => {
+    const other = await browser.page()
+    try {
+      await prepare(other)
+      for(const p of [page, other]){
+        await p.run(`open(); window.room = join("room:open"); window.heard = []
+          room.on("shout", m => heard.push(m)); 0`)
+        await p.until("log.includes('room:open ok')")
+      }
+      await page.run("room.push('shout', {text: '\u00e9'}); 0")
+      for(const p of [page, other]){
+        await p.until("heard.length === 1")
+        assert.deepEqual(await p.run("heard"), [{text: "\u00e9"}])
+      }
+    } finally {
+      await other.close()
+    }
   })
 
   test("a token for another purpose cannot connect", async () => {
