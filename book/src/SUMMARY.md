@@ -769,6 +769,8 @@
         - [Session progress, ownership and resource contract](proposals/sans-io-protocols/contract.md)
         - [Blocking and actor protocol drivers](proposals/sans-io-protocols/drivers.md)
         - [WebSocket validation and acceptance](proposals/sans-io-protocols/websocket.md)
+    - [Optional verification of Plenty programs](proposals/optional-verification.md)
+        - [Verifier design and experiments](proposals/optional-verification/tooling.md)
     - [Model checking Plenty transition logic](proposals/transition-model-checking.md)
     - [An HTTP server on supervised actors](proposals/actor-http-server.md)
     - [Blocking work for actors](proposals/actor-blocking-work.md)
