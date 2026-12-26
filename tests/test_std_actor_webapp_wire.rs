@@ -85,6 +85,8 @@ fn rejects_malformed_text_frames() {
     let shape = "error WireError.Shape";
     let too_long = "error WireError.FieldTooLong";
     let long = "x".repeat(256);
+    // Accepted, so that a server can refuse it by name.
+    let long_topic = format!("31\t31\t{}\t65\tjson\t7b7d", hex(long.as_bytes()));
     let nested = |depth| {
         let payload = "[".repeat(depth) + &"]".repeat(depth);
         format!(r#"[null,null,"t","e",{payload}]"#)
@@ -105,7 +107,7 @@ fn rejects_malformed_text_frames() {
         (decode_text(100, r#"["1","1","t",null,{}]"#), shape),
         (
             decode_text(999, &format!(r#"["1","1","{long}","e",{{}}]"#)),
-            too_long,
+            &long_topic,
         ),
         (
             decode_text(999, &format!(r#"["{long}","1","t","e",{{}}]"#)),
@@ -169,6 +171,7 @@ fn bounds_encoded_frames() {
             ("reply", ["1", &long, "t", "ok"]),
             ("reply", ["1", "1", "t", &long]),
             ("broadcast", ["-", "-", "t", &long]),
+            ("broadcast", ["-", "-", &long, "e"]),
         ] {
             cases.push((encode(999, operation, fields, kind, payload), too_long));
         }

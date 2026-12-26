@@ -40,7 +40,8 @@ pub enum WireError:
     UnknownKind(u8)
     # A topic, event, ref or status that is not UTF-8.
     InvalidText
-    # A topic, event, ref or status over `max_field` bytes.
+    # A topic, event, ref or status over `max_field` bytes. `decode_text` and
+    # a JSON `reply` take any topic that fits the frame.
     FieldTooLong
     # A frame over Limits.max_message.
     TooLarge
@@ -111,6 +112,13 @@ def text_field(value: Option[Json]) -> Result[str, WireError]:
         case _:
             Err(WireError.Shape)
 
+def any_text(value: Option[Json]) -> Result[str, WireError]:
+    match value:
+        case Some(Json.Text(text)):
+            Ok(text)
+        case _:
+            Err(WireError.Shape)
+
 def ref_field(value: Option[Json]) -> Result[Option[str], WireError]:
     match value:
         case Some(Json.Null):
@@ -129,7 +137,8 @@ pub def decode_text(source: &[u8], bounds: &Limits) -> Result[Message, WireError
                 return Err(WireError.Shape)
             payload = items.pop().ok_or(WireError.Shape)?
             event = text_field(items.pop())?
-            topic = text_field(items.pop())?
+            # A longer one is legal here, and `reply` can refuse it by name.
+            topic = any_text(items.pop())?
             ref = ref_field(items.pop())?
             join_ref = ref_field(items.pop())?
             Ok(Message(join_ref, ref, topic, event, Payload.Json(payload)))
@@ -177,6 +186,7 @@ def checked_ref(value: Option[str]) -> Result[(), WireError]:
 pub def push(join_ref: &str, topic: &str, event: &str, payload: &Payload, bounds: &Limits) -> Result[Frame, WireError]:
     match payload:
         case Payload.Json(value):
+            checked_field(topic)?
             mut output = text_head(Some(*join_ref), Nothing, topic, event, bounds)?
             output.value(value).map_error(json_error)?
             text_frame(output)
@@ -224,6 +234,7 @@ pub def reply(join_ref: Option[str], ref: Option[str], topic: &str, status: &str
 pub def broadcast(topic: &str, event: &str, payload: &Payload, bounds: &Limits) -> Result[Frame, WireError]:
     match payload:
         case Payload.Json(value):
+            checked_field(topic)?
             mut output = text_head(Nothing, Nothing, topic, event, bounds)?
             output.value(value).map_error(json_error)?
             text_frame(output)
@@ -238,6 +249,7 @@ pub def broadcast(topic: &str, event: &str, payload: &Payload, bounds: &Limits) 
 # `push` for a payload that is already JSON. The caller guarantees that
 # `payload` is one valid JSON value: it is copied into the frame unread.
 pub def push_encoded(join_ref: &str, topic: &str, event: &str, payload: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    checked_field(topic)?
     mut output = text_head(Some(*join_ref), Nothing, topic, event, bounds)?
     encoded_frame(&mut output, b",", payload, b"]", bounds)
 
@@ -252,6 +264,7 @@ pub def reply_encoded(join_ref: Option[str], ref: Option[str], topic: &str, stat
 
 # `broadcast` for a payload that is already JSON, as for `push_encoded`.
 pub def broadcast_encoded(topic: &str, event: &str, payload: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    checked_field(topic)?
     mut output = text_head(Nothing, Nothing, topic, event, bounds)?
     encoded_frame(&mut output, b",", payload, b"]", bounds)
 
@@ -273,7 +286,6 @@ def encoded_frame(output: &mut Encoder, before: &[u8], payload: &[u8], after: &[
 def text_head(join_ref: Option[str], ref: Option[str], topic: &str, event: &str, bounds: &Limits) -> Result[Encoder, WireError]:
     checked_ref(join_ref)?
     checked_ref(ref)?
-    checked_field(topic)?
     checked_field(event)?
     mut output = std.json.encoder(&json_limits(bounds)).map_error(json_error)?
     output.start_array().map_error(json_error)?
@@ -324,5 +336,6 @@ def binary_frame(output: Bytes, data: &Bytes, bounds: &Limits) -> Result[Frame, 
 # phx_close or phx_error for one join, whose ref Phoenix repeats as the
 # message's own.
 pub def ending(join_ref: &str, topic: &str, event: &str, payload: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    checked_field(topic)?
     mut output = text_head(Some(*join_ref), Some(*join_ref), topic, event, bounds)?
     encoded_frame(&mut output, b",", payload, b"]", bounds)

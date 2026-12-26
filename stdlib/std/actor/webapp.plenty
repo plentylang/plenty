@@ -1022,11 +1022,22 @@ pub class Connection[H, C, P, W]:
                 std.actor.webapp.wire.decode_text(data, &bounds)
         match decoded:
             case Ok(message):
+                if message.topic.byte_len() > std.actor.webapp.wire.max_field:
+                    return self.refuse_topic(message, response)
                 self.route(message, response, context)
             case Err(WireError.Allocation(cause)):
                 Err(ServerError.Allocation(cause))
             case Err(_):
                 self.refuse("malformed message", response)
+
+    # Closing the socket instead would end the client's other channels, and
+    # phoenix.js would connect and join again for ever.
+    def refuse_topic(self: &mut Connection[H, C, P, W], message: std.actor.webapp.wire.Message, response: &mut Response) -> Result[(), ServerError]:
+        match std.actor.webapp.wire.reply_encoded(message.join_ref, message.ref, &message.topic, "error", unmatched, &self._socket._bounds):
+            case Err(WireError.TooLarge):
+                self.refuse("malformed message", response)
+            case _ as made:
+                self.emit(encoded(made)?, response)
 
     def route(self: &mut Connection[H, C, P, W], message: std.actor.webapp.wire.Message, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         if message.topic == std.actor.webapp.wire.topic_control and message.event == std.actor.webapp.wire.event_heartbeat:

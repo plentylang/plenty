@@ -63,7 +63,9 @@ guarantees that they are one valid JSON value.
 `limits()` returns `max_message` 65536, the bytes of a whole frame, and
 `max_depth` 32, the nesting inside a payload. Both apply in each direction.
 A topic, event, ref or status holds at most `max_field`, 255, bytes in either
-form, because a binary frame stores each length in one byte.
+form, because a binary frame stores each length in one byte. The exceptions
+are `decode_text` and a JSON `reply`, which take any topic that fits the frame,
+so that a server can refuse a topic that is too long by name.
 
 ## Errors
 

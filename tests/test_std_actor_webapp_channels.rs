@@ -477,6 +477,23 @@ fn a_socket_without_a_topic_is_closed() {
 }
 
 #[test]
+fn a_topic_that_is_too_long_is_refused_by_name() {
+    let server = start(&[OPEN]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    let long = format!("room:{}", "x".repeat(251));
+    say(
+        &mut client,
+        &format!(r#"["2","2","{long}","phx_join",{{}}]"#),
+    );
+    let refused = error("\"2\"", "2", &long, "unmatched topic");
+    assert_eq!(hear(&mut client), refused);
+    beat(&mut client, "3");
+    drop(client);
+    server.finish();
+}
+
+#[test]
 fn refused_joins_do_not_use_up_the_timers_of_others() {
     let server = start(&[
         OPEN,
