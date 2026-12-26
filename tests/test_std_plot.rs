@@ -3569,7 +3569,7 @@ match p_hc.write_svg(&mut b2):
     case _:
         print("unexpected_hc")?
 
-# Sub-ULP binwidth in default bins branch rejected cleanly.
+# Sub-ULP binwidth in default bins, explicit binwidth, power-of-2 boundary, and constant large x rejected cleanly.
 ulp_df = gg.table([("x", Column.Num([1.0e10, 1.0e10 + 1.9073486328125e-6]?))]?)?
 p_ulp = gg.ggplot(ulp_df, gg.aes("x"), [gg.geom_histogram(bins=4)]?)?
 mut b3 = std.io.cursor(std.bytes.empty()?)
@@ -3578,6 +3578,41 @@ match p_ulp.write_svg(&mut b3):
         print("hist_ulp_err")?
     case _:
         print("unexpected_ulp")?
+
+half_ulp_df = gg.table([("x", Column.Num([1.0e15, 1.0e15 + 0.45, 1.0e15 + 0.55, 1.0e15 + 3.0]?))]?)?
+p_hu1 = gg.ggplot(half_ulp_df.share(), gg.aes("x"), [gg.geom_histogram()]?)?
+mut b4 = std.io.cursor(std.bytes.empty()?)
+match p_hu1.write_svg(&mut b4):
+    case Err(PlotError.InvalidSetting(_)):
+        print("hist_half_ulp_default")?
+    case _:
+        print("unexpected_hu1")?
+
+p_hu2 = gg.ggplot(half_ulp_df, gg.aes("x"), [gg.geom_histogram(binwidth=0.1)]?)?
+mut b5 = std.io.cursor(std.bytes.empty()?)
+match p_hu2.write_svg(&mut b5):
+    case Err(PlotError.InvalidSetting(_)):
+        print("hist_half_ulp_bw")?
+    case _:
+        print("unexpected_hu2")?
+
+pow2_df = gg.table([("x", Column.Num([9007199254740990.0, 9007199254740991.0, 9007199254740992.0, 9007199254740994.0]?))]?)?
+p_pow2 = gg.ggplot(pow2_df, gg.aes("x"), [gg.geom_histogram(binwidth=1.0)]?)?
+mut b6 = std.io.cursor(std.bytes.empty()?)
+match p_pow2.write_svg(&mut b6):
+    case Err(PlotError.InvalidSetting(_)):
+        print("hist_pow2_err")?
+    case _:
+        print("unexpected_pow2")?
+
+const_big_df = gg.table([("x", Column.Num([1.0e20, 1.0e20]?))]?)?
+p_cbig = gg.ggplot(const_big_df, gg.aes("x"), [gg.geom_histogram()]?)?
+mut b7 = std.io.cursor(std.bytes.empty()?)
+match p_cbig.write_svg(&mut b7):
+    case Err(PlotError.InvalidSetting(_)):
+        print("hist_const_big_err")?
+    case _:
+        print("unexpected_cbig")?
 
 # geom_text extreme vjust / nudge_x, Hue range, and theme scalars rejected eagerly.
 match gg.ggplot(data.share(), gg.aes("x", "y"), [gg.geom_text(label="hi", vjust=1.0e308)]?):
@@ -3604,7 +3639,7 @@ match gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.theme(panel_spacing
     ));
     assert_eq!(
         out.trim(),
-        "True\nhist_boundary_err\nhist_center_err\nhist_ulp_err\nvjust_err\nnudge_err\nhue_err\nspacing_err"
+        "True\nhist_boundary_err\nhist_center_err\nhist_ulp_err\nhist_half_ulp_default\nhist_half_ulp_bw\nhist_pow2_err\nhist_const_big_err\nvjust_err\nnudge_err\nhue_err\nspacing_err"
     );
 }
 

@@ -1104,6 +1104,7 @@ def facet_scenes(plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, keys: &Fac
         allocated(ranges.append((xmin, xmax, ymin, ymax)))?
     for index, scene in enumerate(&mut scenes):
         bounds = ranges[index]
+        scene.bounds = bounds
         xr = display_range(scene.xlimits, &scene.xs, bounds[0], bounds[1], scene.x.discrete, scene.coord_expand)?
         yr = display_range(scene.ylimits, &scene.ys, bounds[2], bounds[3], scene.y.discrete, scene.coord_expand)?
         scene.xlo = xr[0]

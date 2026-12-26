@@ -6,7 +6,7 @@ with a hint.
 
 - `facet_wrap(facets, nrow=0, ncol=0, scales=Scales.Fixed)` accepts
   `facets: str | list[str]` and wraps panels across a rectangular grid. `nrow`
-  and `ncol` default to zero (automatic) and must lie in `0..1000`; when both
+  and `ncol` default to zero (automatic) and must lie in `[0, 1000]`; when both
   are nonzero, `nrow * ncol` must accommodate every panel. With multiple facet
   variables, only combinations observed in at least one complete layer produce
   panels (at least one panel is kept for empty data).

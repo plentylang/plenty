@@ -241,6 +241,15 @@ def aligned_bin_count(origin: f64, bw: f64, xhigh: f64) -> Result[i64, PlotError
         return Ok(1)
     Ok(count)
 
+def checked_bin_plan(origin: f64, bw: f64, bin_count: i64, note: str) -> Result[BinPlan, PlotError]:
+    end_edge = origin + f64(bin_count) * bw
+    scale = std.math.max(std.math.abs_float(origin), std.math.abs_float(end_edge))
+    # scale + bw * 0.25 > scale ensures bw >= 2 * ulp(scale) across [origin, end_edge],
+    # guaranteeing distinct f64 bin centers and strictly positive bar widths (x + bw/2 > x - bw/2).
+    if not finite(origin) or not finite(end_edge) or not (scale + bw * 0.25 > scale):
+        return Err(PlotError.InvalidSetting("histogram binwidth is too small for the x range"))
+    Ok(BinPlan(origin, bw, bin_count, note))
+
 def plan_histogram_bins(xlow: f64, xhigh: f64, bins: i64, binwidth: Option[f64], boundary: Option[f64], center: Option[f64], explicit_bins: bool) -> Result[BinPlan, PlotError]:
     if not finite(xlow) or not finite(xhigh) or xlow > xhigh:
         return Err(PlotError.InvalidSetting("histogram x range must be finite and non-decreasing"))
@@ -274,12 +283,9 @@ def plan_histogram_bins(xlow: f64, xhigh: f64, bins: i64, binwidth: Option[f64],
                             if xhigh > xlow:
                                 aligned_origin(xlow, xlow, bw)?
                             else:
-                                fallback = xlow - bw / 2.0
-                                if not finite(fallback) or not (fallback + bw > fallback):
-                                    return Err(PlotError.InvalidSetting("histogram binwidth is too small for the x range"))
-                                fallback
+                                xlow - bw / 2.0
             bin_count = aligned_bin_count(origin, bw, xhigh)?
-            return Ok(BinPlan(origin, bw, bin_count, ""))
+            return checked_bin_plan(origin, bw, bin_count, "")
         case Nothing:
             pass
 
@@ -299,17 +305,15 @@ def plan_histogram_bins(xlow: f64, xhigh: f64, bins: i64, binwidth: Option[f64],
             case Some(b):
                 origin = aligned_origin(xlow, b, bw)?
                 bin_count = aligned_bin_count(origin, bw, xhigh)?
-                return Ok(BinPlan(origin, bw, bin_count, note))
+                return checked_bin_plan(origin, bw, bin_count, note)
             case Nothing:
                 match center:
                     case Some(c):
                         origin = aligned_center_origin(xlow, c, bw)?
                         bin_count = aligned_bin_count(origin, bw, xhigh)?
-                        return Ok(BinPlan(origin, bw, bin_count, note))
+                        return checked_bin_plan(origin, bw, bin_count, note)
                     case Nothing:
-                        if not (xlow + bw > xlow):
-                            return Err(PlotError.InvalidSetting("histogram binwidth is too small for the x range"))
-                        return Ok(BinPlan(xlow, bw, bins, note))
+                        return checked_bin_plan(xlow, bw, bins, note)
 
     bw = 1.0
     origin = match boundary:
@@ -321,7 +325,7 @@ def plan_histogram_bins(xlow: f64, xhigh: f64, bins: i64, binwidth: Option[f64],
                     aligned_center_origin(xlow, c, bw)?
                 case Nothing:
                     xlow - 0.5
-    Ok(BinPlan(origin, bw, 1, note))
+    checked_bin_plan(origin, bw, 1, note)
 
 def histogram_bin_index(x: f64, plan: &BinPlan) -> i64:
     count = plan.bin_count
