@@ -1,0 +1,44 @@
+import std.actor.webapp.session
+import std.actor.webapp.token
+from std.actor.webapp.session import Session, Sessions, SessionError
+from std.actor.webapp.token import TokenError
+from std.json import Json, Member
+
+type Fault = AppError | SessionError | TokenError | std.bytes.BytesError
+
+pub class App:
+    pub sessions: Sessions
+    # A connection may keep its session.
+    pub session: Option[Session]
+
+    pub def receive(self: &mut App, event: Event[i64], response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), Fault]:
+        match event:
+            case Event.Head(head, target):
+                now = std.time.wall_now()
+                if target.path == "/login":
+                    claims = Json.Object([Member("theme", Json.Text("dark"))]?)
+                    response.send_text(200, &self.sessions.start(b"user:7", &now, Some(&claims))?)?
+                elif target.path == "/logout":
+                    response.send_text(200, &self.sessions.end()?)?
+                else:
+                    self.session = self.sessions.read(&head, &now)?
+                    match &self.session:
+                        case Some(session):
+                            claims = session.claims()?
+                            match claims.get("theme"):
+                                case Some(Json.Text(theme)):
+                                    response.send_text(200, &((std.bytes.to_text(session.identity())? + " ")? + theme)?)?
+                                case _:
+                                    response.send_text(500, "no theme")?
+                        case Nothing:
+                            response.send_text(200, "nobody")?
+            case _:
+                pass
+        Ok(())
+
+def factory() -> Result[App, Fault]:
+    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef")?
+    Ok(App(std.actor.webapp.session.sessions(keys, "app")?, Nothing))
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    std.actor.http.server.serve_events(listener, factory, config, stop).unwrap()
