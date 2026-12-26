@@ -114,6 +114,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/actor/webapp/page.plenty"),
     ),
     (
+        "std.actor.webapp.presence",
+        include_str!("../../stdlib/std/actor/webapp/presence.plenty"),
+    ),
+    (
         "std.actor.webapp.reply",
         include_str!("../../stdlib/std/actor/webapp/reply.plenty"),
     ),

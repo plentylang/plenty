@@ -29,7 +29,7 @@ match rules.check(&head, &target):
 | `Origins.allow(origin: &strview)` | `Result[(), OriginError]` | Also allow an origin or a wildcard |
 | `Origins.set_same_host(rule: SameHost)` | `()` | Change the rule for the request's own host |
 | `Origins.allow_missing()` | `()` | Accept requests without `Origin` |
-| `Origins.copy()` | `Result[Origins, OriginError]` | Independent rules with the same content, for another actor |
+| `Origins.copy()` | `Result[Origins, AllocError]` | Independent rules with the same content, for another actor |
 | `Origins.check(head: &RequestHead, target: &RequestTarget)` | `Verdict` | Judge a request; never allocates |
 
 `Origins` can be stored in an actor node.

@@ -29,13 +29,19 @@ def main() -> Result[(), AllocError | IoError | TokenError | JsonError]:
     Ok(())
 ```
 
+```output
+{"user":7}
+True
+```
+
 ## Functions
 
 | Function | Result | Purpose |
 |---|---|---|
 | `keys(secret: &[u8])` | `Result[Keys, TokenError]` | A signing secret of at least 32 bytes |
+| `keys_from_env(name: &strview)` | `Result[Keys, TokenError]` | `keys` with the value of an environment variable |
 | `Keys.accept_previous(secret: &[u8])` | `Result[(), TokenError]` | Also verify tokens signed with this secret; replaces an earlier previous secret |
-| `Keys.copy()` | `Result[Keys, TokenError]` | Independent keys with the same secrets, for another actor |
+| `Keys.copy()` | `Result[Keys, AllocError]` | Independent keys with the same secrets, for another actor |
 | `Keys.sign(purpose: &strview, payload: &[u8], now: &Timestamp, lifetime: &Duration)` | `Result[str, TokenError]` | Sign bytes |
 | `Keys.verify(purpose: &strview, token: &strview, now: &Timestamp)` | `Result[Bytes, TokenError]` | Check a token and return its payload |
 | `Keys.sign_json(purpose: &strview, claims: &Json, now: &Timestamp, lifetime: &Duration)` | `Result[str, TokenError]` | `sign` with claims encoded as compact JSON |
@@ -49,8 +55,34 @@ The text uses only `A-Z a-z 0-9 - _` and needs no escaping in a URL, an HTML
 attribute or JSON. Signing the same values twice gives the same token.
 
 Every method is valid in an actor callback. A `Keys` can be stored in an actor
-node, and prints as `@redacted`. An actor factory can read the secret with
-`std.env.get`.
+node, and prints as `@redacted`.
+
+## The secret at startup
+
+Keep the secret in an environment variable, for example 32 random bytes as
+hexadecimal. Call `keys_from_env` in `main` before opening the listener, so that
+a missing or short secret stops the program with an error instead of failing on
+every connection. The actor factory then calls it again for its own keys.
+
+```plenty
+import std.actor.webapp.token
+from std.actor.webapp.token import Keys, TokenError
+
+pub class App:
+    pub keys: Keys
+
+def make_app() -> Result[App, TokenError]:
+    Ok(App(std.actor.webapp.token.keys_from_env("EXAMPLE_UNSET_SECRET")?))
+
+def main() -> Result[(), IoError]:
+    # A server would return this error from main.
+    print(make_app().is_err())?
+    Ok(())
+```
+
+```output
+True
+```
 
 ## Errors
 
@@ -63,6 +95,7 @@ node, and prints as `@redacted`. An actor factory can read the secret with
 | `InvalidClaims` | JSON cannot represent the claims, such as an infinite number |
 | `InvalidPurpose` | The purpose is empty or over `max_purpose`, 255 bytes |
 | `InvalidSecret` | The secret is under `min_secret`, 32 bytes |
+| `MissingSecret` | The environment variable of `keys_from_env` is not set |
 | `InvalidTime` | The time is before 1970, or the expiry is out of range |
 | `Allocation(AllocError)` | Memory allocation failed |
 

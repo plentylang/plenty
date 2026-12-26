@@ -625,6 +625,8 @@ mod test_std_actor_webapp_assets;
 mod test_std_actor_webapp_channels;
 #[path = "test_std_actor_webapp_origin.rs"]
 mod test_std_actor_webapp_origin;
+#[path = "test_std_actor_webapp_presence.rs"]
+mod test_std_actor_webapp_presence;
 #[path = "test_std_actor_webapp_reply.rs"]
 mod test_std_actor_webapp_reply;
 #[path = "test_std_actor_webapp_session.rs"]
