@@ -29,6 +29,11 @@ def main() -> Result[(), AllocError | IoError | TokenError | JsonError]:
     Ok(())
 ```
 
+```output
+{"user":7}
+True
+```
+
 ## Functions
 
 | Function | Result | Purpose |

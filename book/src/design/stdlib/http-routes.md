@@ -31,6 +31,10 @@ def main() -> Result[(), AllocError | IoError | RouteError]:
     Ok(())
 ```
 
+```output
+user 42
+```
+
 | Item | Meaning |
 |---|---|
 | `routes[R]()` | `Result[Routes[R], RouteError]`: an empty table whose routes carry values of type `R` |
