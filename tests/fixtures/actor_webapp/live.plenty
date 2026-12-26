@@ -169,7 +169,7 @@ pub class Site:
         self.pages.channel(&topic, blank().map_error(LiveError[BoardError].Allocation)?)
 
     pub def duplicate(self) -> Result[Site, AllocError]:
-        Ok(Site(copied(self.pages.copy())?, copied(self.shell.copy())?, copied(self.sessions.copy())?))
+        Ok(Site(self.pages.copy()?, self.shell.copy()?, copied(self.sessions.copy())?))
 
 const board: str = "<b>{{ count }}</b><ul>{% for note in notes %}<li>{{ note }}</li>{% endfor %}</ul>"
 

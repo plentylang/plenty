@@ -35,7 +35,7 @@ pub class Counter:
         Ok(Json.Object([Member("count", Json.Int(self.count))].map_error(CounterError.Allocation)?))
 ```
 
-Its template uses the attributes of the browser client:
+Its template uses the [attributes of the browser client](actor-webapp-assets.md#page-attributes):
 
 ```html
 <button data-live-click="inc">Clicked {{ count }} times</button>
@@ -43,14 +43,15 @@ Its template uses the attributes of the browser client:
 
 ## Pages
 
-`Page[M, E]` is a protocol. `M` is the application's PubSub message and `E` the
-page's error.
+`Page[M, E]` is a protocol. `M` is the application's message type and `E` the
+page's error. Messages are copied to each receiver, so hold text in them as
+`list[u8]`, not as `str` or `Bytes`.
 
 | Method | Called |
 |---|---|
 | `mount(session, view)` | To set the state from the session signed into the page |
 | `event(name, value, view)` | For a browser event |
-| `message(message, view)` | For a message published to a topic the page subscribed to |
+| `message(message, view)` | For a message published to a topic the page subscribed to, or a service's answer |
 | `missed(view)` | When messages on such a topic were lost |
 | `template()` | After mounting, for the name given to `Pages.add` |
 | `context()` | To render: the template's context for the present state |
@@ -70,8 +71,8 @@ Only the session survives a reconnect. Keep anything that must outlive the
 connection in the application's own store.
 
 `mount` cannot wait, so the first HTML cannot contain data held by another
-actor. Render a placeholder such as "Loading", and fill it when the data
-arrives as a message.
+actor. Render a placeholder such as "Loading", ask for the data with
+`view.send`, and fill it in when `message` receives the answer.
 
 If mounting for the socket selects another template than the one the HTML used,
 the browser reloads the page.
@@ -106,11 +107,12 @@ Callbacks act on the connection through `View[M]`:
 
 | Method | Effect |
 |---|---|
-| `is_connected()` | `False` in the HTTP render, where topic calls do nothing |
+| `is_connected()` | `False` in the HTTP render, where subscribing, broadcasting and sending do nothing |
 | `identity()` | The `identity` given to `Pages.render` or `Pages.reply` |
 | `redirect(path)` | Send the browser to a path of this site |
 | `subscribe(topic)`, `unsubscribe(topic)` | Start or stop receiving messages of a topic |
 | `broadcast(topic, message, others=False)` | Publish to a topic, this page included. `others=True` leaves out this connection |
+| `send(service, message)` | Send to a service of the application |
 
 These calls take effect after the callback returns `Ok`, in order.
 
@@ -132,6 +134,25 @@ These calls take effect after the callback returns `Ok`, in order.
 Call `Pages.add` only while the program starts. The memory of an added template
 is never freed, because every connection reads the same bytes and none of them
 owns them. Copying `Pages` adds no template.
+
+The application makes the channel in `Application.channel`, and copies its
+`Pages` in `duplicate`:
+
+```plenty fragment
+    pub def channel(self: &mut Site, topic: str) -> Result[Option[Live[Counter, Note, CounterError]], LiveError[CounterError]]:
+        self.pages.channel(&topic, Counter(0))
+```
+
+Two settings of the server's `Config` concern live pages:
+
+```plenty fragment
+settings.allow_anonymous("lv:")?
+settings.sessions = Some(app.sessions.copy()?)
+```
+
+The first lets visitors without a session join; the page's token still decides.
+The second reads the [session cookie](actor-webapp-session.md) that a page with
+an identity requires.
 
 ## Sessions and identity
 
@@ -169,7 +190,8 @@ difference to the latest state once there is room. Events are answered then
 too. A client that sends more than 64 events without reading a reply loses the
 page.
 
-An error from a callback ends that page only, and the browser joins again. A
+An error from a callback ends that page only, and the browser joins again. An
+error from `mount` refuses the join. A
 trap ends the connection with all its pages; other connections continue.
 
 ## Limits
@@ -179,7 +201,8 @@ trap ends the connection with all its pages; other connections continue.
 | Template name | 1 to 64 of `a`-`z`, `0`-`9`, `_` |
 | Topic | 255 bytes |
 | Redirect path | 2048 bytes |
-| Subscriptions and broadcasts waiting for the connection | 64 |
+| Subscriptions, broadcasts and messages waiting for the connection | 64 |
+| Rendered tree, or one difference | `config.server.pending_output` less 256 bytes; 64 KiB by default |
 | Rendered page, with its document | 1 MiB |
 
 Each open page also keeps a [snapshot](template-segments.md#storage-and-cost)
@@ -191,7 +214,7 @@ explains why comparing digests is safe.
 | Type | Variants |
 |---|---|
 | `LiveError[E]` | `Page(E)`, `Template`, `Token`, `Socket`, `UnknownTemplate`, `Id`, `Document`, `Allocation` |
-| `PagesError` | `InvalidName` (also for a name already added), `Template`, `Secrets`, `Token`, `Allocation` |
+| `PagesError` | `InvalidName` (also for a name already added), `Secrets`, `Allocation` |
 | `ViewError` | `InvalidPath`, `InvalidTopic`, `Full`, `Allocation` |
 
 ## Acknowledgements

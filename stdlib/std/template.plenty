@@ -1898,17 +1898,17 @@ pub class Compiled:
         unchecked:
             len(self._code.view()) + len(self._identity.view())
 
-    pub def copy(self) -> Result[Compiled, TemplateError]:
-        Ok(Compiled(allocated(self._code.copy())?, allocated(self._identity.copy())?, same_limits(&self._bounds)))
+    pub def copy(self) -> Result[Compiled, AllocError]:
+        Ok(Compiled(self._code.copy()?, self._identity.copy()?, same_limits(&self._bounds)))
 
     # For std only: the same template with its bytes in memory that every actor
     # can read, so a copy costs its limits and two addresses. That memory is
     # never freed: a `bytes` value has no owner to say when the last copy has
     # gone. Call it once for each template a program starts with, never for a
     # request or a connection.
-    pub def keep_forever(self) -> Result[Compiled, TemplateError]:
-        code = allocated(__bytes_to_static(self._code.view()))?
-        identity = allocated(__bytes_to_static(self._identity.view()))?
+    pub def keep_forever(self) -> Result[Compiled, AllocError]:
+        code = __bytes_to_static(self._code.view())?
+        identity = __bytes_to_static(self._identity.view())?
         Ok(Compiled(Code.Fixed(code), Code.Fixed(identity), same_limits(&self._bounds)))
 
     # The same text as Engine.render_html.

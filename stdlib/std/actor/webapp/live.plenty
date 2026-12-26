@@ -57,9 +57,7 @@ pub enum LiveError[E]:
 pub enum PagesError:
     # A template name that is not 1 to 64 of a-z, 0-9 and _, or is taken.
     InvalidName
-    Template(TemplateError)
     Secrets(SecretsError)
-    Token(TokenError)
     Allocation(AllocError)
 
 pub enum ViewError:
@@ -274,18 +272,15 @@ pub class Pages:
             return Err(PagesError.InvalidName)
         self._names.reserve(1).map_error(PagesError.Allocation)?
         # Every connection holds a copy of these, so the copies share one buffer.
-        kept = template.keep_forever().map_error(PagesError.Template)?
+        kept = template.keep_forever().map_error(PagesError.Allocation)?
         self._templates.append(kept).map_error(PagesError.Allocation)?
         self._names.append(name).map_error(PagesError.Allocation)
 
-    pub def copy(self) -> Result[Pages, PagesError]:
-        mut templates = list[Compiled]().map_error(PagesError.Allocation)?
+    pub def copy(self) -> Result[Pages, AllocError]:
+        mut templates = list[Compiled]()?
         for template in &self._templates:
-            templates.append(template.copy().map_error(PagesError.Template)?).map_error(PagesError.Allocation)?
-        names = copy(self._names).map_error(PagesError.Allocation)?
-        keys = self._keys.copy().map_error(PagesError.Token)?
-        lifetime = copy(self.lifetime).map_error(PagesError.Allocation)?
-        Ok(Pages(lifetime, self.max_events, keys, self._seed.copy().map_error(PagesError.Allocation)?, self._rendered, names, templates))
+            templates.append(template.copy()?)?
+        Ok(Pages(copy(self.lifetime)?, self.max_events, self._keys.copy()?, self._seed.copy()?, self._rendered, copy(self._names)?, templates))
 
     # Mounts `page` and renders it for an HTTP response. The browser then
     # joins with a token of `session` and `identity`, both of which it can read.
@@ -348,11 +343,11 @@ pub class Pages:
             case Nothing:
                 Ok(Nothing)
             case Some(index):
-                template = self._templates[index].copy().map_error(LiveError[E].Template)?
+                template = self._templates[index].copy().map_error(LiveError[E].Allocation)?
                 view = new_view[M](True, Nothing).map_error(LiveError[E].Allocation)?
                 before = std.template.snapshot().map_error(LiveError[E].Template)?
                 held = std.bytes.from_bytes(id).map_error(LiveError[E].Allocation)?
-                keys = self._keys.copy().map_error(LiveError[E].Token)?
+                keys = self._keys.copy().map_error(LiveError[E].Allocation)?
                 Ok(Some(Live[P, M, E](page, held, self._names[index], keys, template, view, before, list[Owed]().map_error(LiveError[E].Allocation)?, False, False, False, self.max_events.get(), 0, std.time.monotonic_now())))
 
     # Unique for each rendered page, so that a document can hold several, and
