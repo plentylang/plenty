@@ -521,7 +521,8 @@ fn a_client_cannot_exceed_its_limits() {
     let server = start(&[
         OPEN,
         "settings.max_topics = 2",
-        "settings.max_events = 6",
+        // Three joins count as four each.
+        "settings.max_events = 15",
         "settings.interval = std.time.seconds(600u32)",
         "settings.max_message = 1000",
     ]);
@@ -755,6 +756,303 @@ fn services_work_across_workers() {
     let source = SERVICES.replace("const workers: i64 = 0", "const workers: i64 = 3");
     let server = Server::start_program(&source);
     use_services(&server);
+    server.finish();
+}
+
+/// The services fixture with settings, `SERVICES` otherwise.
+fn services(settings: &[&str]) -> String {
+    let source = SERVICES.replace("# SETTINGS", &settings.join("\n    "));
+    assert_ne!(source, SERVICES);
+    source
+}
+
+fn enter(client: &mut Client, topic: &str) {
+    say(client, &format!(r#"["1","1","{topic}","phx_join",{{}}]"#));
+    assert_eq!(hear(client), ok("1", "1", topic, "{}"));
+}
+
+/// Asks a service for a number and returns it, without other frames. Nothing
+/// if the channel failed.
+fn try_ask(client: &mut Client, topic: &str, event: &str, n: i64) -> Option<i64> {
+    say(client, &format!(r#"["1","9","{topic}","{event}",{n}]"#));
+    let start = format!(r#"["1",null,"{topic}","total","#);
+    loop {
+        let frame = hear(client);
+        if let Some(rest) = frame.strip_prefix(&start) {
+            return Some(rest.trim_end_matches(']').parse().unwrap());
+        }
+        if frame.contains("phx_error") {
+            return None;
+        }
+    }
+}
+
+fn ask(client: &mut Client, topic: &str, event: &str, n: i64) -> i64 {
+    try_ask(client, topic, event, n).expect("the channel failed")
+}
+
+#[test]
+fn an_answer_that_never_fits_holds_up_no_other_client() {
+    let server = Server::start_program(SERVICES);
+    let mut client = connect(&server);
+    let mut other = connect(&server);
+    enter(&mut client, "room:a");
+    enter(&mut other, "room:a");
+    // More than the heap of a connection can hold.
+    say(&mut client, r#"["1","2","room:a","big",5000000]"#);
+    let sent = std::time::Instant::now();
+    assert_eq!(ask(&mut other, "room:a", "add", 1), 1);
+    let dropped = ask(&mut other, "room:a", "unsent", 0);
+    assert!(dropped == 0 || sent.elapsed().as_millis() >= 900);
+    // Answers to the same connection follow once that one is dropped.
+    assert_eq!(ask(&mut client, "room:a", "add", 1), 2);
+    // The service is told once.
+    assert_eq!(ask(&mut client, "room:a", "unsent", 0), 1);
+    assert_eq!(ask(&mut other, "room:a", "unsent", 0), 1);
+    server.finish();
+}
+
+#[test]
+fn answers_behind_one_that_never_fits_arrive() {
+    let server = Server::start_program(&services(&["settings.max_events = 1000000"]));
+    let mut client = connect(&server);
+    let mut other = connect(&server);
+    enter(&mut client, "room:a");
+    enter(&mut other, "room:a");
+    let mut batch = masked(TEXT, br#"["1","2","room:a","big",5000000]"#);
+    let add = masked(TEXT, br#"["1","3","room:a","add",1]"#);
+    batch.extend(add.repeat(5));
+    client.get_mut().write_all(&batch).unwrap();
+    // The service stays busy while those answers wait, and long after.
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(2500);
+    while std::time::Instant::now() < end {
+        ask(&mut other, "room:a", "mirror", 0);
+        ask(&mut other, "room:a", "unsent", 0);
+    }
+    assert_eq!(ask(&mut other, "room:a", "unsent", 0), 1);
+    for total in 1..=5 {
+        let answer = format!(r#"["1",null,"room:a","total",{total}]"#);
+        assert_eq!(hear(&mut client), answer);
+    }
+    server.finish();
+}
+
+#[test]
+fn a_channel_is_told_that_its_message_was_dropped() {
+    let source = SERVICES.replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let server = Server::start_program(&source);
+    let mut client = connect(&server);
+    enter(&mut client, "room:a");
+    say(&mut client, r#"["1","2","room:a","busy",4000]"#);
+    // The heap of a service holds 16 MiB, so not all of these.
+    for _ in 0..17 {
+        say(&mut client, r#"["1","3","room:a","huge",1000000]"#);
+    }
+    assert_eq!(hear(&mut client), r#"["1",null,"room:a","unsent",null]"#);
+    // The channel and the service go on.
+    assert_eq!(ask(&mut client, "room:a", "add", 3), 3);
+    server.finish();
+}
+
+#[test]
+fn a_channel_can_limit_its_kind() {
+    let server = Server::start_program(SERVICES);
+    let mut client = connect(&server);
+    enter(&mut client, "room:a");
+    enter(&mut client, "few:a");
+    enter(&mut client, "few:b");
+    let full =
+        r#"["1","1","few:c","phx_reply",{"status":"error","response":{"reason":"too_many"}}]"#;
+    say(&mut client, r#"["1","1","few:c","phx_join",{}]"#);
+    assert_eq!(hear(&mut client), full);
+    say(&mut client, r#"["1","2","few:a","phx_leave",{}]"#);
+    assert_eq!(hear(&mut client), ok("1", "2", "few:a", "{}"));
+    assert!(hear(&mut client).contains("phx_close"));
+    enter(&mut client, "few:c");
+    server.finish();
+}
+
+#[test]
+fn the_heap_must_have_room_for_the_channels() {
+    // 786432 + 4 * 65536 is 1048576.
+    let cases = [
+        ("16384", "0", "262144", "ok"),
+        ("65536", "1", "1048577", "ok"),
+        ("65536", "1", "1048576", "invalid"),
+        ("65536", "4194304", "5242880", "ok"),
+        ("65536", "4194304", "5242879", "invalid"),
+        ("65536", "-1", "8388608", "invalid"),
+        ("65536", "67108865", "67108864", "invalid"),
+        ("9223372036854775807", "1", "67108864", "invalid"),
+    ];
+    let mut lines = Vec::new();
+    for (queue, channels, heap, _) in cases {
+        lines.push(format!("probe({queue}, {channels}, {heap})"));
+    }
+    let probe = r#"def probe(queue: i64, channels: i64, heap: i64) -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
+    mut settings = std.actor.webapp.config(keys, "socket").unwrap()
+    settings.server.pending_output = queue
+    settings.channel_heap = channels
+    settings.server.heap_limit = heap
+    stop = CancellationToken().unwrap()
+    stop.cancel()
+    match std.actor.webapp.serve_with_services(listener, Nothing, Chat(0), settings, &stop, Nothing):
+        case Ok(_):
+            print("ok").unwrap()
+        case Err(ServerError.InvalidConfig):
+            print("invalid").unwrap()
+        case Err(_):
+            print("other").unwrap()
+
+def main() -> ():
+"#;
+    let start = SERVICES.split("def main() -> ():").next().unwrap();
+    let source = format!("{start}{probe}    {}\n", lines.join("\n    "));
+    let expected: Vec<_> = cases.iter().map(|case| case.3).collect();
+    assert_eq!(support::run_file_stdout(&source), expected.join("\n"));
+}
+
+#[test]
+fn every_channel_can_say_goodbye() {
+    let server = Server::start_program(&services(&["settings.max_events = 1000000"]));
+    let mut client = connect(&server);
+    // More than max_tasks.
+    for id in 0..70 {
+        enter(&mut client, &format!("part:{id}"));
+    }
+    drop(client);
+    let mut client = connect(&server);
+    enter(&mut client, "room:a");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while ask(&mut client, "room:a", "add", 0) != 70 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    server.finish();
+}
+
+#[test]
+fn a_service_with_a_full_queue_can_start_a_timer() {
+    let server = Server::start_program(&services(&["settings.max_events = 1000000"]));
+    let mut client = connect(&server);
+    enter(&mut client, "room:a");
+    assert_eq!(ask(&mut client, "room:a", "add", 5), 5);
+    say(&mut client, r#"["1","2","room:a","flood",1000]"#);
+    assert_eq!(hear(&mut client), r#"[null,null,"room:a","tick",1000]"#);
+    // It did not restart.
+    assert_eq!(ask(&mut client, "room:a", "add", 0), 5);
+    // Timers have a limit, and can be used again.
+    for _ in 0..3 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ask(&mut client, "room:a", "timers", 100) != 64 {
+            assert!(std::time::Instant::now() < deadline);
+            // Until the earlier ones have fired.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    server.finish();
+}
+
+#[test]
+fn a_service_waits_for_room_in_a_full_shard() {
+    let source = services(&["settings.shards = 1", "settings.shard_topics = 3"])
+        .replace("const crowded: bool = False", "const crowded: bool = True");
+    let server = Server::start_program(&source);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut client = connect(&server);
+    loop {
+        assert!(std::time::Instant::now() < deadline);
+        say(&mut client, r#"["1","1","room:a","phx_join",{}]"#);
+        // The shard refuses this topic too, until the tally gives up two. The
+        // mirror hears that it lacks what was published before it had room.
+        if try_ask(&mut client, "room:a", "missed", 0) > Some(0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(ask(&mut client, "room:a", "add", 4), 4);
+    server.finish();
+}
+
+/// Has the client join `late:a` again and again while others publish more than
+/// the mailbox of the only shard holds, until the channel is told that it
+/// joined late. `before` is sent just before each join. The client must not
+/// hear what its earlier channels broadcast for others.
+fn join_late(server: &Server, client: &mut Client, before: &str) {
+    const FILLS: usize = 20;
+    let mut fillers: Vec<_> = (0..40).map(|_| connect(server)).collect();
+    for filler in &mut fillers {
+        enter(filler, "part:a");
+    }
+    let fill = masked(TEXT, br#"["1","2","part:a","fill",64]"#).repeat(FILLS);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    enter(client, "late:a");
+    loop {
+        assert!(std::time::Instant::now() < deadline, "never told");
+        for filler in &mut fillers {
+            filler.get_mut().write_all(&fill).unwrap();
+        }
+        let mut batch = Vec::new();
+        for frame in [
+            before,
+            r#"["1","3","late:a","phx_leave",{}]"#,
+            r#"["1","1","late:a","phx_join",{}]"#,
+        ] {
+            batch.extend(masked(TEXT, frame.as_bytes()));
+        }
+        client.get_mut().write_all(&batch).unwrap();
+        for filler in &mut fillers {
+            for _ in 0..FILLS {
+                assert!(hear(filler).contains("phx_reply"));
+            }
+        }
+        // Until the client hears the shard, which answers in order.
+        let patience = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut is_late = false;
+        let mut is_done = false;
+        let mut frames = Vec::new();
+        while !is_done {
+            assert!(std::time::Instant::now() < patience, "heard {frames:?}");
+            say(client, r#"["1","5","late:a","all",9]"#);
+            say(client, r#"[null,"6","phoenix","heartbeat",{}]"#);
+            loop {
+                let frame = hear(client);
+
+                assert!(!frame.contains("others"), "heard itself: {frame}");
+                is_late |= frame.contains("missed");
+                is_done |= frame.contains(r#""all",9"#);
+                if frame.starts_with(r#"[null,"6""#) {
+                    break;
+                }
+                frames.push(frame);
+            }
+        }
+        if is_late {
+            return;
+        }
+    }
+}
+
+fn one_shard() -> Server {
+    let settings = ["settings.shards = 1", "settings.max_events = 1000000"];
+    Server::start_program(&services(&settings))
+}
+
+#[test]
+fn a_channel_that_joins_late_is_told_what_it_may_lack() {
+    let server = one_shard();
+    let mut client = connect(&server);
+    join_late(&server, &mut client, r#"["1","2","late:a","fill",0]"#);
+    server.finish();
+}
+
+#[test]
+fn a_channel_that_rejoins_does_not_hear_itself() {
+    let server = one_shard();
+    let mut client = connect(&server);
+    join_late(&server, &mut client, r#"["1","2","late:a","others",7]"#);
     server.finish();
 }
 

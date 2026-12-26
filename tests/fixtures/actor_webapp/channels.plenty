@@ -160,6 +160,8 @@ pub class Room:
                     self.pump(socket)?
             case Event.Missed:
                 socket.push_encoded("missed", b"{}")?
+            case Event.Unsent:
+                socket.push_encoded("unsent", b"{}")?
             case Event.Untracked(key):
                 socket.push("untracked", &Json.Text(key))?
             case Event.Closing:

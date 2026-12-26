@@ -1,5 +1,6 @@
 # An application with two services of its own: a tally that every connection
-# shares, and one that answers with the number it was sent.
+# shares, and one that answers with the number it was sent. Tests put their
+# settings in place of SETTINGS.
 import std.actor.webapp
 import std.actor.webapp.reply
 import std.actor.webapp.token
@@ -17,12 +18,26 @@ from std.sync import CancellationToken
 from std.thread import spawn
 
 const workers: i64 = 0
+# The tally holds more topics than it needs for a while.
+const crowded: bool = False
 
 pub enum Talk:
     Add(i64)
     Total(i64)
     # Broadcast after a delay.
     Tick(i64)
+    # An answer of this many bytes, and how many were dropped.
+    Big(i64)
+    Data(list[u8])
+    Unsent
+    # How often topics lost messages.
+    Missed
+    # Publish this often, then start a timer.
+    Flood(i64)
+    # Start this many timers and answer how many were allowed.
+    Timers(i64)
+    # Do nothing else for this many milliseconds.
+    Busy(i64)
     Fail
     Trap
 
@@ -31,10 +46,24 @@ type Failed = SocketError | AllocError | OverflowError[i64]
 pub class Tally:
     pub is_mirror: bool
     pub total: i64
+    pub unsent: i64
+    pub missed: i64
+
+    def answer(self, n: i64, bus: &mut Bus[Talk]) -> Result[(), Failed]:
+        if Some(channel) = bus.sender():
+            bus.send(channel, Talk.Total(n))?
+        Ok(())
 
     pub def started(self: &mut Tally, bus: &mut Bus[Talk]) -> Result[(), Failed]:
         if not self.is_mirror:
             bus.subscribe("counts")?
+        if crowded:
+            if self.is_mirror:
+                bus.subscribe("echoes")?
+            else:
+                bus.subscribe("spare")?
+                bus.subscribe("another spare")?
+                bus.after(&std.time.milliseconds(300u32), -1)?
         Ok(())
 
     pub def receive(self: &mut Tally, event: BusEvent[Talk], bus: &mut Bus[Talk]) -> Result[(), Failed]:
@@ -48,6 +77,44 @@ pub class Tally:
                         bus.broadcast("room:a", "counted", &Json.Int(self.total))?
             case BusEvent.Message(Talk.Tick(n)):
                 bus.after(&std.time.milliseconds(10u32), n)?
+            case BusEvent.Message(Talk.Big(n)):
+                if Some(channel) = bus.sender():
+                    bus.send(channel, Talk.Data(filled(n)?))?
+            case BusEvent.Message(Talk.Unsent):
+                self.answer(self.unsent, bus)?
+            case BusEvent.Message(Talk.Missed):
+                self.answer(self.missed, bus)?
+            case BusEvent.Message(Talk.Flood(n)):
+                for _ in range(n):
+                    match bus.publish("elsewhere", Talk.Unsent):
+                        case Err(SocketError.Full):
+                            break
+                        case _ as sent:
+                            sent?
+                bus.after(&std.time.milliseconds(10u32), n)?
+            case BusEvent.Message(Talk.Timers(n)):
+                mut started = 0
+                for _ in range(n):
+                    match bus.after(&std.time.milliseconds(10u32), -2):
+                        case Err(SocketError.TooManyTimers):
+                            break
+                        case _ as made:
+                            made?
+                    started += 1
+                self.answer(started, bus)?
+            case BusEvent.Message(Talk.Busy(n)):
+                end = std.time.deadline_after(&std.time.monotonic_now(), &std.time.milliseconds(u32(n))).unwrap()
+                while not end.expired(&std.time.monotonic_now()):
+                    pass
+            case BusEvent.Unsent(Some(_)):
+                self.unsent += 1
+            case BusEvent.Missed:
+                self.missed += 1
+            case BusEvent.Timer(-1):
+                bus.unsubscribe("spare")?
+                bus.unsubscribe("another spare")?
+            case BusEvent.Timer(-2):
+                pass
             case BusEvent.Message(Talk.Fail):
                 return Err(AllocError.OutOfMemory)
             case BusEvent.Message(Talk.Trap):
@@ -59,11 +126,21 @@ pub class Tally:
                 pass
         Ok(())
 
+def filled(size: i64) -> Result[list[u8], AllocError]:
+    mut made = list[u8].with_capacity(size)?
+    for _ in range(size):
+        made.append(120u8)?
+    Ok(made)
+
 pub class Room:
     pub joined: bool
 
     pub def join(self: &mut Room, payload: &Payload, socket: &mut Socket[Talk]) -> Result[Join, Failed]:
         self.joined = True
+        if socket.topic()?.startswith("late:"):
+            socket.handle_missed()
+        if socket.topic()?.startswith("few:") and socket.channels("few:") > 2:
+            return Ok(Join.Refuse("too_many"))
         Ok(Join.Accept)
 
     pub def receive(self: &mut Room, event: Event[Talk], socket: &mut Socket[Talk]) -> Result[(), Failed]:
@@ -76,6 +153,34 @@ pub class Room:
                         socket.send("mirror", Talk.Add(n))?
                     case "publish":
                         socket.publish("counts", Talk.Add(n))?
+                    case "big":
+                        socket.send("tally", Talk.Big(n))?
+                    case "unsent":
+                        socket.send("tally", Talk.Unsent)?
+                    case "missed":
+                        socket.send("mirror", Talk.Missed)?
+                    case "flood":
+                        socket.send("tally", Talk.Flood(n))?
+                    case "timers":
+                        socket.send("tally", Talk.Timers(n))?
+                    case "busy":
+                        socket.send("tally", Talk.Busy(n))?
+                    case "all":
+                        if socket.has_room():
+                            socket.broadcast("all", &Json.Int(n))?
+                    case "others":
+                        socket.broadcast_others("others", &Json.Int(n))?
+                    case "fill":
+                        # Publishes at most this often, while there is room.
+                        mut made = 0
+                        for _ in range(n):
+                            if not socket.has_room():
+                                break
+                            socket.publish("elsewhere", Talk.Unsent)?
+                            made += 1
+                        socket.reply(&Json.Int(made))?
+                    case "huge":
+                        socket.send("tally", Talk.Data(filled(n)?))?
                     case "tick":
                         socket.send("tally", Talk.Tick(n))?
                     case "fail":
@@ -90,6 +195,15 @@ pub class Room:
                                 sent?
             case Event.Message(Talk.Total(n)):
                 socket.push("total", &Json.Int(n))?
+            case Event.Unsent:
+                socket.push("unsent", &Json.Null)?
+            case Event.Missed:
+                socket.push("missed", &Json.Null)?
+            case Event.Closing:
+                topic = socket.topic()?
+                if topic.startswith("part:"):
+                    socket.send("tally", Talk.Add(1))?
+
             case _:
                 pass
         Ok(())
@@ -104,7 +218,7 @@ pub class Chat:
         Ok(Some(Room(False)))
 
     pub def service(self, name: str) -> Result[Tally, AllocError]:
-        Ok(Tally(name == "mirror", 0))
+        Ok(Tally(name == "mirror", 0, 0, 0))
 
     pub def duplicate(self) -> Result[Chat, AllocError]:
         Ok(Chat(0))
@@ -124,6 +238,7 @@ def main() -> ():
     settings.add_service("tally").unwrap()
     settings.add_service("mirror").unwrap()
     settings.shards = 2
+    # SETTINGS
     stop = CancellationToken().unwrap()
     with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
         if workers == 0:
