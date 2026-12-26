@@ -791,9 +791,7 @@
     - [Value-dependent types for check elimination](proposals/value-dependent-types.md)
     - [std.plot: a ggplot2-style plotting module](proposals/std-plot.md)
         - [Examples beside ggplot2 and plotnine](proposals/std-plot/examples.md)
-    - [A numerics core for scientific work](proposals/numerics.md)
-        - [Numerics API sketch](proposals/numerics/api.md)
-        - [Numerics crate evaluation](proposals/numerics/crates.md)
+    - [Numerics extensions (post-core candidates)](proposals/numerics-extensions.md)
 
 
 # Development
