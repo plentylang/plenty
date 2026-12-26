@@ -67,6 +67,7 @@ toolchain and locked native dependencies.
 | [`std.http.files`](http-files.md) | Rooted static files with symlink protection, media types and conditional requests | `FilesError` |
 | [`std.http.https`](http-client.md#https) | `std.http.client` for `https` URLs through [`std.tls`](tls.md), verified by default, with `CONNECT` tunnels through a proxy | `ClientError` |
 | [`std.http.proxy`](http-proxy.md) | The client address and scheme behind explicitly trusted reverse proxies; deployment guidance | `ProxyError` |
+| [`std.http.routes`](http-routes.md) | Method and path patterns with captures, storable in an actor node | `RouteError` |
 | [`std.http.server`](http-server.md) | HTTP/1.1 routing, bounded workers and admission, parked idle connections, deadlines and graceful shutdown | `ServerError` |
 | [`std.http.sse`](sse.md) | Server-Sent Events with per-event flushing, retry hints and disconnect detection | `SseError` |
 | [`std.http.tls`](http-server.md#https) | `std.http.server` over [`std.tls`](tls.md), with handshake deadlines | `ServerError` |
