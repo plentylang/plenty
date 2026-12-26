@@ -1319,6 +1319,10 @@ enum Phase:
 # disconnect before that reply arrives.
 const parting: u32 = 1000
 
+# Milliseconds after which a connection repeats an unanswered question to the
+# presence service, twice as many each time.
+const first_repeat: u32 = 1000
+
 # The handler of one connection.
 pub class Connection[H, C, P, W]:
     _host: H
@@ -1345,8 +1349,13 @@ pub class Connection[H, C, P, W]:
     _code: i64
     # Due when work that did not fit should be tried again.
     _retry: Option[Timer]
-    # Due when presences must be sent again.
+    # Due when presences must be sent again, or sooner to repeat a question
+    # about them that has no answer.
     _renew: Option[Timer]
+    _repeating: bool
+    _renewed: std.time.Instant
+    # Milliseconds until the next repetition.
+    _patience: u32
     _window: std.time.Instant
     _received: i64
 
@@ -1525,7 +1534,10 @@ pub class Connection[H, C, P, W]:
                     self.resume(response, context)?
                 elif self.is_due(&self._renew, timer):
                     self._renew = Nothing
-                    self.renew()
+                    if self._repeating:
+                        self.repeat()
+                    else:
+                        self.renew()
                 else:
                     drop(known(self._client.timer(timer, context))?)
             case _:
@@ -1596,16 +1608,20 @@ pub class Connection[H, C, P, W]:
             self._socket._roster.told = True
             drop(self._socket._roster.farewells.pop(0))
         mut watching = False
+        mut asking = False
         for seat in &mut self._socket._seats:
             match seat.watch:
                 case Watch.Off:
                     continue
+                case Watch.Asked:
+                    asking = True
                 case Watch.Due:
                     if seat.live:
                         topic = kept(list(&seat.topic[:]))?
                         if not told[P](keeper, std.actor.webapp.presence.Request.Watch(address, seat.id, topic), context):
                             return Ok(False)
                         seat.watch = Watch.Asked
+                        asking = True
                         self._socket._roster.told = True
                 case Watch.Stale:
                     topic = kept(list(&seat.topic[:]))?
@@ -1624,9 +1640,40 @@ pub class Connection[H, C, P, W]:
                 entry.due = False
                 entry.fresh = False
                 entry.known = True
-        if watching and self._renew.is_none():
-            self._renew = Some(context.after(&self.renewal(), 0).map_error(ServerError.Timer)?)
+        if watching:
+            self.remind(asking, context)?
         Ok(True)
+
+    # One timer serves both: each connection has a fixed number of them.
+    def remind(self: &mut Connection[H, C, P, W], asking: bool, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        if not asking:
+            self._patience = first_repeat
+        if self._renew.is_none() and not self._repeating:
+            self._renewed = std.time.monotonic_now()
+        spent = std.time.monotonic_now().saturating_duration_since(&self._renewed)
+        # At most a third of a day.
+        left = u32(self.renewal().saturating_sub(&spent).as_milliseconds())
+        early = asking and self._patience < left
+        if self._renew.is_some() and (self._repeating or not early):
+            return Ok(())
+        if Some(running) = replace(self._renew, Nothing):
+            drop(context.cancel(running))
+        self._repeating = early
+        delay = self._patience if self._repeating else left
+        self._renew = Some(context.after(&milliseconds(delay), 0).map_error(ServerError.Timer)?)
+        Ok(())
+
+    # The question or the answer was lost, or the service is slow.
+    def repeat(self: &mut Connection[H, C, P, W]) -> ():
+        for seat in &mut self._socket._seats:
+            match seat.watch:
+                case Watch.Asked:
+                    seat.watch = Watch.Due
+                case _:
+                    pass
+        # remind stops repeating before this is a day.
+        unchecked:
+            self._patience *= 2
 
     # A third of the lease.
     def renewal(self) -> Duration:
@@ -1643,7 +1690,6 @@ pub class Connection[H, C, P, W]:
         for seat in &mut self._socket._seats:
             match seat.watch:
                 case Watch.Asked:
-                    # The request or the answer was lost.
                     seat.watch = Watch.Due
                 case Watch.Shown:
                     seat.watch = Watch.Stale
@@ -2215,7 +2261,7 @@ def connection[H, C, P, W](host: H, settings: Config, known_actors: &Services, w
     socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, roster, kept(reporter(settings.warnings))?, 0, Nothing)
     keeper = address_at(known_actors, place(&settings, False))
     operator = address_at(known_actors, place(&settings, True))
-    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, std.time.monotonic_now(), 0))
+    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, False, std.time.monotonic_now(), first_repeat, std.time.monotonic_now(), 0))
 
 # Service names are the application's own, so they can be written.
 def complain(to: &mut Reporter, name: &Bytes, what: &strview) -> ():
