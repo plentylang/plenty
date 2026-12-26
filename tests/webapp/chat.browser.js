@@ -258,6 +258,51 @@ describe(`the chat example on ${name}`, {skip: skipReason()}, () => {
     assert.deepEqual(await second.run(messages), ["Ada: back", "Bob: hello"])
   })
 
+  test("a logout that the server is too busy for can be tried again", async () => {
+    expected = ["503", "WebSocket"]
+    const port = String(server.port)
+    assert.equal(await server.stop("SIGTERM"), 0)
+    // What a server sends that found no room for the disconnect for a second.
+    // Mailboxes that are full for that long cannot be arranged reliably here;
+    // tests/test_std_actor_webapp_channels.rs does so without a browser.
+    const crowded = new Program("examples/actor_chat.plenty", source => {
+      const changed = (edit ? edit(source) : source).replace("if post and path == \"/logout\":",
+        "$&\n            return Ok(std.actor.webapp.reply.text(503, \"Service Unavailable\\n\")?)\n        $&")
+      assert.match(changed, /text\(503/)
+      return changed
+    })
+    try {
+      server = await crowded.start({PORT: port, SECRET})
+      const ada = await login(browsers[0], "Ada")
+      const status = "document.getElementById('status')?.textContent"
+      await ada.click("#leave button")
+      await ada.until(`${status} === 'Still logged in. Try again.'`)
+      // It is true: the page works, and the cookie opens another.
+      await say(ada, "still here")
+      await ada.until("document.querySelectorAll('#messages li').length === 1")
+      const second = await visit(browsers[0], "/chat")
+      await second.until(`${connected} && ${here("Ada (2 tabs)")}`)
+      await leave(second)
+
+      // The same when no server answers at all.
+      assert.equal(await server.stop("SIGTERM"), 0)
+      await ada.until(`${status} === 'Reconnecting'`)
+      expected.push("ERR_CONNECTION_REFUSED")
+      await ada.click("#leave button")
+      await ada.until(`${status} === 'Still logged in. Try again.'`)
+
+      server = await program.start({PORT: port, SECRET})
+      await ada.until(connected, 30000)
+      await ada.click("#leave button")
+      await ada.until("location.pathname === '/' && document.readyState === 'complete'")
+      await ada.open(`${server.origin}/chat`)
+      await ada.until("document.querySelector('input[name=name]') !== null")
+    } finally {
+      if(server.child.exitCode !== null){ server = await program.start({PORT: port, SECRET}) }
+      crowded.remove()
+    }
+  })
+
   test("the form stays in place when the notices above it fill", async () => {
     const ada = await login(browsers[0], "Ada")
     await ada.until(here("Ada"))

@@ -45,7 +45,7 @@ const login_page: str = """<main><h1>Chat</h1>
 
 # The page holds nothing about the visitor. The script asks the channel.
 const chat_page: str = """<main id="chat"><h1>Lobby</h1>
-<form action="/logout" method="post"><span id="name"></span> <button>Log out</button></form>
+<form id="leave" action="/logout" method="post"><span id="name"></span> <button>Log out</button></form>
 <p id="status" role="status">Connecting</p>
 <ul id="people" aria-label="Who is here"></ul>
 <ol id="messages" aria-live="polite"></ol>

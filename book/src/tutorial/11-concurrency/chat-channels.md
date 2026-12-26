@@ -205,6 +205,25 @@ room.join().receive("error", ({ reason }) => {
 });
 ```
 
+A server that is too busy to pass the disconnect on within a second answers with
+`503` instead, without the `Set-Cookie`. Nobody has been logged out then, and the
+visitor should know. If the page has a logout form with the id `leave` and an
+element `status`, send the form from the script:
+
+```js
+const status = document.getElementById("status");
+document.getElementById("leave").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const answer = await fetch("/logout", { method: "POST", redirect: "manual" }).catch(() => null);
+  if (answer?.type === "opaqueredirect") location.replace("/");
+  else status.textContent = "Still logged in. Try again.";
+});
+```
+
+With `redirect: "manual"`, `fetch` reports the redirect that follows a logout as
+`opaqueredirect`. Every other answer, or none, means that the cookie is still
+there.
+
 `disconnect` revokes nothing. Whoever still has a valid cookie or token for that
 identity, such as the same visitor in another browser, connects again. To keep
 somebody out, let `Room.join` refuse them. Reply quickly too: the browser drops

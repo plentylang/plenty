@@ -56,6 +56,15 @@
       .receive("timeout", () => { status.textContent = "Not sent"; });
   });
 
+  byId("leave").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    // A logout is answered with a redirect. The server answers 503, and leaves
+    // the cookie, if it is too busy to close this visitor's other tabs.
+    const answer = await fetch("/logout", { method: "POST", redirect: "manual" }).catch(() => null);
+    if (answer?.type === "opaqueredirect") location.replace("/");
+    else status.textContent = "Still logged in. Try again.";
+  });
+
   function item(...content) {
     const li = document.createElement("li");
     li.append(...content);
