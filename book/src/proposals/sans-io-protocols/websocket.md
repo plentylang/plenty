@@ -1,9 +1,11 @@
 # WebSocket validation and acceptance
 
 Companion to [Runtime-independent networking protocols](../sans-io-protocols.md).
-Status: **Proposed validation scope, not implemented session or actor support.**
+Status: **The [session](../../design/stdlib/websocket-session.md), blocking driver
+and [actor server driver](../../design/stdlib/actor-http-sockets.md) are
+implemented; actor client support is not.**
 This page defines the evidence needed to validate the architecture. The
-[backlog](../../backlog.md), B94 with B85, owns implementation sequencing and
+[backlog](../../backlog.md), B94, owns implementation sequencing and
 priorities; the cases below are acceptance criteria, not a separate work queue.
 
 ## Why WebSocket
@@ -105,11 +107,10 @@ It may contain several frames or a partial frame, including when the HTTP
 response and first frame arrive in one read. HTTP must not continue parsing
 bytes after a successful transfer.
 
-For actor HTTP, define a supported ownership/lifecycle handoff before exposing
-upgrades. The current actor server lists upgrades as remaining work; constructing
-a frame session alone does not implement that integration. Specify how watches,
-timers, shutdown ownership and connection accounting transfer, including failure
-between sending `101` and completing the handoff.
+For actor HTTP, no ownership is handed over: the connection's actor changes
+phase and keeps its transport, watches, timers and accounting. Input left after
+the head goes to the session, and a failure after queuing `101` ends the
+connection like any other.
 
 ## Closing and compatibility
 

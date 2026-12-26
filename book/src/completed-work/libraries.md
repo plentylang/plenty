@@ -825,6 +825,19 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
   verify 540,000 matched HTTP/TLS requests, 270,000 post-fix TLS requests
   (9,000 handshakes) and 400 contained traps with stable resources.
 
+### WebSocket session with blocking and actor server drivers
+
+[`std.http.websocket.session`](../design/stdlib/websocket-session.md) holds
+the RFC 6455 framing, message, close and handshake rules without I/O.
+`std.http.websocket` and `std.http.wss` run on it with their public API kept.
+The actor HTTP server uses it to keep
+[WebSockets and event streams](../design/stdlib/actor-http-sockets.md) open
+from event handlers, with whole-message back-pressure, heartbeats and drain,
+over TCP and TLS, on one or several workers, and beside a blocking pool
+([lesson](../tutorial/11-concurrency/actor-live-connections.md)). Session tests
+feed one wire corpus at every split point; server tests check bytes over real
+sockets. The actor client and measured load evidence stay in B94.
+
 ### Budget checkpoints, socket waits and blocking offload
 
 - **Budget checkpoints:** ordinary handlers yield inside nested calls and loops

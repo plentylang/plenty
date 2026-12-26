@@ -1,0 +1,54 @@
+# The same WebSocket and event-stream handler under each events entry point.
+import std.actor.http.server as server
+import std.bytes
+import std.http.websocket.session
+import std.net
+import std.tls
+from std.actor import Context, heap_bytes_used, heaps_live
+from std.actor.blocking import CloseMode, Limits, PoolKey, open_pool
+from std.actor.http.server import Kind, Message
+from std.sync import CancellationToken
+
+pub class Echo:
+    pub def receive(self: &mut Echo, event: server.Event[i64], response: &mut server.Response, ctx: &mut Context[server.Notice[i64], server.ServerError]) -> Result[(), server.ServerError]:
+        match event:
+            case server.Event.Head(head, target):
+                if target.path == "/stop":
+                    response.shutdown_server()
+                    response.send_text(200, "stopping")?
+                elif target.path == "/sse":
+                    if response.start_sse()?:
+                        response.send_event("one")?
+                        ctx.send(ctx.address(), server.Notice[i64].Message(1)).unwrap()
+                else:
+                    drop(response.accept_websocket(&head, &std.http.websocket.session.config())?)
+            case server.Event.Message(_):
+                response.send_event("two")?
+                response.finish()?
+            case server.Event.WebSocket(Message.Text, data):
+                response.send_message(Kind.Text, &data)?
+            case server.Event.WebSocket(Message.Binary, data):
+                response.send_message(Kind.Binary, &data)?
+            case _:
+                pass
+        Ok(())
+
+def factory() -> Result[Echo, AllocError]:
+    Ok(Echo())
+
+def pooled(_key: PoolKey) -> Result[Echo, AllocError]:
+    Ok(Echo())
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 8).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    mut config = server.config()
+    # Room for one whole message of the default max_message each way.
+    config.pending_output = 2097152
+    config.heap_limit = 16777216
+    stop = CancellationToken().unwrap()
+    tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+    SERVE
+    print("requests", report.requests).unwrap()
+    print("heaps", heaps_live()).unwrap()
+    print("heap_bytes", heap_bytes_used()).unwrap()

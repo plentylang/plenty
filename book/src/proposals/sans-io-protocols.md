@@ -1,12 +1,15 @@
 # Runtime-independent networking protocols
 
-Status: **Proposed; not implemented as a general convention.** The three-layer
+Status: **Implemented for WebSocket servers and blocking clients; not adopted
+as a general convention.** The three-layer
 direction is agreed: codec, sans-I/O session, runtime driver. This proposal
-specifies the intended contracts, not new APIs available today. Existing
+specifies the intended contracts; the
+[WebSocket session](../design/stdlib/websocket-session.md) reference describes
+the API that exists. Existing
 [TLS sessions](../design/stdlib/tls.md#sessions) and the
 [resumable HTTP decoder](../design/stdlib/http-decoder.md) demonstrate parts of
 the design; they do not imply that all current networking modules already use it.
-Remaining scope and priorities belong to B94 and B85 in the
+Remaining scope and priorities belong to B94 in the
 [backlog](../backlog.md).
 
 Companion pages describe the [session contract](sans-io-protocols/contract.md),
@@ -42,7 +45,7 @@ same session implementation.
 | [`std.tls.Session`](../design/stdlib/tls.md#sessions) | Socket-free TLS state, explicit ciphertext input/output, plaintext operations and EOF | A universal protocol interface or actor-independent configuration ownership |
 | [`std.http.decoder`](../design/stdlib/http-decoder.md) | Incremental request framing, consumed-byte counts, explicit EOF and bounded feeds | A complete HTTP client/server session including response sequencing and lifecycle |
 | [`std.actor.net`](../design/stdlib/actor-net.md) | Bounded socket buffers, readiness, timers, nonblocking connection setup | Application-protocol grammar or session rules |
-| [`std.http.websocket`](../design/stdlib/websocket.md) | Implemented RFC 6455 behavior and a sequential API over generic transports | An actor WebSocket adapter or a public socket-free WebSocket session |
+| [`std.http.websocket`](../design/stdlib/websocket.md) | A [session without I/O](../design/stdlib/websocket-session.md) under a sequential API and the [actor server](../design/stdlib/actor-http-sockets.md) | An actor WebSocket client |
 
 The actor HTTP server uses the resumable decoder. The worker HTTP server still
 uses stream-oriented request reading; sharing parsing rules is not proof that
@@ -112,10 +115,9 @@ after independent drivers demonstrate identical mechanics.
 ## Public API direction
 
 Keep existing convenience modules and behavior while extracting their protocol
-logic. A proposed WebSocket session could live under
-`std.http.websocket.session`; an actor adapter could live under
-`std.actor.http.websocket`. These are candidate paths, not reserved names.
-The codec may remain an implementation detail of the session module.
+logic. The WebSocket session is `std.http.websocket.session`, which includes
+its codec. The actor server adapter is part of `std.actor.http.server`, since an
+upgraded connection keeps its actor, transport, timers and accounting.
 
 The session API should be useful to custom event loops and tests, not a public
 hook exposed solely so another std module can compile. Its module reference

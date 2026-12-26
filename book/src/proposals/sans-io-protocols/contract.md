@@ -1,7 +1,9 @@
 # Session progress, ownership and resource contract
 
 Companion to [Runtime-independent networking protocols](../sans-io-protocols.md).
-Status: **Proposed contract, not implemented APIs.** The notation below describes
+Status: **Proposed general contract.** The
+[WebSocket session](../../design/stdlib/websocket-session.md) is its first
+implementation. The notation below describes
 operations, not final Plenty declarations. Priorities remain in the
 [backlog](../../backlog.md).
 

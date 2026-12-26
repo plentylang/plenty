@@ -8,21 +8,21 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-const COMMON: &str = include_str!("fixtures/actor_http/common.plenty");
+pub(super) const COMMON: &str = include_str!("fixtures/actor_http/common.plenty");
 const SIMPLE: &str = include_str!("fixtures/actor_http/simple.plenty");
 const EVENTS: &str = include_str!("fixtures/actor_http/events.plenty");
-const WAIT: Duration = Duration::from_secs(8);
+pub(super) const WAIT: Duration = Duration::from_secs(8);
 
-struct Server {
+pub(super) struct Server {
     child: Child,
     lines: Receiver<String>,
-    port: u16,
+    pub(super) port: u16,
     stderr: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
 
 impl Server {
-    fn start(handler: &str, settings: &[(&str, &str)]) -> Self {
+    pub(super) fn start(handler: &str, settings: &[(&str, &str)]) -> Self {
         let mut source =
             format!("{COMMON}\n{handler}").replace("FIXTURES", &support::tls_fixtures());
         for (name, value) in settings {
@@ -34,7 +34,7 @@ impl Server {
         Self::start_program(&source)
     }
 
-    fn start_program(source: &str) -> Self {
+    pub(super) fn start_program(source: &str) -> Self {
         let (dir, executable) = support::build_file(source);
         let stderr = dir.path().join("stderr");
         let mut child = Command::new(executable)
@@ -84,11 +84,11 @@ impl Server {
         }
     }
 
-    fn errors(&self) -> String {
+    pub(super) fn errors(&self) -> String {
         std::fs::read_to_string(&self.stderr).unwrap()
     }
 
-    fn connect(&self) -> BufReader<TcpStream> {
+    pub(super) fn connect(&self) -> BufReader<TcpStream> {
         let stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         stream.set_write_timeout(Some(WAIT)).unwrap();
@@ -122,7 +122,7 @@ impl Server {
         Some(reply)
     }
 
-    fn finish(mut self) -> String {
+    pub(super) fn finish(mut self) -> String {
         // Also releases the stdin thread if /stop already drained the server.
         let _ = self.child.stdin.take().unwrap().write_all(b"x");
         let deadline = Instant::now() + WAIT;
@@ -160,14 +160,14 @@ impl Drop for Server {
 }
 
 #[derive(Debug)]
-struct Reply {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
+pub(super) struct Reply {
+    pub(super) status: u16,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) body: Vec<u8>,
 }
 
 impl Reply {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -175,7 +175,7 @@ impl Reply {
     }
 }
 
-fn response(client: &mut BufReader<TcpStream>, head: bool) -> Reply {
+pub(super) fn response(client: &mut BufReader<TcpStream>, head: bool) -> Reply {
     let mut line = String::new();
     client.read_line(&mut line).unwrap();
     let status = line
@@ -231,7 +231,7 @@ fn response(client: &mut BufReader<TcpStream>, head: bool) -> Reply {
     reply
 }
 
-fn closed(client: &mut BufReader<TcpStream>) {
+pub(super) fn closed(client: &mut BufReader<TcpStream>) {
     let mut byte = [0];
     match client.read(&mut byte) {
         Ok(0) => (),
@@ -240,7 +240,7 @@ fn closed(client: &mut BufReader<TcpStream>) {
     }
 }
 
-fn counter(summary: &str, name: &str) -> i64 {
+pub(super) fn counter(summary: &str, name: &str) -> i64 {
     summary
         .lines()
         .find_map(|line| line.strip_prefix(&format!("{name} ")))
@@ -1379,7 +1379,7 @@ fn actor_http_lingering_preserves_consumption_and_close_order() {
         .split("        if self.phase == 5:\n")
         .nth(1)
         .unwrap()
-        .split("        if self.phase == 1 ")
+        .split("        if self.phase >= 6:")
         .next()
         .unwrap();
     let branch = branch

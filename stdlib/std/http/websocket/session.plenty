@@ -1,0 +1,679 @@
+# The WebSocket protocol (RFC 6455) without I/O: the opening handshake's
+# rules, frame encoding, and a Session that turns received bytes into
+# messages. std.http.websocket drives it over a blocking transport and
+# std.actor.http.server over an actor connection, so both enforce the same
+# rules. A Session stores only bytes and integers, so it can live in an actor
+# heap. See book/src/design/stdlib/websocket-session.md.
+import std.bytes
+import std.crypto
+import std.encoding
+import std.http
+from std.bytes import Bytes
+from std.crypto import Algorithm, CryptoError
+from std.encoding import EncodingError, Endian
+from std.http import Header, HttpError, RequestHead, ResponseHead
+
+@copy
+pub enum SessionError:
+    Allocation(AllocError)
+    # The peer broke the framing rules; close with 1002.
+    Protocol
+    # A frame or message over Config's limits; close with 1009.
+    TooLarge
+    # Text that is not UTF-8; close with 1007 when received.
+    InvalidText
+    # A close code or reason, or a ping payload, that may not be sent.
+    OutOfRange
+    # The session has finished.
+    Closed
+    # The handshake's HTTP head is unusable.
+    Http(HttpError)
+
+# `max_frame` bounds the payload of one frame, received or sent; longer
+# messages are sent as several frames. `max_message` bounds a received
+# message after reassembly. `subprotocol` is the one to offer as a
+# client, or to accept as a server when the client offers it.
+pub class Config:
+    pub max_frame: Positive[i64]
+    pub max_message: Positive[i64]
+    pub subprotocol: Option[str]
+
+pub def config() -> Config:
+    Config(65536, 1048576, Nothing)
+
+# A whole text or binary message, or the peer's close with its code (1005
+# when it gave none).
+@copy
+pub enum Message:
+    Text
+    Binary
+    Close(i64)
+
+@copy
+pub enum Kind:
+    Text
+    Binary
+
+# What a feed produced.
+@copy
+pub enum Step:
+    # Every offered byte was used; nothing is complete.
+    More
+    Message(Message)
+    # `control()` is the payload; a ping's must be sent back in a pong.
+    Ping
+    Pong
+
+pub const op_continuation: u8 = 0u8
+pub const op_text: u8 = 1u8
+pub const op_binary: u8 = 2u8
+pub const op_close: u8 = 8u8
+pub const op_ping: u8 = 9u8
+pub const op_pong: u8 = 10u8
+
+# The longest payload of a ping, pong or close frame.
+pub const max_control: i64 = 125
+
+# The longest frame header.
+pub const max_header: i64 = 14
+
+const state_open: i64 = 0
+# This side has sent its close and waits for the peer's.
+const state_closing: i64 = 1
+const state_done: i64 = 2
+const state_failed: i64 = 3
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, SessionError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(cause):
+            Err(SessionError.Allocation(cause))
+
+def encoded[T](result: Result[T, EncodingError]) -> Result[T, SessionError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(EncodingError.Allocation(cause)):
+            Err(SessionError.Allocation(cause))
+        case Err(_):
+            Err(SessionError.OutOfRange)
+
+def hashed[T](result: Result[T, CryptoError]) -> Result[T, SessionError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(CryptoError.Allocation(cause)):
+            Err(SessionError.Allocation(cause))
+        case Err(_):
+            Err(SessionError.OutOfRange)
+
+def http_of[T](result: Result[T, HttpError]) -> Result[T, SessionError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(HttpError.Allocation(cause)):
+            Err(SessionError.Allocation(cause))
+        case Err(error):
+            Err(SessionError.Http(error))
+
+# Close codes a peer may send (RFC 6455 section 7.4 and the IANA registry).
+pub def is_valid_code(code: i64) -> bool:
+    (code >= 1000 and code <= 1003) or (code >= 1007 and code <= 1014) or (code >= 3000 and code <= 4999)
+
+# The close code that reports `error` to the peer, when one does.
+pub def close_code(error: &SessionError) -> Option[i64]:
+    match error:
+        case SessionError.Protocol:
+            Some(1002)
+        case SessionError.TooLarge:
+            Some(1009)
+        case SessionError.InvalidText:
+            Some(1007)
+        case _:
+            Nothing
+
+# Whether bytes[start:stop], at most three bytes that are not UTF-8, could
+# begin a character that later bytes complete.
+def unfinished(source: &Bytes, start: i64, stop: i64) -> bool:
+    # start < stop <= source.len() and stop - start <= 3 bound every index.
+    unchecked:
+        held = stop - start
+        first = source[start]
+        mut need = 0
+        if first >= 194u8 and first <= 223u8:
+            need = 2
+        elif first >= 224u8 and first <= 239u8:
+            need = 3
+        elif first >= 240u8 and first <= 244u8:
+            need = 4
+        if held >= need:
+            return False
+        if held >= 2:
+            # The second byte also excludes overlong forms, surrogates and
+            # values over U+10FFFF.
+            second = source[start + 1]
+            mut low = 128u8
+            mut high = 191u8
+            if first == 224u8:
+                low = 160u8
+            elif first == 237u8:
+                high = 159u8
+            elif first == 240u8:
+                low = 144u8
+            elif first == 244u8:
+                high = 143u8
+            if second < low or second > high:
+                return False
+        if held == 3:
+            third = source[start + 2]
+            if third < 128u8 or third > 191u8:
+                return False
+        True
+
+# The receiving half of one connection, and the state of its closing
+# handshake. Payload goes to the caller's buffer; at most one frame header
+# and one control payload are held here.
+pub class Session:
+    _client: bool
+    _max_frame: i64
+    _max_message: i64
+    _state: i64
+    # The peer's close arrived first and has not been answered.
+    _owes: bool
+    _sent: bool
+    # The header being read: _head[:_held] of _need bytes.
+    _head: Bytes
+    _held: i64
+    _need: i64
+    # The frame whose payload is being read, when `_payload` is set.
+    _payload: bool
+    _last: bool
+    _opcode: u8
+    _left: i64
+    _mask: Bytes
+    _phase: i64
+    # The message being assembled: its opcode, or op_continuation for none,
+    # where it began in the caller's buffer, its size so far, and how far its
+    # text is known to be valid.
+    _kind: u8
+    _base: i64
+    _size: i64
+    _valid: i64
+    _control: Bytes
+
+    # Whether messages can still be sent.
+    pub def is_open(self) -> bool:
+        self._state == state_open
+
+    # Whether the closing handshake finished or the session failed.
+    pub def is_done(self) -> bool:
+        self._state == state_done or self._state == state_failed
+
+    # Whether the peer closed first and `closed` has not been called since.
+    pub def is_close_owed(self) -> bool:
+        self._owes
+
+    # Whether `closed` was called: this side may send nothing more.
+    pub def has_sent_close(self) -> bool:
+        self._sent
+
+    # Whether no message or frame is partly received.
+    pub def is_idle(self) -> bool:
+        not self._payload and self._held == 0 and self._kind == op_continuation
+
+    # The payload of the last Ping or Pong, or the last close's code and
+    # reason.
+    pub def control(self) -> &Bytes:
+        &self._control
+
+    # Bytes of the current frame's message payload yet to arrive. A caller may
+    # read up to this many directly into its buffer and pass them to
+    # `received` instead of `feed`.
+    pub def wanted(self) -> i64:
+        if self._payload and self._opcode < op_close and self._state == state_open:
+            return self._left
+        0
+
+    # Records that this side's close was sent. Messages still arriving are
+    # discarded until the peer's close, unless that has already arrived.
+    pub def closed(self: &mut Session) -> ():
+        self._owes = False
+        self._sent = True
+        # `_kind` stays set, so the peer's close removes a partial message.
+        if self._state == state_open:
+            self._state = state_closing
+
+    # Ends the session; later feeds return Closed.
+    pub def fail(self: &mut Session) -> ():
+        self._owes = False
+        self._state = state_failed
+
+    # Uses bytes from `source` until something is complete, and returns how
+    # many it used. Message payload is appended to `out`, which must keep a
+    # partial message in place between calls. A Close leaves only its reason
+    # after what `out` held before the message. On an error `out` keeps only
+    # that, and the session has failed.
+    pub def feed(self: &mut Session, source: &[u8], out: &mut Bytes) -> Result[(i64, Step), SessionError]:
+        if self.is_done():
+            return Err(SessionError.Closed)
+        base = self._base if self._kind != op_continuation else out.len()
+        outcome = self.advance(source, out)
+        if outcome.is_err():
+            self.fail()
+            if base <= out.len():
+                out.truncate(base)
+        outcome
+
+    # Uses `count` message payload bytes, at most `wanted()`, that the caller
+    # placed in `out` after the payload already received.
+    pub def received(self: &mut Session, out: &mut Bytes, count: i64) -> Result[Step, SessionError]:
+        # The first check bounds count by _left; _base + _size + count is
+        # compared without adding, then every index lies in `out`.
+        unchecked:
+            if count < 0 or count > self.wanted():
+                return Err(SessionError.OutOfRange)
+            if self._base + self._size > out.len() - count:
+                return Err(SessionError.OutOfRange)
+            outcome = self.absorb(out, count)
+            if outcome.is_err():
+                self.fail()
+                out.truncate(self._base)
+            outcome
+
+    def advance(self: &mut Session, source: &[u8], out: &mut Bytes) -> Result[(i64, Step), SessionError]:
+        # 0 <= at <= stop throughout: each step uses at most stop - at bytes.
+        # _held < _need <= 14 bounds header writes.
+        unchecked:
+            stop = len(source)
+            mut at = 0
+            while True:
+                if not self._payload:
+                    while self._held < self._need and at < stop:
+                        self._head[self._held] = source[at]
+                        self._held += 1
+                        at += 1
+                    if self._held < self._need:
+                        return Ok((at, Step.More))
+                    if self._need == 2:
+                        self.begin()?
+                        if self._need > 2:
+                            continue
+                    self.open_frame(out)?
+                mut count = stop - at
+                if count > self._left:
+                    count = self._left
+                piece = &source[at:at + count]
+                at += count
+                mut step = Step.More
+                if self._opcode >= op_close:
+                    step = self.absorb_control(piece, out)?
+                elif self._state != state_open:
+                    self._left -= count
+                    if self._left == 0:
+                        self.next_frame()
+                else:
+                    # A caller that moved a partial message broke the contract.
+                    if out.len() != self._base + self._size:
+                        return Err(SessionError.OutOfRange)
+                    allocated(out.extend(piece))?
+                    step = self.absorb(out, count)?
+                match step:
+                    case Step.More:
+                        if at == stop:
+                            return Ok((at, Step.More))
+                    case _:
+                        return Ok((at, step))
+
+    # Checks the first two header bytes and sets the header's full length.
+    def begin(self: &mut Session) -> Result[(), SessionError]:
+        # The header length is at most 2 + 8 + 4.
+        unchecked:
+            first = self._head[0]
+            second = self._head[1]
+            # No extension is negotiated, so the reserved bits must be clear.
+            if (first & 112u8) != 0u8:
+                return Err(SessionError.Protocol)
+            masked = (second & 128u8) != 0u8
+            # Clients mask every frame and servers none (section 5.1).
+            if masked == self._client:
+                return Err(SessionError.Protocol)
+            small = second & 127u8
+            opcode = first & 15u8
+            if opcode >= op_close and ((first & 128u8) == 0u8 or small > 125u8 or opcode > op_pong):
+                return Err(SessionError.Protocol)
+            if opcode > op_binary and opcode < op_close:
+                return Err(SessionError.Protocol)
+            if small == 126u8:
+                self._need += 2
+            elif small == 127u8:
+                self._need += 8
+            if masked:
+                self._need += 4
+            Ok(())
+
+    # Reads the complete header and checks the frame against the message it
+    # belongs to, before any of its payload is stored.
+    def open_frame(self: &mut Session, out: &Bytes) -> Result[(), SessionError]:
+        # The header is complete, so every offset is below _need <= 14.
+        unchecked:
+            first = self._head[0]
+            second = self._head[1]
+            mut length = i64(second & 127u8)
+            mut at = 2
+            # A length must use its shortest form (section 5.2).
+            if length == 126:
+                length = i64(std.encoding.unpack_u16(&self._head, 2, Endian.Big))
+                at = 4
+                if length < 126:
+                    return Err(SessionError.Protocol)
+            elif length == 127:
+                large = std.encoding.unpack_u64(&self._head, 2, Endian.Big)
+                at = 10
+                if large < 65536u64 or large > 9223372036854775807u64:
+                    return Err(SessionError.Protocol)
+                length = i64(large)
+            if (second & 128u8) != 0u8:
+                for index in range(4):
+                    self._mask[index] = self._head[at + index]
+            self._opcode = first & 15u8
+            self._last = (first & 128u8) != 0u8
+            if self._opcode >= op_close:
+                self._control.clear()
+            elif self._state == state_open:
+                if self._opcode == op_continuation:
+                    if self._kind == op_continuation:
+                        return Err(SessionError.Protocol)
+                else:
+                    if self._kind != op_continuation:
+                        return Err(SessionError.Protocol)
+                    self._kind = self._opcode
+                    self._base = out.len()
+                    self._size = 0
+                    self._valid = self._base
+                # 0 <= _size <= _max_message, so the difference fits.
+                if length > self._max_frame or length > self._max_message - self._size:
+                    return Err(SessionError.TooLarge)
+            self._left = length
+            self._phase = 0
+            self._payload = True
+            Ok(())
+
+    def next_frame(self: &mut Session) -> ():
+        self._payload = False
+        self._held = 0
+        self._need = 2
+
+    # Unmasks and checks `count` payload bytes already in `out`.
+    def absorb(self: &mut Session, out: &mut Bytes, count: i64) -> Result[Step, SessionError]:
+        # Callers place the bytes in `out`, so at + count <= out.len(), and
+        # count <= _left. The mask phase stays in 0..4.
+        unchecked:
+            at = self._base + self._size
+            stop = at + count
+            if not self._client:
+                phase = self._phase
+                for index in range(count):
+                    out[at + index] = out[at + index] ^ self._mask[(phase + index) % 4]
+                self._phase = (phase + count) % 4
+            self._size += count
+            self._left -= count
+            ends = self._left == 0
+            if self._kind == op_text:
+                self._valid = out.utf8_run(self._valid, stop)
+                if self._valid != stop:
+                    if ends and self._last or stop - self._valid > 3 or not unfinished(out, self._valid, stop):
+                        return Err(SessionError.InvalidText)
+            if not ends:
+                return Ok(Step.More)
+            self.next_frame()
+            if not self._last:
+                return Ok(Step.More)
+            kind = self._kind
+            self._kind = op_continuation
+            if kind == op_text:
+                return Ok(Step.Message(Message.Text))
+            Ok(Step.Message(Message.Binary))
+
+    def absorb_control(self: &mut Session, piece: &[u8], out: &mut Bytes) -> Result[Step, SessionError]:
+        # begin() bounds a control payload to 125 bytes.
+        unchecked:
+            count = len(piece)
+            mark = self._control.len()
+            allocated(self._control.extend(piece))?
+            if not self._client:
+                for index in range(count):
+                    self._control[mark + index] = self._control[mark + index] ^ self._mask[(mark + index) % 4]
+            self._left -= count
+            if self._left > 0:
+                return Ok(Step.More)
+            self.next_frame()
+            if self._opcode == op_ping:
+                return Ok(Step.Ping)
+            if self._opcode == op_pong:
+                return Ok(Step.Pong)
+            self.peer_closed(out)
+
+    def peer_closed(self: &mut Session, out: &mut Bytes) -> Result[Step, SessionError]:
+        # length >= 2 guards both code bytes; a two-byte code is at most 65535.
+        unchecked:
+            length = self._control.len()
+            mut code = 1005
+            # After this side's close nothing can be reported to the peer, so
+            # only a well-formed code is worth returning.
+            answering = self._state == state_closing
+            if length == 1 and not answering:
+                return Err(SessionError.Protocol)
+            mut reason = length
+            if length >= 2:
+                given = i64(self._control[0]) * 256 + i64(self._control[1])
+                sound = is_valid_code(given)
+                spelled = self._control.utf8_run(2, length) == length
+                if not answering:
+                    if not sound:
+                        return Err(SessionError.Protocol)
+                    if not spelled:
+                        return Err(SessionError.InvalidText)
+                if sound and spelled:
+                    code = given
+                    reason = 2
+            if self._kind != op_continuation:
+                if self._base <= out.len():
+                    out.truncate(self._base)
+                self._kind = op_continuation
+            allocated(out.extend(&self._control[reason:length]))?
+            self._owes = not answering
+            self._state = state_done
+            Ok(Step.Message(Message.Close(code)))
+
+def blank(size: i64) -> Result[Bytes, SessionError]:
+    mut made = allocated(std.bytes.with_capacity(size))?
+    allocated(made.resize(size, 0u8))?
+    Ok(made)
+
+# A session for a completed handshake; `client` is this side's role.
+pub def session(config: &Config, client: bool) -> Result[Session, SessionError]:
+    head = blank(14)?
+    mask = blank(4)?
+    control = allocated(std.bytes.with_capacity(125))?
+    Ok(Session(client, config.max_frame.get(), config.max_message.get(), state_open, False, False, head, 0, 2, False, False, op_continuation, 0, mask, 0, op_continuation, 0, 0, 0, control))
+
+# Sending
+
+# Appends a frame header for `length` payload bytes. `key` is the client's
+# four-byte masking key, or empty for a server.
+pub def append_header(out: &mut Bytes, opcode: u8, length: i64, key: &[u8], last: bool) -> Result[(), SessionError]:
+    if length < 0 or (len(key) != 0 and len(key) != 4):
+        return Err(SessionError.OutOfRange)
+    first = opcode | (128u8 if last else 0u8)
+    flag = 128u8 if len(key) == 4 else 0u8
+    allocated(out.push(first))?
+    if length < 126:
+        allocated(out.push(flag | u8(length)))?
+    elif length < 65536:
+        allocated(out.push(flag | 126u8))?
+        encoded(std.encoding.append_u16(out, u16(length), Endian.Big))?
+    else:
+        allocated(out.push(flag | 127u8))?
+        encoded(std.encoding.append_u64(out, u64(length), Endian.Big))?
+    allocated(out.extend(key))
+
+# Bytes `append_header` adds for a server frame of `length` payload bytes.
+pub def header_size(length: i64) -> i64:
+    if length < 126:
+        return 2
+    if length < 65536:
+        return 4
+    10
+
+# Appends the ping or pong frame `opcode` with `payload`.
+pub def append_control(out: &mut Bytes, opcode: u8, payload: &[u8], key: &[u8]) -> Result[(), SessionError]:
+    if len(payload) > max_control:
+        return Err(SessionError.OutOfRange)
+    append_header(out, opcode, len(payload), key, last=True)?
+    append_masked(out, payload, 0, key)
+
+# Appends a close frame. Code 1005 sends none, which is how a close without a
+# code is answered; every other code must be one a peer may send, and
+# `reason` is UTF-8 of at most 123 bytes.
+pub def append_close(out: &mut Bytes, code: i64, reason: &[u8], key: &[u8]) -> Result[(), SessionError]:
+    size = len(reason)
+    if code == 1005:
+        if size != 0:
+            return Err(SessionError.OutOfRange)
+        return append_header(out, op_close, 0, key, last=True)
+    if not is_valid_code(code) or size > 123:
+        return Err(SessionError.OutOfRange)
+    if __bytes_run(reason, 1u8) != size:
+        return Err(SessionError.InvalidText)
+    # The checks above bound size to 123.
+    length = unchecked:
+        size + 2
+    append_header(out, op_close, length, key, last=True)?
+    mark = out.len()
+    encoded(std.encoding.append_u16(out, u16(code), Endian.Big))?
+    mask_from(out, mark, 0, key)
+    append_masked(out, reason, 2, key)
+
+# Appends payload bytes that begin at offset `at` of their frame, masked
+# when `key` is not empty.
+pub def append_masked(out: &mut Bytes, source: &[u8], at: i64, key: &[u8]) -> Result[(), SessionError]:
+    if at < 0 or (len(key) != 0 and len(key) != 4):
+        return Err(SessionError.OutOfRange)
+    mark = out.len()
+    allocated(out.extend(source))?
+    mask_from(out, mark, at, key)
+    Ok(())
+
+# Callers pass 0 <= mark <= out.len(), at >= 0 and a key of 0 or 4 bytes.
+def mask_from(out: &mut Bytes, mark: i64, at: i64, key: &[u8]) -> ():
+    if len(key) == 4:
+        # mark + index < out.len(), and both phases are below 4.
+        unchecked:
+            phase = at % 4
+            for index in range(out.len() - mark):
+                out[mark + index] = out[mark + index] ^ key[(phase + index % 4) % 4]
+
+# Handshake
+
+# Whether a comma-separated element of a field named `name` is `token`:
+# ignoring ASCII case when `folded`, else exactly.
+pub def has_token(headers: &list[Header], name: &strview, token: &strview, folded: bool) -> Result[bool, SessionError]:
+    for index in range(len(headers)):
+        if std.http.same_name(headers[index].name, name):
+            elements = allocated(headers[index].value.split(","))?
+            for element in &elements:
+                trimmed = allocated(element.strip())?
+                if folded and std.http.same_name(trimmed, token):
+                    return Ok(True)
+                if not folded and trimmed == token:
+                    return Ok(True)
+    Ok(False)
+
+# The value of the only field named `name`, or Nothing when there is none
+# or more than one.
+pub def only(headers: &list[Header], name: &strview) -> Option[str]:
+    mut found: Option[str] = Nothing
+    for index in range(len(headers)):
+        if std.http.same_name(headers[index].name, name):
+            if found.is_some():
+                return Nothing
+            found = Some(headers[index].value)
+    found
+
+# base64(SHA-1(key + GUID)), the Sec-WebSocket-Accept value (section 4.2.2).
+pub def accept_key(key: &strview) -> Result[str, SessionError]:
+    mut digest = hashed(std.crypto.digest(Algorithm.Sha1))?
+    hashed(digest.update_text(key))?
+    hashed(digest.update_text("258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))?
+    hash = hashed(digest.finish())?
+    encoded(std.encoding.base64_text(&hash))
+
+# Why `head` is not an acceptable handshake: the status to refuse it with,
+# or Nothing when it is one.
+pub def refusal(head: &RequestHead) -> Result[Option[i64], SessionError]:
+    if head.method != "GET" or head.minor != 1:
+        return Ok(Some(400))
+    match http_of(std.http.request_framing(head))?:
+        case std.http.Framing.Empty:
+            pass
+        case _:
+            return Ok(Some(400))
+    if not has_token(&head.headers, "upgrade", "websocket", folded=True)?:
+        return Ok(Some(426))
+    if not has_token(&head.headers, "connection", "upgrade", folded=True)?:
+        return Ok(Some(400))
+    match only(&head.headers, "sec-websocket-version"):
+        case Some(version):
+            if version != "13":
+                return Ok(Some(426))
+        case Nothing:
+            return Ok(Some(426))
+    match only(&head.headers, "sec-websocket-key"):
+        case Some(key):
+            match std.encoding.base64_from_text(&key):
+                case Ok(nonce):
+                    if nonce.len() != 16:
+                        return Ok(Some(400))
+                case Err(EncodingError.Allocation(cause)):
+                    return Err(SessionError.Allocation(cause))
+                case Err(_):
+                    return Ok(Some(400))
+        case Nothing:
+            return Ok(Some(400))
+    Ok(Nothing)
+
+# The head that refuses a handshake with a status from `refusal`.
+pub def refusal_head(status: i64) -> Result[ResponseHead, SessionError]:
+    phrase = "Upgrade Required" if status == 426 else "Bad Request"
+    mut head = http_of(std.http.response(status, phrase))?
+    if status == 426:
+        http_of(head.add("Connection", "Upgrade"))?
+        http_of(head.add("Upgrade", "websocket"))?
+        http_of(head.add("Sec-WebSocket-Version", "13"))?
+    http_of(head.add("Content-Type", "text/plain; charset=utf-8"))?
+    Ok(head)
+
+# The subprotocol to agree on: Config's, when the client offers it.
+pub def choose(head: &RequestHead, config: &Config) -> Result[Option[str], SessionError]:
+    match &config.subprotocol:
+        case Some(wanted):
+            if has_token(&head.headers, "sec-websocket-protocol", wanted, folded=False)?:
+                return Ok(Some(*wanted))
+        case Nothing:
+            pass
+    Ok(Nothing)
+
+# The 101 head that accepts the handshake `head`, for which `refusal` is Nothing.
+pub def accept_head(head: &RequestHead, subprotocol: &Option[str]) -> Result[ResponseHead, SessionError]:
+    key = only(&head.headers, "sec-websocket-key").unwrap_or("")
+    mut answer = http_of(std.http.response(101, "Switching Protocols"))?
+    http_of(answer.add("Upgrade", "websocket"))?
+    http_of(answer.add("Connection", "Upgrade"))?
+    http_of(answer.add("Sec-WebSocket-Accept", accept_key(&key)?))?
+    match subprotocol:
+        case Some(name):
+            http_of(answer.add("Sec-WebSocket-Protocol", *name))?
+        case Nothing:
+            pass
+    Ok(answer)

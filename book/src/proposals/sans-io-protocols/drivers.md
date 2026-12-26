@@ -1,7 +1,7 @@
 # Blocking and actor protocol drivers
 
 Companion to [Runtime-independent networking protocols](../sans-io-protocols.md).
-Status: **Proposed architecture, not implemented adapters.** Drivers follow the
+Status: **Implemented for WebSocket, except an actor client.** Drivers follow the
 [session contract](contract.md). Work and priority live in the
 [backlog](../../backlog.md).
 
