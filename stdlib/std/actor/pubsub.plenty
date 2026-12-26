@@ -47,16 +47,18 @@ pub class Subscription:
     pub def key(self) -> u64:
         self._ticket
 
+# Join and Except are public only as parts of `Packet`; nothing outside this
+# module can read or make one.
 pub class Join:
-    pub topic: list[u8]
-    pub ticket: u64
+    _topic: list[u8]
+    _ticket: u64
 
 # Who does not receive a publication: one subscription of an actor, or with
 # ticket 0 all of them.
 @copy
 pub class Except:
-    pub address: Address
-    pub ticket: u64
+    _address: Address
+    _ticket: u64
 
 # What travels between publishers, shards and subscribers. An application
 # reads and writes only Direct; `Client.receive` and `Shard.receive` handle
@@ -112,18 +114,18 @@ def is_name(topic: &[u8], most: i64) -> bool:
     len(topic) > 0 and len(topic) <= most
 
 # Which of `shards` shards a topic belongs to; `shards` is positive.
-pub def shard_of(topic: &[u8], shards: i64) -> i64:
+def shard_of(topic: &[u8], shards: i64) -> i64:
     unchecked:
         i64(hash(0u64, topic) % u64(shards))
 
 @copy
-pub enum TableError:
+enum TableError:
     Allocation(AllocError)
     # Every topic, subscription or subscriber slot is in use.
     Full
 
 @copy
-pub class Member:
+class Member:
     pub subscriber: i64
     pub ticket: u64
 
@@ -154,16 +156,16 @@ class Subscriber[A]:
 
 # What a client must be told about one subscription.
 @copy
-pub enum Notice:
+enum Notice:
     Attached(u64)
     Missed(u64, u64)
 
 # A process has at most 1,024 actor heaps, so no stage has more subscribers.
-pub const max_subscribers: i64 = 1024
+const max_subscribers: i64 = 1024
 
 # One shard's topics and subscribers, without messages or time of its own.
 # Slots are stable until their topic or subscriber is removed.
-pub class Table[A]:
+class Table[A]:
     _seed: u64
     _session: u64
     _most_topics: i64
@@ -503,7 +505,7 @@ def same(name: &list[u8], other: &[u8]) -> bool:
 
 # `seed` scatters topics, and `session` must exceed every session of an
 # earlier table for the same subscribers.
-pub def table[A](limits: &Settings, seed: u64, session: u64) -> Result[Table[A], AllocError]:
+def table[A](limits: &Settings, seed: u64, session: u64) -> Result[Table[A], AllocError]:
     mut size = 16
     while size < limits.topics and size < 1048576:
         size = size.wrapping_mul(2)
@@ -625,8 +627,8 @@ def handle[P, W, M, E](known: &mut Table[Address], wrap: &W, packet: Packet[P], 
         case Packet.Attach(client, joins):
             time = now()
             for join in joins:
-                ticket = join.ticket
-                match known.subscribe(client, client.key(), join.topic, ticket, time):
+                ticket = join._ticket
+                match known.subscribe(client, client.key(), join._topic, ticket, time):
                     case Ok(slot):
                         settle_up[P, W, M, E](known, wrap, slot, context)
                     case Err(_):
@@ -703,7 +705,7 @@ def fan_out[P, W, M, E](known: &mut Table[Address], wrap: &W, name: &[u8], messa
         address = *known.address(member.subscriber)
         excluded = match exclude:
             case Some(other):
-                other.address.key() == address.key() and (other.ticket == 0u64 or other.ticket == member.ticket)
+                other._address.key() == address.key() and (other._ticket == 0u64 or other._ticket == member.ticket)
             case Nothing:
                 False
         if excluded:
@@ -979,8 +981,8 @@ pub class Client[P, W]:
                 self._wanted[at].interrupted = True
             self._wanted[at].progress = Progress.Unsent
 
-    # Whether `timer` was the client's own, which has tag 0. It keeps the client known to its
-    # shards, and finds out when one has restarted.
+    # Whether `timer` was the client's own, which has tag 0. It keeps the
+    # client known to its shards, and finds out when one has restarted.
     pub def timer[M, E](self: &mut Client[P, W], timer: Timer, context: &mut Context[M, E]) -> Result[bool, PubSubError]:
         if not is_timer(&self._timer, timer):
             return Ok(False)
@@ -1046,7 +1048,7 @@ pub class Client[P, W]:
         if len(joins) == 0:
             return Ok(True)
         # `attached` relies on the shard handling them in ticket order.
-        joins.sort_by_key(def(join: &Join) -> u64: join.ticket)
+        joins.sort_by_key(def(join: &Join) -> u64: join._ticket)
         match context.send(target, self._wrap(Packet[P].Attach(context.address(), joins))):
             case Ok(_):
                 for wanted in &mut self._wanted:
