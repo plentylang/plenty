@@ -1,0 +1,182 @@
+# Ordinary requests of a web application: a page, an asset, or a small form.
+# A Site sees one whole request at a time and returns a Reply; the handler
+# here does the rest, including the origin check that stops forms on other
+# sites. Uploads and streams need a std.actor.http.server.Handler.
+# See book/src/design/stdlib/actor-webapp-site.md.
+import std.actor.http.server
+import std.actor.webapp.reply
+import std.bytes
+import std.http
+import std.http.body
+import std.io
+from std.actor import Context
+from std.actor.http.server import Event, Notice, Response, ServerError
+from std.actor.webapp.origin import OriginError, Origins, Verdict
+from std.actor.webapp.page import PageError
+from std.actor.webapp.reply import Replies, Reply
+from std.actor.webapp.token import TokenError
+from std.bytes import Bytes
+from std.fmt import FormatError
+from std.http import Framing, HttpError, Limits, RequestHead, RequestTarget
+from std.http.body import BodyError
+from std.http.routes import RouteError
+from std.template import TemplateError
+from std.url import Pair, UrlError
+
+# Everything the modules a page normally uses can fail with, so that `?` works
+# in Site.answer. Extend it with an application's own errors by a union.
+pub type SiteError = AllocError | BodyError | FormatError | OriginError | PageError | RouteError | ServerError | TemplateError | TokenError | UrlError
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, ServerError]:
+    result.map_error(ServerError.Allocation)
+
+def http[T](result: Result[T, HttpError]) -> Result[T, ServerError]:
+    result.map_error(ServerError.Http)
+
+# The decoded fields of a submitted form, in order.
+pub class Form:
+    pub pairs: list[Pair]
+
+    # The first field named `name`, or Nothing.
+    pub def get(self, name: &strview) -> Option[&str]:
+        match std.http.body.find(&self.pairs, name):
+            case Some(pair):
+                Some(&pair.value)
+            case Nothing:
+                Nothing
+
+pub class Request:
+    pub head: RequestHead
+    pub target: RequestTarget
+    # Complete; empty when the request has none.
+    pub body: Bytes
+
+    # The body as application/x-www-form-urlencoded, which a form sends by
+    # default. std.http.body.status gives the status for a failure.
+    pub def form(self, max_fields: NonNegative[i64] = 256) -> Result[Form, BodyError]:
+        match std.http.find(&self.head.headers, "content-type"):
+            case Some(header):
+                if not is_form(header.value.as_bytes()):
+                    return Err(BodyError.UnsupportedMediaType)
+            case Nothing:
+                return Err(BodyError.UnsupportedMediaType)
+        limits = std.http.body.FormLimits(NonNegative.try_from(self.body.len()).unwrap(), max_fields)
+        Ok(Form(std.http.body.parse_form(&self.body, &limits)?))
+
+# The media type is what precedes parameters such as `; charset=utf-8`.
+def is_form(value: &[u8]) -> bool:
+    mut stop = match std.bytes.find_byte(value, 59u8):
+        case Some(at):
+            at
+        case Nothing:
+            len(value)
+    # The loop condition keeps stop positive.
+    unchecked:
+        while stop > 0 and (value[stop - 1] == 32u8 or value[stop - 1] == 9u8):
+            stop -= 1
+    wanted = b"application/x-www-form-urlencoded"
+    if stop != len(wanted):
+        return False
+    for index in range(len(wanted)):
+        byte = value[index]
+        if (byte | 32u8 if byte >= 65u8 and byte <= 90u8 else byte) != wanted[index]:
+            return False
+    True
+
+pub protocol Site[E]:
+    # An Err is answered with 500, and the connection closes.
+    def answer(self: &mut Site[E], request: &Request) -> Result[Reply, E]:
+        pass
+
+# Methods that a browser may send across sites without harm, because they
+# change nothing.
+def is_safe(method: &strview) -> bool:
+    method == "GET" or method == "HEAD" or method == "OPTIONS"
+
+# The connection handler around a Site. `M` is the message type of the
+# server's other actors, or ().
+pub class SiteHandler[S, E, M]:
+    # The application, for a handler that wraps this one.
+    pub site: S
+    _origins: Origins
+    _limit: i64
+    _replies: Replies
+    # The encoded head of a request whose body is being received: a node
+    # cannot hold the text of a RequestHead.
+    _head: Option[Bytes]
+    _body: Bytes
+
+    pub def receive(self: &mut SiteHandler[S, E, M], event: Event[M], response: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), E | ServerError]:
+        if self._replies.handle(&event, response)?:
+            return Ok(())
+        match event:
+            case Event.Head(head, target):
+                self.begin(head, target, response)?
+            case Event.Body(part):
+                # The body never exceeds the limit.
+                room = unchecked:
+                    self._limit - self._body.len()
+                if part.len() > room:
+                    self.clear()?
+                    self._replies.send(too_large()?, response)?
+                else:
+                    allocated(self._body.extend(&part))?
+            case Event.End:
+                match replace(self._head, Nothing):
+                    case Some(saved):
+                        head = restored(saved)?
+                        target = http(std.http.request_target(&head))?
+                        body = replace(self._body, allocated(std.bytes.empty())?)
+                        reply = self.site.answer(&Request(head, target, body))?
+                        self._replies.send(reply, response)?
+                    case Nothing:
+                        pass
+            case _:
+                pass
+        Ok(())
+
+    def begin(self: &mut SiteHandler[S, E, M], head: RequestHead, target: RequestTarget, response: &mut Response) -> Result[(), E | ServerError]:
+        self.clear()?
+        if not is_safe(&head.method) and self._origins.check(&head, &target) != Verdict.Allowed:
+            self._replies.offer(std.actor.webapp.reply.text(403, "Origin not allowed\n")?, &head, response)?
+            return Ok(())
+        size = match http(std.http.request_framing(&head))?:
+            case Framing.Empty:
+                0
+            case Framing.Length(size):
+                size
+            case _:
+                1
+        if size > self._limit:
+            self._replies.offer(too_large()?, &head, response)?
+        elif size > 0:
+            self._head = Some(http(std.http.encode_request(&head))?)
+        else:
+            request = Request(head, target, allocated(std.bytes.empty())?)
+            reply = self.site.answer(&request)?
+            self._replies.offer(reply, &request.head, response)?
+        Ok(())
+
+    def clear(self: &mut SiteHandler[S, E, M]) -> Result[(), ServerError]:
+        self._head = Nothing
+        self._body = allocated(std.bytes.empty())?
+        Ok(())
+
+def too_large() -> Result[Reply, ServerError]:
+    std.actor.webapp.reply.text(413, "Content Too Large\n")
+
+def restored(saved: Bytes) -> Result[RequestHead, ServerError]:
+    # Limits the server already applied.
+    limits = Limits(saved.len(), saved.len(), NonNegative.try_from(saved.len()).unwrap(), 0)
+    mut reader = http(std.io.buffered_reader(std.io.cursor(saved), 4096).map_error(HttpError.Stream))?
+    match http(std.http.read_request(&mut reader, &limits))?:
+        case Some(head):
+            Ok(head)
+        case Nothing:
+            Err(ServerError.Http(HttpError.Truncated))
+
+# `site` is built once per connection and answers all of its requests.
+# `origins` decides which pages may send requests that change something. A body
+# above `max_body` is answered with 413.
+pub def site_handler[S: Site[E], E, M](site: S, origins: Origins, max_body: NonNegative[i64] = 65536) -> Result[SiteHandler[S, E, M], ServerError]:
+    Ok(SiteHandler[S, E, M](site, origins, max_body.get(), std.actor.webapp.reply.replies(), Nothing, allocated(std.bytes.empty())?))
