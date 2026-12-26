@@ -169,8 +169,8 @@ pub class Shell:
         Ok(())
 
     # An independent shell with the same settings, such as for another actor.
-    pub def copy(self) -> Result[Shell, PageError]:
-        Ok(Shell(allocated(self._language.copy())?, allocated(self._links.copy())?, allocated(self._policy.copy())?))
+    pub def copy(self) -> Result[Shell, AllocError]:
+        Ok(Shell(self._language.copy()?, self._links.copy()?, self._policy.copy()?))
 
     # The whole document. `title` is text; `body` is trusted HTML, such as
     # the output of std.template.
@@ -302,11 +302,11 @@ pub class Assets:
 
     # An independent list of the same files, such as for another actor. The
     # files are neither copied nor hashed again.
-    pub def copy(self) -> Result[Assets, PageError]:
-        mut entries = allocated(list[Asset].new())?
+    pub def copy(self) -> Result[Assets, AllocError]:
+        mut entries = list[Asset].new()?
         for index in range(len(self._entries)):
             entry = &self._entries[index]
-            allocated(entries.append(Asset(allocated(entry.path.copy())?, entry.content, entry.caching, allocated(entry.tag.copy())?)))?
+            entries.append(Asset(entry.path.copy()?, entry.content, entry.caching, entry.tag.copy()?))?
         Ok(Assets(entries))
 
     def find(self, path: &strview) -> i64:

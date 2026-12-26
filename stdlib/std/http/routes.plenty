@@ -250,11 +250,11 @@ pub class Routes[R]:
 
     # An independent table, such as for another actor. `R` must be a type that
     # `copy` accepts.
-    pub def copy(self) -> Result[Routes[R], RouteError]:
-        mut entries = allocated(list[Entry[R]].new())?
+    pub def copy(self) -> Result[Routes[R], AllocError]:
+        mut entries = list[Entry[R]].new()?
         for index in range(len(self._entries)):
             entry = &self._entries[index]
-            allocated(entries.append(Entry(allocated(entry.method.copy())?, allocated(entry.pattern.copy())?, allocated(copy(entry.segments))?, entry.literal, allocated(copy(entry.route))?)))?
+            entries.append(Entry(entry.method.copy()?, entry.pattern.copy()?, copy(entry.segments)?, entry.literal, copy(entry.route)?))?
         Ok(Routes(entries))
 
     # The value of the route at `index`, as `Match.Found` reports it.
