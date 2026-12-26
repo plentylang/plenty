@@ -773,6 +773,7 @@
         - [Verifier design and experiments](proposals/optional-verification/tooling.md)
     - [Model checking Plenty transition logic](proposals/transition-model-checking.md)
     - [An HTTP server on supervised actors](proposals/actor-http-server.md)
+    - [Live web applications on actors](proposals/actor-webapp.md)
     - [Blocking work for actors](proposals/actor-blocking-work.md)
         - [Ownership, cancellation and failure](proposals/actor-blocking-work/ownership.md)
         - [Runtime integration and qualification](proposals/actor-blocking-work/runtime.md)
