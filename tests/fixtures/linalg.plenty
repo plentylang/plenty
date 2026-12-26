@@ -8,6 +8,78 @@ def close(a: &la.Matrix, b: &la.Matrix) -> Result[(), la.LinalgError | test.Test
             test.check((a.get(row, col)? - b.get(row, col)?).fabs() < 0.00000001, "residual")?
     Ok(())
 
+def check_milestone2(a: &la.Matrix) -> Result[(), AllocError | la.LinalgError | test.TestError]:
+    # Milestone 2 additions: vector_from, into_list, det, lstsq.
+    owned_vec = [3.0, 4.0, 5.0]?
+    mv = la.vector_from(owned_vec)?
+    test.equal(mv.rows(), 3)?
+    test.equal(mv.cols(), 1)?
+    test.equal(mv.into_list()?, [3.0, 4.0, 5.0]?)?
+    rect = la.matrix(2, 3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]?)?
+    test.equal(rect.into_list()?, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]?)?
+    row_m = la.matrix(1, 3, &[7.0, 8.0, 9.0]?)?
+    test.equal(row_m.into_list()?, [7.0, 8.0, 9.0]?)?
+    test.check(la.vector_from([]?).is_err(), "empty vector_from")?
+    test.check(la.vector_from([f64.NAN]?).is_err(), "nan vector_from")?
+
+    # Determinant: 1x1, row-swapped 2x2, 3x3, singular, scaled extreme diagonal.
+    test.check((la.matrix(1, 1, &[7.5]?)?.det()? - 7.5).fabs() < 1e-12, "det 1x1")?
+    test.check((a.det()? + 2.0).fabs() < 1e-12, "det 2x2 swap")?
+    m3 = la.matrix(3, 3, &[6.0, 1.0, 1.0, 4.0, -2.0, 5.0, 2.0, 8.0, 7.0]?)?
+    test.check((m3.det()? + 306.0).fabs() < 1e-10, "det 3x3")?
+    sing = la.matrix(2, 2, &[1.0, 2.0, 2.0, 4.0]?)?
+    test.check(sing.det()?.fabs() < 1e-12, "det singular")?
+    ext = la.diagonal(&[1e200, 1e200, 1e-200, 1e-200]?)?
+    test.check((ext.det()? - 1.0).fabs() < 1e-12, "det scaled extreme")?
+    test.check(la.diagonal(&[1e200, 1e200]?)?.det().is_err(), "det overflow")?
+    test.check(la.zeros(2, 3)?.det().is_err(), "det nonsquare")?
+
+    # Linear least squares: overdetermined, underdetermined, rank-deficient, multi-RHS.
+    od_a = la.matrix(4, 2, &[1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0]?)?
+    od_b = la.vector(&[1.0, 2.0, 2.0, 4.0]?)?
+    od_fit = od_a.lstsq(&od_b)?
+    test.equal(od_fit.rank, 2)?
+    test.check((od_fit.solution.get(0, 0)? - 0.9).fabs() < 1e-11, "lstsq intercept")?
+    test.check((od_fit.solution.get(1, 0)? - 0.9).fabs() < 1e-11, "lstsq slope")?
+    test.check((od_fit.residuals[0] - 0.7).fabs() < 1e-11, "lstsq residual")?
+
+    ud_a = la.matrix(2, 3, &[1.0, 1.0, 0.0, 0.0, 1.0, 1.0]?)?
+    ud_b = la.vector(&[2.0, 2.0]?)?
+    ud_fit = ud_a.lstsq(&ud_b)?
+    test.equal(ud_fit.rank, 2)?
+    close(&ud_a.matmul(&ud_fit.solution)?, &ud_b)?
+    test.check(ud_fit.residuals[0] < 1e-20, "lstsq underdetermined residual")?
+
+    rd_a = la.matrix(3, 2, &[1.0, 1.0, 2.0, 2.0, 3.0, 3.0]?)?
+    rd_b = la.vector(&[2.0, 4.0, 6.0]?)?
+    rd_fit = rd_a.lstsq(&rd_b)?
+    test.equal(rd_fit.rank, 1)?
+    test.check((rd_fit.solution.get(0, 0)? - 1.0).fabs() < 1e-11, "lstsq rank-def x0")?
+    test.check((rd_fit.solution.get(1, 0)? - 1.0).fabs() < 1e-11, "lstsq rank-def x1")?
+
+    multi_b = la.matrix(4, 2, &[1.0, 0.0, 2.0, 1.0, 2.0, 2.0, 4.0, 3.0]?)?
+    multi_fit = od_a.lstsq(&multi_b)?
+    test.check((multi_fit.solution.get(0, 1)?).fabs() < 1e-11, "lstsq multi col1 intercept")?
+    test.check((multi_fit.solution.get(1, 1)? - 1.0).fabs() < 1e-11, "lstsq multi col1 slope")?
+    test.check(multi_fit.residuals[1] < 1e-20, "lstsq multi col1 exact")?
+    # Round 2 regression: full-row-rank exact system with huge b (1e170) does not overflow residual
+    huge_a = la.matrix(1, 2, &[1.0, 2.0]?)?
+    huge_b = la.vector(&[1e170]?)?
+    huge_fit = huge_a.lstsq(&huge_b)?
+    test.equal(huge_fit.rank, 1)?
+    test.equal(len(huge_fit.singular_values), 1)?
+    test.check(huge_fit.singular_values[0] > 2.0, "lstsq singular_values")?
+    test.check((huge_fit.solution.get(0, 0)? - 2e169).fabs() < 1e158, "lstsq huge x0")?
+    test.check(huge_fit.residuals[0] == 0.0, "lstsq huge exact residual")?
+    # Explicit rcond cutoff and NonFinite/Shape errors
+    rc_a = la.matrix(2, 2, &[1.0, 0.0, 0.0, 1e-4]?)?
+    rc_b = la.vector(&[2.0, 3.0]?)?
+    rc_fit = rc_a.lstsq(&rc_b, rcond=1e-2)?
+    test.equal(rc_fit.rank, 1)?
+    test.check(rc_a.lstsq(&rc_b, rcond=f64.NAN).is_err(), "lstsq nan rcond")?
+    test.check(rc_a.lstsq(&od_b).is_err(), "lstsq row mismatch")?
+    Ok(())
+
 def main() -> Result[(), AllocError | IoError | la.LinalgError | test.TestError | OverflowError[i64]]:
     values = [0.0, 2.0, 1.0, 3.0]?
     a = la.matrix(2, 2, &values)?
@@ -62,5 +134,6 @@ def main() -> Result[(), AllocError | IoError | la.LinalgError | test.TestError 
     test.check(la.matrix(2, 2, &[1.0]?).is_err(), "shape")?
     test.check(la.vector(&[f64.NAN]?).is_err(), "nan")?
     test.check(la.zeros(2, 2)?.solve(&rhs).is_err(), "singular")?
+    check_milestone2(&a)?
     print("linalg ok")?
     Ok(())

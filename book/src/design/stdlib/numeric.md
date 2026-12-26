@@ -30,11 +30,12 @@ def main() -> Result[(), AllocError | IoError | NumericError]:
 
 | Module | Contents |
 |---|---|
-| `std.numeric` | `NumericError`, `Report`, grids, accurate summation, dot product, norm, differences, polynomial evaluation |
+| `std.numeric` | `NumericError`, `Report`, grids, accurate summation, dot product, norm, differences, polynomial evaluation, fitting (`polyfit`) and roots (`roots`) |
 | [`std.numeric.special`](numeric-special.md) | Gamma, log-gamma, digamma, beta, regularized incomplete gamma/beta with inverses, `erf`/`erfc`/`erfinv`/`erfcinv` |
-| [`std.numeric.optimize`](numeric-optimize.md) | Scalar root finding (`brentq`, `chandrupatla`, `newton`, `secant`) and bounded scalar minimization (`minimize_scalar`) |
-| [`std.numeric.integrate`](numeric-integrate.md) | Adaptive Gauss–Kronrod `quad` (finite and infinite limits), `trapezoid` and `simpson` over samples |
-| [`std.numeric.differentiate`](numeric-differentiate.md) | Central finite differences with Ridders/Richardson extrapolation (`derivative`) |
+| [`std.numeric.optimize`](numeric-optimize.md) | Scalar and multivariate root finding, scalar and multivariate minimization (Nelder–Mead, BFGS, L-BFGS-B), nonlinear least squares and `curve_fit` |
+| [`std.numeric.integrate`](numeric-integrate.md) | Adaptive Gauss–Kronrod quadrature (`quad`, finite and infinite limits), `trapezoid` and `simpson` over samples |
+| [`std.numeric.differentiate`](numeric-differentiate.md) | Scalar Ridders/Richardson `derivative` plus finite-difference `gradient`, `jacobian` and `hessian` |
+| [`std.numeric.interpolate`](numeric-interpolate.md) | Piecewise linear, cubic spline (natural, clamped, not-a-knot) and monotone PCHIP interpolation |
 | [`std.linalg`](linalg.md) | Dense `f64` matrices, products, solves and decompositions |
 | [`std.stat`](stat.md) | Descriptive statistics and continuous/discrete probability distributions |
 
@@ -60,7 +61,8 @@ pub class Report:
 | `NonFinite` | An input or callback result was NaN or infinite (where finite values are required) |
 | `Overflow` | Finite inputs produced an unrepresentable nonfinite result |
 | `Unconverged(Report)` | Iteration, evaluation or subinterval limit reached; retains the last iterate and counts |
-| `Allocation(AllocError)` | Storage allocation failed |
+| `Linalg(la.LinalgError)` | Underlying dense linear-algebra failure (non-allocation faults from `std.linalg`) |
+| `Allocation(AllocError)` | Storage allocation failed (including allocation failures originating in `std.linalg`) |
 
 ## Array helpers
 
@@ -80,6 +82,8 @@ and allocate nothing on the heap.
 | `dot(a: &[f64], b: &[f64]) -> Result[f64, NumericError]` | Accurate inner product via Veltkamp–Dekker `two_prod` and per-term power-of-two tiered Shewchuk summation. Errors: `Domain` (length mismatch), `NonFinite`, `Overflow`. | None |
 | `norm(values: &[f64]) -> Result[f64, NumericError]` | Scaled Euclidean 2-norm without spurious overflow or underflow; empty returns `0.0`. Errors: `NonFinite`, `Overflow`. | None |
 | `polyval(coefficients: &[f64], x: f64) -> Result[f64, NumericError]` | Horner evaluation with highest degree first (`c[0]*x^(n-1) + ... + c[n-1]`); empty returns `0.0`. Errors: `NonFinite`, `Overflow`. | None |
+| `polyfit(x: &[f64], y: &[f64], degree: NonNegative[i64]) -> Result[list[f64], NumericError]` | Least-squares polynomial fit of degree `degree` (highest degree first) using a column-scaled Vandermonde matrix and `std.linalg.Matrix.lstsq` (requires the linalg engine). Errors: `Domain`, `NonFinite`, `Overflow`, `Linalg`, `Allocation`. | Vandermonde workspace and output list |
+| `roots(coefficients: &[f64]) -> Result[(list[f64], list[f64]), NumericError]` | Complex roots `(real, imag)` of a highest-degree-first polynomial. Strips leading/trailing zeros; degrees 0–2 use closed-form formulas; degree ≥ 3 uses a Parlett–Reinsch balanced companion matrix and `std.linalg.Matrix.eig` (requires the linalg engine). Errors: `NonFinite`, `Overflow`, `Linalg`, `Allocation`. | Companion workspace (deg ≥ 3) and output lists |
 
 `fsum` and `cumsum` run Shewchuk's in-place compression pass to keep expansions
 within fixed inline workspace, and fall back to a two-tier power-of-two

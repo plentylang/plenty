@@ -1,12 +1,15 @@
 # A numerics core for scientific work
 
-**Status: Milestone 1 implemented; milestones 2–3 remaining.** This page scopes
-a numerical library for Plenty and tracks the remaining milestones. Milestone 1
+**Status: Milestones 1–2 implemented; milestone 3 remaining.** This page scopes
+a numerical library for Plenty and tracks the remaining milestone. Milestones 1–2
 shipped [`std.numeric`](../design/stdlib/numeric.md) (`special`, `optimize`,
-`integrate`, `differentiate`) and extended [`std.stat`](../design/stdlib/stat.md)
-with Student's t, χ², F, gamma, beta, binomial and Poisson distributions. It
+`integrate`, `differentiate`, `interpolate`), extended
+[`std.stat`](../design/stdlib/stat.md) with Student's t, χ², F, gamma, beta,
+binomial and Poisson distributions, and extended
+[`std.linalg`](../design/stdlib/linalg.md) with `det`, `lstsq`, `vector_from`
+and `into_list`. It
 replaces issues #492 (optimization) and #493 (evaluating `numeris`). Remaining
-milestones belong to [B38](../backlog.md). Shipped neighbours are
+milestone 3 work belongs to [B38](../backlog.md). Shipped neighbours are
 [`std.linalg`](../design/stdlib/linalg.md),
 [`std.stat`](../design/stdlib/stat.md), [`std.math`](../design/stdlib/math.md),
 [`std.complex`](../design/stdlib/complex.md), [`std.random`](../design/stdlib/random.md),
@@ -165,19 +168,18 @@ The exchange types already connect the three shipped modules:
 | `std.dataframe` | numerics | `frame.values_f64("x")` returns `list[f64]` |
 | numerics | `std.dataframe` | `df.column_f64("fit", &values)` |
 | numerics | `std.plot` | `Column.Num(values)` takes the list without copying |
-| numerics | `std.linalg` | `la.vector(&values)` copies; `matrix.to_list()` copies back |
+| numerics | `std.linalg` | `la.vector_from(values)` takes ownership without copying; `matrix.into_list()` moves 1-D storage back without copying |
 
-The last row is the weak one. An optimizer converting between a list and a
-`Matrix` every iteration would copy every time. Milestone 2 therefore adds
-consuming conversions to `std.linalg`, such as `la.vector_from(values)`,
-which takes ownership of a list without copying, and `matrix.into_list()`.
-Solvers can then keep state in lists and call linalg without copying.
+The consuming conversions (`la.vector_from` and `matrix.into_list`) shipped in
+milestone 2 so solvers can keep state in lists and call `std.linalg` without
+unnecessary copies.
 
 A complete fit, sketched in the [API page](numerics/api.md#an-end-to-end-fit):
 read a CSV into a dataframe, take two columns as lists, fit a model with
 `curve_fit`, evaluate it on a `linspace` grid, and plot data and fit with
-`geom_point` and `geom_line`. Every step uses shipped or core APIs; the
-tutorial lesson for milestone 2 is this program.
+`geom_point` and `geom_line`. Every step now uses shipped APIs; the
+[numerics tutorial](../tutorial/07-modules/29-numerics.md) includes a runnable
+version.
 
 ## Milestones
 

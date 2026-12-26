@@ -30,15 +30,19 @@ def main() -> Result[(), AllocError | IoError | la.LinalgError]:
 
 `matrix(rows, cols, values: &[f64])` copies a flat **row-major** view. Both dimensions
 must be positive and the list must have exactly `rows * cols` entries.
-`vector(values)` creates an `n × 1` matrix. `zeros(rows, cols)`, `identity(n)`
-and `diagonal(values)` create common matrices. Inputs must be finite.
+`vector(values)` creates an `n × 1` matrix by copying; `vector_from(values)`
+takes ownership of a `list[f64]` without copying (checking non-empty length and
+finiteness). `zeros(rows, cols)`, `identity(n)` and `diagonal(values)` create
+common matrices. Inputs must be finite.
 
 `Matrix` stores its values privately in column-major order. `rows()` and
 `cols()` return dimensions; `get(row, col)` and mutable `set(row, col, value)`
 use zero-based indices and reject negative or out-of-range indices. `to_list()`
-returns a row-major copy. `transpose()` and `copy(matrix)` allocate independent
-copies. Neither returns a borrowed view. Matrices have ordinary Plenty ownership
-and can be passed, returned, or stored in other classes.
+returns a row-major copy; `into_list()` consumes the matrix and returns its
+backing `list[f64]` without copying when `rows() == 1` or `cols() == 1` (and
+otherwise converts to row-major). `transpose()` and `copy(matrix)` allocate
+independent copies. Neither returns a borrowed view. Matrices have ordinary
+Plenty ownership and can be passed, returned, or stored in other classes.
 
 ## Arithmetic
 
@@ -75,6 +79,8 @@ result-producing wrappers are not promised to inline.
 |---|---|
 | `a.matmul(&b)` | Matrix product; `a.cols() == b.rows()` |
 | `a.solve(&b)` | Solve square `A X = B` with partial-pivot LU; multiple RHS columns supported |
+| `a.det()` | Determinant of square `A` via partial-pivot LU with exact power-of-two scaling; returns `0.0` on singular matrices |
+| `a.lstsq(&b, rcond=-1.0)` | Minimum-norm linear least squares via thin SVD, returning `Lstsq(solution: Matrix, residuals: list[f64], rank: i64, singular_values: list[f64])`; `rcond < 0` uses `max(m, n) * eps`; nonfinite `rcond` returns `NonFinite` |
 | `a.lu()` | Reusable `Lu`; rectangular matrices supported |
 | `factor.solve(&b)` | Reuse a square LU factorization |
 | `factor.lower()` / `upper()` | Explicit `m × k` unit-lower and `k × n` upper factors; `k = min(m,n)` |
@@ -116,8 +122,10 @@ between the two triangles; symmetrize deliberately if your data is approximate.
 
 LU reports `Singular` on an exactly zero diagonal pivot at solve time. Near
 singularity is **not** reliably diagnosed: a finite result can be inaccurate.
-No automatic regularization, rank tolerance, conditioning estimate, least-squares
-solver or pseudoinverse is provided. General eigenvectors of a defective matrix
+`lstsq` uses thin SVD with a singular-value cutoff (`rcond`) for overdetermined,
+underdetermined, and rank-deficient systems; `residuals` holds `||A x_j - b_j||_2^2`
+for every right-hand-side column. No automatic conditioning estimate or
+pseudoinverse is provided. General eigenvectors of a defective matrix
 need not form a basis. Scaling and residual checks remain the caller's numerical
 responsibility. Results may differ in their final bits across CPUs/releases.
 

@@ -1,9 +1,12 @@
 # Scalar numerical differentiation via central finite differences with
 # Ridders' / Richardson extrapolation (Ridders 1982). Allocates nothing.
+import std.linalg as la
 import std.math as math
 from std.numeric import NumericError
 
 const F64_MAX_VAL: f64 = 1.7976931348623157e308
+const CBRT_EPS: f64 = 6.0554544523933395e-6
+const FOURTH_RT_EPS: f64 = 1.220703125e-4
 const MAX_ORDER: i64 = 4
 const MAX_TABLEAU: i64 = 16
 const CON: f64 = 1.4
@@ -39,21 +42,21 @@ def central_diff[E, F: Callable[[f64], Result[f64, E]]](
     if order == 2:
         fp = eval_finite(f, x + h)?
         fm = eval_finite(f, x - h)?
-        num = (fp - fx0) + (fm - fx0)
-        return Ok(((num / h) / h, 2))
+        num = ((fp / 4.0) - (fx0 / 4.0)) + ((fm / 4.0) - (fx0 / 4.0))
+        return Ok((((num / h) / h) * 4.0, 2))
     if order == 3:
         fp2 = eval_finite(f, x + 2.0 * h)?
         fp1 = eval_finite(f, x + h)?
         fm1 = eval_finite(f, x - h)?
         fm2 = eval_finite(f, x - 2.0 * h)?
-        num = (fp2 - fm2) - 2.0 * (fp1 - fm1)
-        return Ok(((((num / 2.0) / h) / h) / h, 4))
+        num = ((fp2 / 8.0) - (fm2 / 8.0)) - ((fp1 / 4.0) - (fm1 / 4.0))
+        return Ok(((((num / h) / h) / h) * 4.0, 4))
     fp2 = eval_finite(f, x + 2.0 * h)?
     fp1 = eval_finite(f, x + h)?
     fm1 = eval_finite(f, x - h)?
     fm2 = eval_finite(f, x - 2.0 * h)?
-    num = ((fp2 - fx0) + (fm2 - fx0)) - 4.0 * ((fp1 - fx0) + (fm1 - fx0))
-    Ok(((((num / h) / h) / h) / h, 4))
+    num = (((fp2 / 16.0) - (fx0 / 16.0)) + ((fm2 / 16.0) - (fx0 / 16.0))) - (((fp1 / 4.0) - (fx0 / 4.0)) + ((fm1 / 4.0) - (fx0 / 4.0)))
+    Ok(((((num / h) / h) / h) / h * 16.0, 4))
 
 def default_step(x: f64, order: i64) -> f64:
     scale = math.max(1.0, x.fabs())
@@ -111,9 +114,10 @@ pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
     mut best_val = d0
     mut best_err = F64_MAX_VAL
     for i in range(1, steps):
-        h = h / CON
-        if h == 0.0 or (x + h) == x or (x - h) == x:
+        next_h = h / CON
+        if next_h == 0.0 or next_h >= h or (x + next_h) == x or (x - next_h) == x:
             break
+        h = next_h
         (di, evi) = central_diff(f, x, h, ord_val, fx0)?
         unchecked:
             evals += evi
@@ -150,3 +154,250 @@ pub def derivative[E, F: Callable[[f64], Result[f64, E]]](
             prev[k] = curr[k]
     final_err = f64.INF if best_err == F64_MAX_VAL else best_err
     Ok(Derivative(best_val, final_err, evals))
+
+def map_linalg(error: la.LinalgError) -> NumericError:
+    match error:
+        case la.LinalgError.Allocation(alloc_err):
+            NumericError.Allocation(alloc_err)
+        case _:
+            NumericError.Linalg(error)
+
+def exact_step(xj: f64, raw_step: f64) -> Result[f64, NumericError]:
+    # Snap h on the coarser-ULP side (away from zero) so xj + h and xj - h
+    # stay symmetric even at negative powers of two.
+    abs_x = xj.fabs()
+    far = abs_x + raw_step
+    if not math.isfinite(far):
+        return Err(NumericError.Overflow)
+    h = far - abs_x
+    if h == 0.0 or (xj + h) == xj or (xj - h) == xj:
+        return Err(NumericError.Domain)
+    if not math.isfinite(xj + h) or not math.isfinite(xj - h):
+        return Err(NumericError.Overflow)
+    Ok(h)
+
+def copy_slice(x: &[f64]) -> Result[list[f64], NumericError]:
+    mut out = match list[f64].with_capacity(len(x)):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for i in range(len(x)):
+        v = x[i]
+        if not math.isfinite(v):
+            return Err(NumericError.NonFinite)
+        match out.append(v):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+# Central finite-difference gradient into caller-supplied `out`.
+# Allocates one working copy of `x` (length n); zero allocation per callback call.
+# Returns the number of objective evaluations performed.
+pub def gradient[E, F: Callable[[&list[f64]], Result[f64, E]]](
+    f: &F,
+    x: &[f64],
+    out: &mut list[f64],
+    step: f64 = 0.0,
+) -> Result[i64, NumericError | E]:
+    n = len(x)
+    if n == 0 or len(out) != n:
+        return Err(NumericError.Domain)
+    if not math.isfinite(step):
+        return Err(NumericError.NonFinite)
+    if step < 0.0:
+        return Err(NumericError.Domain)
+    mut work = copy_slice(x)?
+    mut evals = 0
+    for j in range(n):
+        xj = work[j]
+        raw_h = (CBRT_EPS * math.max(1.0, xj.fabs())) if step == 0.0 else step
+        h = exact_step(xj, raw_h)?
+        work[j] = xj + h
+        fp = f(&work)?
+        unchecked:
+            evals += 1
+        if not math.isfinite(fp):
+            return Err(NumericError.NonFinite)
+        work[j] = xj - h
+        fm = f(&work)?
+        unchecked:
+            evals += 1
+        work[j] = xj
+        if not math.isfinite(fm):
+            return Err(NumericError.NonFinite)
+        g = ((fp / 2.0) - (fm / 2.0)) / h
+        if not math.isfinite(g):
+            return Err(NumericError.Overflow)
+        out[j] = g
+    Ok(evals)
+
+# Central finite-difference Jacobian into caller-supplied m x n matrix `out`.
+# Allocates workspace once (length n + 2*m); zero allocation per callback call.
+# Returns the number of residual evaluations performed.
+pub def jacobian[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
+    f: &F,
+    x: &[f64],
+    out: &mut la.Matrix,
+    step: f64 = 0.0,
+) -> Result[i64, NumericError | E]:
+    n = len(x)
+    m = out.rows()
+    if n == 0 or out.cols() != n:
+        return Err(NumericError.Domain)
+    if not math.isfinite(step):
+        return Err(NumericError.NonFinite)
+    if step < 0.0:
+        return Err(NumericError.Domain)
+    mut work = copy_slice(x)?
+    mut fp = match list[f64].with_capacity(m):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    mut fm = match list[f64].with_capacity(m):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for _ in range(m):
+        match fp.append(0.0):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        match fm.append(0.0):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    mut evals = 0
+    for j in range(n):
+        xj = work[j]
+        raw_h = (CBRT_EPS * math.max(1.0, xj.fabs())) if step == 0.0 else step
+        h = exact_step(xj, raw_h)?
+        work[j] = xj + h
+        f(&work, &mut fp)?
+        unchecked:
+            evals += 1
+        if len(fp) != m:
+            return Err(NumericError.Domain)
+        for i in range(m):
+            if not math.isfinite(fp[i]):
+                return Err(NumericError.NonFinite)
+        work[j] = xj - h
+        f(&work, &mut fm)?
+        unchecked:
+            evals += 1
+        work[j] = xj
+        if len(fm) != m:
+            return Err(NumericError.Domain)
+        for i in range(m):
+            if not math.isfinite(fm[i]):
+                return Err(NumericError.NonFinite)
+        for i in range(m):
+            d = ((fp[i] / 2.0) - (fm[i] / 2.0)) / h
+            if not math.isfinite(d):
+                return Err(NumericError.Overflow)
+            out.set(i, j, d).map_error(map_linalg)?
+    Ok(evals)
+
+# Symmetric central finite-difference Hessian into caller-supplied n x n matrix `out`.
+# Uses 3-point central differences on the diagonal and 4-point central mixed partials
+# off the diagonal. Returns the number of objective evaluations performed.
+pub def hessian[E, F: Callable[[&list[f64]], Result[f64, E]]](
+    f: &F,
+    x: &[f64],
+    out: &mut la.Matrix,
+    step: f64 = 0.0,
+) -> Result[i64, NumericError | E]:
+    n = len(x)
+    if n == 0 or out.rows() != n or out.cols() != n:
+        return Err(NumericError.Domain)
+    if not math.isfinite(step):
+        return Err(NumericError.NonFinite)
+    if step < 0.0:
+        return Err(NumericError.Domain)
+    mut work = copy_slice(x)?
+    mut steps = match list[f64].with_capacity(n):
+        case Ok(items):
+            items
+        case Err(error):
+            return Err(NumericError.Allocation(error))
+    for j in range(n):
+        xj = work[j]
+        raw_h = (FOURTH_RT_EPS * math.max(1.0, xj.fabs())) if step == 0.0 else step
+        h = exact_step(xj, raw_h)?
+        match steps.append(h):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    fx0 = f(&work)?
+    mut evals = 1
+    if not math.isfinite(fx0):
+        return Err(NumericError.NonFinite)
+    for j in range(n):
+        xj = work[j]
+        hj = steps[j]
+        work[j] = xj + hj
+        fp = f(&work)?
+        unchecked:
+            evals += 1
+        if not math.isfinite(fp):
+            return Err(NumericError.NonFinite)
+        work[j] = xj - hj
+        fm = f(&work)?
+        unchecked:
+            evals += 1
+        work[j] = xj
+        if not math.isfinite(fm):
+            return Err(NumericError.NonFinite)
+        d2 = ((((fp / 4.0) - (fx0 / 4.0)) + ((fm / 4.0) - (fx0 / 4.0))) / hj) / hj * 4.0
+        if not math.isfinite(d2):
+            return Err(NumericError.Overflow)
+        out.set(j, j, d2).map_error(map_linalg)?
+    for i in range(n):
+        xi = work[i]
+        hi = steps[i]
+        next_i = unchecked:
+            i + 1
+        for j in range(next_i, n):
+            xj = work[j]
+            hj = steps[j]
+            work[i] = xi + hi
+            work[j] = xj + hj
+            fpp = f(&work)?
+            unchecked:
+                evals += 1
+            if not math.isfinite(fpp):
+                return Err(NumericError.NonFinite)
+            work[j] = xj - hj
+            fpm = f(&work)?
+            unchecked:
+                evals += 1
+            if not math.isfinite(fpm):
+                return Err(NumericError.NonFinite)
+            work[i] = xi - hi
+            work[j] = xj + hj
+            fmp = f(&work)?
+            unchecked:
+                evals += 1
+            if not math.isfinite(fmp):
+                return Err(NumericError.NonFinite)
+            work[j] = xj - hj
+            fmm = f(&work)?
+            unchecked:
+                evals += 1
+            work[i] = xi
+            work[j] = xj
+            if not math.isfinite(fmm):
+                return Err(NumericError.NonFinite)
+            d_ij = ((((fpp / 4.0) - (fpm / 4.0)) - ((fmp / 4.0) - (fmm / 4.0))) / hi) / hj
+            if not math.isfinite(d_ij):
+                return Err(NumericError.Overflow)
+            out.set(i, j, d_ij).map_error(map_linalg)?
+            out.set(j, i, d_ij).map_error(map_linalg)?
+    Ok(evals)

@@ -1,8 +1,8 @@
 # Numerics API sketch
 
-Companion to the [numerics core proposal](../numerics.md). Milestone 1 shipped
-under [`std.numeric`](../../design/stdlib/numeric.md); the remaining milestone 2
-and 3 signatures here are hypothetical and may change before implementation.
+Companion to the [numerics core proposal](../numerics.md). Milestones 1–2 shipped
+under [`std.numeric`](../../design/stdlib/numeric.md); the remaining milestone 3
+signatures here are hypothetical and may change before implementation.
 Fences are `text` because the later-milestone calls do not exist yet. Shipped
 calls, such as `scan_csv`, `values_f64` and `gg.table`, use their current
 signatures.
@@ -129,8 +129,9 @@ available, `d.gradient(&f, &x, &mut g)` gives a finite-difference one. Wrap
 that in a closure to pass it as `f_and_gradient`. Separate gradient-free
 variants of every solver are not provided.
 
-`Fit` adds `covariance: la.Matrix`, computed from the Jacobian at the solution
-as `curve_fit` does, and `residual_norm`.
+`Fit` adds `covariance: Option[la.Matrix]`, computed from the Jacobian at the
+solution as `curve_fit` does (or `Nothing` when unidentifiable), and
+`residual_norm`.
 
 Interpolation constructs an object once and evaluates it repeatedly:
 
@@ -180,8 +181,9 @@ problem is an error variant, not a status code.
 ## An end-to-end fit
 
 This program shows the milestone 2 workflow: load data, fit an exponential
-decay, and plot data and fit. `scan_csv`, `values_f64`, `gg.table` and
-`Column.Num` exist today. The `std.numeric` calls are proposed.
+decay, and plot data and fit. All calls below shipped in milestones 1–2 (see
+the [numerics tutorial](../../tutorial/07-modules/29-numerics.md) for a
+runnable version).
 
 ```text
 import std.dataframe as df
