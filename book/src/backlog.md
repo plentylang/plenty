@@ -157,6 +157,9 @@ C ABI callbacks and foreign-library lifetimes remain B28.
 
 These belong to B17 and are not scheduled implementation commitments:
 
+- [Optional verification of Plenty programs](proposals/optional-verification.md)
+  could check arithmetic justifications in `unchecked:` suites. Measure proof
+  coverage, annotation effort and cost before considering broader contracts.
 - [Model checking Plenty transition logic](proposals/transition-model-checking.md):
   try a second application beyond the two-job scheduler spike before designing
   reusable tooling.
