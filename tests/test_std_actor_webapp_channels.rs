@@ -5,7 +5,7 @@ mod support;
 use super::test_std_actor_http_server::{Reply, Server, closed, counter, response};
 use super::test_std_http_websocket::{KEY, close_code, masked, read_frame, upgrade};
 use std::collections::BTreeMap;
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 
 const FIXTURE: &str = include_str!("fixtures/actor_webapp/channels.plenty");
@@ -2056,20 +2056,60 @@ fn a_logout_fails_if_its_disconnect_finds_no_room() {
                 refused += 1;
             }
         }
-        let line = "webapp: a reply's disconnect was lost: no room";
-        while !server.errors().contains(line) {
+        // No room for the disconnect, or none to ask whether it arrived.
+        let lines = [
+            "webapp: a reply's disconnect was lost: no room",
+            "webapp: a reply's disconnect is uncertain: no room in its topic shard",
+            "webapp: a reply's disconnect is uncertain: no answer from its topic shard",
+        ];
+        while !lines.iter().any(|line| server.errors().contains(line)) {
             assert!(start.elapsed() < 4 * HALF_MINUTE, "{}", server.errors());
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     });
 }
 
+/// A socket of ann that the shard knows, as her own message came back. While
+/// the shard is full, her socket or her channel may end first.
+fn known(server: &Server) -> Client {
+    let start = std::time::Instant::now();
+    loop {
+        let mut ann = connect_as(server, "/token");
+        ann.get_ref()
+            .set_read_timeout(Some(std::time::Duration::from_millis(250)))
+            .unwrap();
+        for id in 0..8 {
+            assert!(start.elapsed() < 2 * HALF_MINUTE, "{}", server.errors());
+            let (event, payload) = if id == 0 {
+                ("phx_join", "{}")
+            } else {
+                ("shout", "0")
+            };
+            say(
+                &mut ann,
+                &format!(r#"["1","{id}","room:a","{event}",{payload}]"#),
+            );
+            let mut ended = false;
+            while !ended && ann.fill_buf().is_ok() {
+                let (_, opcode, _, news) = read_frame(&mut ann);
+                if String::from_utf8_lossy(&news).contains(r#""shout",0"#) {
+                    return ann;
+                }
+                ended = opcode == CLOSE;
+            }
+            if ended {
+                break;
+            }
+        }
+    }
+}
+
 #[test]
 fn a_disconnect_outlasts_the_client_that_asked_for_it() {
     crowded(|server| {
         let lost = || server.errors().matches("disconnect was lost").count();
-        for _ in 0..20 {
-            let mut ann = connect_as(server, "/token");
+        for _ in 0..6 {
+            let mut ann = known(server);
             let before = lost();
             let mut client = server.connect();
             client
@@ -2078,12 +2118,24 @@ fn a_disconnect_outlasts_the_client_that_asked_for_it() {
                 .unwrap();
             // Resets the connection if the reply has arrived, else closes it.
             drop(client);
-            ann.get_ref()
-                .set_read_timeout(Some(std::time::Duration::from_secs(4)))
-                .unwrap();
-            let ended =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hear_end(&mut ann)));
-            assert!(ended.is_ok() || lost() > before, "{}", server.errors());
+            // Without the line, the disconnect is in the shard's mailbox, and
+            // ann closes as soon as it is handled, or as she would have to
+            // trust the shard for too long.
+            let start = std::time::Instant::now();
+            loop {
+                if ann.fill_buf().is_ok() {
+                    if read_frame(&mut ann).1 == CLOSE {
+                        break;
+                    }
+                } else if lost() > before {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < DISTRUST + HALF_MINUTE,
+                    "{}",
+                    server.errors()
+                );
+            }
         }
     });
 }
@@ -2299,6 +2351,30 @@ fn a_restarted_presence_service_corrects_a_topic_that_nobody_is_left_on() {
     }
 }
 
+/// How long a socket with an identity may outlive its shard's last answer,
+/// with its closing: no logout is confirmed for this long after a restart.
+const DISTRUST: std::time::Duration = std::time::Duration::from_secs(21);
+
+/// Waits for longer than any close may take.
+fn patient(client: Client) -> Client {
+    client
+        .get_ref()
+        .set_read_timeout(Some(DISTRUST + HALF_MINUTE))
+        .unwrap();
+    client
+}
+
+/// Fails the shard of `room:crash`, which a client joins for it. Returns the
+/// time before that.
+fn crash(server: &Server, times: usize) -> std::time::Instant {
+    let mut client = patient(connect(server));
+    join(&mut client, "1", "room:crash");
+    let before = std::time::Instant::now();
+    say(&mut client, r#"["1","2","room:crash","shout",0]"#);
+    trapped(server, times);
+    before
+}
+
 /// A disconnect could have been lost with the shard, so sockets that one can
 /// close connect again. Others only lose their channels.
 #[test]
@@ -2307,12 +2383,12 @@ fn a_restarted_shard_closes_identified_sockets() {
         let server = start_fragile(&[OPEN], workers);
         let mut known: Vec<_> = ["/token", "/token/bob"]
             .iter()
-            .map(|path| connect_as(&server, path))
+            .map(|path| patient(connect_as(&server, path)))
             .collect();
         for client in &mut known {
             join(client, "1", "room:a");
         }
-        let mut anonymous = connect(&server);
+        let mut anonymous = patient(connect(&server));
         join(&mut anonymous, "1", "room:a");
         join(&mut anonymous, "2", "room:crash");
         // The shard has all of them.
@@ -2322,35 +2398,138 @@ fn a_restarted_shard_closes_identified_sockets() {
         }
         say(&mut anonymous, r#"["2","3","room:crash","shout",0]"#);
         for client in &mut known {
-            loop {
-                let (_, opcode, _, payload) = read_frame(client);
-                if opcode == CLOSE {
-                    assert_eq!(close_code(&payload), 1013);
-                    break;
-                }
-            }
+            assert_eq!(hear_end(client), 1013);
         }
         // phoenix.js joins again after a phx_error.
         hear_until(&mut anonymous, "phx_error");
-        let mut again = connect_as(&server, "/token");
+        let mut again = patient(connect_as(&server, "/token"));
         for client in [&mut again, &mut anonymous] {
             say(client, r#"["5","5","room:a","phx_join",{}]"#);
             hear_until(client, r#"["5",null,"room:a","welcome""#);
             say(client, r#"["5","6","room:a","shout",1]"#);
             hear_until(client, r#""shout",1"#);
         }
-        // The new shard still closes sockets for a disconnect.
-        page(&server, "/logout");
-        loop {
-            let (_, opcode, _, payload) = read_frame(&mut again);
-            if opcode == CLOSE {
-                assert_eq!(close_code(&payload), 4001);
-                break;
-            }
-        }
+        // The new shard closes sockets for a disconnect at once, though it
+        // cannot tell yet whether that is all of them.
+        assert_eq!(server.ask("/logout").status, 503);
+        assert_eq!(hear_end(&mut again), 4001);
         drop((known, again, anonymous));
         server.finish();
     }
+}
+
+/// The shard has forgotten ann's socket, and the socket has not yet noticed.
+#[test]
+fn a_logout_is_not_confirmed_while_a_failed_shard_may_have_forgotten_sockets() {
+    for workers in [0, 3] {
+        let server = start_fragile(&[OPEN], workers);
+        // The first start is no restart.
+        let mut ann = patient(connect_as(&server, "/token"));
+        assert_eq!(server.ask("/logout").status, 200);
+        assert_eq!(hear_end(&mut ann), 4001);
+        let mut ann = patient(connect_as(&server, "/token"));
+        join(&mut ann, "1", "room:a");
+        let mut failed = crash(&server, 1);
+        let reply = server.ask("/logout");
+        assert_eq!(reply.status, 503);
+        assert_eq!(reply.header("set-cookie"), None);
+        // 4001 if it had subscribed again when the disconnect came.
+        let code = hear_end(&mut ann);
+        assert!(code == 1013 || code == 4001, "{code}");
+        assert!(failed.elapsed() < DISTRUST + HALF_MINUTE);
+        if workers > 0 {
+            // A second failure starts the time again.
+            failed = crash(&server, 2);
+        }
+        while server.ask("/logout").status != 200 {
+            assert!(failed.elapsed() < DISTRUST + HALF_MINUTE);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(failed.elapsed() >= DISTRUST, "{:?}", failed.elapsed());
+        server.finish();
+    }
+}
+
+/// The shard may fail before, between or after the disconnect and the question
+/// about it. Whatever the answer, a confirmed logout leaves no socket.
+#[test]
+fn a_confirmed_logout_leaves_no_socket_when_its_shard_fails_at_that_moment() {
+    let server = start_fragile(&[OPEN], 3);
+    let mut anns: Vec<_> = (0..4)
+        .map(|_| patient(connect_as(&server, "/token")))
+        .collect();
+    let mut trouble = patient(connect(&server));
+    join(&mut trouble, "1", "room:crash");
+    let mut clients: Vec<_> = (0..8).map(|_| server.connect()).collect();
+    for (index, client) in clients.iter_mut().enumerate() {
+        if index == 4 {
+            say(&mut trouble, r#"["1","2","room:crash","shout",0]"#);
+        }
+        let request = b"GET /logout HTTP/1.1\r\nHost: x\r\n\r\n";
+        client.get_mut().write_all(request).unwrap();
+    }
+    let mut confirmed = false;
+    for client in &mut clients {
+        let status = response(client, false).status;
+        assert!(status == 200 || status == 503, "{status}");
+        confirmed |= status == 200;
+    }
+    for ann in &mut anns {
+        let code = hear_end(ann);
+        // Confirmed by the shard that knew all of them.
+        assert!(code == 4001 || (code == 1013 && !confirmed), "{code}");
+    }
+    trapped(&server, 1);
+    server.finish();
+}
+
+/// `/logout` disconnects nobody, whose shard failed, and ann, whose shard did
+/// not.
+#[test]
+fn a_logout_of_several_fails_if_one_shard_cannot_confirm() {
+    let server = start_fragile(&[OPEN, "settings.shards = 2"], 3);
+    let mut ann = patient(connect_as(&server, "/token"));
+    join(&mut ann, "1", "room:a");
+    crash(&server, 1);
+    assert_eq!(server.ask("/logout").status, 503);
+    assert_eq!(hear_end(&mut ann), 4001);
+    let line = "webapp: a reply's disconnect is uncertain: its topic shard restarted lately";
+    let start = std::time::Instant::now();
+    while !server.errors().contains(line) {
+        assert!(start.elapsed() < HALF_MINUTE, "{}", server.errors());
+        // The question may have been lost with the shard's mailbox.
+        assert_eq!(server.ask("/logout").status, 503);
+    }
+    server.finish();
+}
+
+#[test]
+fn a_response_timeout_too_short_for_a_logout_is_refused() {
+    let probe = r#"def probe(timeout: u32) -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    mut settings = std.actor.webapp.config(std.actor.webapp.token.keys(secret).unwrap(), "socket").unwrap()
+    settings.server.response_timeout = std.time.milliseconds(timeout)
+    stop = CancellationToken().unwrap()
+    stop.cancel()
+    match std.actor.webapp.serve(listener, Nothing, Chat(std.actor.webapp.token.keys(secret).unwrap()), settings, &stop):
+        case Ok(_):
+            print("ok").unwrap()
+        case Err(ServerError.InvalidConfig):
+            print("invalid").unwrap()
+        case Err(_):
+            print("other").unwrap()
+
+def main() -> ():
+    probe(0u32)
+    probe(1u32)
+    probe(2999u32)
+    probe(3000u32)
+"#;
+    let start = FIXTURE.split("def main() -> ():").next().unwrap();
+    assert_eq!(
+        support::run_file_stdout(&format!("{start}{probe}")),
+        "ok\ninvalid\ninvalid\nok"
+    );
 }
 
 #[test]

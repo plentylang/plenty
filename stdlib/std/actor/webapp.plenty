@@ -40,7 +40,7 @@ from std.http import RequestHead, RequestTarget
 from std.json import Json, JsonError, Member
 from std.net import TcpListener
 from std.sync import CancellationToken
-from std.time import Deadline, Duration, Instant, Timestamp, milliseconds, seconds
+from std.time import Deadline, Duration, Instant, Timestamp, deadline_after, milliseconds, nanoseconds, seconds
 from std.tls import ServerConfig
 
 pub enum SocketError:
@@ -769,6 +769,10 @@ pub enum Traffic[P]:
     Untracked(i64, list[u8])
     # To the service that writes to standard error.
     Note(Line)
+    # To a shard: whether every socket that it was to disconnect before this
+    # hears of it, or closes. With a number for the answer.
+    Confirm(Address, u64)
+    Confirmed(u64, bool)
 
 # The form in which pubsub's packets travel between this server's actors.
 def carry[P](packet: Packet[Post[P]]) -> Notice[Traffic[P]]:
@@ -1263,6 +1267,10 @@ pub class Config:
         # A timer cannot run for centuries, and every socket would fail.
         if self.idle > seconds(86400u32):
             return False
+        # A reply that disconnects may wait a second for room and another for
+        # the answers of the shards. The server would end it without a word.
+        if self.server.response_timeout > seconds(0u32) and self.server.response_timeout < seconds(3u32):
+            return False
         if Some(rules) = &self.presence:
             if rules.topics < 1 or rules.entries < 1 or rules.topic_bytes < 1 or rules.total_bytes < 1:
                 return False
@@ -1286,12 +1294,12 @@ pub class Config:
         # The server allows a million timers in all.
         timers(self) <= 1000000
 
-# Four for each connection: idle, retry, renew and pubsub's. Three for each
+# Five for each connection: idle, retry, renew, limit and pubsub's. Three for each
 # service, besides those of Bus.after: retry, refused topics and pubsub's.
 def timers(settings: &Config) -> i64:
     # is_valid has bounded each term.
     unchecked:
-        settings.server.capacity * 4 + std.actor.http.server.max_services * 3 + len(settings._services) * settings.service_timers
+        settings.server.capacity * 5 + std.actor.http.server.max_services * 3 + len(settings._services) * settings.service_timers
 
 # `keys` and `purpose` verify the token that phoenix.js sends as authToken;
 # its payload becomes Socket.identity.
@@ -1445,9 +1453,19 @@ pub class Connection[H, C, P, W]:
     # The channel of each seat of the socket.
     _channels: list[C]
     _phase: Phase
-    # The host waits for `settled`, and whether a disconnect was dropped.
+    # The host waits for `settled`, and whether a disconnect may have failed.
     _holding: bool
     _refused: bool
+    # Shards yet to be asked to confirm a reply's disconnects, how many have
+    # yet to answer, and the number of the question.
+    _unasked: list[Address]
+    _awaited: i64
+    _question: u64
+    # A socket with an identity trusts its shard until this is older than
+    # `trust`: the last time that the shard is known to have had its
+    # subscription. The timer is due then.
+    _vouched: Instant
+    _limit: Option[Timer]
     # Replies and endings that wait for room, and their size.
     _pending: Deque[Frame]
     _pending_size: i64
@@ -1455,7 +1473,7 @@ pub class Connection[H, C, P, W]:
     _served: i64
     _next: i64
     # The socket closes when this is due and no topic is joined, or it is
-    # leaving.
+    # leaving. Before there is a socket, a held reply goes.
     _idle: Option[Timer]
     # The close code of a socket that is leaving.
     _code: i64
@@ -1481,6 +1499,12 @@ pub class Connection[H, C, P, W]:
     def handle(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         match self._phase:
             case Phase.Open:
+                # Before any input or output, so that a worker that was held
+                # up does not let a socket live on.
+                if self._socket._identity.is_some() and self.trusted_for() == nanoseconds(0u64):
+                    if std.actor.http.server.Event.WebSocket(Message.Close(_), _) = &event:
+                        return self.closed(context)
+                    return self.retire(1013, response, context)
                 return self.on_socket(event, response, context)
             case Phase.Leaving:
                 return self.leaving(event, response, context)
@@ -1493,9 +1517,23 @@ pub class Connection[H, C, P, W]:
             if self.is_due(&self._retry, *timer):
                 self._retry = Nothing
                 self.settle(context, True)?
-                return self.release(response)
+                return self.release(response, context)
+            if self.is_due(&self._idle, *timer):
+                self._idle = Nothing
+                self.missed("a reply's disconnect is uncertain: no room in its topic shard" if len(self._unasked) > 0 else "a reply's disconnect is uncertain: no answer from its topic shard")
+                return self.finish(response, context)
+        if std.actor.http.server.Event.Message(Traffic.Confirmed(question, is_sure)) = &event:
+            # One that came too late is about an earlier reply.
+            if self._awaited > 0 and *question == self._question:
+                unchecked:
+                    self._awaited -= 1
+                if not *is_sure:
+                    self.missed("a reply's disconnect is uncertain: its topic shard restarted lately")
+                return self.release(response, context)
+            return Ok(())
         match event:
             case std.actor.http.server.Event.Head(head, target):
+                self.forget(context)?
                 if same(&self._config._path, target.path.as_bytes()):
                     return self.open(&head, &target, response, context)
                 self._phase = Phase.Pages
@@ -1525,7 +1563,13 @@ pub class Connection[H, C, P, W]:
     # Publishes what a reply asked for. The reply waits until the shards have
     # it, because the connection can end with the reply, and even if its
     # client leaves meanwhile.
+    #
+    # A shard that failed has forgotten the sockets it knew. They close when
+    # they learn of it, or at the latest when they no longer trust it. Until
+    # then it cannot confirm, and the reply fails.
     def disconnect(self: &mut Connection[H, C, P, W], identities: &list[Bytes], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self.forget(context)?
+        self._question = self._question.wrapping_add(1u64)
         self._holding = True
         self._refused = False
         response.hold(True)
@@ -1533,27 +1577,63 @@ pub class Connection[H, C, P, W]:
         # A limit for channels, which may be smaller.
         self._socket._desk.max_tasks = std.math.max(most, max_disconnects)
         for identity in identities:
+            # One shard may be asked twice; there are at most max_disconnects.
+            kept(self._unasked.append(self._client.shard_for(&kept(identity_topic(identity))?)))?
             match self._socket._desk.disconnect(identity):
                 case Ok(_):
                     pass
                 case Err(SocketError.Wire(WireError.Allocation(cause))):
                     return Err(ServerError.Allocation(cause))
                 case Err(_):
-                    self.missed()
+                    self.missed("a reply's disconnect was lost: no room")
         self._socket._desk.max_tasks = most
         self.settle(context)?
-        self.release(response)
+        self.release(response, context)
 
-    def missed(self: &mut Connection[H, C, P, W]) -> ():
+    def missed(self: &mut Connection[H, C, P, W], why: &strview) -> ():
         self._refused = True
-        self._socket._reporter.warn("a reply's disconnect was lost: no room")
+        self._socket._reporter.warn(why)
 
-    # Lets the reply go once none of its disconnects waits for room.
-    def release(self: &mut Connection[H, C, P, W], response: &mut Response) -> Result[(), ServerError]:
+    # Lets the reply go once none of its disconnects waits for room, and their
+    # shards have confirmed them. Their mailboxes keep the order.
+    def release(self: &mut Connection[H, C, P, W], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         for _ in replace(self._socket._desk.dropped, kept(list[(Author, bool)]())?):
-            self.missed()
+            self.missed("a reply's disconnect was lost: no room")
         if not self._holding or len(self._socket._desk.tasks) > 0:
             return Ok(())
+        while not self._refused:
+            shard = match self._unasked.pop():
+                case Some(next):
+                    next
+                case Nothing:
+                    break
+            match context.send(shard, Notice[Traffic[P]].Message(Traffic[P].Confirm(context.address(), self._question))):
+                case Ok(_):
+                    unchecked:
+                        self._awaited += 1
+                case Err(Undelivered.Full(_)):
+                    kept(self._unasked.append(shard))?
+                    if self._retry.is_none():
+                        self._retry = Some(context.after(&milliseconds(self._socket._desk.pause), 0).map_error(ServerError.Timer)?)
+                    break
+                case Err(_):
+                    self.missed("a reply's disconnect was lost: its topic shard has ended")
+        if not self._refused and (self._awaited > 0 or len(self._unasked) > 0):
+            if self._idle.is_none():
+                self._idle = Some(context.after(&seconds(1u32), 0).map_error(ServerError.Timer)?)
+            return Ok(())
+        self.finish(response, context)
+
+    # Drops what is left of the questions about a reply.
+    def forget(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self._unasked.clear()
+        self._awaited = 0
+        if Some(running) = replace(self._idle, Nothing):
+            drop(context.cancel(running))
+        Ok(())
+
+    def finish(self: &mut Connection[H, C, P, W], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        self.forget(context)?
         self._holding = False
         response.hold(False)
         if self._host.settled(not self._refused, response).is_err():
@@ -1589,8 +1669,27 @@ pub class Connection[H, C, P, W]:
                     # is_valid bounds it.
                     unchecked:
                         self._socket._desk.max_held += 1
+                    self._vouched = std.time.monotonic_now()
+                    self._limit = Some(context.after(&trust(&self._config), 0).map_error(ServerError.Timer)?)
                     self.settle(context)?
                 self.expect_join(context)
+
+    # How long this socket may go on without a new answer from the shard that
+    # would tell it of a disconnect.
+    def trusted_for(self: &mut Connection[H, C, P, W]) -> Duration:
+        now = std.time.monotonic_now()
+        most = trust(&self._config)
+        mut age = now.saturating_duration_since(&self._vouched)
+        if age >= most:
+            # Its subscription is the first.
+            for held in &self._socket._desk.held:
+                if held.seat == 0:
+                    if Some(ticket) = held.ticket:
+                        if Some(time) = self._client.confirmed(ticket):
+                            self._vouched = time
+                    break
+            age = now.saturating_duration_since(&self._vouched)
+        nanoseconds(0u64) if age >= most else nanoseconds(most.as_nanoseconds().wrapping_sub(age.as_nanoseconds()))
 
     # Ends the channels now and the socket after `parting`.
     def retire(self: &mut Connection[H, C, P, W], code: i64, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
@@ -1601,6 +1700,8 @@ pub class Connection[H, C, P, W]:
         if Some(running) = replace(self._retry, Nothing):
             drop(context.cancel(running))
         if Some(running) = replace(self._renew, Nothing):
+            drop(context.cancel(running))
+        if Some(running) = replace(self._limit, Nothing):
             drop(context.cancel(running))
         self.closed(context)?
         self._phase = Phase.Leaving
@@ -1667,6 +1768,8 @@ pub class Connection[H, C, P, W]:
                         self.repeat()
                     else:
                         self.renew()
+                elif self.is_due(&self._limit, timer):
+                    self._limit = Some(context.after(&self.trusted_for(), 0).map_error(ServerError.Timer)?)
                 else:
                     drop(known(self._client.timer(timer, context))?)
             case _:
@@ -2372,6 +2475,12 @@ def pubsub_settings(settings: &Config) -> std.actor.pubsub.Settings:
     made.subscriptions = settings.shard_subscriptions
     made
 
+# How long a socket goes on without an answer from its shard. The shard forgets
+# the socket after the same time, but counts from when a question arrives, not
+# from when it was sent. So the socket always ends first.
+def trust(settings: &Config) -> Duration:
+    pubsub_settings(settings).silence()
+
 # The server keeps 256 bytes of the output queue for control frames.
 def largest_frame(settings: &Config) -> i64:
     # is_valid sets a minimum.
@@ -2390,7 +2499,7 @@ def connection[H, C, P, W](host: H, settings: Config, known_actors: &Services, w
     socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, roster, kept(reporter(settings.warnings))?, 0, Nothing)
     keeper = address_at(known_actors, place(&settings, False))
     operator = address_at(known_actors, place(&settings, True))
-    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, False, False, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, False, std.time.monotonic_now(), first_repeat, std.time.monotonic_now(), 0))
+    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, False, False, kept(list[Address]())?, 0, 0u64, std.time.monotonic_now(), Nothing, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, False, std.time.monotonic_now(), first_repeat, std.time.monotonic_now(), 0))
 
 # Service names are the application's own, so they can be written.
 def complain(to: &mut Reporter, name: &Bytes, what: &strview) -> ():
@@ -2593,6 +2702,9 @@ pub class Station[P, S, W]:
     _duty: Duty[P, S, W]
     _reporter: Reporter
     _operator: Option[Address]
+    # A shard that restarted cannot confirm a disconnect before this: sockets
+    # that only its earlier run knew may be open.
+    _unsure: Option[Deadline]
 
     pub def started(self: &mut Station[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         ran = match &mut self._duty:
@@ -2609,6 +2721,15 @@ pub class Station[P, S, W]:
         ran
 
     pub def receive(self: &mut Station[P, S, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        if std.actor.http.server.ServiceEvent.Message(Traffic.Confirm(asker, question)) = &event:
+            is_sure = match &self._unsure:
+                case Some(end):
+                    end.expired(&std.time.monotonic_now())
+                case Nothing:
+                    True
+            # One that is lost counts as a refusal.
+            drop(context.send(*asker, Notice[Traffic[P]].Message(Traffic[P].Confirmed(*question, is_sure))))
+            return Ok(())
         ran = match &mut self._duty:
             case Duty.Shard(shard):
                 routed(shard, event, context)
@@ -2672,7 +2793,13 @@ pub class Platform[H, C, P, S, W]:
         rules = pubsub_settings(&self._config)
         if index < shards:
             made = kept(std.actor.pubsub.shard[Post[P], W](self._wrap, &rules))?
-            return self.station(Duty[P, S, W].Shard(made), known_actors)
+            mut station = self.station(Duty[P, S, W].Shard(made), known_actors)?
+            # At the first start there are no sockets yet.
+            if known_actors.restarted:
+                # Neither term is near the range of Duration.
+                wait = nanoseconds(trust(&self._config).as_nanoseconds().wrapping_add(milliseconds(parting).as_nanoseconds()))
+                station._unsure = Some(deadline_after(&std.time.monotonic_now(), &wait).map_error(ServerError.Range)?)
+            return Ok(station)
         # index is at least shards.
         at = unchecked:
             index - shards
@@ -2696,7 +2823,7 @@ pub class Platform[H, C, P, S, W]:
         self.station(Duty[P, S, W].Work(worker), known_actors)
 
     def station(self, duty: Duty[P, S, W], known_actors: &Services) -> Result[Station[P, S, W], ServerError]:
-        Ok(Station[P, S, W](duty, kept(reporter(self._config.warnings))?, address_at(known_actors, place(&self._config, True))))
+        Ok(Station[P, S, W](duty, kept(reporter(self._config.warnings))?, address_at(known_actors, place(&self._config, True)), Nothing))
 
     def keeper(self, known_actors: &Services) -> Result[Station[P, S, W], ServerError]:
         mut limits = match &self._config.presence:

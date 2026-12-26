@@ -33,19 +33,9 @@ encoded head must fit in the server's `pending_output`.
 
 ## Disconnecting an identity
 
-`disconnect` takes the bytes that `Socket.identity` gives a channel. The server
-passes it on before it sends the reply, so a client that leaves, or a reply that
-cannot be sent, does not stop it.
-
-A shard without room is tried again for a second. If it accepts the disconnect,
-the reply follows. If not, the client receives a plain `503` instead of the
-reply and its fields, so a logout keeps the visitor's cookie and can be
-repeated. The connection serves nothing else meanwhile, and keeps its place in
-`capacity` even if its client has gone. A `response_timeout` or `drain_timeout`
-shorter than the wait ends it, and can lose the disconnect.
-
-`disconnect` revokes nothing: a cookie or token that is still valid opens a new
-socket.
+A reply with a `disconnect` waits until every channel socket of the identity is
+sure to close, and becomes a `503` if that is unknown.
+[Logging out](actor-webapp-logout.md) gives the causes and limits.
 
 ## Redirects chosen by the visitor
 

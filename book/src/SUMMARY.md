@@ -438,6 +438,8 @@
             - [Services beside HTTP connections](design/stdlib/actor-http-services.md)
         - [`std.actor.pubsub`](design/stdlib/actor-pubsub.md)
         - [`std.actor.webapp`](design/stdlib/actor-webapp.md)
+            - [Services](design/stdlib/actor-webapp-services.md)
+            - [Logging out](design/stdlib/actor-webapp-logout.md)
         - [`std.actor.webapp.assets`](design/stdlib/actor-webapp-assets.md)
         - [`std.actor.webapp.live`](design/stdlib/actor-webapp-live.md)
         - [`std.actor.webapp.origin`](design/stdlib/actor-webapp-origin.md)

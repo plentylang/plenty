@@ -1,0 +1,63 @@
+# Logging out of a web application
+
+An open socket of a [`std.actor.webapp`](actor-webapp.md) server keeps its
+identity after a logout. These close every socket of an identity, on all
+workers:
+
+| Method | For | If it cannot be done |
+|---|---|---|
+| `Reply.disconnect(identity)` | A logout request | The client receives `503` |
+| `Socket.disconnect(identity)` | A channel | Often `Event.Unsent`, but it can be lost without a word |
+| `Bus.disconnect(identity)` | A service | Often `BusEvent.Unsent(Nothing)`, but it can be lost without a word |
+
+`identity` is the bytes that `Socket.identity` gives a channel. The sockets
+receive nothing more, and close with 4001 a second later.
+
+**Use `Reply.disconnect` where a socket must not stay open.** The other two are
+lost if a topic shard fails before it handles them.
+
+```plenty fragment
+mut out = std.actor.webapp.reply.see_other("/")?
+out.disconnect(member)?
+```
+
+## What the reply promises
+
+The server sends the reply once every open socket of the identity is sure to
+close: normally a second later, and within 21 seconds if a topic shard fails at
+that moment. Otherwise the client receives a plain `503` instead of the reply
+and its fields. The visitor keeps the cookie, so let them try again.
+
+| Cause of a `503` | Lasts |
+|---|---|
+| The topic shard that passes the disconnect on had no room for a second, or did not confirm it within another | Until the load falls |
+| That shard restarted after a failure and does not know all sockets yet | 21 s |
+| The server is shutting down | |
+
+After a `503`, some or all of the sockets may have been closed.
+
+- Normally the wait is one exchange of messages between actors. It is at most
+  about two seconds, so `server.response_timeout` must be `0` (off) or at least
+  3 seconds. A shorter `drain_timeout` can end the wait at shutdown.
+- A client that leaves, or a reply that cannot be sent, does not stop the
+  disconnect.
+- The connection serves nothing else while it waits, and keeps its place in
+  `server.capacity` even if its client has gone. While a shard is overloaded, a
+  client that sends many logouts and leaves can use up `capacity` for those two
+  seconds. Limit the rate of logouts, as of any request, in the proxy.
+- One reply can disconnect at most 16 identities. If `answer` returns an error,
+  it disconnects nobody.
+
+## What a disconnect does not do
+
+- **It revokes nothing.** A cookie or token that is still valid opens a new
+  socket. To keep somebody out, refuse them in `join`.
+- The browser drops its cookie when the logout's reply arrives. A reply that
+  takes over a second lets a page connect again with the old one.
+- It compares whole identities. Tokens for one member that differ, for example
+  by a device name, are different identities.
+- A socket whose handshake is in progress when the logout arrives usually stays
+  open, even if its client learns of the open socket before the logout's reply.
+- A `Socket.disconnect` that is waiting for room is tried once more when its
+  socket closes. If that fails there is only a line for the operator, and after
+  a trap not even that. The same holds for a service that fails.
