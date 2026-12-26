@@ -206,7 +206,10 @@ def factory() -> Result[App, AppError | RouteError]:
     mut table = std.http.routes.routes[i64]()?
     table.add("GET", "/users/{id}", 0)?
     table.add("GET", "/files/{path...}", 0)?
-    Ok(App(table))
+    kept = table.copy()?
+    # Not in the copy.
+    table.add("GET", "/", 0)?
+    Ok(App(kept))
 
 def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
     std.actor.http.server.serve(listener, factory, config, stop).unwrap()

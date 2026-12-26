@@ -41,6 +41,7 @@ user 42
 | `table.add(method, pattern, route: R)` | `Result[(), RouteError]`: append a route |
 | `table.find(method, path)` | `Result[Match, RouteError]`: the route for a request |
 | `table.find_literal(method, path)` | `Option[i64]`: the index `find` would report, when a route without captures decides it; allocates nothing. `Nothing` means only that `find` must be asked |
+| `table.copy()` | `Result[Routes[R], RouteError]`: an independent table, such as for another actor; `R` must be a type that `copy` accepts |
 | `table.route(index)` | `&R`: the value of a route |
 | `Match.Found(index, captures)` | Routes are numbered in the order they were added; captures are in pattern order, still percent-encoded |
 | `Match.NotFound` | No pattern matches the path |

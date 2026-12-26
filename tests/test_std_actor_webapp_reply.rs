@@ -72,6 +72,10 @@ fn pages_and_assets_share_one_connection() {
     assert!(style.header("cache-control").unwrap().contains("immutable"));
     assert_ne!(style.header("etag"), Some(tag.as_str()));
 
+    // The assets that these were copied from answer HEAD requests here.
+    let original = send(&mut client, "HEAD", "/app.js", "", b"");
+    assert_eq!(original.header("etag"), Some(tag.as_str()));
+
     for (condition, status) in [
         (tag.clone(), 304),
         (format!("W/{tag}"), 304),
@@ -132,7 +136,7 @@ fn pages_and_assets_share_one_connection() {
 
     drop(client);
     let summary = server.finish();
-    assert_eq!(counter(&summary, "requests"), 22);
+    assert_eq!(counter(&summary, "requests"), 23);
     assert_eq!(counter(&summary, "failed"), 0);
     assert_eq!(counter(&summary, "heaps"), 0);
 }
@@ -390,6 +394,10 @@ def main() -> Result[(), Fault]:
     one.add_live_script("/live.js", "/live")?
     text = one.render("</title>", "")?.to_text()?
     print(text)?
+    one.set_policy("")?
+    twin = one.copy()?
+    one.add_style("/later.css")?
+    print(twin.render("</title>", "")?.to_text()? == text, one.render("</title>", "")?.to_text()? == text)?
     Ok(())
 "#,
     );
@@ -401,6 +409,6 @@ def main() -> Result[(), Fault]:
            <title>&lt;/title&gt;</title>\n\
            <script defer src=\"/a?b=1&amp;c=&quot;2\"></script>\n\
            <script defer src=\"/live.js\" data-socket=\"/live\"></script>\n\
-           </head>\n<body>\n\n</body>\n</html>";
+           </head>\n<body>\n\n</body>\n</html>\n\nTrue False";
     assert_eq!(output.trim_end(), expected);
 }

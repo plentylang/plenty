@@ -72,7 +72,15 @@ Use `Immutable` only for a path that changes with the content, such as
 `/app.3f9c.js`. Otherwise visitors keep the old file after you deploy a new one.
 
 Assets answer `GET` and `HEAD`, and other methods with `405`. Each has a strong
-`ETag` from its SHA-256. Ranges and compression are not supported.
+`ETag` from its SHA-256, computed by `add`. Ranges and compression are not
+supported.
+
+## One copy for each connection
+
+Build the shell and the assets once at startup. `Shell.copy()` and
+`Assets.copy()` return `Result` of an independent value for another actor, such
+as in an application's `duplicate` method. Copied assets share the files and
+keep their `ETag` values.
 
 ## Errors
 
