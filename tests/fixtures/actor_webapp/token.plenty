@@ -1,0 +1,41 @@
+import std.actor.webapp.token
+import std.bytes
+import std.crypto
+import std.encoding
+import std.fmt
+import std.json
+import std.report
+import std.time
+from std.actor.webapp.token import Keys, TokenError
+from std.bytes import Bytes
+from std.json import Json
+from std.time import Timestamp
+
+type Fault = AllocError | IoError | TokenError | std.bytes.BytesError | std.encoding.EncodingError | std.fmt.FormatError | std.json.JsonError
+
+const first: bytes = b"0123456789abcdef0123456789abcdef"
+const second: bytes = b"another secret of thirty-two by."
+
+def at(seconds: i64) -> Timestamp:
+    Timestamp(seconds, 0u32)
+
+def show(result: Result[Bytes, TokenError]) -> Result[(), Fault]:
+    match result:
+        case Ok(payload):
+            print("ok", payload.to_text_lossy()?)?
+        case Err(error):
+            print(str.repr(error)?)?
+    Ok(())
+
+def json(result: Result[Json, TokenError]) -> str:
+    match result:
+        case Ok(_):
+            "ok"
+        case Err(TokenError.Expired):
+            "Expired"
+        case Err(TokenError.Invalid):
+            "Invalid"
+        case Err(TokenError.Malformed):
+            "Malformed"
+        case Err(_):
+            "other"
