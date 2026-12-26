@@ -64,6 +64,30 @@ def run_attached_pinned[F, H, M](listener: TcpListener, create: F, tls: Option[S
     counters = storage(admission_counters(actors))?
     node = storage(acceptor_node[F, H](listener, create, tls, config, counters))?
     root = network(actors.start(node, config.checkpoint_budget.get()))?
-    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, pinned_root_live[Node[F, H], M]))?
+    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, pinned_root_live[Node[F, H], M], False))?
+    network(actors.shutdown())?
+    Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))
+
+# serve_with_services on `workers` threads.
+pub def serve_with_services_parallel[G: Callable[[i64, &Services], Result[S, SE]], F: Callable[[&Services], Result[H, FE]], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], service: G, factory: F, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool]) -> Result[ParallelReport, ServerError]:
+    serve_application_parallel(listener, tls, Functions[G, F, S, H, SE, FE](service, factory), settings, config, stop, workers, pool)
+
+# serve_application on `workers` threads.
+pub def serve_application_parallel[A: Application[M, S, H, SE, FE], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], running: A, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool]) -> Result[ParallelReport, ServerError]:
+    slots, clocks = service_sizes(settings, config)?
+    if workers < 1 or workers > 1024:
+        return Err(ServerError.InvalidConfig)
+    mut actors = network(std.actor.http_workers[ServiceNode[A, H, FE, S], Notice[M], ServerError](slots, workers, clocks))?
+    key = match pool:
+        case Some(offered):
+            Some(actors.attach_blocking(offered).map_error(ServerError.Blocking)?)
+        case Nothing:
+            Nothing
+    counters = storage(admission_counters(&mut actors))?
+    failed = storage(actors.add_counter())?
+    node = storage(supervisor_node[A, H, FE, S](listener, running, tls, settings, config, counters, failed, key))?
+    root = network(actors.start(node, config.checkpoint_budget.get()))?
+    ran = network(drive[std.actor.HttpWorkers[ServiceNode[A, H, FE, S], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, pinned_root_live[ServiceNode[A, H, FE, S], M], True))
+    drained = service_result(ran, &actors, failed)?
     network(actors.shutdown())?
     Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))

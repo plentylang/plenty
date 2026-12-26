@@ -24,9 +24,10 @@ toolchain and locked native dependencies.
 | [`std.actor.webapp.origin`](actor-webapp-origin.md) | Origin rules for WebSocket handshakes: same host, exact origins and subdomain wildcards | `OriginError` |
 | [`std.actor.webapp.page`](actor-webapp-page.md) | HTML document around a rendered page, security policy, and fixed assets with `ETag` | `PageError` |
 | [`std.actor.webapp.reply`](actor-webapp-reply.md) | Complete responses, redirects, and sending them while the client reads | `ServerError` |
-| [`std.actor.webapp.session`](actor-webapp-session.md) | Visitor sessions in signed, expiring cookies | `SessionError` |
 | [`std.actor.webapp.site`](actor-webapp-site.md) | Whole requests and small forms, with an origin check for methods that change something | The application's, usually `SiteError` |
+| [`std.actor.webapp.session`](actor-webapp-session.md) | Visitor sessions in signed, expiring cookies | `SessionError` |
 | [`std.actor.webapp.token`](actor-webapp-token.md) | Signed bytes or JSON claims with a purpose, an expiry and secret rotation | `TokenError` |
+| [`std.actor.webapp.wire`](actor-webapp-wire.md) | Phoenix channel frames: bounded JSON text and binary encoding, without I/O | `WireError` |
 | [`std.alloc`](alloc.md) | Explicit system and custom allocators, budgets and pools, fixed-capacity and inline static collections, growth protocols and safe byte blocks | `AllocError`, `BoxError[T]`, `CapacityError[T]`, `LayoutError`, `RegistrationError[P]` |
 | [`std.archive`](archive.md) | TAR and ZIP streams with bounded extraction and explicit link policies | `ArchiveError` |
 | [`std.atomic`](atomic.md) | Inline atomic integers and booleans with compile-time checked orderings, and fences | None |

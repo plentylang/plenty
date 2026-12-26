@@ -94,8 +94,16 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/actor/net.plenty"),
     ),
     (
+        "std.actor.pubsub",
+        include_str!("../../stdlib/std/actor/pubsub.plenty"),
+    ),
+    (
         "std.actor.tls",
         include_str!("../../stdlib/std/actor/tls.plenty"),
+    ),
+    (
+        "std.actor.webapp",
+        include_str!("../../stdlib/std/actor/webapp.plenty"),
     ),
     (
         "std.actor.webapp.origin",
@@ -110,12 +118,12 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/actor/webapp/reply.plenty"),
     ),
     (
-        "std.actor.webapp.session",
-        include_str!("../../stdlib/std/actor/webapp/session.plenty"),
-    ),
-    (
         "std.actor.webapp.site",
         include_str!("../../stdlib/std/actor/webapp/site.plenty"),
+    ),
+    (
+        "std.actor.webapp.session",
+        include_str!("../../stdlib/std/actor/webapp/session.plenty"),
     ),
     (
         "std.actor.webapp.token",
@@ -145,6 +153,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     (
         "std.actor.blocking",
         include_str!("../../stdlib/std/actor/blocking.plentyi"),
+    ),
+    (
+        "std.actor.webapp.wire",
+        include_str!("../../stdlib/std/actor/webapp/wire.plenty"),
     ),
     ("std.simd", include_str!("../../stdlib/std/simd.plenty")),
     (
