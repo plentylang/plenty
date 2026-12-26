@@ -50,7 +50,9 @@ pub class App:
             case Event.Head(_, target):
                 path = &target.path
                 if path == "/hold" or path == "/wait":
-                    response.hold(path == "/hold")
+                    # The one after a held request starts without a hold.
+                    if path == "/hold":
+                        response.hold(True)
                     self.begin(context)
                     self.asked = 0u64
                 elif path == "/turns":

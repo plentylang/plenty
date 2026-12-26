@@ -1,6 +1,6 @@
 # Clients that leave while a handler holds its response:
 # PORT CA True|False SCENARIO. Prints the turns that the handler had.
-import socket, ssl, struct, sys, time
+import os, select, socket, ssl, struct, sys, time
 
 port, ca, secure, scenario = int(sys.argv[1]), sys.argv[2], sys.argv[3] == "True", sys.argv[4]
 WAIT = 8
@@ -132,6 +132,30 @@ elif scenario == "next request":
     until(lambda: turns() > before)
     # Nobody holds this one.
     reset(client)
+    until(stopped)
+elif scenario == "early":
+    # Held, but the request never arrives whole.
+    client = connect()
+    before = turns()
+    client.sendall(request("/hold", "Content-Length: 10\r\n") + b"abc")
+    until(lambda: turns() > before)
+    advance(20)
+    reset(client)
+    until(stopped)
+elif scenario == "garbage":
+    # Not a TLS record. The connection closes while the handler goes on.
+    client = hold()
+    os.write(client.fileno(), b"garbage" * 10)
+    end = time.monotonic() + WAIT
+    while True:
+        assert select.select([client.fileno()], [], [], end - time.monotonic())[0], "open"
+        try:
+            if not os.read(client.fileno(), 4096):
+                break
+        except ConnectionResetError:
+            break
+    advance(20)
+    ask("/release")
     until(stopped)
 elif scenario == "never":
     reset(hold())

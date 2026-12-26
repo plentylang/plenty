@@ -791,6 +791,8 @@ fn start_holding(secure: &str, workers: &str, more: &[(&str, &str)]) -> Server {
         ("secure", secure),
         ("workers", workers),
         ("timeout_ms", "8000u32"),
+        // The client waits for less time than this.
+        ("response_timeout_ms", "20000u32"),
     ];
     settings.extend(more);
     Server::start(HOLD, &settings)
@@ -844,6 +846,28 @@ fn a_held_response_outlasts_its_client() {
     }
 }
 
+/// Holding a response before the request is complete does nothing yet.
+#[test]
+fn a_response_is_not_held_before_its_request_is_complete() {
+    for (secure, workers) in TRANSPORTS {
+        let server = start_holding(secure, workers, &[]);
+        leave(&server, secure, "early");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+    }
+}
+
+/// A client that breaks TLS is cut off at once, not when the handler ends.
+#[test]
+fn a_held_response_outlasts_broken_tls() {
+    for workers in ["0", "3"] {
+        let server = start_holding("True", workers, &[]);
+        leave(&server, "True", "garbage");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+    }
+}
+
 /// A client that closes in order may or may not have its response lost.
 #[test]
 fn a_held_response_outlasts_a_client_that_closes() {
@@ -887,7 +911,7 @@ fn a_held_response_that_is_never_released_ends_at_its_timeout() {
     }
     // The client's place in `capacity` is taken until then.
     for secure in ["False", "True"] {
-        let settings = [("response_timeout_ms", "2000u32"), ("capacity", "2")];
+        let settings = [("response_timeout_ms", "5000u32"), ("capacity", "2")];
         let server = start_holding(secure, "0", &settings);
         leave(&server, secure, "full");
         server.finish();
