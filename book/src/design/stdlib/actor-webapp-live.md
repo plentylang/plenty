@@ -161,6 +161,11 @@ that covers many changes.
 
 `page` is a blank state that `mount` sets.
 
+**A page behind a login must pass `identity`** to `reply` or `render`. The
+`session` argument alone does not protect it: until the token expires, anyone
+who has the HTML can join the page, even after the user logs out.
+[Sessions and identity](#sessions-and-identity) gives the rules.
+
 Call `Pages.add` only while the program starts. The memory of an added template
 is never freed, because every connection reads the same bytes and none of them
 owns them. Copying `Pages` adds no template.
@@ -200,8 +205,7 @@ can send any address. Put what the page needs into the session.
 
 Give the verified user as `identity`. Such a page joins only when the socket's
 own session cookie names the same user, so a copied page is useless without the
-cookie. A page without an identity needs only its token: whoever obtains the
-HTML can join until the token expires. `Pages.reply` sends
+cookie. A page without an identity needs only its token. `Pages.reply` sends
 `Cache-Control: no-store` to keep pages out of caches; send it yourself when
 you use `Pages.render`.
 
@@ -215,7 +219,9 @@ you use `Pages.render`.
 Two risks remain:
 
 - Clearing the cookie does not close sockets that are open. Call
-  `Reply.disconnect` in the same reply; it closes them after one second.
+  `Reply.disconnect` in the same reply; it closes them after one second. A
+  hidden tab reconnects, and so reloads, only when it is shown again. Until
+  then its document holds the old content.
 - A stolen session cookie works until it expires.
 
 A join costs more than an event, because it mounts and renders the page. The
