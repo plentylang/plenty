@@ -208,14 +208,14 @@ you use `Pages.render`.
 | Join refused with | Cause | The browser |
 |---|---|---|
 | `expired` | The token has expired, or the session now selects another template | Reloads the page, once |
-| `unauthorized` | A changed or missing token, another page's token, or another user's socket | Stops |
+| `unauthorized` | A changed or missing token, another page's token, or another user's socket | Reloads the page if it had worked, as after a logout; otherwise stops |
 | `too_large` | The page [does not fit](#page-size) | Stops |
 | `too_many` | The connection has `Pages.max_pages` pages. One document opens one connection, so tabs do not share the limit | Stops |
 
 Two risks remain:
 
-- Logging out does not close sockets that are open. They work until they close
-  or the application ends them.
+- Clearing the cookie does not close sockets that are open. Call
+  `Reply.disconnect` in the same reply; it closes them after one second.
 - A stolen session cookie works until it expires.
 
 A join costs more than an event, because it mounts and renders the page. The
