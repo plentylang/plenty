@@ -433,6 +433,7 @@
         - [`std.actor.http.server`](design/stdlib/actor-http-server.md)
             - [Streaming actor HTTP](design/stdlib/actor-http-streaming.md)
             - [WebSockets and event streams on actors](design/stdlib/actor-http-sockets.md)
+        - [`std.actor.webapp.wire`](design/stdlib/actor-webapp-wire.md)
         - [`std.alloc`](design/stdlib/alloc.md)
         - [`std.archive`](design/stdlib/archive.md)
         - [`std.atomic`](design/stdlib/atomic.md)

@@ -615,6 +615,8 @@ mod test_std_actor_http_sockets;
 mod test_std_actor_net;
 #[path = "test_std_actor_tls.rs"]
 mod test_std_actor_tls;
+#[path = "test_std_actor_webapp_wire.rs"]
+mod test_std_actor_webapp_wire;
 #[path = "test_std_archive.rs"]
 mod test_std_archive;
 #[path = "test_std_atomic.rs"]
