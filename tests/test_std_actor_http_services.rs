@@ -426,13 +426,21 @@ fn a_service_the_application_cannot_build_ends_serving() {
     });
 }
 
-fn each_pair_of_pools(check: impl Fn(Server)) {
+/// The framework's `/outlive` job waits for the file `release`.
+fn two_pools(workers: i64, release: &str) -> Server {
     const PROGRAM: &str = include_str!("fixtures/actor_http/two_pools.plenty");
-    for workers in [0, 2] {
-        check(Server::start_program(&PROGRAM.replace(
+    let program = PROGRAM
+        .replace(
             "const workers: i64 = 0",
             &format!("const workers: i64 = {workers}"),
-        )));
+        )
+        .replace("RELEASE\"", &format!("{release}\""));
+    Server::start_program(&program)
+}
+
+fn each_pair_of_pools(check: impl Fn(Server)) {
+    for workers in [0, 2] {
+        check(two_pools(workers, "never"));
     }
 }
 
@@ -466,4 +474,80 @@ fn shutdown_cancels_an_outstanding_job_of_the_framework() {
         // Within 5 s, though the job had a minute.
         assert!(has(&summary, "own_pool_idle True"), "{summary}");
     });
+}
+
+/// Asks the current instance, which answers "-1" while it has a job.
+fn await_operator(server: &Server, path: &str) {
+    assert_eq!(text(server, path), "sent");
+    let until = Instant::now() + WAIT;
+    while matches!(text(server, "/strays").as_str(), "-1" | "no answer") {
+        assert!(Instant::now() < until, "service did not restart");
+    }
+}
+
+fn await_errors(server: &Server, expected: &str) {
+    let until = Instant::now() + WAIT;
+    while !server.errors().ends_with(expected) {
+        assert!(Instant::now() < until, "{expected}: {}", server.errors());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The job of a service that restarted ends late, on a pool with one thread.
+#[test]
+fn a_restarted_service_hears_nothing_of_its_predecessors_job() {
+    for end in ["/fail", "/trap"] {
+        for workers in [0, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let release = dir.path().join("release");
+            let server = two_pools(workers, release.to_str().unwrap());
+            assert_eq!(text(&server, "/outlive"), "done");
+            await_errors(&server, "outliving\n");
+            await_operator(&server, end);
+            // The new instance's job waits for the thread.
+            let mut waiting = server.connect();
+            write!(
+                waiting.get_mut(),
+                "GET /warn HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let until = Instant::now() + WAIT;
+            while text(&server, "/strays") != "-1" {
+                assert!(Instant::now() < until, "the job was not submitted");
+            }
+            assert!(!server.errors().contains("outlived"));
+            std::fs::write(&release, "").unwrap();
+            assert_eq!(response(&mut waiting, false).body, b"done");
+            assert_eq!(text(&server, "/strays"), "0", "{end}, {workers} workers");
+            for _ in 0..6 {
+                assert_eq!(text(&server, "/warn"), "done");
+            }
+            assert_eq!(text(&server, "/compute"), "computed");
+            assert_eq!(text(&server, "/strays"), "0", "{end}, {workers} workers");
+            let summary = server.finish();
+            assert!(has(&summary, "own_pool_idle True"), "{summary}");
+            assert_eq!(counter(&summary, "heaps"), 0, "{summary}");
+        }
+    }
+}
+
+/// Jobs with a minute to run end with the service that asked for them.
+#[test]
+fn a_restart_cancels_the_jobs_of_the_service() {
+    for end in ["/fail", "/trap"] {
+        each_pair_of_pools(|server| {
+            assert_eq!(text(&server, "/hang"), "done");
+            await_errors(&server, "hanging\n");
+            await_operator(&server, end);
+            // The pool has one thread.
+            assert_eq!(text(&server, "/warn"), "done");
+            // Another job is outstanding when the restarted service stops.
+            assert_eq!(text(&server, "/hang"), "done");
+            await_errors(&server, "hanging\n");
+            let (summary, took) = timed_finish(server);
+            assert!(has(&summary, "own_pool_idle True"), "{summary}");
+            assert!(took < DRAIN, "{took:?}");
+            assert_eq!(counter(&summary, "heaps"), 0, "{summary}");
+        });
+    }
 }

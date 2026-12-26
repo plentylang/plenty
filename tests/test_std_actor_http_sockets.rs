@@ -727,3 +727,56 @@ fn a_connection_whose_handler_cannot_be_made_counts_as_failed() {
         }
     }
 }
+
+const WRITABLE_CLIENT: &str = r#"import http.client, socket, ssl, struct, sys
+port, ctx = int(sys.argv[1]), ssl.create_default_context(cafile=sys.argv[2])
+s = ctx.wrap_socket(socket.create_connection(('127.0.0.1', port), 8), server_hostname='localhost')
+s.sendall(b'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+          b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+f = s.makefile('rb')
+assert b' 101 ' in f.readline()
+while f.readline() != b'\r\n':
+    pass
+def expect(command, *answers):
+    s.sendall(bytes([0x81, 0x80 | len(command)]) + bytes(4) + command)
+    for answer in answers:
+        _, size = f.read(2)
+        if size == 126: size, = struct.unpack('>H', f.read(2))
+        got = f.read(size)
+        assert got == answer, (command, got, answer)
+for turn in range(1, 21):
+    expect(b'ask', b'writable 2', b'writable 1', b'writable 0')
+    expect(b'answer and ask', b'answered', b'writable 0')
+    expect(b'crowd and ask', *[b'x' * 600] * 5, b'writable 0')
+    expect(b'writables', b'%d' % (5 * turn))
+s.close()
+c = http.client.HTTPSConnection('localhost', port, context=ctx, timeout=8)
+c.request('GET', '/sseask')
+assert c.getresponse().read() == b'data: writable 2\n\ndata: writable 1\n\ndata: writable 0\n\n'
+"#;
+
+/// Under TLS, encrypted output can wait behind an empty queue.
+#[test]
+fn requested_writable_events_arrive_over_tls() {
+    for workers in ["0", "3"] {
+        let server = Server::start(WRITABLE, &[("workers", workers), ("secure", "True")]);
+        let output = Command::new("python3")
+            .args([
+                "-c",
+                WRITABLE_CLIENT,
+                &server.port.to_string(),
+                &format!("{}/ca.pem", support::tls_fixtures()),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{workers} workers: {}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            server.errors()
+        );
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "requests"), 2, "{summary}");
+        assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+    }
+}

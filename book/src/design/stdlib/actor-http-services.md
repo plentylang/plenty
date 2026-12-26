@@ -156,7 +156,9 @@ service has started.
 
 A service that returns an error or traps is restarted at the same address. Its
 state, queued messages and timers are lost, so what must survive belongs in a
-file or database. Connections are not told.
+file or database. Its blocking jobs are cancelled, and the new instance never
+hears their results. A native job that ignores its cancellation occupies its
+pool thread until it ends. Connections are not told.
 
 A service that needs more than `restarts` restarts within `window` ends the
 **whole server**: open connections are dropped without a drain, and the entry

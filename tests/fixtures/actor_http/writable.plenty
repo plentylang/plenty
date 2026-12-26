@@ -77,7 +77,16 @@ def factory() -> Result[App, AppError]:
 
 def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
     mut report = std.actor.http.server.Report(Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0u64, 0u64, 0u64)
-    if workers > 0:
+    if secure:
+        tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+        if workers > 0:
+            served = std.actor.http.server.serve_tls_events_parallel(listener, tls, factory, config, stop, workers).unwrap()
+            report.requests = served.requests
+            report.protocol_errors = served.protocol_errors
+            report.actors.failed = i64(served.failed)
+        else:
+            report = std.actor.http.server.serve_tls_events(listener, tls, factory, config, stop).unwrap()
+    elif workers > 0:
         served = std.actor.http.server.serve_events_parallel(listener, factory, config, stop, workers).unwrap()
         report.requests = served.requests
         report.protocol_errors = served.protocol_errors
