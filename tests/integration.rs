@@ -609,6 +609,8 @@ mod test_std_actor_http_corpus;
 mod test_std_actor_http_interop;
 #[path = "test_std_actor_http_server.rs"]
 mod test_std_actor_http_server;
+#[path = "test_std_actor_http_services.rs"]
+mod test_std_actor_http_services;
 #[path = "test_std_actor_http_sockets.rs"]
 mod test_std_actor_http_sockets;
 #[path = "test_std_actor_net.rs"]
@@ -619,6 +621,8 @@ mod test_std_actor_tls;
 mod test_std_actor_webapp_origin;
 #[path = "test_std_actor_webapp_token.rs"]
 mod test_std_actor_webapp_token;
+#[path = "test_std_actor_webapp_wire.rs"]
+mod test_std_actor_webapp_wire;
 #[path = "test_std_archive.rs"]
 mod test_std_archive;
 #[path = "test_std_atomic.rs"]

@@ -67,3 +67,23 @@ def run_attached_pinned[F, H, M](listener: TcpListener, create: F, tls: Option[S
     drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, pinned_root_live[Node[F, H], M]))?
     network(actors.shutdown())?
     Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))
+
+# serve_with_services on `workers` threads.
+pub def serve_with_services_parallel[G: Callable[[i64, &Services], Result[S, SE]], F: Callable[[&Services], Result[H, FE]], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], service: G, factory: F, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool]) -> Result[ParallelReport, ServerError]:
+    slots, clocks = service_sizes(settings, config)?
+    if workers < 1 or workers > 1024:
+        return Err(ServerError.InvalidConfig)
+    mut actors = network(std.actor.http_workers[ServiceNode[F, H, FE, G, S], Notice[M], ServerError](slots, workers, clocks))?
+    key = match pool:
+        case Some(offered):
+            Some(actors.attach_blocking(offered).map_error(ServerError.Blocking)?)
+        case Nothing:
+            Nothing
+    counters = storage(admission_counters(&mut actors))?
+    failed = storage(actors.add_counter())?
+    node = storage(supervisor_node[F, H, FE, G, S](listener, factory, tls, service, settings, config, counters, failed, key))?
+    root = network(actors.start(node, config.checkpoint_budget.get()))?
+    ran = network(drive[std.actor.HttpWorkers[ServiceNode[F, H, FE, G, S], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, pinned_root_live[ServiceNode[F, H, FE, G, S], M]))
+    drained = service_result(ran, &actors, failed)?
+    network(actors.shutdown())?
+    Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))

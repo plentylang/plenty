@@ -98,6 +98,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/actor/tls.plenty"),
     ),
     (
+        "std.actor.webapp",
+        include_str!("../../stdlib/std/actor/webapp.plenty"),
+    ),
+    (
         "std.actor.webapp.origin",
         include_str!("../../stdlib/std/actor/webapp/origin.plenty"),
     ),
@@ -125,6 +129,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     (
         "std.actor.blocking",
         include_str!("../../stdlib/std/actor/blocking.plentyi"),
+    ),
+    (
+        "std.actor.webapp.wire",
+        include_str!("../../stdlib/std/actor/webapp/wire.plenty"),
     ),
     ("std.simd", include_str!("../../stdlib/std/simd.plenty")),
     (

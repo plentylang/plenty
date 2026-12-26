@@ -435,6 +435,7 @@
             - [WebSockets and event streams on actors](design/stdlib/actor-http-sockets.md)
         - [`std.actor.webapp.origin`](design/stdlib/actor-webapp-origin.md)
         - [`std.actor.webapp.token`](design/stdlib/actor-webapp-token.md)
+        - [`std.actor.webapp.wire`](design/stdlib/actor-webapp-wire.md)
         - [`std.alloc`](design/stdlib/alloc.md)
         - [`std.archive`](design/stdlib/archive.md)
         - [`std.atomic`](design/stdlib/atomic.md)

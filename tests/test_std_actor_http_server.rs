@@ -96,14 +96,14 @@ impl Server {
         BufReader::new(stream)
     }
 
-    fn ask(&self, path: &str) -> Reply {
+    pub(super) fn ask(&self, path: &str) -> Reply {
         self.try_ask(path)
             .unwrap_or_else(|| panic!("connection refused: {}", self.errors()))
     }
 
     /// `None` when the server refuses the connection by closing it
     /// before any response.
-    fn try_ask(&self, path: &str) -> Option<Reply> {
+    pub(super) fn try_ask(&self, path: &str) -> Option<Reply> {
         let mut client = self.connect();
         // A refused connection may be reset before the request is written.
         write!(
