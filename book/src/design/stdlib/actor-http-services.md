@@ -159,8 +159,8 @@ again with a new listener.
 
 ## Shutdown
 
-1. No new connections are admitted. Handlers of open ones receive
-   `Event.Stopping` and can still reach every service.
+1. No new connections are admitted, and idle ones close. The other handlers
+   receive `Event.Stopping` and can still reach every service.
 2. When the last connection has ended, or `drain_timeout` has passed, each
    service receives `ServiceEvent.Stopping`, after the messages it already has.
 3. The server returns when every service has stopped, or after a second

@@ -301,8 +301,12 @@ private continuation slot so that even a rolled-back mailbox reservation
 can leave a retry eligible. Live application mail and timers still run.
 
 Cancel the external stop token, or call `Response.shutdown_server()` from an
-authorized application route, to start draining. Admission stops, idle
-connections close, and active responses get the configured grace period.
+authorized application route, to start draining. Admission stops, and active
+responses get the configured grace period. An idle connection closes at once,
+without waiting for the client to close its side; a request it had already
+received is answered first. After a response, the server waits up to 2 seconds
+for the client to close, so that unread input cannot cost it the response.
+
 Admission publishes a stage-owned completion signal after its last child exits.
 The driver also checks that the admission actor still exists between runs.
 The external driver then calls [stage shutdown](actor.md#actors-and-stages),

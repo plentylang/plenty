@@ -859,6 +859,19 @@ enum Wire:
             case Wire.Secure(connection):
                 network(connection.close(context))
 
+    # Takes in what the socket has received but the stage not yet reported.
+    # Only for a wire that is reading and has nothing pending: that is
+    # already watched for reading alone, so watching it again changes nothing.
+    pub def receive_now[M](self: &mut Wire, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        watch = match self:
+            case Wire.Plain(connection):
+                network(context.watch(connection.stream(), Interest.Read))?
+            case Wire.Secure(connection):
+                net = connection.connection()
+                network(context.watch(net.stream(), Interest.Read))?
+        drop(self.handle(&Mail[Notice[M], ServerError].Ready(watch, Readiness(True, False, False, False)), context)?)
+        Ok(())
+
     pub def read_within[M](self: &mut Wire, span: &Duration, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match self:
             case Wire.Plain(connection):
@@ -1245,9 +1258,7 @@ class Client[F, H]:
                         self.draining = True
                         active.reply._stopping = True
                         active.reply._keep = False
-                        if self.phase <= 1:
-                            self.close_after_flush(&mut active.wire, context)?
-                        else:
+                        if not self.close_idle(&mut active.wire, context)?:
                             self.call(&mut active.handler, Event[M].Stopping, &mut active.reply, context)?
                             if self.phase == 6:
                                 active.reply.queue_close(1001, b"")?
@@ -1379,6 +1390,27 @@ class Client[F, H]:
         else:
             self.resume(context)?
         Ok(())
+
+    # Ends a connection without a request when the drain starts, and returns
+    # False if there is a request to answer first. An idle client may keep
+    # its side open for as long as it likes, so this does not wait for it.
+    def close_idle[M](self: &mut Client[F, H], wire: &mut Wire, context: &mut Context[Notice[M], ServerError]) -> Result[bool, ServerError]:
+        if self.phase > 1:
+            return Ok(False)
+        # A request can have arrived without the stage having reported it.
+        # Closing with it unread would also reset the connection.
+        lost = wire.pending() == 0 and wire.available() == 0 and wire.reading() and wire.receive_now(context).is_err()
+        if not lost and wire.available() > 0:
+            self.phase = 2
+            self.set_deadline(context)?
+            return Ok(False)
+        # Over TLS this sends close_notify, which `close` alone would not.
+        if not lost and wire.shutdown_write(context).is_ok() and wire.pending() > 0:
+            self.close_after_flush(wire, context)?
+            return Ok(True)
+        drop(wire.close(context))
+        self.stop(context)?
+        Ok(True)
 
     def start_request[M](self: &mut Client[F, H], is_head: bool, minor: i64, persistent: bool, reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         # Only one head per request, reset only below max_requests.
