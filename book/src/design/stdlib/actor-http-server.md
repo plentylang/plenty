@@ -59,7 +59,7 @@ Both HTTP servers remain supported, with different execution contracts.
 | Choice | `std.http.server` | `std.actor.http.server` |
 |---|---|---|
 | Ordinary handlers | Sequential `Exchange` operations, shared handler | Complete bounded `Request`, mutable handler per connection |
-| Streaming | Sequential reads and writes on workers | Events, partial writes and explicit resumable state |
+| Streaming | Sequential reads and writes on workers | Events, partial writes, WebSockets, SSE and explicit resumable state |
 | Scheduling | Bounded worker pool; idle heads wait off workers | One thread by default, or explicit workers for plain whole requests. Each connection yields at actor checkpoints |
 | Contained failures | Returned errors; runtime traps end the process | Returned errors, handler traps and actor heap exhaustion |
 | Existing helpers | Router, uploads, files, WebSockets and SSE | HTTP framing and response primitives; application dispatch |
@@ -182,6 +182,7 @@ For an already borrowed payload, `send` and `respond` still accept a slice.
 | `write_timeout` | 10 s | Stalled transport output |
 | `response_timeout` | 60 s | Completing a response |
 | `handshake_timeout` | 10 s | Establishing TLS |
+| `heartbeat` | 30 s | Silence before the server [probes a WebSocket or event stream](actor-http-sockets.md#timeouts-and-shutdown). Set it after calling `config()` |
 | `drain_timeout` | 5 s | Grace period before forced stage shutdown |
 | `checkpoint_budget` | 1,024 | Checkpoints per actor turn in this server’s private stage, a `Positive[i64]`. Applies to the acceptor and all connection actors. |
 | `max_requests` | 1000 | Maximum requests per connection, a `Positive[i64]` |
@@ -320,7 +321,7 @@ Size connection heaps for the local certificate, key, trust-anchor and CRL graph
 see [TLS memory ownership](actor-tls.md#memory).
 [Event handlers](actor-http-streaming.md) can also use an explicit worker count
 and [offload blocking work](actor-blocking.md#http-event-handlers).
-WebSocket upgrades and dedicated actor SSE helpers remain outside this module.
+They can also hold [WebSockets and event streams](actor-http-sockets.md) open.
 
 ## Scheduler adapter
 

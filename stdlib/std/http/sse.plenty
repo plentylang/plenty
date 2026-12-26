@@ -4,7 +4,8 @@
 # `id` and multi-line `data` fields, comments and `retry` hints. Each call
 # writes and flushes whole fields before it returns. `wait` paces a stream
 # while watching for the client to go away and for server shutdown. There is
-# no client-side reader. See book/src/design/stdlib/sse.md.
+# no client-side reader. The append functions format events without I/O;
+# std.actor.http.server sends with them. See book/src/design/stdlib/sse.md.
 import std.bytes
 import std.http
 import std.http.server
@@ -103,6 +104,31 @@ def single(out: &mut Bytes, name: &strview, value: &strview, id: bool) -> Result
         return Err(SseError.InvalidField)
     field(out, name, text)
 
+# Appends one event as `EventStream.send_bytes` sends it. After an error
+# `out` may hold part of it.
+pub def append_event(out: &mut Bytes, data: &[u8], event: str = "", id: Option[str] = Nothing) -> Result[(), SseError]:
+    if __bytes_run(data, 1u8) != len(data):
+        return Err(SseError.InvalidText)
+    if event.byte_len() > 0:
+        single(out, "event", &event, False)?
+    match &id:
+        case Some(value):
+            single(out, "id", value, True)?
+        case Nothing:
+            pass
+    lines(out, "data", data)?
+    allocated(out.push(line_feed))
+
+# Appends `text` as comment lines.
+pub def append_comment(out: &mut Bytes, text: &strview) -> Result[(), SseError]:
+    lines(out, "", text.as_bytes())
+
+# Appends the reconnection time `span`.
+pub def append_retry(out: &mut Bytes, span: &Duration) -> Result[(), SseError]:
+    digits = allocated(std.bytes.from_text(&allocated(str.from(span.as_timeout_ms()))?))?
+    field(out, "retry", &digits)?
+    allocated(out.push(line_feed))
+
 # An event stream: a response that the handler keeps writing to until it
 # closes it, the client goes away, or the server shuts down. One caller at a
 # time: every method borrows the stream exclusively.
@@ -142,18 +168,8 @@ pub class EventStream[T]:
         self.usable()?
         if cancel.is_cancelled():
             return Err(SseError.Net(NetError.Cancelled))
-        if __bytes_run(data, 1u8) != len(data):
-            return Err(SseError.InvalidText)
         self._out.clear()
-        if event.byte_len() > 0:
-            single(&mut self._out, "event", &event, False)?
-        match &id:
-            case Some(value):
-                single(&mut self._out, "id", value, True)?
-            case Nothing:
-                pass
-        lines(&mut self._out, "data", data)?
-        allocated(self._out.push(line_feed))?
+        append_event(&mut self._out, data, event, id)?
         self.flush(deadline, cancel)
 
     # Sends `text` as comment lines, which clients ignore: a keep-alive that
@@ -162,9 +178,8 @@ pub class EventStream[T]:
         self.usable()?
         if cancel.is_cancelled():
             return Err(SseError.Net(NetError.Cancelled))
-        source = text.as_bytes()
         self._out.clear()
-        lines(&mut self._out, "", source)?
+        append_comment(&mut self._out, text)?
         self.flush(deadline, cancel)
 
     # Asks the client to wait `milliseconds` before reconnecting after the
@@ -173,11 +188,8 @@ pub class EventStream[T]:
         self.usable()?
         if cancel.is_cancelled():
             return Err(SseError.Net(NetError.Cancelled))
-        milliseconds = span.as_timeout_ms()
-        digits = allocated(std.bytes.from_text(&allocated(str.from(milliseconds))?))?
         self._out.clear()
-        field(&mut self._out, "retry", &digits)?
-        allocated(self._out.push(line_feed))?
+        append_retry(&mut self._out, span)?
         self.flush(deadline, cancel)
 
     # Waits until `deadline`, returning Ok then. Ends early with
@@ -285,6 +297,18 @@ pub def head() -> Result[ResponseHead, HttpError]:
     made.add("Cache-Control", "no-cache")?
     Ok(made)
 
+# `head`, which must be a `200` response, with the fields of an event stream
+# added unless it names them.
+pub def stream_head(head: ResponseHead) -> Result[ResponseHead, SseError]:
+    if head.status != 200:
+        return Err(SseError.Http(HttpError.InvalidStatusLine))
+    mut owned = head
+    if std.http.find(&owned.headers, "content-type").is_none():
+        http_of(owned.add("Content-Type", "text/event-stream"))?
+    if std.http.find(&owned.headers, "cache-control").is_none():
+        http_of(owned.add("Cache-Control", "no-cache"))?
+    Ok(owned)
+
 # Answers `exchange` with `head()` and returns the event stream.
 pub def accept[T: Transport](exchange: &mut Exchange[T]) -> Result[EventStream[T], SseError]:
     accept_with(exchange, http_of(head())?)
@@ -298,13 +322,7 @@ pub def accept[T: Transport](exchange: &mut Exchange[T]) -> Result[EventStream[T
 # Stopping, and the drain deadline cancels every other wait. A HEAD request
 # is answered with the head alone, and the result is Closed.
 pub def accept_with[T: Transport](exchange: &mut Exchange[T], head: ResponseHead) -> Result[EventStream[T], SseError]:
-    if head.status != 200:
-        return Err(SseError.Http(HttpError.InvalidStatusLine))
-    mut owned = head
-    if std.http.find(&owned.headers, "content-type").is_none():
-        http_of(owned.add("Content-Type", "text/event-stream"))?
-    if std.http.find(&owned.headers, "cache-control").is_none():
-        http_of(owned.add("Cache-Control", "no-cache"))?
+    owned = stream_head(head)?
     mut last: Option[str] = Nothing
     match std.http.find(&exchange.request.headers, "last-event-id"):
         case Some(header):

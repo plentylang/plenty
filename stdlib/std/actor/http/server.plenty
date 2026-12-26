@@ -17,9 +17,13 @@ import std.bytes
 import std.http
 import std.io
 import std.http.server
+import std.http.sse
+import std.http.websocket.session
 from std.actor.blocking import BlockingError, Pool, PoolKey
 from std.bytes import Bytes, BytesError
 from std.http import CompactHead, Framing, HttpError, Limits, RequestHead, RequestTarget, ResponseHead
+from std.http.sse import SseError
+from std.http.websocket.session import SessionError, Step
 from std.time import Deadline, Duration, seconds
 
 @copy
@@ -37,6 +41,17 @@ pub enum ServerError:
     Actor(std.actor.StartError)
     Range(RangeError)
     Handler
+    # The output queue has no room for this message or event now. Writable
+    # follows once there is room; returning the error ends the connection.
+    OutputFull
+    # WebSockets and event streams need a handler that receives events.
+    Unsupported
+    WebSocket(SessionError)
+    Sse(SseError)
+
+pub type Message = std.http.websocket.session.Message
+
+pub type Kind = std.http.websocket.session.Kind
 
 # Application messages use the same bounded, copied actor delivery as std.actor.
 @copy
@@ -58,6 +73,12 @@ pub enum Event[M]:
     Actor(Mail[Notice[M], ServerError])
     Message(M)
     Stopping
+    # A whole message received on a WebSocket, or its end: Close carries the
+    # code, 1006 when the connection was lost, and its bytes are the reason.
+    # Close is the last event of an accepted WebSocket.
+    WebSocket(Message, Bytes)
+    # The client of an event stream went away. It is the last event.
+    Disconnected
 
 pub class Config:
     pub capacity: i64
@@ -75,6 +96,9 @@ pub class Config:
     pub drain_timeout: Duration
     pub max_requests: Positive[i64]
     pub checkpoint_budget: Positive[i64]
+    # How long a WebSocket or event stream may be silent before the server
+    # probes it; zero never does.
+    pub heartbeat: Duration
 
     pub def __init__(self, capacity: i64, heap_limit: i64, input_buffer: i64, output_buffer: i64, pending_output: i64, limits: Limits, idle_timeout: Duration, head_timeout: Duration, body_timeout: Duration, write_timeout: Duration, response_timeout: Duration, handshake_timeout: Duration, drain_timeout: Duration, max_requests: Positive[i64]) -> ():
         self.capacity = capacity
@@ -92,6 +116,7 @@ pub class Config:
         self.drain_timeout = drain_timeout
         self.max_requests = max_requests
         self.checkpoint_budget = std.actor.default_checkpoint_budget
+        self.heartbeat = seconds(30u32)
 
 pub class Report:
     pub actors: Stats
@@ -117,6 +142,24 @@ class FixedReplyHead:
     media: Bytes
     encoded: Bytes
 
+# An accepted WebSocket. Frames are queued whole in the response's output, so
+# control frames fit between any two of them.
+class Socket:
+    session: std.http.websocket.session.Session
+    max_frame: i64
+    # The message being received.
+    message: Bytes
+    # The payload of the latest unanswered ping; earlier ones need no answer
+    # (RFC 6455 section 5.5.3).
+    ping: Option[Bytes]
+    # A heartbeat ping was sent and nothing has arrived since.
+    probing: bool
+
+# Output kept free for framing: a chunk's, or on a WebSocket the close frame
+# and one pong.
+const chunk_reserve: i64 = 64
+const socket_reserve: i64 = 256
+
 # Only owned bytes and scalars survive a callback; heads are encoded before
 # they enter this queue. Partial writes resume without retaining a borrow.
 pub class Response:
@@ -132,6 +175,14 @@ pub class Response:
     _body_done: bool
     _shutdown: bool
     _cached: Option[Box[FixedReplyHead]]
+    # The handler receives events, so it can use the streaming protocols.
+    _events: bool
+    _stream: bool
+    _socket: Option[Box[Socket]]
+    # Output was refused, so the handler waits for Writable.
+    _refused: bool
+    # The handler has received its last event, or failed on a WebSocket.
+    _ended: bool
 
     pub def is_stopping(self) -> bool:
         self._stopping
@@ -158,12 +209,15 @@ pub class Response:
 
     pub def space(self) -> i64:
         # Both lengths are nonnegative; pending <= limit. The framing reserve
-        # can make room negative, but never smaller than -64.
+        # can make room negative, but never smaller than its size.
         mut room = unchecked:
-            self._limit - self.pending() - 64
+            self._limit - self.pending() - self.reserve()
         if room < 0:
             room = 0
         room
+
+    def reserve(self) -> i64:
+        socket_reserve if self._socket.is_some() else chunk_reserve
 
     def begin_response(self: &mut Response, head: ResponseHead, reserve: i64) -> Result[(), HttpError | BytesError | AllocError]:
         if self._state != 0:
@@ -236,6 +290,7 @@ pub class Response:
         mut count = len(source)
         if count > self.space():
             count = self.space()
+            self._refused = True
         if count == 0:
             return Ok(0)
         self.compact()?
@@ -389,6 +444,277 @@ pub class Response:
     pub def send_text(self: &mut Response, status: i64, text: &strview) -> Result[(), ServerError]:
         network(self._send_text(status, text))
 
+    # Whether messages can be sent on this WebSocket, or events on this event
+    # stream.
+    pub def is_open(self) -> bool:
+        if self._ended:
+            return False
+        match &self._socket:
+            case Some(socket):
+                socket.session.is_open()
+            case Nothing:
+                self._stream and self._state >= 1 and self._state <= 3
+
+    # Completes the WebSocket handshake `head` asks for and returns True.
+    # Returns False when the request was answered instead: with 426 or 400
+    # when it is not a handshake, or 503 while the server stops. Check the
+    # `Origin` field first when browsers may connect.
+    pub def accept_websocket(self: &mut Response, head: &RequestHead, config: &std.http.websocket.session.Config) -> Result[bool, ServerError]:
+        self.streaming()?
+        status = network(std.http.websocket.session.refusal(head))?
+        if status != 0:
+            refused = network(std.http.websocket.session.refusal_head(status))?
+            body = network(refused.reason.concat("\n"))?
+            self.respond(refused, body.as_bytes())?
+            return Ok(False)
+        if self._stopping:
+            self.send_text(503, "Service Unavailable\n")?
+            return Ok(False)
+        chosen = network(std.http.websocket.session.choose(head, config))?
+        answer = network(std.http.websocket.session.accept_head(head, &chosen))?
+        encoded = network(std.http.encode_response(&answer))?
+        if encoded.len() > self.space():
+            return Err(ServerError.Http(HttpError.HeadTooLarge))
+        rules = network(std.http.websocket.session.session(config, client=False))?
+        socket = network(Box(Socket(rules, config.max_frame.get(), network(std.bytes.empty())?, Nothing, False)))?
+        network(self.compact())?
+        network(self._output.extend(&encoded))?
+        self._socket = Some(socket)
+        self._state = 5
+        self._keep = False
+        Ok(True)
+
+    # Sends `data` as one message. The whole message is queued or none of
+    # it: OutputFull means there is no room now, and TooLarge that it can
+    # never fit `Config.pending_output`. Text must be UTF-8.
+    pub def send_message(self: &mut Response, kind: Kind, data: &[u8]) -> Result[(), ServerError]:
+        size = len(data)
+        if self._socket.is_none() or not self.is_open():
+            return Err(ServerError.WebSocket(SessionError.Closed))
+        mut opcode = std.http.websocket.session.op_binary
+        match kind:
+            case Kind.Text:
+                opcode = std.http.websocket.session.op_text
+                if __bytes_run(data, 1u8) != size:
+                    return Err(ServerError.WebSocket(SessionError.InvalidText))
+            case Kind.Binary:
+                pass
+        # The queue is far below the i64 range. size is compared before
+        # headers are added, and frames is at most size.
+        unchecked:
+            most = self._limit - socket_reserve
+            if size > most:
+                return Err(ServerError.WebSocket(SessionError.TooLarge))
+            frame = self.max_frame()
+            frames = 1 if size <= frame else (size - 1) // frame + 1
+            needed = size + frames * std.http.websocket.session.header_size(frame if size > frame else size)
+            if needed > most:
+                return Err(ServerError.WebSocket(SessionError.TooLarge))
+            if needed > self.space():
+                self._refused = True
+                return Err(ServerError.OutputFull)
+            network(self.compact())?
+            # Reserving first means a failed allocation queues nothing.
+            network(self._output.reserve(needed))?
+            mut at = 0
+            while True:
+                end = at + frame if size - at > frame else size
+                network(std.http.websocket.session.append_header(&mut self._output, opcode, end - at, b"", last=end == size))?
+                network(self._output.extend(&data[at:end]))?
+                if end == size:
+                    return Ok(())
+                opcode = std.http.websocket.session.op_continuation
+                at = end
+
+    # `send_message` of `text`.
+    pub def send_message_text(self: &mut Response, text: &strview) -> Result[(), ServerError]:
+        self.send_message(Kind.Text, text.as_bytes())
+
+    # Sends a ping with at most 125 bytes. The server answers the client's
+    # pings, and Config.heartbeat finds lost clients, without this.
+    pub def ping(self: &mut Response, data: &[u8]) -> Result[(), ServerError]:
+        if not self.is_open() or self._socket.is_none():
+            return Err(ServerError.WebSocket(SessionError.Closed))
+        if len(data) > std.http.websocket.session.max_control:
+            return Err(ServerError.WebSocket(SessionError.OutOfRange))
+        # len(data) is at most 125.
+        needed = unchecked:
+            len(data) + 2
+        if needed > self.space():
+            self._refused = True
+            return Err(ServerError.OutputFull)
+        self.queue_control(std.http.websocket.session.op_ping, data)
+
+    # Starts the closing handshake; messages already queued go first. The
+    # event WebSocket(Close) follows when the client answers. Closing a
+    # closed WebSocket does nothing.
+    pub def close_websocket(self: &mut Response, code: i64 = 1000, reason: str = "") -> Result[(), ServerError]:
+        if self._socket.is_none():
+            return Err(ServerError.WebSocket(SessionError.Closed))
+        if not self.is_open():
+            return Ok(())
+        if not std.http.websocket.session.is_valid_code(code):
+            return Err(ServerError.WebSocket(SessionError.OutOfRange))
+        self.queue_close(code, reason.as_bytes())
+
+    # Starts a `text/event-stream` response and returns True. Returns False
+    # when it was finished at once: for HEAD, and while the server stops. The
+    # rest of the request body is discarded.
+    pub def start_sse(self: &mut Response) -> Result[bool, ServerError]:
+        self.start_sse_with(network(std.http.sse.head())?)
+
+    # `start_sse` with a `200` head the caller has added fields to.
+    pub def start_sse_with(self: &mut Response, head: ResponseHead) -> Result[bool, ServerError]:
+        self.streaming()?
+        self._keep = False
+        self.start(network(std.http.sse.stream_head(head))?)?
+        if self._head or self._stopping:
+            self.finish()?
+            return Ok(False)
+        self._stream = True
+        Ok(True)
+
+    # Sends one event, whole or not at all as `send_message` does; see
+    # std.http.sse for its fields.
+    pub def send_event(self: &mut Response, data: &strview, event: str = "", id: Option[str] = Nothing) -> Result[(), ServerError]:
+        mut out = network(std.bytes.empty())?
+        network(std.http.sse.append_event(&mut out, data.as_bytes(), event, id))?
+        self.queue_event(&out)
+
+    # Sends comment lines, which clients ignore.
+    pub def send_comment(self: &mut Response, text: &strview) -> Result[(), ServerError]:
+        mut out = network(std.bytes.empty())?
+        network(std.http.sse.append_comment(&mut out, text))?
+        self.queue_event(&out)
+
+    # Asks the client to wait `span` before it reconnects.
+    pub def send_retry(self: &mut Response, span: &Duration) -> Result[(), ServerError]:
+        mut out = network(std.bytes.empty())?
+        network(std.http.sse.append_retry(&mut out, span))?
+        self.queue_event(&out)
+
+    def streaming(self) -> Result[(), ServerError]:
+        if not self._events:
+            return Err(ServerError.Unsupported)
+        if self._state != 0:
+            return Err(ServerError.Http(HttpError.Broken))
+        Ok(())
+
+    def queue_event(self: &mut Response, source: &[u8]) -> Result[(), ServerError]:
+        if not self._stream or not self.is_open():
+            return Err(ServerError.Sse(SseError.Closed))
+        if len(source) > self.space():
+            # Config checks the limit is above the reserve.
+            most = unchecked:
+                self._limit - chunk_reserve
+            if len(source) > most:
+                return Err(ServerError.Http(HttpError.BodyTooLarge))
+            self._refused = True
+            return Err(ServerError.OutputFull)
+        self.write(source)?
+        Ok(())
+
+    def max_frame(self) -> i64:
+        match &self._socket:
+            case Some(socket):
+                socket.max_frame
+            case Nothing:
+                1
+
+    def queue_control(self: &mut Response, opcode: u8, payload: &[u8]) -> Result[(), ServerError]:
+        network(self.compact())?
+        network(std.http.websocket.session.append_control(&mut self._output, opcode, payload, b""))
+
+    # The reserve always has room for the one close frame a side may send.
+    def queue_close(self: &mut Response, code: i64, reason: &[u8]) -> Result[(), ServerError]:
+        match &mut self._socket:
+            case Some(socket):
+                if socket.session.has_sent_close():
+                    return Ok(())
+                if self._start > 0:
+                    self._output.copy_within(self._start, self._output.len(), 0)
+                    # The consumed prefix is within the output.
+                    unchecked:
+                        self._output.truncate(self._output.len() - self._start)
+                    self._start = 0
+                mark = self._output.len()
+                match std.http.websocket.session.append_close(&mut self._output, code, reason, b""):
+                    case Ok(_):
+                        socket.session.closed()
+                        socket.ping = Nothing
+                        Ok(())
+                    case Err(error):
+                        self._output.truncate(mark)
+                        Err(ServerError.WebSocket(error))
+            case Nothing:
+                Ok(())
+
+    # Offers received bytes to the session, which must be present.
+    def feed_socket(self: &mut Response, source: &[u8]) -> Result[(i64, Step), SessionError]:
+        match &mut self._socket:
+            case Some(socket):
+                socket.probing = False
+                count, step = socket.session.feed(source, &mut socket.message)?
+                match step:
+                    case Step.Ping:
+                        if socket.session.is_open():
+                            payload = socket.session.control()
+                            socket.ping = Some(payload.slice(0, payload.len()).map_error(SessionError.Allocation)?)
+                    case _:
+                        pass
+                Ok((count, step))
+            case Nothing:
+                Err(SessionError.Closed)
+
+    def take_message(self: &mut Response) -> Result[Bytes, ServerError]:
+        fresh = network(std.bytes.empty())?
+        match &mut self._socket:
+            case Some(socket):
+                Ok(replace(socket.message, fresh))
+            case Nothing:
+                Ok(fresh)
+
+    def is_close_owed(self) -> bool:
+        match &self._socket:
+            case Some(socket):
+                socket.session.is_close_owed()
+            case Nothing:
+                False
+
+    def socket_finished(self) -> bool:
+        match &self._socket:
+            case Some(socket):
+                socket.session.is_done()
+            case Nothing:
+                True
+
+    def fail_socket(self: &mut Response) -> ():
+        match &mut self._socket:
+            case Some(socket):
+                socket.session.fail()
+            case Nothing:
+                pass
+
+    # Half the queue: received messages wait while more than this is unsent,
+    # so a client that does not read cannot make the handler queue more.
+    def congested(self) -> bool:
+        self.pending() > self._limit // 2
+
+    # Queues the answer to the client's latest ping when there is room.
+    def answer_ping(self: &mut Response) -> Result[(), ServerError]:
+        if self.space() < 127:
+            return Ok(())
+        payload = match &mut self._socket:
+            case Some(socket):
+                replace(socket.ping, Nothing)
+            case Nothing:
+                Nothing
+        match payload:
+            case Some(data):
+                self.queue_control(std.http.websocket.session.op_pong, &data)
+            case Nothing:
+                Ok(())
+
 pub def config() -> Config:
     Config(256, 4194304, 4096, 16704, 65536, std.http.limits(), seconds(5u32), seconds(10u32), seconds(30u32), seconds(10u32), seconds(60u32), seconds(10u32), seconds(5u32), 1000)
 
@@ -409,7 +735,7 @@ def lingering_after(current: i64, count: i64) -> i64:
         current + (count if count < remaining else remaining)
 
 def response(limit: i64) -> Result[Response, BytesError]:
-    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing))
+    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing, False, False, Nothing, False, False))
 
 # The same driver uses TCP or TLS. Both transports advance only on available
 # bytes and return back-pressure rather than waiting.
@@ -669,6 +995,10 @@ class Client[F, H]:
                 nanoseconds(self.config.body_timeout.as_nanoseconds())
             case 5:
                 seconds(2u32)
+            case 6 | 8:
+                nanoseconds(self.config.heartbeat.as_nanoseconds())
+            case 7:
+                seconds(5u32)
             case _:
                 nanoseconds(self.config.response_timeout.as_nanoseconds())
         self.phase_due = 0u64
@@ -764,8 +1094,19 @@ class Client[F, H]:
 
     def drive[M](self: &mut Client[F, H], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         mut active = replace(self.active, Nothing).unwrap()
-        events = active.wire.handle(&mail, context)?
+        events = match active.wire.handle(&mail, context):
+            case Ok(found):
+                found
+            case Err(error):
+                if self.phase < 6:
+                    return Err(error)
+                # Losing a long-lived connection is ordinary.
+                self.lost(&mut active, context)?
+                return Ok(())
         if events.expired.is_some():
+            if self.phase >= 6:
+                self.lost(&mut active, context)?
+                return Ok(())
             active.wire.close(context)?
             self.stop(context)?
         else:
@@ -784,6 +1125,11 @@ class Client[F, H]:
                                 elif self.phase == 2 or self.phase == 3:
                                     self.refuse(&mut active.reply, 408)?
                                     self.phase = 4
+                                    self.set_deadline(context)?
+                                elif self.phase == 7 or self.silent(&mut active.reply)?:
+                                    self.lost(&mut active, context)?
+                                    return Ok(())
+                                elif self.phase >= 6:
                                     self.set_deadline(context)?
                                 else:
                                     active.wire.close(context)?
@@ -806,6 +1152,10 @@ class Client[F, H]:
                             self.close_after_flush(&mut active.wire, context)?
                         else:
                             self.call(&mut active.handler, Event[M].Stopping, &mut active.reply, context)?
+                            if self.phase == 6:
+                                active.reply.queue_close(1001, b"")?
+                            elif self.phase == 8 and not active.reply.is_done():
+                                active.reply.finish()?
                 case Mail.Ready(watch, ready):
                     if not events.mine:
                         self.call(&mut active.handler, Event[M].Actor(Mail[Notice[M], ServerError].Ready(watch, ready)), &mut active.reply, context)?
@@ -820,8 +1170,52 @@ class Client[F, H]:
         Ok(())
 
     def call[M](self: &mut Client[F, H], handler: &mut H, event: Event[M], reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if reply._ended:
+            return Ok(())
         outcome = handler.receive(event, reply, context)
         self.after_call(outcome.is_err(), reply, context)
+
+    # The last event of a WebSocket or event stream. A handler error then has
+    # nothing left to end.
+    def end_stream[M](self: &mut Client[F, H], handler: &mut H, event: Event[M], reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if reply._ended:
+            return Ok(())
+        drop(handler.receive(event, reply, context))
+        reply._ended = True
+        self.after_call(False, reply, context)
+
+    # The connection failed or the client stopped answering.
+    def lost[M](self: &mut Client[F, H], active: &mut ActiveConnection[H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if self.phase == 8:
+            if not active.reply.is_done():
+                context.increment(self.request_counter)
+                self.end_stream(&mut active.handler, Event[M].Disconnected, &mut active.reply, context)?
+        else:
+            active.reply.fail_socket()
+            self.end_stream(&mut active.handler, Event[M].WebSocket(Message.Close(1006), network(std.bytes.empty())?), &mut active.reply, context)?
+        drop(active.wire.close(context))
+        self.stop(context)
+
+    # Probes a WebSocket or event stream whose heartbeat interval has passed,
+    # and returns whether the last probe went unanswered.
+    def silent(self, reply: &mut Response) -> Result[bool, ServerError]:
+        if self.phase == 8:
+            # Unsent output already tests the connection.
+            if reply.is_open() and reply.pending() == 0:
+                reply.send_comment("")?
+            return Ok(False)
+        if self.phase != 6 or reply.congested():
+            return Ok(False)
+        match &mut reply._socket:
+            case Some(socket):
+                if socket.probing:
+                    return Ok(True)
+                socket.probing = True
+            case Nothing:
+                pass
+        if reply.space() > 2:
+            reply.queue_control(std.http.websocket.session.op_ping, b"")?
+        Ok(False)
 
     def after_call[M](self: &mut Client[F, H], failed: bool, reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         if reply._shutdown:
@@ -834,7 +1228,20 @@ class Client[F, H]:
             if failed or (self.phase < 3 and reply.is_started()):
                 return Err(ServerError.Handler)
             return Ok(())
+        if self.phase < 5:
+            if reply._socket.is_some():
+                context.increment(self.request_counter)
+                self.phase = 6
+                self.set_deadline(context)?
+            elif reply._stream and not reply.is_done():
+                reply._body_done = True
+                self.phase = 8
+                self.set_deadline(context)?
         if failed:
+            if self.phase == 6 or self.phase == 7:
+                # Nothing more can be asked of the handler.
+                reply._ended = True
+                return reply.queue_close(1011, b"")
             if reply.is_started():
                 return Err(ServerError.Handler)
             self.refuse(reply, 500)?
@@ -910,6 +1317,8 @@ class Client[F, H]:
             elif wire.available() > 0:
                 self.resume(context)?
             return Ok(())
+        if self.phase >= 6:
+            return self.advance_stream(wire, reply, handler, context)
         if self.phase == 1 and wire.available() > 0:
             self.phase = 2
             self.set_deadline(context)?
@@ -992,6 +1401,8 @@ class Client[F, H]:
                         self.set_deadline(context)?
                     if not progress:
                         break
+        if self.phase >= 6:
+            return self.advance_stream(wire, reply, handler, context)
         if not wire.reading() and wire.available() == 0 and not progress and (self.phase == 2 or self.phase == 3):
             match decoder.finish():
                 case Err(error):
@@ -1006,20 +1417,8 @@ class Client[F, H]:
         if self.shutdown_pending:
             self.resume(context)?
             return Ok(())
-        before = reply.pending()
-        if before > 0:
-            mut stop = reply._output.len()
-            # 0 <= start <= stop <= output.len(); the selected slice is at
-            # most 32768 bytes. write returns 0..slice.len(), even when short.
-            unchecked:
-                if stop - reply._start > 32768:
-                    stop = reply._start + 32768
-            count = wire.write(&reply._output[reply._start:stop], context)?
-            unchecked:
-                reply._start += count
-            if reply._start == reply._output.len():
-                reply._output.clear()
-                reply._start = 0
+        if reply.pending() > 0:
+            count = write_output(wire, reply, context)?
             if count > 0 and not reply.is_done() and reply.is_started():
                 self.call(handler, Event[M].Writable, reply, context)?
         if self.shutdown_pending:
@@ -1045,7 +1444,101 @@ class Client[F, H]:
             self.resume(context)?
         Ok(())
 
-# phase 0 handshake, 1 idle, 2 head, 3 body, 4 response, 5 lingering.
+    # One turn of a WebSocket or event stream, after any event that may have
+    # changed its input, output or handler.
+    def advance_stream[M](self: &mut Client[F, H], wire: &mut Wire, reply: &mut Response, handler: &mut H, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if self.phase == 8:
+            # Reading on keeps the client's end of input visible.
+            wire.consume(wire.available(), context)?
+        else:
+            self.receive_messages(wire, reply, handler, context)?
+            reply.answer_ping()?
+            if self.phase == 6 and not reply.is_open():
+                self.phase = 7
+                self.set_deadline(context)?
+        if self.shutdown_pending:
+            self.resume(context)?
+            return Ok(())
+        if reply.pending() > 0:
+            count = write_output(wire, reply, context)?
+            if count > 0 and self.phase != 6:
+                # Output puts off the next comment, and extends a close.
+                self.set_deadline(context)?
+            if reply._refused and not reply.congested() and reply.is_open():
+                reply._refused = False
+                self.call(handler, Event[M].Writable, reply, context)?
+        finished = reply.is_done() if self.phase == 8 else reply.socket_finished()
+        if finished:
+            if reply.pending() == 0 and wire.pending() == 0:
+                if self.phase == 8:
+                    context.increment(self.request_counter)
+                    # The handler finished it and can do nothing more here.
+                    reply._ended = True
+                self.close_after_flush(wire, context)?
+                return Ok(())
+        elif not wire.reading() and wire.available() == 0:
+            if self.phase == 8:
+                context.increment(self.request_counter)
+                self.end_stream(handler, Event[M].Disconnected, reply, context)?
+            else:
+                reply.fail_socket()
+                self.end_stream(handler, Event[M].WebSocket(Message.Close(1006), network(std.bytes.empty())?), reply, context)?
+            drop(wire.close(context))
+            return self.stop(context)
+        if (not finished and wire.available() > 0 and not reply.congested()) or (reply.pending() > 0 and wire.pending() == 0):
+            self.resume(context)?
+        Ok(())
+
+    # Delivers received messages, a bounded number per turn.
+    def receive_messages[M](self: &mut Client[F, H], wire: &mut Wire, reply: &mut Response, handler: &mut H, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        for _ in range(16):
+            if wire.available() == 0 or reply.congested() or reply.socket_finished() or self.shutdown_pending:
+                return Ok(())
+            input = wire.input()
+            outcome = reply.feed_socket(&input[wire.input_start():wire.input_stop()])
+            match outcome:
+                case Ok((count, step)):
+                    wire.consume(count, context)?
+                    # Any input shows the client is there.
+                    if self.phase == 6:
+                        self.set_deadline(context)?
+                    match step:
+                        case Step.Message(Message.Close(code)):
+                            if reply.is_close_owed():
+                                reply.queue_close(code, b"")?
+                            reason = reply.take_message()?
+                            self.end_stream(handler, Event[M].WebSocket(Message.Close(code), reason), reply, context)?
+                        case Step.Message(message):
+                            data = reply.take_message()?
+                            self.call(handler, Event[M].WebSocket(message, data), reply, context)?
+                        case _:
+                            pass
+                case Err(error):
+                    mut code = std.http.websocket.session.close_code(&error)
+                    if code == 0:
+                        code = 1011
+                    reply.queue_close(code, b"")?
+                    self.end_stream(handler, Event[M].WebSocket(Message.Close(code), network(std.bytes.empty())?), reply, context)?
+        Ok(())
+
+# Moves queued output to the transport, at most 32768 bytes a turn.
+def write_output[M](wire: &mut Wire, reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[i64, ServerError]:
+    mut stop = reply._output.len()
+    # 0 <= start <= stop <= output.len(); the selected slice is at
+    # most 32768 bytes. write returns 0..slice.len(), even when short.
+    unchecked:
+        if stop - reply._start > 32768:
+            stop = reply._start + 32768
+    count = wire.write(&reply._output[reply._start:stop], context)?
+    unchecked:
+        reply._start += count
+    if reply._start == reply._output.len():
+        reply._output.clear()
+        reply._start = 0
+    Ok(count)
+
+# phase 0 handshake, 1 idle, 2 head, 3 body, 4 response, 5 lingering,
+# 6 WebSocket, 7 WebSocket whose close was sent, 8 event stream.
 # Only one request is decoded at a time; pipelined input remains in the
 # bounded transport buffer until its preceding response has drained.
 enum State[F, H]:
@@ -1081,7 +1574,8 @@ pub class Node[F, H]:
                 client.phase = 0 if not wire.established() else 1
                 handler = application(client.factory.create())?
                 decoder = storage(std.http.decoder.decoder(&client.config.limits))?
-                reply = storage(response(client.config.pending_output))?
+                mut reply = storage(response(client.config.pending_output))?
+                reply._events = not client.factory.whole_request() and not client.factory.is_scoped()
                 client.active = Some(storage(Box(ActiveConnection[H](handler, wire, decoder, reply)))?)
                 client.set_deadline(context)?
         Ok(())
@@ -1452,7 +1946,7 @@ def application[T, E](result: Result[T, E]) -> Result[T, ServerError]:
         case Err(_):
             Err(ServerError.Handler)
 
-def server_error(error: AllocError | BytesError | HttpError | NetError | TlsError | TimerError | WaitError | std.actor.StageError | std.actor.StartError | RangeError | ServerError) -> ServerError:
+def server_error(error: AllocError | BytesError | HttpError | NetError | TlsError | TimerError | WaitError | std.actor.StageError | std.actor.StartError | RangeError | SessionError | SseError | ServerError) -> ServerError:
     match error:
         case cause: AllocError:
             ServerError.Allocation(cause)
@@ -1478,5 +1972,17 @@ def server_error(error: AllocError | BytesError | HttpError | NetError | TlsErro
             ServerError.Actor(cause)
         case cause: RangeError:
             ServerError.Range(cause)
+        case cause: SessionError:
+            match cause:
+                case SessionError.Allocation(failure):
+                    ServerError.Allocation(failure)
+                case _:
+                    ServerError.WebSocket(cause)
+        case cause: SseError:
+            match cause:
+                case SseError.Allocation(failure):
+                    ServerError.Allocation(failure)
+                case _:
+                    ServerError.Sse(cause)
         case cause: ServerError:
             cause

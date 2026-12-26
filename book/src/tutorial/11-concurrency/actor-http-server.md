@@ -111,6 +111,7 @@ to avoid a temporary body buffer. Use the
 streams or multi-step nonblocking work: retain progress, handle short writes,
 and resume when output becomes writable. The `serve_events_parallel` and
 `serve_tls_events_parallel` variants take the same explicit worker count.
+Event handlers can also [keep WebSockets and event streams open](actor-live-connections.md).
 
 Use the [worker server](http-server.md) when sequential handlers and its
 routing/application helpers suit the service. Use the actor server when

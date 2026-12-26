@@ -312,6 +312,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/http/https.plenty"),
     ),
     (
+        "std.http.websocket.session",
+        include_str!("../../stdlib/std/http/websocket/session.plenty"),
+    ),
+    (
         "std.http.websocket",
         include_str!("../../stdlib/std/http/websocket.plenty"),
     ),

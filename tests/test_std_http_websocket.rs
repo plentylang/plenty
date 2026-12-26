@@ -159,13 +159,13 @@ fn opening_head_rejects_truncation_and_preserves_timeout_errors() {
     );
 }
 
-fn upgrade(path: &str, key: &str, extra: &str) -> String {
+pub(super) fn upgrade(path: &str, key: &str, extra: &str) -> String {
     format!(
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n"
     )
 }
 
-const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+pub(super) const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 
 /// Opens a WebSocket on `path` and returns the stream after the 101 head.
 fn opened(port: u16, path: &str) -> TcpStream {
@@ -176,7 +176,7 @@ fn opened(port: u16, path: &str) -> TcpStream {
     stream
 }
 
-fn frame(opcode: u8, payload: &[u8], fin: bool, mask: Option<[u8; 4]>) -> Vec<u8> {
+pub(super) fn frame(opcode: u8, payload: &[u8], fin: bool, mask: Option<[u8; 4]>) -> Vec<u8> {
     let mut out = vec![opcode | if fin { 0x80 } else { 0 }];
     let flag = if mask.is_some() { 0x80 } else { 0 };
     if payload.len() < 126 {
@@ -198,12 +198,12 @@ fn frame(opcode: u8, payload: &[u8], fin: bool, mask: Option<[u8; 4]>) -> Vec<u8
     out
 }
 
-fn masked(opcode: u8, payload: &[u8]) -> Vec<u8> {
+pub(super) fn masked(opcode: u8, payload: &[u8]) -> Vec<u8> {
     frame(opcode, payload, true, Some([0x37, 0xfa, 0x21, 0x3d]))
 }
 
 /// Reads one frame: (fin, opcode, masked, unmasked payload).
-fn read_frame(stream: &mut TcpStream) -> (bool, u8, bool, Vec<u8>) {
+pub(super) fn read_frame(stream: &mut impl Read) -> (bool, u8, bool, Vec<u8>) {
     let mut two = [0u8; 2];
     stream.read_exact(&mut two).unwrap();
     let mut length = (two[1] & 0x7f) as u64;
@@ -236,7 +236,7 @@ fn reference_accept_value() {
     assert_eq!(accept_value(KEY), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
 }
 
-fn close_code(payload: &[u8]) -> u16 {
+pub(super) fn close_code(payload: &[u8]) -> u16 {
     u16::from_be_bytes([payload[0], payload[1]])
 }
 
@@ -682,15 +682,15 @@ fn client_handshake_masking_and_failures() {
     assert_eq!(
         printed,
         "Option[str].Some(\"chat\")
-std.http.websocket.Message.Text
+std.http.websocket.session.Message.Text
 hello
-std.http.websocket.Message.Close(4000)
+std.http.websocket.session.Message.Close(4000)
 bye
 False
 Result[(), std.http.websocket.WebSocketError].Err(std.http.websocket.WebSocketError.Closed)
 std.http.websocket.WebSocketError.Rejected(403)
 std.http.websocket.WebSocketError.InvalidHandshake
-Result[std.http.websocket.Message, std.http.websocket.WebSocketError].Err(std.http.websocket.WebSocketError.Protocol)"
+Result[std.http.websocket.session.Message, std.http.websocket.WebSocketError].Err(std.http.websocket.WebSocketError.Protocol)"
     );
 }
 
@@ -842,7 +842,7 @@ def main() -> Result[(), std.net.NetError | std.http.server.ServerError | SpawnE
             "True",
             "handler_errors 0",
             "server saw 1000 done",
-            "std.http.websocket.Message.Text echo: over tls",
+            "std.http.websocket.session.Message.Text echo: over tls",
         ],
         "{printed}"
     );
@@ -998,4 +998,72 @@ def main() -> Result[(), IoError]:
             "True True True True True\nTrue True True True True\nTrue True True True"
         );
     }
+}
+
+/// The session without I/O. Every way of splitting its input gives the same
+/// messages, and an error keeps only what the buffer held before the message.
+#[test]
+fn session_results_do_not_depend_on_how_input_is_split() {
+    let key = Some([1, 2, 3, 4]);
+    let text = "hé€🙂".as_bytes();
+    let accepted = [
+        frame(1, &text[..2], false, key),
+        masked(9, b"mid"),
+        frame(0, &text[2..7], false, key),
+        frame(0, b"", false, key),
+        frame(0, &text[7..], true, key),
+        masked(10, b""),
+        masked(2, &[7; 130]),
+        masked(1, b""),
+        masked(8, b"\x0b\xb9why"),
+    ]
+    .concat();
+    let mut long_control = masked(9, b"");
+    long_control[1] = 0xfe;
+    let started = |frame: Vec<u8>| [masked(1, b"ok"), frame].concat();
+    let cases = [
+        (
+            accepted,
+            "Ping mid|Text hé€🙂|Pong |Binary 130|Text |Close(3001) why|end",
+        ),
+        (masked(8, b""), "Close(1005) |end"),
+        (frame(1, b"x", true, None), "Protocol 1002"),
+        (started(masked(0x41, b"x")), "Text ok|Protocol 1002"),
+        (started(masked(3, b"x")), "Text ok|Protocol 1002"),
+        (started(masked(0, b"x")), "Text ok|Protocol 1002"),
+        (started(frame(9, b"x", false, key)), "Text ok|Protocol 1002"),
+        (started(long_control), "Text ok|Protocol 1002"),
+        // A length that fits a shorter form.
+        (vec![0x82, 0xfe, 0, 5, 0, 0, 0, 0], "Protocol 1002"),
+        (masked(8, b"x"), "Protocol 1002"),
+        (masked(8, b"\x03\xed"), "Protocol 1002"),
+        (masked(8, b"\x03\xe8\xff"), "InvalidText 1007"),
+        (
+            [frame(1, b"a", false, key), masked(1, b"b")].concat(),
+            "Protocol 1002",
+        ),
+        (started(masked(1, b"abc\xff")), "Text ok|InvalidText 1007"),
+        (masked(1, &text[..2]), "InvalidText 1007"),
+        (
+            [frame(1, &text[..2], false, key), frame(0, b"x", true, key)].concat(),
+            "InvalidText 1007",
+        ),
+        (masked(2, &[0; 201]), "TooLarge 1009"),
+        (
+            [
+                frame(2, &[0; 200], false, key),
+                frame(0, &[0; 101], true, key),
+            ]
+            .concat(),
+            "TooLarge 1009",
+        ),
+    ];
+    let mut source = include_str!("fixtures/websocket_session_splits.plenty").to_owned();
+    for (wire, _) in &cases {
+        let bytes: String = wire.iter().map(|byte| format!("\\x{byte:02x}")).collect();
+        source += &format!("    check(b\"{bytes}\")?\n");
+    }
+    source += "    Ok(())\n";
+    let expected: Vec<_> = cases.iter().map(|(_, text)| *text).collect();
+    assert_eq!(output(&source).lines().collect::<Vec<_>>(), expected);
 }

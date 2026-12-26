@@ -118,4 +118,5 @@ soon as the client goes away, and `Stopping` when the server begins to shut
 down; the stream is still open then, so the handler can say goodbye. A
 `send` to a client that has gone away also fails with `Disconnected`. Each
 open stream holds a server worker until its handler returns, so set
-`config.workers` for the streams you expect.
+`config.workers` for the streams you expect, or
+[stream from actors](actor-live-connections.md).

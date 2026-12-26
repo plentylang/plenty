@@ -38,6 +38,8 @@ def receive(self: &mut H, event: Event[M], response: &mut Response,
 | `Writable` | Response output progressed; offer previously unaccepted bytes again |
 | `Message(value)` | A user `Notice.Message(value)` sent through the actor context |
 | `Actor(mail)` | Unconsumed actor readiness, user timer, request/reply or child-exit mail |
+| `WebSocket(message, bytes)` | A [WebSocket message](actor-http-sockets.md#exchanging-messages), or its close |
+| `Disconnected` | The client of an [event stream](actor-http-sockets.md#streaming-events) went away |
 | `Stopping` | One notification when this connection starts draining; finish pending work promptly |
 
 Keep owned byte buffers, numeric state and actor-safe connection objects in
@@ -120,5 +122,6 @@ The server bounds decoder advancement per callback. Actor checkpoints let
 other connections run during a long Plenty loop. This connection receives
 its next event only after the current callback returns. Keep event handlers
 bounded so that reads, writes and timers on the same connection can advance.
-Direct `101` upgrades and the worker server's `Exchange`-based WebSocket/SSE
-adapters are not supported by this interface.
+
+To keep a connection open for messages, use a
+[WebSocket or event stream](actor-http-sockets.md).

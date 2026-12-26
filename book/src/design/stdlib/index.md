@@ -19,7 +19,7 @@ toolchain and locked native dependencies.
 | [`std.actor.net`](actor-net.md) | Actor-per-connection TCP with admission limits, backpressure, deadlines and nonblocking lookup | `NetError`, `TimerError`, `BytesError` |
 | [`std.actor.tls`](actor-tls.md) | TLS sessions in connection actors with plaintext backpressure | `TlsError`, `TimerError` |
 | [`std.actor.blocking`](actor-blocking.md) | Bounded offload workers with independent byte payloads, typed completions and cancellation | `BlockingError`, `BlockingSubmitError` |
-| [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, deadlines and draining | `ServerError` |
+| [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, [WebSockets and event streams](actor-http-sockets.md), deadlines and draining | `ServerError` |
 | [`std.alloc`](alloc.md) | Explicit system and custom allocators, budgets and pools, fixed-capacity and inline static collections, growth protocols and safe byte blocks | `AllocError`, `BoxError[T]`, `CapacityError[T]`, `LayoutError`, `RegistrationError[P]` |
 | [`std.archive`](archive.md) | TAR and ZIP streams with bounded extraction and explicit link policies | `ArchiveError` |
 | [`std.atomic`](atomic.md) | Inline atomic integers and booleans with compile-time checked orderings, and fences | None |
@@ -70,6 +70,7 @@ toolchain and locked native dependencies.
 | [`std.http.tls`](http-server.md#https) | `std.http.server` over [`std.tls`](tls.md), with handshake deadlines | `ServerError` |
 | [`std.http.typed`](http-typed.md) | Typed head parsing and writes, fixed/chunked/close-delimited bodies, and guarded connection recovery with concrete causes and progress | `FramingError[E]`, `Partial[E]` |
 | [`std.http.websocket`](websocket.md) | RFC 6455 server and client handshakes, bounded messages, pings and shutdown | `WebSocketError` |
+| [`std.http.websocket.session`](websocket-session.md) | The WebSocket protocol without I/O, for other transports and event loops | `SessionError` |
 | [`std.http.wss`](websocket.md#wss) | `std.http.websocket` clients for `wss` URLs through [`std.tls`](tls.md) | `WebSocketError` |
 | [`std.image`](image.md) | Owned 8-bit pixel buffers, bounded PNG decoding and encoding, cropping, colour conversion and resizing | `ImageError` |
 | [`std.io`](io.md) | Byte streams, partial progress, retries, buffering, file and process adapters, and binary memory cursors | `StreamError`, `Partial`, `CopyError`, `CloseError`, `BinaryError` |

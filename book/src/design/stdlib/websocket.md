@@ -5,7 +5,8 @@
 as a [`std.http.server`](http-server.md) exchange that switches protocols
 or as a client, then framed text and binary messages, ping and pong, and
 the closing handshake. [`std.http.wss`](#wss) adds `wss` clients through
-[`std.tls`](tls.md); the handshake's SHA-1 comes from [`std.crypto`](crypto.md). The tutorial lesson
+[`std.tls`](tls.md). [`std.http.websocket.session`](websocket-session.md)
+is the same protocol without I/O; the handshake's SHA-1 comes from [`std.crypto`](crypto.md). The tutorial lesson
 [Talk over WebSockets](../../tutorial/11-concurrency/websockets.md) shows a
 complete program.
 
@@ -66,7 +67,7 @@ def main() -> Result[(), SpawnError[()] | std.http.server.ServerError | std.net.
     Ok(())
 ```
 ```output
-std.http.websocket.Message.Text HELLO
+std.http.websocket.session.Message.Text HELLO
 ```
 
 ## Connections
@@ -239,7 +240,8 @@ and lock contention can delay observation beyond that interval.
 - One caller at a time: `receive` and the sending methods all borrow the
   connection exclusively, so one thread cannot wait for a message while
   another sends.
-- A server WebSocket holds a worker until its handler returns.
+- A server WebSocket holds a worker until its handler returns. The
+  [actor server](actor-http-sockets.md) holds none.
 - `receive` places a control frame's payload in `out` while handling it,
   so `out` briefly grows by up to 125 bytes.
 - A close answer echoes the peer's code without its reason.

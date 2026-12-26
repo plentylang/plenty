@@ -1,0 +1,74 @@
+import std.bytes
+import std.http.websocket.session
+import std.math
+import std.test
+from std.http.websocket.session import Message, Session, SessionError, Step
+
+type CheckError = SessionError | std.bytes.BytesError | std.test.TestError | OverflowError[i64] | AllocError | IoError
+
+def note(seen: &mut std.bytes.Bytes, text: str) -> Result[(), AllocError]:
+    seen.extend(text.as_bytes())
+
+# The session's results, feeding pieces of `size` bytes after a first piece
+# of `first`.
+def transcript(wire: &[u8], first: i64, size: i64) -> Result[str, CheckError]:
+    mut rules = std.http.websocket.session.config()
+    rules.max_frame = 200
+    rules.max_message = 300
+    mut session = std.http.websocket.session.session(rules, client=False)?
+    mut out = std.bytes.from_text("keep")?
+    mut seen = std.bytes.empty()?
+    mut at = 0
+    mut stop = first
+    while at < len(wire):
+        match session.feed(&wire[at:stop], &mut out):
+            case Ok((count, step)):
+                at += count
+                match step:
+                    case Step.More:
+                        std.test.check(at == stop, "More uses all input")?
+                    case Step.Ping:
+                        note(&mut seen, f"Ping {session.control().to_text()?}|"?)?
+                    case Step.Pong:
+                        note(&mut seen, f"Pong {session.control().to_text()?}|"?)?
+                    case Step.Message(message):
+                        std.test.check(out.matches_text(0, "keep"), "a message follows the kept bytes")?
+                        match message:
+                            case Message.Text:
+                                seen.extend(b"Text ")?
+                                seen.extend(&out[4:])?
+                            case Message.Binary:
+                                note(&mut seen, f"Binary {out.len() - 4}"?)?
+                            case Message.Close(code):
+                                note(&mut seen, f"Close({code}) "?)?
+                                seen.extend(&out[4:])?
+                                session.closed()
+                        seen.push(124u8)?
+                        out.truncate(4)
+            case Err(error):
+                std.test.check(out.to_text()? == "keep", "an error keeps only the earlier bytes")?
+                std.test.check(session.is_done(), "an error ends the session")?
+                code = std.http.websocket.session.close_code(&error)
+                match error:
+                    case SessionError.InvalidText:
+                        note(&mut seen, f"InvalidText {code}"?)?
+                    case SessionError.TooLarge:
+                        note(&mut seen, f"TooLarge {code}"?)?
+                    case _:
+                        note(&mut seen, f"Protocol {code}"?)?
+                return Ok(seen.to_text()?)
+        if at == stop:
+            stop = std.math.min(stop + size, len(wire))
+    if session.is_done():
+        seen.extend(b"end")?
+    Ok(seen.to_text()?)
+
+def check(wire: &[u8]) -> Result[(), CheckError]:
+    whole = transcript(wire, len(wire), len(wire))?
+    for first in range(len(wire)):
+        std.test.check(transcript(wire, first, len(wire))? == whole, "two pieces give the same results")?
+    std.test.check(transcript(wire, 1, 1)? == whole, "single bytes give the same results")?
+    print(whole)?
+    Ok(())
+
+def main() -> Result[(), CheckError]:

@@ -1,0 +1,554 @@
+//! WebSockets and event streams of `std.actor.http.server`, checked byte for
+//! byte over real sockets. The handler records its events, and the server
+//! prints the record when it stops.
+mod support;
+
+use super::test_std_actor_http_server::{Reply, Server, WAIT, closed, counter, response};
+use super::test_std_http_websocket::{KEY, close_code, frame, masked, read_frame, upgrade};
+use std::io::{BufReader, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+const SOCKETS: &str = include_str!("fixtures/actor_http/sockets.plenty");
+const TEXT: u8 = 1;
+const BINARY: u8 = 2;
+const CLOSE: u8 = 8;
+const PING: u8 = 9;
+const PONG: u8 = 10;
+
+type Client = BufReader<TcpStream>;
+
+fn send(client: &mut Client, bytes: &[u8]) {
+    client.get_mut().write_all(bytes).unwrap();
+}
+
+/// Sends a handshake with `after` in the same write, and reads the answer.
+fn handshake(server: &Server, path: &str, extra: &str, after: &[u8]) -> (Client, Reply) {
+    let mut client = server.connect();
+    let request = [upgrade(path, KEY, extra).as_bytes(), after].concat();
+    send(&mut client, &request);
+    // A 101 has no body, as an answer to HEAD has none.
+    let reply = response(&mut client, true);
+    (client, reply)
+}
+
+fn open(server: &Server, path: &str, after: &[u8]) -> Client {
+    let (client, reply) = handshake(server, path, "", after);
+    assert_eq!(reply.status, 101);
+    client
+}
+
+/// Reads an unmasked whole frame.
+fn receive(client: &mut Client) -> (u8, Vec<u8>) {
+    let (last, opcode, is_masked, payload) = read_frame(client);
+    assert!(last && !is_masked);
+    (opcode, payload)
+}
+
+fn close_payload(code: u16, reason: &str) -> Vec<u8> {
+    [&code.to_be_bytes(), reason.as_bytes()].concat()
+}
+
+/// Reads the server's close frame and answers it.
+fn answer_close(client: &mut Client) -> Vec<u8> {
+    let (opcode, payload) = receive(client);
+    assert_eq!(opcode, CLOSE);
+    send(client, &masked(CLOSE, &payload));
+    closed(client);
+    payload
+}
+
+fn get(server: &Server, method: &str, path: &str) -> Client {
+    let mut client = server.connect();
+    send(
+        &mut client,
+        format!("{method} {path} HTTP/1.1\r\nHost: x\r\nLast-Event-ID: 41\r\n\r\n").as_bytes(),
+    );
+    client
+}
+
+/// The handler's record: what precedes the server's report.
+fn record(summary: &str) -> Vec<&str> {
+    summary
+        .lines()
+        .take_while(|line| !line.starts_with("requests "))
+        .collect()
+}
+
+#[test]
+fn websocket_messages_controls_and_the_closing_handshake() {
+    let server = Server::start(SOCKETS, &[]);
+    // Frames that arrive with the handshake are not lost.
+    let first = [masked(TEXT, b"early"), masked(PING, b"p")].concat();
+    let (mut client, reply) = handshake(
+        &server,
+        "/ws",
+        "Sec-WebSocket-Protocol: a, chat\r\n",
+        &first,
+    );
+    assert_eq!(reply.status, 101);
+    assert_eq!(
+        reply.header("sec-websocket-accept"),
+        Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    );
+    assert_eq!(reply.header("sec-websocket-protocol"), Some("chat"));
+    assert_eq!(receive(&mut client), (TEXT, b"early".to_vec()));
+    assert_eq!(receive(&mut client), (PONG, b"p".to_vec()));
+
+    // A ping between fragments is answered first, and a character may span
+    // fragments. The bytes arrive one at a time.
+    let text = "hé".as_bytes();
+    let key = Some([1, 2, 3, 4]);
+    let bytes = [
+        frame(TEXT, &text[..2], false, key),
+        masked(PING, b"mid"),
+        frame(0, &text[2..], true, key),
+    ]
+    .concat();
+    for byte in bytes {
+        send(&mut client, &[byte]);
+    }
+    let mut answers = [receive(&mut client), receive(&mut client)];
+    answers.sort();
+    assert_eq!(answers, [(TEXT, text.to_vec()), (PONG, b"mid".to_vec())]);
+
+    // Longer messages than max_frame leave in fragments.
+    let bytes = [
+        frame(BINARY, &[b'z'; 800], false, key),
+        frame(0, &[b'z'; 700], true, key),
+    ]
+    .concat();
+    send(&mut client, &bytes);
+    assert_eq!(
+        read_frame(&mut client),
+        (false, BINARY, false, vec![b'z'; 1024])
+    );
+    assert_eq!(read_frame(&mut client), (true, 0, false, vec![b'z'; 476]));
+
+    // Replies may follow the message, from a timer.
+    send(&mut client, &masked(TEXT, b"later"));
+    assert_eq!(receive(&mut client), (TEXT, b"later".to_vec()));
+    send(&mut client, &masked(TEXT, b"ping"));
+    assert_eq!(receive(&mut client), (PING, b"probe".to_vec()));
+    send(&mut client, &masked(PONG, b"probe"));
+
+    send(&mut client, &masked(CLOSE, &close_payload(3001, "why")));
+    assert_eq!(close_code(&receive(&mut client).1), 3001);
+    closed(&mut client);
+
+    // The handler closes; what it sends afterwards is refused.
+    let mut client = open(&server, "/ws", &masked(TEXT, b"close"));
+    assert_eq!(answer_close(&mut client), close_payload(4001, "bye"));
+
+    // A message sent while accepting follows the 101.
+    let mut client = open(&server, "/hello", b"");
+    assert_eq!(receive(&mut client), (TEXT, b"welcome".to_vec()));
+    drop(client);
+
+    let summary = server.finish();
+    let record = record(&summary);
+    assert_eq!(
+        record[..5],
+        [
+            "upgraded True",
+            "closed 3001 b\"why\" False",
+            "upgraded True",
+            "open False",
+            "Result[(), std.actor.http.server.ServerError].Err(std.actor.http.server.ServerError.WebSocket(std.http.websocket.session.SessionError.Closed))",
+        ],
+        "{summary}"
+    );
+    assert_eq!(record[5], "closed 4001 b\"bye\" False", "{summary}");
+    assert_eq!(counter(&summary, "requests"), 3, "{summary}");
+    assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+}
+
+#[test]
+fn websocket_refusals_leave_plain_http_answers() {
+    let server = Server::start(SOCKETS, &[]);
+    let old = upgrade("/ws", KEY, "").replace("Version: 13", "Version: 12");
+    let short = upgrade("/ws", "c2hvcnQ=", "");
+    let body = upgrade("/ws", KEY, "Content-Length: 1\r\n") + "x";
+    let plain = "GET /ws HTTP/1.1\r\nHost: x\r\n\r\n".to_owned();
+    for (request, status) in [(old, 426), (short, 400), (body, 400), (plain, 426)] {
+        let mut client = server.connect();
+        send(&mut client, request.as_bytes());
+        let reply = response(&mut client, false);
+        assert_eq!(reply.status, status, "{request}");
+        if status == 426 {
+            assert_eq!(reply.header("sec-websocket-version"), Some("13"));
+        }
+    }
+    let summary = server.finish();
+    assert!(!summary.contains("closed "), "{summary}");
+    assert_eq!(counter(&summary, "requests"), 4, "{summary}");
+}
+
+/// Faults end with the RFC 6455 close code, which the handler sees, without
+/// disturbing other connections.
+#[test]
+fn websocket_faults_and_lost_clients_end_with_one_close_event() {
+    let server = Server::start(SOCKETS, &[]);
+    let mut bystander = open(&server, "/ws", b"");
+    let large = [
+        frame(TEXT, &[b'x'; 1024], false, Some([0; 4])),
+        frame(0, &[b'x'; 1024], false, Some([0; 4])),
+        frame(0, b"x", true, Some([0; 4])),
+    ]
+    .concat();
+    let cases: [(Vec<u8>, u16); 7] = [
+        (frame(TEXT, b"x", true, None), 1002),
+        (masked(0x41, b"x"), 1002),
+        (masked(0, b"x"), 1002),
+        (masked(CLOSE, b"x"), 1002),
+        (masked(TEXT, b"\xff"), 1007),
+        (masked(TEXT, &[b'x'; 1025]), 1009),
+        (large, 1009),
+    ];
+    let mut expected = Vec::new();
+    for (bytes, code) in cases {
+        let mut client = open(&server, "/ws", &bytes);
+        assert_eq!(close_code(&answer_close(&mut client)), code);
+        expected.push(format!("closed {code} b\"\" False"));
+    }
+    // No code, then a client that vanishes.
+    let mut client = open(&server, "/ws", &masked(CLOSE, b""));
+    assert_eq!(receive(&mut client), (CLOSE, vec![]));
+    closed(&mut client);
+    expected.push("closed 1005 b\"\" False".into());
+    let client = open(&server, "/ws", b"");
+    client.get_ref().shutdown(Shutdown::Write).unwrap();
+    closed(&mut BufReader::new(client.into_inner()));
+    expected.push("closed 1006 b\"\" False".into());
+
+    // A handler error closes with 1011 and is the handler's last event.
+    for (path, bytes) in [("/ws", masked(TEXT, b"fail")), ("/refail", vec![])] {
+        let mut client = open(&server, path, &bytes);
+        assert_eq!(close_code(&answer_close(&mut client)), 1011);
+    }
+    // A trap ends its own connection only.
+    let mut client = open(&server, "/ws", b"");
+    send(&mut client, &masked(TEXT, b"trap"));
+    closed(&mut client);
+
+    send(&mut bystander, &masked(TEXT, b"here"));
+    assert_eq!(receive(&mut bystander), (TEXT, b"here".to_vec()));
+    send(&mut bystander, &masked(CLOSE, &close_payload(1000, "")));
+    assert_eq!(close_code(&receive(&mut bystander).1), 1000);
+    closed(&mut bystander);
+    expected.push("closed 1000 b\"\" False".into());
+
+    let summary = server.finish();
+    let ends: Vec<_> = record(&summary)
+        .into_iter()
+        .filter(|line| line.starts_with("closed "))
+        .collect();
+    assert_eq!(ends, expected, "{summary}");
+    assert_eq!(counter(&summary, "trapped"), 1, "{summary}");
+    assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+}
+
+/// Sends are whole or refused: a full queue is resumed by Writable, and an
+/// impossible message is an error that leaves the WebSocket usable.
+#[test]
+fn sends_apply_back_pressure_and_reject_impossible_messages() {
+    let server = Server::start(SOCKETS, &[]);
+    let mut client = open(&server, "/ws", &masked(TEXT, b"huge"));
+    assert_eq!(receive(&mut client), (TEXT, b"done".to_vec()));
+    drop(client);
+
+    let first = [
+        masked(PING, b"first"),
+        masked(PING, b"last"),
+        masked(TEXT, b"flood"),
+    ]
+    .concat();
+    let mut client = open(&server, "/ws", &first);
+    // Only the latest ping has to be answered (RFC 6455 section 5.5.3).
+    std::thread::sleep(Duration::from_millis(200));
+    let (mut next, mut pongs) = (0, Vec::new());
+    let close = loop {
+        let (opcode, payload) = receive(&mut client);
+        match opcode {
+            TEXT => {
+                assert!(payload.starts_with(format!("{next}:").as_bytes()));
+                next += 1;
+            }
+            PONG => pongs.push(payload),
+            _ => break payload,
+        }
+    };
+    assert_eq!(next, 200);
+    assert_eq!(pongs.last().unwrap(), b"last");
+    assert_eq!(close, close_payload(4000, "flooded"));
+    send(&mut client, &masked(CLOSE, &close));
+    closed(&mut client);
+
+    let mut client = get(&server, "GET", "/sseflood");
+    let body = response(&mut client, false).body;
+    assert_eq!(body.split(|byte| *byte == b'\n').count(), 401);
+    assert!(body.starts_with(b"data: 0:"));
+
+    let summary = server.finish();
+    let errors: Vec<_> = record(&summary)[1..5]
+        .iter()
+        .map(|line| line.rsplit("ServerError.").next().unwrap())
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "WebSocket(std.http.websocket.session.SessionError.TooLarge))",
+            "WebSocket(std.http.websocket.session.SessionError.InvalidText))",
+            "WebSocket(std.http.websocket.session.SessionError.OutOfRange))",
+            "Sse(std.http.sse.SseError.Closed))",
+        ],
+        "{summary}"
+    );
+}
+
+#[test]
+fn event_streams_format_events_and_report_lost_clients() {
+    let server = Server::start(SOCKETS, &[]);
+    let mut client = get(&server, "GET", "/sse");
+    let reply = response(&mut client, false);
+    closed(&mut client);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), Some("text/event-stream"));
+    assert_eq!(reply.header("cache-control"), Some("no-cache"));
+    assert_eq!(
+        String::from_utf8(reply.body).unwrap(),
+        "retry: 1500\n\nevent: greeting\nid: 7\ndata: one\ndata: two\n\n: note\ndata: last\n\n"
+    );
+
+    let mut client = get(&server, "HEAD", "/sse");
+    let reply = response(&mut client, true);
+    assert_eq!(reply.header("content-type"), Some("text/event-stream"));
+    closed(&mut client);
+    drop(client);
+
+    let mut client = get(&server, "GET", "/quiet");
+    let mut head = [0; 12];
+    client.read_exact(&mut head).unwrap();
+    assert_eq!(&head, b"HTTP/1.1 200");
+    drop(client);
+
+    // The disconnect is recorded before the server drains.
+    std::thread::sleep(Duration::from_millis(200));
+    let summary = server.finish();
+    assert_eq!(
+        record(&summary),
+        [
+            "last 41",
+            "streaming True",
+            "Result[(), std.actor.http.server.ServerError].Err(std.actor.http.server.ServerError.Sse(std.http.sse.SseError.InvalidField))",
+            "Result[(), std.actor.http.server.ServerError].Err(std.actor.http.server.ServerError.WebSocket(std.http.websocket.session.SessionError.Closed))",
+            "last 41",
+            "streaming False",
+            "disconnected True",
+        ],
+        "{summary}"
+    );
+    assert_eq!(counter(&summary, "requests"), 3, "{summary}");
+}
+
+/// Streams outlive the response deadline. Heartbeats keep them open and find
+/// clients that stop answering.
+#[test]
+fn heartbeats_probe_quiet_connections() {
+    let server = Server::start(
+        SOCKETS,
+        &[
+            ("heartbeat_ms", "150u32"),
+            ("response_timeout_ms", "200u32"),
+            ("timeout_ms", "300u32"),
+        ],
+    );
+    let mut stream = get(&server, "GET", "/quiet");
+    let mut client = open(&server, "/ws", b"");
+    for _ in 0..4 {
+        assert_eq!(receive(&mut client), (PING, vec![]));
+        send(&mut client, &masked(PONG, b""));
+    }
+    // The last ping goes unanswered.
+    let start = Instant::now();
+    assert_eq!(receive(&mut client), (PING, vec![]));
+    closed(&mut client);
+    assert!(start.elapsed() < WAIT / 2);
+
+    let mut seen = Vec::new();
+    let mut part = [0; 256];
+    while String::from_utf8_lossy(&seen).matches(": \n").count() < 3 {
+        let count = stream.read(&mut part).unwrap();
+        assert!(count > 0);
+        seen.extend_from_slice(&part[..count]);
+    }
+    let summary = server.finish();
+    let record = record(&summary);
+    assert!(record.contains(&"closed 1006 b\"\" False"), "{summary}");
+    assert!(record.contains(&"stopping True"), "{summary}");
+}
+
+/// Shutdown tells each handler first, then closes what it left open. The
+/// handler can start a shutdown from a WebSocket too.
+#[test]
+fn shutdown_lets_handlers_finish_and_closes_streams() {
+    let server = Server::start(SOCKETS, &[]);
+    let mut stream = get(&server, "GET", "/quiet");
+    let mut other = open(&server, "/ws", b"");
+    let mut client = open(&server, "/ws", &masked(TEXT, b"stop"));
+    for client in [&mut other, &mut client] {
+        assert_eq!(receive(client), (TEXT, b"going".to_vec()));
+        assert_eq!(close_code(&answer_close(client)), 1001);
+    }
+    let reply = response(&mut stream, false);
+    assert_eq!(reply.body, b"data: going\n\n");
+    drop(stream);
+    let summary = server.finish();
+    let count = |text| {
+        record(&summary)
+            .iter()
+            .filter(|line| **line == text)
+            .count()
+    };
+    assert_eq!(count("stopping True"), 3, "{summary}");
+    assert_eq!(count("closed 1001 b\"\" False"), 2, "{summary}");
+    assert_eq!(counter(&summary, "requests"), 3, "{summary}");
+}
+
+/// Handlers of whole requests have no later events, so they cannot stream.
+#[test]
+fn whole_request_handlers_cannot_open_streams() {
+    let handler = r#"import std.http.websocket.session
+
+pub class App:
+    pub def handle(self: &mut App, request: Request, response: &mut Response) -> Result[(), AppError]:
+        socket = response.accept_websocket(&request.head, &std.http.websocket.session.config())
+        stream = response.start_sse()
+        text = f"{str.repr(&socket)?} {str.repr(&stream)?}"?
+        response.send_text(200, &text)?
+        Ok(())
+
+def factory() -> Result[App, AppError]:
+    Ok(App())
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    std.actor.http.server.serve(listener, factory, config, stop).unwrap()
+"#;
+    let server = Server::start(handler, &[]);
+    let mut client = server.connect();
+    send(&mut client, upgrade("/", KEY, "").as_bytes());
+    let reply = response(&mut client, false);
+    let text = String::from_utf8(reply.body).unwrap();
+    assert_eq!(text.matches("ServerError.Unsupported").count(), 2, "{text}");
+    server.finish();
+}
+
+const HOSTED_CLIENT: &str = r#"import os, socket, ssl, struct, sys
+port, ca, secure = int(sys.argv[1]), sys.argv[2], sys.argv[3] == 'True'
+def connect(request):
+    s = socket.create_connection(('127.0.0.1', port), 8)
+    if secure:
+        s = ssl.create_default_context(cafile=ca).wrap_socket(s, server_hostname='localhost')
+    s.sendall(request.encode())
+    f = s.makefile('rb')
+    status = f.readline()
+    while f.readline() != b'\r\n':
+        pass
+    return s, f, status
+def masked(op, data):
+    return bytes([0x80 | op, 0xff]) + struct.pack('>Q', len(data)) + bytes(4) + data
+def receive(f):
+    out = b''
+    while True:
+        first, size = f.read(2)
+        if size == 126: size, = struct.unpack('>H', f.read(2))
+        elif size == 127: size, = struct.unpack('>Q', f.read(8))
+        out += f.read(size)
+        if first & 0x80: return out
+upgrade = ('GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+           'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+open_sockets = [connect(upgrade) for _ in range(4)]
+assert all(b' 101 ' in o[2] for o in open_sockets)
+# A message of max_message bytes in frames of max_frame.
+large = os.urandom(1 << 20)
+for i, (s, f, _) in enumerate(open_sockets):
+    for at in range(0, len(large), 65536):
+        part = large[at:at + 65536]
+        first = (2 if at == 0 else 0) | (0x80 if at + 65536 == len(large) else 0)
+        s.sendall(bytes([first, 0xff]) + struct.pack('>Q', len(part)) + bytes(4) + part)
+    assert receive(f) == large, i
+s, f, status = connect('GET /sse HTTP/1.1\r\nHost: x\r\n\r\n')
+assert b' 200 ' in status
+assert f.read() == b'b\r\ndata: one\n\n\r\nb\r\ndata: two\n\n\r\n0\r\n\r\n'
+s.close()
+s, f, _ = connect('GET /stop HTTP/1.1\r\nHost: x\r\n\r\n')
+assert f.read() == b'stopping'
+s.close()
+for s, f, _ in open_sockets:
+    assert receive(f) == struct.pack('>H', 1001)
+    s.sendall(bytes([0x88, 0x82]) + bytes(4) + struct.pack('>H', 1001))
+    assert f.read() == b''
+    s.close()
+"#;
+
+fn hosted(serve: &str, secure: &str) {
+    let source = include_str!("fixtures/actor_http/hosted_sockets.plenty")
+        .replace("FIXTURES", &support::tls_fixtures())
+        .replace("SERVE", serve);
+    let server = Server::start_program(&source);
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            HOSTED_CLIENT,
+            &server.port.to_string(),
+            &format!("{}/ca.pem", support::tls_fixtures()),
+            secure,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{serve}: {}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        server.errors()
+    );
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "requests"), 6, "{serve}: {summary}");
+}
+
+#[test]
+fn streams_run_over_tls() {
+    hosted(
+        "report = server.serve_tls_events(listener, tls, factory, &config, &stop).unwrap()",
+        "True",
+    );
+}
+
+#[test]
+fn streams_run_with_a_blocking_pool() {
+    hosted(
+        "drop(tls)
+    pool = open_pool(&Limits(1, 1, 1, 128, 65536)).unwrap()
+    report = server.serve_events_with_pool(listener, pooled, &config, &stop, &pool).unwrap()",
+        "False",
+    );
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn streams_run_on_parallel_workers() {
+    hosted(
+        "drop(tls)
+    report = server.serve_events_parallel(listener, factory, &config, &stop, 2).unwrap()",
+        "False",
+    );
+    hosted(
+        "report = server.serve_tls_events_parallel(listener, tls, factory, &config, &stop, 2).unwrap()",
+        "True",
+    );
+}

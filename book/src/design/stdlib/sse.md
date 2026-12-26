@@ -151,6 +151,19 @@ open and writes nothing. Cancellation during a partial write closes it.
 `wait` returns `Net(Cancelled)` without closing on caller cancellation, so the
 handler can choose whether to send a final event with another token.
 
+## Other transports
+
+These functions append to a caller's `Bytes`, with the same fields and checks
+as the methods above, for a driver that writes its own output. The
+[actor server](actor-http-sockets.md#streaming-events) uses them.
+
+| Function | Result |
+|---|---|
+| `append_event(&mut out, data: &[u8], event="", id=Nothing)` | `Result[(), SseError]`: append one event |
+| `append_comment(&mut out, &text)` | `Result[(), SseError]`: append comment lines |
+| `append_retry(&mut out, &span)` | `Result[(), SseError]`: append a retry hint |
+| `stream_head(head)` | `Result[ResponseHead, SseError]`: check a `200` head and add the stream's fields |
+
 ## Disconnects and shutdown
 
 A client that closes or resets the connection makes the next write fail
@@ -201,7 +214,8 @@ while True:
 
 - An open stream holds its server worker until the handler returns, as a
   [WebSocket](websocket.md) does, so each one counts against `workers`.
-  Route event streams to handlers that return when the stream ends.
+  Route event streams to handlers that return when the stream ends, or use
+  the [actor server](actor-http-sockets.md), whose streams hold no worker.
 - One caller at a time: the methods borrow the stream exclusively, so one
   thread cannot wait while another sends. A handler that needs events from
   other threads receives them through a [channel](sync.md) between waits.

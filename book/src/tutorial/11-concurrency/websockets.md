@@ -89,7 +89,8 @@ default, and a peer that sends more is closed with code 1009 and the error
 Every call takes a deadline. A handler waiting in `receive` also wakes when
 the server begins to shut down, with `Stopping`; it should then `close` with
 1001, "going away". Each open WebSocket holds a server worker until its
-handler returns, so set `config.workers` for the connections you expect.
+handler returns, so set `config.workers` for the connections you expect. For many
+idle connections, [use actors](actor-live-connections.md).
 
 `close` sends a close code and reason, waits for the other side's close and
 then shuts the connection down. When the other side closes first,

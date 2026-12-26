@@ -1,0 +1,162 @@
+# WebSocket and event-stream handlers. Each connection records its last event.
+import std.http.websocket.session
+from std.actor.http.server import Kind, Message
+
+const heartbeat_ms: u32 = 0u32
+const max_message: Positive[i64] = 2048
+
+def outcome(result: Result[(), ServerError]) -> Result[(), AppError]:
+    observations.record(&str.repr(&result)?)
+    Ok(())
+
+pub class App:
+    pub mode: i64
+    pub flood: i64
+    pub sent: i64
+    pub ticks: i64
+    pub block: Bytes
+
+    # Sends numbered messages until the queue refuses one; Writable resumes.
+    pub def pump(self: &mut App, response: &mut Response) -> Result[(), AppError]:
+        while self.sent < self.flood:
+            text = f"{self.sent}:{self.block}"?
+            sent = response.send_message_text(&text) if self.mode == 1 else response.send_event(&text)
+            match sent:
+                case Ok(_):
+                    self.sent += 1
+                case Err(ServerError.OutputFull):
+                    return Ok(())
+                case Err(error):
+                    return Err(error)
+        if self.flood > 0:
+            self.flood = 0
+            if self.mode == 1:
+                response.close_websocket(4000, "flooded")?
+            else:
+                response.finish()?
+        Ok(())
+
+    pub def command(self: &mut App, kind: Kind, data: &Bytes, response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+        text = data.to_text_lossy()?
+        if text == "close":
+            response.close_websocket(4001, "bye")?
+            observations.record(&f"open {response.is_open()}"?)
+            outcome(response.send_message_text("late"))?
+        elif text == "fail":
+            return Err(HttpError.Broken)
+        elif text == "trap":
+            missing: Option[i64] = Nothing
+            observations.record(&f"{missing.unwrap()}"?)
+        elif text == "ping":
+            response.ping(b"probe")?
+        elif text == "huge":
+            mut big = std.bytes.empty()?
+            big.resize(4096, 120u8)?
+            outcome(response.send_message(Kind.Binary, &big))?
+            outcome(response.send_message(Kind.Text, b"\xff"))?
+            outcome(response.close_websocket(1005))?
+            outcome(response.send_event("x"))?
+            response.send_message_text("done")?
+        elif text == "flood":
+            self.flood = 200
+            self.pump(response)?
+        elif text == "later":
+            drop(context.after(&std.time.milliseconds(50u32), 7).unwrap())
+        elif text == "stop":
+            response.shutdown_server()
+        else:
+            response.send_message(kind, data)?
+        Ok(())
+
+    pub def receive(self: &mut App, event: Event[i64], response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(head, target):
+                if target.path == "/ws":
+                    self.mode = 1
+                    mut rules = std.http.websocket.session.config()
+                    rules.max_message = max_message
+                    rules.max_frame = 1024
+                    rules.subprotocol = Some("chat")
+                    upgraded = response.accept_websocket(&head, &rules)?
+                    observations.record(&f"upgraded {upgraded}"?)
+                elif target.path == "/hello":
+                    self.mode = 1
+                    if response.accept_websocket(&head, &std.http.websocket.session.config())?:
+                        response.send_message_text("welcome")?
+                elif target.path == "/refail":
+                    self.mode = 1
+                    drop(response.accept_websocket(&head, &std.http.websocket.session.config())?)
+                    return Err(HttpError.Broken)
+                elif target.path == "/sse":
+                    self.mode = 2
+                    match std.http.find(&head.headers, "last-event-id"):
+                        case Some(found):
+                            observations.record(&f"last {found.value}"?)
+                        case Nothing:
+                            pass
+                    started = response.start_sse()?
+                    observations.record(&f"streaming {started}"?)
+                    if started:
+                        response.send_retry(&std.time.milliseconds(1500u32))?
+                        response.send_event("one\ntwo", "greeting", Some("7"))?
+                        response.send_comment("note")?
+                        outcome(response.send_event("x", "a\nb"))?
+                        outcome(response.send_message_text("x"))?
+                        drop(context.after(&std.time.milliseconds(50u32), 7).unwrap())
+                elif target.path == "/quiet":
+                    self.mode = 2
+                    drop(response.start_sse()?)
+                elif target.path == "/sseflood":
+                    self.mode = 2
+                    self.flood = 200
+                    if response.start_sse()?:
+                        self.pump(response)?
+                else:
+                    self.mode = 3
+            case Event.End:
+                if self.mode == 3:
+                    response.send_text(200, "plain")?
+                    self.mode = 0
+                else:
+                    observations.record("unexpected end")
+            case Event.WebSocket(Message.Close(code), reason):
+                observations.record(&f"closed {code} {reason} {response.is_open()}"?)
+            case Event.WebSocket(Message.Text, data):
+                self.command(Kind.Text, &data, response, context)?
+            case Event.WebSocket(Message.Binary, data):
+                self.command(Kind.Binary, &data, response, context)?
+            case Event.Disconnected:
+                observations.record(&f"disconnected {response.is_open()}"?)
+            case Event.Writable:
+                self.pump(response)?
+            case Event.Stopping:
+                observations.record(&f"stopping {response.is_open()}"?)
+                if self.mode == 1:
+                    response.send_message_text("going")?
+                elif self.mode == 2:
+                    response.send_event("going")?
+            case Event.Actor(mail):
+                match mail:
+                    case Mail.Timer(_):
+                        if self.mode == 1:
+                            response.send_message_text("later")?
+                        elif self.mode == 2:
+                            response.send_event("last")?
+                            response.finish()?
+                    case _:
+                        pass
+            case _:
+                pass
+        Ok(())
+
+def factory() -> Result[App, AppError]:
+    mut block = std.bytes.empty()?
+    block.resize(600, 120u8)?
+    Ok(App(0, 0, 0, 0, block))
+
+def run(listener: std.net.TcpListener, shared: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    mut config = copy(shared).unwrap()
+    config.heartbeat = std.time.milliseconds(heartbeat_ms)
+    report = std.actor.http.server.serve_events(listener, factory, &config, stop).unwrap()
+    observations.flush()
+    report
