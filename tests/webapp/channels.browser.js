@@ -142,6 +142,18 @@ describe("phoenix.js and the channel server", {skip: skipReason()}, () => {
     }
   })
 
+  test("a topic over 255 bytes is refused and the connection stays", async () => {
+    await page.run(`open(); window.room = join("room:open")
+      window.refused = null
+      const long = socket.channel("room:open" + "x".repeat(247), {}) // 256 bytes
+      long.join().receive("error", reply => { refused = reply; long.leave() }); 0`)
+    await logged("room:open ok")
+    await page.until("refused !== null")
+    assert.equal(await page.run("typeof refused.reason"), "string")
+    assert.deepEqual(await page.run("ask(room, {n: 1})"), {n: 1})
+    assert.equal(await page.run("log.filter(e => e === 'open').length"), 1)
+  })
+
   test("binary payloads go both ways", async () => {
     await page.run("open(); window.room = join('room:open'); 0")
     await logged("room:open ok")
