@@ -1,5 +1,6 @@
 //! Filter/count and folds over lists, borrowed or consumed, and views, which
-//! optimized builds may run in vector lanes. Every result is compared with an indexed scalar loop.
+//! optimized builds may run in vector lanes. Every result is compared with an
+//! indexed scalar loop.
 mod support;
 use rstest::rstest;
 use std::process::{Command, Output};
@@ -85,7 +86,8 @@ fn long_counts_match_the_length(#[values(false, true)] release: bool) {
         let source = format!(
             "from std.test import check\n\
              def scan(xs: &[{ty}]) -> i64:\n    iter(xs).filter(def(x: &{ty}) -> bool: *x == 7{ty}).count()\n\
-             def main() -> ():\n    xs = [7{ty} for _ in range({})].unwrap()\n    for n in range({}, {}):\n        check(scan(&xs[:n]) == n, \"long\").unwrap()\n    print(\"ok\").unwrap()\n",
+             def owned(xs: list[{ty}]) -> i64:\n    iter(xs).filter(def(x: &{ty}) -> bool: *x == 7{ty}).count()\n\
+             def main() -> ():\n    xs = [7{ty} for _ in range({})].unwrap()\n    for n in range({}, {}):\n        check(scan(&xs[:n]) == n, \"long\").unwrap()\n        check(owned(xs[:n].unwrap()) == n, \"owned long\").unwrap()\n    print(\"ok\").unwrap()\n",
             full + lanes + 2,
             full - 1,
             full + lanes + 2,
@@ -315,6 +317,28 @@ def main() -> ():
         check(returns(make(n), -1i32) == -1i32, "no return").unwrap()
         drop(iter(make(n)).filter(def(x: &i32) -> bool: *x > 2i32))
     check(checked_sum([2147483647i32, 1i32, -1i32].unwrap()).is_err(), "an intermediate overflow is reported").unwrap()
+    print("ok").unwrap()
+"#,
+        release,
+    );
+}
+
+/// Each worker counts its own chunk of the consumed list.
+#[rstest]
+fn parallel_counts_over_consumed_lists_match(#[values(false, true)] release: bool) {
+    passes(
+        r#"from std.test import check
+def over(x: &u32) -> bool:
+    *x > 1000000000u32
+def main() -> ():
+    with ThreadPoolExecutor(4, 64).unwrap() as pool:
+        for n in [0, 1, 17, 100, 5003].unwrap():
+            xs = [u32.wrapping_from(k).wrapping_mul(2654435761u32) for k in range(n)].unwrap()
+            mut expected = 0
+            for k in range(n):
+                if xs[k] > 1000000000u32:
+                    expected = expected.wrapping_add(1)
+            check(iter(xs).par(&pool).filter(over).count().unwrap() == expected, "parallel count").unwrap()
     print("ok").unwrap()
 "#,
         release,

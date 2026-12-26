@@ -705,8 +705,8 @@ nothing and submits no jobs.
 ## Automatic SIMD
 
 Optimized builds use 128-bit vector lanes for two kinds of loop over a
-borrowed or consumed list, or a slice view, of integers. No annotation is needed, and results are the same as
-with `--fast-compile`.
+borrowed or consumed list, or a slice view, of integers. No annotation is
+needed, and results are the same as with `--fast-compile`.
 
 | Loop | Elements | Requirements |
 |---|---|---|
@@ -744,7 +744,7 @@ def main() -> Result[(), AllocError | IoError]:
 - A `filter` predicate may be a named function. A named function in a map or
   fold runs one element at a time.
 - The scalar loop finishes the last one to sixteen elements, so inputs shorter
-  than a vector gain nothing.
+  than a vector gain nothing and pay a small setup cost.
 - Checked arithmetic, floating-point folds, conversions between types and other
   adapters run one element at a time.
 
