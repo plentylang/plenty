@@ -495,6 +495,18 @@ pub class Context[M, E]:
             return __actor_operation(&mut witness, "supervise", actor, child, limit, nanos)
         __actor_operation(&mut self._witness, "restart", child, limit, window)
 
+    # Gives `child`, a child of the running actor, a mailbox for `capacity`
+    # messages, which it keeps when restarted. A child starts with the stage's
+    # size. `Capacity` when `child` is not a live child of this actor or has
+    # mail, so call this in the handler that spawned it, before sending.
+    pub def resize_mailbox(self: &mut Context[M, E], child: Address, capacity: Positive[i64]) -> Result[(), StartError]:
+        size = capacity.get()
+        if self._parallel:
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
+            actor = self._identity
+            return __actor_operation(&mut witness, "resize_mailbox", actor, child, size)
+        __actor_operation(&mut self._witness, "resize_mailbox", child, size)
+
     # Delivers `Mail.Timer` once, after `delay`.
     pub def after(self: &mut Context[M, E], delay: &Duration, tag: i64) -> Result[Timer, TimerError]:
         if self._parallel:
@@ -1639,6 +1651,43 @@ class ParallelOperations[M, E]:
                     pass
         False
 
+    def resize_mailbox(self, parent: Address, child: Address, size: i64) -> Result[(), StartError]:
+        previous = __actor_heap(op_switch, system)
+        result = self.replace_mailbox(parent, child, size)
+        __actor_heap(op_switch, previous)
+        result
+
+    def replace_mailbox(self, parent: Address, child: Address, size: i64) -> Result[(), StartError]:
+        mut extra = 0
+        with self.directory.lock() as slots:
+            if slots.http_retry_slot:
+                extra = 1
+        if size > i64.MAX.wrapping_sub(extra):
+            return Err(StartError.Mailbox)
+        storage: Result[list[Option[RemoteMail[M]]], AllocError] = [Nothing for _ in range(size.wrapping_add(extra))]
+        items = storage.map_error(def(_: AllocError) -> StartError: StartError.Mailbox)?
+        mut old: Option[list[Option[RemoteMail[M]]]] = Nothing
+        with self.directory.lock() as slots:
+            if slots.key(child) >= 0:
+                owner = slots.key(parent)
+                match &mut slots.inboxes[slot_of(child.key())]:
+                    case Some(box):
+                        match &box.supervision:
+                            case Some(policy):
+                                # A copy that still reserves room holds credit
+                                # against the old ring.
+                                if policy.parent.turn == TurnTicket(parent, owner) and box.count == 0 and __actor_heap(op_delivery_reserved, box.key) == 0:
+                                    old = Some(replace(box.items, items))
+                                    box.head = 0
+                                    box.capacity = size
+                            case Nothing:
+                                pass
+                    case Nothing:
+                        pass
+        if old.is_none():
+            return Err(StartError.Capacity)
+        Ok(())
+
     def increment(self: &mut ParallelOperations[M, E], key: StageCounter) -> bool:
         self.counters.increment(key)
 
@@ -2259,11 +2308,13 @@ class PinnedRoot[N, M, E]:
         index = slot_of(place.actor.key())
         mut selected: Option[Supervision] = Nothing
         mut capacity = 0
+        mut size = 0
         with self.lease.directory.lock() as slots:
             match &slots.inboxes[index]:
                 case Some(box):
                     selected = box.supervision
                     capacity = box.capacity
+                    size = len(box.items)
                 case Nothing:
                     pass
             match selected:
@@ -2276,7 +2327,7 @@ class PinnedRoot[N, M, E]:
         cells = list[u64]()
         if cells.is_err():
             return False
-        storage: Result[list[Option[RemoteMail[M]]], AllocError] = [Nothing for _ in range(self.settings.mailbox.get())]
+        storage: Result[list[Option[RemoteMail[M]]], AllocError] = [Nothing for _ in range(size)]
         if storage.is_err():
             return False
         fresh = admit_frame(place.actor, policy.heap_limit, self.settings.frame, self.settings.budget, -1, self.settings.resident)
@@ -3375,6 +3426,24 @@ class StageState[M, E]:
         box.restart_window = window.as_nanoseconds()
         box.restart_count = 0
         True
+
+    def resize_mailbox(self: &mut StageState[M, E], child: Address, size: i64) -> Result[(), StartError]:
+        if not self.accepts(child._key):
+            return Err(StartError.Capacity)
+        box = &mut self._boxes[slot_of(child._key)]
+        if not box.has_parent or box.parent != self._worker._self or box.count != 0:
+            return Err(StartError.Capacity)
+        previous = __actor_heap(op_switch, system)
+        items: Result[list[Option[Mail[M, E]]], AllocError] = [Nothing for _ in range(size)]
+        result: Result[(), StartError] = match items:
+            case Ok(storage):
+                box.items = storage
+                box.head = 0
+                Ok(())
+            case Err(_):
+                Err(StartError.Mailbox)
+        __actor_heap(op_switch, previous)
+        result
 
     # Delivers `Mail.Timer` once, after `delay`.
     def after(self: &mut StageState[M, E], delay: &Duration, tag: i64) -> Result[Timer, TimerError]:

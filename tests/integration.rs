@@ -609,6 +609,8 @@ mod test_std_actor_http_corpus;
 mod test_std_actor_http_interop;
 #[path = "test_std_actor_http_server.rs"]
 mod test_std_actor_http_server;
+#[path = "test_std_actor_http_services.rs"]
+mod test_std_actor_http_services;
 #[path = "test_std_actor_http_sockets.rs"]
 mod test_std_actor_http_sockets;
 #[path = "test_std_actor_net.rs"]
