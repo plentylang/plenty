@@ -768,6 +768,24 @@ mod tests {
     }
 
     #[test]
+    fn a_static_copy_is_a_literal_that_releases_never_touch() {
+        for length in [0usize, 1, 7, 8, 300] {
+            let source: Vec<u8> = (0..length).map(|index| index as u8).collect();
+            let text = to_static(&source).unwrap() as *mut strings::Text;
+            drop(source);
+            // SAFETY: the copy is never freed, so it outlives its source.
+            unsafe {
+                memory::plenty_retain(text.cast());
+                memory::plenty_release(text.cast());
+                memory::plenty_release(text.cast());
+                assert_eq!(strings::byte_len(text), length as u64);
+                let expected: Vec<u8> = (0..length).map(|index| index as u8).collect();
+                assert_eq!(strings::heap_bytes(text), expected);
+            }
+        }
+    }
+
+    #[test]
     fn append_overwrite_and_resize_preserve_every_byte_value() {
         unsafe {
             let source = Owner(from_slice(&[0, 255, 0x80, b'\n', 0]).unwrap());

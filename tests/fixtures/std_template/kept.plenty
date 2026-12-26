@@ -1,0 +1,67 @@
+# A kept template renders as the original does, and is not part of the heap of
+# the actor that holds, copies or even makes it.
+import std.actor
+import std.json
+import std.template
+import std.test
+from std.actor import Address, Context, Mail, stage
+from std.json import Json, Member
+from std.sync import CancellationToken
+from std.template import Compiled, TemplateError
+from std.test import TestError
+from std.time import deadline_after, milliseconds, monotonic_now
+
+type AppError = AllocError | IoError | TemplateError | TestError
+
+const text_bytes: i64 = 200000
+
+def compiled() -> Result[Compiled, AppError]:
+    mut pages = std.template.engine(&std.template.limits())?
+    mut source = ("x".repeat(text_bytes))?
+    source = (source + "<b>{{ v }}</b>")?
+    pages.add("page", &source)?
+    Ok(pages.compile_html("page")?)
+
+def value(number: i64) -> Result[Json, AllocError]:
+    Ok(Json.Object([Member("v", Json.Int(number))]?))
+
+pub class Holder:
+    page: Compiled
+    pub grown: i64
+    pub size: i64
+
+    pub def started(self: &mut Holder, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        before = context.heap_used()
+        second = self.page.copy().unwrap()
+        made = second.keep_forever().unwrap()
+        unchecked:
+            self.grown = context.heap_used() - before
+        self.size = made.render_html(&value(1)?).unwrap().byte_len()
+        Ok(())
+
+    pub def receive(self: &mut Holder, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Holder], AllocError]:
+        Ok(Nothing)
+
+def main() -> Result[(), AppError]:
+    original = compiled()?
+    kept = original.keep_forever()?
+    std.test.check(original.len() == kept.len(), "length")?
+    std.test.check(original.render_html(&value(7)?)? == kept.render_html(&value(7)?)?, "html")?
+    # A change can start from the snapshot of either.
+    (_, before) = original.render_tree(&value(7)?)?
+    (change, _) = kept.render_change(&value(8)?, &before)?
+    std.test.check(change.unwrap().matches_text(0, "{\"p\":{\"0\":\"8\"}}"), "change")?
+    drop(original)
+    mut actors = stage[Holder, i64, AllocError](4, 8, 1).unwrap()
+    root = actors.start(Holder(kept, 0, 0), 4194304).unwrap()
+    token = CancellationToken().unwrap()
+    drop(actors.run(&deadline_after(&monotonic_now(), &milliseconds(300)).unwrap(), &token))
+    holder = actors.node(root).unwrap()
+    std.test.check(holder.size == 200008, &f"rendered {holder.size}"?)?
+    std.test.check(holder.grown < 4096, &f"heap grew by {holder.grown}"?)?
+    actors.shutdown()
+    print("ok")?
+    Ok(())
