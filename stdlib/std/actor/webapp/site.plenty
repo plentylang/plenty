@@ -136,6 +136,14 @@ pub class SiteHandler[S, E, M]:
                 pass
         Ok(())
 
+    # Replies.disconnects and Replies.settled, for a handler that wraps this
+    # one.
+    pub def disconnects(self: &mut SiteHandler[S, E, M]) -> Option[list[Bytes]]:
+        self._replies.disconnects()
+
+    pub def settled(self: &mut SiteHandler[S, E, M], accepted: bool, response: &mut Response) -> Result[(), ServerError]:
+        self._replies.settled(accepted, response)
+
     def begin(self: &mut SiteHandler[S, E, M], head: RequestHead, target: RequestTarget, response: &mut Response) -> Result[(), E | ServerError]:
         self.clear()?
         if not is_safe(&head.method) and self._origins.check(&head, &target) != Verdict.Allowed:
