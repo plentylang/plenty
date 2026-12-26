@@ -141,7 +141,7 @@ pub class Room:
                 socket.broadcast_others("left", &Json.Null)?
         Ok(())
 
-type PageFailed = ServerError | std.actor.webapp.token.TokenError | std.actor.webapp.session.SessionError
+type PageFailed = ServerError | std.actor.webapp.token.TokenError | std.actor.webapp.session.SessionError | AllocError
 
 pub class Chat:
     pub keys: Keys
