@@ -6,6 +6,7 @@ import std.actor.webapp.page
 import std.actor.webapp.reply
 import std.actor.webapp.session
 import std.actor.webapp.token
+from std.actor.webapp import Bus, BusEvent, SocketError
 import std.bytes
 import std.net
 import std.template
@@ -78,6 +79,8 @@ pub class Board:
         elif name == "burst":
             for _ in range(60):
                 view.broadcast("board", News.Count(7), others=True).map_error(BoardError.View)?
+        elif name == "ask":
+            view.send("store", News.Ask).map_error(BoardError.View)?
         elif name == "leave":
             view.redirect("/elsewhere").map_error(BoardError.View)?
         elif name == "fail":
@@ -164,8 +167,29 @@ pub class Site:
     pub def channel(self: &mut Site, topic: str) -> Result[Option[BoardLive], LiveError[BoardError]]:
         self.pages.channel(&topic, blank().map_error(LiveError[BoardError].Allocation)?)
 
+    pub def service(self, name: str) -> Result[Store, AllocError]:
+        Ok(Store(100))
+
     pub def duplicate(self) -> Result[Site, AllocError]:
         Ok(Site(self.pages.copy()?, self.shell.copy()?, self.sessions.copy()?))
+
+# Answers each question with a higher count.
+pub class Store:
+    pub count: i64
+
+    pub def started(self: &mut Store, bus: &mut Bus[News]) -> Result[(), SocketError]:
+        Ok(())
+
+    pub def receive(self: &mut Store, event: BusEvent[News], bus: &mut Bus[News]) -> Result[(), SocketError]:
+        match event:
+            case BusEvent.Message(News.Ask):
+                if Some(caller) = bus.sender():
+                    bus.send(caller, News.Answer(self.count))?
+                    unchecked:
+                        self.count += 1
+            case _:
+                pass
+        Ok(())
 
 const board: str = "<b>{{ count }}</b><ul>{% for note in notes %}<li>{{ note }}</li>{% endfor %}</ul>"
 
@@ -194,12 +218,13 @@ def main() -> ():
     keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
     mut settings = std.actor.webapp.config(keys, "socket").unwrap()
     settings.allow_anonymous("lv:").unwrap()
+    settings.add_service("store").unwrap()
     app = site().unwrap()
     settings.sessions = Some(app.sessions.copy().unwrap())
     # SETTINGS
     stop = CancellationToken().unwrap()
     with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
-        report = std.actor.webapp.serve(listener, Nothing, app, settings, &stop, Nothing).unwrap()
+        report = std.actor.webapp.serve_with_services(listener, Nothing, app, settings, &stop, Nothing).unwrap()
         print("trapped", report.actors.trapped).unwrap()
         print("heaps", heaps_live()).unwrap()
         print("heap_bytes", heap_bytes_used()).unwrap()

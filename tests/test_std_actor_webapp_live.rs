@@ -303,6 +303,21 @@ fn a_page_changes_when_another_visitor_acts() {
 }
 
 #[test]
+fn a_service_answers_the_page_that_asked() {
+    let server = start("");
+    // The HTTP render asks nothing: it has no connection for the answer.
+    let first = page(&server, "/?asks", "");
+    let second = page(&server, "/", "");
+    let mut socket = Socket::open(&server, "");
+    assert_eq!(socket.joined(&first)["d"][0], "0");
+    assert_eq!(socket.push(&first, "diff"), count(100));
+    socket.joined(&second);
+    socket.click(&second, "ask", json!({}));
+    assert_eq!(socket.push(&second, "diff"), count(101));
+    ends_cleanly(server, 0);
+}
+
+#[test]
 fn pages_on_one_socket_have_separate_states() {
     let server = start("");
     let first = page(&server, "/", "");

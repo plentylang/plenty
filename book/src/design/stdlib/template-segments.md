@@ -22,12 +22,18 @@ def main() -> Result[(), AllocError | IoError | BytesError | TemplateError]:
     pages.add("counter", "<p>Count: {{ count }}</p>")?
     page = pages.compile_html("counter")?
     (tree, before) = page.render_tree(&count(1)?)?
-    print(tree.to_text()?)?      # {"s":["<p>Count: ","</p>"],"d":["1"]}
+    print(tree.to_text()?)?
     (change, after) = page.render_change(&count(2)?, &before)?
-    print(change.unwrap().to_text()?)?      # {"p":{"0":"2"}}
+    print(change.unwrap().to_text()?)?
     (nothing, _) = page.render_change(&count(2)?, &after)?
-    print(nothing.is_none())?      # True
+    print(nothing.is_none())?
     Ok(())
+```
+
+```output
+{"s":["<p>Count: ","</p>"],"d":["1"]}
+{"p":{"0":"2"}}
+True
 ```
 
 ## Operations

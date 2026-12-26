@@ -112,7 +112,7 @@ Callbacks act on the connection through `View[M]`:
 | `redirect(path)` | Send the browser to a path of this site |
 | `subscribe(topic)`, `unsubscribe(topic)` | Start or stop receiving messages of a topic |
 | `broadcast(topic, message, others=False)` | Publish to a topic, this page included. `others=True` leaves out this connection |
-| `send(service, message)` | Send to a service of the application |
+| `send(service, message)` | Send to a service of the application. A name the server's `Config` lacks ends the page |
 
 These calls take effect after the callback returns `Ok`, in order.
 

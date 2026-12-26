@@ -446,7 +446,8 @@ pub class Live[P, M, E]:
             case Event.Writable:
                 self._waiting = False
                 self.settle(socket)?
-            case Event.Closing:
+            # Closing, and events for channels that track presence.
+            case _:
                 pass
         Ok(())
 
