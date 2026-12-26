@@ -234,3 +234,46 @@ fn keep_alive_connections_use_one_service_in_turn() {
         server.finish();
     });
 }
+
+/// As `each_server`, serving a value with settings in place of functions.
+fn each_application(settings: &[(&str, &str)], check: impl Fn(Server)) {
+    const VALUE: &str = include_str!("fixtures/actor_http/services_application.plenty");
+    for driver in [SERIAL, PARALLEL] {
+        let driver = driver
+            .replace("serve_with_services", "serve_application")
+            .replace("counter, connect,", "settled(),");
+        check(Server::start(
+            &format!("{APP}\n{VALUE}\n{driver}"),
+            settings,
+        ));
+    }
+}
+
+#[test]
+fn an_application_value_settles_each_connection_service_and_restart() {
+    each_application(&[], |server| {
+        for _ in 0..3 {
+            assert_eq!(text(&server, "/greeting"), "hello");
+        }
+        // A service starts counting at the length of the greeting.
+        assert_eq!(text(&server, "/add/1"), "6");
+        assert_eq!(text(&server, "/add/1"), "7");
+        text(&server, "/trap/1");
+        let until = Instant::now() + WAIT;
+        while text(&server, "/add/1") != "6" {
+            assert!(Instant::now() < until, "service did not restart");
+        }
+        assert_eq!(text(&server, "/greeting"), "hello");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "heaps"), 0, "{summary}");
+    });
+}
+
+#[test]
+fn a_service_the_application_cannot_build_ends_serving() {
+    each_application(&[("refuse", "True")], |server| {
+        wait_until_refused(&server);
+        let summary = server.finish();
+        assert!(summary.contains("ServerError.ServiceStopped"), "{summary}");
+    });
+}
