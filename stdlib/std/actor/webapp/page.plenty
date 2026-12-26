@@ -10,6 +10,7 @@ import std.http
 import std.mime
 import std.template
 from std.actor.http.server import ServerError
+from std.actor.webapp.assets import LIVE_JS, PHOENIX_JS
 from std.actor.webapp.reply import Reply
 from std.bytes import Bytes, BytesError
 from std.crypto import CryptoError
@@ -151,6 +152,17 @@ pub class Shell:
         put_attribute(&mut link, "data-socket", socket, max_links)?
         put(&mut link, b"></script>\n", max_links)?
         put(&mut self._links, &link, max_links)
+
+    # Serves phoenix.js and live.js from `assets` and adds both scripts, with
+    # `socket` as the path live pages connect to. Scripts that use them, such
+    # as hooks or an application's own channels, are added after this.
+    pub def add_client(self: &mut Shell, assets: &mut Assets, socket: &strview) -> Result[(), PageError]:
+        if not std.actor.webapp.reply.is_local(socket):
+            return Err(PageError.InvalidUrl)
+        assets.add("/phoenix.js", PHOENIX_JS)?
+        assets.add("/live.js", LIVE_JS)?
+        self.add_script("/phoenix.js")?
+        self.add_live_script("/live.js", socket)
 
     def add_link(self: &mut Shell, before: &strview, url: &strview, after: &strview) -> Result[(), PageError]:
         if not valid_url(url):
