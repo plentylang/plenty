@@ -171,7 +171,7 @@ pub class Chat:
         Ok(Some(Room(0, 1000)) if topic.startswith("room:") else Nothing)
 
     pub def duplicate(self) -> Result[Chat, AllocError]:
-        Ok(Chat(self.keys.copy().map_error(def(_: std.actor.webapp.token.TokenError) -> AllocError: AllocError.OutOfMemory)?))
+        Ok(Chat(self.keys.copy()?))
 
 def visitors(keys: Keys) -> Result[Sessions, std.actor.webapp.session.SessionError]:
     mut made = std.actor.webapp.session.sessions(keys, "chat")?
