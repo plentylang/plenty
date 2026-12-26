@@ -17,6 +17,12 @@ engine name:
 test *args:
     python3 -B scripts/check_timings.py suite "$@"
 
+# Live page client: tree rules in Node.js, then page behaviour in a headless
+# Chromium-family browser with a profile of its own (PLENTY_BROWSER overrides it).
+webapp-client-test:
+    node --test tests/webapp/tree.test.js
+    PLENTY_BROWSER_TESTS=1 node --test tests/webapp/live.browser.js
+
 # Compare six compilers on 10,000 ordinary and generic functions.
 compiler-benchmark harness="../compiler-benchmark":
     cd "$1" && taskset -c 0 uv run --no-project --with psutil --with prettytable \
