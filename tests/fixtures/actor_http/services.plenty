@@ -6,6 +6,7 @@ from std.actor.http.server import ServiceEvent, Services
 const services: i64 = 3
 const restarts: i64 = 2
 const mailbox: Positive[i64] = 1024
+const connection_mailbox: Positive[i64] = 16
 const refuse: bool = False
 const pooled: bool = False
 const pause_ms: u32 = 0u32
@@ -51,6 +52,13 @@ pub class Counter:
             case ServiceEvent.Message(Ask.Late(sender)):
                 self.waiting = Some(sender)
                 drop(context.after(&std.time.milliseconds(20u32), 9).map_error(ServerError.Timer)?)
+            case ServiceEvent.Message(Ask.Flood(sender, count)):
+                mut accepted = 0
+                for _ in range(count):
+                    if context.send(sender, Notice[Ask].Message(Ask.Fail)).is_ok():
+                        accepted += 1
+                self.waiting = Some(sender)
+                drop(context.after(&std.time.milliseconds(20u32), accepted).map_error(ServerError.Timer)?)
             case ServiceEvent.Message(Ask.Watch(sender)):
                 self.waiting = Some(sender)
                 drop(context.send(sender, Notice[Ask].Message(Ask.Total(-1))))
@@ -61,7 +69,9 @@ pub class Counter:
             case ServiceEvent.Actor(Mail.Timer(timer)):
                 match self.waiting:
                     case Some(sender):
-                        drop(context.send(sender, Notice[Ask].Message(Ask.Total(timer.tag()))))
+                        # Tried again while a flood fills the mailbox.
+                        if context.send(sender, Notice[Ask].Message(Ask.Total(timer.tag()))).is_err():
+                            drop(context.after(&std.time.milliseconds(20u32), timer.tag()).map_error(ServerError.Timer)?)
                     case Nothing:
                         pass
             case ServiceEvent.Stopping:
@@ -113,6 +123,9 @@ pub class App:
                         # Answered while the server drains; see Stopping.
                         self.held = True
                         context.send(service, Notice[Ask].Message(Ask.Add(me))).unwrap()
+                    case "flood":
+                        # The service answers with the number accepted here.
+                        context.send(service, Notice[Ask].Message(Ask.Flood(me, 2000))).unwrap()
                     case "burst":
                         # The service cannot run while this handler does on
                         # one thread, so its mailbox holds what is accepted.

@@ -241,12 +241,29 @@ fn a_service_mailbox_holds_a_burst_that_a_connection_could_not() {
 }
 
 #[test]
+fn a_connection_mailbox_holds_a_burst_from_a_service() {
+    for size in ["16", "1500"] {
+        each_server(&[("connection_mailbox", size)], |server, parallel| {
+            let accepted: i64 = text(&server, "/flood/1").parse().unwrap();
+            let size: i64 = size.parse().unwrap();
+            assert!((size..=2000).contains(&accepted), "{size} {accepted}");
+            // On several threads the connection can keep up with the service.
+            if size == 16 && !parallel {
+                assert!(accepted < 1500, "{accepted}");
+            }
+            server.finish();
+        });
+    }
+}
+
+#[test]
 fn service_counts_and_limits_are_checked() {
     for (setting, value) in [
         ("services", "17"),
         ("services", "-1"),
         ("restarts", "-1"),
         ("mailbox", "65537"),
+        ("connection_mailbox", "65537"),
     ] {
         each_server(&[(setting, value)], |server, _| {
             let summary = server.finish();

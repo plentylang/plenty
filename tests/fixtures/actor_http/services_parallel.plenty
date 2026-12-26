@@ -7,6 +7,7 @@ def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, st
     mut settings = std.actor.http.server.service_config(services)
     settings.restarts = restarts
     settings.mailbox = mailbox
+    settings.connection_mailbox = connection_mailbox
     mut tls: Option[std.tls.ServerConfig] = Nothing
     if secure:
         tls = Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
