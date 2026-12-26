@@ -129,14 +129,14 @@ pub class Keys:
         Ok(())
 
     # Independent keys with the same secrets, such as for another actor.
-    pub def copy(self) -> Result[Keys, TokenError]:
+    pub def copy(self) -> Result[Keys, AllocError]:
         mut previous: Option[Bytes] = Nothing
         match &self._previous:
             case Some(secret):
-                previous = Some(allocated(secret.copy())?)
+                previous = Some(secret.copy()?)
             case Nothing:
                 pass
-        Ok(Keys(allocated(self._current.copy())?, previous))
+        Ok(Keys(self._current.copy()?, previous))
 
     # Signs `payload` for `purpose`. The token is accepted before
     # now + lifetime, rounded up to a whole second. The payload is readable

@@ -41,7 +41,7 @@ True
 | `keys(secret: &[u8])` | `Result[Keys, TokenError]` | A signing secret of at least 32 bytes |
 | `keys_from_env(name: &strview)` | `Result[Keys, TokenError]` | `keys` with the value of an environment variable |
 | `Keys.accept_previous(secret: &[u8])` | `Result[(), TokenError]` | Also verify tokens signed with this secret; replaces an earlier previous secret |
-| `Keys.copy()` | `Result[Keys, TokenError]` | Independent keys with the same secrets, for another actor |
+| `Keys.copy()` | `Result[Keys, AllocError]` | Independent keys with the same secrets, for another actor |
 | `Keys.sign(purpose: &strview, payload: &[u8], now: &Timestamp, lifetime: &Duration)` | `Result[str, TokenError]` | Sign bytes |
 | `Keys.verify(purpose: &strview, token: &strview, now: &Timestamp)` | `Result[Bytes, TokenError]` | Check a token and return its payload |
 | `Keys.sign_json(purpose: &strview, claims: &Json, now: &Timestamp, lifetime: &Duration)` | `Result[str, TokenError]` | `sign` with claims encoded as compact JSON |
