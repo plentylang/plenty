@@ -119,3 +119,7 @@ your site uses cookies, check the handshake's `Origin` field before accepting
 it; any page can open a WebSocket to your server. The
 [reference](../../design/stdlib/actor-http-sockets.md) covers close codes,
 heartbeats and limits.
+
+To send messages between visitors, [build a chat room with
+channels](chat-channels.md). To keep a page up to date without writing
+JavaScript, [build a live page](live-pages.md).
