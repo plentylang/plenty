@@ -27,8 +27,23 @@ pub class Site:
     pub shell: Shell
     pub assets: Assets
     pub routes: Routes[Route]
+    # The assets that `assets` was copied from, for HEAD requests.
+    pub first: Option[Assets]
+
+    pub def duplicate(self) -> Result[Site, SiteError]:
+        Ok(Site(self.shell.copy()?, self.assets.copy()?, self.routes.copy()?, Nothing))
 
     pub def answer(self: &mut Site, request: &std.actor.webapp.site.Request) -> Result[Reply, SiteError]:
+        if request.head.method == "HEAD":
+            match &self.first:
+                case Some(first):
+                    match first.answer(&request.head, &request.target)?:
+                        case Some(reply):
+                            return Ok(reply)
+                        case Nothing:
+                            pass
+                case Nothing:
+                    pass
         match self.assets.answer(&request.head, &request.target)?:
             case Some(reply):
                 return Ok(reply)
@@ -77,6 +92,14 @@ pub class Site:
                 std.actor.webapp.reply.method_not_allowed(&allow)
 
 def factory() -> Result[SiteHandler[Site, SiteError, ()], SiteError]:
+    mut origins = std.actor.webapp.origin.origins()?
+    origins.allow("https://partner.test")?
+    first = original()?
+    mut site = first.duplicate()?
+    site.first = Some(first.assets)
+    Ok(std.actor.webapp.site.site_handler[Site, SiteError, ()](site, origins, 10000)?)
+
+def original() -> Result[Site, SiteError]:
     mut shell = std.actor.webapp.page.shell("en")?
     shell.add_style("/app.css")?
     shell.add_script("/app.js")?
@@ -93,9 +116,7 @@ def factory() -> Result[SiteHandler[Site, SiteError, ()], SiteError]:
     routes.add("*", "/echo", Route.Echo)?
     routes.add("GET", "/fail", Route.Fail)?
     routes.add("GET", "/cookie", Route.Cookie)?
-    mut origins = std.actor.webapp.origin.origins()?
-    origins.allow("https://partner.test")?
-    Ok(std.actor.webapp.site.site_handler[Site, SiteError, ()](Site(shell, assets, routes), origins, 10000)?)
+    Ok(Site(shell, assets, routes, Nothing))
 
 def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
     std.actor.http.server.serve_events(listener, factory, config, stop).unwrap()
