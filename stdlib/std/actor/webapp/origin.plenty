@@ -198,6 +198,15 @@ pub class Origins:
     _missing: bool
     _entries: list[Entry]
 
+    # Independent rules with the same content, such as for another actor.
+    pub def copy(self) -> Result[Origins, OriginError]:
+        mut entries = list[Entry].new().map_error(OriginError.Allocation)?
+        for index in range(len(self._entries)):
+            entry = &self._entries[index]
+            host = entry.host.copy().map_error(OriginError.Allocation)?
+            entries.append(Entry(entry.secure, entry.below, host, entry.port)).map_error(OriginError.Allocation)?
+        Ok(Origins(self._same_host, self._missing, entries))
+
     pub def set_same_host(self: &mut Origins, rule: SameHost) -> ():
         self._same_host = rule
 
