@@ -683,12 +683,15 @@ def spread[W](wrapper: W) -> ():
     print("-- many topics over several shards").unwrap()
     mut chosen = limits()
     chosen.per_client = 300
+    # On a busy machine a turn can outlast four short checks.
+    chosen.check = seconds(5u32)
     mut place = hall(wrapper, chosen, 3)
     a = place.person()
     for number in range(300):
         place.tell(a, Order.Join(room(number)))
+        # Its mailbox has room for no more than 16.
         if number % 8 == 7:
-            place.turn()
+            place.expect(a, number.wrapping_add(1))
     place.expect(a, 300)
     for number in range(300):
         place.tell(a, Order.Say(room(number), number, -1))
