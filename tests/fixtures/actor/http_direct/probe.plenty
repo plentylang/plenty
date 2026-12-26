@@ -100,7 +100,7 @@ def exercise[F, H](create: F) -> ():
     root = actors.start(Observed[F, H](Nothing, Some(pending)), 512).unwrap()
     stop = CancellationToken().unwrap()
     with spawn(peer, stop.share()).unwrap() as client:
-        drained = drive[std.actor.HttpQualificationStage[Observed[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, &drain, &stop, live[Observed[F, H]]).unwrap()
+        drained = drive[std.actor.HttpQualificationStage[Observed[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, &drain, &stop, live[Observed[F, H]], False).unwrap()
         actors.shutdown().unwrap()
         print(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained, std.actor.heaps_live(), std.actor.heap_bytes_used()).unwrap()
         drop(client.join())

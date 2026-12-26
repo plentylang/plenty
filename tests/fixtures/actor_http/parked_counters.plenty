@@ -11,7 +11,7 @@ pub class ParkedCounters:
             context.stop()
             return Ok(())
         listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
-        mut acceptor = Acceptor(factory=0, socket=listener, config=config(), tls=Nothing, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=self.counters)
+        mut acceptor = Acceptor(factory=0, socket=listener, config=config(), tls=Nothing, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=self.counters, supervised=False, mailbox=16)
         acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].Completed), context)?
         acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].CompletedBy(context.address())), context)?
         acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].Rejected), context)?
