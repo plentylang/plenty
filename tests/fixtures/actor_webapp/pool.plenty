@@ -1,0 +1,280 @@
+# A Host whose own pages, and a service whose answers to channels, come from
+# jobs on one pool. The files service keeps the calls it has yet to answer.
+# Tests put their settings in place of SETTINGS.
+import std.actor.http.server
+import std.actor.webapp
+import std.actor.webapp.token
+import std.bytes
+import std.fs
+import std.net
+import std.path
+import std.sync
+import std.time
+from std.actor import Context, Mail, heap_bytes_used, heaps_live
+from std.actor.blocking import BlockingError, BlockingSubmitError, CloseMode, Job, NativeContext, NativeLimits, PoolKey, open_native_pool
+from std.actor.http.server import Notice, Response, ServerError
+from std.actor.webapp import Bus, BusEvent, Caller, Event, Join, Socket, SocketError, Traffic
+from std.actor.webapp.wire import Payload
+from std.bytes import Bytes, BytesError
+from std.http import HttpError
+from std.json import Json
+from std.sync import CancellationToken
+from std.thread import spawn
+from std.time import Deadline
+
+const workers: i64 = 0
+const pooled: bool = True
+const secret: bytes = b"0123456789abcdef0123456789abcdef"
+
+enum Fault:
+    Failed
+
+def load(input: Bytes, _native: &NativeContext) -> Result[Bytes, Fault]:
+    name = input.to_text().map_error(def(_cause: BytesError) -> Fault: Fault.Failed)?
+    found = read_text(&name).map_error(def(_cause: IoError) -> Fault: Fault.Failed)?
+    std.bytes.from_text(&found).map_error(def(_cause: AllocError) -> Fault: Fault.Failed)
+
+# Ends when it is cancelled, or at its deadline.
+def hang(input: Bytes, native: &NativeContext) -> Result[Bytes, Fault]:
+    never = CancellationToken().unwrap()
+    drop(std.sync.cancelled_before(&never, &native.deadline, &native.cancel))
+    Ok(input)
+
+# Makes the directory BEGUN, ignores its cancellation and answers once the file
+# RELEASE exists.
+def outlive(input: Bytes, _native: &NativeContext) -> Result[Bytes, Fault]:
+    std.fs.create_dirs(&std.path.from_text("BEGUN").unwrap()).unwrap()
+    while std.fs.metadata(&std.path.from_text("RELEASE").unwrap()).is_err():
+        std.time.sleep(&std.time.milliseconds(2u32))
+    Ok(input)
+
+def budgeted(input: Bytes, _deadline: &Deadline, _cancel: &CancellationToken) -> Result[Bytes, Fault]:
+    Ok(input)
+
+pub enum Ask:
+    # Read this file, for the client message with this ref.
+    Read(list[u8], list[u8])
+    Found(list[u8], Option[list[u8]])
+    # Start this many jobs that hang, with a deadline of a minute, and keep
+    # them; or with a short one, and drop them.
+    Hang(i64)
+    Lose(i64)
+    Outlive
+    Abandon
+    # A job of the kind that the pool does not run.
+    Wrong
+    # How many results came for no known job.
+    Strays
+    Fail
+    Text(list[u8])
+
+type Failed = SocketError | AllocError | BytesError | BlockingError | OverflowError[i64]
+
+class Call:
+    job: Job[Fault]
+    channel: Caller
+    ref: list[u8]
+
+def after(milliseconds: u32) -> Deadline:
+    std.time.deadline_after(&std.time.monotonic_now(), &std.time.milliseconds(milliseconds)).unwrap()
+
+def name_of(cause: &BlockingSubmitError) -> str:
+    match cause.reason:
+        case BlockingError.Capacity:
+            "full"
+        case BlockingError.InvalidJob:
+            "invalid"
+        case _:
+            "other"
+
+pub class Files:
+    calls: list[Call]
+    kept: list[Job[Fault]]
+    strays: i64
+
+    def say(self, text: &str, bus: &mut Bus[Ask]) -> Result[(), Failed]:
+        if Some(channel) = bus.sender():
+            bus.send(channel, Ask.Text(list(text.as_bytes())?))?
+        Ok(())
+
+    # Answers with how many jobs started, and why the next did not.
+    def many(self: &mut Files, wanted: i64, limit: u32, keep: bool, bus: &mut Bus[Ask]) -> Result[(), Failed]:
+        mut started = 0
+        for _ in range(wanted):
+            match bus.submit_native_blocking(hang, std.bytes.empty()?, &after(limit)):
+                case Ok(job):
+                    started += 1
+                    if keep:
+                        self.kept.append(job)?
+                case Err(cause):
+                    return self.say(&f"{started} {name_of(&cause)}"?, bus)
+        self.say(&f"{started} all"?, bus)
+
+    pub def started(self: &mut Files, bus: &mut Bus[Ask]) -> Result[(), Failed]:
+        Ok(())
+
+    pub def receive(self: &mut Files, event: BusEvent[Ask], bus: &mut Bus[Ask]) -> Result[(), Failed]:
+        match event:
+            case BusEvent.Message(Ask.Read(name, ref)):
+                if Some(channel) = bus.sender():
+                    match bus.submit_native_blocking(load, std.bytes.from_bytes(&name[:])?, &after(60000u32)):
+                        case Ok(job):
+                            self.calls.append(Call(job, channel, ref))?
+                        case Err(_):
+                            bus.send(channel, Ask.Found(ref, Nothing))?
+            case BusEvent.Blocking(id):
+                for at in range(len(self.calls)):
+                    if self.calls[at].job.id() == id:
+                        mut call = self.calls.pop(at).unwrap()
+                        found = match bus.take_blocking(&mut call.job):
+                            case Ok(Some(Ok(data))):
+                                Some(list(&data[:])?)
+                            case _:
+                                Nothing
+                        bus.send(call.channel, Ask.Found(call.ref, found))?
+                        return Ok(())
+                self.strays += 1
+            case BusEvent.Message(Ask.Hang(n)):
+                self.many(n, 60000u32, True, bus)?
+            case BusEvent.Message(Ask.Lose(n)):
+                self.many(n, 300u32, False, bus)?
+            case BusEvent.Message(Ask.Outlive):
+                self.kept.append(bus.submit_native_blocking(outlive, std.bytes.empty()?, &after(60000u32)).unwrap())?
+                self.say("started", bus)?
+            case BusEvent.Message(Ask.Abandon):
+                for job in &mut self.kept:
+                    bus.abandon_blocking(job)?
+                self.kept.clear()
+                self.say("abandoned", bus)?
+            case BusEvent.Message(Ask.Wrong):
+                match bus.submit_blocking(budgeted, std.bytes.empty()?, &after(60000u32)):
+                    case Ok(_):
+                        self.say("accepted", bus)?
+                    case Err(cause):
+                        self.say(&name_of(&cause), bus)?
+            case BusEvent.Message(Ask.Strays):
+                self.say(&f"{self.strays}"?, bus)?
+            case BusEvent.Message(Ask.Fail):
+                return Err(SocketError.Full)
+            case _:
+                pass
+        Ok(())
+
+# Asks the files service; "read" is answered when the file has been read.
+pub class Reader:
+    waits: i64
+
+    pub def join(self: &mut Reader, _payload: &Payload, _socket: &mut Socket[Ask]) -> Result[Join, Failed]:
+        Ok(Join.Accept)
+
+    pub def receive(self: &mut Reader, event: Event[Ask], socket: &mut Socket[Ask]) -> Result[(), Failed]:
+        match event:
+            case Event.Incoming("read", Payload.Json(Json.Text(name))):
+                if Some(ref) = socket.take_request():
+                    socket.send("files", Ask.Read(list(name.as_bytes())?, list(&ref[:])?))?
+            case Event.Message(Ask.Found(ref, found)):
+                socket.set_request(std.bytes.from_bytes(&ref[:])?)
+                match found:
+                    case Some(data):
+                        socket.reply(&Json.Text(std.bytes.from_bytes(&data[:])?.to_text()?))?
+                    case Nothing:
+                        socket.reply_error("not found")?
+            case Event.Message(Ask.Text(text)):
+                socket.push("said", &Json.Text(std.bytes.from_bytes(&text[:])?.to_text()?))?
+            case Event.Incoming("hang", Payload.Json(Json.Int(n))):
+                socket.send("files", Ask.Hang(n))?
+            case Event.Incoming("lose", Payload.Json(Json.Int(n))):
+                socket.send("files", Ask.Lose(n))?
+            case Event.Incoming("outlive", _):
+                socket.send("files", Ask.Outlive)?
+            case Event.Incoming("abandon", _):
+                socket.send("files", Ask.Abandon)?
+            case Event.Incoming("wrong", _):
+                socket.send("files", Ask.Wrong)?
+            case Event.Incoming("strays", _):
+                socket.send("files", Ask.Strays)?
+            case Event.Incoming("fail", _):
+                socket.send("files", Ask.Fail)?
+            case Event.Incoming("trap", _):
+                drop([0]?[self.waits + 1])
+            case _:
+                pass
+        Ok(())
+
+type FrontError = ServerError | HttpError | AllocError
+
+# Answers GET /file with the file PAGE.
+pub class Front:
+    pool: Option[PoolKey]
+    job: Option[Job[Fault]]
+
+    pub def attached(self: &mut Front, pool: PoolKey) -> ():
+        self.pool = Some(pool)
+
+    pub def receive(self: &mut Front, event: std.actor.http.server.Event[Traffic[Ask]], response: &mut Response, context: &mut Context[Notice[Traffic[Ask]], ServerError]) -> Result[(), FrontError]:
+        match event:
+            case std.actor.http.server.Event.End:
+                match self.pool:
+                    case Some(pool):
+                        match context.submit_native_blocking(pool, load, std.bytes.from_text("PAGE")?, &after(60000u32)):
+                            case Ok(job):
+                                self.job = Some(job)
+                            case Err(_):
+                                response.send_text(503, "full")?
+                    case Nothing:
+                        response.send_text(200, "no pool")?
+            case std.actor.http.server.Event.Actor(Mail.Blocking(id)):
+                if Some(job) = &mut self.job:
+                    if job.id() == id:
+                        match context.take_blocking(job):
+                            case Ok(Some(Ok(data))):
+                                response.send(200, "text/plain", &data[:])?
+                            case _:
+                                response.send_text(500, "no result")?
+                        self.job = Nothing
+            case _:
+                pass
+        Ok(())
+
+    pub def disconnects(self: &mut Front) -> Option[list[Bytes]]:
+        Nothing
+
+    pub def settled(self: &mut Front, _accepted: bool, _response: &mut Response) -> Result[(), FrontError]:
+        Ok(())
+
+    pub def channel(self: &mut Front, _topic: str) -> Result[Option[Reader], AllocError]:
+        Ok(Some(Reader(0)))
+
+    pub def service(self, _name: str) -> Result[Files, AllocError]:
+        Ok(Files(list[Call]()?, list[Job[Fault]]()?, 0))
+
+    pub def duplicate(self) -> Result[Front, AllocError]:
+        Ok(Front(Nothing, Nothing))
+
+def cancel_from_stdin(stop: CancellationToken) -> ():
+    mut byte = std.bytes.with_capacity(1).unwrap()
+    byte.resize(1, 0u8).unwrap()
+    drop(byte.read_stdin(0, 1))
+    stop.cancel()
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    mut settings = std.actor.webapp.config(std.actor.webapp.token.keys(secret).unwrap(), "socket").unwrap()
+    settings.allow_anonymous("").unwrap()
+    settings.add_service("files").unwrap()
+    settings.service_jobs = 3
+    # SETTINGS
+    stop = CancellationToken().unwrap()
+    with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
+        pool = open_native_pool(&NativeLimits(1, 8, 4096, 65536)).unwrap()
+        offered = Some(&pool) if pooled else Nothing
+        if workers == 0:
+            drop(std.actor.webapp.serve_host(listener, Nothing, Front(Nothing, Nothing), settings, &stop, offered).unwrap())
+        else:
+            drop(std.actor.webapp.serve_host_parallel(listener, Nothing, Front(Nothing, Nothing), settings, &stop, workers, offered).unwrap())
+        pool.close(CloseMode.Drain).unwrap()
+        never = CancellationToken().unwrap()
+        print("idle", pool.wait(&after(5000u32), &never).is_ok()).unwrap()
+        print("heaps", heaps_live()).unwrap()
+        print("heap_bytes", heap_bytes_used()).unwrap()

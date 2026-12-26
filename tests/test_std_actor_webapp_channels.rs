@@ -14,6 +14,8 @@ const ORIGIN: &str = "Origin: http://127.0.0.1\r\n";
 const SOCKET: &str = "/socket/websocket?vsn=2.0.0";
 const TEXT: u8 = 1;
 const CLOSE: u8 = 8;
+const PING: u8 = 9;
+const PONG: u8 = 10;
 /// Every topic is open to everyone.
 const OPEN: &str = "settings.allow_anonymous(\"\").unwrap()";
 
@@ -64,8 +66,14 @@ fn say(client: &mut Client, frame: &str) {
         .unwrap();
 }
 
+/// The next message. Answers pings, as a browser does: the server sends them
+/// to a client that has been silent.
 fn hear(client: &mut Client) -> String {
     let (last, opcode, is_masked, payload) = read_frame(client);
+    if opcode == PING {
+        client.get_mut().write_all(&masked(PONG, &payload)).unwrap();
+        return hear(client);
+    }
     let text = String::from_utf8_lossy(&payload).into_owned();
     assert!(last && !is_masked && opcode == TEXT, "{opcode}: {text}");
     text
@@ -2233,7 +2241,7 @@ fn the_largest_limits_work_and_impossible_ones_are_refused() {
     settings.idle = std.time.seconds(u32(idle))
     stop = CancellationToken().unwrap()
     stop.cancel()
-    match std.actor.webapp.serve(listener, Nothing, Chat(std.actor.webapp.token.keys(secret).unwrap()), settings, &stop, Nothing):
+    match std.actor.webapp.serve(listener, Nothing, Chat(std.actor.webapp.token.keys(secret).unwrap()), settings, &stop):
         case Ok(_):
             print("ok").unwrap()
         case Err(ServerError.InvalidConfig):
@@ -2462,11 +2470,13 @@ fn a_client_that_is_always_too_slow_does_not_start_again_quickly() {
     let mut healthy = connect(&server);
     join(&mut healthy, "1", "room:a");
     let joins = std::sync::atomic::AtomicUsize::new(1);
+    let sent = std::sync::atomic::AtomicUsize::new(0);
     const ENOUGH: usize = 4;
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             // Bytes that it read since it joined.
             let (mut read, mut least) = (0, usize::MAX);
+            let mut frames = 0;
             while joins.load(std::sync::atomic::Ordering::Relaxed) < ENOUGH {
                 let frame = hear(&mut slow);
                 if frame.contains("phx_error") {
@@ -2476,7 +2486,13 @@ fn a_client_that_is_always_too_slow_does_not_start_again_quickly() {
                     join(&mut slow, &next.to_string(), "room:a");
                 }
                 read += frame.len();
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                frames += 1;
+                // At a third of the speed at which they are sent.
+                while sent.load(std::sync::atomic::Ordering::Relaxed) < 3 * frames
+                    && joins.load(std::sync::atomic::Ordering::Relaxed) < ENOUGH
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
             }
             least
         });
@@ -2485,13 +2501,14 @@ fn a_client_that_is_always_too_slow_does_not_start_again_quickly() {
         let mut longest = std::time::Duration::ZERO;
         while joins.load(std::sync::atomic::Ordering::Relaxed) < ENOUGH {
             assert!(start.elapsed() < 2 * HALF_MINUTE, "it is not slow");
-            let sent = std::time::Instant::now();
+            let asked = std::time::Instant::now();
             say(
                 &mut healthy,
                 &format!(r#"["1","2","room:a","shout","{text}"]"#),
             );
             assert!(hear(&mut healthy).contains("shout"));
-            longest = longest.max(sent.elapsed());
+            longest = longest.max(asked.elapsed());
+            sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let least = reader.join().unwrap();
         // Half of what may wait in the server.
@@ -2555,5 +2572,236 @@ fn a_presence_watcher_that_falls_behind_catches_up() {
 fn everybody_agrees_on_who_is_present_while_a_shard_is_overloaded() {
     crowded(|server| {
         mingle(server, "room:tolerant", 10, Trouble::None);
+    });
+}
+
+const POOL: &str = include_str!("fixtures/actor_webapp/pool.plenty");
+
+/// A server whose service and pages use one pool with one worker, with a
+/// directory for its files. Three jobs at most for the service.
+struct Pooled {
+    server: Server,
+    dir: tempfile::TempDir,
+}
+
+impl Pooled {
+    fn start(workers: usize, changes: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("page"), "from a file").unwrap();
+        let name = |file: &str| dir.path().join(file).to_str().unwrap().to_owned();
+        let mut source = POOL
+            .replace(
+                "const workers: i64 = 0",
+                &format!("const workers: i64 = {workers}"),
+            )
+            .replace("\"RELEASE\"", &format!("\"{}\"", name("release")))
+            .replace("\"BEGUN\"", &format!("\"{}\"", name("begun")))
+            .replace("\"PAGE\"", &format!("\"{}\"", name("page")));
+        for (old, new) in changes {
+            assert!(source.contains(old), "{old}");
+            source = source.replace(old, new);
+        }
+        let server = Server::start_program(&source);
+        Self { server, dir }
+    }
+
+    /// Has the service start a job that ignores its cancellation.
+    fn outlive(&self, client: &mut Client) {
+        assert_eq!(told(client, "outlive", 0), "started");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.dir.path().join("begun").exists() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Lets the job that ignores its cancellation end.
+    fn release(&self) {
+        std::fs::write(self.dir.path().join("release"), "").unwrap();
+    }
+
+    fn read(&self, client: &mut Client, id: u32, file: &str) {
+        let name = self.dir.path().join(file);
+        let name = name.to_str().unwrap();
+        say(client, &format!(r#"["1","{id}","room:a","read","{name}"]"#));
+    }
+
+    /// Every job has ended and nothing is left of the server.
+    fn finish(self) {
+        let summary = self.server.finish();
+        assert!(summary.contains("idle True"), "{summary}");
+    }
+}
+
+/// What the files service says to `event`.
+fn told(client: &mut Client, event: &str, n: i64) -> String {
+    say(client, &format!(r#"["1","9","room:a","{event}",{n}]"#));
+    let frame = hear(client);
+    let text = frame.strip_prefix(r#"["1",null,"room:a","said",""#);
+    let text = text.unwrap_or_else(|| panic!("{frame}"));
+    text.strip_suffix(r#""]"#).unwrap().to_owned()
+}
+
+/// Tries until the service can start `n` jobs at once.
+fn hang_in_time(client: &mut Client, n: i64) {
+    let expected = format!("{n} all");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let text = told(client, "hang", n);
+        if text == expected {
+            return;
+        }
+        assert_eq!(told(client, "abandon", 0), "abandoned");
+        assert!(std::time::Instant::now() < deadline, "{text}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_service_and_a_page_answer_with_what_a_job_read() {
+    for workers in [0, 3] {
+        let pooled = Pooled::start(workers, &[]);
+        let mut first = connect(&pooled.server);
+        let mut second = connect(&pooled.server);
+        enter(&mut first, "room:a");
+        enter(&mut second, "room:a");
+        for id in 2..30 {
+            pooled.read(&mut first, id, "page");
+            pooled.read(&mut second, id, "missing");
+            let id = id.to_string();
+            assert_eq!(hear(&mut first), ok("1", &id, "room:a", "\"from a file\""));
+            let refused = error("\"1\"", &id, "room:a", "not found");
+            assert_eq!(hear(&mut second), refused);
+            assert_eq!(page(&pooled.server, "/file"), "from a file");
+        }
+        assert_eq!(told(&mut first, "strays", 0), "0");
+        drop((first, second));
+        pooled.finish();
+    }
+}
+
+#[test]
+fn a_service_has_a_limited_number_of_jobs() {
+    let pooled = Pooled::start(0, &[]);
+    let mut client = connect(&pooled.server);
+    enter(&mut client, "room:a");
+    assert_eq!(told(&mut client, "hang", 5), "3 full");
+    // The service goes on while they run.
+    assert_eq!(told(&mut client, "strays", 0), "0");
+    assert_eq!(told(&mut client, "hang", 1), "0 full");
+    assert_eq!(told(&mut client, "abandon", 0), "abandoned");
+    assert_eq!(told(&mut client, "hang", 5), "3 full");
+    assert_eq!(told(&mut client, "abandon", 0), "abandoned");
+    // Jobs whose handle is gone count until their deadline.
+    assert_eq!(told(&mut client, "lose", 5), "3 full");
+    hang_in_time(&mut client, 3);
+    // None of these has given a result.
+    assert_eq!(told(&mut client, "strays", 0), "0");
+    drop(client);
+    pooled.finish();
+}
+
+#[test]
+fn a_full_pool_refuses_a_job() {
+    let pooled = Pooled::start(0, &[("NativeLimits(1, 8,", "NativeLimits(1, 2,")]);
+    let mut client = connect(&pooled.server);
+    enter(&mut client, "room:a");
+    assert_eq!(told(&mut client, "hang", 5), "2 full");
+    assert_eq!(told(&mut client, "abandon", 0), "abandoned");
+    hang_in_time(&mut client, 2);
+    drop(client);
+    pooled.finish();
+}
+
+#[test]
+fn a_job_needs_a_pool_of_its_kind() {
+    let pooled = Pooled::start(0, &[]);
+    let mut client = connect(&pooled.server);
+    enter(&mut client, "room:a");
+    // More than the limit: a refused job takes no place.
+    for _ in 0..5 {
+        assert_eq!(told(&mut client, "wrong", 0), "invalid");
+    }
+    assert_eq!(told(&mut client, "hang", 3), "3 all");
+    drop(client);
+    pooled.finish();
+
+    let without = Pooled::start(0, &[("pooled: bool = True", "pooled: bool = False")]);
+    let mut client = connect(&without.server);
+    enter(&mut client, "room:a");
+    assert_eq!(told(&mut client, "hang", 1), "0 invalid");
+    assert_eq!(told(&mut client, "wrong", 0), "invalid");
+    without.read(&mut client, 2, "page");
+    let refused = error("\"1\"", "2", "room:a", "not found");
+    assert_eq!(hear(&mut client), refused);
+    assert_eq!(page(&without.server, "/file"), "no pool");
+    drop(client);
+    without.finish();
+}
+
+#[test]
+fn a_restarted_service_hears_of_no_earlier_job() {
+    for workers in [0, 2] {
+        let pooled = Pooled::start(workers, &[]);
+        let mut client = connect(&pooled.server);
+        enter(&mut client, "room:a");
+        pooled.outlive(&mut client);
+        assert_eq!(told(&mut client, "hang", 5), "2 full");
+        say(&mut client, r#"["1","2","room:a","fail",0]"#);
+        // The application's only worker is busy; the operator still hears.
+        let lines = warned(&pooled.server, 8, |lines| !lines.is_empty());
+        assert!(lines[0].contains("files"), "{lines:?}");
+        // The new service has all its places, and the old jobs run no longer
+        // once the first gives up the worker.
+        assert_eq!(told(&mut client, "hang", 5), "3 full");
+        assert_eq!(told(&mut client, "abandon", 0), "abandoned");
+        pooled.release();
+        pooled.read(&mut client, 3, "page");
+        let found = ok("1", "3", "room:a", "\"from a file\"");
+        assert_eq!(hear(&mut client), found);
+        assert_eq!(told(&mut client, "strays", 0), "0");
+        drop(client);
+        pooled.finish();
+    }
+}
+
+#[test]
+fn a_client_that_leaves_gets_no_answer_from_its_job() {
+    let pooled = Pooled::start(0, &[]);
+    let mut client = connect(&pooled.server);
+    let mut other = connect(&pooled.server);
+    enter(&mut client, "room:a");
+    enter(&mut other, "room:a");
+    pooled.outlive(&mut other);
+    pooled.read(&mut client, 2, "page");
+    // The service has the request once it answers this.
+    assert_eq!(told(&mut client, "strays", 0), "0");
+    say(&mut client, r#"["1","3","room:a","phx_leave",{}]"#);
+    assert_eq!(hear(&mut client), ok("1", "3", "room:a", "{}"));
+    assert_eq!(hear(&mut client), r#"["1","1","room:a","phx_close",{}]"#);
+    enter(&mut client, "room:a");
+    pooled.release();
+    pooled.read(&mut other, 4, "page");
+    let found = ok("1", "4", "room:a", "\"from a file\"");
+    assert_eq!(hear(&mut other), found);
+    beat(&mut client, "5");
+    drop((client, other));
+    pooled.finish();
+}
+
+#[test]
+fn stopping_waits_for_a_job_that_ignores_its_cancellation() {
+    let pooled = Pooled::start(0, &[]);
+    let mut client = connect(&pooled.server);
+    enter(&mut client, "room:a");
+    pooled.outlive(&mut client);
+    drop(client);
+    std::thread::scope(|scope| {
+        let dir = pooled.dir.path().to_owned();
+        let stopped = scope.spawn(move || pooled.finish());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!stopped.is_finished());
+        std::fs::write(dir.join("release"), "").unwrap();
+        stopped.join().unwrap();
     });
 }

@@ -271,11 +271,11 @@ def main() -> ():
     stop = CancellationToken().unwrap()
     with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
         if workers == 0:
-            report = std.actor.webapp.serve(listener, Nothing, Chat(keys), settings, &stop, Nothing).unwrap()
+            report = std.actor.webapp.serve(listener, Nothing, Chat(keys), settings, &stop).unwrap()
             print("requests", report.requests).unwrap()
             print("trapped", report.actors.trapped).unwrap()
         else:
-            report = std.actor.webapp.serve_parallel(listener, Nothing, Chat(keys), settings, &stop, workers, Nothing).unwrap()
+            report = std.actor.webapp.serve_parallel(listener, Nothing, Chat(keys), settings, &stop, workers).unwrap()
             print("requests", report.requests).unwrap()
             print("drained", report.drained).unwrap()
         print("heaps", heaps_live()).unwrap()

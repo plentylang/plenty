@@ -103,4 +103,4 @@ def main() -> ():
     print(listener.local_address().unwrap().port).unwrap()
     stop = CancellationToken().unwrap()
     with spawn(std.signal.cancel_on, signals, stop.share()).unwrap(), stop.cancel_on_exit():
-        std.actor.webapp.serve(listener, Nothing, Site(pages, shell, assets, sessions), settings, &stop, Nothing).unwrap()
+        std.actor.webapp.serve(listener, Nothing, Site(pages, shell, assets, sessions), settings, &stop).unwrap()

@@ -9,7 +9,7 @@ const {Program, withDocumentedPolicy} = require("./program.js")
 const SECRET = "the browser tests' own secret, 32 bytes or more"
 // The same program on several workers, so that visitors land on different ones.
 function onFourThreads(source){
-  const changed = source.replace(/webapp\.serve\((.*), Nothing\)\?/, "webapp.serve_parallel($1, 4, Nothing)?")
+  const changed = source.replace(/webapp\.serve\((.*)\)\?/, "webapp.serve_parallel($1, 4)?")
   assert.notEqual(changed, source)
   return changed
 }

@@ -106,7 +106,7 @@ def main() -> Result[(), SpawnError[()] | ChatError]:
     port = listener.local_address()?.port
     stop = CancellationToken()?
     with spawn(visit, port, stop.share()).drop_job()? as task:
-        drop(std.actor.webapp.serve(listener, Nothing, Chat(), settings, &stop, Nothing)?)
+        drop(std.actor.webapp.serve(listener, Nothing, Chat(), settings, &stop)?)
         task.join()?
     Ok(())
 ```

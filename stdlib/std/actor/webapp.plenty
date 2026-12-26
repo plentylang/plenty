@@ -23,7 +23,7 @@ import std.math
 import std.time
 import std.url
 from std.actor import Address, Context, Mail, Timer, Undelivered, max_heap_limit
-from std.actor.blocking import BlockingError, NativeLimits, Pool
+from std.actor.blocking import BlockingError, BlockingSubmitError, Job, JobId, NativeContext, NativeLimits, Pool, PoolKey
 from std.actor.http.server import Kind, Message, Notice, ParallelReport, Report, Response, ServerError, Services
 from std.actor.pubsub import Client, Packet, PubSubError, PublishError, Shard, Subscription
 from std.actor.webapp.operator import Line, Operator, Reporter, reporter
@@ -40,7 +40,7 @@ from std.http import RequestHead, RequestTarget
 from std.json import Json, JsonError, Member
 from std.net import TcpListener
 from std.sync import CancellationToken
-from std.time import Duration, Instant, Timestamp, milliseconds, seconds
+from std.time import Deadline, Duration, Instant, Timestamp, milliseconds, seconds
 from std.tls import ServerConfig
 
 pub enum SocketError:
@@ -908,6 +908,10 @@ def settle[P, W](desk: &mut Desk[P], client: &mut Client[Post[P], W], services: 
 # What the server runs for one connection. `serve` builds one from an
 # Application; `serve_host` takes any other, for uploads and streams.
 pub protocol Host[P, C, S, HE, CE, SE]:
+    # Called before the first event if the server was given a pool: its key,
+    # for Context.submit_blocking.
+    def attached(self: &mut Host[P, C, S, HE, CE, SE], pool: PoolKey) -> ():
+        pass
     # The server's events, except those of a channel socket.
     def receive(self: &mut Host[P, C, S, HE, CE, SE], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), HE]:
         pass
@@ -969,6 +973,8 @@ pub enum BusEvent[P]:
     # for a second there was no room for it. One too large for the channel's
     # connection, whose heap is Config.server.heap_limit, never has room.
     Unsent(Option[Caller])
+    # The job with this id has a result for Bus.take_blocking.
+    Blocking(JobId)
     # Every connection has ended. The last event.
     Stopping
 
@@ -981,63 +987,156 @@ pub protocol Service[P, E]:
     def receive(self: &mut Service[P, E], event: BusEvent[P], bus: &mut Bus[P]) -> Result[(), E]:
         pass
 
-# A service's side of the application's topics.
+# A job of a service, until its result is taken or its deadline has passed.
+class Submitted:
+    id: JobId
+    deadline: Deadline
+
+# What a service's Bus keeps between callbacks.
+class BusState[P]:
+    desk: Desk[P]
+    bounds: std.actor.webapp.wire.Limits
+    caller: Option[Caller]
+    reporter: Reporter
+    pool: Option[PoolKey]
+    jobs: list[Submitted]
+    # Of the job being submitted.
+    next: Option[Deadline]
+    max_jobs: i64
+
+    def has_job_room(self: &mut BusState[P]) -> bool:
+        if len(self.jobs) >= self.max_jobs:
+            now = std.time.monotonic_now()
+            mut at = len(self.jobs)
+            while at > 0:
+                at = unchecked:
+                    at - 1
+                if self.jobs[at].deadline.remaining(&now).is_zero():
+                    drop(self.jobs.pop(at))
+        len(self.jobs) < self.max_jobs
+
+    def forget(self: &mut BusState[P], id: JobId) -> ():
+        for at in range(len(self.jobs)):
+            if self.jobs[at].id == id:
+                drop(self.jobs.pop(at))
+                return
+
+# A service's side of the application's topics, for one callback.
 pub class Bus[P]:
-    _desk: Desk[P]
-    _bounds: std.actor.webapp.wire.Limits
-    _caller: Option[Caller]
-    _reporter: Reporter
+    _context: &mut Context[Notice[Traffic[P]], ServerError]
+    _state: BusState[P]
 
     # Socket.report, for a service.
     pub def report(self: &mut Bus[P], what: &strview) -> ():
-        self._reporter.say(what)
+        self._state.reporter.say(what)
 
     pub def subscribe(self: &mut Bus[P], topic: &strview) -> Result[(), SocketError]:
-        self._desk.subscribe(topic.as_bytes(), False)
+        self._state.desk.subscribe(topic.as_bytes(), False)
 
     pub def unsubscribe(self: &mut Bus[P], topic: &strview) -> Result[(), SocketError]:
-        allocated(self._desk.unsubscribe(topic.as_bytes()))
+        allocated(self._state.desk.unsubscribe(topic.as_bytes()))
 
     # Sends a message to every channel and service subscribed to `topic`.
     # `others` leaves out this service. After Full, try again on a timer.
     pub def publish(self: &mut Bus[P], topic: &strview, message: P, others: bool = False) -> Result[(), SocketError]:
-        self._desk.publish(topic.as_bytes(), Post[P].Message(message), others)
+        self._state.desk.publish(topic.as_bytes(), Post[P].Message(message), others)
 
     # Sends an event to every client that joined `topic`.
     pub def broadcast(self: &mut Bus[P], topic: &str, event: &str, payload: &Json) -> Result[(), SocketError]:
         mut bounds = std.json.limits()
-        bounds.max_output = self._bounds.max_message
+        bounds.max_output = self._state.bounds.max_message
         data = std.json.encode(payload, &bounds).map_error(json_failed)?
         self.broadcast_encoded(topic, event, &data)
 
     # `broadcast` of bytes that the caller guarantees are one JSON value.
     pub def broadcast_encoded(self: &mut Bus[P], topic: &str, event: &str, payload: &[u8]) -> Result[(), SocketError]:
-        made = framed(std.actor.webapp.wire.broadcast_encoded(topic, event, payload, &self._bounds))?
-        self._desk.publish(topic.as_bytes(), allocated(posted[P](made))?, False)
+        made = framed(std.actor.webapp.wire.broadcast_encoded(topic, event, payload, &self._state.bounds))?
+        self._state.desk.publish(topic.as_bytes(), allocated(posted[P](made))?, False)
 
     # Socket.disconnect, for a service; BusEvent.Unsent(Nothing) follows if it
     # is dropped.
     pub def disconnect(self: &mut Bus[P], identity: &[u8]) -> Result[(), SocketError]:
-        self._desk.disconnect(identity)
+        self._state.desk.disconnect(identity)
 
     # The channel whose Socket.send is being handled. It can be kept.
     pub def sender(self) -> Option[Caller]:
-        self._caller
+        self._state.caller
 
     # Answers one channel, which receives Event.Message. An answer to a
     # channel that has ended is dropped. A slow client's oldest answer makes
     # way for a new one, with BusEvent.Unsent.
     pub def send(self: &mut Bus[P], to: Caller, message: P) -> Result[(), SocketError]:
-        self._desk.add(Task[P].Answer(to, message))
+        self._state.desk.add(Task[P].Answer(to, message))
 
     # BusEvent.Timer(tag) follows once. It never returns Full.
     pub def after(self: &mut Bus[P], delay: &Duration, tag: i64) -> Result[(), SocketError]:
-        if self._desk.running >= self._desk.max_timers:
+        if self._state.desk.running >= self._state.desk.max_timers:
             return Err(SocketError.TooManyTimers)
-        allocated(self._desk.timers.append((allocated(copy(delay))?, tag)))?
+        allocated(self._state.desk.timers.append((allocated(copy(delay))?, tag)))?
         # Below max_timers.
         unchecked:
-            self._desk.running += 1
+            self._state.desk.running += 1
+        Ok(())
+
+    # Runs `worker` on the pool that the server was given, away from the
+    # actors, with Context.submit_blocking of std.actor. BusEvent.Blocking
+    # follows. BlockingError.Capacity means that this service has
+    # Config.service_jobs, or that the pool is full; InvalidJob that the server
+    # has no pool, or one for native jobs.
+    pub def submit_blocking[T](self: &mut Bus[P], worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, T]], input: Bytes, deadline: &Deadline) -> Result[Job[T], BlockingSubmitError]:
+        pool = match self.job_pool(deadline):
+            case Ok(key):
+                key
+            case Err(reason):
+                return Err(BlockingSubmitError(reason, input))
+        context = &mut self._context
+        job = context.submit_blocking[T](pool, worker, input, deadline)?
+        self.count(job.id())
+        Ok(job)
+
+    # `submit_blocking` for a pool of open_native_pool, whose jobs may open
+    # files and databases.
+    pub def submit_native_blocking[T](self: &mut Bus[P], worker: Callable[[Bytes, &NativeContext], Result[Bytes, T]], input: Bytes, deadline: &Deadline) -> Result[Job[T], BlockingSubmitError]:
+        pool = match self.job_pool(deadline):
+            case Ok(key):
+                key
+            case Err(reason):
+                return Err(BlockingSubmitError(reason, input))
+        context = &mut self._context
+        job = context.submit_native_blocking[T](pool, worker, input, deadline)?
+        self.count(job.id())
+        Ok(job)
+
+    # The pool, if this service may have one more job.
+    def job_pool(self: &mut Bus[P], deadline: &Deadline) -> Result[PoolKey, BlockingError]:
+        pool = self._state.pool.ok_or(BlockingError.InvalidJob)?
+        if not self._state.has_job_room():
+            return Err(BlockingError.Capacity)
+        # Nothing may fail once the pool has the job.
+        self._state.next = Some(copy(deadline).map_error(BlockingError.Allocation)?)
+        self._state.jobs.reserve(1).map_error(BlockingError.Allocation)?
+        Ok(pool)
+
+    def count(self: &mut Bus[P], id: JobId) -> ():
+        if Some(deadline) = replace(self._state.next, Nothing):
+            # job_pool reserved it.
+            self._state.jobs.append(Submitted(id, deadline)).unwrap()
+
+    # The result, once BusEvent.Blocking has given the job's id; Nothing before.
+    pub def take_blocking[T](self: &mut Bus[P], job: &mut Job[T]) -> Result[Option[Result[Bytes, T]], BlockingError]:
+        context = &mut self._context
+        taken = context.take_blocking(job)
+        if Ok(Nothing) = &taken:
+            return Ok(Nothing)
+        self._state.forget(job.id())
+        taken
+
+    # Cancels the job and discards its result. Dropping the Job does the same,
+    # but it then counts for Config.service_jobs until its deadline.
+    pub def abandon_blocking[T](self: &mut Bus[P], job: &mut Job[T]) -> Result[(), BlockingError]:
+        context = &mut self._context
+        context.abandon_blocking(job)?
+        self._state.forget(job.id())
         Ok(())
 
 # The service type of a Host that has none.
@@ -1090,6 +1189,8 @@ pub class Config:
     pub max_tracks: i64
     # Bus.after timers that each service can have running.
     pub service_timers: i64
+    # Bus.submit_blocking jobs that each service can have.
+    pub service_jobs: i64
     # Heap that the channels of one connection can need at once, for an
     # application that knows it: `serve` then refuses a server.heap_limit
     # with less room than this besides the connection's own needs. 0 checks
@@ -1140,7 +1241,7 @@ pub class Config:
                 Some(copy(limits)?)
             case Nothing:
                 Nothing
-        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.shard_topics, self.shard_subscriptions, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_values, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, presence, self.max_tracks, self.service_timers, self.channel_heap, self.channel_payload, self.warnings, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
+        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.shard_topics, self.shard_subscriptions, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_values, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, presence, self.max_tracks, self.service_timers, self.service_jobs, self.channel_heap, self.channel_payload, self.warnings, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
 
     def is_valid(self) -> bool:
         # One is for presence, and one for warnings.
@@ -1156,6 +1257,8 @@ pub class Config:
         if self.max_tasks < 1 or self.max_tasks > 1000000 or self.max_events < 1 or self.max_events > 1000000000 or self.server.pending_output < 16384:
             return False
         if self.server.capacity > 200000 or self.service_timers < 0 or self.service_timers > 1000000:
+            return False
+        if self.service_jobs < 0 or self.service_jobs > 65536:
             return False
         # A timer cannot run for centuries, and every socket would fail.
         if self.idle > seconds(86400u32):
@@ -1200,7 +1303,7 @@ pub def config(keys: Keys, purpose: &strview) -> Result[Config, ServerError]:
     # A limit, which only a connection with several large live pages gets
     # near.
     server.heap_limit = 8388608
-    mut result = Config(server, made, Nothing, 65536, 1, 16384, 65536, 100, 128, 64, 65536, 1024, 500, seconds(5u32), seconds(60u32), 256, Some(std.actor.webapp.presence.limits()), 16, 64, 0, 0, True, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
+    mut result = Config(server, made, Nothing, 65536, 1, 16384, 65536, 100, 128, 64, 65536, 1024, 500, seconds(5u32), seconds(60u32), 256, Some(std.actor.webapp.presence.limits()), 16, 64, 16, 0, 0, True, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
     kept(result.set_socket_path("/socket"))?
     Ok(result)
 
@@ -2295,10 +2398,14 @@ def complain(to: &mut Reporter, name: &Bytes, what: &strview) -> ():
         if Ok(line) = f"service {known_as} {what}":
             to.say(line)
 
+# Stands in for the state that a Bus has during a callback.
+def idle[P]() -> Result[BusState[P], AllocError]:
+    Ok(BusState[P](desk[P](list[Bytes]()?, -1, 0, 0, 0)?, std.actor.webapp.wire.limits(), Nothing, reporter(False)?, Nothing, list[Submitted]()?, Nothing, 0))
+
 # An application service, with what connects it to the topics.
 class Worker[P, S, W]:
     service: S
-    bus: Bus[P]
+    bus: BusState[P]
     client: Client[Post[P], W]
     services: list[Address]
     name: Bytes
@@ -2307,42 +2414,48 @@ class Worker[P, S, W]:
     again: Option[Timer]
 
     def started(self: &mut Worker[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        if self.service.started(&mut self.bus).is_err():
+        mut bus = Bus[P](context, replace(self.bus, kept(idle[P]())?))
+        failed = self.service.started(&mut bus).is_err()
+        self.bus = bus._state
+        if failed:
             return self.failed("returned an error from `started`", context)
         self.settle(context)
 
     def failed(self: &mut Worker[P, S, W], how: &strview, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        complain(&mut self.bus._reporter, &self.name, how)
+        complain(&mut self.bus.reporter, &self.name, how)
         # The restart forgets what waits. Disconnects get one more try.
-        for entry in replace(self.bus._desk.tasks, kept(list[Waiting[P]]())?):
+        for entry in replace(self.bus.desk.tasks, kept(list[Waiting[P]]())?):
             if is_disconnect(&entry.task):
-                if attempt(&self.bus._desk, &mut self.client, &self.services, entry.task, context)?.is_some():
-                    self.bus._reporter.warn(disconnect_dropped)
-        for _, was_disconnect in &self.bus._desk.dropped:
+                if attempt(&self.bus.desk, &mut self.client, &self.services, entry.task, context)?.is_some():
+                    self.bus.reporter.warn(disconnect_dropped)
+        for _, was_disconnect in &self.bus.desk.dropped:
             if *was_disconnect:
-                self.bus._reporter.warn(disconnect_dropped)
+                self.bus.reporter.warn(disconnect_dropped)
         Err(ServerError.Handler)
 
     def settle(self: &mut Worker[P, S, W], context: &mut Context[Notice[Traffic[P]], ServerError], again: bool = False) -> Result[(), ServerError]:
-        done = settle(&mut self.bus._desk, &mut self.client, &self.services, again, context)?
+        done = settle(&mut self.bus.desk, &mut self.client, &self.services, again, context)?
         if not done and self.retry.is_none():
-            self.retry = Some(context.after(&milliseconds(self.bus._desk.pause), 0).map_error(ServerError.Timer)?)
+            self.retry = Some(context.after(&milliseconds(self.bus.desk.pause), 0).map_error(ServerError.Timer)?)
         Ok(())
 
     def call(self: &mut Worker[P, S, W], event: BusEvent[P], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        if self.service.receive(event, &mut self.bus).is_err():
+        mut bus = Bus[P](context, replace(self.bus, kept(idle[P]())?))
+        failed = self.service.receive(event, &mut bus).is_err()
+        self.bus = bus._state
+        if failed:
             return self.failed("returned an error and restarts", context)
         self.settle(context)
 
     def receive(self: &mut Worker[P, S, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         self.handle(event, context)?
-        self.bus._caller = Nothing
+        self.bus.caller = Nothing
         # What these calls drop in turn waits for the next event.
-        for who, was_disconnect in replace(self.bus._desk.dropped, kept(list[(Author, bool)]())?):
+        for who, was_disconnect in replace(self.bus.desk.dropped, kept(list[(Author, bool)]())?):
             if was_disconnect:
-                self.bus._reporter.warn(disconnect_dropped)
+                self.bus.reporter.warn(disconnect_dropped)
             else:
-                complain(&mut self.bus._reporter, &self.name, "dropped a message: no room")
+                complain(&mut self.bus.reporter, &self.name, "dropped a message: no room")
             if Author.Service(caller) = who:
                 self.call(BusEvent[P].Unsent(caller), context)?
         Ok(())
@@ -2357,18 +2470,18 @@ class Worker[P, S, W]:
     # Asks again in a second. Failing instead would restart the service, which
     # would ask at once, until the server gave up.
     def refused(self: &mut Worker[P, S, W], ticket: Subscription, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        if Some(at) = self.bus._desk.holder(ticket):
-            if not self.bus._desk.held[at].late:
-                complain(&mut self.bus._reporter, &self.name, "waits for a topic: its shard is full")
-            self.bus._desk.held[at].ticket = Nothing
-            self.bus._desk.held[at].refused = True
-            self.bus._desk.held[at].late = True
+        if Some(at) = self.bus.desk.holder(ticket):
+            if not self.bus.desk.held[at].late:
+                complain(&mut self.bus.reporter, &self.name, "waits for a topic: its shard is full")
+            self.bus.desk.held[at].ticket = Nothing
+            self.bus.desk.held[at].refused = True
+            self.bus.desk.held[at].late = True
             if self.again.is_none():
                 self.again = Some(context.after(&seconds(1u32), 0).map_error(ServerError.Timer)?)
         Ok(())
 
     def handle(self: &mut Worker[P, S, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        self.bus._caller = Nothing
+        self.bus.caller = Nothing
         match event:
             case std.actor.http.server.ServiceEvent.Message(Traffic.Bus(packet)):
                 match known(self.client.receive(packet, context))?:
@@ -2377,9 +2490,9 @@ class Worker[P, S, W]:
                     case Some(std.actor.pubsub.Event.Missed(_, _)):
                         self.call(BusEvent[P].Missed, context)
                     case Some(std.actor.pubsub.Event.Subscribed(ticket)):
-                        if Some(at) = self.bus._desk.holder(ticket):
-                            late = self.bus._desk.held[at].late or self.client.was_delayed(ticket)
-                            self.bus._desk.held[at].late = False
+                        if Some(at) = self.bus.desk.holder(ticket):
+                            late = self.bus.desk.held[at].late or self.client.was_delayed(ticket)
+                            self.bus.desk.held[at].late = False
                             if late:
                                 return self.call(BusEvent[P].Missed, context)
                         Ok(())
@@ -2388,7 +2501,7 @@ class Worker[P, S, W]:
                     case _:
                         Ok(())
             case std.actor.http.server.ServiceEvent.Message(Traffic.Ask(caller, message)):
-                self.bus._caller = Some(caller)
+                self.bus.caller = Some(caller)
                 self.call(BusEvent[P].Message(message), context)
             case std.actor.http.server.ServiceEvent.Actor(Mail.Timer(timer)):
                 if known(self.client.timer(timer, context))?:
@@ -2398,13 +2511,15 @@ class Worker[P, S, W]:
                     return self.settle(context, True)
                 if self.is_due(&self.again, timer):
                     self.again = Nothing
-                    for entry in &mut self.bus._desk.held:
+                    for entry in &mut self.bus.desk.held:
                         entry.refused = False
                     return self.settle(context)
                 # Bus.after counted it.
                 unchecked:
-                    self.bus._desk.running -= 1
+                    self.bus.desk.running -= 1
                 self.call(BusEvent[P].Timer(timer.tag()), context)
+            case std.actor.http.server.ServiceEvent.Actor(Mail.Blocking(id)):
+                self.call(BusEvent[P].Blocking(id), context)
             case std.actor.http.server.ServiceEvent.Stopping:
                 self.call(BusEvent[P].Stopping, context)
             case _:
@@ -2525,7 +2640,7 @@ pub class Station[P, S, W]:
     def speak(self: &mut Station[P, S, W], ends: bool, context: &mut Context[Notice[Traffic[P]], ServerError]) -> ():
         source = match &mut self._duty:
             case Duty.Work(worker):
-                &mut worker.bus._reporter
+                &mut worker.bus.reporter
             case _:
                 &mut self._reporter
         if ends:
@@ -2574,7 +2689,7 @@ pub class Platform[H, C, P, S, W]:
         work = kept(desk[P](kept(copies(&self._config._services))?, -1, self._config.max_subscriptions, self._config.max_tasks, self._config.service_timers))?
         mut bounds = std.actor.webapp.wire.limits()
         bounds.max_message = NonNegative.try_from(largest_frame(&self._config)).map_error(ServerError.Range)?
-        worker = Worker[P, S, W](service, Bus[P](work, bounds, Nothing, kept(reporter(self._config.warnings))?), client, kept(list(&known_actors.addresses[shards:]))?, name, Nothing, Nothing)
+        worker = Worker[P, S, W](service, BusState[P](work, bounds, Nothing, kept(reporter(self._config.warnings))?, known_actors.pool, kept(list[Submitted]())?, Nothing, self._config.service_jobs), client, kept(list(&known_actors.addresses[shards:]))?, name, Nothing, Nothing)
         self.station(Duty[P, S, W].Work(worker), known_actors)
 
     def station(self, duty: Duty[P, S, W], known_actors: &Services) -> Result[Station[P, S, W], ServerError]:
@@ -2602,7 +2717,10 @@ pub class Platform[H, C, P, S, W]:
         self.station(Duty[P, S, W].Keep(Keeper[P, W](record, client, bounds, pause, Nothing, std.time.monotonic_now())), known_actors)
 
     pub def connection(self, known_actors: &Services) -> Result[Connection[H, C, P, W], ServerError]:
-        connection[H, C, P, W](kept(self._host.duplicate())?, kept(self._config.copy())?, known_actors, self._wrap)
+        mut host = kept(self._host.duplicate())?
+        if Some(pool) = known_actors.pool:
+            host.attached(pool)
+        connection[H, C, P, W](host, kept(self._config.copy())?, known_actors, self._wrap)
 
     pub def duplicate(self) -> Result[Platform[H, C, P, S, W], AllocError]:
         Ok(Platform[H, C, P, S, W](self._host.duplicate()?, self._config.copy()?, self._wrap))
@@ -2612,6 +2730,9 @@ pub class Paged[A, C, PE, CE, P]:
     _pages: SiteHandler[A, PE, Traffic[P]]
     _origins: Origins
     _max_body: NonNegative[i64]
+
+    pub def attached(self: &mut Paged[A, C, PE, CE, P], pool: PoolKey) -> ():
+        pass
 
     pub def receive(self: &mut Paged[A, C, PE, CE, P], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), PE | ServerError]:
         self._pages.receive(event, response, context)
@@ -2646,6 +2767,9 @@ pub class Crewed[A, C, S, PE, CE, SE, P]:
     _pages: SiteHandler[A, PE, Traffic[P]]
     _origins: Origins
     _max_body: NonNegative[i64]
+
+    pub def attached(self: &mut Crewed[A, C, S, PE, CE, SE, P], pool: PoolKey) -> ():
+        pass
 
     pub def receive(self: &mut Crewed[A, C, S, PE, CE, SE, P], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), PE | ServerError]:
         self._pages.receive(event, response, context)
@@ -2725,18 +2849,18 @@ def run_host_parallel[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Servic
     std.actor.http.server.serve_application_parallel(listener, tls, Platform[H, C, P, S, W](host, settings, wrap), &services, &server, stop, workers, pool, lent(&own))
 
 # Serves `app` on this thread until `stop`.
-pub def serve[A: Application[C, PE, CE], C: Channel[P, JE], P, PE, CE, JE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
+pub def serve[A: Application[C, PE, CE], C: Channel[P, JE], P, PE, CE, JE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken) -> Result[Report, ServerError]:
     if len(settings._services) > 0:
         return Err(ServerError.InvalidConfig)
     host = kept(paged[A, C, PE, CE, P](app, &settings.origins, settings.max_body))?
-    run_host(listener, tls, host, settings, stop, pool, carry[P])
+    run_host(listener, tls, host, settings, stop, Nothing, carry[P])
 
 # `serve` on this many threads.
-pub def serve_parallel[A: Application[C, PE, CE], C: Channel[P, JE], P, PE, CE, JE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool]) -> Result[ParallelReport, ServerError]:
+pub def serve_parallel[A: Application[C, PE, CE], C: Channel[P, JE], P, PE, CE, JE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
     if len(settings._services) > 0:
         return Err(ServerError.InvalidConfig)
     host = kept(paged[A, C, PE, CE, P](app, &settings.origins, settings.max_body))?
-    run_host_parallel(listener, tls, host, settings, stop, workers, pool, carry[P])
+    run_host_parallel(listener, tls, host, settings, stop, workers, Nothing, carry[P])
 
 # Serves an application whose own services run beside its connections: one
 # for each name given to Config.add_service.

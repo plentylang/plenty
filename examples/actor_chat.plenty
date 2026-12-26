@@ -216,5 +216,5 @@ def main() -> Result[(), StartFailure | SpawnError[()]]:
     print(f"http://127.0.0.1:{address.port}/")?
     stop = CancellationToken()?
     with spawn(std.signal.cancel_on, signals, stop.share()).drop_job()?, stop.cancel_on_exit():
-        std.actor.webapp.serve(listener, Nothing, Chat(shell, assets, sessions), settings, &stop, Nothing)?
+        std.actor.webapp.serve(listener, Nothing, Chat(shell, assets, sessions), settings, &stop)?
     Ok(())

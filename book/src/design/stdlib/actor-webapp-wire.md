@@ -48,11 +48,14 @@ Both read what a client sends. `Message` has `join_ref` and `ref`, each
 push(join_ref: &str, topic: &str, event: &str, payload: &Payload, bounds: &Limits) -> Result[Frame, WireError]
 reply(join_ref: Option[str], ref: Option[str], topic: &str, status: &str, response: &Payload, bounds: &Limits) -> Result[Frame, WireError]
 broadcast(topic: &str, event: &str, payload: &Payload, bounds: &Limits) -> Result[Frame, WireError]
+ending(join_ref: &str, topic: &str, event: &str, payload: &[u8], bounds: &Limits) -> Result[Frame, WireError]
 ```
 
 `Frame` has `binary: bool` and `data: Bytes`; a JSON payload gives a text
 frame. `push` addresses one join, and `phoenix.js` drops it if the client has
 rejoined since. `broadcast` carries no refs, so one frame serves every client.
+`ending` makes `phx_close` or `phx_error`, whose `ref` repeats the `join_ref`;
+its payload is encoded JSON.
 
 `push_encoded`, `reply_encoded` and `broadcast_encoded` take the payload as
 `&[u8]` holding JSON. The bytes are copied into the frame unread: the caller
