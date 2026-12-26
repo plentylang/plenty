@@ -680,6 +680,28 @@ fn a_page_too_large_to_join_is_refused_as_such() {
 }
 
 #[test]
+fn a_page_of_too_many_values_is_refused_like_a_long_one() {
+    let server = start("");
+    let mut socket = Socket::open(&server, "");
+    // The most values that fit, in a tree far below the limit.
+    let full = page(&server, "/?full", "");
+    let tree = socket.joined(&full).to_string();
+    assert!(tree.len() < 20000, "{}", tree.len());
+    // One more value fails the HTML, or the join if it comes only then.
+    assert_ne!(get(&server, "/?over", "").status, 200);
+    let later = page(&server, "/?later", "");
+    assert_eq!(
+        socket.join(&later.topic, &later.token),
+        refused("too_large")
+    );
+    // The other page on the connection goes on.
+    socket.click(&full, "nothing", json!({}));
+    let handler = "webapp: a request handler returned an error";
+    operator_reads(&server, &[handler, OVER]);
+    ends_cleanly(server, 0);
+}
+
+#[test]
 fn a_difference_longer_than_the_page_is_sent_as_the_page() {
     // Each of 200 rows takes 81 bytes in the tree, and about 88 to change.
     let server = start("pages.max_tree = 16384");
