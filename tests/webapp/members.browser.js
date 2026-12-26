@@ -56,4 +56,22 @@ describe("live pages with sessions", {skip: skipReason()}, () => {
     await second.click("[data-live-click]")
     for(const page of [second, bob]){ await page.until(count(1)) }
   })
+
+  test("a page belongs to its visitor, whoever has its HTML", async () => {
+    const ada = await visit(browsers[0], "/login?ada")
+    const page = await ada.run("({...document.querySelector('[data-live]').dataset})")
+    const joins = async visitor => visitor.run(`new Promise(resolve => {
+      const socket = new Phoenix.Socket("/socket")
+      socket.connect()
+      const settle = answer => { socket.disconnect(); resolve(answer) }
+      socket.channel("lv:${page.live}", {session: ${JSON.stringify(page.session)}, url: "/"}).join()
+        .receive("ok", () => settle("ok")).receive("error", ({reason}) => settle(reason))
+    })`)
+    const bob = await visit(browsers[1], "/login?bob")
+    assert.equal(await joins(bob), "unauthorized")
+    assert.equal(await joins(ada), "ok", "the same join from its own visitor")
+    await bob.open(`${server.origin}/logout`)
+    await bob.until("document.body?.innerText.includes('Log in first') && document.readyState === 'complete'")
+    assert.equal(await joins(bob), "unauthorized", "without a session")
+  })
 })

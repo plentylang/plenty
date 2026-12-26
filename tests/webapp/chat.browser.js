@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict")
 const {after, afterEach, before, beforeEach, describe, test} = require("node:test")
 const {Browser, skipReason, until} = require("./browser.js")
-const {Program} = require("./program.js")
+const {Program, withDocumentedPolicy} = require("./program.js")
 
 const SECRET = "the browser tests' own secret, 32 bytes or more"
 // The same program on several workers, so that visitors land on different ones.
@@ -15,9 +15,9 @@ function onFourThreads(source){
 }
 
 const connected = "document.getElementById('status')?.textContent === 'Connected'"
-const messages = "[...document.querySelectorAll('#messages li')].map(e => e.textContent)"
+const messages = "[...document.querySelectorAll('#messages li')].map(e => `${e.querySelector('b').textContent}: ${e.lastChild.textContent}`)"
 
-for(const [name, edit] of [["one thread"], ["four threads", onFourThreads]]){
+for(const [name, edit] of [["one thread"], ["four threads and the documented policy", source => withDocumentedPolicy(onFourThreads(source))]]){
 describe(`the chat example on ${name}`, {skip: skipReason()}, () => {
   let program, server, browsers, pages, expected
 
@@ -152,6 +152,26 @@ describe(`the chat example on ${name}`, {skip: skipReason()}, () => {
     await bob.type("h")
     await ada.until("document.getElementById('typing').textContent === 'Bob is typing'")
     assert.equal(await bob.run("document.getElementById('typing').textContent"), "")
+  })
+
+  test("a name cannot pass for a message", async () => {
+    const page = await login(browsers[0], "Ada: hi")
+    await say(page, "Ada: hi")
+    await page.until("document.querySelectorAll('#messages li').length === 1")
+    assert.deepEqual(await page.run(`(({firstChild, lastChild}) => [firstChild.localName, firstChild.textContent, lastChild.data])(
+      document.querySelector("#messages li"))`), ["b", "Ada: hi", "Ada: hi"])
+  })
+
+  test("a name must be there and visible", async () => {
+    const page = await visit(browsers[0])
+    const refused = ["", "  ", "x".repeat(21), "a\nb", "a\0b", "a\u007fb", "a\u0085b", "a\u00adb", "\u200b", "\u202eabc", "\u2800", "\u3164", "\ufeffa"]
+    const accepted = [" Ada ", "Zo\u00eb", "x".repeat(20), "O'Neil-Smith Jr."]
+    expected = ["422"]
+    const statuses = names => page.run(`Promise.all(${JSON.stringify(names)}.map(name =>
+      fetch("/login", {method: "POST", body: new URLSearchParams({name}), redirect: "manual"})
+        .then(({type, status}) => type === "opaqueredirect" ? "accepted" : status)))`)
+    assert.deepEqual(await statuses(refused), refused.map(() => 422))
+    assert.deepEqual(await statuses(accepted), accepted.map(() => "accepted"))
   })
 
   test("a refused message stays in the field with the reason", async () => {

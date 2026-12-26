@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict")
 const {after, afterEach, before, beforeEach, describe, test} = require("node:test")
 const {Browser, skipReason} = require("./browser.js")
-const {Program} = require("./program.js")
+const {Program, withDocumentedPolicy} = require("./program.js")
 
 const SECRET = "the browser tests' own secret, 32 bytes or more"
 
@@ -31,7 +31,7 @@ const votes = "[...document.querySelectorAll('#choices .votes')].map(e => Number
 const showing = list => `JSON.stringify(${names}) === ${JSON.stringify(JSON.stringify(list))}`
 const problem = "document.getElementById('problem')?.textContent ?? ''"
 
-for(const [name, edit] of [["one thread"], ["four threads", onFourThreads]]){
+for(const [name, edit] of [["one thread"], ["four threads and the documented policy", source => withDocumentedPolicy(onFourThreads(source))]]){
 describe(`the live poll example on ${name}`, {skip: skipReason()}, () => {
   let program, server, browser, pages, expected
 

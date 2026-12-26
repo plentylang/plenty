@@ -132,7 +132,7 @@ count and needs no other change to the program.
 const socket = new Phoenix.Socket("/socket");
 socket.connect();
 const room = socket.channel("room:lobby", "Ada");
-room.on("said", ({ from, text }) => show(`${from}: ${text}`));
+room.on("said", ({ from, text }) => showMessage(from, text));
 room.join().receive("error", ({ reason }) => show(reason));
 room.push("say", "hello").receive("ok", clearField);
 ```
@@ -141,8 +141,11 @@ It also reconnects and joins again when the connection drops or the server
 restarts. The server keeps no messages, so anything said meanwhile is missed.
 
 [`Shell.add_client`](../../design/stdlib/actor-webapp-page.md) serves the
-script and adds it to your pages. Set messages as `textContent`, never as
-`innerHTML`: they are text from strangers.
+script and adds it to your pages, and `Shell` sends them with a
+[Content-Security-Policy](../../design/stdlib/actor-webapp-page.md#documents)
+that allows scripts and styles from your own server only. Set messages as `textContent`, never as
+`innerHTML`: they are text from strangers. Give the name an element of its own
+too, or a visitor called `Ada: hi` seems to be Ada saying "hi".
 
 ## Know who is speaking
 
@@ -169,6 +172,11 @@ match socket.identity():
     case Nothing:
         Ok(Join.Refuse("unauthorized"))
 ```
+
+Check a name before you start its session. Some characters are invisible or
+reverse the text around them, so two different names can look the same. The
+complete application below accepts 1 to 20 characters: ASCII without controls,
+and accented Latin letters. That is simple and too strict for many real names.
 
 The cookie is for HTTPS only. To try the program over plain HTTP on your own
 machine, call `sessions.allow_plain_http()` before copying `sessions`.
@@ -203,6 +211,8 @@ somebody out, let `Room.join` refuse them. Reply quickly too: the browser drops
 its cookie only when the reply arrives, and a tab that reconnects before then is
 let in again.
 
+## Check where a page came from
+
 Remove `allow_missing` too. Browsers name the site a page came from in the
 `Origin` field, and this program's own client does not send one. Pages served
 from the same host and port as the socket are then accepted without further
@@ -212,6 +222,13 @@ cookies. If your pages are on another address, name it:
 ```plenty fragment
 settings.origins.allow("https://example.com")?
 ```
+
+Once your site is on HTTPS, call
+[`settings.origins.set_same_host(SameHost.HttpsOnly)`](../../design/stdlib/actor-webapp-origin.md#the-requests-own-host),
+so that its plain HTTP address is refused. For a server that stays on
+`loopback_v4`, as here, or on a private network, list its origins and use
+`SameHost.Refuse`, which also stops
+[DNS rebinding](../../design/stdlib/actor-webapp-origin.md#the-requests-own-host).
 
 ## Show who is here
 

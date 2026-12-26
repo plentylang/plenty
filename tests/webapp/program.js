@@ -9,6 +9,15 @@ const {until} = require("./browser.js")
 const ROOT = path.join(__dirname, "..", "..")
 const COMPILER = process.env.PLENTY || path.join(ROOT, "target", "debug", "plenty")
 
+// An example's source with the policy that the reference shows, as printed.
+function withDocumentedPolicy(source){
+  const page = fs.readFileSync(path.join(ROOT, "book/src/design/stdlib/actor-webapp-assets.md"), "utf8")
+  const [, policy] = page.match(/```text\n(default-src [^`]*?)\n```/)
+  const client = 'shell.add_client(&mut assets, "/socket")?'
+  if(source.split(client).length !== 2){ throw new Error("one add_client expected") }
+  return source.replace(client, `${client}\n    shell.set_policy(${JSON.stringify(policy.replaceAll("\n", " "))})?`)
+}
+
 // A compiled program; `edit` changes the source first.
 class Program {
   constructor(file, edit){
@@ -56,4 +65,4 @@ class Program {
   remove(){ fs.rmSync(this.directory, {recursive: true, force: true}) }
 }
 
-module.exports = {Program}
+module.exports = {Program, withDocumentedPolicy}

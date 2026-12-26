@@ -208,6 +208,63 @@ describe("live page client", {skip: skipReason()}, () => {
     }
   })
 
+  // `<input name="matches">` hides form.matches, and `<form name="activeElement">`
+  // document.activeElement.
+  for(const native of [true, false]){
+    test(`names of controls and forms cannot hide the DOM ${native ? "with" : "without"} moveBefore`, async () => {
+      // Brave's own script in the page falls over a control named classList.
+      expected = ["live event save failed", "WebSocket", "(<anonymous>:1:"]
+      await page.open(server.origin)
+      const names = await page.run(`(() => {
+        const names = new Set(["__proto__"])
+        for(let p = HTMLFormElement.prototype; p; p = Object.getPrototypeOf(p)){
+          Object.getOwnPropertyNames(p).forEach(name => names.add(name))
+        }
+        return [...names]
+      })()`)
+      for(const name of ["attributes", "childNodes", "matches", "hasAttribute", "elements"]){
+        assert(names.includes(name), name)
+      }
+      const controls = names.map(name => `<input type=hidden name="${name}">`).join("")
+      // Not addEventListener, which phoenix.js needs as well.
+      const outside = ["activeElement", "createElement", "querySelectorAll", "currentScript", "readyState"]
+        .map(name => `<form name=${name}></form>`).join("")
+      const forms = (...rows) => ({s: ["<form data-key=\"", "\" class=\"",
+        `" data-live-submit=save data-live-change=find data-live-reset>${controls}<input name=t data-live-debounce=0><b>`,
+        "</b></form>"], e: rows})
+      const field = $("[data-key=a] [name=t]")
+      const last = () => server.events.at(-1)
+      await open(node([outside, ""], forms(["a", "x", "0"], ["b", "x", "0"])))
+      await page.run(`if(!${native}){ delete Element.prototype.moveBefore }
+        window.kept = ${$("[data-key=a]")}; window.refused = []
+        document.addEventListener("live-refused", event => refused.push(event.target === kept)); ${field}.focus()`)
+
+      server.onEvent = () => ["ok", {diff: {p: {0: forms(["b", "y", "1"], ["a", "y", "1"])}}}]
+      await page.type("h")
+      await page.until(`${$("[data-key=b] + [data-key=a].y b")}?.textContent === '1'`)
+      assert.deepEqual([last().type, last().value.t, last().value.matches], ["change", "h", ""])
+      assert.equal(await page.run(`${$("[data-key=a]")} === kept && ${field}.matches(":focus") && ${field}.value`), "h")
+
+      server.onEvent = () => ["error", {reason: "rate"}]
+      await page.key("Enter", "Enter", "\r")
+      await page.until("refused.length === 1")
+      assert.deepEqual(await page.run("refused"), [true])
+      assert.deepEqual([last().type, last().value.t], ["submit", "h"])
+      server.onEvent = () => ["ok", {}]
+      await page.key("Enter", "Enter", "\r")
+      await page.until(`${field}.value === ''`)
+
+      await page.type("k")
+      await until("the change", () => last().type === "change" && last().value.t === "k")
+      const [sent, joins] = [server.events.length, server.joins.length]
+      server.drop()
+      await until("the text after joining again", () => server.events.length > sent)
+      assert.deepEqual([last().type, last().value.t, server.joins.length], ["change", "k", joins + 1])
+      await diff({p: {0: forms(["b", "z", "2"])}}, `${$("[data-key=b].z b")}?.textContent === '2'`)
+      assert.equal(await page.run(`${field} === null`), true)
+    })
+  }
+
   test("an event the server refuses leaves the page running and the form filled", async () => {
     expected = ["failed"]
     await open(node(["<form data-live-submit=save data-live-reset><input name=t></form><p>", "</p>"], "0"))

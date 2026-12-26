@@ -111,10 +111,12 @@ PlentyLive.hooks.Chart = {
 The client inserts the server's markup without sanitizing it. Escaping is the
 job of the server's templates, so connect only to the origin that served the
 page. Neither script uses `eval` or inline scripts or styles. This policy is
-enough for them:
+enough for them and for a page with its own stylesheet and forms. Write it as
+one line in [`Shell.set_policy`](actor-webapp-page.md#documents):
 
 ```text
-default-src 'none'; script-src 'self'; connect-src 'self'
+default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self';
+base-uri 'none'; form-action 'self'; frame-ancestors 'none'
 ```
 
 With `require-trusted-types-for 'script'`, also allow the policy

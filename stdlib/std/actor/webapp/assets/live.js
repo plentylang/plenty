@@ -109,6 +109,15 @@
 
   // --- Patching the page ---------------------------------------------------
 
+  // `<input name="matches">` hides the `matches` of its form, and
+  // `<form name="activeElement">` that of the document. So whatever may be a
+  // form, or is the document, is read through its prototype.
+  const get = (node, name) => Reflect.get(Object.getPrototypeOf(node), name, node)
+  const set = (node, name, value) => Reflect.set(Object.getPrototypeOf(node), name, value, node)
+  const call = (node, name, ...args) => Reflect.apply(get(node, name), node, args)
+  const attribute = (element, name) => call(element, "getAttribute", name)
+  const hasAttribute = (element, name) => call(element, "hasAttribute", name)
+
   const policy = globalThis.trustedTypes?.createPolicy("plenty-live", {createHTML: html => html})
   // `open` as the server last rendered it; the user may have toggled it since.
   const serverOpen = new WeakMap()
@@ -116,28 +125,32 @@
   const stale = new WeakSet()
 
   const CONTROLS = "input, textarea, select"
-  const isElement = node => node.nodeType === Node.ELEMENT_NODE
-  const opens = element => element.matches("details, dialog")
-  const checks = element => element.matches("input[type=checkbox], input[type=radio]")
-  const hasControls = element => element.matches(CONTROLS) || element.querySelector(CONTROLS) !== null
+  const isElement = node => get(node, "nodeType") === Node.ELEMENT_NODE
+  const opens = element => call(element, "matches", "details, dialog")
+  const checks = element => call(element, "matches", "input[type=checkbox], input[type=radio]")
+  const hasControls = element =>
+    call(element, "matches", CONTROLS) || call(element, "querySelector", CONTROLS) !== null
+  const kind = node => get(node, "nodeName")
+  const next = node => get(node, "nextSibling")
   const noteOpen = scope => scope.querySelectorAll("details, dialog").forEach(element =>
     serverOpen.set(element, element.hasAttribute("open")))
 
   function keyOf(node){
     if(!isElement(node)){ return null }
-    if(node.id){ return `#${node.id}` }
-    return node.hasAttribute("data-key") ? `=${node.getAttribute("data-key")}` : null
+    const id = get(node, "id")
+    if(id){ return `#${id}` }
+    return hasAttribute(node, "data-key") ? `=${attribute(node, "data-key")}` : null
   }
 
   // Moves `node` within its parent, keeping focus and scroll positions.
   function move(parent, node, before){
-    if(parent.moveBefore){ return parent.moveBefore(node, before) }
-    const scrolled = [node, ...node.querySelectorAll("*")]
-      .filter(e => e.scrollTop || e.scrollLeft).map(e => [e, e.scrollLeft, e.scrollTop])
-    parent.insertBefore(node, before)
+    if(get(parent, "moveBefore")){ return call(parent, "moveBefore", node, before) }
+    const scrolled = (isElement(node) ? [node, ...call(node, "querySelectorAll", "*")] : [])
+      .map(e => [e, get(e, "scrollLeft"), get(e, "scrollTop")]).filter(([, left, top]) => left || top)
+    call(parent, "insertBefore", node, before)
     for(const [element, left, top] of scrolled){
-      element.scrollLeft = left
-      element.scrollTop = top
+      set(element, "scrollLeft", left)
+      set(element, "scrollTop", top)
     }
   }
 
@@ -145,26 +158,26 @@
   // `held(control)` is "keep" for a control whose input must stay as it is,
   // and "later" if the server's value may replace it in a later patch.
   function patch(root, html, {held = () => null, updated = () => {}} = {}){
-    const template = document.createElement("template")
+    const template = call(document, "createElement", "template")
     template.innerHTML = policy ? policy.createHTML(html) : html
     noteOpen(template.content)
-    const focused = document.activeElement
+    const focused = get(document, "activeElement")
     const selection = root.contains(focused) && typeof focused.selectionStart === "number" &&
       [focused.selectionStart, focused.selectionEnd, focused.selectionDirection]
     patchChildren(root, template.content)
-    if(root.contains(focused) && focused !== document.activeElement){
-      focused.focus({preventScroll: true})
+    if(root.contains(focused) && focused !== get(document, "activeElement")){
+      call(focused, "focus", {preventScroll: true})
       if(selection){ focused.setSelectionRange(...selection) }
     }
 
     // Both functions return whether they changed anything.
     function patchChildren(parent, source){
-      const wanted = [...source.childNodes]
+      const wanted = [...get(source, "childNodes")]
       const keys = new Map() // old node -> its key, null if another has it
       const keyed = new Map()
       const surplus = new Map() // unkeyed elements left, old minus wanted
-      const count = (node, by) => surplus.set(node.nodeName, (surplus.get(node.nodeName) || 0) + by)
-      for(const node of parent.childNodes){
+      const count = (node, by) => surplus.set(kind(node), (surplus.get(kind(node)) || 0) + by)
+      for(const node of get(parent, "childNodes")){
         const key = keyOf(node)
         const first = key !== null && !keyed.has(key)
         keys.set(node, first ? key : null)
@@ -179,15 +192,15 @@
         seen.add(key)
         if(unkeyed && isElement(node)){ count(node, -1) }
         const old = unkeyed ? null : keyed.get(key)
-        return {node, unkeyed, old: old?.nodeName === node.nodeName ? old : null}
+        return {node, unkeyed, old: old && kind(old) === kind(node) ? old : null}
       })
       let changed = false
       // Everything before `cursor` is finished; the rest is not matched yet.
-      let cursor = parent.firstChild
+      let cursor = get(parent, "firstChild")
       const drop = node => {
-        if(node === cursor){ cursor = node.nextSibling }
+        if(node === cursor){ cursor = next(node) }
         if(isElement(node) && keys.get(node) === null){ count(node, -1) }
-        node.remove()
+        call(node, "remove")
         changed = true
       }
       const gone = old => keys.get(old) && !seen.has(keys.get(old))
@@ -196,14 +209,14 @@
         const match = unkeyed ? unkeyedMatch(node) : old
         if(match){
           if(match === cursor){
-            cursor = cursor.nextSibling
+            cursor = next(cursor)
           } else {
             move(parent, match, cursor)
             changed = true
           }
           if(patchNode(match, node)){ changed = true }
         } else {
-          parent.insertBefore(node, cursor)
+          call(parent, "insertBefore", node, cursor)
           changed = true
         }
         if(unkeyed && !match && isElement(node)){ count(node, 1) }
@@ -215,18 +228,18 @@
       // is dropped if there are more of its kind than wanted, or to reach a
       // form control. Otherwise there is no match and `node` is new.
       function unkeyedMatch(node){
-        let next = cursor
-        while(next){
-          const after = next.nextSibling
-          if(gone(next)){
-            drop(next)
-          } else if(!keys.get(next)){
-            if(next.nodeName === node.nodeName){ return next }
+        let old = cursor
+        while(old){
+          const after = next(old)
+          if(gone(old)){
+            drop(old)
+          } else if(!keys.get(old)){
+            if(kind(old) === kind(node)){ return old }
             if(!isElement(node)){ return null }
-            if(isElement(next) && surplus.get(next.nodeName) <= 0 && !worthReaching(node, next)){ return null }
-            drop(next)
+            if(isElement(old) && surplus.get(kind(old)) <= 0 && !worthReaching(node, old)){ return null }
+            drop(old)
           }
-          next = after
+          old = after
         }
         return null
       }
@@ -234,7 +247,7 @@
 
     function worthReaching(node, over){
       let found = over
-      while(found && (keyOf(found) !== null || found.nodeName !== node.nodeName)){ found = found.nextSibling }
+      while(found && (keyOf(found) !== null || kind(found) !== kind(node))){ found = next(found) }
       return found && hasControls(found) && !hasControls(over)
     }
 
@@ -244,10 +257,10 @@
         element.data = wanted.data
         return true
       }
-      if(element.hasAttribute("data-live-ignore") && wanted.hasAttribute("data-live-ignore")){ return false }
-      const control = element.matches(CONTROLS) ? controlBefore(element) : null
+      if(hasAttribute(element, "data-live-ignore") && hasAttribute(wanted, "data-live-ignore")){ return false }
+      const control = call(element, "matches", CONTROLS) ? controlBefore(element) : null
       let changed = patchAttributes(element, wanted)
-      if(element.localName === "textarea"){
+      if(get(element, "localName") === "textarea"){
         if(element.defaultValue !== wanted.defaultValue){
           element.defaultValue = wanted.defaultValue
           changed = true
@@ -263,16 +276,16 @@
     function patchAttributes(element, wanted){
       let changed = false
       const own = opens(element)
-      for(const {name, namespaceURI, localName} of [...element.attributes]){
-        if(!wanted.hasAttributeNS(namespaceURI, localName) && !(own && name === "open")){
-          element.removeAttributeNS(namespaceURI, localName)
+      for(const {name, namespaceURI, localName} of [...get(element, "attributes")]){
+        if(!call(wanted, "hasAttributeNS", namespaceURI, localName) && !(own && name === "open")){
+          call(element, "removeAttributeNS", namespaceURI, localName)
           changed = true
         }
       }
-      for(const attribute of wanted.attributes){
-        const {name, namespaceURI, localName, value} = attribute
-        if(element.getAttributeNS(namespaceURI, localName) !== value && !(own && name === "open")){
-          element.setAttributeNodeNS(attribute.cloneNode())
+      for(const source of get(wanted, "attributes")){
+        const {name, namespaceURI, localName, value} = source
+        if(call(element, "getAttributeNS", namespaceURI, localName) !== value && !(own && name === "open")){
+          call(element, "setAttributeNodeNS", source.cloneNode())
           changed = true
         }
       }
@@ -396,7 +409,7 @@
       }, again)){ return }
       if(!again){ return }
       for(const target of this.root.querySelectorAll("[data-live-change]")){
-        const controls = target.elements ? [...target.elements] : [target]
+        const controls = [...(get(target, "elements") ?? [target])]
         if(controls.some(edited)){ this.push("change", target, changeValue(target, target)) }
       }
     }
@@ -461,10 +474,10 @@
     }
 
     held(control, keepInput){
-      if(keepInput || (control === document.activeElement && !checks(control))){ return "keep" }
+      if(keepInput || (control === get(document, "activeElement") && !checks(control))){ return "keep" }
       const sources = [...this.pending.values()]
       if(waiting){ sources.push(waiting.target) }
-      return sources.some(source => source.contains(control)) ? "later" : null
+      return sources.some(source => call(source, "contains", control)) ? "later" : null
     }
 
     // The page and the server disagree: join again for a complete page.
@@ -478,7 +491,7 @@
     // Sends an event, or drops it if the page is not connected.
     push(type, target, value, done = () => {}){
       if(this.status !== "connected"){ return }
-      const event = target.getAttribute(`data-live-${type}`)
+      const event = attribute(target, `data-live-${type}`)
       const push = this.channel.push("event", {type, event, value})
       this.pending.set(push, target)
       this.setStatus("connected")
@@ -495,30 +508,30 @@
         console.error(`live event ${event} failed`, reply)
         const detail = {name: event, reason: isObject(reply) ? reply.reason : undefined}
         // An update may have removed the element since.
-        const source = target.isConnected ? target : this.root
-        source.dispatchEvent(new CustomEvent("live-refused", {bubbles: true, detail}))
+        const source = get(target, "isConnected") ? target : this.root
+        call(source, "dispatchEvent", new CustomEvent("live-refused", {bubbles: true, detail}))
       }))
       // The reply may have carried a difference that is now lost.
       push.receive("timeout", settle(() => this.fail(new Error(`no reply to ${event}`))))
     }
 
     callHooks(updated){
-      const call = (hook, name, element) => {
+      const run = (hook, name, element) => {
         try { hook[name]?.(element) } catch(error){ console.error("live hook failed", error) }
       }
       for(const [element, hook] of this.hooked){
         if(!this.root.contains(element)){
           this.hooked.delete(element)
-          call(hook, "destroyed", element)
+          run(hook, "destroyed", element)
         } else if(updated.has(element)){
-          call(hook, "updated", element)
+          run(hook, "updated", element)
         }
       }
       for(const element of this.root.querySelectorAll("[data-live-hook]")){
-        const name = element.getAttribute("data-live-hook")
+        const name = attribute(element, "data-live-hook")
         if(!this.hooked.has(element) && has(hooks, name)){
           this.hooked.set(element, hooks[name])
-          call(hooks[name], "mounted", element)
+          run(hooks[name], "mounted", element)
         }
       }
     }
@@ -563,14 +576,14 @@
 
   // The view and element bound to this kind of event, or null.
   function binding(event, type){
-    const target = event.target instanceof Element && event.target.closest(`[data-live-${type}]`)
-    const view = target && views.get(target.closest("[data-live]"))
+    const target = event.target instanceof Element && call(event.target, "closest", `[data-live-${type}]`)
+    const view = target && views.get(call(target, "closest", "[data-live]"))
     return view ? {view, target} : null
   }
 
   function dataValues(element){
     const value = Object.create(null)
-    for(const {name, value: text} of element.attributes){
+    for(const {name, value: text} of get(element, "attributes")){
       if(name.startsWith("data-value-")){ value[name.slice("data-value-".length)] = text }
     }
     return value
@@ -597,15 +610,15 @@
     const {view, target, control, timer} = waiting
     clearTimeout(timer)
     waiting = null
-    if(target.isConnected){ view.push("change", target, changeValue(target, control)) }
+    if(get(target, "isConnected")){ view.push("change", target, changeValue(target, control)) }
   }
 
   function onClick(event){
     const bound = !event.defaultPrevented && binding(event, "click")
     if(!bound){ return }
     const {view, target} = bound
-    if(target.localName === "a" && (event.ctrlKey || event.metaKey || event.shiftKey)){ return }
-    if(target.matches("a, button")){ event.preventDefault() }
+    if(get(target, "localName") === "a" && (event.ctrlKey || event.metaKey || event.shiftKey)){ return }
+    if(call(target, "matches", "a, button")){ event.preventDefault() }
     flush()
     view.push("click", target, dataValues(target))
   }
@@ -616,8 +629,9 @@
     if(!waiting || waiting.target !== bound.target){ flush() } else { clearTimeout(waiting.timer) }
     const control = event.target
     waiting = {...bound, control, timer: null}
-    if(checks(control) || control.localName === "select"){ return flush() }
-    const asked = control.closest("[data-live-debounce]")?.getAttribute("data-live-debounce")
+    if(checks(control) || get(control, "localName") === "select"){ return flush() }
+    const source = call(control, "closest", "[data-live-debounce]")
+    const asked = source && attribute(source, "data-live-debounce")
     waiting.timer = setTimeout(flush, /^\d{1,5}$/.test(asked) ? Number(asked) : DEBOUNCE_MS)
   }
 
@@ -630,8 +644,8 @@
     const sent = JSON.stringify(formValue(target, null))
     view.push("submit", target, formValue(target, event.submitter), () => {
       // Read after the patch, so the server decides; keep anything newer.
-      if((target.getAttribute("data-live-reset") ?? "false") !== "false" && JSON.stringify(formValue(target, null)) === sent){
-        target.reset()
+      if((attribute(target, "data-live-reset") ?? "false") !== "false" && JSON.stringify(formValue(target, null)) === sent){
+        call(target, "reset")
       }
     })
   }
@@ -640,23 +654,23 @@
     const bound = !event.isComposing && binding(event, "key")
     if(!bound){ return }
     const {view, target} = bound
-    const wanted = target.getAttribute("data-live-keys")
+    const wanted = attribute(target, "data-live-keys")
     if(wanted && !wanted.split(/\s+/).includes(event.key === " " ? "Space" : event.key)){ return }
     flush()
     view.push("key", target, Object.assign(dataValues(target), {key: event.key}))
   }
 
-  const endpoint = globalThis.document?.currentScript?.dataset.socket || "/live"
+  const endpoint = (globalThis.document && get(document, "currentScript"))?.dataset.socket || "/live"
 
   function start(){
-    const roots = [...document.querySelectorAll("[data-live]")].filter(root =>
-      !views.has(root) && !root.parentElement?.closest("[data-live]"))
+    const roots = [...call(document, "querySelectorAll", "[data-live]")].filter(root =>
+      !views.has(root) && !call(root, "matches", "[data-live] *"))
     if(views.size || !roots.length){ return }
     takeReloaded()
-    document.addEventListener("click", onClick)
-    document.addEventListener("input", onInput)
-    document.addEventListener("submit", onSubmit)
-    document.addEventListener("keydown", onKey)
+    call(document, "addEventListener", "click", onClick)
+    call(document, "addEventListener", "input", onInput)
+    call(document, "addEventListener", "submit", onSubmit)
+    call(document, "addEventListener", "keydown", onKey)
     const socket = new globalThis.Phoenix.Socket(endpoint)
     for(const root of roots){ views.set(root, new View(socket, root)) }
     socket.connect()
@@ -668,10 +682,10 @@
   globalThis.PlentyLive = {hooks, tree: {check: checkValue, apply, render}}
 
   if(globalThis.document){
-    if(document.readyState === "complete"){
+    if(get(document, "readyState") === "complete"){
       start()
     } else {
-      document.addEventListener("DOMContentLoaded", start)
+      call(document, "addEventListener", "DOMContentLoaded", start)
       globalThis.addEventListener("load", start)
     }
   }

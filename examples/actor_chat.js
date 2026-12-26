@@ -1,6 +1,6 @@
 // The chat page: phoenix.js for the connection, plain DOM for the rest. The
 // browser sends the session cookie with the connection. Text from others is
-// only ever set as textContent.
+// only ever added as text, never as HTML.
 (() => {
   const chat = document.getElementById("chat");
   if (!chat) return;
@@ -16,7 +16,10 @@
   let typing;
   room.on("said", ({ from, text }) => {
     byId("typing").textContent = "";
-    byId("messages").append(item(`${from}: ${text}`));
+    // The name has its own element, or one like "Ada: hi" would pass for a message.
+    const name = document.createElement("b");
+    name.textContent = from;
+    byId("messages").append(item(name, " ", text));
   });
   room.on("typing", ({ from }) => {
     byId("typing").textContent = `${from} is typing`;
@@ -27,7 +30,7 @@
   const presence = new Phoenix.Presence(room);
   presence.onSync(() => {
     const names = presence.list((name, { metas }) => metas.length > 1 ? `${name} (${metas.length} tabs)` : name);
-    byId("people").replaceChildren(...names.sort().map(item));
+    byId("people").replaceChildren(...names.sort().map((name) => item(name)));
   });
   room.onError(() => { status.textContent = "Reconnecting"; });
   room.join()
@@ -53,9 +56,9 @@
       .receive("timeout", () => { status.textContent = "Not sent"; });
   });
 
-  function item(text) {
+  function item(...content) {
     const li = document.createElement("li");
-    li.textContent = text;
+    li.append(...content);
     return li;
   }
 })();

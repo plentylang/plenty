@@ -272,11 +272,30 @@ if Some(reply) = self.assets.answer(&request.head, &request.target)?:
     return Ok(reply)
 ```
 
-Remove `allow_missing`, as in the
-[chat lesson](chat-channels.md#know-who-is-speaking). Keep
-`pages.prepare`: it lets visitors without a login join, because each page
-carries a signed token that only its holder can use. It also makes serving fail
+`Shell` also sends a Content-Security-Policy that allows scripts and styles
+[from your own server only](../../design/stdlib/actor-webapp-page.md#documents).
+
+Remove `allow_missing` and check the origins of your site as in the
+[chat lesson](chat-channels.md#check-where-a-page-came-from), which also covers
+servers on `loopback_v4`. Keep
+`pages.prepare`: it lets visitors without a login join, and makes serving fail
 at once if `heap_limit` is too small for the pages.
+
+Each page carries a signed token, and whoever has the page's HTML holds that
+token. A page behind a login must therefore also name its visitor with
+`identity`. Set up sessions as in the
+[chat lesson](chat-channels.md#know-who-is-speaking), then:
+
+```plenty fragment
+# In Site.answer, with the visitor's session from `self.sessions.read`:
+user = std.bytes.from_bytes(session.identity())?
+Ok(self.pages.reply(&self.shell, "Counter", Button(0), Json.Null, identity=Some(&user))?)
+```
+
+Only a browser logged in as that visitor can then join, and logging out stops
+the page. Putting the user in the page's `session` value does neither: such a
+page works for anyone who has its HTML, even after the logout. See
+[sessions and identity](../../design/stdlib/actor-webapp-live.md#sessions-and-identity).
 
 You write no JavaScript. The client applies each difference to the page, leaves
 the field being typed in alone, and joins again after a lost connection.

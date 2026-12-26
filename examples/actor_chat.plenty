@@ -100,8 +100,8 @@ pub class Chat:
                 name.strip()?
             case Nothing:
                 ""
-        if name == "" or len(name) > longest_name:
-            return Ok(std.actor.webapp.reply.text(422, "A name has 1 to 20 characters.\n")?)
+        if name == "" or len(name) > longest_name or not plain(&name):
+            return Ok(std.actor.webapp.reply.text(422, "A name has 1 to 20 Latin letters, digits, spaces or signs.\n")?)
         mut reply = std.actor.webapp.reply.see_other("/chat")?
         reply.add("Set-Cookie", &self.sessions.start(name.as_bytes(), &std.time.wall_now())?)?
         Ok(reply)
@@ -151,6 +151,16 @@ pub class Room:
             case _:
                 pass
         Ok(())
+
+# Whether all characters can be seen: ASCII without controls, or a Latin letter
+# with an accent. Others can be invisible or reverse the text around them.
+def plain(name: &strview) -> bool:
+    for character in name:
+        ascii = character >= " " and character <= "~"
+        accented = character >= "\u{c0}" and character <= "\u{24f}"
+        if not (ascii or accented):
+            return False
+    True
 
 def said(body: &Json) -> Option[str]:
     match body.get("text"):
