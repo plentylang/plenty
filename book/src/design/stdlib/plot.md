@@ -88,8 +88,10 @@ accept `Unset` (`Unset.Unset`).
 - Grouping, labels, and weights: `group`, `label`, `weight`
 
 Supplying both nonempty `colour` and `color` returns `PlotError.Conflict`. An
-empty string leaves an aesthetic unset. Position, colour, fill, alpha, size,
-shape, linetype, and linewidth parameters accept `Aes = str | Factor | AfterStat`:
+empty string leaves an aesthetic unset. `x`, `y`, `colour`, `color`, `fill`,
+`alpha`, `size`, `shape`, `linetype`, and `linewidth` accept
+`Aes = str | Factor | AfterStat`; `group`, `label`, `weight`, `xmin`, `xmax`,
+`ymin`, `ymax`, `xend`, and `yend` accept `str`:
 
 - `str` names a column. Numeric columns are continuous; text and bool columns
   are discrete. `Int` positions and continuous aesthetics convert to `f64`
@@ -125,16 +127,16 @@ other geoms default to `inherit_aes=True`.
 | `geom_path` | `x`, `y` (input order per group) | `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color` |
 | `geom_col` | `x`, continuous `y` | `fill`, `colour`/`color`, `width` (0.9), `alpha`, `position` (`Stack`) |
 | `geom_bar` | `x` (omit `y` or use `after_stat`) | `fill`, `colour`/`color`, `width` (0.9), `alpha`, `position` (`Stack`) |
-| `geom_histogram` | continuous `x` (omit `y` or `after_stat`) | `bins` (30, 1–10,000), `binwidth`, `boundary`, `center`, `fill`, `colour`, `alpha`, `position` |
+| `geom_histogram` | continuous `x` (omit `y` or `after_stat`) | `bins` (30, 1–10,000), `binwidth`, `boundary`, `center`, `fill`, `colour`/`color`, `alpha`, `position` (`Stack`) |
 | `geom_errorbar` | `x`, `ymin`, `ymax` | `width` (0.2), `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color` |
 | `geom_linerange` | `x`, `ymin`, `ymax` | `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color` |
 | `geom_ribbon` | continuous `x`, `ymin`, `ymax` | `fill`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha` (0.3) |
-| `geom_smooth` | continuous `x`, continuous `y` | `method=Smooth.Lm`, `se=True`, `level=0.95`, `n=80`, `colour` (`#3366FF`), `fill` (`#999999`), `linewidth` (1.0), `linetype`, `alpha` (0.4) |
-| `geom_hline` | `yintercept` or mapped `y` | `yintercept: f64 \| i64 \| list[f64]`, `colour`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
-| `geom_vline` | `xintercept` or mapped `x` | `xintercept: f64 \| i64 \| list[f64]`, `colour`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
-| `geom_abline` | — | `slope=1.0`, `intercept=0.0`, `colour`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
-| `geom_segment` | `x`, `y`, `xend`, `yend` | `colour`, `linewidth` (0.5), `linetype`, `alpha` |
-| `geom_text` | `x`, `y`, mapped or constant `label` | `label`, `size` (3.88 mm), `alpha`, `hjust` (0.5), `vjust` (0.5), `nudge_x`/`nudge_y` (0.0), `angle` (0.0), `family`, `face=Face.Plain` |
+| `geom_smooth` | continuous `x`, continuous `y` | `method=Smooth.Lm`, `se=True`, `level=0.95`, `n=80`, `colour`/`color` (`#3366FF`), `fill` (`#999999`), `linewidth` (1.0), `linetype`, `alpha` (0.4) |
+| `geom_hline` | `yintercept` or mapped `y` | `yintercept: f64 \| i64 \| list[f64]`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
+| `geom_vline` | `xintercept` or mapped `x` | `xintercept: f64 \| i64 \| list[f64]`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
+| `geom_abline` | — | `slope=1.0`, `intercept=0.0`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
+| `geom_segment` | `x`, `y`, `xend`, `yend` | `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha` |
+| `geom_text` | `x`, `y`, mapped or constant `label` | `label`, `colour`/`color`, `size` (3.88 mm), `alpha`, `hjust` (0.5), `vjust` (0.5), `nudge_x`/`nudge_y` (0.0), `angle` (0.0), `family`, `face=Face.Plain` |
 
 Every geom accepts `na_rm: bool = False`, and numeric settings accept `f64 | i64`.
 `size` and `linewidth` must lie in `(0, 100]` mm, `alpha` in `[0, 1]`, and bar or
@@ -231,25 +233,33 @@ Every complete theme accepts `base_size` (`[1, 100]` pt, default `11`),
 `theme(...)` modifies individual elements on top of the active complete theme,
 following ggplot2's element inheritance tree:
 
-- Layout scalars: `legend_position: Legend`, `panel_spacing` (`>= 0`), `plot_margin` (`>= 0`)
+- Layout scalars: `legend_position: Legend`, `panel_spacing` (`[0, 1000]` pt, gap between facet panels), `plot_margin` (`[0, 1000]` pt)
 - Text elements (`TextElement = ElementText | ElementBlank | Unset`): `text`,
   `title`, `plot_title`, `plot_subtitle`, `plot_caption`, `plot_tag`,
   `axis_title`, `axis_title_x`, `axis_title_y`, `axis_text`, `axis_text_x`,
   `axis_text_y`, `legend_title`, `legend_text`, `strip_text`, `strip_text_x`,
-  `strip_text_y`
+  `strip_text_y` (combined top facet strips use `strip_text_x`; `strip_text_y`
+  is inherited for future vertical side strips)
 - Line elements (`LineElement = ElementLine | ElementBlank | Unset`): `line`,
   `axis_line`, `axis_line_x`, `axis_line_y`, `axis_ticks`, `axis_ticks_x`,
   `axis_ticks_y`, `panel_grid`, `panel_grid_major`, `panel_grid_major_x`,
   `panel_grid_major_y`, `panel_grid_minor`, `panel_grid_minor_x`,
   `panel_grid_minor_y`
 - Rectangle elements (`RectElement = ElementRect | ElementBlank | Unset`):
-  `rect`, `plot_background`, `panel_background`, `panel_border`,
+  `rect`, `plot_background`, `panel_background`, `panel_border` (pass
+  `fill="transparent"` when overriding a theme whose `rect` has an opaque fill),
   `legend_background`, `legend_key`, `strip_background`
 
 Construct element overrides with:
 
 - `element_text(family="", face=, colour="", color="", size=, hjust=, vjust=, angle=, margin=)`
-  (`size` in `[1, 100]` pt, `margin >= 0`, `Face.Plain | Bold | Italic | BoldItalic`)
+  (`size` in `[1, 100]` pt, `hjust`/`vjust`/`angle` within `±1e6`, `margin` in
+  `[0, 1000]` pt, `Face.Plain | Bold | Italic | BoldItalic`). `family`, `face`,
+  `colour`/`color`, `size`, and `angle` apply to all text elements; `hjust`
+  aligns `plot_title`, `plot_subtitle`, `plot_caption`, `axis_title_x`, and
+  `strip_text_x`; `margin` sets spacing in points around titles, captions, axis
+  titles, and facet strips; `vjust` is validated and inherited in the theme tree
+  (use `geom_text(vjust=...)` for per-label vertical anchoring).
 - `element_line(colour="", color="", linewidth=, linetype=)` (`linewidth` in `[0, 100]`, `Linetype`)
 - `element_rect(fill="", colour="", color="", linewidth=, linetype=)` (`linewidth` in `[0, 100]`)
 - `element_blank()` suppresses drawing of that element (explicit child overrides
@@ -276,10 +286,11 @@ Complex-script shaping and multi-column legends are not supported.
 
 `plot.save(path, width=6.0, height=4.0, units=Units.In, dpi=300.0)` writes an
 `.svg` file and returns `Result[list[str], PlotError]`. `plot.write_svg(&mut writer, ...)`
-streams to any [`std.io.Writer`](io.md) and returns notes. Both borrow `self`,
-so a plot can be rendered repeatedly. `Units` supports `In`, `Cm`, `Mm`, and
-`Px`; `dpi` must be finite and positive and converts pixel dimensions to
-physical units without rasterising SVG. Dimensions must be 2–100 inches per axis.
+streams to any [`std.io.Writer`](io.md) and returns notes. `width`, `height`,
+and `dpi` accept `f64 | i64`, and both methods borrow `self` so a plot can be
+rendered repeatedly. `Units` supports `In`, `Cm`, `Mm`, and `Px`; `dpi` must be
+finite and positive and converts pixel dimensions to physical units without
+rasterising SVG. Dimensions must be 2–100 inches per axis.
 
 Rendering writes SVG fragments directly to the writer and flushes it (`save`
 uses a 16 KiB buffer) rather than materialising the whole document in memory.
@@ -332,9 +343,12 @@ polar/radial coordinates.
 - [Viridis / matplotlib colormaps](https://bids.github.io/colormap/)
   (Nathaniel J. Smith, Stefan van der Walt, and Eric Firing) supply the bundled
   RGB stops in `stdlib/internal/plot_colours.plenty`, under CC0 1.0 Public Domain.
-- [ColorBrewer 2.0](https://colorbrewer2.org/) by Cynthia Brewer supplies the
-  bundled qualitative, sequential, and diverging palettes in
-  `stdlib/internal/plot_colours.plenty`, under the Apache-2.0 licence.
+- [ColorBrewer 2.0](https://colorbrewer2.org/) by Cynthia Brewer, Mark Harrower,
+  and The Pennsylvania State University supplies the bundled qualitative,
+  sequential, and diverging palettes in `stdlib/internal/plot_colours.plenty`,
+  under the Apache-2.0 licence.
+- R / X11 `rgb.txt` named colour definitions supply the 657 lowercase named
+  colours in `stdlib/internal/plot_colours.plenty`.
 - Justin Talbot, Sharon Lin, and Pat Hanrahan,
   ["An Extension of Wilkinson's Algorithm for Positioning Tick Labels on Axes"](https://vis.stanford.edu/papers/tick-labels)
   (IEEE TVCG, 2010), describes the published extended axis-labeling algorithm

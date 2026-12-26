@@ -541,10 +541,16 @@ def insert_commas(text: str) -> Result[str, PlotError]:
 def format_comma(value: f64, step: f64) -> Result[str, PlotError]:
     rounded = snap_zero(value, step)
     mag = std.math.abs_float(rounded)
-    base = if mag >= 1.0e6 and mag < 1.0e15:
-        allocated(f"{rounded:.15g}")?
+    mut base = if mag >= 1.0e5 and mag < 1.0e15:
+        formatted = allocated(f"{rounded:.15g}")?
+        if step > 0.0 and finite(rounded + step) and formatted == allocated(f"{rounded + step:.15g}")?:
+            allocated(f"{rounded:.17g}")?
+        else:
+            formatted
     else:
         number_label(rounded, step)?
+    if mag >= 1.0 and mag < 1.0e15 and ("e" in base or "E" in base):
+        base = allocated(f"{rounded:.15g}")?
     insert_commas(base)
 
 def trim_scientific(text: str) -> Result[str, PlotError]:

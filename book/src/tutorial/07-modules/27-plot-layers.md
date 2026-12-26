@@ -66,6 +66,6 @@ labels, or provide fewer breaks. For example, a presentation chart can use
 `chart.write_svg(&mut output, width=10.0, height=6.0)?`. Labels are never
 silently dropped to make the chart fit.
 
-See [position scales](../../design/stdlib/plot-scales.md) for the full contracts,
+See [scales and guides](../../design/stdlib/plot-scales.md) for the full contracts,
 including square-root and reversed axes, and [draw a chart](26-plotting.md)
 for file output and record accessors.

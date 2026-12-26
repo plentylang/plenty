@@ -61,7 +61,7 @@ the `x` mapping, so its displayed direction flips accordingly.
 
 All panel layouts are preflighted before any SVG is written, with common panel
 margins so plotting areas align. Axis titles and ticks repeat per panel; plot
-title, subtitle, caption, and legends appear once. Increase output dimensions
+title, subtitle, caption, tag, and legends appear once. Increase output dimensions
 when panels or labels cannot fit; panels are never silently omitted.
 
 At most 1,000 panels are supported. Custom labellers, explicit facet level

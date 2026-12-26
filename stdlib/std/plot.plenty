@@ -1179,7 +1179,7 @@ def validate_mapping_structure(mapping: &Mapping) -> Result[(), PlotError]:
     if mapping._x_stat != "" or mapping._colour_stat != "" or mapping._fill_stat != "":
         return Err(PlotError.InvalidSetting("after_stat(...) is only supported on y for bar and histogram layers"))
     if mapping._linewidth != "" or mapping._weight != "" or mapping._xmin != "" or mapping._xmax != "":
-        return Err(PlotError.InvalidSetting("aes(linewidth/weight/xmin/xmax) are not yet supported by Milestone 1 geoms"))
+        return Err(PlotError.InvalidSetting("aes(linewidth/weight/xmin/xmax) are not yet supported"))
     check_factor_levels(&mapping._xlevels)?
     check_factor_levels(&mapping._ylevels)?
     check_factor_levels(&mapping._clevels)?
@@ -1332,8 +1332,10 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                 if kind == GEOM_TEXT():
                     if mapping._label == "" and geom._label == "":
                         return Err(PlotError.MissingAesthetic("geom_text requires a label mapping or constant label"))
-                    if not finite(geom._hjust) or not finite(geom._vjust) or not finite(geom._angle) or not finite(geom._nudge_x) or not finite(geom._nudge_y):
-                        return Err(PlotError.InvalidSetting("geom_text hjust, vjust, angle, and nudges must be finite"))
+                    if not finite(geom._hjust) or not finite(geom._vjust) or not finite(geom._angle) or std.math.abs_float(geom._hjust) > 1.0e6 or std.math.abs_float(geom._vjust) > 1.0e6 or std.math.abs_float(geom._angle) > 1.0e6:
+                        return Err(PlotError.InvalidSetting("geom_text hjust, vjust, and angle must be finite and within +/-1e6"))
+                    if not finite(geom._nudge_x) or not finite(geom._nudge_y) or std.math.abs_float(geom._nudge_x) > 1.0e100 or std.math.abs_float(geom._nudge_y) > 1.0e100:
+                        return Err(PlotError.InvalidSetting("geom_text nudges must be finite and within +/-1e100"))
                 if mapping._size != "":
                     sz_idx = column_index(data, mapping._size)?
                     if data.columns[sz_idx][1].discrete():
@@ -1411,16 +1413,19 @@ pub class Plot:
             allocated(all.append(component))?
         ggplot(self._data.share(), allocated(copy(self._mapping))?, all)
 
-    pub def write_svg[W: Writer](self, writer: &mut W, width: f64 = 6.0, height: f64 = 4.0, units: Units = Units.In, dpi: f64 = 300.0) -> Result[list[str], PlotError]:
-        draw(self, writer, width, height, units, dpi)
+    pub def write_svg[W: Writer](self, writer: &mut W, width: f64 | i64 = 6.0, height: f64 | i64 = 4.0, units: Units = Units.In, dpi: f64 | i64 = 300.0) -> Result[list[str], PlotError]:
+        draw(self, writer, numeric(&width), numeric(&height), units, numeric(&dpi))
 
-    pub def save(self, path: &strview, width: f64 = 6.0, height: f64 = 4.0, units: Units = Units.In, dpi: f64 = 300.0) -> Result[list[str], PlotError]:
+    pub def save(self, path: &strview, width: f64 | i64 = 6.0, height: f64 | i64 = 4.0, units: Units = Units.In, dpi: f64 | i64 = 300.0) -> Result[list[str], PlotError]:
         if not path.endswith(".svg"):
             return Err(PlotError.InvalidSetting("save supports .svg only"))
-        drop(dimensions(width, height, units, dpi)?)
+        w = numeric(&width)
+        h = numeric(&height)
+        d = numeric(&dpi)
+        drop(dimensions(w, h, units, d)?)
         file = streamed(std.io.open_file(path, "w"))?
         mut output = streamed(std.io.buffered_writer(file, 16384))?
-        notes = self.write_svg(&mut output, width, height, units, dpi)?
+        notes = self.write_svg(&mut output, w, h, units, d)?
         streamed(output.inner.close())?
         Ok(notes)
 
@@ -1657,7 +1662,8 @@ def resolve_inner(plot: &Plot, for_panel: bool) -> Result[ResolvedPlot, PlotErro
                 mut x = axis_with_levels(&*data._data, mapping._x, mapping._xfactor, &mapping._xlevels)?
                 y_col = mapping._ymax if intervals(geom._kind) else mapping._y
                 y_fac = False if intervals(geom._kind) else mapping._yfactor
-                mut y = axis_with_levels(&*data._data, y_col, y_fac, &mapping._ylevels)?
+                no_levels: Option[list[str]] = Nothing
+                mut y = axis_with_levels(&*data._data, y_col, y_fac, &no_levels if intervals(geom._kind) else &mapping._ylevels)?
                 mut lower = axis(&*data._data, mapping._ymin if intervals(geom._kind) else "", False)?
                 mut xend = axis(&*data._data, mapping._xend if geom._kind == GEOM_SEGMENT() else "", mapping._xfactor)?
                 mut yend = axis(&*data._data, mapping._yend if geom._kind == GEOM_SEGMENT() else "", mapping._yfactor)?
@@ -2573,18 +2579,20 @@ def prepare_count_bin_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, 
         hist_plan = plan_histogram_bins(x.low, x.high, geom._bins, geom._binwidth, geom._boundary, geom._center, geom._explicit_bins)?
         if hist_plan.note != "":
             allocated(notes.append(hist_plan.note))?
-    mut total_valid = 0.0
     mut group_totals = allocated(dict[i64, f64]())?
     for row in source:
-        total_valid += 1.0
         allocated(group_totals.insert(row.group, group_totals.get(row.group, 0.0) + 1.0))?
         mut position = row.x
         mut width = geom._width
+        mut bin_key = ""
         if geom._kind == GEOM_HISTOGRAM():
             bin = histogram_bin_index(row.x, &hist_plan)
             position = hist_plan.origin + (f64(bin) + 0.5) * hist_plan.binwidth
             width = hist_plan.binwidth
-        key = (row.group, allocated(str.from(position if position != 0.0 else 0.0))?)
+            bin_key = allocated(str.from(bin))?
+        else:
+            bin_key = allocated(str.from(position if position != 0.0 else 0.0))?
+        key = (row.group, bin_key)
         match by_key.get(key):
             case Some(index):
                 if counts[index].colour != row.colour or counts[index].fill != row.fill:
@@ -2615,9 +2623,11 @@ def prepare_count_bin_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, 
                 case Some(tv):
                     allocated(out.append(Row(row.x, tv, 0.0, 0.0, 0.0, row.width, row.colour, row.fill, row.size, row.alpha, row.shape, row.linetype, "", row.group, row.source, row.valid, False)))?
                 case Nothing:
+                    # removed <= len(counts) <= i64.MAX, so increment cannot overflow.
                     unchecked:
                         removed += 1
         else:
+            # removed <= len(counts) <= i64.MAX, so increment cannot overflow.
             unchecked:
                 removed += 1
     if removed > 0 and not geom._na_rm:

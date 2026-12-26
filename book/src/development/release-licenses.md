@@ -13,6 +13,8 @@ Plenty is licensed `MIT OR Apache-2.0` (`license` in both manifests). Each relea
 | `EMBEDDED` | `std.markdown` tables | Unicode Character Database 16.0.0; WHATWG HTML named character references | Unicode License v3 / BSD-3-Clause (source portions) |
 | `EMBEDDED` | Unicode normalization tables | Unicode Character Database 17.0.0 | Unicode License v3 |
 | `EMBEDDED` | `std.diff` (Myers and patience) | `similar` crate 3.2.1 | Apache-2.0 |
+| `EMBEDDED` | `std.plot` font metrics | Liberation Sans 2.1.5 | OFL-1.1 |
+| `EMBEDDED` | `std.plot` palettes | ColorBrewer 2.0 | Apache-2.0 |
 
 Reviewed license texts for `EMBEDDED` entries live in `scripts/release/licenses/`; update the table entry and its license text together on upstream upgrades.
 

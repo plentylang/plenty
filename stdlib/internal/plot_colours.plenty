@@ -42,7 +42,7 @@ pub enum Brewer:
     BrBG
     PuOr
 
-pub enum ColourScale:
+enum ColourScale:
     Default
     Hue(f64, f64, f64, f64, i64)
     Manual(dict[str, str])
@@ -175,7 +175,7 @@ def clamp_channel(value: i64) -> i64:
     value
 
 def clamp_unit(value: f64) -> f64:
-    if value < 0.0:
+    if not (value > 0.0):
         return 0.0
     if value > 1.0:
         return 1.0
@@ -1276,10 +1276,14 @@ def valid_colour(value: str) -> bool:
     resolve_named_colour_rgb(value).is_some()
 
 def svg_colour(value: str) -> Result[str, PlotError]:
-    if value == "" or value == "transparent" or value.startswith("#"):
+    if value == "" or value == "transparent":
+        return Ok(value)
+    if value.startswith("#"):
+        if not valid_colour(value):
+            return Err(PlotError.InvalidSetting("colour: use a supported name or #RRGGBB/#RRGGBBAA"))
         return Ok(value)
     match value:
-        case "black" | "white" | "red" | "green" | "blue" | "grey" | "gray" | "orange" | "purple" | "yellow" | "pink" | "brown" | "navy":
+        case "black" | "white" | "red" | "blue" | "orange" | "yellow" | "pink" | "brown" | "navy":
             return Ok(value)
         case _:
             pass
@@ -2256,9 +2260,9 @@ def gradient_colour(low: str, high: str, t: f64) -> Result[str, PlotError]:
             rgb
         case Nothing:
             return Err(PlotError.InvalidSetting("gradient endpoints must be valid named colours or #RRGGBB"))
-    r = i64(f64(c1[0]) * (1.0 - clamped) + f64(c2[0]) * clamped)
-    g = i64(f64(c1[1]) * (1.0 - clamped) + f64(c2[1]) * clamped)
-    b = i64(f64(c1[2]) * (1.0 - clamped) + f64(c2[2]) * clamped)
+    r = clamp_channel(i64((f64(c1[0]) * (1.0 - clamped) + f64(c2[0]) * clamped + 0.5).floor()))
+    g = clamp_channel(i64((f64(c1[1]) * (1.0 - clamped) + f64(c2[1]) * clamped + 0.5).floor()))
+    b = clamp_channel(i64((f64(c1[2]) * (1.0 - clamped) + f64(c2[2]) * clamped + 0.5).floor()))
     rgb_to_hex(r, g, b)
 
 def gradient2_colour(low: str, mid: str, high: str, midpoint: f64, value: f64, dmin: f64, dmax: f64) -> Result[str, PlotError]:
@@ -2327,8 +2331,8 @@ def validate_colour_scale(config: &ColourScaleConfig, has_mapping: bool, discret
         case ColourScale.Hue(h_low, h_high, c, l, direction):
             if has_mapping and not discrete:
                 return Err(PlotError.WrongKind("hue colour scales require discrete data; use factor"))
-            if not finite(*h_low) or not finite(*h_high):
-                return Err(PlotError.InvalidSetting("hue range must be finite"))
+            if not finite(*h_low) or not finite(*h_high) or std.math.abs_float(*h_low) > 1.0e100 or std.math.abs_float(*h_high) > 1.0e100:
+                return Err(PlotError.InvalidSetting("hue range must be finite and within +/-1e100"))
             if not finite(*c) or *c < 0.0 or *c > 200.0:
                 return Err(PlotError.InvalidSetting("hue chroma c must be in [0, 200]"))
             if not finite(*l) or *l < 0.0 or *l > 100.0:

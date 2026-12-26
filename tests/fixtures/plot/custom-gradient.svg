@@ -56,12 +56,12 @@
 <text x="396.17" y="22.66" font-size="11.00" text-anchor="start" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">x</text>
 <defs><linearGradient id="panel-cbar-c" x1="0" y1="1" x2="0" y2="0">
 <stop offset="0.0%" stop-color="#000000"/>
-<stop offset="12.5%" stop-color="#1f1008"/>
-<stop offset="25.0%" stop-color="#3f2010"/>
+<stop offset="12.5%" stop-color="#201008"/>
+<stop offset="25.0%" stop-color="#402010"/>
 <stop offset="37.5%" stop-color="#5f3018"/>
 <stop offset="50.0%" stop-color="#7f4020"/>
-<stop offset="62.5%" stop-color="#9e5028"/>
-<stop offset="75.0%" stop-color="#be6030"/>
+<stop offset="62.5%" stop-color="#9f5028"/>
+<stop offset="75.0%" stop-color="#bf6030"/>
 <stop offset="87.5%" stop-color="#de7038"/>
 <stop offset="100.0%" stop-color="#fe8040"/>
 </linearGradient></defs>

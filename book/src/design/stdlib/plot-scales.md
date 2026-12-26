@@ -83,7 +83,7 @@ explicit breaks and string labels for calendar ticks.
 ### Axis expansion and limit shorthands
 
 `expand=(mult, add)` pads each end of a non-degenerate range by
-`span * mult + add` (`mult` in `[0, 10]`, `add >= 0`, finite). Defaults are
+`span * mult + add` (`mult` in `[0, 10]`, `add` in `[0, 1e100]`, finite). Defaults are
 `(0.05, 0.0)` for continuous axes and `(0.0, 0.6)` for discrete axes. Setting
 `expand=False` on a coordinate component removes expansion on non-degenerate
 ranges.

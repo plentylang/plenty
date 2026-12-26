@@ -895,7 +895,7 @@ p = gg.ggplot(t, gg.aes("x", "y", colour="y"), [gg.geom_point()]?)?
     );
     // Constant continuous colour renders one colour swatch key (no gradient bar).
     assert!(!svg.contains("<linearGradient "), "{svg}");
-    assert_eq!(svg.matches("fill=\"#346e9d\"").count(), 2, "{svg}");
+    assert_eq!(svg.matches("fill=\"#356e9d\"").count(), 2, "{svg}");
 }
 
 #[test]
@@ -3460,4 +3460,616 @@ match gg.ggplot(data, gg.aes("x", gg.after_stat("")), [gg.geom_bar()]?):
 "#,
     ));
     assert_eq!(out.trim(), "conflict_0\nbad_factor\nempty_stat");
+}
+
+#[test]
+fn review_fixes_colours_metrics_stats_and_int_dimensions() {
+    // X11/R named colours green, grey, gray, purple must resolve to X11 hex consistently with gradients.
+    let svg_x11 = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("c", Column.Text(["a", "b", "c", "d"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="c"), [
+    gg.geom_point(),
+    gg.scale_colour_manual({"a": "green", "b": "grey", "c": "gray", "d": "purple"}?),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_x11);
+    let pts = geom_section(&svg_x11, "point");
+    assert!(
+        pts.contains("fill=\"#00ff00\""),
+        "green must be X11 #00ff00: {pts}"
+    );
+    assert!(
+        pts.contains("fill=\"#bebebe\""),
+        "grey/gray must be X11 #bebebe: {pts}"
+    );
+    assert!(
+        pts.contains("fill=\"#a020f0\""),
+        "purple must be X11 #a020f0: {pts}"
+    );
+    assert!(!pts.contains("fill=\"green\""), "{pts}");
+    assert!(!pts.contains("fill=\"grey\""), "{pts}");
+    assert!(!pts.contains("fill=\"purple\""), "{pts}");
+
+    // Gradient rounding: identical endpoints must not lose 1 LSB, and 0.5 midpoint rounds to #808080.
+    let svg_grad = render(
+        r##"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?)), ("v", Column.Num([0.0, 0.5, 1.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v"), [
+    gg.geom_point(),
+    gg.scale_colour_gradient(low="#000000", high="#ffffff"),
+]?)?
+"##,
+    );
+    assert_valid_svg(&svg_grad);
+    let gpts = geom_section(&svg_grad, "point");
+    assert!(
+        gpts.contains("fill=\"#808080\""),
+        "0.5 midpoint should round to #808080: {gpts}"
+    );
+
+    let svg_const = render(
+        r##"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("v", Column.Num([0.0, 1.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v"), [
+    gg.geom_point(),
+    gg.scale_colour_gradient(low="#030303", high="#030303"),
+]?)?
+"##,
+    );
+    assert!(
+        geom_section(&svg_const, "point").contains("fill=\"#030303\""),
+        "{svg_const}"
+    );
+
+    // format_comma and LabelFormat.Dollar must not emit scientific notation around [999999.5, 1000000).
+    let svg_comma = render(
+        r#"
+data = gg.table([("x", Column.Num([999999.0, 1000000.0]?)), ("y", Column.Num([999999.0, 1000000.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.scale_x_continuous(breaks=Some([999999.0, 999999.5, 1000000.0]?), labels=gg.LabelFormat.Comma),
+    gg.scale_y_continuous(breaks=Some([999999.0, 999999.5, 1000000.0]?), labels=gg.LabelFormat.Dollar),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_comma);
+    assert!(svg_comma.contains(">999,999.5</text>"), "{svg_comma}");
+    assert!(svg_comma.contains(">$999,999.5</text>"), "{svg_comma}");
+    assert!(!svg_comma.contains("1e+06"), "{svg_comma}");
+
+    // Integer width/height/dpi on write_svg and save, plus histogram precision & geom_text/theme bounds.
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([-100.0, -95.0, -90.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?))]?)?
+p_ok = gg.ggplot(data.share(), gg.aes("x", "y"), [gg.geom_point()]?)?
+mut buf = std.io.cursor(std.bytes.empty()?)
+drop(p_ok.write_svg(&mut buf, width=6, height=4, dpi=300)?)
+print(len(buf.data) > 0)?
+
+# Histogram boundary/center precision loss rejected cleanly.
+p_hb = gg.ggplot(data.share(), gg.aes("x"), [gg.geom_histogram(binwidth=1.0, boundary=1.0e20)]?)?
+mut b1 = std.io.cursor(std.bytes.empty()?)
+match p_hb.write_svg(&mut b1):
+    case Err(PlotError.InvalidSetting(_)):
+        print("hist_boundary_err")?
+    case _:
+        print("unexpected_hb")?
+
+p_hc = gg.ggplot(data.share(), gg.aes("x"), [gg.geom_histogram(binwidth=1.0, center=1.0e20)]?)?
+mut b2 = std.io.cursor(std.bytes.empty()?)
+match p_hc.write_svg(&mut b2):
+    case Err(PlotError.InvalidSetting(_)):
+        print("hist_center_err")?
+    case _:
+        print("unexpected_hc")?
+
+# Sub-ULP binwidth in default bins branch rejected cleanly.
+ulp_df = gg.table([("x", Column.Num([1.0e10, 1.0e10 + 1.9073486328125e-6]?))]?)?
+p_ulp = gg.ggplot(ulp_df, gg.aes("x"), [gg.geom_histogram(bins=4)]?)?
+mut b3 = std.io.cursor(std.bytes.empty()?)
+match p_ulp.write_svg(&mut b3):
+    case Err(PlotError.InvalidSetting(_)):
+        print("hist_ulp_err")?
+    case _:
+        print("unexpected_ulp")?
+
+# geom_text extreme vjust / nudge_x, Hue range, and theme scalars rejected eagerly.
+match gg.ggplot(data.share(), gg.aes("x", "y"), [gg.geom_text(label="hi", vjust=1.0e308)]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("vjust_err")?
+    case _:
+        print("unexpected_vjust")?
+match gg.ggplot(data.share(), gg.aes("x", "y"), [gg.geom_text(label="hi", nudge_x=1.75e308)]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("nudge_err")?
+    case _:
+        print("unexpected_nudge")?
+match gg.ggplot(data.share(), gg.aes("x", "y", colour=gg.factor("x")), [gg.geom_point(), gg.scale_colour_hue(h=(-1.0e308, 1.0e308))]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("hue_err")?
+    case _:
+        print("unexpected_hue")?
+match gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.theme(panel_spacing=1.0e308)]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("spacing_err")?
+    case _:
+        print("unexpected_spacing")?
+"#,
+    ));
+    assert_eq!(
+        out.trim(),
+        "True\nhist_boundary_err\nhist_center_err\nhist_ulp_err\nvjust_err\nnudge_err\nhue_err\nspacing_err"
+    );
+}
+
+#[test]
+fn review_fixes_linetype_blank_ribbon_preflight_and_extreme_refs() {
+    // Linetype.Blank on smooth, ribbon, and errorbar must emit valid XML without malformed attributes.
+    let svg_blank = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([2.0, 4.0, 6.0, 8.0]?)),
+    ("lo", Column.Num([1.0, 3.0, 5.0, 7.0]?)),
+    ("hi", Column.Num([3.0, 5.0, 7.0, 9.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_ribbon(mapping=gg.aes(ymin="lo", ymax="hi"), fill="steelblue", linetype=gg.Linetype.Blank),
+    gg.geom_smooth(linetype=gg.Linetype.Blank),
+    gg.geom_errorbar(mapping=gg.aes(ymin="lo", ymax="hi"), linetype=gg.Linetype.Blank),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_blank);
+    assert!(!svg_blank.contains("\"none/>"), "{svg_blank}");
+    let rib = geom_section(&svg_blank, "ribbon");
+    assert!(
+        rib.contains("<polygon ") && rib.contains("stroke=\"none\""),
+        "{rib}"
+    );
+    let sm = geom_section(&svg_blank, "smooth");
+    assert!(
+        sm.contains("<polygon ") && !sm.contains("<polyline "),
+        "{sm}"
+    );
+    let eb = geom_section(&svg_blank, "errorbar");
+    assert!(
+        !eb.contains("<line "),
+        "errorbar with Linetype.Blank should skip stem and caps: {eb}"
+    );
+
+    // Ribbon conflicts must fail during preflight with ZERO bytes written to the writer.
+    let out = support::run_file_stdout(&program(
+        r#"
+dup = gg.table([
+    ("x", Column.Num([1.0, 1.0]?)),
+    ("lo", Column.Num([0.0, 0.0]?)),
+    ("hi", Column.Num([2.0, 3.0]?)),
+]?)?
+p_dup = gg.ggplot(dup, gg.aes("x", ymin="lo", ymax="hi"), [gg.geom_ribbon()]?)?
+mut o1 = std.io.cursor(std.bytes.empty()?)
+match p_dup.write_svg(&mut o1):
+    case Err(PlotError.Conflict(_)):
+        print(len(o1.data))?
+    case _:
+        print("unexpected_dup")?
+
+vary = gg.table([
+    ("x", Column.Num([1.0, 2.0]?)),
+    ("lo", Column.Num([0.0, 0.0]?)),
+    ("hi", Column.Num([2.0, 3.0]?)),
+    ("f", Column.Text(["a", "b"]?)),
+    ("g", Column.Text(["same", "same"]?)),
+    ("p", Column.Text(["P1", "P1"]?)),
+]?)?
+p_vary = gg.ggplot(vary, gg.aes("x", ymin="lo", ymax="hi", fill="f", group="g"), [
+    gg.geom_ribbon(),
+    gg.facet_wrap("p"),
+]?)?
+mut o2 = std.io.cursor(std.bytes.empty()?)
+match p_vary.write_svg(&mut o2):
+    case Err(PlotError.Conflict(_)):
+        print(len(o2.data))?
+    case _:
+        print("unexpected_vary")?
+"#,
+    ));
+    assert_eq!(out.trim(), "0\n0");
+
+    // Extreme geom_hline/vline must never emit inf/-inf SVG coordinates.
+    let svg_ext = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 1.0e-250]?)), ("y", Column.Num([0.0, 1.0e-250]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_hline(yintercept=1.0e100),
+    gg.geom_vline(xintercept=1.0e100),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_ext);
+    assert!(!svg_ext.contains("inf"), "{svg_ext}");
+}
+
+#[test]
+fn review_fixes_facets_strips_panel_spacing_and_legend_margins() {
+    // 1. Faceted plot with bordered plot_background draws plot_background only once (not inside panels).
+    let svg_bg = render_size(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("p", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.facet_wrap("p", ncol=2),
+    gg.theme(plot_background=gg.element_rect(fill="white", colour="red", linewidth=1.0)),
+]?)?
+"#,
+        8.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_bg);
+    assert_eq!(svg_bg.matches("stroke=\"red\"").count(), 1, "{svg_bg}");
+
+    // 2. panel_spacing shifts panel-1 X translation rightward.
+    let svg_sp0 = render_size(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("p", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.facet_wrap("p", ncol=2), gg.theme(panel_spacing=0)]?)?
+"#,
+        8.0,
+        4.0,
+    );
+    let svg_sp24 = render_size(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("p", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.facet_wrap("p", ncol=2), gg.theme(panel_spacing=24)]?)?
+"#,
+        8.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_sp0);
+    assert_valid_svg(&svg_sp24);
+    let p1_x = |svg: &str| -> f64 {
+        let marker = "<g data-panel=\"1\" transform=\"translate(";
+        let rest = svg.split(marker).nth(1).unwrap();
+        rest.split(',').next().unwrap().parse::<f64>().unwrap()
+    };
+    assert!(
+        p1_x(&svg_sp24) > p1_x(&svg_sp0) + 10.0,
+        "panel_spacing=24 should shift panel 1 right"
+    );
+
+    // 3. Long facet strip wraps strictly within strip_background [left, left + pw].
+    let svg_strip = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0]?)),
+    ("y", Column.Num([1.0, 2.0]?)),
+    ("p", Column.Text(["Very Long Category Name That Must Wrap Inside Strip", "Short"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.facet_wrap("p", ncol=2), gg.theme_bw()]?)?
+"#,
+        8.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_strip);
+    let p0 = svg_strip
+        .split("data-panel=\"0\"")
+        .nth(1)
+        .unwrap()
+        .split("data-panel=\"1\"")
+        .next()
+        .unwrap();
+    let strip_rect = p0.lines().find(|l| l.contains("fill=\"#D9D9D9\"")).unwrap();
+    let strip_w = parse_attr(strip_rect, "width");
+    for line in p0
+        .lines()
+        .filter(|l| l.contains("Very") || l.contains("Category") || l.contains("Strip"))
+    {
+        let tl = parse_attr(line, "textLength");
+        assert!(
+            tl <= strip_w + 0.1,
+            "strip textLength {tl} exceeded strip_w {strip_w}: {line}"
+        );
+    }
+
+    // 4. plot_margin=0 and plot_margin=20 with all 4 legend positions stay inside [0, w] x [0, h].
+    for pm in [0, 20] {
+        for pos in ["Left", "Right", "Top", "Bottom"] {
+            let svg = render_size(
+                &format!(
+                    r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 1.0, 2.0]?)),
+    ("y", Column.Num([1.0, 2.0, 2.0, 1.0]?)),
+    ("g", Column.Text(["A", "B", "A", "B"]?)),
+    ("p", Column.Text(["P1", "P1", "P2", "P2"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [
+    gg.geom_point(),
+    gg.facet_wrap("p", ncol=2),
+    gg.theme(legend_position=gg.Legend.{pos}, plot_margin={pm}, legend_background=gg.element_rect(fill="white", colour="blue")),
+]?)?
+"#
+                ),
+                10.0,
+                5.0,
+            );
+            assert_valid_svg(&svg);
+            let leg_rect = svg.lines().find(|l| l.contains("stroke=\"blue\"")).unwrap();
+            let lx = parse_attr(leg_rect, "x");
+            let ly = parse_attr(leg_rect, "y");
+            let lw = parse_attr(leg_rect, "width");
+            let lh = parse_attr(leg_rect, "height");
+            assert!(
+                lx >= -0.01 && ly >= -0.01,
+                "pm={pm} pos={pos}: negative legend rect ({lx}, {ly})"
+            );
+            assert!(
+                lx + lw <= 720.01 && ly + lh <= 360.01,
+                "pm={pm} pos={pos}: legend rect overflows canvas"
+            );
+        }
+    }
+
+    // 5. Empty facet panel with density histogram must not stretch sibling density y-axis to 1.0.
+    let svg_empty_facet = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0]?)),
+    ("r", Column.Text(["R1", "R1", "R1", "R1", "R1", "R1", "R1", "R1", "R1", "R1", "R2"]?)),
+    ("c", Column.Text(["C1", "C1", "C1", "C1", "C1", "C1", "C1", "C1", "C1", "C1", "C2"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", gg.after_stat("density")), [
+    gg.geom_histogram(binwidth=20.0),
+    gg.facet_grid(rows=["r"]?, cols=["c"]?),
+]?)?
+"#,
+        8.0,
+        6.0,
+    );
+    assert_valid_svg(&svg_empty_facet);
+    // Max density is <= 0.05; if empty panel's untrained (0,1) polluted bounds, tick "1" would appear.
+    assert!(
+        !svg_empty_facet.contains(">1</text>"),
+        "empty facet stretched density y-axis to 1: {svg_empty_facet}"
+    );
+}
+
+#[test]
+fn review_fixes_rotated_text_ticks_y_title_coord_fixed_and_size_guide() {
+    // 1. Rotated geom_text applies vjust in the rotated frame (same translate pivot, different local y).
+    let svg_v0 = render(
+        r#"
+data = gg.table([("x", Column.Num([5.0]?)), ("y", Column.Num([5.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_text(label="Rot", angle=90, vjust=0.0),
+    gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 10.0), expand=False),
+]?)?
+"#,
+    );
+    let svg_v1 = render(
+        r#"
+data = gg.table([("x", Column.Num([5.0]?)), ("y", Column.Num([5.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_text(label="Rot", angle=90, vjust=1.0),
+    gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 10.0), expand=False),
+]?)?
+"#,
+    );
+    let t0 = geom_section(&svg_v0, "text")
+        .lines()
+        .find(|l| l.contains("<text "))
+        .unwrap();
+    let t1 = geom_section(&svg_v1, "text")
+        .lines()
+        .find(|l| l.contains("<text "))
+        .unwrap();
+    assert_eq!(
+        t0.split("transform=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap(),
+        t1.split("transform=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap(),
+        "rotated geom_text pivot should not shift with vjust"
+    );
+    assert!(
+        parse_attr(t1, "y") > parse_attr(t0, "y") + 1.0,
+        "local y should reflect vjust: {t0} vs {t1}"
+    );
+
+    // 2. Horizontal axis_title_y (angle=0) stays strictly on canvas and left of y-ticks.
+    let svg_hy = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([10.0, 20.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.labs(y="Measurement Value"),
+    gg.theme(axis_title_y=gg.element_text(angle=0)),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_hy);
+    let ytitle_line = svg_hy
+        .lines()
+        .find(|l| l.contains(">Measurement Value</text>"))
+        .unwrap();
+    let ytx = parse_attr(ytitle_line, "x");
+    let ytw = parse_attr(ytitle_line, "textLength");
+    assert!(
+        ytx - ytw / 2.0 >= 0.0,
+        "horizontal y_title clipped off left edge: {ytitle_line}"
+    );
+    let panel_rect = svg_hy
+        .lines()
+        .find(|l| l.contains("fill=\"#EBEBEB\""))
+        .unwrap();
+    let panel_left = parse_attr(panel_rect, "x");
+    assert!(
+        ytx + ytw / 2.0 < panel_left - 10.0,
+        "horizontal y_title overlaps y-ticks: {ytitle_line}"
+    );
+
+    // 3. ±90° rotated x-axis ticks must not overshoot into x_title.
+    for angle in [90, -90] {
+        let svg_rt = render_size(
+            &format!(
+                r#"
+data = gg.table([("x", Column.Text(["CategoryOne", "CategoryTwo"]?)), ("y", Column.Num([3.0, 5.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_col(),
+    gg.labs(x="Category"),
+    gg.theme(axis_text_x=gg.element_text(angle={angle}, size=14)),
+]?)?
+"#
+            ),
+            6.0,
+            5.0,
+        );
+        assert_valid_svg(&svg_rt);
+        let tick_line = svg_rt
+            .lines()
+            .find(|l| l.contains(">CategoryOne</text>"))
+            .unwrap();
+        let tick_tl = parse_attr(tick_line, "textLength");
+        let tick_tr = tick_line
+            .split("translate(")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap();
+        let tick_y: f64 = tick_tr.split(',').nth(1).unwrap().parse().unwrap();
+        let xtitle_line = svg_rt
+            .lines()
+            .find(|l| l.contains(">Category</text>"))
+            .unwrap();
+        let xtitle_baseline = parse_attr(xtitle_line, "y");
+        let xtitle_top = xtitle_baseline - parse_attr(xtitle_line, "font-size");
+        assert!(
+            tick_y + tick_tl <= xtitle_top + 0.5,
+            "angle={angle} x-tick bottom ({}) overlapped x_title top ({})",
+            tick_y + tick_tl,
+            xtitle_top
+        );
+    }
+
+    // 4. coord_fixed with long wrapped x_title + caption: fits cleanly when re-solve has room,
+    //    and rejects with InvalidSetting (0 bytes written) when too narrow/tall to fit.
+    let svg_cf_x = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 2.0]?)), ("y", Column.Num([0.0, 2.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.labs(x="Horizontal Axis Title That Wraps", caption="Caption Line"),
+    gg.coord_fixed(ratio=2.5),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_cf_x);
+    let cap_line = svg_cf_x
+        .lines()
+        .find(|l| l.contains(">Caption Line</text>"))
+        .unwrap();
+    let cap_top = parse_attr(cap_line, "y") - parse_attr(cap_line, "font-size");
+    for xline in svg_cf_x
+        .lines()
+        .filter(|l| l.contains("Horizontal") || l.contains("Wraps"))
+    {
+        assert!(
+            parse_attr(xline, "y") < cap_top,
+            "wrapped x_title overlapped caption: {xline} vs {cap_line}"
+        );
+    }
+    let cf_reject = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 2.0]?)), ("y", Column.Num([0.0, 2.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.labs(x="A Very Long Horizontal Axis Title That Wraps Many Times", caption="Caption Line"),
+    gg.coord_fixed(ratio=5.0),
+]?)?
+mut out = std.io.cursor(std.bytes.empty()?)
+match p.write_svg(&mut out):
+    case Err(PlotError.InvalidSetting(_)):
+        print(len(out.data))?
+    case _:
+        print("unexpected")?
+"#,
+    ));
+    assert_eq!(cf_reject.trim(), "0");
+
+    let svg_cf_leg = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]?)),
+    ("g", Column.Text(["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [
+    gg.geom_point(),
+    gg.labs(caption="Footer"),
+    gg.scale_y_continuous(breaks=Some([1.0, 8.0]?)),
+    gg.coord_fixed(ratio=0.1),
+    gg.theme(legend_background=gg.element_rect(fill="white", colour="purple")),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_cf_leg);
+    let leg_rect = svg_cf_leg
+        .lines()
+        .find(|l| l.contains("stroke=\"#a020f0\""))
+        .unwrap();
+    let leg_bot = parse_attr(leg_rect, "y") + parse_attr(leg_rect, "height");
+    let foot_line = svg_cf_leg
+        .lines()
+        .find(|l| l.contains(">Footer</text>"))
+        .unwrap();
+    let foot_top = parse_attr(foot_line, "y") - parse_attr(foot_line, "font-size");
+    assert!(
+        leg_bot <= foot_top + 0.5 && leg_bot <= 288.01,
+        "side legend overlapped caption/canvas: {leg_bot} vs {foot_top}"
+    );
+
+    // 5. SizeGuide legend labels align on a single column x, and distinct LabelFormat keeps both colour and fill legends.
+    let svg_sz = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?)), ("s", Column.Num([10.0, 50.0, 100.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", size="s", colour="s", fill="s"), [
+    gg.geom_point(),
+    gg.geom_col(),
+    gg.scale_size(range=(1.0, 8.0), breaks=Some([10.0, 90.0]?)),
+    gg.scale_colour_gradient(labels=gg.LabelFormat.Comma),
+    gg.scale_fill_gradient(labels=gg.LabelFormat.Dollar),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_sz);
+    assert!(
+        svg_sz.contains("panel-cbar-c") && svg_sz.contains("panel-cbar-f"),
+        "distinct LabelFormat must keep both colour and fill colourbars"
+    );
+    let sz_labels: Vec<f64> = svg_sz
+        .lines()
+        .filter(|l| l.contains(">10</text>") || l.contains(">90</text>"))
+        .filter(|l| l.contains("text-anchor=\"start\""))
+        .map(|l| parse_attr(l, "x"))
+        .collect();
+    assert_eq!(sz_labels.len(), 2, "{svg_sz}");
+    assert!(
+        (sz_labels[0] - sz_labels[1]).abs() < 0.01,
+        "SizeGuide labels misaligned: {sz_labels:?}"
+    );
 }

@@ -770,26 +770,26 @@ def validate_text_slot(slot: TextSlot) -> Result[(), PlotError]:
                     pass
             match spec._hjust:
                 case Some(hjust):
-                    if not finite(hjust):
-                        return Err(PlotError.InvalidSetting("element_text hjust must be finite"))
+                    if not finite(hjust) or std.math.abs_float(hjust) > 1.0e6:
+                        return Err(PlotError.InvalidSetting("element_text hjust must be finite and within +/-1e6"))
                 case Nothing:
                     pass
             match spec._vjust:
                 case Some(vjust):
-                    if not finite(vjust):
-                        return Err(PlotError.InvalidSetting("element_text vjust must be finite"))
+                    if not finite(vjust) or std.math.abs_float(vjust) > 1.0e6:
+                        return Err(PlotError.InvalidSetting("element_text vjust must be finite and within +/-1e6"))
                 case Nothing:
                     pass
             match spec._angle:
                 case Some(angle):
-                    if not finite(angle):
-                        return Err(PlotError.InvalidSetting("element_text angle must be finite"))
+                    if not finite(angle) or std.math.abs_float(angle) > 1.0e6:
+                        return Err(PlotError.InvalidSetting("element_text angle must be finite and within +/-1e6"))
                 case Nothing:
                     pass
             match spec._margin:
                 case Some(margin):
-                    if not finite(margin) or margin < 0.0:
-                        return Err(PlotError.InvalidSetting("element_text margin must be finite and non-negative"))
+                    if not finite(margin) or margin < 0.0 or margin > 1000.0:
+                        return Err(PlotError.InvalidSetting("element_text margin must be finite and in [0, 1000]"))
                 case Nothing:
                     pass
         case _:
@@ -835,14 +835,14 @@ def validate_rect_slot(slot: RectSlot) -> Result[(), PlotError]:
 def validate_theme_mod(m: &ThemeMod) -> Result[(), PlotError]:
     match m._panel_spacing:
         case Some(spacing):
-            if not finite(spacing) or spacing < 0.0:
-                return Err(PlotError.InvalidSetting("panel_spacing must be finite and non-negative"))
+            if not finite(spacing) or spacing < 0.0 or spacing > 1000.0:
+                return Err(PlotError.InvalidSetting("panel_spacing must be finite and in [0, 1000]"))
         case Nothing:
             pass
     match m._plot_margin:
         case Some(margin):
-            if not finite(margin) or margin < 0.0:
-                return Err(PlotError.InvalidSetting("plot_margin must be finite and non-negative"))
+            if not finite(margin) or margin < 0.0 or margin > 1000.0:
+                return Err(PlotError.InvalidSetting("plot_margin must be finite and in [0, 1000]"))
         case Nothing:
             pass
     validate_text_slot(m._text)?
@@ -956,7 +956,7 @@ def linetype_dasharray(lt: Linetype, stroke_pt: f64) -> Result[str, PlotError]:
         case Linetype.Solid:
             Ok("")
         case Linetype.Blank:
-            Ok("none")
+            Ok("")
         case Linetype.Dashed:
             allocated(f" stroke-dasharray=\"{d4:.2f},{d4:.2f}\"")
         case Linetype.Dotted:
