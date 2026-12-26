@@ -19,7 +19,8 @@ toolchain and locked native dependencies.
 | [`std.actor.net`](actor-net.md) | Actor-per-connection TCP with admission limits, backpressure, deadlines and nonblocking lookup | `NetError`, `TimerError`, `BytesError` |
 | [`std.actor.tls`](actor-tls.md) | TLS sessions in connection actors with plaintext backpressure | `TlsError`, `TimerError` |
 | [`std.actor.blocking`](actor-blocking.md) | Bounded offload workers with independent byte payloads, typed completions and cancellation | `BlockingError`, `BlockingSubmitError` |
-| [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, [WebSockets and event streams](actor-http-sockets.md), deadlines and draining | `ServerError` |
+| [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, [WebSockets and event streams](actor-http-sockets.md), [shared services](actor-http-services.md), deadlines and draining | `ServerError` |
+| [`std.actor.pubsub`](actor-pubsub.md) | Topics between the actors of a stage, over supervised shards with bounded mailboxes | `PubSubError`, `PublishError` |
 | [`std.actor.webapp.assets`](actor-webapp-assets.md) | Browser scripts for live pages: Phoenix's channel client and the page patcher | — |
 | [`std.actor.webapp.live`](actor-webapp-live.md) | Pages whose state stays on the server and that send the browser only what changed | `LiveError[E]` |
 | [`std.actor.webapp.origin`](actor-webapp-origin.md) | Origin rules for WebSocket handshakes: same host, exact origins and subdomain wildcards | `OriginError` |

@@ -433,6 +433,8 @@
         - [`std.actor.http.server`](design/stdlib/actor-http-server.md)
             - [Streaming actor HTTP](design/stdlib/actor-http-streaming.md)
             - [WebSockets and event streams on actors](design/stdlib/actor-http-sockets.md)
+            - [Services beside HTTP connections](design/stdlib/actor-http-services.md)
+        - [`std.actor.pubsub`](design/stdlib/actor-pubsub.md)
         - [`std.actor.webapp.assets`](design/stdlib/actor-webapp-assets.md)
         - [`std.actor.webapp.live`](design/stdlib/actor-webapp-live.md)
         - [`std.actor.webapp.origin`](design/stdlib/actor-webapp-origin.md)

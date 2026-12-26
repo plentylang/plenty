@@ -183,7 +183,7 @@ For an already borrowed payload, `send` and `respond` still accept a slice.
 | `response_timeout` | 60 s | Completing a response |
 | `handshake_timeout` | 10 s | Establishing TLS |
 | `heartbeat` | 30 s | Silence before the server [probes a WebSocket or event stream](actor-http-sockets.md#timeouts-and-shutdown). Set it after calling `config()` |
-| `drain_timeout` | 5 s | Grace period before forced stage shutdown. A server with services takes at most twice this long: once for connections, then once for services |
+| `drain_timeout` | 5 s | Grace period before forced stage shutdown. A server with services takes at most twice this long: once for connections, then once for [services](actor-http-services.md#shutdown) |
 | `checkpoint_budget` | 1,024 | Checkpoints per actor turn in this server’s private stage, a `Positive[i64]`. Applies to the acceptor and all connection actors. |
 | `max_requests` | 1000 | Maximum requests per connection, a `Positive[i64]` |
 
@@ -322,6 +322,7 @@ see [TLS memory ownership](actor-tls.md#memory).
 [Event handlers](actor-http-streaming.md) can also use an explicit worker count
 and [offload blocking work](actor-blocking.md#http-event-handlers).
 They can also hold [WebSockets and event streams](actor-http-sockets.md) open.
+Connections can share state through [services](actor-http-services.md).
 
 ## Scheduler adapter
 
