@@ -62,6 +62,11 @@ guarantees that they are one valid JSON value.
 
 `limits()` returns `max_message` 65536, the bytes of a whole frame, and
 `max_depth` 32, the nesting inside a payload. Both apply in each direction.
+`max_values` 1024 limits the JSON values in a received payload, counting lists,
+objects and everything in them, but not keys. A parsed value can take hundreds
+of bytes, so `decode_text` counts them before it parses anything.
+`without_payload` decodes the rest of a frame that `decode_text` found
+`TooComplex`, with `null` for its payload, so that a server can answer it.
 A topic, event, ref or status holds at most `max_field`, 255, bytes in either
 form, because a binary frame stores each length in one byte. The exceptions
 are `decode_text` and a JSON `reply`, which take any topic that fits the frame,
@@ -71,7 +76,8 @@ so that a server can refuse a topic that is too long by name.
 
 | `WireError` | Cause |
 |---|---|
-| `Json(JsonError)` | Text that is not one JSON document, or nests too deeply |
+| `Json(JsonError)` | Text that is not one JSON document |
+| `TooComplex` | Text with more values or deeper nesting than `Limits` allows |
 | `Shape` | JSON that is not the five-element array |
 | `Truncated` | A binary frame that ends inside its header |
 | `UnknownKind(u8)` | A binary frame that is not a client push |

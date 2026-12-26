@@ -45,6 +45,9 @@ pub enum WireError:
     FieldTooLong
     # A frame over Limits.max_message.
     TooLarge
+    # A text frame with more values, or deeper nesting, than Limits allows.
+    # `without_payload` reads the rest of it.
+    TooComplex
 
 # Bounds for one frame, received or sent.
 pub class Limits:
@@ -52,6 +55,9 @@ pub class Limits:
     pub max_message: NonNegative[i64]
     # Nesting inside the payload; at most 1023.
     pub max_depth: NonNegative[i64]
+    # JSON values in a received payload, counting lists, objects and what they
+    # hold. Each can take hundreds of bytes once parsed, and two in the frame.
+    pub max_values: Positive[i64]
 
 pub enum Payload:
     Json(Json)
@@ -71,9 +77,9 @@ pub class Frame:
     pub binary: bool
     pub data: Bytes
 
-# 64 KiB frames, 32 levels of nesting.
+# 64 KiB frames, 32 levels of nesting, 1024 values.
 pub def limits() -> Limits:
-    Limits(65536, 32)
+    Limits(65536, 32, 1024)
 
 def json_limits(bounds: &Limits) -> std.json.Limits:
     mut result = std.json.limits()
@@ -126,10 +132,96 @@ def ref_field(value: Option[Json]) -> Result[Option[str], WireError]:
         case _ as found:
             Ok(Some(text_field(found)?))
 
+# Where a text frame first has more values or nesting than its limits allow.
+enum Excess:
+    Absent
+    # In the payload, which starts at this byte.
+    Payload(i64)
+    Elsewhere
+
+# Counts values without parsing, and so without allocating. The parser judges
+# whether the frame is JSON at all.
+def excess(source: &[u8], bounds: &Limits) -> Excess:
+    # The frame's own array, and its four other fields.
+    # The caps only keep the sums in range: no frame needs more.
+    most = unchecked:
+        std.math.min(bounds.max_values.get(), 1073741824) + 5
+    deepest = unchecked:
+        std.math.min(bounds.max_depth.get(), 1023) + 1
+    mut values = 0
+    mut depth = 0
+    # Commas between the frame's own fields.
+    mut fields = 0
+    mut payload = 0
+    mut quoted = False
+    mut escaped = False
+    # Inside a number or a literal.
+    mut bare = False
+    # Each count is at most the frame's length.
+    unchecked:
+        for at in range(len(source)):
+            byte = source[at]
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif byte == b"\\"[0]:
+                    escaped = True
+                elif byte == b"\""[0]:
+                    quoted = False
+                continue
+            mut plain = False
+            if byte == b"\""[0]:
+                quoted = True
+                values += 1
+            elif byte == b"["[0] or byte == b"{"[0]:
+                values += 1
+                depth += 1
+            elif byte == b"]"[0] or byte == b"}"[0]:
+                depth -= 1
+            elif byte == b":"[0]:
+                # The string before it was a key.
+                values -= 1
+            elif byte == b","[0]:
+                if depth == 1:
+                    fields += 1
+                    if fields == 4:
+                        payload = at + 1
+            elif byte > b" "[0]:
+                plain = True
+                if not bare:
+                    values += 1
+            bare = plain
+            if values > most or depth > deepest:
+                return Excess.Payload(payload) if fields == 4 else Excess.Elsewhere
+    Excess.Absent
+
+# The message of a frame that `decode_text` found TooComplex, with null for its
+# payload, so that a server can refuse it by its topic and ref. Fails with
+# TooComplex when the excess is not in the payload.
+pub def without_payload(source: &[u8], bounds: &Limits) -> Result[Message, WireError]:
+    if len(source) > bounds.max_message.get():
+        return Err(WireError.TooLarge)
+    match excess(source, bounds):
+        case Excess.Payload(start):
+            mut rest = std.bytes.from_bytes(&source[:start]).map_error(WireError.Allocation)?
+            rest.extend(b"null]").map_error(WireError.Allocation)?
+            message(&rest, bounds)
+        case Excess.Elsewhere:
+            Err(WireError.TooComplex)
+        case Excess.Absent:
+            message(source, bounds)
+
 # Decodes a text frame.
 pub def decode_text(source: &[u8], bounds: &Limits) -> Result[Message, WireError]:
     if len(source) > bounds.max_message.get():
         return Err(WireError.TooLarge)
+    match excess(source, bounds):
+        case Excess.Absent:
+            message(source, bounds)
+        case _:
+            Err(WireError.TooComplex)
+
+def message(source: &[u8], bounds: &Limits) -> Result[Message, WireError]:
     match std.json.parse(source, &json_limits(bounds)).map_error(json_error)?:
         case Json.Array(parsed):
             mut items = parsed

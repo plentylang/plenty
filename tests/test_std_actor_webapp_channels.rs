@@ -556,6 +556,33 @@ fn a_client_cannot_exceed_its_limits() {
     server.finish();
 }
 
+/// Many small values cost far more memory than their text.
+#[test]
+fn a_message_with_too_many_values_is_refused_and_the_socket_stays() {
+    let server = start(&[OPEN, "settings.max_values = Positive.try_from(8).unwrap()"]);
+    let mut client = connect(&server);
+    join(&mut client, "1", "room:a");
+    say(&mut client, r#"["1","2","room:a","echo",[1,2,3,4,5,6,7]]"#);
+    let kept = r#"["1","2","room:a","phx_reply",{"status":"ok","response":[1,2,3,4,5,6,7]}]"#;
+    assert_eq!(hear(&mut client), kept);
+    let many = format!("[{}1]", "1,".repeat(200));
+    say(&mut client, &format!(r#"["1","3","room:a","echo",{many}]"#));
+    assert_eq!(
+        hear(&mut client),
+        error("\"1\"", "3", "room:a", "too many values")
+    );
+    say(
+        &mut client,
+        &format!(r#"["2","2","room:b","phx_join",{many}]"#),
+    );
+    assert_eq!(
+        hear(&mut client),
+        error("\"2\"", "2", "room:b", "too many values")
+    );
+    beat(&mut client, "4");
+    server.finish();
+}
+
 /// Reads bursts of 9000 until each of `rooms` is done, and one echo reply.
 fn hear_bursts(client: &mut Client, rooms: usize) {
     let (mut bursts, mut done, mut replies) = ([0, 0], 0, 0);

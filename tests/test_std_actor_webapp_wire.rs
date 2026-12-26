@@ -113,7 +113,7 @@ fn rejects_malformed_text_frames() {
             decode_text(999, &format!(r#"["{long}","1","t","e",{{}}]"#)),
             too_long,
         ),
-        (decode_text(999, &nested(33)), json),
+        (decode_text(999, &nested(33)), "error WireError.TooComplex"),
         (decode_text(999, &nested(32)), &deepest),
         (
             decode_text(19, r#"["1","1","t","e",{}]"#),
@@ -124,6 +124,69 @@ fn rejects_malformed_text_frames() {
             "31\t31\t74\t65\tjson\t7b7d",
         ),
     ]);
+}
+
+#[test]
+fn a_payload_with_too_many_values_is_not_parsed() {
+    let complex = "error WireError.TooComplex";
+    let frame = |payload: &str| format!(r#"["1","2","t","e",{payload}]"#);
+    let list = |value: &str, count: usize| format!("[{}]", vec![value; count].join(","));
+    let accepted = |payload: &str| format!("31\t32\t74\t65\tjson\t{}", hex(payload.as_bytes()));
+    let without = |text: &str| {
+        let line = decode_text(65536, text);
+        line.replacen("decode_text", "without_payload", 1)
+    };
+    let nothing = accepted("null");
+    let mut cases = Vec::new();
+    // The list counts too, and a key does not. No punctuation in a text does.
+    for (value, each) in [
+        ("0", 1),
+        ("-1.5", 1),
+        ("null", 1),
+        ("[]", 1),
+        ("{}", 1),
+        (r#""""#, 1),
+        (r#""a,[{:]}""#, 1),
+        (r#""\"[,\\""#, 1),
+        ("[0]", 2),
+        (r#"{"a":0}"#, 2),
+        (r#"{"a":"b","c":[true,false]}"#, 5),
+    ] {
+        let most = 1023 / each;
+        let fits = list(value, most);
+        cases.push((decode_text(65536, &frame(&fits)), accepted(&fits)));
+        cases.push((without(&frame(&fits)), accepted(&fits)));
+        // The rest of the 1023, and one more.
+        let mut over = list(value, most);
+        over.pop();
+        over += &",0".repeat(1024 - most * each);
+        over.push(']');
+        cases.push((decode_text(65536, &frame(&over)), complex.to_owned()));
+        cases.push((without(&frame(&over)), nothing.clone()));
+        let spaced = frame(&over).replace(",0", " ,\n 0 ");
+        cases.push((without(&spaced), nothing.clone()));
+    }
+    let deep = "[".repeat(33) + &"]".repeat(33);
+    cases.push((without(&frame(&deep)), nothing.clone()));
+    // Nothing can be answered when the excess is elsewhere.
+    let many = list("0", 2000);
+    for text in [
+        many.clone(),
+        format!(r#"[{many},"2","t","e",{{}}]"#),
+        format!(r#"["1","2","t",{many},{{}}]"#),
+        format!(r#"["1","2","t","e",{{}},{many}]"#),
+        "[".repeat(60000),
+    ] {
+        cases.push((decode_text(65536, &text), complex.to_owned()));
+        cases.push((without(&text), complex.to_owned()));
+    }
+    let shape = format!(r#"["1","2",3,"e",{many}]"#);
+    cases.push((without(&shape), "error WireError.Shape".to_owned()));
+    let cases: Vec<(String, &str)> = cases
+        .iter()
+        .map(|(case, expected)| (case.clone(), expected.as_str()))
+        .collect();
+    check(&cases);
 }
 
 #[test]

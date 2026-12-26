@@ -64,6 +64,8 @@ def main() -> Result[(), AppError]:
         operation = parts[0]
         if operation == "decode_text":
             show(std.actor.webapp.wire.decode_text(&std.encoding.hex_from_text(&parts[2])?, &bounds))?
+        elif operation == "without_payload":
+            show(std.actor.webapp.wire.without_payload(&std.encoding.hex_from_text(&parts[2])?, &bounds))?
         elif operation == "decode_binary":
             show(std.actor.webapp.wire.decode_binary(&std.encoding.hex_from_text(&parts[2])?, &bounds))?
         elif operation == "push":

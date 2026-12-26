@@ -1066,6 +1066,9 @@ pub class Config:
     pub max_tasks: i64
     # The largest message a client may send.
     pub max_message: Positive[i64]
+    # JSON values in the payload of a client's message. One with more, or with
+    # over 32 levels of nesting, is answered with an error and not parsed.
+    pub max_values: Positive[i64]
     # A client may send this many messages per `interval`. A join counts as
     # four, and a client that reconnects joins all its topics at once, so this
     # should exceed four times the topics that a page joins.
@@ -1086,6 +1089,10 @@ pub class Config:
     # with less room than this besides the connection's own needs. 0 checks
     # nothing. std.actor.webapp.live sets it.
     pub channel_heap: i64
+    # The largest payload that the application's channels must be able to
+    # send: `serve` refuses a server.pending_output whose frames cannot hold
+    # it. 0 checks nothing. std.actor.webapp.live sets it.
+    pub channel_payload: i64
     # Write lines about failures to standard error: a callback that returned
     # an error, a message that was dropped, and what Socket.report is given.
     # True at first.
@@ -1127,7 +1134,7 @@ pub class Config:
                 Some(copy(limits)?)
             case Nothing:
                 Nothing
-        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.shard_topics, self.shard_subscriptions, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, presence, self.max_tracks, self.service_timers, self.channel_heap, self.warnings, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
+        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.shard_topics, self.shard_subscriptions, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_values, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, presence, self.max_tracks, self.service_timers, self.channel_heap, self.channel_payload, self.warnings, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
 
     def is_valid(self) -> bool:
         # One is for presence, and one for warnings.
@@ -1151,6 +1158,12 @@ pub class Config:
             if rules.topics < 1 or rules.entries < 1 or rules.topic_bytes < 1 or rules.total_bytes < 1:
                 return False
         if self.channel_heap < 0 or self.channel_heap > max_heap_limit or self.server.pending_output > max_heap_limit:
+            return False
+        # The same as Socket.largest_payload, for a pending_output that has
+        # been bounded.
+        fits = unchecked:
+            largest_frame(self) - 5120
+        if self.channel_payload < 0 or self.channel_payload > fits:
             return False
         if self.channel_heap > 0:
             # 768 KiB for the connection itself. The output queue's buffer
@@ -1181,7 +1194,7 @@ pub def config(keys: Keys, purpose: &strview) -> Result[Config, ServerError]:
     # A limit, which only a connection with several large live pages gets
     # near.
     server.heap_limit = 8388608
-    mut result = Config(server, made, Nothing, 65536, 1, 16384, 65536, 100, 128, 64, 65536, 500, seconds(5u32), seconds(60u32), 256, Some(std.actor.webapp.presence.limits()), 16, 64, 0, True, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
+    mut result = Config(server, made, Nothing, 65536, 1, 16384, 65536, 100, 128, 64, 65536, 1024, 500, seconds(5u32), seconds(60u32), 256, Some(std.actor.webapp.presence.limits()), 16, 64, 0, 0, True, keys, kept(std.bytes.from_text(purpose))?, kept(std.bytes.empty())?, kept(list[Bytes]())?, kept(list[Bytes]())?)
     kept(result.set_socket_path("/socket"))?
     Ok(result)
 
@@ -1682,6 +1695,7 @@ pub class Connection[H, C, P, W]:
             return self.refuse("too many messages", response)
         mut bounds = std.actor.webapp.wire.limits()
         bounds.max_message = NonNegative.from(self._config.max_message)
+        bounds.max_values = self._config.max_values
         decoded = match kind:
             case Message.Binary:
                 std.actor.webapp.wire.decode_binary(data, &bounds)
@@ -1692,6 +1706,20 @@ pub class Connection[H, C, P, W]:
                 if message.topic.byte_len() > std.actor.webapp.wire.max_field:
                     return self.refuse_topic(message, response)
                 self.route(message, response, context)
+            case Err(WireError.TooComplex):
+                self.refuse_payload(data, &bounds, response)
+            case Err(WireError.Allocation(cause)):
+                Err(ServerError.Allocation(cause))
+            case Err(_):
+                self.refuse("malformed message", response)
+
+    # Only this message fails: the client's channels go on.
+    def refuse_payload(self: &mut Connection[H, C, P, W], data: &Bytes, bounds: &std.actor.webapp.wire.Limits, response: &mut Response) -> Result[(), ServerError]:
+        match std.actor.webapp.wire.without_payload(data, bounds):
+            case Ok(message):
+                if message.topic.byte_len() > std.actor.webapp.wire.max_field:
+                    return self.refuse_topic(message, response)
+                self.reply(message.join_ref, message.ref, &message.topic, "error", b"{\"reason\":\"too many values\"}", response)
             case Err(WireError.Allocation(cause)):
                 Err(ServerError.Allocation(cause))
             case Err(_):
