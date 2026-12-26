@@ -328,6 +328,13 @@ class Hall[W]:
             case _:
                 (-1, -1, 0u64)
 
+    def is_told(self, index: i64, topic: &[u8]) -> bool:
+        match self.tree.node(self.shards[index]):
+            case Some(Node.Hub(hub)):
+                hub.is_told(topic)
+            case _:
+                False
+
     def expect_subscriptions(self: &mut Hall[W], count: i64) -> ():
         until = deadline_after(&monotonic_now(), &seconds(10u32)).unwrap()
         while self.shard(0)[1] != count:
@@ -426,6 +433,10 @@ def crowded[W](wrapper: W) -> ():
     for number in range(1, 6):
         place.tree.send(place.shards[0], Note.Topic(Packet[Text].Publish(name(b"x"), Text(number, "body"), Nothing))).unwrap()
     place.fill(slow)
+    before = place.is_told(0, b"x")
+    # The shard tries again after 20 milliseconds.
+    place.turn()
+    print("told", before, place.is_told(0, b"x"), "another", place.is_told(0, b"y")).unwrap()
     place.expect(quick, 6)
     place.show("quick", quick, 1)
     place.tell(speaker, Order.Say(name(b"x"), 6, -1))
@@ -453,6 +464,8 @@ def crowded[W](wrapper: W) -> ():
         if not ordered:
             print("out of order").unwrap()
     print("lost some", lost > 0u64, "accounted", heard.wrapping_add(i64(lost)) == 6, place.shard(0)[2] == lost).unwrap()
+    # A number that counts the losses is enough.
+    print("told", place.is_told(0, b"x")).unwrap()
 
     print("-- publishing to a full shard").unwrap()
     place.tell(speaker, Order.Say(name(b"x"), 7, -1))

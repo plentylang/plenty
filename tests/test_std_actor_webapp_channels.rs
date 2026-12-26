@@ -2069,6 +2069,72 @@ fn a_logout_fails_if_its_disconnect_finds_no_room() {
     });
 }
 
+/// Ann's channels are so slow that her mailbox stays full. A confirmed logout
+/// is in it all the same, and a socket that could not take it is not
+/// confirmed.
+#[test]
+fn a_logout_is_not_confirmed_while_a_socket_has_no_room_for_it() {
+    let source = program(&[
+        OPEN,
+        "settings.shards = 1",
+        "settings.mailbox = 8",
+        "settings.max_events = 1000000",
+    ])
+    .replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let server = Server::start_program(&source);
+    let late = "webapp: a reply's disconnect is late: no room in a socket's mailbox";
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut speaker = patient(connect(&server));
+    join(&mut speaker, "1", "room:tolerant");
+    let mut heard = BufReader::new(speaker.get_ref().try_clone().unwrap());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while heard.fill_buf().is_ok_and(|read| !read.is_empty()) {
+                let size = heard.buffer().len();
+                heard.consume(size);
+            }
+        });
+        scope.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                say(&mut speaker, r#"["1","2","room:tolerant","shout",0]"#);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            speaker
+                .get_ref()
+                .shutdown(std::net::Shutdown::Both)
+                .unwrap();
+        });
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let start = std::time::Instant::now();
+            let mut confirmed = 0;
+            while confirmed < 3 || !server.errors().contains(late) {
+                assert!(start.elapsed() < 3 * HALF_MINUTE, "{}", server.errors());
+                let mut ann = patient(connect_as(&server, "/token"));
+                join(&mut ann, "1", "room:tolerant");
+                let slow = masked(TEXT, br#"["1","2","room:tolerant","slow",0]"#);
+                ann.get_mut().write_all(&slow.repeat(100)).unwrap();
+                // Time for the mailbox to fill. If it does not, another ann
+                // follows.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                loop {
+                    let status = server.ask("/logout").status;
+                    if status == 200 {
+                        break;
+                    }
+                    assert_eq!(status, 503);
+                }
+                confirmed += 1;
+                assert_eq!(hear_end(&mut ann), 4001);
+            }
+        }));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Err(cause) = ran {
+            std::panic::resume_unwind(cause);
+        }
+    });
+    server.finish();
+}
+
 /// A socket of ann that the shard knows, as her own message came back. While
 /// the shard is full, her socket or her channel may end first.
 fn known(server: &Server) -> Client {
@@ -2365,14 +2431,15 @@ fn patient(client: Client) -> Client {
 }
 
 /// Fails the shard of `room:crash`, which a client joins for it. Returns the
-/// time before that.
-fn crash(server: &Server, times: usize) -> std::time::Instant {
+/// time before that, and the client: its channel says "left" when it closes,
+/// which would fail the shard again.
+fn crash(server: &Server, times: usize) -> (std::time::Instant, Client) {
     let mut client = patient(connect(server));
     join(&mut client, "1", "room:crash");
     let before = std::time::Instant::now();
     say(&mut client, r#"["1","2","room:crash","shout",0]"#);
     trapped(server, times);
-    before
+    (before, client)
 }
 
 /// A disconnect could have been lost with the shard, so sockets that one can
@@ -2429,7 +2496,8 @@ fn a_logout_is_not_confirmed_while_a_failed_shard_may_have_forgotten_sockets() {
         assert_eq!(hear_end(&mut ann), 4001);
         let mut ann = patient(connect_as(&server, "/token"));
         join(&mut ann, "1", "room:a");
-        let mut failed = crash(&server, 1);
+        let (mut failed, first) = crash(&server, 1);
+        let mut culprits = vec![first];
         let reply = server.ask("/logout");
         assert_eq!(reply.status, 503);
         assert_eq!(reply.header("set-cookie"), None);
@@ -2439,13 +2507,19 @@ fn a_logout_is_not_confirmed_while_a_failed_shard_may_have_forgotten_sockets() {
         assert!(failed.elapsed() < DISTRUST + HALF_MINUTE);
         if workers > 0 {
             // A second failure starts the time again.
-            failed = crash(&server, 2);
+            let (again, second) = crash(&server, 2);
+            failed = again;
+            culprits.push(second);
         }
         while server.ask("/logout").status != 200 {
             assert!(failed.elapsed() < DISTRUST + HALF_MINUTE);
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(failed.elapsed() >= DISTRUST, "{:?}", failed.elapsed());
+        // Only the crashes that the test asked for.
+        let errors = server.errors();
+        assert_eq!(errors.matches("unwrap").count(), culprits.len(), "{errors}");
+        drop(culprits);
         server.finish();
     }
 }
@@ -2490,7 +2564,7 @@ fn a_logout_of_several_fails_if_one_shard_cannot_confirm() {
     let server = start_fragile(&[OPEN, "settings.shards = 2"], 3);
     let mut ann = patient(connect_as(&server, "/token"));
     join(&mut ann, "1", "room:a");
-    crash(&server, 1);
+    let _culprit = crash(&server, 1);
     assert_eq!(server.ask("/logout").status, 503);
     assert_eq!(hear_end(&mut ann), 4001);
     let line = "webapp: a reply's disconnect is uncertain: its topic shard restarted lately";

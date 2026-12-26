@@ -193,10 +193,11 @@ if Some(session) = self.sessions.read(&request.head, &std.time.wall_now())?:
 ```
 
 `disconnect` closes every socket of that identity, in all tabs and browsers and
-on all of the server's threads. They receive nothing more from that moment, and
-close one second later. `phoenix.js` then connects again by itself. A browser
-without the cookie has no identity now, and `Room.join` refuses it. The page
-should then stop trying and show the login form, so change its `room.join()` to:
+on all of the server's threads. Each socket first handles the messages that were
+already waiting for it. Then it receives nothing more, and closes one second
+later. `phoenix.js` then connects again by itself. A browser without the cookie
+has no identity now, and `Room.join` refuses it. The page should then stop
+trying and show the login form, so change its `room.join()` to:
 
 ```js
 room.join().receive("error", ({ reason }) => {

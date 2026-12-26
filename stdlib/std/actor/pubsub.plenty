@@ -488,6 +488,17 @@ class Table[A]:
     pub def debtor(self, index: i64) -> i64:
         self._debtors[index]
 
+    # Whether no subscription to `topic` waits for a notice.
+    pub def is_told(self, topic: i64) -> bool:
+        for member in &self._topics[topic].members:
+            if self.is_owed(member.subscriber):
+                if Some(index) = self.entry(member.subscriber, member.ticket):
+                    record = self.at(member.subscriber)
+                    entry = &record.entries[index]
+                    if entry.unannounced or entry.missed > 0u64:
+                        return False
+        True
+
     # The next notice this subscriber must receive.
     pub def notice(self, slot: i64) -> Option[Notice]:
         record = self.at(slot)
@@ -577,6 +588,19 @@ pub class Shard[P, W]:
                 known.subscriptions()
             case Nothing:
                 0
+
+    # Whether every subscriber of `topic` that this run of the shard knows has
+    # in its mailbox each message handled so far, or a Missed that counts it.
+    pub def is_told(self, topic: &[u8]) -> bool:
+        match &self._table:
+            case Some(known):
+                match known.find(topic):
+                    case Some(at):
+                        known.is_told(at)
+                    case Nothing:
+                        True
+            case Nothing:
+                True
 
     pub def started[M, E](self: &mut Shard[P, W], context: &mut Context[M, E]) -> Result[(), PubSubError]:
         # A restart happens later than every session the last table made.

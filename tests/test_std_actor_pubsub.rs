@@ -42,12 +42,14 @@ c Seen.Closed
 c Seen.Joined(1)
 (1, 1, 0)
 -- one full subscriber
+told True False another True
 quick Seen.Heard(0, 1)
 quick Seen.Heard(0, 2)
 quick Seen.Heard(0, 3)
 quick Seen.Heard(0, 4)
 quick Seen.Heard(0, 5)
 lost some True accounted True True
+told True
 -- publishing to a full shard
 speaker Seen.Unsaid(7)
 quick Seen.Heard(0, 8)

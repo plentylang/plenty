@@ -631,7 +631,8 @@ pub class Socket[P]:
         self._desk.ask(service, message)
 
     # Closes every socket of `identity`, perhaps this one, on all workers.
-    # They stop at once and close a second later. It revokes nothing: see
+    # Each stops when it has handled what reached it before, and closes a
+    # second later. It revokes nothing: see
     # std.actor.webapp.reply.Reply.disconnect. Without room for a second it is
     # dropped, with Event.Unsent.
     pub def disconnect(self: &mut Socket[P], identity: &[u8]) -> Result[(), SocketError]:
@@ -753,6 +754,14 @@ pub def frame_encoded[P](topic: &str, event: &str, payload: &[u8]) -> Result[Pos
     made = std.actor.webapp.wire.broadcast_encoded(topic, event, payload, &std.actor.webapp.wire.limits())?
     announced[P](made)
 
+@copy
+pub enum Certainty:
+    Sure
+    # Sockets that only the shard's earlier run knew may be open.
+    Restarted
+    # A socket's mailbox had no room.
+    Crowded
+
 # Everything the actors of one server send each other. Only std.actor.webapp
 # makes and reads these; a Host passes them on.
 pub enum Traffic[P]:
@@ -769,10 +778,11 @@ pub enum Traffic[P]:
     Untracked(i64, list[u8])
     # To the service that writes to standard error.
     Note(Line)
-    # To a shard: whether every socket that it was to disconnect before this
-    # hears of it, or closes. With a number for the answer.
-    Confirm(Address, u64)
-    Confirmed(u64, bool)
+    # To a shard: whether every socket on this topic of an identity has the
+    # disconnects sent before this in its mailbox. With a number for the
+    # answer.
+    Confirm(Address, u64, list[u8])
+    Confirmed(u64, Certainty)
 
 # The form in which pubsub's packets travel between this server's actors.
 def carry[P](packet: Packet[Post[P]]) -> Notice[Traffic[P]]:
@@ -1458,7 +1468,7 @@ pub class Connection[H, C, P, W]:
     _refused: bool
     # Shards yet to be asked to confirm a reply's disconnects, how many have
     # yet to answer, and the number of the question.
-    _unasked: list[Address]
+    _unasked: list[Bytes]
     _awaited: i64
     _question: u64
     # A socket with an identity trusts its shard until this is older than
@@ -1522,13 +1532,18 @@ pub class Connection[H, C, P, W]:
                 self._idle = Nothing
                 self.missed("a reply's disconnect is uncertain: no room in its topic shard" if len(self._unasked) > 0 else "a reply's disconnect is uncertain: no answer from its topic shard")
                 return self.finish(response, context)
-        if std.actor.http.server.Event.Message(Traffic.Confirmed(question, is_sure)) = &event:
+        if std.actor.http.server.Event.Message(Traffic.Confirmed(question, verdict)) = &event:
             # One that came too late is about an earlier reply.
             if self._awaited > 0 and *question == self._question:
                 unchecked:
                     self._awaited -= 1
-                if not *is_sure:
-                    self.missed("a reply's disconnect is uncertain: its topic shard restarted lately")
+                match *verdict:
+                    case Certainty.Sure:
+                        pass
+                    case Certainty.Restarted:
+                        self.missed("a reply's disconnect is uncertain: its topic shard restarted lately")
+                    case Certainty.Crowded:
+                        self.missed("a reply's disconnect is late: no room in a socket's mailbox")
                 return self.release(response, context)
             return Ok(())
         match event:
@@ -1577,8 +1592,8 @@ pub class Connection[H, C, P, W]:
         # A limit for channels, which may be smaller.
         self._socket._desk.max_tasks = std.math.max(most, max_disconnects)
         for identity in identities:
-            # One shard may be asked twice; there are at most max_disconnects.
-            kept(self._unasked.append(self._client.shard_for(&kept(identity_topic(identity))?)))?
+            # There are at most max_disconnects.
+            kept(self._unasked.append(kept(identity_topic(identity))?))?
             match self._socket._desk.disconnect(identity):
                 case Ok(_):
                     pass
@@ -1602,17 +1617,19 @@ pub class Connection[H, C, P, W]:
         if not self._holding or len(self._socket._desk.tasks) > 0:
             return Ok(())
         while not self._refused:
-            shard = match self._unasked.pop():
+            topic = match self._unasked.pop():
                 case Some(next):
                     next
                 case Nothing:
                     break
-            match context.send(shard, Notice[Traffic[P]].Message(Traffic[P].Confirm(context.address(), self._question))):
+            view: &[u8] = &topic
+            name = kept(list(view))?
+            match context.send(self._client.shard_for(&topic), Notice[Traffic[P]].Message(Traffic[P].Confirm(context.address(), self._question, name))):
                 case Ok(_):
                     unchecked:
                         self._awaited += 1
                 case Err(Undelivered.Full(_)):
-                    kept(self._unasked.append(shard))?
+                    kept(self._unasked.append(topic))?
                     if self._retry.is_none():
                         self._retry = Some(context.after(&milliseconds(self._socket._desk.pause), 0).map_error(ServerError.Timer)?)
                     break
@@ -2189,8 +2206,10 @@ pub class Connection[H, C, P, W]:
         match news:
             case std.actor.pubsub.Event.Message(ticket, _):
                 Some(4001) if self.is_personal(*ticket) else Nothing
-            case std.actor.pubsub.Event.Missed(ticket, _):
-                Some(1013) if self.is_personal(*ticket) else Nothing
+            case std.actor.pubsub.Event.Missed(ticket, count):
+                # Only disconnects are published there. After a restart of the
+                # shard the count is 0, and there may have been none.
+                Some(4001 if *count > 0u64 else 1013) if self.is_personal(*ticket) else Nothing
             case std.actor.pubsub.Event.Subscribed(ticket):
                 Some(1013) if self.is_personal(*ticket) and self._client.was_delayed(*ticket) else Nothing
             case std.actor.pubsub.Event.Refused(ticket):
@@ -2499,7 +2518,7 @@ def connection[H, C, P, W](host: H, settings: Config, known_actors: &Services, w
     socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, roster, kept(reporter(settings.warnings))?, 0, Nothing)
     keeper = address_at(known_actors, place(&settings, False))
     operator = address_at(known_actors, place(&settings, True))
-    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, False, False, kept(list[Address]())?, 0, 0u64, std.time.monotonic_now(), Nothing, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, False, std.time.monotonic_now(), first_repeat, std.time.monotonic_now(), 0))
+    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, False, False, kept(list[Bytes]())?, 0, 0u64, std.time.monotonic_now(), Nothing, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, False, std.time.monotonic_now(), first_repeat, std.time.monotonic_now(), 0))
 
 # Service names are the application's own, so they can be written.
 def complain(to: &mut Reporter, name: &Bytes, what: &strview) -> ():
@@ -2721,14 +2740,16 @@ pub class Station[P, S, W]:
         ran
 
     pub def receive(self: &mut Station[P, S, W], event: std.actor.http.server.ServiceEvent[Traffic[P]], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        if std.actor.http.server.ServiceEvent.Message(Traffic.Confirm(asker, question)) = &event:
-            is_sure = match &self._unsure:
-                case Some(end):
-                    end.expired(&std.time.monotonic_now())
-                case Nothing:
-                    True
+        if std.actor.http.server.ServiceEvent.Message(Traffic.Confirm(asker, question, topic)) = &event:
+            mut verdict = Certainty.Sure
+            if Duty.Shard(shard) = &self._duty:
+                if not shard.is_told(topic):
+                    verdict = Certainty.Crowded
+            if Some(end) = &self._unsure:
+                if not end.expired(&std.time.monotonic_now()):
+                    verdict = Certainty.Restarted
             # One that is lost counts as a refusal.
-            drop(context.send(*asker, Notice[Traffic[P]].Message(Traffic[P].Confirmed(*question, is_sure))))
+            drop(context.send(*asker, Notice[Traffic[P]].Message(Traffic[P].Confirmed(*question, verdict))))
             return Ok(())
         ran = match &mut self._duty:
             case Duty.Shard(shard):

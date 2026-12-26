@@ -10,8 +10,12 @@ workers:
 | `Socket.disconnect(identity)` | A channel | Often `Event.Unsent`, but it can be lost without a word |
 | `Bus.disconnect(identity)` | A service | Often `BusEvent.Unsent(Nothing)`, but it can be lost without a word |
 
-`identity` is the bytes that `Socket.identity` gives a channel. The sockets
-receive nothing more, and close with 4001 a second later.
+`identity` is the bytes that `Socket.identity` gives a channel.
+
+Each socket first handles the messages that reached its queue before the
+disconnect. Then it receives nothing more, and closes with 4001 a second later.
+Usually its queue is empty and it stops at once. With slow handlers and many
+messages waiting it can go on for seconds, at most about 20.
 
 **Use `Reply.disconnect` where a socket must not stay open.** The other two are
 lost if a topic shard fails before it handles them.
@@ -23,18 +27,24 @@ out.disconnect(member)?
 
 ## What the reply promises
 
-The server sends the reply once every open socket of the identity is sure to
-close: normally a second later, and within 21 seconds if a topic shard fails at
-that moment. Otherwise the client receives a plain `503` instead of the reply
-and its fields. The visitor keeps the cookie, so let them try again.
+The server sends the reply once every open socket of the identity has the
+disconnect in its queue. **That does not mean that they have stopped.** Each is
+sure to close: normally a second later, and within 21 seconds if it is far
+behind or a topic shard fails at that moment.
+
+Otherwise the client receives a plain `503` instead of the reply and its fields.
+The visitor keeps the cookie, so let them try again.
 
 | Cause of a `503` | Lasts |
 |---|---|
 | The topic shard that passes the disconnect on had no room for a second, or did not confirm it within another | Until the load falls |
 | That shard restarted after a failure and does not know all sockets yet | 21 s |
+| A socket of the identity has no room in its queue | Until it catches up or closes |
 | The server is shutting down | |
 
-After a `503`, some or all of the sockets may have been closed.
+After a `503`, some or all of the sockets may have been closed. While a shard is
+so overloaded that its queue takes over a second, logouts receive `503` although
+their sockets usually do close. More `shards` help.
 
 - Normally the wait is one exchange of messages between actors. It is at most
   about two seconds, so `server.response_timeout` must be `0` (off) or at least

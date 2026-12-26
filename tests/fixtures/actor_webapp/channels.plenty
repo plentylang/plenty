@@ -134,6 +134,10 @@ pub class Room:
                             case Nothing:
                                 Json.Null
                         socket.reply(&named)?
+                    case "slow":
+                        began = std.time.monotonic_now()
+                        while std.time.monotonic_now().saturating_duration_since(&began) < std.time.milliseconds(20u32):
+                            pass
                     case "session":
                         named = match socket.session():
                             case Some(session):
