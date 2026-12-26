@@ -3094,3 +3094,91 @@ print(r8_1_ok, r8_2a_ok, r8_2b_ok, r8_3_ok)?
         "True True True True",
     );
 }
+
+#[test]
+fn linprog_phase_one_respects_zero_artificials() {
+    native_linalg(
+        r#"
+# Reversing the equality cannot change the feasible segment x = y in [1e-12, 1].
+a = la.matrix(1, 2, &[-1e12, 0.0]?)?
+b = [-1.0]?
+f = [0.0]?
+upper = [1.0, 1.0]?
+for sign in [1.0, -1.0]?:
+    e = la.matrix(1, 2, &[sign, -sign]?)?
+    sol = opt.linprog(&[-1.0, 0.0]?, a_ub=Some(&a), b_ub=Some(&b[:]), a_eq=Some(&e), b_eq=Some(&f[:]), upper=Some(&upper[:]))?
+    print(close(sol.x[0], 1.0), close(sol.x[1], 1.0), close(sol.fun, -1.0))?
+"#,
+        "True True True\nTrue True True",
+    );
+}
+
+#[test]
+fn linprog_preserves_reduced_cost_after_exact_cancellation() {
+    native_linalg(
+        r#"
+# On x = y = z the first two costs cancel, leaving -z along the feasible ray.
+e = la.matrix(2, 3, &[1.0, 0.0, -1.0, 0.0, 1.0, -1.0]?)?
+f = [0.0, 0.0]?
+c = [1e14, -1e14, -1.0]?
+match opt.linprog(&c, a_eq=Some(&e), b_eq=Some(&f[:])):
+    case Err(NumericError.Unbounded):
+        print(True)?
+    case _:
+        print(False)?
+upper = [f64.INF, f64.INF, 2.0]?
+sol = opt.linprog(&c, a_eq=Some(&e), b_eq=Some(&f[:]), upper=Some(&upper[:]))?
+print(close(sol.x[2], 2.0), close(sol.fun, -2.0))?
+# Also exercise cancellation between the entering cost and the basic cost.
+pair = la.matrix(1, 2, &[1.0, -1.0]?)?
+match opt.linprog(&[1e14, -1e14 - 1.0]?, a_eq=Some(&pair), b_eq=Some(&f[0:1])):
+    case Err(NumericError.Unbounded):
+        print(True)?
+    case _:
+        print(False)?
+"#,
+        "True\nTrue True\nTrue",
+    );
+}
+
+#[test]
+fn linprog_mixed_scale_blocking_directions() {
+    native_linalg(
+        r#"
+# A zero slack blocks x even though a tiny x would allow y to reach its upper bound.
+a = la.matrix(2, 2, &[1.0, 0.0, -1e12, 1.0]?)?
+b = [0.0, 0.0]?
+upper = [1.0, 1.0]?
+sol = opt.linprog(&[0.0, -1.0]?, a_ub=Some(&a), b_ub=Some(&b[:]), upper=Some(&upper[:]))?
+print(sol.x[0] == 0.0, sol.x[1] == 0.0)?
+
+# The equality forces x across zero as y increases to its minimum of 0.75.
+a2 = la.matrix(2, 2, &[0.0, -4.0, 3.0, -3e12]?)?
+b2 = [-3.0, 0.0]?
+e = la.matrix(1, 2, &[-4e12, -3.0]?)?
+f = [-1.0]?
+lo = [-3.0, -3.0]?
+hi = [2.0, 5.0]?
+sol2 = opt.linprog(&[2.0, 1.0]?, a_ub=Some(&a2), b_ub=Some(&b2[:]), a_eq=Some(&e), b_eq=Some(&f[:]), lower=Some(&lo[:]), upper=Some(&hi[:]))?
+print(close(sol2.x[0], -3.125e-13, abs_tol=1e-24), close(sol2.x[1], 0.75))?
+
+# x is pinned at its lower bound. LU roundoff must not block movement in y.
+a3 = la.matrix(2, 2, &[4e12, 3.0, 3.0, 0.0]?)?
+b3 = [-4.0, -3.0]?
+lo3 = [-1.0, -4.0]?
+hi3 = [5.0, 3.0]?
+sol3 = opt.linprog(&[1.0, 4.0]?, a_ub=Some(&a3), b_ub=Some(&b3[:]), lower=Some(&lo3[:]), upper=Some(&hi3[:]))?
+print(close(sol3.fun, -17.0))?
+
+# The homogeneous direction equation for x is exact even when the LU
+# solve for the two active inequalities leaves a tiny nonzero component.
+a4 = la.matrix(2, 2, &[4.0, -4.0, 2.0, 4.0]?)?
+b4 = [2.0, 4.0]?
+e4 = la.matrix(1, 2, &[1.0, 0.0]?)?
+f4 = [1.0]?
+sol4 = opt.linprog(&[-2.0, 1.0]?, a_ub=Some(&a4), b_ub=Some(&b4[:]), a_eq=Some(&e4), b_eq=Some(&f4[:]))?
+print(close(sol4.fun, -1.5))?
+"#,
+        "True True\nTrue True\nTrue\nTrue",
+    );
+}

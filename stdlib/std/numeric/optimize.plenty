@@ -3729,6 +3729,18 @@ def lp_factor_and_yb(
     mut yb = lp_into_list(yb_mat)?
     if not vec_all_finite(&yb):
         return Err(NumericError.Overflow)
+    lp_refine_solve(canon, &state.basis, &lu_b, &rhs, &mut yb)?
+    state.y_b = yb
+    Ok((lu_b, lu_bt))
+
+def lp_refine_solve(
+    canon: &LpCanon,
+    basis_cols: &[i64],
+    lu_b: &la.Lu,
+    rhs: &[f64],
+    yb: &mut list[f64],
+) -> Result[(), NumericError]:
+    m = canon.m
     # Bounded iterative refinement with exact fsum and sub-ulp residual suppression
     # recovers full precision when partial pivoting swaps disparate RHS row scales,
     # while rejecting divergent updates on near-singular bases.
@@ -3737,7 +3749,7 @@ def lp_factor_and_yb(
     mut cur_sup = alloc_vec(m, 0.0)?
     mut cur_eps = alloc_vec(m, 0.0)?
     cur_ok, cur_sup_norm0 = lp_compute_residual(
-        canon, &state.basis, &rhs, &yb, &mut ref_terms, &mut cur_raw, &mut cur_sup, &mut cur_eps,
+        canon, basis_cols, rhs, yb, &mut ref_terms, &mut cur_raw, &mut cur_sup, &mut cur_eps,
     )
     mut cur_sup_norm = cur_sup_norm0
     if cur_ok and cur_sup_norm > 0.0:
@@ -3745,7 +3757,10 @@ def lp_factor_and_yb(
         mut next_sup = alloc_vec(m, 0.0)?
         mut next_eps = alloc_vec(m, 0.0)?
         mut yb_ref = alloc_vec(m, 0.0)?
-        for _ref_iter in range(12):
+        # A zero component can keep a relative residual of one until it
+        # underflows. Allow enough full-precision corrections to reach zero
+        # from unit scale, stopping earlier whenever progress stalls.
+        for _ref_iter in range(24):
             if cur_sup_norm == 0.0:
                 break
             res_mat = match la.vector_from(copy_vec(&cur_sup)?):
@@ -3774,7 +3789,7 @@ def lp_factor_and_yb(
             if not all_fin:
                 break
             next_ok, next_sup_norm = lp_compute_residual(
-                canon, &state.basis, &rhs, &yb_ref, &mut ref_terms, &mut next_raw, &mut next_sup, &mut next_eps,
+                canon, basis_cols, rhs, &yb_ref, &mut ref_terms, &mut next_raw, &mut next_sup, &mut next_eps,
             )
             if not next_ok or not (next_sup_norm < cur_sup_norm):
                 break
@@ -3791,8 +3806,7 @@ def lp_factor_and_yb(
                 cur_sup[i] = next_sup[i]
                 cur_eps[i] = next_eps[i]
             cur_sup_norm = next_sup_norm
-    state.y_b = yb
-    Ok((lu_b, lu_bt))
+    Ok(())
 
 def lp_refactorize(canon: &LpCanon, state: &mut LpState) -> Result[LpBasis, NumericError]:
     (lu_b, lu_bt) = lp_factor_and_yb(canon, state)?
@@ -3907,6 +3921,18 @@ def lp_push_eta(basis: &mut LpBasis, piv_row: i64, d: &list[f64]) -> ():
         basis.eta_vals[add_i(base, i)] = d[i]
     basis.num_etas = add_i(t, 1)
 
+# Include the constant in the same dot product so a small residual survives
+# cancellation even when rounding the inner product alone would erase it.
+class LpDotWork:
+    left: list[f64]
+    right: list[f64]
+
+def lp_dot_residual(work: &mut LpDotWork, rhs: f64) -> Result[f64, NumericError]:
+    m = sub_i(len(work.left), 1)
+    work.left[m] = -1.0
+    work.right[m] = rhs
+    Ok(-dot(&work.left, &work.right)?)
+
 def lp_price(
     canon: &LpCanon,
     status: &list[i64],
@@ -3916,7 +3942,7 @@ def lp_price(
     use_bland: bool,
     noise_stamp: &list[i64],
     stamp_id: i64,
-    col_buf: &mut list[f64],
+    work: &mut LpDotWork,
 ) -> (i64, bool):
     m = canon.m
     mut best_q = -1
@@ -3945,94 +3971,82 @@ def lp_price(
                 has_neg = True
             pi_a = pi_a + prod
             pi_a_eps = pi_a_eps + lp_scaled_term_eps(pi[i], aij)
-        if not math.isfinite(pi_a):
-            if has_pos and has_neg:
-                # Opposite-sign products occurred: fall back to exact 5-tier dot() to resolve cancellation.
-                for i in range(m):
-                    col_buf[i] = canon.a_cols[add_i(base, i)]
-                pi_a = match dot(pi, col_buf):
-                    case Ok(v):
-                        v
-                    case Err(_):
-                        return (-1, False)
-            elif math.isnan(pi_a):
-                return (-1, False)
-            else:
-                # All nonzero products share one sign: pi_a == -Inf => rc == +Inf; pi_a == +Inf => rc == -Inf.
-                if (st == LP_AT_LOWER and pi_a < 0.0) or (st == LP_AT_UPPER and pi_a > 0.0):
-                    continue
-                if use_bland:
-                    return (j, True)
-                if best_q < 0 or math.isfinite(best_score):
-                    best_score = f64.INF
-                    best_q = j
-                continue
-        if not math.isfinite(pi_a_eps):
+        mut rc = costs[j] - pi_a
+        noise = math.max(100.0 * F64_EPS * costs[j].fabs(), pi_a_eps)
+        # Reprice ambiguous signs accurately. The forward solve below checks
+        # whether a small improvement survives error in the dual solve.
+        mixed_overflow = has_pos and has_neg and not math.isfinite(pi_a)
+        if mixed_overflow or (math.isfinite(rc) and noise > 0.0 and rc.fabs() <= noise):
+            for i in range(m):
+                work.left[i] = pi[i]
+                work.right[i] = canon.a_cols[add_i(base, i)]
+            rc = match lp_dot_residual(work, costs[j]):
+                case Ok(v):
+                    v
+                case Err(_):
+                    return (-1, False)
+        if math.isnan(rc):
             return (-1, False)
-        rc = costs[j] - pi_a
-        tol_rc_j = math.max(100.0 * F64_EPS * costs[j].fabs(), pi_a_eps)
-        if math.isfinite(rc):
-            if st == LP_AT_LOWER:
-                if rc < -tol_rc_j:
-                    score = -rc
-                    if use_bland:
-                        return (j, True)
-                    if score > best_score:
-                        best_score = score
-                        best_q = j
-            else:
-                if rc > tol_rc_j:
-                    score = rc
-                    if use_bland:
-                        return (j, True)
-                    if score > best_score:
-                        best_score = score
-                        best_q = j
-        else:
-            # Both costs[j] and pi_a are finite but their difference overflowed f64: compare half-scaled.
-            rc_half = 0.5 * costs[j] - 0.5 * pi_a
-            tol_half = 0.5 * tol_rc_j
-            if st == LP_AT_LOWER:
-                if rc_half < -tol_half:
-                    if use_bland:
-                        return (j, True)
-                    if best_q < 0 or math.isfinite(best_score):
-                        best_score = f64.INF
-                        best_q = j
-            else:
-                if rc_half > tol_half:
-                    if use_bland:
-                        return (j, True)
-                    if best_q < 0 or math.isfinite(best_score):
-                        best_score = f64.INF
-                        best_q = j
+        # Overflow of a same-sign sum or a difference of opposite signs
+        # preserves the direction of improvement.
+        score = -rc if st == LP_AT_LOWER else rc
+        if score > best_score:
+            if use_bland:
+                return (j, True)
+            best_score = score
+            best_q = j
     (best_q, True)
 
-# Zero out entries of d = B^{-1} a_q that are provably backward-error LU noise
-# (contributing <= 100 * F64_EPS * (|a_q[i]| + sum_k |B[i,k] * d[k]|) in every row i),
-# while keeping genuine tiny structural entries (e.g. B = I with small a_q[i]).
-def lp_clean_d(
+def lp_direction_drifted(
     canon: &LpCanon,
     state: &LpState,
-    q: i64,
-    d: &mut list[f64],
-) -> Result[(), NumericError]:
+    q_base: i64,
+    d: &list[f64],
+    work: &mut LpDotWork,
+) -> bool:
     m = canon.m
-    q_base = mul_i(q, m)
-    mut row_mag = alloc_vec(m, 0.0)?
     for i in range(m):
-        row_mag[i] = canon.a_cols[add_i(q_base, i)].fabs()
+        work.left[i] = canon.a_cols[add_i(q_base, i)]
+        work.right[i] = work.left[i].fabs()
     for k in range(m):
         dk_abs = d[k].fabs()
         if dk_abs == 0.0:
             continue
         b_base = mul_i(state.basis[k], m)
         for i in range(m):
-            term = canon.a_cols[add_i(b_base, i)].fabs() * dk_abs
+            prod = canon.a_cols[add_i(b_base, i)] * d[k]
+            work.left[i] = work.left[i] - prod
+            term = prod.fabs()
             if math.isfinite(term):
-                next_mag = row_mag[i] + term
+                next_mag = work.right[i] + term
                 if math.isfinite(next_mag):
-                    row_mag[i] = next_mag
+                    work.right[i] = next_mag
+    for i in range(m):
+        if work.left[i].fabs() > 100.0 * F64_EPS * work.right[i]:
+            return True
+    False
+
+def lp_clean_d(
+    canon: &LpCanon,
+    state: &LpState,
+    basis: &LpBasis,
+    q: i64,
+    d: &mut list[f64],
+    work: &mut LpDotWork,
+) -> Result[bool, NumericError]:
+    m = canon.m
+    q_base = mul_i(q, m)
+    # Cancellation in eta updates can reverse a blocking direction. Retry
+    # with a fresh basis first, then refine a poorly scaled triangular solve.
+    if lp_direction_drifted(canon, state, q_base, d, work):
+        if basis.num_etas > 0:
+            return Ok(False)
+        q_end = add_i(q_base, m)
+        lp_refine_solve(canon, &state.basis, &basis.lu_b, &canon.a_cols[q_base:q_end], d)?
+        if lp_direction_drifted(canon, state, q_base, d, work):
+            return Ok(False)
+    # work.right holds |a_q| + |B| |d|. Discard a component only when its
+    # contribution fits within the rounding error of every affected row.
     for k in range(m):
         dk_abs = d[k].fabs()
         if dk_abs == 0.0:
@@ -4044,23 +4058,23 @@ def lp_clean_d(
             if b_ik == 0.0:
                 continue
             contrib = b_ik * dk_abs
-            if not math.isfinite(contrib) or contrib > 100.0 * F64_EPS * row_mag[i]:
+            if not math.isfinite(contrib) or contrib > 100.0 * F64_EPS * work.right[i]:
                 significant = True
                 break
         if not significant:
             d[k] = 0.0
-    Ok(())
+    Ok(True)
 
 def lp_direct_rc_improves(
+    canon: &LpCanon,
+    state: &LpState,
+    work: &mut LpDotWork,
     costs: &list[f64],
     c_b: &list[f64],
     d: &list[f64],
     q: i64,
     s: f64,
 ) -> (bool, bool):
-    # Verify s * (c_q - c_B^T d) < -noise_tol via exact Shewchuk dot() so BTRAN
-    # rounding noise on zero-cost columns cannot trigger false pivots or Unbounded,
-    # while clean cancellation in c_B^T d and tiny exact d[i] entries remain preserved.
     cb_d = match dot(c_b, d):
         case Ok(v):
             v
@@ -4071,12 +4085,36 @@ def lp_direct_rc_improves(
         cb_d_eps = cb_d_eps + lp_scaled_term_eps(c_b[i], d[i])
         if not math.isfinite(cb_d_eps):
             return (False, False)
-    rc_exact = costs[q] - cb_d
-    tol_j = math.max(100.0 * F64_EPS * costs[q].fabs(), cb_d_eps)
-    if math.isfinite(rc_exact):
-        return (s * rc_exact < -tol_j, True)
-    rc_half = 0.5 * costs[q] - 0.5 * cb_d
-    (s * rc_half < -(0.5 * tol_j), True)
+    rc = costs[q] - cb_d
+    noise = math.max(100.0 * F64_EPS * costs[q].fabs(), cb_d_eps)
+    if noise == 0.0 or rc.fabs() > noise:
+        return (s * rc < 0.0, True)
+
+    # A small reduced cost can be real even when the basic costs are huge.
+    # Accept its sign only if the cleaned direction satisfies B d = a_q
+    # without a residual, so LU rounding cannot manufacture an improving ray.
+    m = canon.m
+    for k in range(m):
+        work.left[k] = c_b[k]
+        work.right[k] = d[k]
+    accurate_rc = match lp_dot_residual(work, costs[q]):
+        case Ok(v):
+            v
+        case Err(_):
+            return (False, False)
+    if s * accurate_rc >= 0.0:
+        return (False, True)
+    for i in range(m):
+        for k in range(m):
+            work.left[k] = canon.a_cols[add_i(mul_i(state.basis[k], m), i)]
+        residual = match lp_dot_residual(work, canon.a_cols[add_i(mul_i(q, m), i)]):
+            case Ok(v):
+                v
+            case Err(_):
+                return (False, False)
+        if residual != 0.0:
+            return (False, True)
+    (True, True)
 
 def lp_ratio_test(
     canon: &LpCanon,
@@ -4146,7 +4184,12 @@ def lp_ratio_test(
         bv = state.basis[i]
         is_p2_art = is_phase2 and bv >= canon.n_orig_and_slack
         ub_bv = 0.0 if is_p2_art else canon.ub[bv]
-        tf = tol_feas * canon.col_feas_scale[bv]
+        # Phase I minimizes the sum of artificial variables. Even a small
+        # negative artificial can make an infeasible pivot look profitable.
+        # For other rows, limit the relaxation to rounding error in the
+        # basic value. An absolute allowance can bypass a zero blocker.
+        roundoff = 100.0 * F64_EPS * state.y_b[i].fabs()
+        tf = 0.0 if bv >= canon.n_orig_and_slack else math.min(roundoff, tol_feas * canon.col_feas_scale[bv])
         sd = s * d[i]
         if sd > tol_piv:
             num = 0.0 if is_p2_art else (state.y_b[i] + tf)
@@ -4226,7 +4269,7 @@ def lp_art_has_other_improver(
     d: &list[f64],
     q: i64,
     leave_row: i64,
-    col_buf: &mut list[f64],
+    work: &mut LpDotWork,
 ) -> Result[bool, NumericError]:
     m = canon.m
     cb_d = match dot(c_b, d):
@@ -4257,7 +4300,7 @@ def lp_art_has_other_improver(
     if partner >= 0:
         tmp_stamp[partner] = 1
     next_q, price_ok = lp_price(
-        canon, &state.status, costs, &pi_new, canon.n_orig_and_slack, False, &tmp_stamp, 1, col_buf,
+        canon, &state.status, costs, &pi_new, canon.n_orig_and_slack, False, &tmp_stamp, 1, work,
     )
     Ok((not price_ok) or next_q >= 0)
 
@@ -4290,7 +4333,8 @@ def lp_run_phase(
     tol_feas = math.min(1e-8, 0.1 * tol)
     drift_tol = math.max(1e-7, 10.0 * tol)
     mut c_b = alloc_vec(m, 0.0)?
-    mut col_buf = alloc_vec(m, 0.0)?
+    width = add_i(m, 1)
+    mut work = LpDotWork(alloc_vec(width)?, alloc_vec(width)?)
     mut noise_stamp = lp_alloc_i64(canon.n_orig_and_slack, 0)?
     mut stamp_id = 1
     mut had_underflow_skip = False
@@ -4311,7 +4355,7 @@ def lp_run_phase(
             return Err(NumericError.Overflow)
 
         mut q, price_ok = lp_price(
-            canon, &state.status, costs, &pi, canon.n_orig_and_slack, use_bland, &noise_stamp, stamp_id, &mut col_buf,
+            canon, &state.status, costs, &pi, canon.n_orig_and_slack, use_bland, &noise_stamp, stamp_id, &mut work,
         )
         if (not price_ok or q < 0) and basis.num_etas > 0:
             lp_refactorize_into(canon, state, basis)?
@@ -4321,7 +4365,7 @@ def lp_run_phase(
             if not pi_ok:
                 return Err(NumericError.Overflow)
             q, price_ok = lp_price(
-                canon, &state.status, costs, &pi, canon.n_orig_and_slack, use_bland, &noise_stamp, stamp_id, &mut col_buf,
+                canon, &state.status, costs, &pi, canon.n_orig_and_slack, use_bland, &noise_stamp, stamp_id, &mut work,
             )
         if not price_ok:
             return Err(NumericError.Overflow)
@@ -4337,6 +4381,8 @@ def lp_run_phase(
 
         s = 1.0 if state.status[q] == LP_AT_LOWER else -1.0
         mut d, d_ok = lp_ftran(canon, basis, q)?
+        if d_ok:
+            d_ok = lp_clean_d(canon, state, basis, q, &mut d, &mut work)?
         if not d_ok and basis.num_etas > 0:
             lp_refactorize_into(canon, state, basis)?
             stamp_id = add_i(stamp_id, 1)
@@ -4344,9 +4390,8 @@ def lp_run_phase(
             continue
         if not d_ok:
             return Err(NumericError.Overflow)
-        lp_clean_d(canon, state, q, &mut d)?
 
-        rc_ok, rc_finite = lp_direct_rc_improves(costs, &c_b, &d, q, s)
+        rc_ok, rc_finite = lp_direct_rc_improves(canon, state, &mut work, costs, &c_b, &d, q, s)
         if (not rc_finite or not rc_ok) and basis.num_etas > 0:
             lp_refactorize_into(canon, state, basis)?
             stamp_id = add_i(stamp_id, 1)
@@ -4412,7 +4457,7 @@ def lp_run_phase(
                 continue
             if is_art_lv and (is_phase2 or theta == 0.0) and d[leave_row].fabs() <= piv_floor:
                 other_imp = lp_art_has_other_improver(
-                    canon, state, basis, costs, &c_b, &pi, &d, q, leave_row, &mut col_buf,
+                    canon, state, basis, costs, &c_b, &pi, &d, q, leave_row, &mut work,
                 )?
                 if not other_imp:
                     noise_stamp[q] = stamp_id
@@ -4469,7 +4514,7 @@ def lp_run_phase(
                         accept_art_swap = False
                     else:
                         next_q, next_ok = lp_price(
-                            canon, &state.status, costs, &pi_chk, canon.n_orig_and_slack, False, &zero_stamp, 1, &mut col_buf,
+                            canon, &state.status, costs, &pi_chk, canon.n_orig_and_slack, False, &zero_stamp, 1, &mut work,
                         )
                         if not next_ok:
                             chk_overflow = True
@@ -4486,7 +4531,7 @@ def lp_run_phase(
                         return Err(NumericError.Overflow)
                     if not refac_ok:
                         other_imp = lp_art_has_other_improver(
-                            canon, state, basis, costs, &c_b, &pi, &d, q, leave_row, &mut col_buf,
+                            canon, state, basis, costs, &c_b, &pi, &d, q, leave_row, &mut work,
                         )?
                         if other_imp:
                             return Err(NumericError.Overflow)
