@@ -617,6 +617,10 @@ mod test_std_actor_net;
 mod test_std_actor_tls;
 #[path = "test_std_actor_webapp_assets.rs"]
 mod test_std_actor_webapp_assets;
+#[path = "test_std_actor_webapp_origin.rs"]
+mod test_std_actor_webapp_origin;
+#[path = "test_std_actor_webapp_token.rs"]
+mod test_std_actor_webapp_token;
 #[path = "test_std_archive.rs"]
 mod test_std_archive;
 #[path = "test_std_atomic.rs"]
@@ -674,6 +678,8 @@ mod test_std_http_files;
 mod test_std_http_helpers;
 #[path = "test_std_http_https.rs"]
 mod test_std_http_https;
+#[path = "test_std_http_routes.rs"]
+mod test_std_http_routes;
 #[path = "test_std_http_server.rs"]
 mod test_std_http_server;
 #[path = "test_std_http_server_proxy.rs"]

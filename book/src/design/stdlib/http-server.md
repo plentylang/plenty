@@ -119,6 +119,9 @@ peer or a test that plays one. `stop` and
 handle. The pattern is parsed from `&strview`; lookup method/path inputs also
 accept views, with owned captures built from the selected path.
 
+The matching rules are those of [`std.http.routes`](http-routes.md), which
+actor handlers can use directly.
+
 | Item | Meaning |
 |---|---|
 | `router[R]()` | `Result[Router[R], ServerError]`: an empty table whose routes carry values of type `R` |

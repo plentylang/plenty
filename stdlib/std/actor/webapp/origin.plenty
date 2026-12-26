@@ -1,0 +1,314 @@
+# Whether the page that opened a WebSocket may do so. Browsers attach cookies
+# to a handshake from any site, so the Origin field is the only defence
+# against another site using a visitor's session.
+# See book/src/design/stdlib/actor-webapp-origin.md.
+import std.bytes
+import std.http
+from std.bytes import Bytes
+from std.fmt import Formatter, FormatError
+from std.http import RequestHead, RequestTarget
+
+@copy
+pub enum OriginError:
+    # Not `http(s)://host[:port]`, nor the same with a `*.` label in front of
+    # a host of at least two labels.
+    InvalidOrigin
+    Allocation(AllocError)
+
+    pub def format[W](self, output: &mut Formatter[W]) -> Result[(), FormatError]:
+        message = match self:
+            case OriginError.InvalidOrigin:
+                "an origin is http:// or https://, a host, and an optional port; `*.` may precede a host of two or more labels"
+            case OriginError.Allocation(_):
+                "out of memory"
+        output.text(message)
+
+# Which origins naming the request's own host are allowed. HttpsOnly suits a
+# public site behind TLS: a page that an attacker injected into plain HTTP
+# then cannot open sockets.
+@copy
+pub enum SameHost:
+    Allow
+    HttpsOnly
+    Refuse
+
+@copy
+pub enum Verdict:
+    Allowed
+    # No Origin field.
+    Missing
+    # Several Origin fields, `null`, or not a well-formed http(s) origin.
+    Invalid
+    # A well-formed origin that is not allowed.
+    Refused
+
+const http_port: i64 = 80
+const https_port: i64 = 443
+# `https://` + 254 host bytes + `:65535`.
+const max_origin: i64 = 268
+
+const colon: u8 = 58u8
+const dot: u8 = 46u8
+const open_bracket: u8 = 91u8
+const close_bracket: u8 = 93u8
+
+# A host range within some bytes, brackets included, and its port. -1 stands
+# for an absent port.
+@copy
+class Place:
+    start: i64
+    stop: i64
+    port: i64
+
+@copy
+class Parsed:
+    secure: bool
+    place: Place
+
+class Entry:
+    secure: bool
+    # Every subdomain of `host`, whose text then starts with the dot.
+    below: bool
+    host: Bytes
+    port: i64
+
+def folded(byte: u8) -> u8:
+    if byte >= 65u8 and byte <= 90u8:
+        return byte | 32u8
+    byte
+
+def same_text(left: &[u8], right: &[u8]) -> bool:
+    if len(left) != len(right):
+        return False
+    for index in range(len(left)):
+        if folded(left[index]) != folded(right[index]):
+            return False
+    True
+
+# Decimal digits without leading zeros for 1 to 65535, else -1.
+def port_number(source: &[u8]) -> i64:
+    if len(source) == 0 or len(source) > 5 or source[0] == 48u8:
+        return -1
+    mut value = 0
+    for index in range(len(source)):
+        byte = source[index]
+        if byte < 48u8 or byte > 57u8:
+            return -1
+        # At most five digits.
+        unchecked:
+            value = value * 10 + i64(byte) - 48
+    if value > 65535:
+        return -1
+    value
+
+# Splits `host[:port]` without judging the host. An unreadable port is an
+# error, and an empty one (`host:`, which RFC 3986 permits) counts as absent.
+def split_authority(source: &[u8], start: i64) -> Option[Place]:
+    size = len(source)
+    mut stop = size
+    if start < size and source[start] == open_bracket:
+        match std.bytes.rfind_byte(source, close_bracket):
+            case Some(at):
+                # `at` is below size.
+                unchecked:
+                    stop = at + 1
+            case Nothing:
+                return Nothing
+        if stop < size and source[stop] != colon:
+            return Nothing
+    else:
+        for index in range(start, size):
+            if source[index] == colon:
+                stop = index
+                break
+    if stop == size:
+        return Some(Place(start, stop, -1))
+    # source[stop] is the colon.
+    digits = unchecked:
+        stop + 1
+    if digits == size:
+        return Some(Place(start, stop, -1))
+    port = port_number(&source[digits:])
+    if port < 0:
+        return Nothing
+    Some(Place(start, stop, port))
+
+# A bracketed IPv6 address by its characters, or labels of letters, digits,
+# `-` and `_`. One trailing dot is kept: browsers treat it as another host.
+def valid_host(host: &[u8]) -> bool:
+    size = len(host)
+    if size == 0 or size > 254:
+        return False
+    if host[0] == open_bracket:
+        if size < 4 or host[-1] != close_bracket:
+            return False
+        for index in range(1, size - 1):
+            byte = folded(host[index])
+            if not ((byte >= 48u8 and byte <= 58u8) or (byte >= 97u8 and byte <= 102u8) or byte == dot):
+                return False
+        return True
+    mut label = 0
+    for index in range(size):
+        byte = folded(host[index])
+        if byte == dot:
+            if label == 0:
+                return False
+            label = 0
+        elif (byte >= 97u8 and byte <= 122u8) or (byte >= 48u8 and byte <= 57u8) or byte == 45u8 or byte == 95u8:
+            # Bounded by size.
+            unchecked:
+                label += 1
+            if label > 63:
+                return False
+        else:
+            return False
+    True
+
+def scheme_length(source: &[u8]) -> i64:
+    if len(source) >= 8 and same_text(&source[:8], b"https://"):
+        return 8
+    if len(source) >= 7 and same_text(&source[:7], b"http://"):
+        return 7
+    0
+
+# RFC 6454 serialization: scheme, host and optional port, nothing else.
+def parse(source: &[u8]) -> Option[Parsed]:
+    if len(source) > max_origin:
+        return Nothing
+    start = scheme_length(source)
+    if start == 0:
+        return Nothing
+    place = split_authority(source, start)?
+    if not valid_host(&source[start:place.stop]):
+        return Nothing
+    secure = start == 8
+    # `host:` is not a serialized origin.
+    if place.port < 0 and place.stop != len(source):
+        return Nothing
+    Some(Parsed(secure, Place(start, place.stop, given(place.port, secure))))
+
+def given(port: i64, secure: bool) -> i64:
+    if port >= 0:
+        return port
+    https_port if secure else http_port
+
+# The origins that may open a socket. A value can be stored in an actor node.
+pub class Origins:
+    _same_host: SameHost
+    _missing: bool
+    _entries: list[Entry]
+
+    # Independent rules with the same content, such as for another actor.
+    pub def copy(self) -> Result[Origins, OriginError]:
+        mut entries = list[Entry].new().map_error(OriginError.Allocation)?
+        for index in range(len(self._entries)):
+            entry = &self._entries[index]
+            host = entry.host.copy().map_error(OriginError.Allocation)?
+            entries.append(Entry(entry.secure, entry.below, host, entry.port)).map_error(OriginError.Allocation)?
+        Ok(Origins(self._same_host, self._missing, entries))
+
+    pub def set_same_host(self: &mut Origins, rule: SameHost) -> ():
+        self._same_host = rule
+
+    # Accept handshakes without an Origin field. Browsers always send one, so
+    # its absence means another kind of client, which can also forge it.
+    pub def allow_missing(self: &mut Origins) -> ():
+        self._missing = True
+
+    # Adds `https://example.com`, `http://localhost:4000`, or
+    # `https://*.example.com`: every subdomain at any depth, but not
+    # example.com itself. Scheme and port must match exactly; an absent port
+    # is the scheme's default.
+    pub def allow(self: &mut Origins, origin: &strview) -> Result[(), OriginError]:
+        raw = origin.as_bytes()
+        start = scheme_length(raw)
+        # start + 2 is a valid index in the second test.
+        below = unchecked:
+            start > 0 and len(raw) > start + 2 and raw[start] == 42u8 and raw[start + 1] == dot
+        mut plain = std.bytes.from_bytes(raw).map_error(OriginError.Allocation)?
+        if below:
+            # Parse the parent host in place of the pattern.
+            plain.truncate(start)
+            parent = unchecked:
+                start + 2
+            plain.extend(&raw[parent:]).map_error(OriginError.Allocation)?
+        match parse(&plain):
+            case Nothing:
+                Err(OriginError.InvalidOrigin)
+            case Some(found):
+                mut host = std.bytes.empty().map_error(OriginError.Allocation)?
+                if below:
+                    # `*.com` or a wildcard before an address is a mistake.
+                    if not has_parent(&plain[found.place.start:found.place.stop]):
+                        return Err(OriginError.InvalidOrigin)
+                    host.push(dot).map_error(OriginError.Allocation)?
+                host.extend(&plain[found.place.start:found.place.stop]).map_error(OriginError.Allocation)?
+                self._entries.append(Entry(found.secure, below, host, found.place.port)).map_error(OriginError.Allocation)
+
+    # Judges a request from its head and target. It never allocates.
+    pub def check(self, head: &RequestHead, target: &RequestTarget) -> Verdict:
+        mut at = -1
+        for index in range(len(head.headers)):
+            if same_text(head.headers[index].name.as_bytes(), b"origin"):
+                if at >= 0:
+                    return Verdict.Invalid
+                at = index
+        if at < 0:
+            return Verdict.Allowed if self._missing else Verdict.Missing
+        source = head.headers[at].value.as_bytes()
+        match parse(source):
+            case Nothing:
+                Verdict.Invalid
+            case Some(origin):
+                host = &source[origin.place.start:origin.place.stop]
+                if self.own(origin.secure, host, origin.place.port, target.authority.as_bytes()) or self.listed(origin.secure, host, origin.place.port):
+                    return Verdict.Allowed
+                Verdict.Refused
+
+    # The request does not say whether a proxy ended TLS, so an authority
+    # without a port takes the default of the origin's own scheme.
+    def own(self, secure: bool, host: &[u8], port: i64, authority: &[u8]) -> bool:
+        match self._same_host:
+            case SameHost.Refuse:
+                return False
+            case SameHost.HttpsOnly:
+                if not secure:
+                    return False
+            case SameHost.Allow:
+                pass
+        match split_authority(authority, 0):
+            case Some(place):
+                same_text(host, &authority[:place.stop]) and given(place.port, secure) == port
+            case Nothing:
+                False
+
+    def listed(self, secure: bool, host: &[u8], port: i64) -> bool:
+        for index in range(len(self._entries)):
+            entry = &self._entries[index]
+            if entry.secure != secure or entry.port != port:
+                continue
+            if entry.below:
+                # Nonempty labels precede the dot: valid_host checked `host`.
+                extra = unchecked:
+                    len(host) - entry.host.len()
+                if extra > 0 and same_text(&host[extra:], &entry.host):
+                    return True
+            elif same_text(host, &entry.host):
+                return True
+        False
+
+# Two or more labels, the last not a number.
+def has_parent(host: &[u8]) -> bool:
+    if host[0] == open_bracket:
+        return False
+    match std.bytes.rfind_byte(host, dot):
+        case Some(at):
+            last = unchecked:
+                at + 1
+            last < len(host) and not std.bytes.is_digit(&host[last:])
+        case Nothing:
+            False
+
+# Allows only origins that name the request's own host and port.
+pub def origins() -> Result[Origins, OriginError]:
+    Ok(Origins(SameHost.Allow, False, list[Entry].new().map_error(OriginError.Allocation)?))

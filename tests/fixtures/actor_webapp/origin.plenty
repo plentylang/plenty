@@ -1,0 +1,63 @@
+import std.actor.webapp.origin
+import std.bytes
+import std.fmt
+import std.http
+import std.report
+from std.actor.webapp.origin import OriginError, Origins, SameHost, Verdict
+from std.http import Header, HttpError, RequestHead, RequestTarget
+
+type Fault = AllocError | IoError | OriginError | HttpError | std.bytes.BytesError | std.fmt.FormatError
+
+def name(verdict: Verdict) -> str:
+    match verdict:
+        case Verdict.Allowed:
+            "allowed"
+        case Verdict.Missing:
+            "missing"
+        case Verdict.Invalid:
+            "invalid"
+        case Verdict.Refused:
+            "refused"
+
+def judge(rules: &Origins, host: str, origins: &[str]) -> Result[Verdict, Fault]:
+    mut head = RequestHead("GET", "/live/websocket", 1, [Header("Host", host)]?)
+    for origin in origins:
+        head.headers.append(Header("oRiGiN", *origin))?
+    Ok(rules.check(&head, &std.http.request_target(&head)?))
+
+def show(rules: &Origins, host: str, origin: str) -> Result[(), Fault]:
+    print(name(judge(rules, host, &[origin]?)?), host, origin)?
+    Ok(())
+
+def configured(same: SameHost, allowed: &[str]) -> Result[Origins, Fault]:
+    mut rules = std.actor.webapp.origin.origins()?
+    rules.set_same_host(same)
+    for origin in allowed:
+        rules.allow(*origin)?
+    Ok(rules)
+
+# Every string one edit from `text` that is allowed.
+def mutants(rules: &Origins, host: str, text: str) -> Result[(), Fault]:
+    raw = std.bytes.from_text(text)?
+    mut tried = 0
+    for index in range(raw.len()):
+        for byte in range(1, 128):
+            for keep in [0, 1]?:
+                mut other = std.bytes.from_bytes(&raw[:index])?
+                other.push(u8(byte))?
+                unchecked:
+                    if index + 1 - keep < raw.len():
+                        other.extend(&raw[index + 1 - keep:])?
+                    tried += 1
+                changed = other.to_text()?
+                if judge(rules, host, &[changed]?)? == Verdict.Allowed:
+                    print(changed)?
+        mut shorter = std.bytes.from_bytes(&raw[:index])?
+        unchecked:
+            if index + 1 < raw.len():
+                shorter.extend(&raw[index + 1:])?
+        less = shorter.to_text()?
+        if judge(rules, host, &[less]?)? == Verdict.Allowed:
+            print(less)?
+    print("tried", tried)?
+    Ok(())

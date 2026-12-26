@@ -97,6 +97,14 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.actor.tls",
         include_str!("../../stdlib/std/actor/tls.plenty"),
     ),
+    (
+        "std.actor.webapp.origin",
+        include_str!("../../stdlib/std/actor/webapp/origin.plenty"),
+    ),
+    (
+        "std.actor.webapp.token",
+        include_str!("../../stdlib/std/actor/webapp/token.plenty"),
+    ),
     #[cfg(test)]
     (
         "std.actor.http.server",
@@ -298,6 +306,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     (
         "std.http.cookie",
         include_str!("../../stdlib/std/http/cookie.plenty"),
+    ),
+    (
+        "std.http.routes",
+        include_str!("../../stdlib/std/http/routes.plenty"),
     ),
     (
         "std.http.proxy",

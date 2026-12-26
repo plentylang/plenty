@@ -5,6 +5,7 @@
 # See book/src/design/stdlib/http-server.md.
 import std.bytes
 import std.http
+import std.http.routes
 import std.io
 import std.log
 import std.net
@@ -15,6 +16,7 @@ import std.url
 from std.bytes import Bytes
 from std.deque import Deque
 from std.http import BodyReader, Framing, Header, HttpError, Limits, RequestHead, ResponseHead
+from std.http.routes import RouteError
 from std.io import BufReader, StreamError
 from std.log import ChannelSink, Field, Level
 from std.net import NetError, Shutdown, SocketAddress, TcpListener, TcpStream, UdpSocket
@@ -159,22 +161,6 @@ def least(left: u64, right: u64) -> u64:
 
 # Routing
 
-# `{name}` captures one nonempty segment; a final `{name...}` captures the
-# rest of the path, possibly empty. Other segments match exactly.
-const literal: i64 = 0
-const capture: i64 = 1
-const rest: i64 = 2
-
-class Segment:
-    text: str
-    kind: i64
-
-class Entry[R]:
-    method: str
-    segments: list[Segment]
-    literal_path: str
-    route: R
-
 # `Found` holds the index of the matched route, in the order routes were
 # added (see `Router.route`), and its captures.
 pub enum Match:
@@ -260,7 +246,7 @@ pub class RefusalResponse:
 # Routes map a method and path pattern to a value of the application's route
 # type `R`, normally an enum, which the handler receives.
 pub class Router[R]:
-    _routes: list[Entry[R]]
+    _routes: std.http.routes.Routes[R]
     _fallback: Option[R]
     _method_not_allowed: Option[R]
     _trailing_slash: TrailingSlash
@@ -296,56 +282,19 @@ pub class Router[R]:
     # starts with `/`. Routes are tried in the order they were added. Several
     # patterns may carry equal route values.
     pub def add(self: &mut Router[R], method: &str, pattern: &strview, route: R) -> Result[(), ServerError]:
-        if not valid_method(method):
-            return Err(ServerError.InvalidPattern)
-        if not pattern.startswith("/"):
-            return Err(ServerError.InvalidPattern)
-        segments = parse_pattern(pattern)?
-        for index in range(len(self._routes)):
-            entry = &self._routes[index]
-            if entry.method == method and same_segments(&entry.segments, &segments):
-                return Err(ServerError.DuplicateRoute)
-        literal_path = if "{" in pattern:
-            ""
-        else:
-            allocated(pattern.slice(0, len(pattern)))?
-        allocated(self._routes.append(Entry(*method, segments, literal_path, route)))
+        routed(self._routes.add(method, pattern, route))
 
     # The first route whose pattern matches `path` and whose method is
     # `method` or `*`; a GET route also answers HEAD. Captures are returned
     # percent-encoded, as they appear in the path.
     pub def find(self, method: &strview, path: &strview) -> Result[Match, ServerError]:
-        index = self.literal(method, path)
-        if index >= 0:
-            return Ok(Match.Found(index, allocated(list[str].new())?))
-        self.find_pattern(method, path)
-
-    # Stop at the first parameterized route to preserve registration order.
-    def literal(self, method: &strview, path: &strview) -> i64:
-        if path.startswith("/"):
-            for index in range(len(self._routes)):
-                entry = &self._routes[index]
-                if entry.literal_path == "":
-                    break
-                if entry.literal_path == path and (entry.method == "*" or entry.method == method or (method == "HEAD" and entry.method == "GET")):
-                    return index
-        -1
-
-    def find_pattern(self, method: &strview, path: &strview) -> Result[Match, ServerError]:
-        pieces = allocated(path.split("/"))?
-        mut allowed: list[str] = allocated(list[str].new())?
-        for index in range(len(self._routes)):
-            entry = &self._routes[index]
-            if matches(&entry.segments, &pieces):
-                if entry.method == "*" or entry.method == method or (method == "HEAD" and entry.method == "GET"):
-                    return Ok(Match.Found(index, captured(&entry.segments, &pieces)?))
-                if not listed(&allowed, &entry.method):
-                    allocated(allowed.append(entry.method))?
-        if len(allowed) == 0:
-            return Ok(Match.NotFound)
-        if listed(&allowed, "GET") and not listed(&allowed, "HEAD"):
-            allocated(allowed.append("HEAD"))?
-        Ok(Match.MethodNotAllowed(allocated(", ".join(&allowed))?))
+        match routed(self._routes.find(method, path))?:
+            case std.http.routes.Match.Found(index, params):
+                Ok(Match.Found(index, params))
+            case std.http.routes.Match.NotFound:
+                Ok(Match.NotFound)
+            case std.http.routes.Match.MethodNotAllowed(allow):
+                Ok(Match.MethodNotAllowed(allow))
 
     # Serving calls this only after checking that the selected fallback exists.
     def dispatch_route(self, index: i64) -> &R:
@@ -387,105 +336,24 @@ pub class Router[R]:
 
     # The value of the route at `index`, as `Match.Found` reports it.
     pub def route(self, index: i64) -> &R:
-        &self._routes[index].route
+        self._routes.route(index)
 
 # An empty router for route type `R`: `router[Route]()`.
 pub def router[R]() -> Result[Router[R], ServerError]:
     fallback: Option[R] = Nothing
     method_not_allowed: Option[R] = Nothing
-    Ok(Router(allocated(list[Entry[R]].new())?, fallback, method_not_allowed, TrailingSlash.Exact, default_path_refusal, False, 16384))
+    Ok(Router(routed(std.http.routes.routes[R]())?, fallback, method_not_allowed, TrailingSlash.Exact, default_path_refusal, False, 16384))
 
-def valid_method(method: &strview) -> bool:
-    if method == "*":
-        return True
-    if method.byte_len() == 0:
-        return False
-    std.text.find_not_in(method, b"-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz").is_none()
-
-def listed(values: &list[str], value: &strview) -> bool:
-    for index in range(len(values)):
-        if values[index] == value:
-            return True
-    False
-
-def valid_name(name: &strview) -> bool:
-    if name.byte_len() == 0:
-        return False
-    std.text.find_not_in(name, b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz").is_none()
-
-def parse_pattern(pattern: &strview) -> Result[list[Segment], ServerError]:
-    pieces = allocated(pattern.split("/"))?
-    mut segments: list[Segment] = allocated(list[Segment].new())?
-    # split is nonempty, including the empty text before the leading `/`.
-    last = unchecked:
-        len(pieces) - 1
-    for index in range(1, len(pieces)):
-        piece = &pieces[index]
-        if piece.startswith("{") and piece.endswith("}"):
-            inner = allocated(piece.slice(1, -1))?
-            if inner.endswith("..."):
-                name = allocated(inner.slice(0, -3))?
-                if index != last or not valid_name(&name):
-                    return Err(ServerError.InvalidPattern)
-                allocated(segments.append(Segment(name, rest)))?
-            else:
-                if not valid_name(&inner):
-                    return Err(ServerError.InvalidPattern)
-                allocated(segments.append(Segment(inner, capture)))?
-        else:
-            if "{" in piece or "}" in piece or "?" in piece:
-                return Err(ServerError.InvalidPattern)
-            allocated(segments.append(Segment(*piece, literal)))?
-    Ok(segments)
-
-def same_segments(left: &list[Segment], right: &list[Segment]) -> bool:
-    if len(left) != len(right):
-        return False
-    for index in range(len(left)):
-        if left[index].kind != right[index].kind:
-            return False
-        if left[index].kind == literal and left[index].text != right[index].text:
-            return False
-    True
-
-# `pieces` is the path split at `/`, so pieces[0] is empty.
-def matches(segments: &list[Segment], pieces: &list[str]) -> bool:
-    # split is nonempty, so the count excluding its leading piece fits i64.
-    count = unchecked:
-        len(pieces) - 1
-    for index in range(len(segments)):
-        segment = &segments[index]
-        if segment.kind == rest:
-            return True
-        if index >= count:
-            return False
-        # index < count proves the following split piece exists.
-        next_piece = unchecked:
-            index + 1
-        piece = &pieces[next_piece]
-        if segment.kind == capture:
-            if piece.byte_len() == 0:
-                return False
-        elif piece != segment.text:
-            return False
-    len(segments) == count
-
-def captured(segments: &list[Segment], pieces: &list[str]) -> Result[list[str], ServerError]:
-    mut params: list[str] = allocated(list[str].new())?
-    for index in range(len(segments)):
-        segment = &segments[index]
-        # matches proved that every preceding segment has a path piece;
-        # even a final rest capture starts at most at len(pieces).
-        next_piece = unchecked:
-            index + 1
-        if segment.kind == capture:
-            allocated(params.append(pieces[next_piece]))?
-        elif segment.kind == rest:
-            mut joined: list[str] = allocated(list[str].new())?
-            for later in range(next_piece, len(pieces)):
-                allocated(joined.append(pieces[later]))?
-            allocated(params.append(allocated("/".join(&joined))?))?
-    Ok(params)
+def routed[T](result: Result[T, RouteError]) -> Result[T, ServerError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(RouteError.InvalidPattern):
+            Err(ServerError.InvalidPattern)
+        case Err(RouteError.DuplicateRoute):
+            Err(ServerError.DuplicateRoute)
+        case Err(RouteError.Allocation(cause)):
+            Err(ServerError.Allocation(cause))
 
 # Request heads
 
@@ -1574,20 +1442,17 @@ def refuse[T: Transport](conn: &mut Conn[T], status: i64, allow: &str) -> Result
 
 # Allocation remains a server failure, not malformed client input.
 def decoded(params: &list[str]) -> Result[Result[list[str], PathRefusal], HttpError]:
-    mut out = http_allocated(list[str].new())?
-    for index in range(len(params)):
-        match std.url.decode(&params[index]):
-            case Ok(text):
-                http_allocated(out.append(text))?
-            case Err(std.url.UrlError.InvalidEscape(_)):
-                return Ok(Err(PathRefusal.InvalidEscape))
-            case Err(std.url.UrlError.InvalidUtf8):
-                return Ok(Err(PathRefusal.InvalidUtf8))
-            case Err(std.url.UrlError.Allocation(error)):
-                return Err(HttpError.Allocation(error))
-            case Err(_):
-                return Err(HttpError.Broken)
-    Ok(Ok(out))
+    match std.http.routes.decode_captures(params):
+        case Ok(values):
+            Ok(Ok(values))
+        case Err(std.url.UrlError.InvalidEscape(_)):
+            Ok(Err(PathRefusal.InvalidEscape))
+        case Err(std.url.UrlError.InvalidUtf8):
+            Ok(Err(PathRefusal.InvalidUtf8))
+        case Err(std.url.UrlError.Allocation(error)):
+            Err(HttpError.Allocation(error))
+        case Err(_):
+            Err(HttpError.Broken)
 
 # A real default function keeps Router's thin callable certifiable on workers
 # even in programs that never configure a custom renderer.
@@ -1932,7 +1797,8 @@ def request[T: Transport, R, E, H: Handler[T, R, E]](reader: BufReader[Conn[T]],
     expects = wants_continue(&head)
     head_only = head.method == "HEAD"
     mut path_refusal = PathRefusal.InvalidEscape
-    mut route = router.literal(&head.method, &target.path)
+    # -1 also stands for a request that no literal route decides.
+    mut route = router._routes.find_literal(&head.method, &target.path).unwrap_or(-1)
     mut allow = ""
     mut location = ""
     mut params: list[str] = match list[str].new():
@@ -1941,7 +1807,7 @@ def request[T: Transport, R, E, H: Handler[T, R, E]](reader: BufReader[Conn[T]],
         case Err(_):
             return Nothing
     if route < 0:
-        match router.find_pattern(&head.method, &target.path):
+        match router.find(&head.method, &target.path):
             case Ok(Match.Found(key, raw)):
                 match decoded(&raw):
                     case Ok(Ok(values)):
