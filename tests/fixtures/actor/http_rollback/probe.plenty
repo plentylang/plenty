@@ -95,7 +95,7 @@ def exercise(mixed: bool) -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
     parent = acceptor_node[ProbeFactory, UnusedHandler](listener, ProbeFactory(0), Nothing, &config(), counters).unwrap()
     root = actors.start(Observed(parent, 0, mixed), 1000000).unwrap()
-    client = Client[ProbeFactory, UnusedHandler](socket=Nothing, factory=ProbeFactory(0), config=config(), session=Nothing, parent=root, request_counter=counters.requests, active=Nothing, requests=0, phase=1, timer=Nothing, armed_due=0u64, phase_due=0u64, draining=False, lingering=0, resuming=False, shutdown_pending=True, retiring=True, failure=Nothing, retry=Nothing)
+    client = Client[ProbeFactory, UnusedHandler](socket=Nothing, factory=ProbeFactory(0), config=config(), session=Nothing, parent=root, request_counter=counters.requests, active=Nothing, requests=0, phase=1, timer=Nothing, armed_due=0u64, phase_due=0u64, draining=False, lingering=0, resuming=False, shutdown_pending=True, retiring=True, failure=Nothing, retry=Nothing, severed=False)
     child = actors.start(Observed(Node[ProbeFactory, UnusedHandler](State[ProbeFactory, UnusedHandler].Serving(client)), 0, mixed), 1000000).unwrap()
     actors.send(child, Notice[Rows].Resume).unwrap()
     send = std.actor.http_qualification_sender(&actors)
