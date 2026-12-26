@@ -869,7 +869,7 @@ def validate_ivp_inputs(
 ) -> Result[(list[f64], list[f64], bool), NumericError]:
     if not math.isfinite(t0) or not math.isfinite(t1) or not math.isfinite(rtol):
         return Err(NumericError.NonFinite)
-    if not math.isfinite(atol) or not math.isfinite(first_step) or math.isnan(max_step):
+    if not math.isfinite(atol) or not math.isfinite(first_step) or math.isnan(max_step) or max_step == -f64.INF:
         return Err(NumericError.NonFinite)
     n = len(y0)
     if n == 0:
@@ -943,13 +943,29 @@ def eval_rhs[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
         return Err(NumericError.NonFinite)
     Ok(())
 
-def abs_scaled_ratio(val: f64, f_abs: f64, sc: f64) -> f64:
-    a = val.fabs()
+def abs_scaled_ratio(a: f64, f_abs: f64, sc: f64) -> f64:
     if a == 0.0 or f_abs == 0.0:
         return 0.0
     if f_abs <= 1.0:
         return (a * f_abs) / sc
     (a / sc) * f_abs
+
+def scaled_comp_ratio(val: f64, f_abs: f64, y_max: f64, atol: f64, rtol: f64) -> f64:
+    a = val.fabs()
+    if a == 0.0 or f_abs == 0.0:
+        return 0.0
+    sc = atol + rtol * y_max
+    if math.isfinite(sc) and sc > 0.0:
+        return abs_scaled_ratio(a, f_abs, sc)
+    if y_max >= atol and y_max > 0.0:
+        denom = (atol / y_max) + rtol
+        if math.isfinite(denom) and denom > 0.0:
+            return abs_scaled_ratio(a / y_max, f_abs, denom)
+    if atol > 0.0:
+        denom = 1.0 + rtol * (y_max / atol)
+        if math.isfinite(denom) and denom > 0.0:
+            return abs_scaled_ratio(a / atol, f_abs, denom)
+    f64.INF
 
 def weighted_rms_norm(
     v: &list[f64],
@@ -958,24 +974,7 @@ def weighted_rms_norm(
     atol: f64,
     rtol: f64,
 ) -> f64:
-    n = len(v)
-    mut s_max = 0.0
-    for i in range(n):
-        sc = atol + rtol * math.max(y_a[i].fabs(), y_b[i].fabs())
-        if not math.isfinite(sc) or sc <= 0.0:
-            return f64.INF
-        q = (v[i] / sc).fabs()
-        if not math.isfinite(q):
-            return q
-        s_max = math.max(s_max, q)
-    if s_max == 0.0:
-        return 0.0
-    mut sum_sq = 0.0
-    for i in range(n):
-        sc = atol + rtol * math.max(y_a[i].fabs(), y_b[i].fabs())
-        r = (v[i] / sc) / s_max
-        sum_sq = sum_sq + r * r
-    s_max * (sum_sq / f64(n)).sqrt()
+    weighted_rms_norm_scaled(v, 1.0, y_a, y_b, atol, rtol)
 
 def weighted_rms_norm_scaled(
     v: &list[f64],
@@ -989,10 +988,8 @@ def weighted_rms_norm_scaled(
     f_abs = factor.fabs()
     mut s_max = 0.0
     for i in range(n):
-        sc = atol + rtol * math.max(y_a[i].fabs(), y_b[i].fabs())
-        if not math.isfinite(sc) or sc <= 0.0:
-            return f64.INF
-        q = abs_scaled_ratio(v[i], f_abs, sc)
+        y_max = math.max(y_a[i].fabs(), y_b[i].fabs())
+        q = scaled_comp_ratio(v[i], f_abs, y_max, atol, rtol)
         if not math.isfinite(q):
             return q
         s_max = math.max(s_max, q)
@@ -1000,8 +997,8 @@ def weighted_rms_norm_scaled(
         return 0.0
     mut sum_sq = 0.0
     for i in range(n):
-        sc = atol + rtol * math.max(y_a[i].fabs(), y_b[i].fabs())
-        r = abs_scaled_ratio(v[i], f_abs, sc) / s_max
+        y_max = math.max(y_a[i].fabs(), y_b[i].fabs())
+        r = scaled_comp_ratio(v[i], f_abs, y_max, atol, rtol) / s_max
         sum_sq = sum_sq + r * r
     s_max * (sum_sq / f64(n)).sqrt()
 
@@ -1017,13 +1014,13 @@ def select_initial_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result
     order: i64,
     rtol: f64,
     atol: f64,
-    max_step: f64,
+    max_step_eff: f64,
     y_tmp: &mut list[f64],
     f_tmp: &mut list[f64],
 ) -> Result[(f64, i64), NumericError | E]:
     n = len(y0)
-    cap = math.min(max_step, span_abs)
-    min_h = 10.0 * F64_EPS * math.max(t0.fabs(), t1.fabs())
+    cap = math.min(max_step_eff, span_abs)
+    min_h = 10.0 * F64_EPS * t0.fabs()
     d0 = weighted_rms_norm(y0, y0, y0, atol, rtol)
     d1 = weighted_rms_norm(f0, y0, y0, atol, rtol)
     mut h0 = 1e-6
@@ -1041,7 +1038,9 @@ def select_initial_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result
         y_tmp[i] = y0[i] + signed_h0 * f0[i]
     if not vec_all_finite(y_tmp):
         return Ok((h0, 0))
-    t_probe = t0 + signed_h0
+    mut t_probe = t0 + signed_h0
+    if (t_dir > 0.0 and t_probe > t1) or (t_dir < 0.0 and t_probe < t1):
+        t_probe = t1
     eval_rhs(rhs, t_probe, y_tmp, f_tmp, n)?
     for i in range(n):
         y_tmp[i] = f_tmp[i] - f0[i]
@@ -1096,6 +1095,7 @@ def alloc_dopri_workspace(n: i64) -> Result[DopriWorkspace, NumericError]:
 def dopri5_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
     rhs: &F,
     t: f64,
+    t_new: f64,
     h: f64,
     y: &list[f64],
     ws: &mut DopriWorkspace,
@@ -1134,8 +1134,7 @@ def dopri5_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]
         )
     if not vec_all_finite(&ws.y_stage):
         return Ok((False, 4))
-    t_end = t + h
-    eval_rhs(rhs, t_end, &ws.y_stage, &mut ws.k5, n)?
+    eval_rhs(rhs, t_new, &ws.y_stage, &mut ws.k5, n)?
     # 5th-order candidate y_new and FSAL stage 7
     for i in range(n):
         ws.y_new[i] = y[i] + h * (
@@ -1143,7 +1142,7 @@ def dopri5_step[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]
         )
     if not vec_all_finite(&ws.y_new):
         return Ok((False, 5))
-    eval_rhs(rhs, t_end, &ws.y_new, &mut ws.k6, n)?
+    eval_rhs(rhs, t_new, &ws.y_new, &mut ws.k6, n)?
     for i in range(n):
         ws.err_buf[i] = (
             DP_E1 * ws.k0[i] + DP_E3 * ws.k2[i] + DP_E4 * ws.k3[i]
@@ -1184,7 +1183,7 @@ def dopri5_emit_t_eval(
 ) -> Result[i64, NumericError]:
     mut idx = start_idx
     m = len(t_eval_list)
-    while idx < m and t_dir * (t_eval_list[idx] - t_new) <= 0.0:
+    while idx < m and ((t_dir > 0.0 and t_eval_list[idx] <= t_new) or (t_dir < 0.0 and t_eval_list[idx] >= t_new)):
         tq = t_eval_list[idx]
         if tq == t_new:
             record_ode_point(t_out, y_out, tq, &ws.y_new)?
@@ -1193,6 +1192,8 @@ def dopri5_emit_t_eval(
         else:
             theta = (tq - t_old) / h
             dopri5_dense_eval(y_old, h, ws, theta)
+            if not vec_all_finite(&ws.y_interp):
+                return Err(NumericError.Overflow)
             record_ode_point(t_out, y_out, tq, &ws.y_interp)?
         idx = add_i(idx, 1)
     Ok(idx)
@@ -1220,14 +1221,15 @@ pub def solve_ivp[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E
     step_limit = max_steps.get() if max_steps.get() > 0 else DEFAULT_MAX_ODE_STEPS
     t_dir = 1.0 if t1 > t0 else -1.0
     span_abs = (t1 - t0).fabs()
+    max_step_eff = math.min(max_step, 0.5 * F64_MAX_VAL)
 
     mut ws = alloc_dopri_workspace(n)?
     eval_rhs(rhs, t0, &y, &mut ws.k0, n)?
     mut evals = 1
-    mut h_abs = math.min(first_step, span_abs)
+    mut h_abs = math.min(first_step, math.min(max_step_eff, span_abs))
     if first_step == 0.0:
         (h_init, init_ev) = select_initial_step(
-            rhs, t0, t1, &y, &ws.k0, t_dir, span_abs, 4, rtol, atol, max_step,
+            rhs, t0, t1, &y, &ws.k0, t_dir, span_abs, 4, rtol, atol, max_step_eff,
             &mut ws.y_stage, &mut ws.k1,
         )?
         h_abs = h_init
@@ -1250,20 +1252,23 @@ pub def solve_ivp[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E
         if steps >= step_limit:
             return Err(unconverged_ode(&y, t, steps, evals))
         rem = (t1 - t).fabs()
-        min_step = 10.0 * F64_EPS * math.max(t.fabs(), t1.fabs())
+        rem_finite = math.isfinite(rem)
+        min_step = 10.0 * F64_EPS * t.fabs()
         mut h = 0.0
         mut t_new = 0.0
-        if h_abs >= rem or t_dir * (t + t_dir * h_abs - t1) >= 0.0:
+        cand_t = t + t_dir * h_abs
+        overshoot = (not math.isfinite(cand_t)) or (t_dir > 0.0 and cand_t >= t1) or (t_dir < 0.0 and cand_t <= t1)
+        if rem_finite and (h_abs >= rem or overshoot):
             h_abs = rem
             h = t1 - t
             t_new = t1
         else:
-            h = t_dir * h_abs
-            t_new = t + h
-            if t_new == t or h_abs < min_step:
+            t_new = cand_t
+            if not math.isfinite(t_new) or t_new == t or h_abs < min_step:
                 return Err(unconverged_ode(&y, t, steps, evals))
+            h = t_new - t
 
-        (step_ok, step_ev) = dopri5_step(rhs, t, h, &y, &mut ws)?
+        (step_ok, step_ev) = dopri5_step(rhs, t, t_new, h, &y, &mut ws)?
         evals = add_i(evals, step_ev)
         err_norm = weighted_rms_norm_scaled(&ws.err_buf, h, &y, &ws.y_new, atol, rtol) if step_ok else f64.INF
 
@@ -1284,16 +1289,18 @@ pub def solve_ivp[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E
                 factor = clamp_f64(0.9 * err_norm.pow(-0.2), 0.2, 10.0)
             if rejected:
                 factor = math.min(1.0, factor)
-            h_abs = math.min(max_step, h_abs * factor)
+            min_step_next = 10.0 * F64_EPS * t.fabs()
+            h_abs = math.min(max_step_eff, math.max(min_step_next, h_abs * factor))
             rejected = False
         else:
             rejected = True
             mut factor = 0.5
             if math.isfinite(err_norm):
                 factor = math.max(0.2, 0.9 * err_norm.pow(-0.2))
-            h_abs = h_abs * factor
-            if h_abs < min_step or t + t_dir * h_abs == t:
+            h_next = h_abs * factor
+            if not math.isfinite(h_next) or h_next <= 0.0 or h_next >= h_abs or h_next < min_step or t + t_dir * h_next == t:
                 return Err(unconverged_ode(&y, t, steps, evals))
+            h_abs = h_next
 
     if has_t_eval:
         while eval_idx < len(t_eval_list):
@@ -1317,7 +1324,6 @@ class RadauWorkspace:
     y_new: list[f64]
     y_tmp: list[f64]
     f_tmp: list[f64]
-    scale: list[f64]
     w1: list[f64]
     w2: list[f64]
     w3: list[f64]
@@ -1339,7 +1345,6 @@ def alloc_radau_workspace(n: i64) -> Result[RadauWorkspace, NumericError]:
     y_new = alloc_vec(n)?
     y_tmp = alloc_vec(n)?
     f_tmp = alloc_vec(n)?
-    scale = alloc_vec(n, 1.0)?
     w1 = alloc_vec(n)?
     w2 = alloc_vec(n)?
     w3 = alloc_vec(n)?
@@ -1350,7 +1355,7 @@ def alloc_radau_workspace(n: i64) -> Result[RadauWorkspace, NumericError]:
     f2 = alloc_vec(n)?
     f3 = alloc_vec(n)?
     y_interp = alloc_vec(n)?
-    Ok(RadauWorkspace(f0, y_new, y_tmp, f_tmp, scale, w1, w2, w3, z1, z2, z3, f1, f2, f3, y_interp))
+    Ok(RadauWorkspace(f0, y_new, y_tmp, f_tmp, w1, w2, w3, z1, z2, z3, f1, f2, f3, y_interp))
 
 def radau_w_to_z(ws: &mut RadauWorkspace) -> ():
     for i in range(len(ws.w1)):
@@ -1370,18 +1375,18 @@ def radau_zero_w(ws: &mut RadauWorkspace) -> ():
 def radau_3stage_rms(
     a: &list[f64],
     b: &list[f64],
-    scale: &list[f64],
+    y: &list[f64],
+    atol: f64,
+    rtol: f64,
 ) -> f64:
     # a has length n (stage 1); b has length 2*n (stages 2 and 3 concatenated).
     n = len(a)
     mut s_max = 0.0
     for i in range(n):
-        sc = scale[i]
-        if not math.isfinite(sc) or sc <= 0.0:
-            return f64.INF
-        q1 = (a[i] / sc).fabs()
-        q2 = (b[i] / sc).fabs()
-        q3 = (b[add_i(n, i)] / sc).fabs()
+        ym = y[i].fabs()
+        q1 = scaled_comp_ratio(a[i], 1.0, ym, atol, rtol)
+        q2 = scaled_comp_ratio(b[i], 1.0, ym, atol, rtol)
+        q3 = scaled_comp_ratio(b[add_i(n, i)], 1.0, ym, atol, rtol)
         if not math.isfinite(q1) or not math.isfinite(q2) or not math.isfinite(q3):
             return f64.INF
         s_max = math.max(s_max, math.max(q1, math.max(q2, q3)))
@@ -1389,10 +1394,10 @@ def radau_3stage_rms(
         return 0.0
     mut sum_sq = 0.0
     for i in range(n):
-        sc = scale[i]
-        r1 = (a[i] / sc) / s_max
-        r2 = (b[i] / sc) / s_max
-        r3 = (b[add_i(n, i)] / sc) / s_max
+        ym = y[i].fabs()
+        r1 = scaled_comp_ratio(a[i], 1.0, ym, atol, rtol) / s_max
+        r2 = scaled_comp_ratio(b[i], 1.0, ym, atol, rtol) / s_max
+        r3 = scaled_comp_ratio(b[add_i(n, i)], 1.0, ym, atol, rtol) / s_max
         sum_sq = sum_sq + r1 * r1 + r2 * r2 + r3 * r3
     s_max * (sum_sq / f64(mul_i(3, n))).sqrt()
 
@@ -1430,6 +1435,8 @@ def radau_fd_jacobian[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(
     Ok((n, 1))
 
 def radau_factor_lu(jac: &la.Matrix, h: f64) -> Result[Option[RadauFactors], NumericError]:
+    if not math.isfinite(h) or h == 0.0:
+        return Ok(Nothing)
     n = jac.rows()
     inv_h = 1.0 / h
     gamma_h = RADAU_GAMMA * inv_h
@@ -1510,10 +1517,13 @@ def radau_solve_vec(lu: &la.Lu, rhs_vals: list[f64]) -> Result[Option[list[f64]]
 def radau_newton[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]]](
     rhs: &F,
     t: f64,
+    t_new: f64,
     h: f64,
     y: &list[f64],
     lu_r: &la.Lu,
     lu_c: &la.Lu,
+    atol: f64,
+    rtol: f64,
     newton_tol: f64,
     ws: &mut RadauWorkspace,
 ) -> Result[(bool, i64, f64, bool, i64), NumericError | E]:
@@ -1525,7 +1535,7 @@ def radau_newton[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]
     beta_h = RADAU_BETA * inv_h
     t1_s = t + RADAU_C1 * h
     t2_s = t + RADAU_C2 * h
-    t3_s = t + h
+    t3_s = t_new
     radau_w_to_z(ws)
 
     mut converged = False
@@ -1582,7 +1592,7 @@ def radau_newton[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]
             case Nothing:
                 break
 
-        d_norm = radau_3stage_rms(&dw1, &dw23, &ws.scale)
+        d_norm = radau_3stage_rms(&dw1, &dw23, y, atol, rtol)
         if not math.isfinite(d_norm):
             break
         if k > 0:
@@ -1602,8 +1612,6 @@ def radau_newton[E, F: Callable[[f64, &list[f64], &mut list[f64]], Result[(), E]
         radau_w_to_z(ws)
 
         if d_norm == 0.0:
-            rate = 0.0
-            has_rate = True
             converged = True
             break
         if k > 0:
@@ -1688,7 +1696,7 @@ def radau_emit_t_eval(
 ) -> Result[i64, NumericError]:
     mut idx = start_idx
     m = len(t_eval_list)
-    while idx < m and t_dir * (t_eval_list[idx] - t_new) <= 0.0:
+    while idx < m and ((t_dir > 0.0 and t_eval_list[idx] <= t_new) or (t_dir < 0.0 and t_eval_list[idx] >= t_new)):
         tq = t_eval_list[idx]
         if tq == t_new:
             record_ode_point(t_out, y_out, tq, &ws.y_new)?
@@ -1697,6 +1705,8 @@ def radau_emit_t_eval(
         else:
             theta = (tq - t_old) / h
             radau_collocation_eval(y_old, &ws.z1, &ws.z2, &ws.z3, theta, &mut ws.y_interp)
+            if not vec_all_finite(&ws.y_interp):
+                return Err(NumericError.Overflow)
             record_ode_point(t_out, y_out, tq, &ws.y_interp)?
         idx = add_i(idx, 1)
     Ok(idx)
@@ -1758,6 +1768,7 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
     step_limit = max_steps if max_steps > 0 else DEFAULT_MAX_ODE_STEPS
     t_dir = 1.0 if t1 > t0 else -1.0
     span_abs = (t1 - t0).fabs()
+    max_step_eff = math.min(max_step, 0.5 * F64_MAX_VAL)
     eff_rtol = math.max(rtol, 100.0 * F64_EPS)
     newton_tol = math.max(10.0 * F64_EPS / eff_rtol, math.min(0.03, rtol.sqrt()))
 
@@ -1769,10 +1780,10 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
     mut evals = 1
     mut jac_evals = 0
     mut lu_decomps = 0
-    mut h_abs = math.min(first_step, span_abs)
+    mut h_abs = math.min(first_step, math.min(max_step_eff, span_abs))
     if first_step == 0.0:
         (h_init, init_ev) = select_initial_step(
-            rhs, t0, t1, &y, &ws.f0, t_dir, span_abs, 3, rtol, atol, max_step,
+            rhs, t0, t1, &y, &ws.f0, t_dir, span_abs, 3, rtol, atol, max_step_eff,
             &mut ws.y_tmp, &mut ws.f_tmp,
         )?
         h_abs = h_init
@@ -1802,18 +1813,21 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
         if steps >= step_limit:
             return Err(unconverged_ode(&y, t, steps, evals))
         rem = (t1 - t).fabs()
-        min_step = 10.0 * F64_EPS * math.max(t.fabs(), t1.fabs())
+        rem_finite = math.isfinite(rem)
+        min_step = 10.0 * F64_EPS * t.fabs()
         mut h = 0.0
         mut t_new = 0.0
-        if h_abs >= rem or t_dir * (t + t_dir * h_abs - t1) >= 0.0:
+        cand_t = t + t_dir * h_abs
+        overshoot = (not math.isfinite(cand_t)) or (t_dir > 0.0 and cand_t >= t1) or (t_dir < 0.0 and cand_t <= t1)
+        if rem_finite and (h_abs >= rem or overshoot):
             h_abs = rem
             h = t1 - t
             t_new = t1
         else:
-            h = t_dir * h_abs
-            t_new = t + h
-            if t_new == t or h_abs < min_step:
+            t_new = cand_t
+            if not math.isfinite(t_new) or t_new == t or h_abs < min_step:
                 return Err(unconverged_ode(&y, t, steps, evals))
+            h = t_new - t
 
         if need_jac:
             (jev_rhs, jev_jac) = jac_eval(
@@ -1842,18 +1856,16 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
                         need_jac = True
                     else:
                         rejected = True
-                        h_abs = h_abs * 0.5
+                        h_next = h_abs * 0.5
                         need_lu = True
-                        if h_abs < min_step or t + t_dir * h_abs == t:
+                        if not math.isfinite(h_next) or h_next <= 0.0 or h_next >= h_abs or h_next < min_step or t + t_dir * h_next == t:
                             return Err(unconverged_ode(&y, t, steps, evals))
+                        h_abs = h_next
                     continue
-
-        for i in range(n):
-            ws.scale[i] = atol + rtol * y[i].fabs()
 
         newt_res = match &factors:
             case Some(fac):
-                radau_newton(rhs, t, h, &y, &fac.lu_r, &fac.lu_c, newton_tol, &mut ws)?
+                radau_newton(rhs, t, t_new, h, &y, &fac.lu_r, &fac.lu_c, atol, rtol, newton_tol, &mut ws)?
             case Nothing:
                 return Err(unconverged_ode(&y, t, steps, evals))
         (conv, n_iter, rate, has_rate, newt_ev) = newt_res
@@ -1864,10 +1876,11 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
                 need_jac = True
             else:
                 rejected = True
-                h_abs = h_abs * 0.5
+                h_next = h_abs * 0.5
                 need_lu = True
-                if h_abs < min_step or t + t_dir * h_abs == t:
+                if not math.isfinite(h_next) or h_next <= 0.0 or h_next >= h_abs or h_next < min_step or t + t_dir * h_next == t:
                     return Err(unconverged_ode(&y, t, steps, evals))
+                h_abs = h_next
             continue
 
         allow_second = (steps == 0) or rejected
@@ -1885,11 +1898,14 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
             mut shrink = 0.5
             if math.isfinite(err_norm):
                 shrink = clamp_f64(safety * err_norm.pow(-0.25), 0.25, 0.9)
-            h_abs = h_abs * shrink
+            h_next = h_abs * shrink
+            if not jac_current:
+                need_jac = True
             need_lu = True
             radau_zero_w(&mut ws)
-            if h_abs < min_step or t + t_dir * h_abs == t:
+            if not math.isfinite(h_next) or h_next <= 0.0 or h_next >= h_abs or h_next < min_step or t + t_dir * h_next == t:
                 return Err(unconverged_ode(&y, t, steps, evals))
+            h_abs = h_next
             continue
 
         # Accept step and update predictive step-size controller (Gustafsson).
@@ -1901,19 +1917,20 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
                 t, t_new, h, t_dir, &y, &mut ws, &t_eval_list, eval_idx, &mut t_out, &mut y_out,
             )?
 
-        err_safe = math.max(err_norm, 1e-10)
+        h_used = h.fabs()
+        err_safe = math.max(err_norm, 1e-5)
         factor_std = safety * err_safe.pow(-0.25)
         mut factor = factor_std
-        if has_prev_acc and err_acc > 0.0 and err_norm > 0.0:
-            mult = (h_abs / h_acc) * (err_acc / err_norm).pow(0.25)
+        if has_prev_acc:
+            mult = (h_used / h_acc) * (err_acc / err_safe).pow(0.25)
             if math.isfinite(mult):
                 factor = math.min(1.0, mult) * factor_std
         factor = clamp_f64(factor, 0.25, 10.0)
         if rejected:
             factor = math.min(1.0, factor)
 
-        h_acc = h_abs
-        err_acc = err_norm
+        h_acc = h_used
+        err_acc = err_safe
         has_prev_acc = True
         t = t_new
         for i in range(n):
@@ -1927,13 +1944,16 @@ def solve_ivp_radau_impl[EF, EJ, F: Callable[[f64, &list[f64], &mut list[f64]], 
         evals = add_i(evals, 1)
 
         rem_next = (t1 - t).fabs()
-        h_next = math.min(max_step, math.min(h_abs * factor, rem_next))
-        jac_current = has_rate and (rate <= 0.001)
-        if not jac_current:
+        min_step_next = 10.0 * F64_EPS * t.fabs()
+        h_cap = math.min(max_step_eff, rem_next) if math.isfinite(rem_next) else max_step_eff
+        h_next = math.min(h_cap, math.max(min_step_next, h_abs * factor))
+        reuse_jac = has_rate and (rate <= 0.001)
+        jac_current = False
+        if not reuse_jac:
             need_jac = True
             need_lu = True
             h_abs = h_next
-        elif h_abs <= rem_next and h_abs <= max_step and (h_next / h_abs) >= 0.8 and (h_next / h_abs) <= 1.2:
+        elif h_abs >= min_step_next and h_abs <= h_cap and (h_next / h_abs) >= 0.8 and (h_next / h_abs) <= 1.2:
             # Keep h_abs unchanged so the existing LU factors stay exact.
             need_lu = False
         else:

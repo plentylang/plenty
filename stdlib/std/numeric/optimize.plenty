@@ -3056,8 +3056,24 @@ const LP_PHASE_OPTIMAL: i64 = 0
 const LP_PHASE_UNBOUNDED: i64 = 1
 const LP_PHASE_MAX_ITERS: i64 = 2
 
+const LP_RATIO_PIVOT: i64 = 0
+const LP_RATIO_FLIP: i64 = 1
+const LP_RATIO_UNBOUNDED: i64 = 2
+const LP_RATIO_OVERFLOW: i64 = 3
+
 const LP_ETA_LIMIT: i64 = 25
 const LP_DEGEN_BLAND: i64 = 8
+
+def lp_map_linalg(error: la.LinalgError) -> NumericError:
+    match error:
+        case la.LinalgError.Allocation(alloc_err):
+            NumericError.Allocation(alloc_err)
+        case la.LinalgError.Overflow:
+            NumericError.Overflow
+        case la.LinalgError.NonFinite:
+            NumericError.Overflow
+        case _:
+            NumericError.Linalg(error)
 
 class LpCanon:
     n_orig: i64
@@ -3069,9 +3085,10 @@ class LpCanon:
     n_total: i64
     a_cols: list[f64]
     b: list[f64]
-    b_norm_inf: f64
     c_orig: list[f64]
     ub: list[f64]
+    col_feas_scale: list[f64]
+    split_partner: list[i64]
     lo_orig: list[f64]
     hi_orig: list[f64]
     var_kind: list[i64]
@@ -3135,12 +3152,8 @@ def lp_validate_bounds(
             if len(lb) != n:
                 return Err(NumericError.Domain)
             for j in range(n):
-                v = lb[j]
-                if math.isnan(v):
+                if math.isnan(lb[j]):
                     return Err(NumericError.NonFinite)
-                if v == f64.INF:
-                    return Err(NumericError.Domain)
-                lo[j] = v
         case Nothing:
             pass
     match upper:
@@ -3148,9 +3161,23 @@ def lp_validate_bounds(
             if len(ub) != n:
                 return Err(NumericError.Domain)
             for j in range(n):
-                v = ub[j]
-                if math.isnan(v):
+                if math.isnan(ub[j]):
                     return Err(NumericError.NonFinite)
+        case Nothing:
+            pass
+    match lower:
+        case Some(lb):
+            for j in range(n):
+                v = lb[j]
+                if v == f64.INF:
+                    return Err(NumericError.Domain)
+                lo[j] = v
+        case Nothing:
+            pass
+    match upper:
+        case Some(ub):
+            for j in range(n):
+                v = ub[j]
                 if v == -f64.INF:
                     return Err(NumericError.Domain)
                 hi[j] = v
@@ -3209,6 +3236,17 @@ def lp_solve_box(
     residual = alloc_vec(0, 0.0)?
     Ok(LinearProgram(x, fun, slack, residual, 0))
 
+# Compute 100 * F64_EPS * |a * x| without spurious intermediate overflow when |a * x| > f64.MAX.
+def lp_scaled_term_eps(a: f64, x: f64) -> f64:
+    aa = a.fabs()
+    xa = x.fabs()
+    if aa == 0.0 or xa == 0.0:
+        return 0.0
+    if aa >= xa:
+        (100.0 * F64_EPS * aa) * xa
+    else:
+        aa * (100.0 * F64_EPS * xa)
+
 def lp_eval_constraints(
     x: &[f64],
     a_ub: Option[&la.Matrix],
@@ -3228,21 +3266,24 @@ def lp_eval_constraints(
             match b_ub:
                 case Some(b):
                     for i in range(m_ub):
-                        mut row_abs = 0.0
+                        mut row_eps = 0.0
                         for j in range(n):
                             aij = a.get(i, j).map_error(map_linalg)?
                             row_buf[j] = aij
-                            term_abs = (aij * x[j]).fabs()
-                            if math.isfinite(term_abs):
-                                next_abs = row_abs + term_abs
-                                if math.isfinite(next_abs):
-                                    row_abs = next_abs
+                            row_eps = row_eps + lp_scaled_term_eps(aij, x[j])
                         ax_i = dot(&row_buf, x)?
                         s_i = b[i] - ax_i
+                        if s_i == -f64.INF:
+                            return Err(NumericError.Infeasible)
                         if not math.isfinite(s_i):
                             return Err(NumericError.Overflow)
-                        feas_tol = tol * math.max(1.0, b[i].fabs()) + 100.0 * F64_EPS * row_abs
-                        if s_i < -feas_tol:
+                        b_scale = math.max(1.0, b[i].fabs())
+                        tol_term = tol * b_scale
+                        feas_tol = tol_term + row_eps
+                        if math.isfinite(feas_tol):
+                            if s_i < -feas_tol:
+                                return Err(NumericError.Infeasible)
+                        elif not math.isfinite(tol_term) and math.isfinite(row_eps) and s_i < 0.0 and ((-s_i) / b_scale) > tol:
                             return Err(NumericError.Infeasible)
                         slack[i] = s_i
                 case Nothing:
@@ -3254,21 +3295,22 @@ def lp_eval_constraints(
             match b_eq:
                 case Some(b):
                     for i in range(m_eq):
-                        mut row_abs = 0.0
+                        mut row_eps = 0.0
                         for j in range(n):
                             aij = a.get(i, j).map_error(map_linalg)?
                             row_buf[j] = aij
-                            term_abs = (aij * x[j]).fabs()
-                            if math.isfinite(term_abs):
-                                next_abs = row_abs + term_abs
-                                if math.isfinite(next_abs):
-                                    row_abs = next_abs
+                            row_eps = row_eps + lp_scaled_term_eps(aij, x[j])
                         ax_i = dot(&row_buf, x)?
                         r_i = b[i] - ax_i
                         if not math.isfinite(r_i):
-                            return Err(NumericError.Overflow)
-                        feas_tol = tol * math.max(1.0, b[i].fabs()) + 100.0 * F64_EPS * row_abs
-                        if r_i.fabs() > feas_tol:
+                            return Err(NumericError.Infeasible)
+                        b_scale = math.max(1.0, b[i].fabs())
+                        tol_term = tol * b_scale
+                        feas_tol = tol_term + row_eps
+                        if math.isfinite(feas_tol):
+                            if r_i.fabs() > feas_tol:
+                                return Err(NumericError.Infeasible)
+                        elif not math.isfinite(tol_term) and math.isfinite(row_eps) and (r_i.fabs() / b_scale) > tol:
                             return Err(NumericError.Infeasible)
                         residual[i] = r_i
                 case Nothing:
@@ -3291,22 +3333,18 @@ def lp_classify_vars(
         hi_j = hi[j]
         if lo_j == hi_j:
             var_kind[j] = LP_VAR_FIXED
-        elif math.isfinite(lo_j):
-            if not math.isfinite(hi_j) or math.isfinite(hi_j - lo_j):
-                var_kind[j] = LP_VAR_SHIFT_POS
-                var_col1[j] = n_struct
-                n_struct = add_i(n_struct, 1)
-            else:
-                # Finite span hi - lo overflows f64 (lo < 0 < hi): split around 0.
-                var_kind[j] = LP_VAR_SPLIT
-                var_col1[j] = n_struct
-                var_col2[j] = add_i(n_struct, 1)
-                n_struct = add_i(n_struct, 2)
-        elif math.isfinite(hi_j):
+        elif lo_j >= 0.0:
+            # Shift from lower bound closest to 0 (0 <= lo_j < hi_j; hi_j - lo_j cannot overflow).
+            var_kind[j] = LP_VAR_SHIFT_POS
+            var_col1[j] = n_struct
+            n_struct = add_i(n_struct, 1)
+        elif hi_j <= 0.0:
+            # Shift from upper bound closest to 0 (lo_j < hi_j <= 0; hi_j - lo_j cannot overflow).
             var_kind[j] = LP_VAR_SHIFT_NEG
             var_col1[j] = n_struct
             n_struct = add_i(n_struct, 1)
         else:
+            # Bounds straddle 0 (lo_j < 0 < hi_j): split around 0 to avoid large-bound shift cancellation.
             var_kind[j] = LP_VAR_SPLIT
             var_col1[j] = n_struct
             var_col2[j] = add_i(n_struct, 1)
@@ -3410,7 +3448,7 @@ def lp_fill_orig_cols(
             ub[k1] = (hi[j] - lo[j]) if math.isfinite(hi[j]) else f64.INF
         elif kind == LP_VAR_SHIFT_NEG:
             c_orig[k1] = -c[j]
-            ub[k1] = f64.INF
+            ub[k1] = (hi[j] - lo[j]) if math.isfinite(lo[j]) else f64.INF
         else:
             k2 = var_col2[j]
             c_orig[k1] = c[j]
@@ -3464,6 +3502,30 @@ def lp_fill_orig_cols(
             pass
     Ok(())
 
+# Exact power-of-two factor s = 2^k scaling positive finite v into [1.0, 2.0) without mantissa rounding.
+def lp_pow2_inv(v: f64) -> f64:
+    mut x = v
+    mut s = 1.0
+    while x >= 18446744073709551616.0 and s > 1e-280:
+        x = x * 5.421010862427522e-20
+        s = s * 5.421010862427522e-20
+    while x < 5.421010862427522e-20 and s < 1e280:
+        x = x * 18446744073709551616.0
+        s = s * 18446744073709551616.0
+    while x >= 65536.0 and s > 1e-300:
+        x = x * 1.52587890625e-5
+        s = s * 1.52587890625e-5
+    while x < 1.52587890625e-5 and s < 1e300:
+        x = x * 65536.0
+        s = s * 65536.0
+    while x >= 2.0 and s > 1e-305:
+        x = x * 0.5
+        s = s * 0.5
+    while x < 1.0 and s < 1e305:
+        x = x * 2.0
+        s = s * 2.0
+    s
+
 def lp_build_canonical(
     c: &[f64],
     a_ub: Option[&la.Matrix],
@@ -3502,16 +3564,74 @@ def lp_build_canonical(
     mut a_cols = alloc_vec(total_entries, 0.0)?
     mut c_orig = alloc_vec(n_total, 0.0)?
     mut ub = alloc_vec(n_total, f64.INF)?
+    mut col_feas_scale = alloc_vec(n_total, 1.0)?
+    mut split_partner = lp_alloc_i64(n_total, -1)?
     mut basis = lp_alloc_i64(m, 0)?
     mut status = lp_alloc_i64(n_total, LP_AT_LOWER)?
-    y_b = copy_vec(&b)?
     lp_fill_orig_cols(
         c, a_ub, a_eq, m_ub, m_eq, &lo, &hi, &var_kind, &var_col1, &var_col2,
         &row_sign, &mut a_cols, &mut c_orig, &mut ub,
     )?
+    for j in range(n):
+        if var_kind[j] == LP_VAR_SPLIT:
+            k1 = var_col1[j]
+            k2 = var_col2[j]
+            split_partner[k1] = k2
+            split_partner[k2] = k1
+    # Exact power-of-two row equilibration keeps all constraint rows O(1) without mantissa rounding.
+    mut row_scale = alloc_vec(m, 1.0)?
+    for i in range(m):
+        mut row_max = 0.0
+        mut row_min_nz = f64.INF
+        for j in range(n_struct):
+            v = a_cols[add_i(mul_i(j, m), i)].fabs()
+            if v > row_max:
+                row_max = v
+            if v > 0.0 and v < row_min_nz:
+                row_min_nz = v
+        bi_abs = b[i].fabs()
+        if bi_abs > 0.0 and bi_abs < row_min_nz:
+            row_min_nz = bi_abs
+        if row_max > 0.0:
+            mut s_i = lp_pow2_inv(row_max)
+            while not math.isfinite(b[i] * s_i) and s_i > 1e-305:
+                s_i = s_i * 0.5
+            for j in range(n_struct):
+                if math.isfinite(ub[j]):
+                    aij = a_cols[add_i(mul_i(j, m), i)]
+                    while not math.isfinite((aij * s_i) * ub[j]) and s_i > 1e-305:
+                        s_i = s_i * 0.5
+            if math.isfinite(row_min_nz):
+                while row_min_nz * s_i < 2.2250738585072014e-308 and s_i < 1.0:
+                    s_i = s_i * 2.0
+            row_scale[i] = s_i
+            if s_i != 1.0:
+                b[i] = b[i] * s_i
+                for j in range(n_struct):
+                    idx = add_i(mul_i(j, m), i)
+                    a_cols[idx] = a_cols[idx] * s_i
+    # Scale Harris feasibility relaxation on structural columns by their tightest original row coefficient.
+    for j in range(n_struct):
+        mut col_scale = 1.0
+        base = mul_i(j, m)
+        for i in range(m):
+            aij_scaled = a_cols[add_i(base, i)].fabs()
+            if aij_scaled > 0.0:
+                s_i = row_scale[i]
+                cand = math.min(1.0, s_i)
+                if cand < col_scale:
+                    col_scale = cand
+                aij_orig = aij_scaled / s_i
+                if math.isfinite(aij_orig) and aij_orig > 1.0:
+                    inv_a = 1.0 / aij_orig
+                    if inv_a < col_scale:
+                        col_scale = inv_a
+        col_feas_scale[j] = col_scale
+    y_b = copy_vec(&b)?
     for i in range(m_ub):
         s_col = add_i(n_struct, i)
         a_cols[add_i(mul_i(s_col, m), i)] = row_sign[i]
+        col_feas_scale[s_col] = math.min(1.0, row_scale[i])
     mut art_col = n_orig_and_slack
     for i in range(m):
         if i < m_ub and row_sign[i] > 0.0:
@@ -3520,45 +3640,157 @@ def lp_build_canonical(
             status[s_col] = LP_BASIC
         else:
             a_cols[add_i(mul_i(art_col, m), i)] = 1.0
+            col_feas_scale[art_col] = math.min(1.0, row_scale[i])
             basis[i] = art_col
             status[art_col] = LP_BASIC
             art_col = add_i(art_col, 1)
-    b_norm_inf = vec_norm_inf(&b)
     canon = LpCanon(
         n, m_ub, m_eq, m, n_struct, n_orig_and_slack, n_total,
-        a_cols, b, b_norm_inf, c_orig, ub, lo, hi, var_kind, var_col1, var_col2,
+        a_cols, b, c_orig, ub, col_feas_scale, split_partner, lo, hi, var_kind, var_col1, var_col2,
     )
     state = LpState(basis, status, y_b, 0)
     Ok((canon, state))
+
+def lp_compute_residual(
+    canon: &LpCanon,
+    basis_cols: &[i64],
+    rhs: &[f64],
+    yb: &[f64],
+    ref_terms: &mut list[f64],
+    res_raw: &mut list[f64],
+    res_sup: &mut list[f64],
+    eps_out: &mut list[f64],
+) -> (bool, f64):
+    m = canon.m
+    mut sup_norm = 0.0
+    for i in range(m):
+        ref_terms[0] = rhs[i]
+        mut eps_i = 2.0 * F64_EPS * rhs[i].fabs()
+        for col in range(m):
+            a_base = mul_i(basis_cols[col], m)
+            prod = -canon.a_cols[add_i(a_base, i)] * yb[col]
+            if not math.isfinite(prod):
+                return (False, 0.0)
+            ref_terms[add_i(col, 1)] = prod
+            eps_i = eps_i + 2.0 * F64_EPS * prod.fabs()
+        if not math.isfinite(eps_i):
+            return (False, 0.0)
+        ri = match fsum(ref_terms):
+            case Ok(v):
+                v
+            case Err(_):
+                return (False, 0.0)
+        res_raw[i] = ri
+        eps_out[i] = eps_i
+        if ri.fabs() <= eps_i:
+            res_sup[i] = 0.0
+        else:
+            res_sup[i] = ri
+            if ri.fabs() > sup_norm:
+                sup_norm = ri.fabs()
+    (True, sup_norm)
 
 def lp_factor_and_yb(
     canon: &LpCanon,
     state: &mut LpState,
 ) -> Result[(la.Lu, la.Lu), NumericError]:
     m = canon.m
-    mut b_mat = la.zeros(m, m).map_error(map_linalg)?
+    mut b_mat = la.zeros(m, m).map_error(lp_map_linalg)?
     for col in range(m):
         var_idx = state.basis[col]
         a_base = mul_i(var_idx, m)
         for row in range(m):
-            b_mat.set(row, col, canon.a_cols[add_i(a_base, row)]).map_error(map_linalg)?
-    lu_b = b_mat.lu().map_error(map_linalg)?
+            b_mat.set(row, col, canon.a_cols[add_i(a_base, row)]).map_error(lp_map_linalg)?
+    lu_b = b_mat.lu().map_error(lp_map_linalg)?
     bt_mat = lp_transpose(&b_mat)?
-    lu_bt = bt_mat.lu().map_error(map_linalg)?
-    mut rhs = copy_vec(&canon.b)?
+    lu_bt = bt_mat.lu().map_error(lp_map_linalg)?
+    mut n_upper = 0
     for j in range(canon.n_orig_and_slack):
         if state.status[j] == LP_AT_UPPER:
-            uj = canon.ub[j]
-            a_base = mul_i(j, m)
-            for i in range(m):
-                rhs[i] = rhs[i] - canon.a_cols[add_i(a_base, i)] * uj
+            n_upper = add_i(n_upper, 1)
+    mut rhs = copy_vec(&canon.b)?
+    if n_upper > 0:
+        mut terms = alloc_vec(add_i(n_upper, 1), 0.0)?
+        for i in range(m):
+            terms[0] = canon.b[i]
+            mut k = 1
+            for j in range(canon.n_orig_and_slack):
+                if state.status[j] == LP_AT_UPPER:
+                    prod = -canon.a_cols[add_i(mul_i(j, m), i)] * canon.ub[j]
+                    if not math.isfinite(prod):
+                        return Err(NumericError.Overflow)
+                    terms[k] = prod
+                    k = add_i(k, 1)
+            rhs[i] = fsum(&terms)?
     if not vec_all_finite(&rhs):
         return Err(NumericError.Overflow)
-    rhs_mat = la.vector_from(rhs).map_error(map_linalg)?
-    yb_mat = lu_b.solve(&rhs_mat).map_error(map_linalg)?
-    yb = lp_into_list(yb_mat)?
+    rhs_mat = la.vector_from(copy_vec(&rhs)?).map_error(lp_map_linalg)?
+    yb_mat = lu_b.solve(&rhs_mat).map_error(lp_map_linalg)?
+    mut yb = lp_into_list(yb_mat)?
     if not vec_all_finite(&yb):
         return Err(NumericError.Overflow)
+    # Bounded iterative refinement with exact fsum and sub-ulp residual suppression
+    # recovers full precision when partial pivoting swaps disparate RHS row scales,
+    # while rejecting divergent updates on near-singular bases.
+    mut ref_terms = alloc_vec(add_i(m, 1), 0.0)?
+    mut cur_raw = alloc_vec(m, 0.0)?
+    mut cur_sup = alloc_vec(m, 0.0)?
+    mut cur_eps = alloc_vec(m, 0.0)?
+    cur_ok, cur_sup_norm0 = lp_compute_residual(
+        canon, &state.basis, &rhs, &yb, &mut ref_terms, &mut cur_raw, &mut cur_sup, &mut cur_eps,
+    )
+    mut cur_sup_norm = cur_sup_norm0
+    if cur_ok and cur_sup_norm > 0.0:
+        mut next_raw = alloc_vec(m, 0.0)?
+        mut next_sup = alloc_vec(m, 0.0)?
+        mut next_eps = alloc_vec(m, 0.0)?
+        mut yb_ref = alloc_vec(m, 0.0)?
+        for _ref_iter in range(12):
+            if cur_sup_norm == 0.0:
+                break
+            res_mat = match la.vector_from(copy_vec(&cur_sup)?):
+                case Ok(v):
+                    v
+                case Err(la.LinalgError.Allocation(alloc_err)):
+                    return Err(NumericError.Allocation(alloc_err))
+                case Err(_):
+                    break
+            dy = match lu_b.solve(&res_mat):
+                case Ok(dy_mat):
+                    lp_into_list(dy_mat)?
+                case Err(la.LinalgError.Allocation(alloc_err)):
+                    return Err(NumericError.Allocation(alloc_err))
+                case Err(_):
+                    break
+            if not vec_all_finite(&dy) or vec_norm_inf(&dy) == 0.0:
+                break
+            mut all_fin = True
+            for i in range(m):
+                v = yb[i] + dy[i]
+                if not math.isfinite(v):
+                    all_fin = False
+                    break
+                yb_ref[i] = v
+            if not all_fin:
+                break
+            next_ok, next_sup_norm = lp_compute_residual(
+                canon, &state.basis, &rhs, &yb_ref, &mut ref_terms, &mut next_raw, &mut next_sup, &mut next_eps,
+            )
+            if not next_ok or not (next_sup_norm < cur_sup_norm):
+                break
+            mut bounded = True
+            for i in range(m):
+                if next_raw[i].fabs() > math.max(cur_sup_norm, 4.0 * cur_eps[i]):
+                    bounded = False
+                    break
+            if not bounded:
+                break
+            for i in range(m):
+                yb[i] = yb_ref[i]
+                cur_raw[i] = next_raw[i]
+                cur_sup[i] = next_sup[i]
+                cur_eps[i] = next_eps[i]
+            cur_sup_norm = next_sup_norm
     state.y_b = yb
     Ok((lu_b, lu_bt))
 
@@ -3579,26 +3811,49 @@ def lp_refactorize_into(
     basis.num_etas = 0
     Ok(())
 
-def lp_ftran(canon: &LpCanon, basis: &LpBasis, col: i64) -> Result[list[f64], NumericError]:
+def lp_ftran(canon: &LpCanon, basis: &LpBasis, col: i64) -> Result[(list[f64], bool), NumericError]:
     m = basis.m
     mut col_vec = alloc_vec(m, 0.0)?
     a_base = mul_i(col, m)
     for i in range(m):
         col_vec[i] = canon.a_cols[add_i(a_base, i)]
-    rhs_mat = la.vector_from(col_vec).map_error(map_linalg)?
-    sol_mat = basis.lu_b.solve(&rhs_mat).map_error(map_linalg)?
+    rhs_mat = match la.vector_from(col_vec):
+        case Ok(v):
+            v
+        case Err(la.LinalgError.Allocation(alloc_err)):
+            return Err(NumericError.Allocation(alloc_err))
+        case Err(la.LinalgError.NonFinite):
+            return Ok((alloc_vec(0, 0.0)?, False))
+        case Err(other):
+            return Err(lp_map_linalg(other))
+    sol_mat = match basis.lu_b.solve(&rhs_mat):
+        case Ok(v):
+            v
+        case Err(la.LinalgError.Allocation(alloc_err)):
+            return Err(NumericError.Allocation(alloc_err))
+        case Err(la.LinalgError.Overflow):
+            return Ok((alloc_vec(0, 0.0)?, False))
+        case Err(la.LinalgError.NonFinite):
+            return Ok((alloc_vec(0, 0.0)?, False))
+        case Err(la.LinalgError.Singular):
+            return Ok((alloc_vec(0, 0.0)?, False))
+        case Err(other):
+            return Err(lp_map_linalg(other))
     mut x = lp_into_list(sol_mat)?
     for t in range(basis.num_etas):
         p = basis.eta_piv[t]
         base = mul_i(t, m)
         piv = basis.eta_vals[add_i(base, p)]
         xp = x[p] / piv
+        if not math.isfinite(xp):
+            return Ok((x, False))
         if xp != 0.0:
             for i in range(m):
                 if i != p:
                     x[i] = x[i] - basis.eta_vals[add_i(base, i)] * xp
         x[p] = xp
-    Ok(x)
+    ok = vec_all_finite(&x)
+    Ok((x, ok))
 
 def lp_btran(basis: &LpBasis, rhs: &[f64]) -> Result[(list[f64], bool), NumericError]:
     m = basis.m
@@ -3618,8 +3873,28 @@ def lp_btran(basis: &LpBasis, rhs: &[f64]) -> Result[(list[f64], bool), NumericE
             t -= 1
     if not vec_all_finite(&w):
         return Ok((w, False))
-    rhs_mat = la.vector_from(w).map_error(map_linalg)?
-    sol_mat = basis.lu_bt.solve(&rhs_mat).map_error(map_linalg)?
+    rhs_mat = match la.vector_from(w):
+        case Ok(v):
+            v
+        case Err(la.LinalgError.Allocation(alloc_err)):
+            return Err(NumericError.Allocation(alloc_err))
+        case Err(la.LinalgError.NonFinite):
+            return Ok((alloc_vec(0, 0.0)?, False))
+        case Err(other):
+            return Err(lp_map_linalg(other))
+    sol_mat = match basis.lu_bt.solve(&rhs_mat):
+        case Ok(v):
+            v
+        case Err(la.LinalgError.Allocation(alloc_err)):
+            return Err(NumericError.Allocation(alloc_err))
+        case Err(la.LinalgError.Overflow):
+            return Ok((alloc_vec(0, 0.0)?, False))
+        case Err(la.LinalgError.NonFinite):
+            return Ok((alloc_vec(0, 0.0)?, False))
+        case Err(la.LinalgError.Singular):
+            return Ok((alloc_vec(0, 0.0)?, False))
+        case Err(other):
+            return Err(lp_map_linalg(other))
     pi = lp_into_list(sol_mat)?
     ok = vec_all_finite(&pi)
     Ok((pi, ok))
@@ -3638,38 +3913,170 @@ def lp_price(
     costs: &list[f64],
     pi: &list[f64],
     col_limit: i64,
-    tol_rc: f64,
     use_bland: bool,
-) -> i64:
+    noise_stamp: &list[i64],
+    stamp_id: i64,
+    col_buf: &mut list[f64],
+) -> (i64, bool):
     m = canon.m
     mut best_q = -1
     mut best_score = 0.0
     for j in range(col_limit):
+        if noise_stamp[j] == stamp_id:
+            continue
         st = status[j]
         if st != LP_AT_LOWER and st != LP_AT_UPPER:
             continue
+        # Preserve split-variable complementarity: never enter from 0 while partner is basic or at upper.
+        partner = canon.split_partner[j]
+        if st == LP_AT_LOWER and partner >= 0 and status[partner] != LP_AT_LOWER:
+            continue
         base = mul_i(j, m)
         mut pi_a = 0.0
+        mut pi_a_eps = 0.0
+        mut has_pos = False
+        mut has_neg = False
         for i in range(m):
-            pi_a = pi_a + pi[i] * canon.a_cols[add_i(base, i)]
+            aij = canon.a_cols[add_i(base, i)]
+            prod = pi[i] * aij
+            if prod > 0.0:
+                has_pos = True
+            elif prod < 0.0:
+                has_neg = True
+            pi_a = pi_a + prod
+            pi_a_eps = pi_a_eps + lp_scaled_term_eps(pi[i], aij)
+        if not math.isfinite(pi_a):
+            if has_pos and has_neg:
+                # Opposite-sign products occurred: fall back to exact 5-tier dot() to resolve cancellation.
+                for i in range(m):
+                    col_buf[i] = canon.a_cols[add_i(base, i)]
+                pi_a = match dot(pi, col_buf):
+                    case Ok(v):
+                        v
+                    case Err(_):
+                        return (-1, False)
+            elif math.isnan(pi_a):
+                return (-1, False)
+            else:
+                # All nonzero products share one sign: pi_a == -Inf => rc == +Inf; pi_a == +Inf => rc == -Inf.
+                if (st == LP_AT_LOWER and pi_a < 0.0) or (st == LP_AT_UPPER and pi_a > 0.0):
+                    continue
+                if use_bland:
+                    return (j, True)
+                if best_q < 0 or math.isfinite(best_score):
+                    best_score = f64.INF
+                    best_q = j
+                continue
+        if not math.isfinite(pi_a_eps):
+            return (-1, False)
         rc = costs[j] - pi_a
-        if st == LP_AT_LOWER:
-            if rc < -tol_rc:
-                score = -rc
-                if use_bland:
-                    return j
-                if score > best_score:
-                    best_score = score
-                    best_q = j
+        tol_rc_j = math.max(100.0 * F64_EPS * costs[j].fabs(), pi_a_eps)
+        if math.isfinite(rc):
+            if st == LP_AT_LOWER:
+                if rc < -tol_rc_j:
+                    score = -rc
+                    if use_bland:
+                        return (j, True)
+                    if score > best_score:
+                        best_score = score
+                        best_q = j
+            else:
+                if rc > tol_rc_j:
+                    score = rc
+                    if use_bland:
+                        return (j, True)
+                    if score > best_score:
+                        best_score = score
+                        best_q = j
         else:
-            if rc > tol_rc:
-                score = rc
-                if use_bland:
-                    return j
-                if score > best_score:
-                    best_score = score
-                    best_q = j
-    best_q
+            # Both costs[j] and pi_a are finite but their difference overflowed f64: compare half-scaled.
+            rc_half = 0.5 * costs[j] - 0.5 * pi_a
+            tol_half = 0.5 * tol_rc_j
+            if st == LP_AT_LOWER:
+                if rc_half < -tol_half:
+                    if use_bland:
+                        return (j, True)
+                    if best_q < 0 or math.isfinite(best_score):
+                        best_score = f64.INF
+                        best_q = j
+            else:
+                if rc_half > tol_half:
+                    if use_bland:
+                        return (j, True)
+                    if best_q < 0 or math.isfinite(best_score):
+                        best_score = f64.INF
+                        best_q = j
+    (best_q, True)
+
+# Zero out entries of d = B^{-1} a_q that are provably backward-error LU noise
+# (contributing <= 100 * F64_EPS * (|a_q[i]| + sum_k |B[i,k] * d[k]|) in every row i),
+# while keeping genuine tiny structural entries (e.g. B = I with small a_q[i]).
+def lp_clean_d(
+    canon: &LpCanon,
+    state: &LpState,
+    q: i64,
+    d: &mut list[f64],
+) -> Result[(), NumericError]:
+    m = canon.m
+    q_base = mul_i(q, m)
+    mut row_mag = alloc_vec(m, 0.0)?
+    for i in range(m):
+        row_mag[i] = canon.a_cols[add_i(q_base, i)].fabs()
+    for k in range(m):
+        dk_abs = d[k].fabs()
+        if dk_abs == 0.0:
+            continue
+        b_base = mul_i(state.basis[k], m)
+        for i in range(m):
+            term = canon.a_cols[add_i(b_base, i)].fabs() * dk_abs
+            if math.isfinite(term):
+                next_mag = row_mag[i] + term
+                if math.isfinite(next_mag):
+                    row_mag[i] = next_mag
+    for k in range(m):
+        dk_abs = d[k].fabs()
+        if dk_abs == 0.0:
+            continue
+        b_base = mul_i(state.basis[k], m)
+        mut significant = False
+        for i in range(m):
+            b_ik = canon.a_cols[add_i(b_base, i)].fabs()
+            if b_ik == 0.0:
+                continue
+            contrib = b_ik * dk_abs
+            if not math.isfinite(contrib) or contrib > 100.0 * F64_EPS * row_mag[i]:
+                significant = True
+                break
+        if not significant:
+            d[k] = 0.0
+    Ok(())
+
+def lp_direct_rc_improves(
+    costs: &list[f64],
+    c_b: &list[f64],
+    d: &list[f64],
+    q: i64,
+    s: f64,
+) -> (bool, bool):
+    # Verify s * (c_q - c_B^T d) < -noise_tol via exact Shewchuk dot() so BTRAN
+    # rounding noise on zero-cost columns cannot trigger false pivots or Unbounded,
+    # while clean cancellation in c_B^T d and tiny exact d[i] entries remain preserved.
+    cb_d = match dot(c_b, d):
+        case Ok(v):
+            v
+        case Err(_):
+            return (False, False)
+    mut cb_d_eps = 0.0
+    for i in range(len(d)):
+        cb_d_eps = cb_d_eps + lp_scaled_term_eps(c_b[i], d[i])
+        if not math.isfinite(cb_d_eps):
+            return (False, False)
+    rc_exact = costs[q] - cb_d
+    tol_j = math.max(100.0 * F64_EPS * costs[q].fabs(), cb_d_eps)
+    if math.isfinite(rc_exact):
+        return (s * rc_exact < -tol_j, True)
+    rc_half = 0.5 * costs[q] - 0.5 * cb_d
+    (s * rc_half < -(0.5 * tol_j), True)
 
 def lp_ratio_test(
     canon: &LpCanon,
@@ -3680,63 +4087,90 @@ def lp_ratio_test(
     tol_feas: f64,
     is_phase2: bool,
     use_bland: bool,
-) -> (i64, bool, f64, bool, bool):
+) -> (i64, i64, bool, f64):
     m = canon.m
     ub_q = canon.ub[q]
     d_inf = vec_norm_inf(d)
     if d_inf == 0.0:
         if math.isfinite(ub_q):
-            return (-1, False, ub_q, True, False)
-        return (-1, False, f64.INF, False, True)
-    tol_piv = math.max(1e-14, math.min(1e-9, 1e-11 * d_inf))
+            return (LP_RATIO_FLIP, -1, False, ub_q)
+        return (LP_RATIO_UNBOUNDED, -1, False, f64.INF)
+    # d has already been cleaned of backward-error LU noise by lp_clean_d, so every
+    # remaining nonzero entry is structurally significant and consistent with lp_direct_rc_improves.
+    tol_piv = 0.0
     if use_bland:
         mut best_theta = ub_q
         mut best_row = -1
         mut best_leave_var = i64.MAX
         mut best_at_upper = False
         mut is_flip = math.isfinite(ub_q)
+        mut had_overflow = False
         for i in range(m):
             bv = state.basis[i]
-            if is_phase2 and bv >= canon.n_orig_and_slack:
-                continue
+            is_p2_art = is_phase2 and bv >= canon.n_orig_and_slack
+            ub_bv = 0.0 if is_p2_art else canon.ub[bv]
             sd = s * d[i]
             if sd > tol_piv:
-                cand = math.max(0.0, state.y_b[i]) / sd
-                if cand < best_theta or (cand == best_theta and not is_flip and bv < best_leave_var):
+                cand = 0.0 if is_p2_art else (math.max(0.0, state.y_b[i]) / sd)
+                if not math.isfinite(cand):
+                    had_overflow = True
+                elif cand < best_theta or (cand == best_theta and not is_flip and bv < best_leave_var):
                     best_theta = cand
                     best_row = i
                     best_leave_var = bv
                     best_at_upper = False
                     is_flip = False
-            elif sd < -tol_piv and math.isfinite(canon.ub[bv]):
-                cand = math.max(0.0, canon.ub[bv] - state.y_b[i]) / (-sd)
-                if cand < best_theta or (cand == best_theta and not is_flip and bv < best_leave_var):
+            elif sd < -tol_piv and math.isfinite(ub_bv):
+                diff = 0.0 if is_p2_art else (ub_bv - state.y_b[i])
+                cand = 0.0 if is_p2_art else (math.max(0.0, diff) / (-sd))
+                if not math.isfinite(diff) or not math.isfinite(cand):
+                    had_overflow = True
+                elif cand < best_theta or (cand == best_theta and not is_flip and bv < best_leave_var):
                     best_theta = cand
                     best_row = i
                     best_leave_var = bv
                     best_at_upper = True
                     is_flip = False
         if best_row == -1 and not is_flip:
-            return (-1, False, f64.INF, False, True)
-        return (best_row, best_at_upper, best_theta, is_flip, False)
+            if had_overflow:
+                return (LP_RATIO_OVERFLOW, -1, False, f64.INF)
+            return (LP_RATIO_UNBOUNDED, -1, False, f64.INF)
+        if is_flip:
+            return (LP_RATIO_FLIP, -1, False, best_theta)
+        return (LP_RATIO_PIVOT, best_row, best_at_upper, best_theta)
 
     # Harris two-pass ratio test for pivot stability.
     mut theta_max = ub_q
+    mut had_overflow = False
     for i in range(m):
         bv = state.basis[i]
-        if is_phase2 and bv >= canon.n_orig_and_slack:
-            continue
+        is_p2_art = is_phase2 and bv >= canon.n_orig_and_slack
+        ub_bv = 0.0 if is_p2_art else canon.ub[bv]
+        tf = tol_feas * canon.col_feas_scale[bv]
         sd = s * d[i]
         if sd > tol_piv:
-            cand = (math.max(0.0, state.y_b[i]) + tol_feas) / sd
-            if cand < theta_max:
+            num = 0.0 if is_p2_art else (state.y_b[i] + tf)
+            mut cand = 0.0 if is_p2_art else (math.max(0.0, num) / sd)
+            if not is_p2_art and (not math.isfinite(num) or not math.isfinite(cand)):
+                cand = math.max(0.0, state.y_b[i]) / sd
+            if not math.isfinite(cand):
+                had_overflow = True
+            elif cand < theta_max:
                 theta_max = cand
-        elif sd < -tol_piv and math.isfinite(canon.ub[bv]):
-            cand = (math.max(0.0, canon.ub[bv] - state.y_b[i]) + tol_feas) / (-sd)
-            if cand < theta_max:
+        elif sd < -tol_piv and math.isfinite(ub_bv):
+            num = 0.0 if is_p2_art else (ub_bv - state.y_b[i] + tf)
+            mut cand = 0.0 if is_p2_art else (math.max(0.0, num) / (-sd))
+            if not is_p2_art and (not math.isfinite(num) or not math.isfinite(cand)):
+                diff = ub_bv - state.y_b[i]
+                cand = (math.max(0.0, diff) / (-sd)) if math.isfinite(diff) else f64.INF
+            if not math.isfinite(cand):
+                had_overflow = True
+            elif cand < theta_max:
                 theta_max = cand
     if not math.isfinite(theta_max):
-        return (-1, False, f64.INF, False, True)
+        if had_overflow:
+            return (LP_RATIO_OVERFLOW, -1, False, f64.INF)
+        return (LP_RATIO_UNBOUNDED, -1, False, f64.INF)
 
     mut best_row = -1
     mut best_at_upper = False
@@ -3744,39 +4178,104 @@ def lp_ratio_test(
     mut best_abs_d = 0.0
     for i in range(m):
         bv = state.basis[i]
-        if is_phase2 and bv >= canon.n_orig_and_slack:
-            continue
+        is_p2_art = is_phase2 and bv >= canon.n_orig_and_slack
+        ub_bv = 0.0 if is_p2_art else canon.ub[bv]
         sd = s * d[i]
         if sd > tol_piv:
-            exact = math.max(0.0, state.y_b[i]) / sd
-            if exact <= theta_max and sd > best_abs_d:
+            exact = 0.0 if is_p2_art else (math.max(0.0, state.y_b[i]) / sd)
+            if math.isfinite(exact) and exact <= theta_max and (sd > best_abs_d or (sd == best_abs_d and exact < best_theta)):
                 best_abs_d = sd
                 best_row = i
                 best_at_upper = False
                 best_theta = exact
-        elif sd < -tol_piv and math.isfinite(canon.ub[bv]):
-            exact = math.max(0.0, canon.ub[bv] - state.y_b[i]) / (-sd)
+        elif sd < -tol_piv and math.isfinite(ub_bv):
+            diff = 0.0 if is_p2_art else (ub_bv - state.y_b[i])
+            exact = 0.0 if is_p2_art else (math.max(0.0, diff) / (-sd))
             abs_sd = -sd
-            if exact <= theta_max and abs_sd > best_abs_d:
+            if math.isfinite(diff) and math.isfinite(exact) and exact <= theta_max and (abs_sd > best_abs_d or (abs_sd == best_abs_d and exact < best_theta)):
                 best_abs_d = abs_sd
                 best_row = i
                 best_at_upper = True
                 best_theta = exact
     if best_row == -1:
-        return (-1, False, ub_q, True, False)
+        if math.isfinite(ub_q):
+            return (LP_RATIO_FLIP, -1, False, ub_q)
+        return (LP_RATIO_OVERFLOW, -1, False, f64.INF)
     if math.isfinite(ub_q) and ub_q <= best_theta:
-        return (-1, False, ub_q, True, False)
-    (best_row, best_at_upper, best_theta, False, False)
+        return (LP_RATIO_FLIP, -1, False, ub_q)
+    (LP_RATIO_PIVOT, best_row, best_at_upper, best_theta)
 
-def lp_primal_drifted(canon: &LpCanon, state: &LpState, drift_tol: f64) -> bool:
+def lp_primal_drifted(canon: &LpCanon, state: &LpState, drift_tol: f64, is_phase2: bool) -> bool:
     for i in range(canon.m):
         v = state.y_b[i]
         if not math.isfinite(v) or v < -drift_tol:
             return True
-        ub_v = canon.ub[state.basis[i]]
+        bv = state.basis[i]
+        ub_v = 0.0 if (is_phase2 and bv >= canon.n_orig_and_slack) else canon.ub[bv]
         if math.isfinite(ub_v) and v > ub_v + drift_tol:
             return True
     False
+
+def lp_art_has_other_improver(
+    canon: &LpCanon,
+    state: &LpState,
+    basis: &LpBasis,
+    costs: &list[f64],
+    c_b: &list[f64],
+    pi: &list[f64],
+    d: &list[f64],
+    q: i64,
+    leave_row: i64,
+    col_buf: &mut list[f64],
+) -> Result[bool, NumericError]:
+    m = canon.m
+    cb_d = match dot(c_b, d):
+        case Ok(v):
+            v
+        case Err(_):
+            return Ok(True)
+    rc_q = costs[q] - cb_d
+    if not math.isfinite(rc_q):
+        return Ok(True)
+    alpha = rc_q / d[leave_row]
+    if not math.isfinite(alpha):
+        return Ok(True)
+    mut e_row = alloc_vec(m, 0.0)?
+    e_row[leave_row] = 1.0
+    rho, rho_ok = lp_btran(basis, &e_row)?
+    if not rho_ok:
+        return Ok(True)
+    mut pi_new = alloc_vec(m, 0.0)?
+    for i in range(m):
+        v = pi[i] + alpha * rho[i]
+        if not math.isfinite(v):
+            return Ok(True)
+        pi_new[i] = v
+    mut tmp_stamp = lp_alloc_i64(canon.n_orig_and_slack, 0)?
+    tmp_stamp[q] = 1
+    partner = canon.split_partner[q]
+    if partner >= 0:
+        tmp_stamp[partner] = 1
+    next_q, price_ok = lp_price(
+        canon, &state.status, costs, &pi_new, canon.n_orig_and_slack, False, &tmp_stamp, 1, col_buf,
+    )
+    Ok((not price_ok) or next_q >= 0)
+
+def lp_yb_within_bounds(canon: &LpCanon, state: &LpState, tol: f64, is_phase2: bool) -> bool:
+    yb_noise = 1e4 * F64_EPS * vec_norm_inf(&state.y_b)
+    for i in range(canon.m):
+        v = state.y_b[i]
+        if not math.isfinite(v):
+            return False
+        bv = state.basis[i]
+        is_p2_art = is_phase2 and bv >= canon.n_orig_and_slack
+        ub_bv = 0.0 if is_p2_art else canon.ub[bv]
+        v_tol = tol + yb_noise + (100.0 * F64_EPS * ub_bv.fabs() if math.isfinite(ub_bv) else 0.0)
+        if v < -v_tol:
+            return False
+        if math.isfinite(ub_bv) and v > ub_bv + v_tol:
+            return False
+    True
 
 def lp_run_phase(
     canon: &LpCanon,
@@ -3788,13 +4287,13 @@ def lp_run_phase(
     iter_limit: i64,
 ) -> Result[i64, NumericError]:
     m = canon.m
-    mut c_scale = 1.0
-    for j in range(canon.n_total):
-        c_scale = math.max(c_scale, costs[j].fabs())
-    tol_rc = math.max(1e-13, math.min(tol, 1e-9)) * c_scale
-    tol_feas = math.min(1e-8, math.max(1e-12, 0.1 * tol))
-    drift_tol = 1e-7 * math.max(1.0, canon.b_norm_inf)
+    tol_feas = math.min(1e-8, 0.1 * tol)
+    drift_tol = math.max(1e-7, 10.0 * tol)
     mut c_b = alloc_vec(m, 0.0)?
+    mut col_buf = alloc_vec(m, 0.0)?
+    mut noise_stamp = lp_alloc_i64(canon.n_orig_and_slack, 0)?
+    mut stamp_id = 1
+    mut had_underflow_skip = False
     mut degen_count = 0
     mut use_bland = False
     mut result_code = -1
@@ -3805,18 +4304,30 @@ def lp_run_phase(
         mut pi, pi_ok = lp_btran(basis, &c_b)?
         if not pi_ok and basis.num_etas > 0:
             lp_refactorize_into(canon, state, basis)?
+            stamp_id = add_i(stamp_id, 1)
+            had_underflow_skip = False
             pi, pi_ok = lp_btran(basis, &c_b)?
         if not pi_ok:
             return Err(NumericError.Overflow)
 
-        mut q = lp_price(canon, &state.status, costs, &pi, canon.n_orig_and_slack, tol_rc, use_bland)
-        if q < 0 and basis.num_etas > 0:
+        mut q, price_ok = lp_price(
+            canon, &state.status, costs, &pi, canon.n_orig_and_slack, use_bland, &noise_stamp, stamp_id, &mut col_buf,
+        )
+        if (not price_ok or q < 0) and basis.num_etas > 0:
             lp_refactorize_into(canon, state, basis)?
+            stamp_id = add_i(stamp_id, 1)
+            had_underflow_skip = False
             pi, pi_ok = lp_btran(basis, &c_b)?
             if not pi_ok:
                 return Err(NumericError.Overflow)
-            q = lp_price(canon, &state.status, costs, &pi, canon.n_orig_and_slack, tol_rc, use_bland)
+            q, price_ok = lp_price(
+                canon, &state.status, costs, &pi, canon.n_orig_and_slack, use_bland, &noise_stamp, stamp_id, &mut col_buf,
+            )
+        if not price_ok:
+            return Err(NumericError.Overflow)
         if q < 0:
+            if had_underflow_skip:
+                return Err(NumericError.Overflow)
             result_code = LP_PHASE_OPTIMAL
             continue
 
@@ -3825,30 +4336,89 @@ def lp_run_phase(
             continue
 
         s = 1.0 if state.status[q] == LP_AT_LOWER else -1.0
-        mut d = lp_ftran(canon, basis, q)?
-        if not vec_all_finite(&d) and basis.num_etas > 0:
+        mut d, d_ok = lp_ftran(canon, basis, q)?
+        if not d_ok and basis.num_etas > 0:
             lp_refactorize_into(canon, state, basis)?
-            d = lp_ftran(canon, basis, q)?
-        if not vec_all_finite(&d):
+            stamp_id = add_i(stamp_id, 1)
+            had_underflow_skip = False
+            continue
+        if not d_ok:
             return Err(NumericError.Overflow)
+        lp_clean_d(canon, state, q, &mut d)?
 
-        (leave_row, leave_at_upper, theta, is_flip, is_unbounded) = lp_ratio_test(
-            canon, state, q, s, &d, tol_feas, is_phase2, use_bland,
-        )
-        if is_unbounded:
-            if basis.num_etas > 0:
-                lp_refactorize_into(canon, state, basis)?
-                continue
-            result_code = LP_PHASE_UNBOUNDED if is_phase2 else LP_PHASE_OPTIMAL
+        rc_ok, rc_finite = lp_direct_rc_improves(costs, &c_b, &d, q, s)
+        if (not rc_finite or not rc_ok) and basis.num_etas > 0:
+            lp_refactorize_into(canon, state, basis)?
+            stamp_id = add_i(stamp_id, 1)
+            had_underflow_skip = False
+            continue
+        if not rc_finite:
+            return Err(NumericError.Overflow)
+        if not rc_ok:
+            noise_stamp[q] = stamp_id
             continue
 
+        (ratio_code, leave_row, leave_at_upper, theta) = lp_ratio_test(
+            canon, state, q, s, &d, tol_feas, is_phase2, use_bland,
+        )
+        if ratio_code == LP_RATIO_OVERFLOW:
+            if basis.num_etas > 0:
+                lp_refactorize_into(canon, state, basis)?
+                stamp_id = add_i(stamp_id, 1)
+                had_underflow_skip = False
+                continue
+            return Err(NumericError.Overflow)
+        if ratio_code == LP_RATIO_UNBOUNDED:
+            if basis.num_etas > 0:
+                lp_refactorize_into(canon, state, basis)?
+                stamp_id = add_i(stamp_id, 1)
+                had_underflow_skip = False
+                continue
+            if is_phase2:
+                result_code = LP_PHASE_UNBOUNDED
+            else:
+                noise_stamp[q] = stamp_id
+            continue
+
+        is_flip = ratio_code == LP_RATIO_FLIP
+        if not is_flip and leave_row >= 0 and theta == 0.0:
+            lv_chk = state.basis[leave_row]
+            is_p2_art_chk = is_phase2 and lv_chk >= canon.n_orig_and_slack
+            if not is_p2_art_chk:
+                underflow_gap = if leave_at_upper:
+                    (canon.ub[lv_chk] - state.y_b[leave_row]) if math.isfinite(canon.ub[lv_chk]) else 0.0
+                else:
+                    state.y_b[leave_row]
+                if underflow_gap > tol * canon.col_feas_scale[lv_chk]:
+                    if basis.num_etas > 0:
+                        lp_refactorize_into(canon, state, basis)?
+                        stamp_id = add_i(stamp_id, 1)
+                        had_underflow_skip = False
+                        continue
+                    # Macroscopic basic gap would underflow (gap / |sd| -> 0.0); defer q and
+                    # abort with Overflow if no other pivot resolves the basis.
+                    noise_stamp[q] = stamp_id
+                    had_underflow_skip = True
+                    continue
         if not is_flip and leave_row >= 0:
             d_inf = vec_norm_inf(&d)
-            if d[leave_row].fabs() < 1e-7 * math.max(1.0, d_inf) and basis.num_etas > 0:
+            lv_piv = state.basis[leave_row]
+            is_art_lv = lv_piv >= canon.n_orig_and_slack
+            piv_floor = (1e-7 * math.max(1.0, d_inf)) if is_art_lv else (1e-7 * d_inf)
+            if d[leave_row].fabs() <= piv_floor and basis.num_etas > 0:
                 lp_refactorize_into(canon, state, basis)?
+                stamp_id = add_i(stamp_id, 1)
+                had_underflow_skip = False
                 continue
+            if is_art_lv and (is_phase2 or theta == 0.0) and d[leave_row].fabs() <= piv_floor:
+                other_imp = lp_art_has_other_improver(
+                    canon, state, basis, costs, &c_b, &pi, &d, q, leave_row, &mut col_buf,
+                )?
+                if not other_imp:
+                    noise_stamp[q] = stamp_id
+                    continue
 
-        if theta <= 1e-12:
+        if theta <= math.max(1e-12, tol_feas):
             degen_count = add_i(degen_count, 1)
             if degen_count >= LP_DEGEN_BLAND:
                 use_bland = True
@@ -3858,34 +4428,93 @@ def lp_run_phase(
 
         if is_flip:
             for i in range(m):
-                v = state.y_b[i] - s * theta * d[i]
-                state.y_b[i] = 0.0 if v.fabs() <= 1e-15 else v
+                state.y_b[i] = state.y_b[i] - s * theta * d[i]
             state.status[q] = LP_AT_UPPER if s > 0.0 else LP_AT_LOWER
             state.iters = add_i(state.iters, 1)
-            if lp_primal_drifted(canon, state, drift_tol):
+            stamp_id = add_i(stamp_id, 1)
+            had_underflow_skip = False
+            if lp_primal_drifted(canon, state, drift_tol, is_phase2):
                 lp_refactorize_into(canon, state, basis)?
         else:
             lv = state.basis[leave_row]
+            if is_phase2 and lv >= canon.n_orig_and_slack:
+                if basis.num_etas > 0:
+                    lp_refactorize_into(canon, state, basis)?
+                    stamp_id = add_i(stamp_id, 1)
+                    had_underflow_skip = False
+                    continue
+                old_q_status = state.status[q]
+                old_yb = copy_vec(&state.y_b)?
+                state.basis[leave_row] = q
+                state.status[q] = LP_BASIC
+                state.status[lv] = LP_REMOVED
+                refac_ok = match lp_refactorize_into(canon, state, basis):
+                    case Ok(_):
+                        True
+                    case Err(NumericError.Allocation(alloc_err)):
+                        return Err(NumericError.Allocation(alloc_err))
+                    case Err(_):
+                        False
+                mut accept_art_swap = refac_ok
+                mut chk_overflow = False
+                if refac_ok and not lp_yb_within_bounds(canon, state, tol, True):
+                    # Replacing a retained artificial amplified residual out of bounds;
+                    # keep the swap only if it unlocks an improving non-basic move.
+                    for i in range(m):
+                        c_b[i] = costs[state.basis[i]]
+                    pi_chk, pi_chk_ok = lp_btran(basis, &c_b)?
+                    mut zero_stamp = lp_alloc_i64(canon.n_orig_and_slack, 0)?
+                    if not pi_chk_ok:
+                        chk_overflow = True
+                        accept_art_swap = False
+                    else:
+                        next_q, next_ok = lp_price(
+                            canon, &state.status, costs, &pi_chk, canon.n_orig_and_slack, False, &zero_stamp, 1, &mut col_buf,
+                        )
+                        if not next_ok:
+                            chk_overflow = True
+                            accept_art_swap = False
+                        else:
+                            accept_art_swap = next_q >= 0
+                if not accept_art_swap:
+                    state.basis[leave_row] = lv
+                    state.status[lv] = LP_BASIC
+                    state.status[q] = old_q_status
+                    lp_refactorize_into(canon, state, basis)?
+                    state.y_b = old_yb
+                    if chk_overflow:
+                        return Err(NumericError.Overflow)
+                    if not refac_ok:
+                        other_imp = lp_art_has_other_improver(
+                            canon, state, basis, costs, &c_b, &pi, &d, q, leave_row, &mut col_buf,
+                        )?
+                        if other_imp:
+                            return Err(NumericError.Overflow)
+                    noise_stamp[q] = stamp_id
+                    continue
+                state.iters = add_i(state.iters, 1)
+                stamp_id = add_i(stamp_id, 1)
+                had_underflow_skip = False
+                continue
             for i in range(m):
                 if i != leave_row:
-                    v = state.y_b[i] - s * theta * d[i]
-                    state.y_b[i] = 0.0 if v.fabs() <= 1e-15 else v
-            enter_val = theta if s > 0.0 else (canon.ub[q] - theta)
-            state.y_b[leave_row] = 0.0 if enter_val.fabs() <= 1e-15 else enter_val
+                    state.y_b[i] = state.y_b[i] - s * theta * d[i]
+            state.y_b[leave_row] = theta if s > 0.0 else (canon.ub[q] - theta)
             state.basis[leave_row] = q
             state.status[q] = LP_BASIC
-            if not is_phase2 and lv >= canon.n_orig_and_slack:
+            if lv >= canon.n_orig_and_slack:
                 state.status[lv] = LP_REMOVED
             else:
                 state.status[lv] = LP_AT_UPPER if leave_at_upper else LP_AT_LOWER
             state.iters = add_i(state.iters, 1)
+            stamp_id = add_i(stamp_id, 1)
+            had_underflow_skip = False
             piv_abs = d[leave_row].fabs()
             d_inf = vec_norm_inf(&d)
             need_refac = (
                 add_i(basis.num_etas, 1) >= LP_ETA_LIMIT
-                or piv_abs < 1e-7
                 or piv_abs < 1e-7 * d_inf
-                or lp_primal_drifted(canon, state, drift_tol)
+                or lp_primal_drifted(canon, state, drift_tol, is_phase2)
             )
             if need_refac:
                 lp_refactorize_into(canon, state, basis)?
@@ -3893,24 +4522,58 @@ def lp_run_phase(
                 lp_push_eta(basis, leave_row, &d)
     Ok(result_code)
 
+def lp_cleanup_pivot_feasible(
+    canon: &LpCanon,
+    state: &LpState,
+    r: i64,
+    j: i64,
+    d: &list[f64],
+    tol: f64,
+) -> bool:
+    delta_r = state.y_b[r] / d[r]
+    scale_j = tol * canon.col_feas_scale[j]
+    val_new = canon.ub[j] if state.status[j] == LP_AT_UPPER else 0.0
+    new_r = val_new + delta_r
+    if not math.isfinite(delta_r) or not math.isfinite(new_r) or delta_r.fabs() > scale_j:
+        return False
+    for i in range(canon.m):
+        if i == r:
+            continue
+        bv = state.basis[i]
+        scale_i = tol * canon.col_feas_scale[bv]
+        shift_i = delta_r * d[i]
+        new_i = state.y_b[i] - shift_i
+        if not math.isfinite(shift_i) or not math.isfinite(new_i) or shift_i.fabs() > scale_i:
+            return False
+        if new_i < state.y_b[i] and new_i < -scale_i:
+            return False
+        ub_bv = 0.0 if bv >= canon.n_orig_and_slack else canon.ub[bv]
+        if math.isfinite(ub_bv) and new_i > state.y_b[i] and new_i > ub_bv + scale_i + 100.0 * F64_EPS * ub_bv.fabs():
+            return False
+    True
+
 def lp_cleanup_artificials(
     canon: &LpCanon,
     state: &mut LpState,
     basis: &mut LpBasis,
+    a_ub: Option[&la.Matrix],
+    b_ub: Option[&[f64]],
+    a_eq: Option[&la.Matrix],
+    b_eq: Option[&[f64]],
     tol: f64,
 ) -> Result[(), NumericError]:
     m = canon.m
-    infeas_tol = tol * math.max(1.0, canon.b_norm_inf)
-    mut art_sum = 0.0
-    for i in range(m):
-        if state.basis[i] >= canon.n_orig_and_slack and state.y_b[i] > 0.0:
-            art_sum = art_sum + state.y_b[i]
-    if art_sum > infeas_tol:
-        return Err(NumericError.Infeasible)
+    if basis.num_etas > 0:
+        lp_refactorize_into(canon, state, basis)?
+    # Verify per-row primal feasibility against the original constraints before entering Phase II.
+    x_p1 = lp_reconstruct_x(canon, state, tol, True)?
+    _ = lp_eval_constraints(&x_p1, a_ub, b_ub, a_eq, b_eq, canon.m_ub, canon.m_eq, tol)?
+
     for j in range(canon.n_orig_and_slack, canon.n_total):
         if state.status[j] != LP_BASIC:
             state.status[j] = LP_REMOVED
     mut e_row = alloc_vec(m, 0.0)?
+    mut did_pivot = False
     for r in range(m):
         if state.basis[r] < canon.n_orig_and_slack:
             continue
@@ -3922,48 +4585,94 @@ def lp_cleanup_artificials(
             rho, rho_ok = lp_btran(basis, &e_row)?
         if not rho_ok:
             return Err(NumericError.Overflow)
-        mut best_j = -1
-        mut best_abs = 0.0
+        # Select the best-conditioned entering column among non-basic columns with nonzero rho . a_j.
+        mut chosen_j = -1
+        mut chosen_ratio = 0.0
+        mut chosen_d = alloc_vec(0, 0.0)?
+        mut chosen_d_inf = 0.0
+        mut refac_mid_loop = False
         for j in range(canon.n_orig_and_slack):
             st = state.status[j]
             if st != LP_AT_LOWER and st != LP_AT_UPPER:
                 continue
+            partner = canon.split_partner[j]
+            if st == LP_AT_LOWER and partner >= 0 and state.status[partner] != LP_AT_LOWER:
+                continue
             base = mul_i(j, m)
             mut alpha = 0.0
+            mut abs_rho_a = 0.0
             for i in range(m):
-                alpha = alpha + rho[i] * canon.a_cols[add_i(base, i)]
+                prod = rho[i] * canon.a_cols[add_i(base, i)]
+                alpha = alpha + prod
+                abs_rho_a = abs_rho_a + prod.fabs()
             a_abs = alpha.fabs()
-            if a_abs > best_abs:
-                best_abs = a_abs
-                best_j = j
-        if best_j >= 0 and best_abs > 1e-9:
-            mut d = lp_ftran(canon, basis, best_j)?
-            if (not vec_all_finite(&d) or d[r].fabs() <= 1e-9) and basis.num_etas > 0:
+            if not math.isfinite(a_abs) or not math.isfinite(abs_rho_a) or a_abs <= 1e-11 * abs_rho_a:
+                continue
+            mut d, d_ok = lp_ftran(canon, basis, j)?
+            mut d_inf = vec_norm_inf(&d) if d_ok else 0.0
+            mut piv_tol = 1e-7 * math.max(1.0, d_inf)
+            if (not d_ok or d_inf == 0.0 or d[r].fabs() <= piv_tol) and basis.num_etas > 0:
                 lp_refactorize_into(canon, state, basis)?
-                d = lp_ftran(canon, basis, best_j)?
-            if vec_all_finite(&d) and d[r].fabs() > 1e-9:
+                refac_mid_loop = True
+                rho, rho_ok = lp_btran(basis, &e_row)?
+                if not rho_ok:
+                    return Err(NumericError.Overflow)
+                d, d_ok = lp_ftran(canon, basis, j)?
+                d_inf = vec_norm_inf(&d) if d_ok else 0.0
+                piv_tol = 1e-7 * math.max(1.0, d_inf)
+            if d_ok and d_inf > 0.0 and d[r].fabs() > piv_tol:
+                if lp_cleanup_pivot_feasible(canon, state, r, j, &d, tol):
+                    ratio = d[r].fabs() / d_inf
+                    if chosen_j < 0 or ratio > chosen_ratio:
+                        chosen_j = j
+                        chosen_ratio = ratio
+                        chosen_d = d
+                        chosen_d_inf = d_inf
+                        if ratio >= 0.1:
+                            break
+        if chosen_j >= 0:
+            mut pivot_valid = True
+            if refac_mid_loop:
+                d_fresh, d_fresh_ok = lp_ftran(canon, basis, chosen_j)?
+                d_fresh_inf = vec_norm_inf(&d_fresh) if d_fresh_ok else 0.0
+                if (
+                    d_fresh_ok
+                    and d_fresh_inf > 0.0
+                    and d_fresh[r].fabs() > 1e-7 * math.max(1.0, d_fresh_inf)
+                    and lp_cleanup_pivot_feasible(canon, state, r, chosen_j, &d_fresh, tol)
+                ):
+                    chosen_d = d_fresh
+                    chosen_d_inf = d_fresh_inf
+                else:
+                    pivot_valid = False
+            if pivot_valid:
                 art_old = state.basis[r]
-                val_new = canon.ub[best_j] if state.status[best_j] == LP_AT_UPPER else 0.0
+                val_new = canon.ub[chosen_j] if state.status[chosen_j] == LP_AT_UPPER else 0.0
+                delta_r = state.y_b[r] / chosen_d[r]
+                for i in range(m):
+                    if i != r:
+                        state.y_b[i] = state.y_b[i] - delta_r * chosen_d[i]
+                state.y_b[r] = val_new + delta_r
                 state.status[art_old] = LP_REMOVED
-                state.status[best_j] = LP_BASIC
-                state.basis[r] = best_j
-                state.y_b[r] = val_new
-                if add_i(basis.num_etas, 1) >= LP_ETA_LIMIT or d[r].fabs() < 1e-7:
+                state.status[chosen_j] = LP_BASIC
+                state.basis[r] = chosen_j
+                did_pivot = True
+                if add_i(basis.num_etas, 1) >= LP_ETA_LIMIT or chosen_d[r].fabs() < 1e-7 * chosen_d_inf:
                     lp_refactorize_into(canon, state, basis)?
                 else:
-                    lp_push_eta(basis, r, &d)
-    lp_refactorize_into(canon, state, basis)?
-    polish_tol = math.max(1e-12, infeas_tol)
+                    lp_push_eta(basis, r, &chosen_d)
+    if did_pivot or basis.num_etas > 0:
+        lp_refactorize_into(canon, state, basis)?
     for i in range(m):
         bv = state.basis[i]
         if bv >= canon.n_orig_and_slack:
-            if state.y_b[i].fabs() > infeas_tol:
-                return Err(NumericError.Infeasible)
             state.y_b[i] = 0.0
-        elif state.y_b[i] < 0.0 and state.y_b[i] >= -polish_tol:
+        elif state.y_b[i] < 0.0 and state.y_b[i] >= -tol:
             state.y_b[i] = 0.0
-        elif math.isfinite(canon.ub[bv]) and state.y_b[i] > canon.ub[bv] and state.y_b[i] <= canon.ub[bv] + polish_tol:
-            state.y_b[i] = canon.ub[bv]
+        elif math.isfinite(canon.ub[bv]):
+            ub_tol = tol + 100.0 * F64_EPS * canon.ub[bv].fabs()
+            if state.y_b[i] > canon.ub[bv] and state.y_b[i] <= canon.ub[bv] + ub_tol:
+                state.y_b[i] = canon.ub[bv]
     Ok(())
 
 def lp_reconstruct_x(
@@ -3972,19 +4681,22 @@ def lp_reconstruct_x(
     tol: f64,
     check_bounds: bool,
 ) -> Result[list[f64], NumericError]:
+    yb_norm = vec_norm_inf(&state.y_b)
+    yb_noise = 1e4 * F64_EPS * yb_norm
     mut y_full = alloc_vec(canon.n_orig_and_slack, 0.0)?
     for j in range(canon.n_orig_and_slack):
         if state.status[j] == LP_AT_UPPER:
             y_full[j] = canon.ub[j]
-    clamp_tol = math.max(1e-12, tol)
     for i in range(canon.m):
         bv = state.basis[i]
         if bv < canon.n_orig_and_slack:
             mut v = state.y_b[i]
-            if v < 0.0 and v >= -clamp_tol:
+            ub_bv = canon.ub[bv]
+            v_tol = tol + yb_noise + (100.0 * F64_EPS * ub_bv.fabs() if math.isfinite(ub_bv) else 0.0)
+            if v < 0.0 and v >= -v_tol:
                 v = 0.0
-            elif math.isfinite(canon.ub[bv]) and v > canon.ub[bv] and v <= canon.ub[bv] + clamp_tol:
-                v = canon.ub[bv]
+            elif math.isfinite(ub_bv) and v > ub_bv and v <= ub_bv + v_tol:
+                v = ub_bv
             y_full[bv] = v
     n = canon.n_orig
     mut x = alloc_vec(n, 0.0)?
@@ -4003,14 +4715,20 @@ def lp_reconstruct_x(
         if not math.isfinite(xj):
             return Err(NumericError.Overflow)
         if check_bounds:
+            shift_scale = if kind == LP_VAR_SHIFT_POS:
+                lo_j.fabs()
+            elif kind == LP_VAR_SHIFT_NEG:
+                hi_j.fabs()
+            else:
+                0.0
             if math.isfinite(lo_j):
-                b_tol = tol * math.max(1.0, lo_j.fabs())
+                b_tol = tol * math.max(1.0, lo_j.fabs()) + 100.0 * F64_EPS * shift_scale + yb_noise
                 if xj < lo_j - b_tol:
                     return Err(NumericError.Infeasible)
                 if xj < lo_j:
                     xj = lo_j
             if math.isfinite(hi_j):
-                b_tol = tol * math.max(1.0, hi_j.fabs())
+                b_tol = tol * math.max(1.0, hi_j.fabs()) + 100.0 * F64_EPS * shift_scale + yb_noise
                 if xj > hi_j + b_tol:
                     return Err(NumericError.Infeasible)
                 if xj > hi_j:
@@ -4081,7 +4799,7 @@ pub def linprog(
         p1_code = lp_run_phase(&canon, &mut state, &mut basis, &c_p1, False, tol, iter_limit)?
         if p1_code == LP_PHASE_MAX_ITERS:
             return Err(lp_unconverged(c, &canon, &state, tol)?)
-        lp_cleanup_artificials(&canon, &mut state, &mut basis, tol)?
+        lp_cleanup_artificials(&canon, &mut state, &mut basis, a_ub, b_ub, a_eq, b_eq, tol)?
 
     p2_code = lp_run_phase(&canon, &mut state, &mut basis, &canon.c_orig, True, tol, iter_limit)?
     if p2_code == LP_PHASE_UNBOUNDED:

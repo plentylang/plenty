@@ -1,5 +1,5 @@
 # Core numerical types and accurate f64 array helpers.
-# Shared by std.numeric.{special, optimize, integrate, differentiate}.
+# Shared by std.numeric.{special, optimize, integrate, differentiate, interpolate, fft}.
 #
 # Shewchuk's adaptive floating-point expansion and compression follow Shewchuk (1997).
 # The exact half-even rounding pass adapts CPython Modules/mathmodule.c (math.fsum),

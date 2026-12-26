@@ -299,6 +299,11 @@ two-pass ratio tests, and automatic Bland anti-cycling.
 - **Feasibility and boundedness:** Infeasible problems return
   `NumericError.Infeasible`; problems with objectives unbounded below return
   `NumericError.Unbounded`.
+- **Allocation:** Allocates canonical constraint storage, `std.linalg` basis LU
+  factors, product-form eta buffers, and the `LinearProgram` output vectors
+  (`x`, `slack`, `residual`). Box-only problems (`a_ub` and `a_eq` both
+  `Nothing`) skip canonical constraint storage, LU factors, and eta buffers,
+  allocating only bound validation and output vectors.
 
 ```plenty linalg
 import std.linalg as la

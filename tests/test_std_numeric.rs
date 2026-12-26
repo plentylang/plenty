@@ -2223,7 +2223,7 @@ sol_vdp = integ.solve_ivp_radau(&vdp_rhs, 0.0, 3000.0, &[2.0, 0.0]?, rtol=1e-6, 
 vdp_last = len(sol_vdp.t) - 1
 print(sol_vdp.steps < 3000, sol_vdp.y[0][vdp_last].fabs() <= 2.1 and sol_vdp.y[0][vdp_last] < -1.0)?
 
-# 4. Backward stiff integration & Jacobian callback error propagation
+# 4. Backward stiff integration (rapid exponential decay)
 bwd_rhs = def(_t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), NumericError]:
     dydt[0] = 50.0 * y[0]
     Ok(())
@@ -2413,5 +2413,684 @@ print("__test_restore_allocations__")?
 print(denied)?
 "#,
         "True",
+    );
+}
+
+#[test]
+fn milestone3_round1_regressions_pure() {
+    native(
+        r#"
+# 1. DT1: max_step = -f64.INF -> NonFinite; max_step = -1.0 -> Domain
+zero_rhs = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 0.0
+    Ok(())
+mut dt1_ok = True
+match integ.solve_ivp(&zero_rhs, 0.0, 1.0, &[1.0]?, max_step=-f64.INF):
+    case Err(NumericError.NonFinite):
+        pass
+    case _:
+        dt1_ok = False
+match integ.solve_ivp(&zero_rhs, 0.0, 1.0, &[1.0]?, max_step=-1.0):
+    case Err(NumericError.Domain):
+        pass
+    case _:
+        dt1_ok = False
+
+# 2. D1: t1 - t0 overflows f64 ([-1.5e308, 1.5e308]) terminates cleanly without hanging
+sol_huge = integ.solve_ivp(&zero_rhs, -1.5e308, 1.5e308, &[1.0]?)?
+d1_ok = sol_huge.y[0][len(sol_huge.t) - 1] == 1.0 and sol_huge.t[len(sol_huge.t) - 1] == 1.5e308
+
+# 3. D2: subnormal first_step rejection terminates with Unconverged (no infinite loop)
+steep_rhs = def(t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 100000.0 if t > 0.0 else 0.0
+    Ok(())
+mut d2_ok = False
+match integ.solve_ivp(&steep_rhs, 0.0, 1e-315, &[0.0]?, atol=1e-321, first_step=5e-324):
+    case Err(NumericError.Unconverged(_)):
+        d2_ok = True
+    case _:
+        pass
+
+# 4. D3: dense output interpolation overflow returns Err(NumericError.Overflow)
+ovf_rhs = def(t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 0.08e308 * (1.0 - 2.0 * t)
+    Ok(())
+te_half = [0.5]?
+mut d3_ok = False
+match integ.solve_ivp(&ovf_rhs, 0.0, 1.0, &[1.78e308]?, first_step=1.0, t_eval=Some(&te_half[:])):
+    case Err(NumericError.Overflow):
+        d3_ok = True
+    case _:
+        pass
+
+# 5. D4: strict right-endpoint domain boundary (no 1-ULP overshoot past t1)
+edge_rhs = def(t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), MathError]:
+    out[0] = 0.001 * math.sqrt(0.2 - t)?
+    Ok(())
+sol_edge = integ.solve_ivp(&edge_rhs, -0.1, 0.2, &[1.0]?, rtol=1e-6, atol=1e-9)?
+d4_ok = sol_edge.t[len(sol_edge.t) - 1] == 0.2 and sol_edge.y[0][len(sol_edge.t) - 1] > 1.0
+
+# 6. Large-horizon transient [0, 1e15] needs tiny steps near t=0 (would fail old max(|t|,|t1|) min_step)
+# Exact solution of y' = -y / (1 + t^2), y(0) = 1 is y(t) = exp(-atan(t)) -> exp(-pi/2)
+decay_t = def(t: f64, y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = -y[0] / (1.0 + t * t)
+    Ok(())
+sol_long = integ.solve_ivp(&decay_t, 0.0, 1e15, &[1.0]?, rtol=1e-6, atol=1e-10)?
+long_ok = sol_long.t[len(sol_long.t) - 1] == 1e15 and close(sol_long.y[0][len(sol_long.t) - 1], math.exp(-0.5 * f64.PI)?, rel=1e-4)
+
+# 7. FFT NB: rfft vs naive DFT on even (10) & odd (9) real signals + fftfreq overflow/domain
+mut rfft_dft_ok = True
+r_lens = [9, 10]?
+for lp in &r_lens:
+    n = *lp
+    mut rx: list[f64] = []?
+    for k in range(n):
+        rx.append((f64(k) * 0.73 + 0.2).cos() - 0.3 * (f64(k) * 1.19).sin())?
+    got = fft.rfft(&rx)?
+    for k in range((n // 2) + 1):
+        mut re = 0.0
+        mut im = 0.0
+        for j in range(n):
+            ang = -2.0 * f64.PI * f64(k) * f64(j) / f64(n)
+            re = re + rx[j] * ang.cos()
+            im = im + rx[j] * ang.sin()
+        if not close(got[k].re, re, rel=1e-11, abs_tol=1e-11) or not close(got[k].im, im, rel=1e-11, abs_tol=1e-11):
+            rfft_dft_ok = False
+mut fft_err_ok = True
+match fft.fftfreq(4, d=1e-310):
+    case Err(NumericError.Overflow):
+        pass
+    case _:
+        fft_err_ok = False
+match fft.rfftfreq(4, d=-1.0):
+    case Err(NumericError.Domain):
+        pass
+    case _:
+        fft_err_ok = False
+match fft.irfft(&[Complex(1.0, 0.0), Complex(2.0, 0.0)]?, n=Some(5)):
+    case Err(NumericError.Domain):
+        pass
+    case _:
+        fft_err_ok = False
+
+print(dt1_ok, d1_ok, d2_ok, d3_ok, d4_ok, long_ok, rfft_dft_ok, fft_err_ok)?
+"#,
+        "True True True True True True True True",
+    );
+}
+
+#[test]
+fn milestone3_round1_regressions_radau_and_linprog() {
+    native_linalg(
+        r#"
+# 1. R1 & DT1 & D4 on Radau: [-1.5e308, 1.5e308], max_step=-inf, strict endpoint
+zero_rhs = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 0.0
+    Ok(())
+sol_rhuge = integ.solve_ivp_radau(&zero_rhs, -1.5e308, 1.5e308, &[1.0]?)?
+r1_ok = sol_rhuge.y[0][len(sol_rhuge.t) - 1] == 1.0 and sol_rhuge.t[len(sol_rhuge.t) - 1] == 1.5e308
+mut r_err_ok = True
+match integ.solve_ivp_radau(&zero_rhs, 0.0, 1.0, &[1.0]?, max_step=-f64.INF):
+    case Err(NumericError.NonFinite):
+        pass
+    case _:
+        r_err_ok = False
+edge_rhs = def(t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), MathError]:
+    out[0] = 0.001 * math.sqrt(0.2 - t)?
+    Ok(())
+sol_redge = integ.solve_ivp_radau(&edge_rhs, -0.1, 0.2, &[1.0]?, rtol=1e-6, atol=1e-9)?
+r_edge_ok = sol_redge.t[len(sol_redge.t) - 1] == 0.2 and sol_redge.y[0][len(sol_redge.t) - 1] > 1.0
+
+# 2. R2: Stiff-onset ODE where Jacobian was reused with rate <= 0.001, then must refresh
+onset_rhs = def(t: f64, y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    drive = 1e8 * (t - 0.5) * (t - 0.5) if t > 0.5 else 0.0
+    out[0] = -1e10 * t * y[0] + drive
+    Ok(())
+sol_onset = integ.solve_ivp_radau(&onset_rhs, 0.0, 1.0, &[0.0]?, first_step=0.5, rtol=1e-5, atol=1e-8)?
+r2_ok = sol_onset.t[len(sol_onset.t) - 1] == 1.0 and sol_onset.steps > 0
+
+# 3. DT3: Radau callback EF/EJ propagation, nonfinite Jacobian, max_steps, nonzero backward stiff
+fail_rhs = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), MathError]:
+    out[0] = math.log(-1.0)?
+    Ok(())
+ok_jac = def(_t: f64, _y: &list[f64], j: &mut la.Matrix) -> Result[(), la.LinalgError]:
+    j.set(0, 0, -1.0)?
+    Ok(())
+fail_jac = def(_t: f64, _y: &list[f64], j: &mut la.Matrix) -> Result[(), la.LinalgError]:
+    j.set(5, 5, 0.0)?
+    Ok(())
+nan_jac = def(_t: f64, _y: &list[f64], j: &mut la.Matrix) -> Result[(), la.LinalgError]:
+    j.set(0, 0, f64.NAN)?
+    Ok(())
+mut dt3_ok = True
+match integ.solve_ivp_radau_jac(&fail_rhs, &ok_jac, 0.0, 1.0, &[1.0]?):
+    case Err(MathError.Domain):
+        pass
+    case _:
+        dt3_ok = False
+match integ.solve_ivp_radau_jac(&zero_rhs, &fail_jac, 0.0, 1.0, &[1.0]?):
+    case Err(la.LinalgError.Bounds):
+        pass
+    case _:
+        dt3_ok = False
+match integ.solve_ivp_radau_jac(&zero_rhs, &nan_jac, 0.0, 1.0, &[1.0]?):
+    case Err(la.LinalgError.NonFinite):
+        pass
+    case _:
+        dt3_ok = False
+stiff_long = def(_t: f64, y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = -y[0]
+    Ok(())
+sol_rlong = integ.solve_ivp_radau(&stiff_long, 0.0, 1e15, &[1.0]?, rtol=1e-6, atol=1e-10)?
+if sol_rlong.t[len(sol_rlong.t) - 1] != 1e15 or sol_rlong.y[0][len(sol_rlong.t) - 1].fabs() > 1e-9:
+    dt3_ok = False
+osc = def(_t: f64, y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = y[1]
+    out[1] = -y[0]
+    Ok(())
+match integ.solve_ivp_radau(&osc, 0.0, 50.0, &[1.0, 0.0]?, max_steps=2):
+    case Err(NumericError.Unconverged(rep)):
+        if rep.iterations != 2 or len(rep.x) != 2:
+            dt3_ok = False
+    case _:
+        dt3_ok = False
+bwd2_rhs = def(_t: f64, y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 2.0 * y[0]
+    Ok(())
+sol_bwd2 = integ.solve_ivp_radau(&bwd2_rhs, 1.0, 0.0, &[1.0]?, rtol=1e-8, atol=1e-11)?
+bwd2_ok = close(sol_bwd2.y[0][len(sol_bwd2.t) - 1], math.exp(-2.0)?, rel=1e-6)
+
+print(r1_ok, r_err_ok, r_edge_ok, r2_ok, dt3_ok, bwd2_ok)?
+"#,
+        "True True True True True True",
+    );
+
+    native_linalg(
+        r#"
+# 4. L1: tight tol=1e-13 without Harris tol_feas floor violation
+a_l1 = la.matrix(3, 2, &[1.0, 1.0, 1.0, 0.0, 0.0, 1.0]?)?
+b_l1 = [4.0, 2.0, 3.0]?
+r_l1 = opt.linprog(&[-1.0, -2.0]?, a_ub=Some(&a_l1), b_ub=Some(&b_l1[:]), tol=1e-13)?
+l1_ok = close(r_l1.x[0], 1.0, rel=1e-11) and close(r_l1.x[1], 3.0, rel=1e-11) and close(r_l1.fun, -7.0, rel=1e-11)
+
+# 5. L2: Infeasible row alongside huge RHS row and unbounded variable -> Infeasible (not Unbounded)
+a_l2 = la.matrix(3, 3, &[0.0, 1.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0]?)?
+b_l2 = [1e10, 1.0, -2.0]?
+mut l2_ok = False
+match opt.linprog(&[0.0, 0.0, -1.0]?, a_ub=Some(&a_l2), b_ub=Some(&b_l2[:])):
+    case Err(NumericError.Infeasible):
+        l2_ok = True
+    case _:
+        pass
+
+# 6. L3: Small-scale A (1e-15), small-scale c (-1e-10), and small-scale Phase I equality (1e-10)
+a_l3a = la.matrix(1, 1, &[1e-15]?)?
+b_l3a = [1e-15]?
+r_l3a = opt.linprog(&[-1.0]?, a_ub=Some(&a_l3a), b_ub=Some(&b_l3a[:]))?
+a_l3b = la.matrix(1, 1, &[1.0]?)?
+b_l3b = [10.0]?
+r_l3b = opt.linprog(&[-1e-10]?, a_ub=Some(&a_l3b), b_ub=Some(&b_l3b[:]))?
+a_l3c = la.matrix(1, 1, &[1e-10]?)?
+b_l3c = [1e-5]?
+r_l3c = opt.linprog(&[1.0]?, a_eq=Some(&a_l3c), b_eq=Some(&b_l3c[:]))?
+l3_ok = close(r_l3a.x[0], 1.0, rel=1e-8) and close(r_l3b.x[0], 10.0, rel=1e-8) and close(r_l3c.x[0], 1e5, rel=1e-8)
+
+# 7. L4 & L5: Ratio overflow and basis solve overflow both return NumericError.Overflow
+a_l4 = la.matrix(1, 1, &[1e-5]?)?
+b_l4 = [1e308]?
+a_l5 = la.matrix(1, 1, &[1e-200]?)?
+b_l5 = [1e200]?
+mut l45_ok = True
+match opt.linprog(&[-1.0]?, a_ub=Some(&a_l4), b_ub=Some(&b_l4[:])):
+    case Err(NumericError.Overflow):
+        pass
+    case _:
+        l45_ok = False
+match opt.linprog(&[1.0]?, a_eq=Some(&a_l5), b_eq=Some(&b_l5[:])):
+    case Err(NumericError.Overflow):
+        pass
+    case _:
+        l45_ok = False
+
+# 8. Linprog NBs: max_iterations Unconverged, all-fixed feasible/infeasible, >25-pivot eta refactor
+mut nb_ok = True
+match opt.linprog(&[-1.0, -2.0]?, a_ub=Some(&a_l1), b_ub=Some(&b_l1[:]), max_iterations=1):
+    case Err(NumericError.Unconverged(rep)):
+        if rep.iterations != 1 or len(rep.x) != 2:
+            nb_ok = False
+    case _:
+        nb_ok = False
+fix_b = [1.0, 2.0]?
+r_fix = opt.linprog(&[3.0, 4.0]?, a_ub=Some(&a_l1), b_ub=Some(&b_l1[:]), lower=Some(&fix_b[:]), upper=Some(&fix_b[:]))?
+if not close(r_fix.fun, 11.0, rel=1e-12) or r_fix.iterations != 0:
+    nb_ok = False
+fix_bad = [3.0, 3.0]?
+match opt.linprog(&[3.0, 4.0]?, a_ub=Some(&a_l1), b_ub=Some(&b_l1[:]), lower=Some(&fix_bad[:]), upper=Some(&fix_bad[:])):
+    case Err(NumericError.Infeasible):
+        pass
+    case _:
+        nb_ok = False
+
+# 30-variable LP forcing >= 30 pivots (crossing LP_ETA_LIMIT = 25)
+mut a30 = la.zeros(30, 30)?
+mut b30: list[f64] = []?
+mut c30: list[f64] = []?
+for i in range(30):
+    a30.set(i, i, 1.0)?
+    if i > 0:
+        a30.set(i, i - 1, 0.1)?
+    b30.append(1.0 + 0.1 * f64(i))?
+    c30.append(-1.0 - 0.01 * f64(i))?
+r30 = opt.linprog(&c30, a_ub=Some(&a30), b_ub=Some(&b30[:]))?
+eta_ok = r30.iterations >= 30 and len(r30.x) == 30 and r30.fun < -50.0
+
+print(l1_ok, l2_ok, l3_ok, l45_ok, nb_ok, eta_ok)?
+"#,
+        "True True True True True True",
+    );
+}
+
+#[test]
+fn milestone3_round2_regressions() {
+    native(
+        r#"
+# 1. ODE-1 (DOPRI5): unreconciled h != t_new - t at large |t| (t0 = 1e16)
+unit_rhs = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 1.0
+    Ok(())
+sol_16 = integ.solve_ivp(&unit_rhs, 1e16, 1e16 + 1000.0, &[0.0]?, rtol=1e-12, atol=1e-12)?
+te_16 = [1e16 + 20.0, 1e16 + 22.0, 1e16 + 2200.0]?
+sol_16b = integ.solve_ivp(&unit_rhs, 1e16, 1e16 + 2200.0, &[0.0]?, rtol=1e-12, atol=1e-12, max_step=22.9, t_eval=Some(&te_16[:]))?
+ok1 = close(sol_16.y[0][len(sol_16.t) - 1], 1000.0, rel=1e-12)
+ok2 = close(sol_16b.y[0][0], 20.0, rel=1e-12) and close(sol_16b.y[0][1], 22.0, rel=1e-12) and close(sol_16b.y[0][2], 2200.0, rel=1e-12)
+print(ok1, ok2)?
+"#,
+        "True True",
+    );
+
+    native_linalg(
+        r#"
+# 2. ODE-1 (Radau): large |t| step reconciliation (t0 = 1e16)
+unit_rhs = def(_t: f64, _y: &list[f64], out: &mut list[f64]) -> Result[(), NumericError]:
+    out[0] = 1.0
+    Ok(())
+sol_r16 = integ.solve_ivp_radau(&unit_rhs, 1e16, 1e16 + 2200.0, &[0.0]?, rtol=1e-12, atol=1e-12, max_step=22.9)?
+r16_ok = close(sol_r16.y[0][len(sol_r16.t) - 1], 2200.0, rel=1e-12)
+
+# 3. ODE-2 (Radau): rapidly dropping stiffness must NOT lock in stale J via k == 0 convergence
+# y'(t) = -1e21 / (1 + exp(1000 * (t - 0.5))) * y + 1.0, y(0) = 0 -> y(1) ~= 0.45798
+drop_rhs = def(t: f64, y: &list[f64], out: &mut list[f64]) -> Result[(), MathError]:
+    arg = 1000.0 * (t - 0.5)
+    g = if arg > 700.0:
+        0.0
+    elif arg < -700.0:
+        1e21
+    else:
+        1e21 / (1.0 + math.exp(arg)?)
+    out[0] = -g * y[0] + 1.0
+    Ok(())
+sol_drop = integ.solve_ivp_radau(&drop_rhs, 0.0, 1.0, &[0.0]?, rtol=1e-3, atol=1e-6, max_step=0.05)?
+y_drop = sol_drop.y[0][len(sol_drop.t) - 1]
+drop_ok = close(y_drop, 0.45797875, rel=0.05) and sol_drop.jacobian_evaluations > 1
+
+# 4. LP-1: mixed-scale constraints (1a: -1e12 & 1, 1b: Phase I, 1c: upper bound, 1d: both blocking)
+a1a = la.matrix(2, 1, &[-1e12, 1.0]?)?
+b1a = [1.0, 1.0]?
+r1a = opt.linprog(&[-1.0]?, a_ub=Some(&a1a), b_ub=Some(&b1a[:]))?
+a1b = la.matrix(2, 1, &[-1e12, -1.0]?)?
+b1b = [1.0, -1.0]?
+r1b = opt.linprog(&[1.0]?, a_ub=Some(&a1b), b_ub=Some(&b1b[:]))?
+u1c = [2.0]?
+r1c = opt.linprog(&[-1.0]?, a_ub=Some(&a1a), b_ub=Some(&b1a[:]), upper=Some(&u1c[:]))?
+a1d = la.matrix(2, 1, &[1e12, 1.0]?)?
+b1d = [1e13, 1.0]?
+r1d = opt.linprog(&[-1.0]?, a_ub=Some(&a1d), b_ub=Some(&b1d[:]))?
+lp1_ok = close(r1a.x[0], 1.0, rel=1e-9) and close(r1b.x[0], 1.0, rel=1e-9) and close(r1c.x[0], 1.0, rel=1e-9) and close(r1d.x[0], 1.0, rel=1e-9)
+
+# 5. LP-2: wide cost scale [-1e14, -1.0] on decoupled constraints (bounded & unbounded)
+a2a = la.matrix(2, 2, &[1.0, 0.0, 0.0, 1.0]?)?
+b2a = [1.0, 1.0]?
+r2a = opt.linprog(&[-1e14, -1.0]?, a_ub=Some(&a2a), b_ub=Some(&b2a[:]))?
+a2b = la.matrix(2, 2, &[1.0, 0.0, 0.0, -1.0]?)?
+mut lp2_unb = False
+match opt.linprog(&[-1e14, -1.0]?, a_ub=Some(&a2b), b_ub=Some(&b2a[:])):
+    case Err(NumericError.Unbounded):
+        lp2_unb = True
+    case _:
+        pass
+lp2_ok = close(r2a.x[0], 1.0, rel=1e-9) and close(r2a.x[1], 1.0, rel=1e-9) and lp2_unb
+
+# 6. LP-3: artificial cleanup and Phase II zero-bounded leftover artificials
+a3 = la.matrix(2, 3, &[1e-5, -2e6, 0.0, 0.0, -1.0, -0.5]?)?
+b3 = [1.0, 0.0]?
+r3a = opt.linprog(&[0.0, 0.0, -1.0]?, a_eq=Some(&a3), b_eq=Some(&b3[:]))?
+u3b = [f64.INF, f64.INF, 10.0]?
+r3b = opt.linprog(&[0.0, 0.0, -1.0]?, a_eq=Some(&a3), b_eq=Some(&b3[:]), upper=Some(&u3b[:]))?
+lp3_ok = close(r3a.x[0], 1e5, rel=1e-8) and r3a.x[1].fabs() < 1e-8 and r3a.x[2].fabs() < 1e-8 and close(r3b.x[0], 1e5, rel=1e-8) and r3b.x[2].fabs() < 1e-8
+
+print(r16_ok, drop_ok, lp1_ok, lp2_ok, lp3_ok)?
+"#,
+        "True True True True True",
+    );
+
+    native_linalg(
+        r#"
+# Round 3 linprog regressions:
+# 1. R3-LP1: BTRAN rounding noise on zero-cost column must not cause false Unbounded
+a_r3_1 = la.matrix(3, 4, &[7.0, -1.0, 5.0, 0.0, 1.0, 3.0, -15.0, 0.0, 0.0, 0.0, 1.0, -1.0]?)?
+b_r3_1 = [7.0, 1.0, 1.0]?
+r_r3_1 = opt.linprog(&[1.0, 0.0, 0.0, 0.0]?, a_eq=Some(&a_r3_1), b_eq=Some(&b_r3_1[:]))?
+r3_1_ok = close(r_r3_1.fun, 1.0, rel=1e-9) and close(r_r3_1.x[0], 1.0, rel=1e-9)
+
+# 2. R3-LP2: Relative tol_piv rejects LU noise on large d_inf -> Unbounded (not Singular)
+eps0 = 5.0 / 33554432.0
+a_r3_2 = la.matrix(3, 4, &[1.0, 15.0, -35.0, 0.0, 0.0, 3.0, -7.0, 0.0, 0.0, -3.0, 7.0 + eps0, -1.0]?)?
+b_r3_2 = [1.0, 0.0, 3.0 * eps0]?
+mut r3_2_ok = False
+match opt.linprog(&[0.0, 0.0, 0.0, -1.0]?, a_eq=Some(&a_r3_2), b_eq=Some(&b_r3_2[:])):
+    case Err(NumericError.Unbounded):
+        r3_2_ok = True
+    case _:
+        pass
+
+# 3. R3-LP3: Shifted variable with large |lo| and small hi ([-1e9, 0.0]) at upper bound
+a_r3_3 = la.matrix(1, 1, &[0.7]?)?
+b_r3_3 = [0.0]?
+lo_r3_3 = [-1e9]?
+hi_r3_3 = [0.0]?
+r_r3_3 = opt.linprog(&[1.0]?, a_eq=Some(&a_r3_3), b_eq=Some(&b_r3_3[:]), lower=Some(&lo_r3_3[:]), upper=Some(&hi_r3_3[:]))?
+r3_3_ok = r_r3_3.x[0].fabs() < 1e-9 and r_r3_3.fun.fabs() < 1e-9
+
+print(r3_1_ok, r3_2_ok, r3_3_ok)?
+"#,
+        "True True True",
+    );
+
+    native_linalg(
+        r#"
+# Round 4 linprog regressions:
+# 1. R4-B1a & B1b: Clean cancellation in c_B^T d (unbounded & bounded)
+a_r4_1 = la.matrix(2, 3, &[1.0, -1.0, 0.0, 0.0, 1.0, -1.0]?)?
+b_r4_1a = [2.0, 1.0]?
+c_r4_1 = [-1e10, 1e10 - 10.0, 0.0]?
+mut r4_1a_ok = False
+match opt.linprog(&c_r4_1, a_eq=Some(&a_r4_1), b_eq=Some(&b_r4_1a[:])):
+    case Err(NumericError.Unbounded):
+        r4_1a_ok = True
+    case _:
+        pass
+b_r4_1b = [0.0, 0.0]?
+u_r4_1b = [f64.INF, f64.INF, 1e9]?
+r_r4_1b = opt.linprog(&c_r4_1, a_eq=Some(&a_r4_1), b_eq=Some(&b_r4_1b[:]), upper=Some(&u_r4_1b[:]))?
+r4_1b_ok = close(r_r4_1b.fun, -1e10, rel=1e-9) and close(r_r4_1b.x[2], 1e9, rel=1e-9)
+
+# 2. R4-B2a & B2b: Small exact d[i] entries in Phase II and Phase I
+a_r4_2a = la.matrix(2, 3, &[2.0, 0.0, -1e-13, 0.0, 2.0, 1.0]?)?
+b_r4_2a = [0.0, 2.0]?
+r_r4_2a = opt.linprog(&[-1e16, 0.0, 0.0]?, a_eq=Some(&a_r4_2a), b_eq=Some(&b_r4_2a[:]))?
+r4_2a_ok = close(r_r4_2a.fun, -1000.0, rel=1e-9) and close(r_r4_2a.x[2], 2.0, rel=1e-9)
+
+a_r4_2b = la.matrix(2, 3, &[2.0, 0.0, 1e-13, 0.0, 2.0, 1.0]?)?
+b_r4_2b = [1.0, 5e12]?
+u_r4_2b = [0.25, f64.INF, f64.INF]?
+r_r4_2b = opt.linprog(&[0.0, 0.0, 0.0]?, a_eq=Some(&a_r4_2b), b_eq=Some(&b_r4_2b[:]), upper=Some(&u_r4_2b[:]))?
+r4_2b_ok = close(r_r4_2b.x[0], 0.25, rel=1e-9) and close(r_r4_2b.x[2], 5e12, rel=1e-9)
+
+# 3. R4-B3: Degenerate zero basic variable alongside large basic variable (||y_b||_inf = 1e10)
+a_r4_3 = la.matrix(2, 2, &[9.0, 7.0, 4.0, 3.0]?)?
+b_r4_3 = [7e10, 3e10]?
+r_r4_3 = opt.linprog(&[1.0, 1.0]?, a_eq=Some(&a_r4_3), b_eq=Some(&b_r4_3[:]))?
+r4_3_ok = r_r4_3.x[0].fabs() < 1e-9 and close(r_r4_3.x[1], 1e10, rel=1e-9)
+
+print(r4_1a_ok, r4_1b_ok, r4_2a_ok, r4_2b_ok, r4_3_ok)?
+"#,
+        "True True True True True",
+    );
+
+    native_linalg(
+        r#"
+# Round 5 linprog regressions:
+# 1. R5-B1A: Well-conditioned integer LP with LU noise in d[1] -> bounded fun = 1.0 (not Unbounded)
+a_r5_1a = la.matrix(3, 4, &[-43.0, 11.0, 11.0, 1.0, -3.0, 5.0, 1.0, 0.0, -21.0, 35.0, 2.0, 0.0]?)?
+b_r5_1a = [78.0, 48.0, 331.0]?
+r_r5_1a = opt.linprog(&[0.0, 0.0, 1.0, 0.0]?, a_eq=Some(&a_r5_1a), b_eq=Some(&b_r5_1a[:]))?
+r5_1a_ok = close(r_r5_1a.fun, 1.0, rel=1e-9) and close(r_r5_1a.x[2], 1.0, rel=1e-9)
+
+# 2. R5-B1B: Exact small blocking entry d[1] = 1e-13 on B = I_2 -> bounded fun = 0.0 (not Unbounded)
+a_r5_1b = la.matrix(2, 3, &[1.0, 0.0, -1.0, 0.0, 1.0, 1e-13]?)?
+b_r5_1b = [1.0, 1.0]?
+r_r5_1b = opt.linprog(&[0.0, 1.0, 0.0]?, a_eq=Some(&a_r5_1b), b_eq=Some(&b_r5_1b[:]))?
+r5_1b_ok = r_r5_1b.fun.fabs() < 1e-9 and close(r_r5_1b.x[2], 1e13, rel=1e-9)
+
+# 3. R5-B2: Large negative lower / positive upper bounds straddling 0 without shift cancellation
+a_r5_2a = la.matrix(1, 1, &[1.0]?)?
+b_r5_2a = [10.0]?
+lo_2a = [-1e16]?
+hi_2a = [1.0]?
+r_r5_2a = opt.linprog(&[-1.0]?, a_ub=Some(&a_r5_2a), b_ub=Some(&b_r5_2a[:]), lower=Some(&lo_2a[:]), upper=Some(&hi_2a[:]))?
+b_r5_2b = [1.0]?
+hi_2b = [1e16]?
+r_r5_2b = opt.linprog(&[0.0]?, a_eq=Some(&a_r5_2a), b_eq=Some(&b_r5_2b[:]), lower=Some(&lo_2a[:]), upper=Some(&hi_2b[:]))?
+b_r5_2c = [-1.0]?
+hi_2c = [0.0]?
+r_r5_2c = opt.linprog(&[0.0]?, a_eq=Some(&a_r5_2a), b_eq=Some(&b_r5_2c[:]), lower=Some(&lo_2a[:]), upper=Some(&hi_2c[:]))?
+r5_2_ok = close(r_r5_2a.x[0], 1.0, rel=1e-12) and close(r_r5_2b.x[0], 1.0, rel=1e-12) and close(r_r5_2c.x[0], -1.0, rel=1e-12)
+
+# 4. R5-B3: Cancelling |a_ij * x_j| > f64.MAX in lp_eval_constraints
+a_r5_3 = la.matrix(2, 2, &[3e155, -7e155, 3.0, 7.0]?)?
+b_r5_3 = [0.0, 1e155]?
+r_r5_3 = opt.linprog(&[0.0, 0.0]?, a_eq=Some(&a_r5_3), b_eq=Some(&b_r5_3[:]))?
+r5_3_ok = close(r_r5_3.x[0], 1e155 / 6.0, rel=1e-12) and close(r_r5_3.x[1], 1e155 / 14.0, rel=1e-12)
+
+print(r5_1a_ok, r5_1b_ok, r5_2_ok, r5_3_ok)?
+"#,
+        "True True True True",
+    );
+
+    native_linalg(
+        r#"
+# Round 6 linprog regressions:
+# 1. R6-B1A & B1B: Split-variable complementarity when y- is at LP_AT_UPPER
+a_r6_1 = la.matrix(2, 2, &[1.0, -0.5, 1.0, 0.0]?)?
+b_r6_1a = [-1e20, 10000.0]?
+lo_r6_1 = [-1e20, 0.0]?
+r_r6_1a = opt.linprog(&[-1.0, 0.0]?, a_ub=Some(&a_r6_1), b_ub=Some(&b_r6_1a[:]), lower=Some(&lo_r6_1[:]))?
+b_r6_1b = [-1e20, 8000.0]?
+r_r6_1b = opt.linprog(&[-1.0, 0.0]?, a_ub=Some(&a_r6_1), b_ub=Some(&b_r6_1b[:]), lower=Some(&lo_r6_1[:]))?
+r6_1_ok = close(r_r6_1a.x[0], 10000.0, rel=1e-9) and close(r_r6_1b.x[0], 8000.0, rel=1e-9)
+
+# 2. R6-B2: Harris tol_feas scaled by row equilibration factor on slacks
+a_r6_2 = la.matrix(2, 2, &[1e10, 1e-2, 0.0, 1.0]?)?
+b_r6_2 = [0.0, 50.0]?
+r_r6_2 = opt.linprog(&[0.0, -1.0]?, a_ub=Some(&a_r6_2), b_ub=Some(&b_r6_2[:]))?
+r6_2_ok = r_r6_2.x[0].fabs() < 1e-9 and r_r6_2.x[1].fabs() < 1e-9 and r_r6_2.fun.fabs() < 1e-9
+
+# 3. R6-B3A & B3B: Row equilibration must not underflow tiny a_ij or tiny b_i to 0
+a_r6_3a = la.matrix(1, 2, &[1e300, 1e-290]?)?
+b_r6_3a = [1.0]?
+u_r6_3a = [1e300, f64.INF]?
+r_r6_3a = opt.linprog(&[0.0, -1.0]?, a_ub=Some(&a_r6_3a), b_ub=Some(&b_r6_3a[:]), upper=Some(&u_r6_3a[:]))?
+a_r6_3b = la.matrix(1, 2, &[1e300, 1.0]?)?
+b_r6_3b = [1e-100]?
+r_r6_3b = opt.linprog(&[0.0, 0.0]?, a_eq=Some(&a_r6_3b), b_eq=Some(&b_r6_3b[:]), tol=1e-105)?
+r_r6_3c = opt.linprog(&[0.0, -1.0]?, a_ub=Some(&a_r6_3b), b_ub=Some(&b_r6_3b[:]))?
+r6_3_ok = close(r_r6_3a.x[1], 1e290, rel=1e-9) and close(r_r6_3b.x[1], 1e-100, rel=1e-9) and close(r_r6_3c.x[1], 1e-100, rel=1e-9)
+
+# 4. R6-B4A, B4B, B4C: Rounding-level lp_price tolerance on clean pi^T a_j cancellation
+a_r6_4a = la.matrix(2, 3, &[1.0, 0.0, -1.0, 0.0, 1.0, -1.0]?)?
+b_r6_4 = [1.0, 1.0]?
+c_r6_4 = [1e9, -1e9, -1.0]?
+mut r6_4a_ok = False
+match opt.linprog(&c_r6_4, a_eq=Some(&a_r6_4a), b_eq=Some(&b_r6_4[:])):
+    case Err(NumericError.Unbounded):
+        r6_4a_ok = True
+    case _:
+        pass
+a_r6_4b = la.matrix(2, 3, &[1.0, 0.0, 1.0, 0.0, 1.0, 1.0]?)?
+r_r6_4b = opt.linprog(&c_r6_4, a_eq=Some(&a_r6_4b), b_eq=Some(&b_r6_4[:]))?
+a_r6_4c = la.matrix(2, 2, &[1.0, -1.0, -(1.0 - 1e-10), 1.0]?)?
+r_r6_4c = opt.linprog(&[0.0, 0.0]?, a_eq=Some(&a_r6_4c), b_eq=Some(&b_r6_4[:]))?
+x0_4c = 2.0 / (1.0 - (1.0 - 1e-10))
+r6_4_ok = r6_4a_ok and close(r_r6_4b.fun, -1.0, rel=1e-9) and close(r_r6_4c.x[0], x0_4c, rel=1e-8)
+
+# 5. Subnormal pivot Harris pass 1 fallback (Row 0 has y_b == 0.0, sd = 1e-320; Row 1 pivots cleanly at sd = 1.0)
+a_r6_5 = la.matrix(2, 2, &[1.0, 1e-320, 0.0, 1.0]?)?
+b_r6_5 = [0.0, 0.0]?
+r_r6_5 = opt.linprog(&[0.0, -1.0]?, a_ub=Some(&a_r6_5), b_ub=Some(&b_r6_5[:]))?
+r6_5_ok = r_r6_5.x[0] == 0.0 and r_r6_5.x[1] == 0.0
+
+print(r6_1_ok, r6_2_ok, r6_3_ok, r6_4_ok, r6_5_ok)?
+"#,
+        "True True True True True",
+    );
+
+    native_linalg(
+        r#"
+# Round 7 linprog regressions:
+# 1. R7-B1: Structural column col_feas_scale + iterative refinement in lp_factor_and_yb
+a_r7_1 = la.matrix(2, 3, &[2e20, 0.0, 0.5e20, 0.0, 2.0, 1.0]?)?
+b_r7_1 = [2.0, 2e-12]?
+r_r7_1 = opt.linprog(&[0.0, 0.0, -1.0]?, a_eq=Some(&a_r7_1), b_eq=Some(&b_r7_1[:]))?
+r7_1_ok = r_r7_1.x[0].fabs() < 1e-25 and close(r_r7_1.x[2], 4e-20, rel=1e-9)
+
+# 2. R7-B2a & B2b: Mixed-sign overflow in pi . a_j resolves via exact dot() (unbounded & bounded)
+a_r7_2a = la.matrix(4, 5, &[1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, -1.0]?)?
+b_r7_2 = [0.1, 0.1, 0.1, 0.1]?
+c_r7_2a = [1.2e308, 1.2e308, -1.5e308, -1.5e308, 0.0]?
+mut r7_2a_ok = False
+match opt.linprog(&c_r7_2a, a_eq=Some(&a_r7_2a), b_eq=Some(&b_r7_2[:])):
+    case Err(NumericError.Unbounded):
+        r7_2a_ok = True
+    case _:
+        pass
+a_r7_2b = la.matrix(4, 5, &[1.0, 0.0, 0.0, 0.0, 1.5, 0.0, 1.0, 0.0, 0.0, 1.5, 0.0, 0.0, 1.0, 0.0, -1.5, 0.0, 0.0, 0.0, 1.0, -1.5]?)?
+c_r7_2b = [-0.8e308, -0.8e308, -0.85e308, -0.85e308, 0.0]?
+r_r7_2b = opt.linprog(&c_r7_2b, a_eq=Some(&a_r7_2b), b_eq=Some(&b_r7_2[:]))?
+r7_2_ok = r7_2a_ok and close(r_r7_2b.x[4], 0.1 / 1.5, rel=1e-9) and close(r_r7_2b.fun, -3.4e307, rel=1e-9)
+
+# 3. R7-B3: Artificial cleanup skips tiny-entry column that would amplify residual out of bounds
+a_r7_3 = la.matrix(2, 3, &[49.0, 1.0, -1e-11, 245.0, 5.0, 0.0]?)?
+b_r7_3 = [1.0, 5.0]?
+r_r7_3 = opt.linprog(&[1.0, 1.0, 1.0]?, a_eq=Some(&a_r7_3), b_eq=Some(&b_r7_3[:]))?
+r7_3_ok = close(r_r7_3.x[0], 1.0 / 49.0, rel=1e-9) and r_r7_3.x[1].fabs() < 1e-9 and r_r7_3.x[2].fabs() < 1e-9
+
+# 4. R7-B4 / R8-B1: Macroscopic ratio underflow reports Overflow (never false Infeasible or silent wrong Ok)
+a_r7_4_ub = la.matrix(2, 3, &[1.565e203, 0.0, 0.0, 1.0e205, 0.0, 0.0]?)?
+b_r7_4_ub = [1.565, 1.0]?
+a_r7_4_eq = la.matrix(2, 3, &[1.0e208, -1.0e308, 0.0, 0.0, 1.0e286, -1.0e308]?)?
+b_r7_4_eq = [1e2, 1e-21]?
+mut r7_4_ok = False
+match opt.linprog(&[0.0, 0.0, -1.0]?, a_ub=Some(&a_r7_4_ub), b_ub=Some(&b_r7_4_ub[:]), a_eq=Some(&a_r7_4_eq), b_eq=Some(&b_r7_4_eq[:]), tol=1e-20):
+    case Err(NumericError.Overflow):
+        r7_4_ok = True
+    case _:
+        pass
+
+# 5. R7-NB2: Finite opposite-sign costs[j] - pi_a overflow in lp_price
+a_r7_5 = la.matrix(1, 2, &[1.0, 1.0]?)?
+b_r7_5 = [1.0]?
+r_r7_5 = opt.linprog(&[-1.5e308, 1.5e308]?, a_ub=Some(&a_r7_5), b_ub=Some(&b_r7_5[:]))?
+r7_5_ok = close(r_r7_5.x[0], 1.0, rel=1e-12) and r_r7_5.x[1] == 0.0
+
+print(r7_1_ok, r7_2_ok, r7_3_ok, r7_4_ok, r7_5_ok)?
+"#,
+        "True True True True True",
+    );
+
+    native_linalg(
+        r#"
+# Round 8 linprog regressions:
+# 1. R8-B1: Degenerate within-tolerance underflow pivots cleanly (optimum, Unbounded, Phase I feasible),
+#    while unbypassable macroscopic underflow reports Overflow rather than silent wrong Ok.
+a_r8_1a = la.matrix(1, 2, &[1e200, -1e200]?)?
+b_r8_1a = [1e-200]?
+u_r8_1a = [1.0, 1.0]?
+r_r8_1a = opt.linprog(&[-2.0, 1.0]?, a_ub=Some(&a_r8_1a), b_ub=Some(&b_r8_1a[:]), upper=Some(&u_r8_1a[:]))?
+mut r8_1b_ok = False
+match opt.linprog(&[-2.0, 1.0]?, a_ub=Some(&a_r8_1a), b_ub=Some(&b_r8_1a[:])):
+    case Err(NumericError.Unbounded):
+        r8_1b_ok = True
+    case _:
+        pass
+a_r8_1c = la.matrix(2, 2, &[1e200, -1e200, 1.0, 0.0]?)?
+b_r8_1c = [1e-200, 1.0]?
+r_r8_1c = opt.linprog(&[0.0, 0.0]?, a_eq=Some(&a_r8_1c), b_eq=Some(&b_r8_1c[:]))?
+a_r8_1d_ub = la.matrix(2, 4, &[1.565e203, 0.0, 0.0, -1.565e203, 1.0e205, 0.0, 0.0, -1.0e205]?)?
+b_r8_1d_ub = [1.565, 1.0]?
+a_r8_1d_eq = la.matrix(2, 4, &[1.0e208, -1.0e308, 0.0, 0.0, 0.0, 1.0e286, -1.0e308, 0.0]?)?
+b_r8_1d_eq = [1e2, 1e-21]?
+mut r8_1d_ok = False
+match opt.linprog(&[0.0, 0.0, -1e200, 1.0]?, a_ub=Some(&a_r8_1d_ub), b_ub=Some(&b_r8_1d_ub[:]), a_eq=Some(&a_r8_1d_eq), b_eq=Some(&b_r8_1d_eq[:]), tol=1e-20):
+    case Err(NumericError.Overflow):
+        r8_1d_ok = True
+    case _:
+        pass
+r8_1_ok = (
+    close(r_r8_1a.x[0], 1.0, rel=1e-9)
+    and close(r_r8_1a.x[1], 1.0, rel=1e-9)
+    and close(r_r8_1a.fun, -1.0, rel=1e-9)
+    and r8_1b_ok
+    and close(r_r8_1c.x[0], 1.0, rel=1e-9)
+    and close(r_r8_1c.x[1], 1.0, rel=1e-9)
+    and r8_1d_ok
+)
+
+# 2. R8-B2A: Sequential artificial cleanup updates y_b and scales feasibility by col_feas_scale
+a_r8_2a = la.matrix(2, 2, &[-1.0, 0.0, -1.0, -1e-6]?)?
+b_r8_2a = [1e-10, 0.0]?
+r_r8_2a = opt.linprog(&[0.0, 1e6]?, a_eq=Some(&a_r8_2a), b_eq=Some(&b_r8_2a[:]))?
+a_r8_2b = la.matrix(2, 2, &[-1.0, 0.0, 1.0, -1e-6]?)?
+r_r8_2b = opt.linprog(&[0.0, 0.0]?, a_eq=Some(&a_r8_2b), b_eq=Some(&b_r8_2a[:]))?
+r_r8_2b2 = opt.linprog(&[0.0, -1.0]?, a_eq=Some(&a_r8_2b), b_eq=Some(&b_r8_2a[:]))?
+a_r8_2c = la.matrix(2, 2, &[-1.0, 0.0, 1e12, 1e12]?)?
+b_r8_2c = [0.9e-9, 0.0]?
+r_r8_2c = opt.linprog(&[0.0, 0.0]?, a_eq=Some(&a_r8_2c), b_eq=Some(&b_r8_2c[:]))?
+r8_2a_ok = (
+    r_r8_2a.x[0].fabs() < 1e-9
+    and r_r8_2a.x[1].fabs() < 1e-9
+    and r_r8_2a.fun.fabs() < 1e-3
+    and r_r8_2b.x[0].fabs() < 1e-9
+    and r_r8_2b.x[1].fabs() < 1e-9
+    and r_r8_2b2.x[0].fabs() < 1e-9
+    and r_r8_2b2.x[1].fabs() < 1e-9
+    and r_r8_2c.x[0].fabs() < 1e-9
+    and r_r8_2c.x[1].fabs() < 1e-9
+)
+
+# 3. R8-B2B: Phase II retained-artificial replacement skips dead-end ill-conditioned swap
+#    but still allows swap when another column unlocks Unbounded/bounded movement.
+a_r8_2d = la.matrix(2, 3, &[49.0, 1.0, -1e-11, 245.0, 5.0, 0.0]?)?
+b_r8_2d = [1.0, 5.0]?
+r_r8_2d = opt.linprog(&[1.0, 1.0, -1.0]?, a_eq=Some(&a_r8_2d), b_eq=Some(&b_r8_2d[:]))?
+a_r8_2e = la.matrix(2, 4, &[49.0, 1.0, -1e-11, 1e-11, 245.0, 5.0, 0.0, 0.0]?)?
+mut r8_2e_ok = False
+match opt.linprog(&[1.0, 1.0, -1.0, 0.0]?, a_eq=Some(&a_r8_2e), b_eq=Some(&b_r8_2d[:])):
+    case Err(NumericError.Unbounded):
+        r8_2e_ok = True
+    case _:
+        pass
+a_r8_2f = la.matrix(3, 4, &[49.0, 1.0, -1e-11, 1e-11, 245.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]?)?
+b_r8_2f = [1.0, 5.0, 1000.0]?
+r_r8_2f = opt.linprog(&[1.0, 1.0, 0.0, 0.0]?, a_eq=Some(&a_r8_2f), b_eq=Some(&b_r8_2f[:]))?
+r8_2f_ok = close(r_r8_2f.x[0], 1.0 / 49.0, rel=1e-9) and close(r_r8_2f.x[2], 1000.0, rel=1e-4) and close(r_r8_2f.x[3], 1000.0, rel=1e-9)
+r8_2b_ok = close(r_r8_2d.x[0], 1.0 / 49.0, rel=1e-9) and r_r8_2d.x[1].fabs() < 1e-9 and r_r8_2d.x[2].fabs() < 1e-9 and r8_2e_ok and r8_2f_ok
+
+# 4. R8-B3: Multi-step iterative refinement with sub-ulp suppression handles disparate RHS scales
+a_r8_3 = la.matrix(2, 3, &[2e20, 0.0, 0.5e20, 0.0, 3.0, 1.0]?)?
+b_r8_3a = [2.0, 2e6]?
+r_r8_3a = opt.linprog(&[0.0, 0.0, -1.0]?, a_eq=Some(&a_r8_3), b_eq=Some(&b_r8_3a[:]))?
+b_r8_3b = [2.0, 2e12]?
+r_r8_3b = opt.linprog(&[0.0, 0.0, -1.0]?, a_eq=Some(&a_r8_3), b_eq=Some(&b_r8_3b[:]))?
+b_r8_3c = [2.0, 2e30]?
+r_r8_3c = opt.linprog(&[0.0, 0.0, -1.0]?, a_eq=Some(&a_r8_3), b_eq=Some(&b_r8_3c[:]))?
+r8_3_ok = (
+    close(r_r8_3a.x[2], 4e-20, rel=1e-9)
+    and close(r_r8_3b.x[2], 4e-20, rel=1e-9)
+    and close(r_r8_3c.x[2], 4e-20, rel=1e-9)
+)
+
+print(r8_1_ok, r8_2a_ok, r8_2b_ok, r8_3_ok)?
+"#,
+        "True True True True",
     );
 }

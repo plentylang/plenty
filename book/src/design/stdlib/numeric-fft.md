@@ -101,5 +101,6 @@ Errors use [`NumericError`](numeric.md#shared-types):
 ## Acknowledgements
 
 - Power-of-two transforms follow J. W. Cooley & J. W. Tukey, "An algorithm for the machine calculation of complex Fourier series", *Mathematics of Computation* 19(90), 297–301 (1965).
+- Mixed-radix (2, 3, 5) autosort transforms follow T. G. Stockham Jr. (1966) and P. N. Swarztrauber, "Vectorizing the FFTs", in *Parallel Computations* (Academic Press, 1982).
 - Arbitrary-length chirp-z transforms follow L. I. Bluestein, "A linear filtering approach to the computation of discrete Fourier transform", *IEEE Transactions on Audio and Electroacoustics* 18(4), 451–455 (1970).
 - Function names, normalization (`unnormalized` forward, `1/n` inverse), `irfft` DC/Nyquist imaginary-part handling, and frequency-bin ordering follow [NumPy `numpy.fft`](https://numpy.org/doc/stable/reference/routines.fft.html) and [SciPy `scipy.fft`](https://docs.scipy.org/doc/scipy/reference/fft.html).

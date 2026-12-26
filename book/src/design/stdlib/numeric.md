@@ -47,9 +47,9 @@ subinterval budget:
 
 ```plenty fragment
 pub class Report:
-    pub x: list[f64]      # last iterate; one element for scalar solvers, empty for quad
-    pub fun: f64          # objective value, residual, or last integral estimate
-    pub iterations: i64   # iterations or subintervals used
+    pub x: list[f64]      # last iterate or ODE state y; one element for scalar solvers, empty for quad
+    pub fun: f64          # objective value, residual, last integral estimate, or last ODE time t
+    pub iterations: i64   # iterations, ODE steps, or subintervals used
     pub evaluations: i64
 ```
 

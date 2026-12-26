@@ -164,6 +164,11 @@ so callback errors propagate directly without per-call workspace allocation.
   strictly monotonic in the integration direction.
 - **Step bounds:** `first_step = 0.0` selects the initial step automatically;
   `max_steps = 0` defaults to `100_000` accepted steps.
+- **Allocation:** Allocates fixed-size stage workspaces once per call plus the
+  `Solution.t` and `Solution.y` output lists (and `n × n` / `2n × 2n`
+  `std.linalg` matrices, LU factors, and per-solve RHS/solution vectors in
+  `solve_ivp_radau` and `solve_ivp_radau_jac`). Callbacks receive solver-owned
+  mutable buffers so evaluations do not allocate.
 
 ```plenty
 import std.numeric.integrate as integ
@@ -217,14 +222,15 @@ True True
   nonfinite `t_eval` entries, or nonfinite callback outputs from `f`, `rhs`, or
   `jacobian`.
 - `NumericError.Overflow`: finite inputs or intermediate values that overflow
-  `f64` (including finite-difference Jacobian quotients in `solve_ivp_radau`,
-  transformed integrands in `quad`, and sample rule sums).
+  `f64` (including dense-output `t_eval` interpolation, finite-difference
+  Jacobian quotients in `solve_ivp_radau`, transformed integrands in `quad`,
+  and sample rule sums).
 - `NumericError.Unconverged(report)`: `quad` exceeded `max_subintervals`, or an
-  ODE solver reached `max_steps` or shrank the step size below
-  `10 * F64_EPS * max(|t|, |t1|)` before reaching `t1`. For ODE solvers,
-  `report.x` holds the last accepted state `y`, `report.fun` holds the last
-  accepted time `t`, `report.iterations` holds accepted `steps`, and
-  `report.evaluations` holds RHS evaluations.
+  ODE solver reached `max_steps`, shrank the step size below `10 * machine
+  epsilon * |t|`, or could no longer advance `t` in `f64` before reaching `t1`.
+  For ODE solvers, `report.x` holds the last accepted state `y`, `report.fun`
+  holds the last accepted time `t`, `report.iterations` holds accepted `steps`,
+  and `report.evaluations` holds RHS evaluations.
 - `NumericError.Linalg(error)`: non-allocation dense linear-algebra faults from
   `std.linalg` in `solve_ivp_radau` or `solve_ivp_radau_jac`.
 - `NumericError.Allocation(error)`: storage allocation failure for solver
