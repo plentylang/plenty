@@ -9,7 +9,7 @@ import std.bytes
 import std.json
 from std.actor.webapp.wire import Frame, Payload, WireError
 from std.bytes import Bytes
-from std.json import Json, JsonError
+from std.json import Json, JsonError, Member
 
 pub enum SocketError:
     # No room now. Nothing was queued; Event.Writable follows. Returned when
@@ -36,13 +36,16 @@ pub enum Join:
     Reply(Json)
     # As Reply. The caller guarantees that the bytes are one JSON value.
     Encoded(Bytes)
-    # Refuse, with this response, usually {"reason": text}.
-    Refuse(Json)
+    # Refuse, with {"reason": text}.
+    Refuse(str)
+    # Refuse, with this response.
+    RefuseWith(Json)
 
 pub enum Event[P]:
     # An event the client pushed.
     Incoming(str, Payload)
-    # A message published to a topic this channel is subscribed to.
+    # A message published to a topic this channel is subscribed to, or sent
+    # to it by a service.
     Message(P)
     # The output queue has room again after SocketError.Full.
     Writable
@@ -83,6 +86,9 @@ def framed[T](result: Result[T, WireError]) -> Result[T, SocketError]:
             Err(SocketError.TooLarge)
         case _ as other:
             other.map_error(SocketError.Wire)
+
+def because(reason: str) -> Result[Json, AllocError]:
+    Ok(Json.Object([Member("reason", Json.Text(reason))]?))
 
 def json_failed(cause: JsonError) -> SocketError:
     SocketError.Wire(WireError.Json(cause))
@@ -149,8 +155,12 @@ pub class Socket[P]:
         data = std.json.encode(response, &self.json_limits()).map_error(json_failed)?
         self.answer("ok", &data)
 
+    # Answers it with status "error" and {"reason": reason}.
+    pub def reply_error(self: &mut Socket[P], reason: str) -> Result[(), SocketError]:
+        self.reply_error_with(&allocated(because(reason))?)
+
     # Answers it with status "error".
-    pub def reply_error(self: &mut Socket[P], response: &Json) -> Result[(), SocketError]:
+    pub def reply_error_with(self: &mut Socket[P], response: &Json) -> Result[(), SocketError]:
         data = std.json.encode(response, &self.json_limits()).map_error(json_failed)?
         self.answer("error", &data)
 
@@ -187,11 +197,32 @@ pub class Socket[P]:
         name = allocated(std.bytes.from_bytes(&self._topic))?
         self.add_task(Task[P].Publish(name, Post[P].Frame(frame.binary, frame.data), others))
 
-    # Publishes to any topic, for every channel subscribed to it. `others`
-    # leaves out this connection.
-    pub def publish(self: &mut Socket[P], topic: &strview, post: Post[P], others: bool = False) -> Result[(), SocketError]:
+    # Sends a message to every channel and service subscribed to `topic`.
+    # `others` leaves out this channel.
+    pub def publish(self: &mut Socket[P], topic: &strview, message: P, others: bool = False) -> Result[(), SocketError]:
+        self.publish_post(topic, Post[P].Message(message), others)
+
+    # `publish` of a post made by `frame`, for the clients on `topic`.
+    pub def publish_post(self: &mut Socket[P], topic: &strview, post: Post[P], others: bool = False) -> Result[(), SocketError]:
         name = allocated(std.bytes.from_text(topic))?
         self.add_task(Task[P].Publish(name, post, others))
+
+    # Whether one more subscribe, unsubscribe or publish fits. If not,
+    # Event.Writable follows, as after SocketError.Full.
+    pub def has_room(self: &mut Socket[P]) -> bool:
+        if len(self._tasks) < self._max_tasks:
+            return True
+        self._refused = True
+        False
+
+    # Takes over the answer to the Incoming event being handled, to give it
+    # in a later event: pass the result to `set_request`, then reply. Nothing
+    # when there is none to give.
+    pub def take_request(self: &mut Socket[P]) -> Option[Bytes]:
+        replace(self._ref, Nothing)
+
+    pub def set_request(self: &mut Socket[P], ref: Bytes) -> ():
+        self._ref = Some(ref)
 
     # Receives Event.Message for another topic too. Its frames are ignored:
     # clients get those only for topics they joined. A repeated call does
@@ -280,7 +311,7 @@ pub class Socket[P]:
             case Some(index):
                 if users == 1:
                     allocated(self._tasks.append(Task[P].Unsubscribe(allocated(std.bytes.from_bytes(topic))?)))?
-                drop(self._subscriptions.swap_remove(index))
+                drop(self._subscriptions.pop(index))
             case Nothing:
                 pass
         Ok(())

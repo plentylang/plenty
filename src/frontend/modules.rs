@@ -312,6 +312,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/http/cookie.plenty"),
     ),
     (
+        "std.http.routes",
+        include_str!("../../stdlib/std/http/routes.plenty"),
+    ),
+    (
         "std.http.proxy",
         include_str!("../../stdlib/std/http/proxy.plenty"),
     ),

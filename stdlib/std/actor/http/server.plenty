@@ -931,7 +931,7 @@ class Acceptor[F]:
                 Some(network(server_session(tls))?)
             case Nothing:
                 Nothing
-        Ok(Client[F, H](stream, storage(copy(&self.factory))?, storage(copy(&self.config))?, session, self.address.unwrap(), self.counters.requests, Nothing, 0, 1, Nothing, 0u64, 0u64, False, 0, False, False, False, Nothing, Nothing, False))
+        Ok(Client[F, H](stream, storage(self.factory.duplicate())?, storage(copy(&self.config))?, session, self.address.unwrap(), self.counters.requests, Nothing, 0, 1, Nothing, 0u64, 0u64, False, 0, False, False, False, Nothing, Nothing, False))
 
     def receive[M](self: &mut Acceptor[F], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match mail:
@@ -1703,6 +1703,9 @@ pub protocol RequestHandler[E]:
 class StreamingFactory[F, H, E]:
     pub factory: F
 
+    pub def duplicate(self) -> Result[StreamingFactory[F, H, E], AllocError]:
+        copy(self)
+
     pub def is_scoped(self) -> bool:
         False
 
@@ -1722,6 +1725,9 @@ class PoolFactory[F, H, E]:
     pub factory: F
     pub pool: PoolKey
 
+    pub def duplicate(self) -> Result[PoolFactory[F, H, E], AllocError]:
+        copy(self)
+
     pub def is_scoped(self) -> bool:
         False
 
@@ -1740,6 +1746,9 @@ class PoolFactory[F, H, E]:
 class SimpleFactory[F, H, FE, HE]:
     pub factory: F
     pub limits: Limits
+
+    pub def duplicate(self) -> Result[SimpleFactory[F, H, FE, HE], AllocError]:
+        copy(self)
 
     pub def is_scoped(self) -> bool:
         False
@@ -1831,6 +1840,9 @@ pub protocol ScopedHandler[E]:
 class ScopedFactory[F, H, FE, HE]:
     pub factory: F
     pub limits: Limits
+
+    pub def duplicate(self) -> Result[ScopedFactory[F, H, FE, HE], AllocError]:
+        copy(self)
 
     pub def is_scoped(self) -> bool:
         True
@@ -2036,9 +2048,42 @@ pub protocol Service[M, E]:
     def receive(self: &mut Service[M, E], event: ServiceEvent[M], context: &mut Context[Notice[M], ServerError]) -> Result[(), E]:
         pass
 
-class ServicesFactory[F, H, E]:
-    pub factory: F
+# What a server runs, with the settings its services and connections start
+# from. The value stays in the server; each service and connection reads its
+# own duplicate, so that no allocation is shared between actor heaps. Like
+# every actor value it can hold Bytes and functions, but not str or closures.
+pub protocol Application[M, S, H, SE, FE]:
+    # Service `index` of ServiceConfig.count, again after each restart.
+    def service(self, index: i64, known: &Services) -> Result[S, SE]:
+        pass
+    # The handler of one connection.
+    def connection(self, known: &Services) -> Result[H, FE]:
+        pass
+    # Runs for every admitted connection and every service start, so it costs
+    # each of them a copy of the settings. Keep the value small.
+    def duplicate(self) -> Result[Application, AllocError]:
+        pass
+
+# The application made of two functions.
+class Functions[G, F, S, H, SE, FE]:
+    create: G
+    connect: F
+
+    pub def service(self, index: i64, known: &Services) -> Result[S, SE]:
+        self.create(index, known)
+
+    pub def connection(self, known: &Services) -> Result[H, FE]:
+        self.connect(known)
+
+    pub def duplicate(self) -> Result[Functions[G, F, S, H, SE, FE], AllocError]:
+        copy(self)
+
+class ServicesFactory[A, H, E]:
+    pub application: A
     pub services: Services
+
+    pub def duplicate(self) -> Result[ServicesFactory[A, H, E], AllocError]:
+        Ok(ServicesFactory[A, H, E](self.application.duplicate()?, copy(&self.services)?))
 
     pub def is_scoped(self) -> bool:
         False
@@ -2053,11 +2098,10 @@ class ServicesFactory[F, H, E]:
         Err(ServerError.Handler)
 
     pub def create(self) -> Result[H, E]:
-        self.factory(&self.services)
+        self.application.connection(&self.services)
 
-class Supervisor[F, H, FE, G]:
-    acceptor: Acceptor[ServicesFactory[F, H, FE]]
-    create: G
+class Supervisor[A, H, FE]:
+    acceptor: Acceptor[ServicesFactory[A, H, FE]]
     settings: ServiceConfig
     # One bit per service that has started.
     ready: u64
@@ -2065,7 +2109,7 @@ class Supervisor[F, H, FE, G]:
     stopping: bool
     failed: StageCounter
 
-    def start[M](self: &mut Supervisor[F, H, FE, G], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+    def start[M](self: &mut Supervisor[A, H, FE], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         self.acceptor.prepare(context)?
         limit = configured(self.settings.heap_limit)?
         # The hook that builds these children runs after this handler, so
@@ -2081,7 +2125,7 @@ class Supervisor[F, H, FE, G]:
         self.admit(context)
 
     # Admits connections once every service has started.
-    def admit[M](self: &mut Supervisor[F, H, FE, G], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+    def admit[M](self: &mut Supervisor[A, H, FE], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         if self.acceptor.draining or self.acceptor.watch.is_some():
             return Ok(())
         # count <= max_services, which is below the width.
@@ -2091,7 +2135,7 @@ class Supervisor[F, H, FE, G]:
             return self.acceptor.open(context)
         Ok(())
 
-    def receive[M](self: &mut Supervisor[F, H, FE, G], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+    def receive[M](self: &mut Supervisor[A, H, FE], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match &mail:
             case Mail.Message(Notice.CompletedBy(service)):
                 for index, address in enumerate(&self.acceptor.factory.services.addresses):
@@ -2118,7 +2162,7 @@ class Supervisor[F, H, FE, G]:
         Ok(())
 
     # Repeated for each Drain, since a service's mailbox can be full.
-    def retire[M](self: &mut Supervisor[F, H, FE, G], context: &mut Context[Notice[M], ServerError]) -> ():
+    def retire[M](self: &mut Supervisor[A, H, FE], context: &mut Context[Notice[M], ServerError]) -> ():
         if not self.stopping:
             self.stopping = True
             if self.live == 0:
@@ -2128,27 +2172,29 @@ class Supervisor[F, H, FE, G]:
             context.restart(*service, 0, &self.settings.window)
             drop(context.stop_actor(*service))
 
-class ServiceActor[G, S]:
-    create: G
+class ServiceActor[A, H, FE, S]:
+    # Released once the service exists.
+    origin: Option[ServicesFactory[A, H, FE]]
     index: i64
-    services: Services
     parent: Address
     service: Option[S]
     # The acceptor's mailbox had no room for the announcement.
     retry: Option[Timer]
 
-    def start[M](self: &mut ServiceActor[G, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
-        mut service = application(self.create(self.index, &self.services))?
+    def start[M](self: &mut ServiceActor[A, H, FE, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        # `started` runs once.
+        origin = replace(self.origin, Nothing).unwrap()
+        mut service = application(origin.application.service(self.index, &origin.services))?
         application(service.started(context))?
         self.service = Some(service)
         self.announce(context)
 
-    def announce[M](self: &mut ServiceActor[G, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+    def announce[M](self: &mut ServiceActor[A, H, FE, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         if context.send(self.parent, Notice[M].CompletedBy(context.address())).is_err():
             self.retry = Some(network(context.after(&milliseconds(1u32), -1))?)
         Ok(())
 
-    def receive[M](self: &mut ServiceActor[G, S], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+    def receive[M](self: &mut ServiceActor[A, H, FE, S], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         event = match mail:
             case Mail.Message(Notice.Message(message)):
                 ServiceEvent[M].Message(message)
@@ -2173,16 +2219,16 @@ class ServiceActor[G, S]:
             case Nothing:
                 Ok(())
 
-enum ServiceState[F, H, FE, G, S]:
-    Supervising(Supervisor[F, H, FE, G])
-    Serving(Client[ServicesFactory[F, H, FE], H])
-    Service(ServiceActor[G, S])
+enum ServiceState[A, H, FE, S]:
+    Supervising(Supervisor[A, H, FE])
+    Serving(Client[ServicesFactory[A, H, FE], H])
+    Service(ServiceActor[A, H, FE, S])
 
 # Public for cross-module generic Stage dispatch; construction stays private.
-pub class ServiceNode[F, H, FE, G, S]:
-    _state: ServiceState[F, H, FE, G, S]
+pub class ServiceNode[A, H, FE, S]:
+    _state: ServiceState[A, H, FE, S]
 
-    pub def started[M](self: &mut ServiceNode[F, H, FE, G, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+    pub def started[M](self: &mut ServiceNode[A, H, FE, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match &mut self._state:
             case ServiceState.Supervising(supervisor):
                 supervisor.start(context)
@@ -2191,7 +2237,7 @@ pub class ServiceNode[F, H, FE, G, S]:
             case ServiceState.Service(service):
                 service.start(context)
 
-    pub def receive[M](self: &mut ServiceNode[F, H, FE, G, S], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+    pub def receive[M](self: &mut ServiceNode[A, H, FE, S], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match &mut self._state:
             case ServiceState.Supervising(supervisor):
                 supervisor.receive(mail, context)
@@ -2200,16 +2246,16 @@ pub class ServiceNode[F, H, FE, G, S]:
             case ServiceState.Service(service):
                 service.receive(mail, context)
 
-    pub def spawn[M](self, tag: i64, child: Address, context: &mut Context[Notice[M], ServerError]) -> Result[Option[ServiceNode[F, H, FE, G, S]], ServerError]:
+    pub def spawn[M](self, tag: i64, child: Address, context: &mut Context[Notice[M], ServerError]) -> Result[Option[ServiceNode[A, H, FE, S]], ServerError]:
         match &self._state:
             case ServiceState.Supervising(supervisor):
                 if tag == 0:
-                    return Ok(Some(ServiceNode[F, H, FE, G, S](ServiceState[F, H, FE, G, S].Serving(supervisor.acceptor.connection[H]()?))))
+                    return Ok(Some(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Serving(supervisor.acceptor.connection[H]()?))))
                 # Tags of services are 1..count.
                 index = unchecked:
                     tag - 1
-                services = storage(copy(&supervisor.acceptor.factory.services))?
-                Ok(Some(ServiceNode[F, H, FE, G, S](ServiceState[F, H, FE, G, S].Service(ServiceActor[G, S](storage(copy(&supervisor.create))?, index, services, supervisor.acceptor.address.unwrap(), Nothing, Nothing)))))
+                origin = storage(supervisor.acceptor.factory.duplicate())?
+                Ok(Some(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Service(ServiceActor[A, H, FE, S](Some(origin), index, supervisor.acceptor.address.unwrap(), Nothing, Nothing)))))
             case _:
                 Ok(Nothing)
 
@@ -2224,10 +2270,10 @@ def service_sizes(settings: &ServiceConfig, config: &Config) -> Result[(i64, i64
         (slots + settings.count, timers + settings.timers + settings.count)
     Ok(sizes)
 
-def supervisor_node[F, H, FE, G, S](listener: TcpListener, factory: F, tls: Option[ServerConfig], create: G, settings: &ServiceConfig, config: &Config, counters: AdmissionCounters, failed: StageCounter, pool: Option[PoolKey]) -> Result[ServiceNode[F, H, FE, G, S], AllocError]:
-    connections = ServicesFactory[F, H, FE](factory, Services([]?, pool))
+def supervisor_node[A, H, FE, S](listener: TcpListener, running: A, tls: Option[ServerConfig], settings: &ServiceConfig, config: &Config, counters: AdmissionCounters, failed: StageCounter, pool: Option[PoolKey]) -> Result[ServiceNode[A, H, FE, S], AllocError]:
+    connections = ServicesFactory[A, H, FE](running, Services([]?, pool))
     acceptor = Acceptor(factory=connections, socket=listener, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, supervised=True)
-    Ok(ServiceNode[F, H, FE, G, S](ServiceState[F, H, FE, G, S].Supervising(Supervisor[F, H, FE, G](acceptor, create, copy(settings)?, 0u64, 0, False, failed))))
+    Ok(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Supervising(Supervisor[A, H, FE](acceptor, copy(settings)?, 0u64, 0, False, failed))))
 
 def service_result[T, S](ran: Result[T, ServerError], actors: &S, failed: StageCounter) -> Result[T, ServerError]:
     match ran:
@@ -2243,8 +2289,12 @@ def service_result[T, S](ran: Result[T, ServerError], actors: &S, failed: StageC
 # Connections are admitted once every service has started. A drain ends the
 # connections first, then sends each service Stopping.
 pub def serve_with_services[G: Callable[[i64, &Services], Result[S, SE]], F: Callable[[&Services], Result[H, FE]], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], service: G, factory: F, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
+    serve_application(listener, tls, Functions[G, F, S, H, SE, FE](service, factory), settings, config, stop, pool)
+
+# As serve_with_services, for an application with settings of its own.
+pub def serve_application[A: Application[M, S, H, SE, FE], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], running: A, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
     slots, timers = service_sizes(settings, config)?
-    mut actors = network(std.actor.stage_with_budget[ServiceNode[F, H, FE, G, S], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget))?
+    mut actors = network(std.actor.stage_with_budget[ServiceNode[A, H, FE, S], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget))?
     key = match pool:
         case Some(offered):
             Some(actors.attach_blocking(offered).map_error(ServerError.Blocking)?)
@@ -2253,9 +2303,9 @@ pub def serve_with_services[G: Callable[[i64, &Services], Result[S, SE]], F: Cal
     storage(actors.add_timers(timers))?
     counters = storage(admission_counters(&mut actors))?
     failed = storage(actors.add_counter(0u64))?
-    node = storage(supervisor_node[F, H, FE, G, S](listener, factory, tls, service, settings, config, counters, failed, key))?
+    node = storage(supervisor_node[A, H, FE, S](listener, running, tls, settings, config, counters, failed, key))?
     root = network(actors.start(node, 1048576))?
-    ran = network(drive[std.actor.Stage[ServiceNode[F, H, FE, G, S], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, serial_root_live[ServiceNode[F, H, FE, G, S], M]))
+    ran = network(drive[std.actor.Stage[ServiceNode[A, H, FE, S], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, serial_root_live[ServiceNode[A, H, FE, S], M]))
     drop(service_result(ran, &actors, failed)?)
     actors.shutdown()
     Ok(counters.report(&actors))

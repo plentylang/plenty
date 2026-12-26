@@ -680,6 +680,8 @@ mod test_std_http_files;
 mod test_std_http_helpers;
 #[path = "test_std_http_https.rs"]
 mod test_std_http_https;
+#[path = "test_std_http_routes.rs"]
+mod test_std_http_routes;
 #[path = "test_std_http_server.rs"]
 mod test_std_http_server;
 #[path = "test_std_http_server_proxy.rs"]
