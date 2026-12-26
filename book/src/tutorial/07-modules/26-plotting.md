@@ -78,22 +78,76 @@ def main() -> Result[(), AllocError | IoError | PlotError]:
 {{#chart sales-by-region.svg Sales by region. The North bar stacks 12 and 5 for a total of 17. The South bar reaches 18.}}
 
 `geom_col` uses supplied heights and stacks rows at the same x by default. Use
-`geom_bar` with no y mapping to count rows instead, or `geom_histogram(bins=20)`
+`geom_bar` with no y mapping to count rows instead, or `geom_histogram(binwidth=5)`
 with a continuous x mapping to count numeric intervals. For grouped bars,
 `position=gg.position_dodge()` places groups side by side.
 
 The named palette keeps each region's colour stable even if the input order
-changes. Include every observed region; extra names are allowed. For a numeric
-colour mapping, use `gg.scale_colour_gradient(low="#132B43", high="#56B1F7")`
-to choose endpoints instead. The legend follows the chosen colours. See
-[manual palettes and gradients](../../design/stdlib/plot.md#manual-palettes-and-gradients)
-for interpolation and validation rules.
+changes. Include every observed region; extra names are allowed. For numeric
+colour mappings, choose `scale_colour_gradient`, `scale_colour_gradient2`, or
+`scale_colour_viridis_c`, each with an automatic colourbar guide. See
+[colour and fill scales](../../design/stdlib/plot-scales.md#colour-and-fill-scales)
+for palettes, interpolation, and validation rules.
 
 `plus` leaves the original plot unchanged and shares its immutable data. `rows`
 copies selected values, so the original records also remain usable. For columns
 you already own, `table` moves the lists without copying them.
 
+## Trend lines, palettes, and themes
+
+Layer a linear trend line over points with `geom_smooth(method=Smooth.Lm)`,
+pick a named palette with `scale_colour_brewer` (or `scale_colour_viridis_d`),
+add subtitle and caption text via `labs`, and adjust individual theme elements
+with `theme(...)`:
+
+```plenty
+import std.bytes
+import std.io
+import std.plot as gg
+from std.bytes import BytesError
+from std.plot import Brewer, Column, Legend, PlotError, Smooth
+
+def main() -> Result[(), AllocError | IoError | PlotError | BytesError]:
+    data = gg.table([
+        ("weight", Column.Num([2.2, 2.6, 3.1, 3.5, 4.0]?)),
+        ("mpg", Column.Num([31.0, 26.0, 22.0, 19.0, 15.0]?)),
+        ("cyl", Column.Int([4, 4, 6, 6, 8]?)),
+    ]?)?
+    chart = gg.ggplot(data, gg.aes("weight", "mpg", colour=gg.factor("cyl")), [
+        gg.geom_point(size=3),
+        gg.geom_smooth(method=Smooth.Lm, colour="grey30"),
+        gg.scale_colour_brewer(palette=Brewer.Set1),
+        gg.labs(
+            title="Fuel economy by weight",
+            subtitle="Linear trend with 95% confidence band",
+            caption="Sample measurements",
+            x="Weight (1000 lb)",
+            y="Miles per gallon",
+            colour="Cylinders",
+        ),
+        gg.theme_minimal(base_size=12),
+        gg.theme(legend_position=Legend.Bottom),
+    ]?)?
+    mut output = std.io.cursor(std.bytes.empty()?)
+    notes = chart.write_svg(&mut output, width=7.0, height=5.0)?
+    print(notes)?
+    svg = output.data.to_text()?
+    print("Fuel economy by weight" in svg, "Sample measurements" in svg)?
+    Ok(())
+```
+```output
+["`geom_smooth()` using method = 'lm'"]
+True True
+```
+
+`gg.factor("cyl")` treats the integer column as discrete categories rather than
+a continuous gradient. Setting `colour="grey30"` on `geom_smooth` overrides the
+inherited `colour` mapping for that layer, fitting one line across all points
+instead of one per cylinder count.
+
 Missing and non-finite mapped values are omitted, with a note returned by the
-renderer. Both examples print these notes.
-See the [reference](../../design/stdlib/plot.md) for supported layers, layout
-limits, and differences from the larger plotting proposal.
+renderer alongside statistical defaults such as the smoothing method. See the
+[`std.plot` reference](../../design/stdlib/plot.md),
+[scales and guides](../../design/stdlib/plot-scales.md), and
+[facets](../../design/stdlib/plot-facets.md) for all geoms, themes, and layout
+limits.

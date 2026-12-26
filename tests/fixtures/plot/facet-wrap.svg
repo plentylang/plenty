@@ -1,73 +1,103 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720.00pt" height="288.00pt" viewBox="0 0 720.00 288.00">
-<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="#333333">
-<rect x="0.00" y="0.00" width="720.00" height="288.00" fill="white" stroke="none"/>
-<text x="12.00" y="25.20" font-size="13.20" text-anchor="start" textLength="106.92" lengthAdjust="spacingAndGlyphs">Results by site</text>
-<g data-panel="0" transform="translate(0.00,38.48)">
-<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="#333333">
-<rect x="0.00" y="0.00" width="340.01" height="249.52" fill="white" stroke="none"/>
-<rect x="55.75" y="44.64" width="228.50" height="147.00" fill="white" stroke="none"/>
-<text x="12.00" y="25.20" font-size="13.20" text-anchor="start" textLength="86.33" lengthAdjust="spacingAndGlyphs">site = North</text>
-<line x1="66.14" y1="44.64" x2="66.14" y2="191.64" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="66.14" y="212.60" font-size="8.80" text-anchor="middle" textLength="5.46" lengthAdjust="spacingAndGlyphs">1</text>
-<line x1="170.01" y1="44.64" x2="170.01" y2="191.64" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="170.01" y="212.60" font-size="8.80" text-anchor="middle" textLength="13.73" lengthAdjust="spacingAndGlyphs">1.5</text>
-<line x1="273.87" y1="44.64" x2="273.87" y2="191.64" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="273.87" y="212.60" font-size="8.80" text-anchor="middle" textLength="5.46" lengthAdjust="spacingAndGlyphs">2</text>
-<line x1="55.75" y1="121.66" x2="284.26" y2="121.66" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="49.75" y="124.30" font-size="8.80" text-anchor="end" textLength="10.91" lengthAdjust="spacingAndGlyphs">10</text>
-<line x1="55.75" y1="51.32" x2="284.26" y2="51.32" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="49.75" y="53.96" font-size="8.80" text-anchor="end" textLength="10.91" lengthAdjust="spacingAndGlyphs">20</text>
-<text x="170.00" y="233.12" font-size="11.00" text-anchor="middle" textLength="6.82" lengthAdjust="spacingAndGlyphs">x</text>
-<g transform="translate(19.70,118.14) rotate(-90)">
-<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="6.82" lengthAdjust="spacingAndGlyphs">y</text>
+<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="black">
+<rect x="0.00" y="0.00" width="720.00" height="288.00" fill="white" stroke="white" stroke-width="1.42"/>
+<text x="5.50" y="18.70" font-size="13.20" text-anchor="start" textLength="85.83" lengthAdjust="spacingAndGlyphs" fill="black">Results by site</text>
+<g data-panel="0" transform="translate(0.00,31.98)">
+<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="black">
+<rect x="0.00" y="0.00" width="340.57" height="256.02" fill="white" stroke="white" stroke-width="1.42"/>
+<rect x="50.48" y="31.98" width="239.60" height="172.66" fill="white" stroke="none"/>
+<text x="170.28" y="25.46" font-size="8.80" text-anchor="middle" textLength="45.24" lengthAdjust="spacingAndGlyphs" fill="#1A1A1A">site = North</text>
+<line x1="88.60" y1="31.98" x2="88.60" y2="204.64" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="143.06" y1="31.98" x2="143.06" y2="204.64" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="197.51" y1="31.98" x2="197.51" y2="204.64" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="251.97" y1="31.98" x2="251.97" y2="204.64" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="61.37" y1="31.98" x2="61.37" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="61.37" y="222.60" font-size="8.80" text-anchor="middle" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1</text>
+<line x1="115.83" y1="31.98" x2="115.83" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="115.83" y="222.60" font-size="8.80" text-anchor="middle" textLength="17.13" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.25</text>
+<line x1="170.28" y1="31.98" x2="170.28" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="170.28" y="222.60" font-size="8.80" text-anchor="middle" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.5</text>
+<line x1="224.74" y1="31.98" x2="224.74" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="224.74" y="222.60" font-size="8.80" text-anchor="middle" textLength="17.13" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.75</text>
+<line x1="279.19" y1="31.98" x2="279.19" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="279.19" y="222.60" font-size="8.80" text-anchor="middle" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">2</text>
+<line x1="50.48" y1="143.09" x2="290.08" y2="143.09" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="50.48" y1="101.79" x2="290.08" y2="101.79" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="50.48" y1="60.48" x2="290.08" y2="60.48" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="50.48" y1="163.75" x2="290.08" y2="163.75" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="44.48" y="166.39" font-size="8.80" text-anchor="end" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">5</text>
+<line x1="50.48" y1="122.44" x2="290.08" y2="122.44" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="44.48" y="125.08" font-size="8.80" text-anchor="end" textLength="9.79" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">10</text>
+<line x1="50.48" y1="81.13" x2="290.08" y2="81.13" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="44.48" y="83.77" font-size="8.80" text-anchor="end" textLength="9.79" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">15</text>
+<line x1="50.48" y1="39.83" x2="290.08" y2="39.83" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="44.48" y="42.47" font-size="8.80" text-anchor="end" textLength="9.79" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">20</text>
+<text x="170.28" y="241.12" font-size="11.00" text-anchor="middle" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">x</text>
+<g transform="translate(13.20,118.31) rotate(-90)">
+<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">y</text>
 </g>
-<defs><clipPath id="panel-0"><rect x="55.75" y="44.64" width="228.50" height="147.00"/></clipPath></defs>
+<defs><clipPath id="panel-0"><rect x="50.48" y="31.98" width="239.60" height="172.66"/></clipPath></defs>
 <g clip-path="url(#panel-0)">
 <g data-geom="point" opacity="1.00">
-<circle cx="66.14" cy="184.96" r="2.13" fill="#00BFC4"/>
-<circle cx="273.87" cy="177.92" r="2.13" fill="#F8766D"/>
+<circle cx="61.37" cy="196.79" r="2.13" fill="#00BFC4"/>
+<circle cx="279.19" cy="188.53" r="2.13" fill="#F8766D"/>
 </g>
 <g data-geom="line" opacity="1.00">
-<line x1="66.14" y1="156.82" x2="273.87" y2="156.82" stroke="navy" stroke-width="1.42"/>
+<line x1="61.37" y1="163.75" x2="279.19" y2="163.75" stroke="navy" stroke-width="1.42"/>
 </g>
 </g>
 </g>
 </g>
-<g data-panel="1" transform="translate(340.01,38.48)">
-<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="#333333">
-<rect x="0.00" y="0.00" width="340.01" height="249.52" fill="white" stroke="none"/>
-<rect x="55.75" y="44.64" width="228.50" height="147.00" fill="white" stroke="none"/>
-<text x="12.00" y="25.20" font-size="13.20" text-anchor="start" textLength="86.33" lengthAdjust="spacingAndGlyphs">site = South</text>
-<line x1="66.14" y1="44.64" x2="66.14" y2="191.64" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="66.14" y="212.60" font-size="8.80" text-anchor="middle" textLength="5.46" lengthAdjust="spacingAndGlyphs">1</text>
-<line x1="170.01" y1="44.64" x2="170.01" y2="191.64" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="170.01" y="212.60" font-size="8.80" text-anchor="middle" textLength="13.73" lengthAdjust="spacingAndGlyphs">1.5</text>
-<line x1="273.87" y1="44.64" x2="273.87" y2="191.64" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="273.87" y="212.60" font-size="8.80" text-anchor="middle" textLength="5.46" lengthAdjust="spacingAndGlyphs">2</text>
-<line x1="55.75" y1="121.66" x2="284.26" y2="121.66" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="49.75" y="124.30" font-size="8.80" text-anchor="end" textLength="10.91" lengthAdjust="spacingAndGlyphs">10</text>
-<line x1="55.75" y1="51.32" x2="284.26" y2="51.32" stroke="#DDDDDD" stroke-width="0.50"/>
-<text x="49.75" y="53.96" font-size="8.80" text-anchor="end" textLength="10.91" lengthAdjust="spacingAndGlyphs">20</text>
-<text x="170.00" y="233.12" font-size="11.00" text-anchor="middle" textLength="6.82" lengthAdjust="spacingAndGlyphs">x</text>
-<g transform="translate(19.70,118.14) rotate(-90)">
-<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="6.82" lengthAdjust="spacingAndGlyphs">y</text>
+<g data-panel="1" transform="translate(340.57,31.98)">
+<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="black">
+<rect x="0.00" y="0.00" width="340.57" height="256.02" fill="white" stroke="white" stroke-width="1.42"/>
+<rect x="50.48" y="31.98" width="239.60" height="172.66" fill="white" stroke="none"/>
+<text x="170.28" y="25.46" font-size="8.80" text-anchor="middle" textLength="46.72" lengthAdjust="spacingAndGlyphs" fill="#1A1A1A">site = South</text>
+<line x1="88.60" y1="31.98" x2="88.60" y2="204.64" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="143.06" y1="31.98" x2="143.06" y2="204.64" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="197.51" y1="31.98" x2="197.51" y2="204.64" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="251.97" y1="31.98" x2="251.97" y2="204.64" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="61.37" y1="31.98" x2="61.37" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="61.37" y="222.60" font-size="8.80" text-anchor="middle" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1</text>
+<line x1="115.83" y1="31.98" x2="115.83" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="115.83" y="222.60" font-size="8.80" text-anchor="middle" textLength="17.13" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.25</text>
+<line x1="170.28" y1="31.98" x2="170.28" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="170.28" y="222.60" font-size="8.80" text-anchor="middle" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.5</text>
+<line x1="224.74" y1="31.98" x2="224.74" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="224.74" y="222.60" font-size="8.80" text-anchor="middle" textLength="17.13" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.75</text>
+<line x1="279.19" y1="31.98" x2="279.19" y2="204.64" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="279.19" y="222.60" font-size="8.80" text-anchor="middle" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">2</text>
+<line x1="50.48" y1="143.09" x2="290.08" y2="143.09" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="50.48" y1="101.79" x2="290.08" y2="101.79" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="50.48" y1="60.48" x2="290.08" y2="60.48" stroke="#EBEBEB" stroke-width="0.71"/>
+<line x1="50.48" y1="163.75" x2="290.08" y2="163.75" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="44.48" y="166.39" font-size="8.80" text-anchor="end" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">5</text>
+<line x1="50.48" y1="122.44" x2="290.08" y2="122.44" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="44.48" y="125.08" font-size="8.80" text-anchor="end" textLength="9.79" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">10</text>
+<line x1="50.48" y1="81.13" x2="290.08" y2="81.13" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="44.48" y="83.77" font-size="8.80" text-anchor="end" textLength="9.79" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">15</text>
+<line x1="50.48" y1="39.83" x2="290.08" y2="39.83" stroke="#EBEBEB" stroke-width="1.42"/>
+<text x="44.48" y="42.47" font-size="8.80" text-anchor="end" textLength="9.79" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">20</text>
+<text x="170.28" y="241.12" font-size="11.00" text-anchor="middle" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">x</text>
+<g transform="translate(13.20,118.31) rotate(-90)">
+<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">y</text>
 </g>
-<defs><clipPath id="panel-1"><rect x="55.75" y="44.64" width="228.50" height="147.00"/></clipPath></defs>
+<defs><clipPath id="panel-1"><rect x="50.48" y="31.98" width="239.60" height="172.66"/></clipPath></defs>
 <g clip-path="url(#panel-1)">
 <g data-geom="point" opacity="1.00">
-<circle cx="66.14" cy="121.66" r="2.13" fill="#F8766D"/>
-<circle cx="273.87" cy="51.32" r="2.13" fill="#00BFC4"/>
+<circle cx="61.37" cy="122.44" r="2.13" fill="#F8766D"/>
+<circle cx="279.19" cy="39.83" r="2.13" fill="#00BFC4"/>
 </g>
 <g data-geom="line" opacity="1.00">
-<line x1="66.14" y1="156.82" x2="273.87" y2="156.82" stroke="navy" stroke-width="1.42"/>
+<line x1="61.37" y1="163.75" x2="279.19" y2="163.75" stroke="navy" stroke-width="1.42"/>
 </g>
 </g>
 </g>
 </g>
-<text x="684.02" y="61.48" font-size="11.00" text-anchor="start" textLength="23.98" lengthAdjust="spacingAndGlyphs">kind</text>
-<rect x="684.02" y="69.88" width="11.00" height="11.00" fill="#F8766D" stroke="none"/>
-<text x="701.02" y="78.68" font-size="8.80" text-anchor="start" textLength="5.46" lengthAdjust="spacingAndGlyphs">A</text>
-<rect x="684.02" y="86.20" width="11.00" height="11.00" fill="#00BFC4" stroke="none"/>
-<text x="701.02" y="95.00" font-size="8.80" text-anchor="start" textLength="5.46" lengthAdjust="spacingAndGlyphs">B</text>
+<text x="691.63" y="54.98" font-size="11.00" text-anchor="start" textLength="20.18" lengthAdjust="spacingAndGlyphs" fill="black">kind</text>
+<rect x="691.63" y="63.38" width="11.00" height="11.00" fill="#F8766D" stroke="none"/>
+<text x="708.63" y="72.18" font-size="8.80" text-anchor="start" textLength="5.87" lengthAdjust="spacingAndGlyphs" fill="black">A</text>
+<rect x="691.63" y="79.70" width="11.00" height="11.00" fill="#00BFC4" stroke="none"/>
+<text x="708.63" y="88.50" font-size="8.80" text-anchor="start" textLength="5.87" lengthAdjust="spacingAndGlyphs" fill="black">B</text>
 </g>
 </svg>

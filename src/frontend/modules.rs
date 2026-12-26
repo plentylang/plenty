@@ -60,7 +60,17 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.units.catalogue",
         include_str!("../../stdlib/std/units/catalogue.plenty"),
     ),
-    ("std.plot", include_str!("../../stdlib/std/plot.plenty")),
+    (
+        "std.plot",
+        concat!(
+            include_str!("../../stdlib/std/plot.plenty"),
+            include_str!("../../stdlib/internal/plot_colours.plenty"),
+            include_str!("../../stdlib/internal/plot_metrics.plenty"),
+            include_str!("../../stdlib/internal/plot_stats.plenty"),
+            include_str!("../../stdlib/internal/plot_themes.plenty"),
+            include_str!("../../stdlib/internal/plot_render.plenty")
+        ),
+    ),
     #[cfg(test)]
     (
         "std.actor",

@@ -298,9 +298,10 @@ p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [gg.geom_point(), gg.geom_poin
         .filter(|line| line.contains("<circle "))
         .collect();
     assert_eq!(circles.len(), 4);
+    // Three trained levels ("A", "B", "C") use ggplot2's 3-colour HCL hue palette.
     for (circle, colour) in circles
         .iter()
-        .zip(["#00BFC4", "#F8766D", "#F8766D", "#7CAE00"])
+        .zip(["#00BA38", "#F8766D", "#F8766D", "#619CFF"])
     {
         assert!(circle.contains(colour), "{circle}");
     }
@@ -657,9 +658,10 @@ p = gg.ggplot(data, gg.aes("x", "y", colour="x"), [gg.geom_point(), gg.scale_col
         .lines()
         .filter(|line| line.contains("<circle "))
         .collect();
+    assert!(svg.contains("<linearGradient "), "{svg}");
     for (circle, colour) in circles.iter().zip(["#000000", "#7f4020", "#fe8040"]) {
         assert!(circle.contains(colour), "{circle}");
-        assert!(svg.contains(&format!("fill=\"{colour}\" stroke=\"none\"")));
+        assert!(svg.contains(&format!("stop-color=\"{colour}\"")), "{svg}");
     }
     assert_eq!(circles.len(), 3);
     snapshot("custom-gradient", &svg);
@@ -891,8 +893,9 @@ t = gg.table([("x", Column.Num([1.0]?)), ("y", Column.Num([1.0]?))]?)?
 p = gg.ggplot(t, gg.aes("x", "y", colour="y"), [gg.geom_point()]?)?
 "#,
     );
-    // Canvas, panel, clip rectangle, and one legend key for the constant scale.
-    assert_eq!(svg.matches("<rect ").count(), 4, "{svg}");
+    // Constant continuous colour renders one colour swatch key (no gradient bar).
+    assert!(!svg.contains("<linearGradient "), "{svg}");
+    assert_eq!(svg.matches("fill=\"#346e9d\"").count(), 2, "{svg}");
 }
 
 #[test]
@@ -1265,4 +1268,2196 @@ print(output.data.to_text()?)?
             .unwrap();
         assert_eq!(bars.matches("<rect ").count(), 3);
     }
+}
+
+fn render_with_notes(body: &str, width: f64, height: f64) -> (String, Vec<String>) {
+    let out = support::run_file_stdout(&program(&format!(
+        "{body}\nmut output = std.io.cursor(std.bytes.empty()?)\nnotes = p.write_svg(&mut output, width={width:.1}, height={height:.1})?\nprint(output.data.to_text()?)?\nprint(\"__NOTES_BEGIN__\")?\nfor note in &notes:\n    print(note)?\nprint(\"__NOTES_END__\")?"
+    )));
+    let (svg, rest) = out
+        .split_once("\n__NOTES_BEGIN__\n")
+        .unwrap_or_else(|| panic!("missing notes sentinel in output:\n{out}"));
+    let notes_block = rest
+        .split("__NOTES_END__")
+        .next()
+        .unwrap_or_else(|| panic!("missing notes end sentinel in output:\n{out}"));
+    let notes = notes_block
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(String::from)
+        .collect();
+    (svg.to_string(), notes)
+}
+
+fn assert_valid_svg(svg: &str) {
+    let trimmed = svg.trim();
+    assert!(
+        trimmed.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""),
+        "SVG missing root element:\n{trimmed}"
+    );
+    assert!(
+        trimmed.ends_with("</svg>"),
+        "SVG missing closing tag:\n{trimmed}"
+    );
+    assert!(
+        !trimmed.contains("NaN") && !trimmed.contains("inf\"") && !trimmed.contains("inf,"),
+        "SVG contains non-finite coordinates:\n{trimmed}"
+    );
+    assert_eq!(
+        trimmed.matches("<g ").count() + trimmed.matches("<g>").count(),
+        trimmed.matches("</g>").count(),
+        "unbalanced <g> tags"
+    );
+    assert_eq!(
+        trimmed.matches("<defs>").count(),
+        trimmed.matches("</defs>").count(),
+        "unbalanced <defs> tags"
+    );
+    assert_eq!(
+        trimmed.matches("<clipPath ").count(),
+        trimmed.matches("</clipPath>").count(),
+        "unbalanced <clipPath> tags"
+    );
+    assert_eq!(
+        trimmed.matches("<text ").count(),
+        trimmed.matches("</text>").count(),
+        "unbalanced <text> tags"
+    );
+}
+
+fn parse_attr(tag: &str, attr: &str) -> f64 {
+    let needle = format!("{attr}=\"");
+    tag.split(&needle)
+        .nth(1)
+        .unwrap_or_else(|| panic!("missing attribute {attr} in tag: {tag}"))
+        .split('"')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap_or_else(|e| panic!("non-numeric attribute {attr} in tag {tag}: {e}"))
+}
+
+fn parse_clip_rect(svg: &str, id: &str) -> (f64, f64, f64, f64) {
+    let marker = format!("<clipPath id=\"{id}\"><rect ");
+    let rect = svg
+        .split(&marker)
+        .nth(1)
+        .unwrap_or_else(|| panic!("missing clipPath id={id}"))
+        .split("/>")
+        .next()
+        .unwrap();
+    (
+        parse_attr(rect, "x"),
+        parse_attr(rect, "y"),
+        parse_attr(rect, "width"),
+        parse_attr(rect, "height"),
+    )
+}
+
+fn parse_points_attr(tag: &str) -> Vec<(f64, f64)> {
+    let pts = tag
+        .split("points=\"")
+        .nth(1)
+        .unwrap_or_else(|| panic!("missing points attribute in: {tag}"))
+        .split('"')
+        .next()
+        .unwrap();
+    pts.split_whitespace()
+        .map(|pair| {
+            let (x, y) = pair.split_once(',').unwrap();
+            (x.parse::<f64>().unwrap(), y.parse::<f64>().unwrap())
+        })
+        .collect()
+}
+
+fn geom_section<'a>(svg: &'a str, geom: &str) -> &'a str {
+    let needle = format!("<g data-geom=\"{geom}\"");
+    let start = svg
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing data-geom=\"{geom}\""));
+    let slice = &svg[start..];
+    let mut depth = 0usize;
+    let mut pos = 0usize;
+    while pos < slice.len() {
+        let next_open = slice[pos..].find("<g");
+        let next_close = slice[pos..].find("</g>");
+        match (next_open, next_close) {
+            (Some(o), Some(c)) if o < c => {
+                let ch = slice.as_bytes().get(pos + o + 2).copied().unwrap_or(0);
+                if ch == b' ' || ch == b'>' {
+                    depth += 1;
+                }
+                pos += o + 2;
+            }
+            (_, Some(c)) => {
+                depth -= 1;
+                pos += c + 4;
+                if depth == 0 {
+                    return &slice[..pos];
+                }
+            }
+            _ => break,
+        }
+    }
+    panic!("unclosed data-geom=\"{geom}\" group");
+}
+
+// ============================================================================
+// Milestone 1: Gallery examples & complete records program
+// ============================================================================
+
+#[test]
+fn gallery_example_1_scatter_factor_colour_hcl() {
+    let svg = render(
+        r#"
+mtcars = gg.table([
+    ("wt", Column.Num([2.62, 2.88, 2.32, 3.22, 3.44, 3.46]?)),
+    ("mpg", Column.Num([21.0, 21.0, 22.8, 21.4, 18.7, 18.1]?)),
+    ("cyl", Column.Int([6, 6, 4, 6, 8, 6]?)),
+]?)?
+p = gg.ggplot(mtcars, gg.aes("wt", "mpg", colour=gg.factor("cyl")), [
+    gg.geom_point(size=2),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg);
+    let pts = geom_section(&svg, "point");
+    assert_eq!(pts.matches("<circle ").count(), 6);
+    assert!(
+        pts.contains("fill=\"#F8766D\""),
+        "expected HCL red for cyl=4"
+    );
+    assert!(
+        pts.contains("fill=\"#00BA38\""),
+        "expected HCL green for cyl=6"
+    );
+    assert!(
+        pts.contains("fill=\"#619CFF\""),
+        "expected HCL blue for cyl=8"
+    );
+    assert!(
+        !svg.contains("<linearGradient"),
+        "factor(cyl) must be discrete"
+    );
+    assert!(svg.contains(">4</text>") && svg.contains(">6</text>") && svg.contains(">8</text>"));
+}
+
+#[test]
+fn gallery_example_2_points_and_lm_smooth() {
+    let (svg, notes) = render_with_notes(
+        r#"
+mtcars = gg.table([
+    ("wt", Column.Num([2.32, 2.62, 2.88, 3.22, 3.44, 3.84]?)),
+    ("mpg", Column.Num([22.8, 21.0, 21.0, 21.4, 18.7, 15.2]?)),
+]?)?
+p = gg.ggplot(mtcars, gg.aes("wt", "mpg"), [
+    gg.geom_point(),
+    gg.geom_smooth(method=gg.Smooth.Lm),
+]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n == "`geom_smooth()` using method = 'lm'"),
+        "expected lm smooth note, got: {notes:?}"
+    );
+    let smooth = geom_section(&svg, "smooth");
+    assert_eq!(
+        smooth.matches("<polygon ").count(),
+        1,
+        "expected 95% SE ribbon"
+    );
+    assert_eq!(
+        smooth.matches("<polyline ").count(),
+        1,
+        "expected fitted line"
+    );
+}
+
+#[test]
+fn gallery_example_3_histogram_binwidth_and_density() {
+    let (svg_counts, notes_counts) = render_with_notes(
+        r#"
+diamonds = gg.table([
+    ("price", Column.Num([350.0, 420.0, 610.0, 780.0, 820.0, 1150.0, 1490.0, 1620.0]?)),
+]?)?
+p = gg.ggplot(diamonds, gg.aes("price"), [
+    gg.geom_histogram(binwidth=500),
+]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_counts);
+    assert!(
+        notes_counts.is_empty(),
+        "explicit binwidth should emit no 30-bin note, got: {notes_counts:?}"
+    );
+    assert!(svg_counts.contains(">count</text>"));
+    let hist_counts = geom_section(&svg_counts, "histogram");
+    assert!(hist_counts.matches("<rect ").count() >= 3);
+
+    let (svg_default, notes_default) = render_with_notes(
+        r#"
+diamonds = gg.table([
+    ("price", Column.Num([350.0, 420.0, 610.0, 780.0, 820.0, 1150.0, 1490.0, 1620.0]?)),
+]?)?
+p = gg.ggplot(diamonds, gg.aes("price"), [
+    gg.geom_histogram(),
+]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_default);
+    assert!(
+        notes_default
+            .iter()
+            .any(|n| n.contains("30 equal-width bins")),
+        "default histogram should note 30 bins, got: {notes_default:?}"
+    );
+
+    let svg_density = render(
+        r#"
+diamonds = gg.table([
+    ("price", Column.Num([250.0, 400.0, 600.0, 750.0, 800.0, 1100.0, 1250.0, 1400.0]?)),
+]?)?
+p = gg.ggplot(diamonds, gg.aes("price", gg.after_stat("density")), [
+    gg.geom_histogram(binwidth=500, boundary=0),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_density);
+    assert!(svg_density.contains(">density</text>"));
+    let hist_d = geom_section(&svg_density, "histogram");
+    assert_eq!(hist_d.matches("<rect ").count(), 3);
+}
+
+#[test]
+fn gallery_example_4_bars_fill_and_position_dodge() {
+    let svg = render(
+        r#"
+diamonds = gg.table([
+    ("cut", Column.Text(["Ideal", "Ideal", "Ideal", "Premium", "Premium", "Good", "Good"]?)),
+    ("clarity", Column.Text(["SI1", "SI1", "VS1", "SI1", "VS1", "SI1", "VS1"]?)),
+]?)?
+p = gg.ggplot(diamonds, gg.aes("cut", fill="clarity"), [
+    gg.geom_bar(position=gg.position_dodge(width=0.8)),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg);
+    assert!(svg.contains(">count</text>"));
+    assert!(svg.contains(">clarity</text>"));
+    let bars = geom_section(&svg, "bar");
+    let rects: Vec<(f64, f64)> = bars
+        .split("<rect ")
+        .skip(1)
+        .map(|r| (parse_attr(r, "x"), parse_attr(r, "width")))
+        .collect();
+    assert_eq!(rects.len(), 6);
+    // Dodged bars must not overlap horizontally.
+    let mut sorted = rects.clone();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in sorted.windows(2) {
+        assert!(
+            pair[0].0 + pair[0].1 <= pair[1].0 + 0.05,
+            "dodged bars overlap: {:?} vs {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
+#[test]
+fn gallery_example_5_facets_wrap_and_grid_via_immutable_plus() {
+    let out = support::run_file_stdout(&program(
+        r#"
+mpg = gg.table([
+    ("displ", Column.Num([1.8, 2.0, 2.5, 3.0, 3.5, 4.0, 2.2, 2.8, 3.2, 4.5, 5.0, 5.5]?)),
+    ("hwy", Column.Num([29.0, 31.0, 26.0, 24.0, 22.0, 19.0, 28.0, 25.0, 23.0, 18.0, 16.0, 15.0]?)),
+    ("class", Column.Text(["compact", "compact", "midsize", "midsize", "suv", "suv", "subcompact", "subcompact", "pickup", "pickup", "minivan", "minivan"]?)),
+    ("drv", Column.Text(["f", "f", "f", "4", "4", "4", "f", "f", "4", "4", "f", "4"]?)),
+    ("cyl", Column.Int([4, 4, 6, 6, 8, 8, 4, 6, 6, 8, 6, 8]?)),
+]?)?
+base = gg.ggplot(mpg, gg.aes("displ", "hwy"), [gg.geom_point()]?)?
+wrapped = base.plus([gg.facet_wrap("class", ncol=3)]?)?
+grid = base.plus([gg.facet_grid(rows="drv", cols="cyl")]?)?
+
+mut out_w = std.io.cursor(std.bytes.empty()?)
+drop(wrapped.write_svg(&mut out_w, width=10.0, height=6.0)?)
+print(out_w.data.to_text()?)?
+print("__SPLIT__")?
+mut out_g = std.io.cursor(std.bytes.empty()?)
+drop(grid.write_svg(&mut out_g, width=10.0, height=6.0)?)
+print(out_g.data.to_text()?)?
+print("__SPLIT__")?
+mut out_b = std.io.cursor(std.bytes.empty()?)
+drop(base.write_svg(&mut out_b, width=6.0, height=4.0)?)
+print(out_b.data.to_text()?)?
+"#,
+    ));
+    let parts: Vec<&str> = out.split("\n__SPLIT__\n").collect();
+    assert_eq!(parts.len(), 3);
+    let (wrapped_svg, grid_svg, base_svg) = (parts[0], parts[1], parts[2]);
+    assert_valid_svg(wrapped_svg);
+    assert_valid_svg(grid_svg);
+    assert_valid_svg(base_svg);
+
+    assert_eq!(wrapped_svg.matches("data-panel=").count(), 6);
+    // 6 panels with ncol=3 -> panels 0,1,2 on row 0 (same translate y), panels 3,4,5 on row 1.
+    let ys: Vec<f64> = wrapped_svg
+        .split("data-panel=\"")
+        .skip(1)
+        .map(|s| {
+            s.split("translate(")
+                .nth(1)
+                .unwrap()
+                .split(',')
+                .nth(1)
+                .unwrap()
+                .split(')')
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(ys.len(), 6);
+    assert!((ys[0] - ys[1]).abs() < 0.01 && (ys[1] - ys[2]).abs() < 0.01);
+    assert!((ys[3] - ys[4]).abs() < 0.01 && (ys[4] - ys[5]).abs() < 0.01);
+    assert!(ys[3] > ys[0] + 10.0);
+
+    // Grid has 2 drv rows x 3 cyl cols = 6 panels.
+    assert_eq!(grid_svg.matches("data-panel=").count(), 6);
+    assert!(grid_svg.contains("drv = 4") && grid_svg.contains("cyl = 8"));
+
+    // Base plot remains unfaceted and usable after both .plus(...) calls.
+    assert_eq!(base_svg.matches("data-panel=").count(), 0);
+    assert_eq!(base_svg.matches("<circle ").count(), 12);
+}
+
+#[test]
+fn gallery_example_6_brewer_labs_minimal_bottom_legend() {
+    let svg = render(
+        r#"
+mtcars = gg.table([
+    ("wt", Column.Num([2.32, 2.62, 2.88, 3.22, 3.44, 3.84]?)),
+    ("mpg", Column.Num([22.8, 21.0, 21.0, 21.4, 18.7, 15.2]?)),
+    ("gear", Column.Int([4, 4, 4, 3, 3, 5]?)),
+]?)?
+p = gg.ggplot(mtcars, gg.aes("wt", "mpg", colour=gg.factor("gear")), [
+    gg.geom_point(size=3),
+    gg.scale_colour_brewer(palette=gg.Brewer.Set1),
+    gg.labs(title="Fuel economy by weight", x="Weight (1000 lb)", y="Miles per gallon", colour="Gears"),
+    gg.theme_minimal(base_size=12),
+    gg.theme(legend_position=gg.Legend.Bottom),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg);
+    let pts = geom_section(&svg, "point");
+    assert!(pts.contains("fill=\"#E41A1C\""), "Set1 colour 0");
+    assert!(pts.contains("fill=\"#377EB8\""), "Set1 colour 1");
+    assert!(pts.contains("fill=\"#4DAF4A\""), "Set1 colour 2");
+    assert!(svg.contains(">Fuel economy by weight</text>"));
+    assert!(svg.contains(">Weight (1000 lb)</text>"));
+    assert!(svg.contains(">Miles per gallon</text>"));
+    assert!(svg.contains(">Gears</text>"));
+    let (_, panel_top, _, panel_h) = parse_clip_rect(&svg, "panel");
+    let legend_tag = svg
+        .lines()
+        .find(|line| line.contains(">Gears</text>"))
+        .unwrap();
+    let legend_y = parse_attr(legend_tag, "y");
+    assert!(
+        legend_y > panel_top + panel_h,
+        "bottom legend y={legend_y} should sit below panel bottom={}",
+        panel_top + panel_h
+    );
+}
+
+#[test]
+fn gallery_example_7_complete_car_records_program() {
+    let temp = tempfile::tempdir().unwrap();
+    let svg_path = temp.path().join("cars.svg");
+    let source = format!(
+        r#"
+from std.plot import ggplot, aes, factor, geom_point, geom_smooth, labs
+from std.plot import rows, num, integer, text, Smooth, PlotError
+
+class Car:
+    model: str
+    wt: f64
+    mpg: f64
+    cyl: i64
+
+def main() -> Result[(), PlotError | AllocError | IoError]:
+    cars = [
+        Car("Mazda RX4", 2.620, 21.0, 6),
+        Car("Datsun 710", 2.320, 22.8, 4),
+        Car("Hornet Sportabout", 3.440, 18.7, 8),
+        Car("Valiant", 3.460, 18.1, 6),
+    ]?
+
+    table = rows(&cars, [
+        text("model", def(c: &Car) -> str: c.model)?,
+        num("wt", def(c: &Car) -> f64: c.wt)?,
+        num("mpg", def(c: &Car) -> f64: c.mpg)?,
+        integer("cyl", def(c: &Car) -> i64: c.cyl)?,
+    ]?)?
+
+    p = ggplot(table, aes("wt", "mpg", colour=factor("cyl")), [
+        geom_point(size=2),
+        geom_smooth(method=Smooth.Lm, colour="grey30"),
+        labs(x="Weight (1000 lb)", y="Miles per gallon", colour="Cylinders"),
+    ]?)?
+
+    notes = p.save("{}", width=6.0, height=4.0)?
+    for note in &notes:
+        print(note)?
+    Ok(())
+"#,
+        svg_path.display()
+    );
+    let stdout = support::run_file_stdout(&source);
+    assert!(
+        stdout.contains("`geom_smooth()` using method = 'lm'"),
+        "expected lm note in stdout: {stdout}"
+    );
+    let svg = std::fs::read_to_string(&svg_path).unwrap();
+    assert_valid_svg(&svg);
+    let pts = geom_section(&svg, "point");
+    assert_eq!(pts.matches("<circle ").count(), 4);
+    assert!(pts.contains("#F8766D") && pts.contains("#00BA38") && pts.contains("#619CFF"));
+    let smooth = geom_section(&svg, "smooth");
+    // Constant colour="grey30" overrides inherited colour grouping -> ONE line, ONE band.
+    assert_eq!(smooth.matches("<polyline ").count(), 1);
+    assert_eq!(smooth.matches("<polygon ").count(), 1);
+    assert!(
+        smooth.contains("stroke=\"#4d4d4d\""),
+        "grey30 must resolve to #4d4d4d in smooth line:\n{smooth}"
+    );
+}
+
+// ============================================================================
+// Milestone 1: Smoothing edge cases & OLS mathematical cross-check
+// ============================================================================
+
+#[test]
+fn smooth_se_false_and_grouped_fits() {
+    let svg_no_se = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)), ("y", Column.Num([2.0, 4.1, 5.9, 8.2]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_smooth(method=gg.Smooth.Lm, se=False)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_no_se);
+    let smooth_no_se = geom_section(&svg_no_se, "smooth");
+    assert_eq!(smooth_no_se.matches("<polyline ").count(), 1);
+    assert_eq!(smooth_no_se.matches("<polygon ").count(), 0);
+
+    let svg_grouped = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([1.0, 2.1, 2.9, 4.2, 8.0, 6.2, 4.1, 1.9]?)),
+    ("g", Column.Int([1, 1, 1, 1, 2, 2, 2, 2]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour=gg.factor("g")), [gg.geom_point(), gg.geom_smooth(method=gg.Smooth.Lm)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_grouped);
+    let smooth_g = geom_section(&svg_grouped, "smooth");
+    assert_eq!(smooth_g.matches("<polyline ").count(), 2);
+    assert_eq!(smooth_g.matches("<polygon ").count(), 2);
+    assert!(smooth_g.contains("stroke=\"#F8766D\""));
+    assert!(smooth_g.contains("stroke=\"#00BFC4\""));
+}
+
+#[test]
+fn smooth_degenerate_groups_and_eager_validation() {
+    let (svg_n2, notes_n2) = render_with_notes(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 4.0]?)), ("y", Column.Num([2.0, 8.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.geom_smooth(method=gg.Smooth.Lm)]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_n2);
+    let s2 = geom_section(&svg_n2, "smooth");
+    assert_eq!(s2.matches("<polyline ").count(), 1);
+    assert_eq!(s2.matches("<polygon ").count(), 0);
+    assert!(
+        notes_n2
+            .iter()
+            .any(|n| n.contains("at least 3 finite observations")),
+        "expected n=2 SE omission note, got: {notes_n2:?}"
+    );
+
+    let (svg_n1, notes_n1) = render_with_notes(
+        r#"
+data = gg.table([("x", Column.Num([1.0]?)), ("y", Column.Num([2.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.geom_smooth(method=gg.Smooth.Lm)]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_n1);
+    let s1 = geom_section(&svg_n1, "smooth");
+    assert_eq!(s1.matches("<polyline ").count(), 0);
+    assert_eq!(s1.matches("<polygon ").count(), 0);
+    assert!(
+        notes_n1
+            .iter()
+            .any(|n| n.contains("skipped a group with fewer than 2 distinct x values")),
+        "expected n=1 skip note, got: {notes_n1:?}"
+    );
+
+    let (svg_const, notes_const) = render_with_notes(
+        r#"
+data = gg.table([("x", Column.Num([2.0, 2.0, 2.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.geom_smooth(method=gg.Smooth.Lm)]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_const);
+    let sc = geom_section(&svg_const, "smooth");
+    assert_eq!(sc.matches("<polyline ").count(), 0);
+    assert_eq!(sc.matches("<polygon ").count(), 0);
+    assert!(
+        notes_const
+            .iter()
+            .any(|n| n.contains("skipped a group with fewer than 2 distinct x values")),
+        "expected constant-x skip note, got: {notes_const:?}"
+    );
+
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0]?)), ("y", Column.Num([2.0, 4.0, 6.0]?))]?)?
+for bad_level in [0.0, 1.0, -0.5, 1.2]?:
+    match gg.ggplot(data.share(), gg.aes("x", "y"), [gg.geom_smooth(level=bad_level)]?):
+        case Err(PlotError.InvalidSetting(_)):
+            print("ok_level")?
+        case _:
+            print("bad_level")?
+for bad_n in [0, 1, 1001]?:
+    match gg.ggplot(data.share(), gg.aes("x", "y"), [gg.geom_smooth(n=bad_n)]?):
+        case Err(PlotError.InvalidSetting(_)):
+            print("ok_n")?
+        case _:
+            print("bad_n")?
+"#,
+    ));
+    assert_eq!(
+        out.trim(),
+        "ok_level\nok_level\nok_level\nok_level\nok_n\nok_n\nok_n"
+    );
+}
+
+#[test]
+fn smooth_lm_coordinates_and_se_band_match_ols_math() {
+    // Exact OLS setup: x = 1..5, y = (2 + 3*x) + [0.5, -0.5, 0, -0.5, 0.5]
+    // => slope = 3.0, intercept = 2.0, RSS = 1.0, df = 3, s = sqrt(1/3), t_0.975,3 = 3.182446305.
+    let svg = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0]?)),
+    ("y", Column.Num([5.5, 7.5, 11.0, 13.5, 17.5]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_smooth(method=gg.Smooth.Lm, n=9, level=0.95),
+    gg.coord_cartesian(xlim=(1.0, 5.0), ylim=(0.0, 20.0), expand=False),
+]?)?
+"#,
+        8.0,
+        6.0,
+    );
+    assert_valid_svg(&svg);
+    let (left, top, pw, ph) = parse_clip_rect(&svg, "panel");
+    let to_data = |(px, py): (f64, f64)| -> (f64, f64) {
+        let x = 1.0 + (px - left) / pw * 4.0;
+        let y = 0.0 + (top + ph - py) / ph * 20.0;
+        (x, y)
+    };
+
+    let smooth = geom_section(&svg, "smooth");
+    let poly_tag = smooth
+        .split("<polygon ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    let line_tag = smooth
+        .split("<polyline ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    let fit_pts: Vec<(f64, f64)> = parse_points_attr(line_tag)
+        .into_iter()
+        .map(to_data)
+        .collect();
+    let band_pts: Vec<(f64, f64)> = parse_points_attr(poly_tag)
+        .into_iter()
+        .map(to_data)
+        .collect();
+
+    assert_eq!(fit_pts.len(), 9);
+    assert_eq!(band_pts.len(), 18);
+    let t_crit = 3.182_446_305_f64;
+    let s = (1.0_f64 / 3.0).sqrt();
+
+    for (j, &(x, y)) in fit_pts.iter().enumerate() {
+        let expected_x = 1.0 + 0.5 * (j as f64);
+        let expected_y = 2.0 + 3.0 * expected_x;
+        assert!(
+            (x - expected_x).abs() < 0.02,
+            "grid x[{j}]={x} != {expected_x}"
+        );
+        assert!(
+            (y - expected_y).abs() < 0.05,
+            "fit y[{j}]={y} != {expected_y}"
+        );
+        let (ux, uy) = band_pts[j];
+        let (lx, ly) = band_pts[17 - j];
+        assert!((ux - expected_x).abs() < 0.02 && (lx - expected_x).abs() < 0.02);
+        let upper_half = uy - y;
+        let lower_half = y - ly;
+        assert!(
+            (upper_half - lower_half).abs() < 0.05,
+            "SE band asymmetric at x={expected_x}: upper={upper_half}, lower={lower_half}"
+        );
+        let leverage = 0.2 + (expected_x - 3.0).powi(2) / 10.0;
+        let expected_margin = t_crit * s * leverage.sqrt();
+        assert!(
+            (upper_half - expected_margin).abs() < 0.05,
+            "SE margin at x={expected_x}: got {upper_half}, expected {expected_margin}"
+        );
+    }
+}
+
+// ============================================================================
+// Milestone 1: Reference & annotation geoms
+// ============================================================================
+
+#[test]
+fn reference_lines_hline_vline_and_abline() {
+    // Scalar, list, mapped, dashed linetype, and log10 out-of-domain omission for hline.
+    let (svg_h, notes_h) = render_with_notes(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 10.0]?)), ("y", Column.Num([1.0, 100.0]?))]?)?
+refs = gg.table([("ref", Column.Num([5.0, 25.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_hline(yintercept=10, linetype=gg.Linetype.Dashed, colour="red"),
+    gg.geom_hline(yintercept=[-1.0, 0.0, 50.0]?, colour="blue"),
+    gg.geom_hline(data=refs, mapping=gg.aes(y="ref"), colour="green"),
+    gg.scale_y_log10(),
+]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_h);
+    assert!(
+        notes_h
+            .iter()
+            .any(|n| n == "Removed 2 hline intercepts outside transform domain or missing."),
+        "expected log10 hline omission note, got: {notes_h:?}"
+    );
+    let hlines: Vec<&str> = svg_h
+        .split("data-geom=\"hline\"")
+        .skip(1)
+        .map(|s| s.split("</g>").next().unwrap())
+        .collect();
+    assert_eq!(hlines.len(), 3);
+    assert_eq!(hlines[0].matches("<line ").count(), 1);
+    assert!(hlines[0].contains("stroke-dasharray="));
+    assert_eq!(
+        hlines[1].matches("<line ").count(),
+        1,
+        "only positive y=50 survives log10"
+    );
+    assert_eq!(
+        hlines[2].matches("<line ").count(),
+        2,
+        "mapped refs draw 2 lines"
+    );
+
+    // hline + vline under coord_flip swap horizontal/vertical orientation.
+    let svg_flip = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 10.0]?)), ("y", Column.Num([0.0, 20.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_hline(yintercept=10),
+    gg.geom_vline(xintercept=[2.0, 6.0]?),
+    gg.coord_flip(),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_flip);
+    let hline_flip = geom_section(&svg_flip, "hline");
+    let hl_tag = hline_flip
+        .split("<line ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    assert!(
+        (parse_attr(hl_tag, "x1") - parse_attr(hl_tag, "x2")).abs() < 0.01,
+        "flipped hline must be vertical: {hl_tag}"
+    );
+    let vline_flip = geom_section(&svg_flip, "vline");
+    assert_eq!(vline_flip.matches("<line ").count(), 2);
+    let vl_tag = vline_flip
+        .split("<line ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    assert!(
+        (parse_attr(vl_tag, "y1") - parse_attr(vl_tag, "y2")).abs() < 0.01,
+        "flipped vline must be horizontal: {vl_tag}"
+    );
+
+    // abline(slope=2, intercept=1) normal and flipped.
+    let svg_ab = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 4.0]?)), ("y", Column.Num([0.0, 10.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_abline(slope=2, intercept=1, colour="tomato"),
+    gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(0.0, 10.0), expand=False),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_ab);
+    let (left, top, pw, ph) = parse_clip_rect(&svg_ab, "panel");
+    let ab_tag = geom_section(&svg_ab, "abline")
+        .split("<line ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    let y1_data = (top + ph - parse_attr(ab_tag, "y1")) / ph * 10.0;
+    let y2_data = (top + ph - parse_attr(ab_tag, "y2")) / ph * 10.0;
+    assert!((parse_attr(ab_tag, "x1") - left).abs() < 0.05);
+    assert!((parse_attr(ab_tag, "x2") - (left + pw)).abs() < 0.05);
+    assert!(
+        (y1_data - 1.0).abs() < 0.05,
+        "expected y(0)=1, got {y1_data}"
+    );
+    assert!(
+        (y2_data - 9.0).abs() < 0.05,
+        "expected y(4)=9, got {y2_data}"
+    );
+
+    let svg_ab_flip = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 4.0]?)), ("y", Column.Num([0.0, 10.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_abline(slope=2, intercept=1),
+    gg.coord_flip(xlim=(0.0, 4.0), ylim=(0.0, 10.0), expand=False),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_ab_flip);
+    let (fl, ft, fpw, fph) = parse_clip_rect(&svg_ab_flip, "panel");
+    let abf_tag = geom_section(&svg_ab_flip, "abline")
+        .split("<line ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    // On flipped axes: horizontal is y (0..10), vertical is x (0..4).
+    let fy1 = (parse_attr(abf_tag, "x1") - fl) / fpw * 10.0;
+    let fy2 = (parse_attr(abf_tag, "x2") - fl) / fpw * 10.0;
+    let fx1 = (ft + fph - parse_attr(abf_tag, "y1")) / fph * 4.0;
+    let fx2 = (ft + fph - parse_attr(abf_tag, "y2")) / fph * 4.0;
+    assert!((fx1 - 0.0).abs() < 0.05 && (fy1 - 1.0).abs() < 0.05);
+    assert!((fx2 - 4.0).abs() < 0.05 && (fy2 - 9.0).abs() < 0.05);
+}
+
+#[test]
+fn geom_segment_trains_endpoints_flips_and_drops_missing() {
+    let (svg, notes) = render_with_notes(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0]?)),
+    ("y", Column.Num([2.0, 3.0]?)),
+    ("xend", Column.MaybeNum([Some(10.0), Nothing]?)),
+    ("yend", Column.MaybeNum([Some(20.0), Some(5.0)]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", xend="xend", yend="yend"), [gg.geom_segment()]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg);
+    assert!(svg.contains(">10</text>") && svg.contains(">20</text>"));
+    let segs = geom_section(&svg, "segment");
+    assert_eq!(segs.matches("<line ").count(), 1);
+    assert!(
+        notes.iter().any(|n| n.contains("Removed 1 rows")),
+        "expected missing endpoint note, got: {notes:?}"
+    );
+    let line = segs
+        .split("<line ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    assert!(parse_attr(line, "x2") > parse_attr(line, "x1"));
+    assert!(parse_attr(line, "y2") < parse_attr(line, "y1"));
+
+    let svg_flip = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0]?)),
+    ("y", Column.Num([2.0]?)),
+    ("xend", Column.Num([10.0]?)),
+    ("yend", Column.Num([2.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", xend="xend", yend="yend"), [gg.geom_segment(), gg.coord_flip()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_flip);
+    let fline = geom_section(&svg_flip, "segment")
+        .split("<line ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    // Constant y=2..2 becomes vertical segment (x1 == x2) under coord_flip.
+    assert!(
+        (parse_attr(fline, "x1") - parse_attr(fline, "x2")).abs() < 0.01,
+        "flipped horizontal segment should be vertical: {fline}"
+    );
+}
+
+#[test]
+fn geom_text_labels_alignment_nudge_angle_face_size_and_flip() {
+    let svg = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 3.0]?)),
+    ("y", Column.Num([2.0, 6.0]?)),
+    ("lbl", Column.Text(["Alpha", "Beta"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_text(mapping=gg.aes(label="lbl"), hjust=0.0, vjust=0.0, nudge_x=0.5, nudge_y=1.0, angle=45, face=gg.Face.Bold, size=6),
+    gg.geom_text(label="Const", hjust=1.0, vjust=1.0, size=3),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg);
+    let sections: Vec<&str> = svg
+        .split("data-geom=\"text\"")
+        .skip(1)
+        .map(|s| s.split("</g>").next().unwrap())
+        .collect();
+    assert_eq!(sections.len(), 2);
+    assert!(sections[0].contains(">Alpha</text>") && sections[0].contains(">Beta</text>"));
+    assert!(sections[0].contains("text-anchor=\"start\""));
+    assert!(sections[0].contains("rotate(-45.00)"));
+    assert!(sections[0].contains("font-weight=\"bold\""));
+    let first_tag = sections[0]
+        .split("<text ")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    let second_tag = sections[1]
+        .split("<text ")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    assert!(parse_attr(first_tag, "font-size") > parse_attr(second_tag, "font-size"));
+    assert!(sections[1].contains(">Const</text>"));
+    assert!(sections[1].contains("text-anchor=\"end\""));
+
+    // Verify nudge shifts coordinates and coord_flip swaps them.
+    let svg_base = render(
+        r#"
+data = gg.table([("x", Column.Num([2.0, 8.0]?)), ("y", Column.Num([2.0, 8.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_text(label="P"), gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 10.0), expand=False)]?)?
+"#,
+    );
+    let svg_nudged = render(
+        r#"
+data = gg.table([("x", Column.Num([2.0, 8.0]?)), ("y", Column.Num([2.0, 8.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_text(label="P", nudge_x=1.0, nudge_y=1.0), gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 10.0), expand=False)]?)?
+"#,
+    );
+    let svg_vjust = render(
+        r#"
+data = gg.table([("x", Column.Num([2.0, 8.0]?)), ("y", Column.Num([2.0, 8.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_text(label="P", vjust=1.0), gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 10.0), expand=False)]?)?
+"#,
+    );
+    let t_base = geom_section(&svg_base, "text")
+        .split("<text ")
+        .nth(1)
+        .unwrap();
+    let t_nudged = geom_section(&svg_nudged, "text")
+        .split("<text ")
+        .nth(1)
+        .unwrap();
+    let t_vjust = geom_section(&svg_vjust, "text")
+        .split("<text ")
+        .nth(1)
+        .unwrap();
+    assert!(parse_attr(t_nudged, "x") > parse_attr(t_base, "x") + 5.0);
+    assert!(parse_attr(t_nudged, "y") < parse_attr(t_base, "y") - 5.0);
+    assert!(parse_attr(t_vjust, "y") > parse_attr(t_base, "y") + 1.0);
+
+    let svg_flip = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 9.0]?)), ("y", Column.Num([8.0, 2.0]?)), ("lbl", Column.Text(["Hi", "Lo"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", label="lbl"), [gg.geom_text(), gg.coord_flip()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_flip);
+    let tf = geom_section(&svg_flip, "text");
+    let hi_x = parse_attr(tf.split("<text ").nth(1).unwrap(), "x");
+    let lo_x = parse_attr(tf.split("<text ").nth(2).unwrap(), "x");
+    // Under coord_flip, horizontal position comes from y: Hi (y=8) is to the right of Lo (y=2).
+    assert!(hi_x > lo_x + 20.0);
+}
+
+// ============================================================================
+// Milestone 1: Histogram alignment, after_stat, & factor(..., levels=)
+// ============================================================================
+
+#[test]
+fn histogram_alignment_after_stat_and_validation() {
+    let svg_bound = render(
+        r#"
+data = gg.table([("x", Column.Num([0.5, 1.5, 2.5]?))]?)?
+p = gg.ggplot(data, gg.aes("x"), [
+    gg.geom_histogram(binwidth=2.0, boundary=0.0),
+    gg.coord_cartesian(xlim=(-2.0, 6.0), expand=False),
+]?)?
+"#,
+    );
+    let svg_center = render(
+        r#"
+data = gg.table([("x", Column.Num([0.5, 1.5, 2.5]?))]?)?
+p = gg.ggplot(data, gg.aes("x"), [
+    gg.geom_histogram(binwidth=2.0, center=0.0),
+    gg.coord_cartesian(xlim=(-2.0, 6.0), expand=False),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_bound);
+    assert_valid_svg(&svg_center);
+    let b_rect = geom_section(&svg_bound, "histogram")
+        .split("<rect ")
+        .nth(1)
+        .unwrap();
+    let c_rect = geom_section(&svg_center, "histogram")
+        .split("<rect ")
+        .nth(1)
+        .unwrap();
+    // boundary=0 starts bin at x=0; center=0 starts bin at x=-1 -> center bin starts further left.
+    assert!(
+        parse_attr(c_rect, "x") < parse_attr(b_rect, "x") - 10.0,
+        "center=0 bin should start left of boundary=0 bin"
+    );
+
+    // after_stat: density, ncount, ndensity on histogram; prop on geom_bar.
+    for stat_name in ["density", "ncount", "ndensity"] {
+        let svg_s = render(&format!(
+            r#"
+data = gg.table([("x", Column.Num([0.5, 0.8, 1.2, 2.5]?))]?)?
+p = gg.ggplot(data, gg.aes("x", gg.after_stat("{stat_name}")), [
+    gg.geom_histogram(binwidth=2.0, boundary=0.0),
+]?)?
+"#
+        ));
+        assert_valid_svg(&svg_s);
+        assert!(svg_s.contains(&format!(">{stat_name}</text>")));
+        if stat_name == "ncount" || stat_name == "ndensity" {
+            assert!(
+                svg_s.contains(">1</text>"),
+                "{stat_name} should normalize max to 1"
+            );
+        }
+    }
+
+    let svg_prop = render(
+        r#"
+data = gg.table([("cat", Column.Text(["A", "A", "A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("cat", gg.after_stat("prop")), [gg.geom_bar()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_prop);
+    assert!(svg_prop.contains(">prop</text>"));
+    let prop_bars: Vec<f64> = geom_section(&svg_prop, "bar")
+        .split("<rect ")
+        .skip(1)
+        .map(|r| parse_attr(r, "height"))
+        .collect();
+    assert_eq!(prop_bars.len(), 2);
+    // Count ratio is 3:1 (0.75 vs 0.25).
+    assert!((prop_bars[0] / prop_bars[1] - 3.0).abs() < 0.05);
+
+    // Eager error checks: boundary+center conflict, >10000 bins, invalid after_stat.
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 20000.0]?))]?)?
+match gg.ggplot(data.share(), gg.aes("x"), [gg.geom_histogram(binwidth=1.0, boundary=0.0, center=0.5)]?):
+    case Err(PlotError.Conflict(_)):
+        print("conflict_ok")?
+    case _:
+        print("conflict_fail")?
+p_over = gg.ggplot(data.share(), gg.aes("x"), [gg.geom_histogram(binwidth=1.0)]?)?
+mut buf = std.io.cursor(std.bytes.empty()?)
+match p_over.write_svg(&mut buf):
+    case Err(PlotError.InvalidSetting(msg)):
+        print("10000" in msg)?
+    case _:
+        print(False)?
+match gg.ggplot(data.share(), gg.aes("x", gg.after_stat("bogus")), [gg.geom_histogram()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bogus_ok")?
+    case _:
+        print("bogus_fail")?
+"#,
+    ));
+    assert_eq!(out.trim(), "conflict_ok\nTrue\nbogus_ok");
+}
+
+#[test]
+fn factor_custom_levels_ordering_dropping_and_duplicate_rejection() {
+    let (svg, notes) = render_with_notes(
+        r#"
+data = gg.table([
+    ("lvl", Column.Text(["low", "high", "other", "mid"]?)),
+    ("y", Column.Num([1.0, 3.0, 9.0, 2.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes(gg.factor("lvl", levels=Some(["high", "mid", "low"]?)), "y"), [
+    gg.geom_point(),
+]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg);
+    // "other" is unlisted -> dropped -> 3 points + note.
+    let pts = geom_section(&svg, "point");
+    assert_eq!(pts.matches("<circle ").count(), 3);
+    assert!(notes.iter().any(|n| n.contains("Removed 1 rows")));
+    // Tick labels appear left-to-right in custom order: high, mid, low.
+    let tick_x = |lbl: &str| -> f64 {
+        let line = svg
+            .lines()
+            .find(|l| l.contains(&format!(">{lbl}</text>")))
+            .unwrap_or_else(|| panic!("missing tick {lbl}"));
+        parse_attr(line, "x")
+    };
+    assert!(tick_x("high") < tick_x("mid") && tick_x("mid") < tick_x("low"));
+
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("lvl", Column.Text(["a", "b"]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+match gg.ggplot(data, gg.aes(gg.factor("lvl", levels=Some(["a", "a"]?)), "y"), [gg.geom_point()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("dup_ok")?
+    case _:
+        print("dup_fail")?
+"#,
+    ));
+    assert_eq!(out.trim(), "dup_ok");
+}
+
+// ============================================================================
+// Milestone 1: Coordinates & limit helpers
+// ============================================================================
+
+#[test]
+fn coord_fixed_preserves_physical_aspect_ratio() {
+    for ratio in [1.0_f64, 2.0_f64] {
+        let svg = render_size(
+            &format!(
+                r#"
+data = gg.table([("x", Column.Num([0.0, 10.0]?)), ("y", Column.Num([0.0, 5.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.coord_fixed(ratio={ratio:.1}, xlim=(0.0, 10.0), ylim=(0.0, 5.0), expand=False),
+]?)?
+"#
+            ),
+            8.0,
+            6.0,
+        );
+        assert_valid_svg(&svg);
+        let (_, _, pw, ph) = parse_clip_rect(&svg, "panel");
+        let actual_ratio = (ph / 5.0) / (pw / 10.0);
+        assert!(
+            (actual_ratio - ratio).abs() < 0.02,
+            "coord_fixed(ratio={ratio}) gave physical aspect {actual_ratio} (pw={pw}, ph={ph})"
+        );
+    }
+
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 1.0]?)), ("y", Column.Num([0.0, 1.0]?))]?)?
+for bad in [0.0, -1.0]?:
+    match gg.ggplot(data.share(), gg.aes("x", "y"), [gg.geom_point(), gg.coord_fixed(ratio=bad)]?):
+        case Err(PlotError.InvalidSetting(_)):
+            print("ok")?
+        case _:
+            print("fail")?
+"#,
+    ));
+    assert_eq!(out.trim(), "ok\nok");
+}
+
+#[test]
+fn coord_cartesian_expand_false_and_limit_helpers() {
+    let svg_no_exp = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 10.0]?)), ("y", Column.Num([0.0, 10.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.coord_cartesian(expand=False)]?)?
+"#,
+    );
+    let svg_exp = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 10.0]?)), ("y", Column.Num([0.0, 10.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_no_exp);
+    let (left0, _, pw0, _) = parse_clip_rect(&svg_no_exp, "panel");
+    let cxs0: Vec<f64> = geom_section(&svg_no_exp, "point")
+        .split("<circle ")
+        .skip(1)
+        .map(|c| parse_attr(c, "cx"))
+        .collect();
+    assert!((cxs0[0] - left0).abs() < 0.05);
+    assert!((cxs0[1] - (left0 + pw0)).abs() < 0.05);
+
+    let (left1, _, pw1, _) = parse_clip_rect(&svg_exp, "panel");
+    let cxs1: Vec<f64> = geom_section(&svg_exp, "point")
+        .split("<circle ")
+        .skip(1)
+        .map(|c| parse_attr(c, "cx"))
+        .collect();
+    assert!(cxs1[0] > left1 + 5.0 && cxs1[1] < left1 + pw1 - 5.0);
+
+    // xlim / ylim filter out-of-range observations.
+    let (svg_lim, notes_lim) = render_with_notes(
+        r#"
+data = gg.table([("x", Column.Num([-5.0, 2.0, 8.0, 15.0]?)), ("y", Column.Num([1.0, 5.0, 15.0, 25.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.xlim(0, 10), gg.ylim(0, 20)]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_lim);
+    assert_eq!(
+        geom_section(&svg_lim, "point").matches("<circle ").count(),
+        2
+    );
+    assert!(notes_lim.iter().any(|n| n.contains("Removed 2 rows")));
+
+    // lims(x=(0.0, 10.0), y=list[str])
+    let svg_lims = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([2.0, 5.0, 8.0]?)),
+    ("y", Column.Text(["a", "b", "c"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.lims(x=(0.0, 10.0), y=["b", "a"]?)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_lims);
+    assert_eq!(
+        geom_section(&svg_lims, "point").matches("<circle ").count(),
+        2
+    );
+    assert!(svg_lims.contains(">b</text>") && svg_lims.contains(">a</text>"));
+    assert!(!svg_lims.contains(">c</text>"));
+}
+
+// ============================================================================
+// Milestone 1: Colour scales, R colour names, & non-colour aesthetic scales
+// ============================================================================
+
+#[test]
+fn colour_scales_hue_gradient2_viridis_grey_brewer_and_r_names() {
+    // scale_colour_hue custom range & direction
+    let svg_hue = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?)), ("g", Column.Text(["A", "B", "C"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [gg.geom_point(), gg.scale_colour_hue(h=(60.0, 300.0), direction=-1)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_hue);
+    assert!(!geom_section(&svg_hue, "point").contains("#F8766D"));
+
+    // scale_colour_gradient2(midpoint=0)
+    let svg_g2 = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?)), ("v", Column.Num([-10.0, 0.0, 10.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v"), [gg.geom_point(), gg.scale_colour_gradient2(midpoint=0)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_g2);
+    let g2_pts = geom_section(&svg_g2, "point");
+    assert!(g2_pts.contains("fill=\"#832424\""), "low endpoint");
+    assert!(
+        g2_pts.contains("fill=\"#ffffff\""),
+        "midpoint=0 maps to white"
+    );
+    assert!(g2_pts.contains("fill=\"#3a3a98\""), "high endpoint");
+
+    // scale_colour_viridis_d & _c for Viridis, Plasma, Cividis
+    for (variant, lo_hex, hi_hex) in [
+        ("Viridis", "#440154", "#FDE725"),
+        ("Plasma", "#0D0887", "#F0F921"),
+        ("Cividis", "#00204D", "#FFEA46"),
+    ] {
+        let svg_vd = render(&format!(
+            r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("g", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [gg.geom_point(), gg.scale_colour_viridis_d(option=gg.Viridis.{variant})]?)?
+"#
+        ));
+        assert_valid_svg(&svg_vd);
+        let pvd = geom_section(&svg_vd, "point");
+        assert!(
+            pvd.contains(lo_hex) && pvd.contains(hi_hex),
+            "viridis_d {variant}"
+        );
+
+        let svg_vc = render(&format!(
+            r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("v", Column.Num([0.0, 1.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v"), [gg.geom_point(), gg.scale_colour_viridis_c(option=gg.Viridis.{variant})]?)?
+"#
+        ));
+        assert_valid_svg(&svg_vc);
+        let pvc = geom_section(&svg_vc, "point");
+        assert!(
+            pvc.contains(lo_hex) && pvc.contains(hi_hex),
+            "viridis_c {variant}"
+        );
+    }
+
+    // scale_colour_grey == scale_colour_gray
+    let svg_grey = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("g", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [gg.geom_point(), gg.scale_colour_grey()]?)?
+"#,
+    );
+    let svg_gray = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("g", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [gg.geom_point(), gg.scale_colour_gray()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_grey);
+    assert_eq!(svg_grey, svg_gray);
+    assert!(geom_section(&svg_grey, "point").contains("#333333"));
+    assert!(geom_section(&svg_grey, "point").contains("#CCCCCC"));
+
+    // scale_colour_brewer: qualitative Set1, sequential Blues, diverging RdBu
+    for (palette, hex0, hex1) in [
+        ("Set1", "#E41A1C", "#377EB8"),
+        ("Blues", "#F7FBFF", "#08306B"),
+        ("RdBu", "#67001F", "#053061"),
+    ] {
+        let svg_b = render(&format!(
+            r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("g", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [gg.geom_point(), gg.scale_colour_brewer(palette=gg.Brewer.{palette})]?)?
+"#
+        ));
+        assert_valid_svg(&svg_b);
+        let pb = geom_section(&svg_b, "point");
+        assert!(pb.contains(hex0) && pb.contains(hex1), "Brewer.{palette}");
+    }
+
+    // R named colours render as #rrggbb
+    let svg_r = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(colour="grey30"),
+    gg.geom_line(colour="steelblue4"),
+    gg.geom_hline(yintercept=1.5, colour="tomato"),
+    gg.geom_vline(xintercept=1.5, colour="forestgreen"),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_r);
+    assert!(geom_section(&svg_r, "point").contains("fill=\"#4d4d4d\""));
+    assert!(geom_section(&svg_r, "line").contains("stroke=\"#36648b\""));
+    assert!(geom_section(&svg_r, "hline").contains("stroke=\"#ff6347\""));
+    assert!(geom_section(&svg_r, "vline").contains("stroke=\"#228b22\""));
+}
+
+#[test]
+fn non_colour_aesthetic_scales_size_alpha_shape_and_linetype() {
+    // scale_size + scale_alpha
+    let svg_sa = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0]?)),
+    ("sz", Column.Num([10.0, 50.0, 100.0]?)),
+    ("al", Column.Num([0.0, 0.5, 1.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", size="sz", alpha="al"), [
+    gg.geom_point(),
+    gg.scale_size(range=(2.0, 8.0)),
+    gg.scale_alpha(range=(0.2, 0.9)),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_sa);
+    let radii: Vec<f64> = geom_section(&svg_sa, "point")
+        .split("<circle ")
+        .skip(1)
+        .map(|c| parse_attr(c, "r"))
+        .collect();
+    assert_eq!(radii.len(), 3);
+    assert!(radii[0] < radii[1] && radii[1] < radii[2]);
+    assert!(geom_section(&svg_sa, "point").contains("opacity=\"0.20\""));
+    assert!(geom_section(&svg_sa, "point").contains("opacity=\"0.90\""));
+    assert!(svg_sa.contains(">sz</text>") && svg_sa.contains(">al</text>"));
+
+    // All 6 default shapes + solid=False + manual shape + merged colour+shape legend
+    let svg_6 = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]?)),
+    ("s", Column.Text(["a", "b", "c", "d", "e", "f"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", shape="s"), [gg.geom_point(), gg.scale_shape()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_6);
+    let p6 = geom_section(&svg_6, "point");
+    assert_eq!(p6.matches("<circle ").count(), 1, "Circle");
+    assert_eq!(p6.matches("<polygon ").count(), 2, "Triangle + Diamond");
+    assert_eq!(p6.matches("<rect ").count(), 1, "Square");
+    assert_eq!(p6.matches("<path ").count(), 2, "Plus + Cross");
+
+    let svg_hollow = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("g", Column.Text(["a", "b"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g", shape="g"), [gg.geom_point(), gg.scale_shape(solid=False)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_hollow);
+    assert!(geom_section(&svg_hollow, "point").contains("fill=\"none\" stroke="));
+    // Merged colour + shape legend has ONE legend title, not two.
+    assert_eq!(svg_hollow.matches(">g</text>").count(), 1);
+
+    let svg_manual_sh = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("g", Column.Text(["a", "b"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", shape="g"), [gg.geom_point(), gg.scale_shape_manual({"a": gg.Shape.Diamond, "b": gg.Shape.Cross}?)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_manual_sh);
+    let pms = geom_section(&svg_manual_sh, "point");
+    assert_eq!(pms.matches("<polygon ").count(), 1);
+    assert_eq!(pms.matches("<path ").count(), 1);
+
+    // scale_linetype + scale_linetype_manual
+    let svg_lt = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 1.0, 2.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("g", Column.Text(["a", "a", "b", "b"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", linetype="g"), [
+    gg.geom_line(),
+    gg.scale_linetype_manual({"a": gg.Linetype.Dashed, "b": gg.Linetype.Dotted}?),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_lt);
+    let lines = geom_section(&svg_lt, "line");
+    assert_eq!(lines.matches("stroke-dasharray=").count(), 2);
+    assert!(svg_lt.contains(">g</text>"));
+
+    let svg_lt_def = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 1.0, 2.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("g", Column.Text(["a", "a", "b", "b"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", linetype="g"), [gg.geom_line(), gg.scale_linetype()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_lt_def);
+    assert!(geom_section(&svg_lt_def, "line").contains("stroke-dasharray="));
+}
+
+#[test]
+fn label_formats_and_unknown_column_diagnostics() {
+    let svg_pct = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 0.5, 1.0]?)), ("y", Column.Num([1000.0, 2000.0, 3000.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.scale_x_continuous(breaks=Some([0.0, 0.5, 1.0]?), labels=gg.LabelFormat.Percent),
+    gg.scale_y_continuous(breaks=Some([1000.0, 2000.0, 3000.0]?), labels=gg.LabelFormat.Comma),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_pct);
+    assert!(svg_pct.contains(">50%</text>") && svg_pct.contains(">100%</text>"));
+    assert!(svg_pct.contains(">1,000</text>") && svg_pct.contains(">3,000</text>"));
+
+    let svg_fmt2 = render(
+        r#"
+data = gg.table([("x", Column.Num([100.0, 1000.0]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.scale_x_continuous(breaks=Some([100.0, 1000.0]?), labels=gg.LabelFormat.Dollar),
+    gg.scale_y_continuous(breaks=Some([1.0, 1.5, 2.0]?), labels=gg.LabelFormat.Number(0.01)),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_fmt2);
+    assert!(svg_fmt2.contains(">$1,000</text>"));
+    assert!(svg_fmt2.contains(">1.50</text>"));
+
+    let svg_sci = render(
+        r#"
+data = gg.table([("x", Column.Num([1000.0, 50000.0]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.scale_x_continuous(breaks=Some([1000.0, 50000.0]?), labels=gg.LabelFormat.Scientific),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_sci);
+    assert!(svg_sci.contains("e+03</text>") || svg_sci.contains("e+04</text>"));
+
+    // Invalid Number(0.0) and UnknownColumn hints.
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("wt", Column.Num([1.0, 2.0]?)), ("mpg", Column.Num([20.0, 30.0]?)), ("cyl", Column.Int([4, 6]?))]?)?
+match gg.ggplot(data.share(), gg.aes("wt", "mpg"), [gg.geom_point(), gg.scale_x_continuous(labels=gg.LabelFormat.Number(0.0))]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("zero_acc_ok")?
+    case _:
+        print("zero_acc_fail")?
+match gg.ggplot(data.share(), gg.aes("wt", "mpg", colour="cly"), [gg.geom_point()]?):
+    case Err(PlotError.UnknownColumn(msg)):
+        print("did you mean \"cyl\"?" in msg)?
+    case _:
+        print(False)?
+match gg.ggplot(data.share(), gg.aes("wt", "mpg", colour="blue"), [gg.geom_point()]?):
+    case Err(PlotError.UnknownColumn(msg)):
+        print("pass colour=\"blue\" to a geom instead of aes()" in msg)?
+    case _:
+        print(False)?
+"#,
+    ));
+    assert_eq!(out.trim(), "zero_acc_ok\nTrue\nTrue");
+}
+
+// ============================================================================
+// Milestone 1: Themes, element tree, legends, & labels
+// ============================================================================
+
+#[test]
+fn all_eight_builtin_themes_and_ink_paper_overrides() {
+    let body_for = |theme_call: &str| {
+        format!(
+            r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0]?)), ("y", Column.Num([2.0, 4.0, 6.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), {theme_call}]?)?
+"#
+        )
+    };
+    let grey = render(&body_for("gg.theme_grey()"));
+    let gray = render(&body_for("gg.theme_gray()"));
+    let bw = render(&body_for("gg.theme_bw()"));
+    let minimal = render(&body_for("gg.theme_minimal()"));
+    let classic = render(&body_for("gg.theme_classic()"));
+    let light = render(&body_for("gg.theme_light()"));
+    let dark = render(&body_for("gg.theme_dark()"));
+    let void_t = render(&body_for("gg.theme_void()"));
+    let linedraw = render(&body_for("gg.theme_linedraw()"));
+    for svg in [
+        &grey, &gray, &bw, &minimal, &classic, &light, &dark, &void_t, &linedraw,
+    ] {
+        assert_valid_svg(svg);
+    }
+    assert_eq!(grey, gray);
+    assert!(grey.contains("fill=\"#EBEBEB\""));
+    assert!(bw.contains("stroke=\"#333333\""));
+    assert!(minimal.contains("stroke=\"#EBEBEB\""));
+    assert!(classic.contains("stroke=\"black\"") && !classic.contains("stroke=\"#EBEBEB\""));
+    assert!(light.contains("stroke=\"#B3B3B3\""));
+    assert!(dark.contains("fill=\"#7F7F7F\""));
+    assert!(!void_t.contains(">x</text>") && !void_t.contains(">y</text>"));
+    assert!(linedraw.contains("stroke=\"black\""));
+
+    let custom = render(&body_for("gg.theme_minimal(ink=\"navy\", paper=\"ivory\")"));
+    assert_valid_svg(&custom);
+    assert!(custom.contains("fill=\"navy\""));
+    assert!(custom.contains("fill=\"#fffff0\""));
+}
+
+#[test]
+fn theme_element_inheritance_blanking_unblanking_and_text_styling() {
+    let svg_blank = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.theme_minimal(),
+    gg.theme(panel_grid=gg.element_blank()),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_blank);
+    // Minimal has no axis lines or ticks, so blanking panel_grid removes all <line> elements.
+    assert_eq!(svg_blank.matches("<line ").count(), 0);
+
+    let svg_unblank = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 3.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.theme_minimal(),
+    gg.theme(
+        panel_grid=gg.element_blank(),
+        panel_grid_major_y=gg.element_line(colour="red"),
+    ),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_unblank);
+    let red_lines: Vec<&str> = svg_unblank
+        .lines()
+        .filter(|l| l.starts_with("<line "))
+        .collect();
+    assert!(
+        !red_lines.is_empty(),
+        "selective un-blanking should restore major y grid"
+    );
+    for line in &red_lines {
+        assert!(line.contains("stroke=\"red\""), "unexpected line: {line}");
+        assert!(
+            (parse_attr(line, "y1") - parse_attr(line, "y2")).abs() < 0.01,
+            "only horizontal major y gridlines should be restored: {line}"
+        );
+    }
+
+    let svg_text = render(
+        r#"
+data = gg.table([("x", Column.Text(["Alpha", "Beta", "Gamma"]?)), ("y", Column.Num([1.0, 2.0, 3.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.theme(axis_text_x=gg.element_text(face=gg.Face.Bold, angle=45)),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_text);
+    let alpha_tag = svg_text
+        .lines()
+        .find(|l| l.contains(">Alpha</text>"))
+        .unwrap();
+    assert!(alpha_tag.contains("font-weight=\"bold\""));
+    assert!(alpha_tag.contains("rotate(-45.00)"));
+}
+
+#[test]
+fn legend_positions_and_labels_helpers() {
+    let for_pos = |pos: &str| {
+        render(&format!(
+            r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("grp", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="grp"), [gg.geom_point(), gg.theme(legend_position=gg.Legend.{pos})]?)?
+"#
+        ))
+    };
+    let s_right = for_pos("Right");
+    let s_left = for_pos("Left");
+    let s_top = for_pos("Top");
+    let s_bottom = for_pos("Bottom");
+    let s_hidden = for_pos("Hidden");
+    for svg in [&s_right, &s_left, &s_top, &s_bottom, &s_hidden] {
+        assert_valid_svg(svg);
+    }
+    assert!(!s_hidden.contains(">grp</text>"));
+
+    let pos_of = |svg: &str| -> (f64, f64) {
+        let tag = svg.lines().find(|l| l.contains(">grp</text>")).unwrap();
+        (parse_attr(tag, "x"), parse_attr(tag, "y"))
+    };
+    let (rl, _, rpw, _) = parse_clip_rect(&s_right, "panel");
+    assert!(pos_of(&s_right).0 > rl + rpw);
+    let (ll, _, _, _) = parse_clip_rect(&s_left, "panel");
+    assert!(pos_of(&s_left).0 < ll);
+    let (_, tt, _, _) = parse_clip_rect(&s_top, "panel");
+    assert!(pos_of(&s_top).1 < tt);
+    let (_, bt, _, bph) = parse_clip_rect(&s_bottom, "panel");
+    assert!(pos_of(&s_bottom).1 > bt + bph);
+
+    // labs(title, subtitle, caption, tag, color), xlab, ylab, ggtitle
+    let svg_labs = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("g", Column.Text(["A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [
+    gg.geom_point(),
+    gg.labs(title="Initial", subtitle="Sub1", caption="Source: test", tag="Fig 1", color="Group"),
+    gg.xlab("X axis"),
+    gg.ylab("Y axis"),
+    gg.ggtitle("Main Title", subtitle="Sub Title"),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_labs);
+    assert!(svg_labs.contains(">Main Title</text>"));
+    assert!(svg_labs.contains(">Sub Title</text>"));
+    assert!(svg_labs.contains(">Source: test</text>"));
+    assert!(svg_labs.contains(">Fig 1</text>"));
+    assert!(svg_labs.contains(">Group</text>"));
+    assert!(svg_labs.contains(">X axis</text>"));
+    assert!(svg_labs.contains(">Y axis</text>"));
+
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([1.0]?)), ("y", Column.Num([1.0]?))]?)?
+match gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.labs(colour="A", color="B")]?):
+    case Err(PlotError.Conflict(_)):
+        print("labs_conflict_ok")?
+    case _:
+        print("labs_conflict_fail")?
+"#,
+    ));
+    assert_eq!(out.trim(), "labs_conflict_ok");
+}
+
+// ============================================================================
+// Milestone 1: Multi-var facets & free space
+// ============================================================================
+
+#[test]
+fn multivar_facet_wrap_and_facet_grid_free_space() {
+    // 3 observed combinations out of 4 possible (a, b) pairs -> 3 panels.
+    let svg_mw = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 1.0, 2.0, 1.0, 2.0]?)),
+    ("y", Column.Num([1.0, 2.0, 2.0, 3.0, 3.0, 4.0]?)),
+    ("a", Column.Text(["A", "A", "A", "A", "B", "B"]?)),
+    ("b", Column.Int([1, 1, 2, 2, 1, 1]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), gg.facet_wrap(["a", "b"]?)]?)?
+"#,
+        10.0,
+        5.0,
+    );
+    assert_valid_svg(&svg_mw);
+    assert_eq!(svg_mw.matches("data-panel=").count(), 3);
+    assert!(svg_mw.contains("a = A, b = 1"));
+    assert!(svg_mw.contains("a = A, b = 2"));
+    assert!(svg_mw.contains("a = B, b = 1"));
+    assert!(!svg_mw.contains("a = B, b = 2"));
+
+    // facet_grid with scales=FreeX, space=FreeX gives proportional column widths.
+    let svg_free = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([0.0, 3.0, 0.0, 9.0, 0.0, 3.0, 0.0, 9.0]?)),
+    ("y", Column.Num([1.0, 2.0, 1.0, 2.0, 3.0, 4.0, 3.0, 4.0]?)),
+    ("r", Column.Text(["R1", "R1", "R1", "R1", "R2", "R2", "R2", "R2"]?)),
+    ("c", Column.Text(["narrow", "narrow", "wide", "wide", "narrow", "narrow", "wide", "wide"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.facet_grid(rows="r", cols="c", scales=gg.Scales.FreeX, space=gg.Scales.FreeX),
+]?)?
+"#,
+        12.0,
+        6.0,
+    );
+    assert_valid_svg(&svg_free);
+    assert_eq!(svg_free.matches("data-panel=").count(), 4);
+    let (_, _, w_narrow, _) = parse_clip_rect(&svg_free, "panel-0");
+    let (_, _, w_wide, _) = parse_clip_rect(&svg_free, "panel-1");
+    assert!(
+        w_wide > w_narrow * 2.5,
+        "space=FreeX should make wide column proportionally wider: narrow={w_narrow}, wide={w_wide}"
+    );
+
+    // Compare against space=Fixed where column widths are equal.
+    let svg_fixed = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([0.0, 3.0, 0.0, 9.0, 0.0, 3.0, 0.0, 9.0]?)),
+    ("y", Column.Num([1.0, 2.0, 1.0, 2.0, 3.0, 4.0, 3.0, 4.0]?)),
+    ("r", Column.Text(["R1", "R1", "R1", "R1", "R2", "R2", "R2", "R2"]?)),
+    ("c", Column.Text(["narrow", "narrow", "wide", "wide", "narrow", "narrow", "wide", "wide"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.facet_grid(rows="r", cols="c", scales=gg.Scales.FreeX, space=gg.Scales.Fixed),
+]?)?
+"#,
+        12.0,
+        6.0,
+    );
+    assert_valid_svg(&svg_fixed);
+    let (_, _, fw0, _) = parse_clip_rect(&svg_fixed, "panel-0");
+    let (_, _, fw1, _) = parse_clip_rect(&svg_fixed, "panel-1");
+    assert!(
+        (fw0 - fw1).abs() < 0.05,
+        "space=Fixed should keep equal column widths: {fw0} vs {fw1}"
+    );
+}
+
+// ============================================================================
+// Milestone 1 audit regression tests (blockers 1-15)
+// ============================================================================
+
+#[test]
+fn xlim_ylim_preserve_scale_transforms_in_either_order() {
+    for order in [
+        "gg.scale_x_log10(), gg.xlim(1, 100)",
+        "gg.xlim(1, 100), gg.scale_x_log10()",
+    ] {
+        let svg = render(&format!(
+            r#"
+data = gg.table([("x", Column.Num([1.0, 10.0, 100.0]?)), ("y", Column.Num([1.0, 2.0, 3.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_point(), {order}]?)?
+"#
+        ));
+        assert_valid_svg(&svg);
+        let cxs: Vec<f64> = geom_section(&svg, "point")
+            .split("<circle ")
+            .skip(1)
+            .map(|c| parse_attr(c, "cx"))
+            .collect();
+        assert_eq!(cxs.len(), 3);
+        let d1 = cxs[1] - cxs[0];
+        let d2 = cxs[2] - cxs[1];
+        assert!(
+            (d1 - d2).abs() < 0.5,
+            "log10 spacing should survive xlim in order `{order}`: {cxs:?}"
+        );
+    }
+}
+
+#[test]
+fn colour_na_value_and_continuous_limits_censoring() {
+    let svg_paint = render(
+        r##"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("v", Column.MaybeNum([Some(0.0), Some(5.0), Some(20.0), Nothing]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v"), [
+    gg.geom_point(),
+    gg.scale_colour_gradient(low="#000000", high="#ffffff", limits=(0.0, 10.0), na_value="red"),
+]?)?
+"##,
+    );
+    assert_valid_svg(&svg_paint);
+    let pts = geom_section(&svg_paint, "point");
+    assert_eq!(pts.matches("<circle ").count(), 4);
+    assert_eq!(pts.matches("fill=\"red\"").count(), 2, "{pts}");
+
+    let svg_omit = render(
+        r##"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("v", Column.MaybeNum([Some(0.0), Some(5.0), Some(20.0), Nothing]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v"), [
+    gg.geom_point(),
+    gg.scale_colour_gradient(low="#000000", high="#ffffff", limits=(0.0, 10.0), na_value=""),
+]?)?
+"##,
+    );
+    assert_valid_svg(&svg_omit);
+    assert_eq!(
+        geom_section(&svg_omit, "point").matches("<circle ").count(),
+        2
+    );
+}
+
+#[test]
+fn ribbon_default_alpha_bar_mapped_alpha_and_reference_single_alpha() {
+    let svg_rib = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0]?)),
+    ("lo", Column.Num([0.0, 1.0, 0.5]?)),
+    ("hi", Column.Num([2.0, 3.0, 2.5]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", ymin="lo", ymax="hi"), [gg.geom_ribbon()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_rib);
+    let rib = geom_section(&svg_rib, "ribbon");
+    assert!(rib.contains("fill-opacity=\"0.30\""), "{rib}");
+
+    let svg_bar = render(
+        r#"
+data = gg.table([
+    ("x", Column.Text(["A", "B"]?)),
+    ("y", Column.Num([2.0, 4.0]?)),
+    ("a", Column.Num([0.2, 0.9]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", alpha="a"), [gg.geom_col()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_bar);
+    let col = geom_section(&svg_bar, "col");
+    assert!(col.contains("fill-opacity=\"0.10\""), "{col}");
+
+    let svg_ref = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_hline(yintercept=1.5, alpha=0.5),
+    gg.geom_vline(xintercept=1.5, alpha=0.5),
+    gg.geom_abline(slope=1.0, intercept=0.0, alpha=0.5),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_ref);
+    for name in ["hline", "vline", "abline"] {
+        let sec = geom_section(&svg_ref, name);
+        assert!(
+            !sec.contains("stroke-opacity="),
+            "{name} should not double-apply alpha: {sec}"
+        );
+    }
+}
+
+#[test]
+fn abline_reversed_axis_clipping_and_reference_line_mapped_validation() {
+    // Under scale_y_reverse(), y = x goes from (x=1, y=1) at top-left to (x=3, y=3) at bottom-right.
+    let svg_rev = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 3.0]?)), ("y", Column.Num([1.0, 3.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.scale_y_reverse(),
+    gg.geom_abline(slope=1.0, intercept=0.0),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_rev);
+    let ab = geom_section(&svg_rev, "abline");
+    let line = ab.split("<line ").nth(1).unwrap();
+    let x1 = parse_attr(line, "x1");
+    let y1 = parse_attr(line, "y1");
+    let x2 = parse_attr(line, "x2");
+    let y2 = parse_attr(line, "y2");
+    // As x increases, reversed y increases downward -> (x2 - x1) and (y2 - y1) have the same sign.
+    assert!((x2 - x1) * (y2 - y1) > 0.0, "{line}");
+
+    // Extreme slope/intercept clips cleanly without non-finite coordinates.
+    let svg_clip = render(
+        r#"
+data = gg.table([("x", Column.Num([0.0, 10.0]?)), ("y", Column.Num([0.0, 10.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_abline(slope=1.0e50, intercept=-1.0e51),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_clip);
+    assert!(!svg_clip.contains("inf") && !svg_clip.contains("NaN"));
+
+    // Discrete mapped y on geom_hline is rejected with WrongKind.
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("c", Column.Text(["A", "B"]?))]?)?
+match gg.ggplot(data, gg.aes(y="c"), [gg.geom_hline(inherit_aes=True)]?):
+    case Err(PlotError.WrongKind(_)):
+        print("ok")?
+    case _:
+        print("unexpected")?
+"#,
+    ));
+    assert_eq!(out.trim(), "ok");
+}
+
+#[test]
+fn faceted_discrete_labels_coord_fixed_facets_and_facet_tag() {
+    // Facet panel missing a discrete level must not fail when discrete labels are supplied.
+    let svg_lbl = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Text(["A", "B", "A"]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0]?)),
+    ("g", Column.Text(["k1", "k2", "k1"]?)),
+    ("p", Column.Text(["P1", "P1", "P2"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g"), [
+    gg.geom_point(),
+    gg.scale_x_discrete(labels=Some(["Alpha", "Beta"]?)),
+    gg.scale_colour_hue(labels=Some(["One", "Two"]?)),
+    gg.facet_wrap("p", ncol=2),
+    gg.labs(title="Faceted", tag="A", caption="Source"),
+    gg.theme(legend_position=gg.Legend.Bottom, plot_margin=12),
+]?)?
+"#,
+        10.0,
+        5.0,
+    );
+    assert_valid_svg(&svg_lbl);
+    assert!(svg_lbl.contains(">Alpha</text>") && svg_lbl.contains(">One</text>"));
+    assert!(svg_lbl.contains(">A</text>") && svg_lbl.contains(">Source</text>"));
+
+    // coord_fixed + facets converges cleanly without runaway margin shrinkage.
+    let svg_fix = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([0.0, 10.0, 0.0, 5.0]?)),
+    ("y", Column.Num([0.0, 5.0, 0.0, 10.0]?)),
+    ("p", Column.Text(["P1", "P1", "P2", "P2"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.coord_fixed(ratio=1.0),
+    gg.facet_wrap("p", ncol=2, scales=gg.Scales.Free),
+]?)?
+"#,
+        10.0,
+        5.0,
+    );
+    assert_valid_svg(&svg_fix);
+    assert_eq!(svg_fix.matches("data-panel=").count(), 2);
+}
+
+#[test]
+fn guide_break_filtering_per_group_density_overrides_and_xml_preflight() {
+    // Out-of-range break in colourbar must not shift labels onto the wrong remaining breaks.
+    let svg_cbar = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("v", Column.Num([2.0, 10.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v"), [
+    gg.geom_point(),
+    gg.scale_colour_viridis_c(breaks=Some([0.0, 5.0, 10.0]?), labels=Some(["zero", "five", "ten"]?)),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_cbar);
+    assert!(!svg_cbar.contains(">zero</text>"), "{svg_cbar}");
+    assert!(svg_cbar.contains(">five</text>") && svg_cbar.contains(">ten</text>"));
+
+    // Constant geom_text(label=...), geom_line(linetype=...), and aes(size=...) on geom_line().
+    let svg_ovr = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0]?)),
+    ("y", Column.Num([1.0, 3.0, 2.0]?)),
+    ("g", Column.Text(["A", "B", "A"]?)),
+    ("sz", Column.Num([10.0, 50.0, 100.0]?)),
+    ("lbl", Column.Text(["one", "two", "three"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", size="sz", linetype="g", label="lbl"), [
+    gg.geom_line(linewidth=0.5, linetype=gg.Linetype.Dashed),
+    gg.geom_point(),
+    gg.geom_text(label="FIXED"),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_ovr);
+    assert!(geom_section(&svg_ovr, "text").contains(">FIXED</text>"));
+    assert!(!geom_section(&svg_ovr, "text").contains(">one</text>"));
+    // Line must use linewidth=0.5mm (~1.42pt), NOT size scale (up to 6mm).
+    let ln = geom_section(&svg_ovr, "line");
+    assert!(ln.contains("stroke-width=\"1.42\""), "{ln}");
+    assert!(ln.contains("stroke-dasharray="), "{ln}");
+
+    // Grouped histogram after_stat("ncount") peaks at 1.0 for every group independently.
+    let svg_hist = render(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0]?)),
+    ("g", Column.Text(["big", "big", "big", "big", "big", "small", "small"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", gg.after_stat("ncount"), fill="g"), [
+    gg.geom_histogram(bins=2, position=gg.position_dodge()),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_hist);
+    let heights: Vec<f64> = geom_section(&svg_hist, "histogram")
+        .split("<rect ")
+        .skip(1)
+        .map(|r| parse_attr(r, "height"))
+        .collect();
+    assert_eq!(heights.len(), 2);
+    assert!(
+        (heights[0] - heights[1]).abs() < 0.5,
+        "per-group ncount should peak equally at 1.0: {heights:?}"
+    );
+
+    // Unsupported after_stat aesthetic & XML control character in geom_text preflight cleanly.
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+match gg.ggplot(data.share(), gg.aes("x", "y", fill=gg.after_stat("count")), [gg.geom_point()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bad_stat")?
+    case _:
+        print("unexpected")?
+p_bad = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_text(label="\u{7}")]?)?
+mut out_buf = std.io.cursor(std.bytes.empty()?)
+match p_bad.write_svg(&mut out_buf):
+    case Err(PlotError.InvalidSetting(_)):
+        print("preflight", out_buf.data.len())?
+    case _:
+        print("unexpected")?
+"#,
+    ));
+    assert_eq!(out.trim(), "bad_stat\npreflight 0");
+}
+
+#[test]
+fn round2_facet_flip_space_free_discrete_labels_strips_and_plot_level_aes() {
+    // Blocker 1: facet_grid + coord_flip + scales=FreeX + space=FreeX scales row heights proportionally.
+    let svg_flip = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([0.0, 3.0, 0.0, 9.0]?)),
+    ("y", Column.Num([1.0, 2.0, 1.0, 2.0]?)),
+    ("r", Column.Text(["R1", "R1", "R2", "R2"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.coord_flip(),
+    gg.facet_grid(rows="r", scales=gg.Scales.FreeX, space=gg.Scales.FreeX),
+]?)?
+"#,
+        8.0,
+        8.0,
+    );
+    assert_valid_svg(&svg_flip);
+    let (_, _, _, h_narrow) = parse_clip_rect(&svg_flip, "panel-0");
+    let (_, _, _, h_wide) = parse_clip_rect(&svg_flip, "panel-1");
+    assert!(
+        h_wide > h_narrow * 2.0,
+        "coord_flip + facet_grid(rows=..., scales=FreeX, space=FreeX) should give R2 taller panel: {h_narrow} vs {h_wide}"
+    );
+
+    // Blocker 2: scales=FreeX with scale_x_discrete(labels=Some(...)) maps each panel level to its own label.
+    let svg_free_lbl = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Text(["A", "B", "B"]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0]?)),
+    ("p", Column.Text(["P1", "P1", "P2"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.scale_x_discrete(labels=Some(["Alpha", "Beta"]?)),
+    gg.facet_wrap("p", ncol=2, scales=gg.Scales.FreeX),
+]?)?
+"#,
+        10.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_free_lbl);
+    let panel1 = svg_free_lbl
+        .split("data-panel=\"1\"")
+        .nth(1)
+        .unwrap()
+        .split("</g>\n</g>\n</g>")
+        .next()
+        .unwrap();
+    assert!(panel1.contains(">Beta</text>"), "{panel1}");
+    assert!(!panel1.contains(">Alpha</text>"), "{panel1}");
+
+    // Blocker 3: theme(plot_title=element_blank()) must NOT wipe out facet strips; strip_text=element_blank() does.
+    let svg_strip_ok = render_size(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("p", Column.Text(["P1", "P2"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.facet_wrap("p", ncol=2),
+    gg.theme(plot_title=gg.element_blank()),
+]?)?
+"#,
+        10.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_strip_ok);
+    assert!(svg_strip_ok.contains("p = P1") && svg_strip_ok.contains("p = P2"));
+
+    let svg_strip_blank = render_size(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("p", Column.Text(["P1", "P2"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.facet_wrap("p", ncol=2),
+    gg.theme(strip_text=gg.element_blank()),
+]?)?
+"#,
+        10.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_strip_blank);
+    assert!(!svg_strip_blank.contains("p = P1") && !svg_strip_blank.contains("p = P2"));
+
+    // Blocker 4: plot-level invalid aes rejected even with 0 layers; after_stat("") rejected eagerly.
+    let out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+match gg.ggplot(data.share(), gg.aes("x", "y", colour="x", color="y"), []?):
+    case Err(PlotError.Conflict(_)):
+        print("conflict_0")?
+    case _:
+        print("unexpected")?
+match gg.ggplot(data.share(), gg.aes("x", "y", alpha=gg.factor("x")), [gg.geom_hline(yintercept=1)]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bad_factor")?
+    case _:
+        print("unexpected")?
+match gg.ggplot(data, gg.aes("x", gg.after_stat("")), [gg.geom_bar()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("empty_stat")?
+    case _:
+        print("unexpected")?
+"#,
+    ));
+    assert_eq!(out.trim(), "conflict_0\nbad_factor\nempty_stat");
 }

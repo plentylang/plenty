@@ -775,13 +775,24 @@ targeting CommonMark 0.31.2 with events/HTML and input/depth/output limits
 
 ## B80: Plotting
 
-The partial [plotting implementation](../design/stdlib/plot.md) delivers owned
-tables/record accessors, layer-specific data/inherited mappings, nine geoms
-(including supplied errors/ranges/ribbons), grouped counts/binning/bar positions,
-wrapped/grid facets, transformed continuous/discrete position scales with breaks/
-labels, palettes/gradients, basic themes/legends, wrapped text layout preflight
-and streaming SVG. [Draw a chart](../tutorial/07-modules/26-plotting.md) shows
-the SVGs generated from both examples during the book build. Remaining scope is tracked under **B80** in the
+Milestone 1 of [`std.plot`](../design/stdlib/plot.md) delivers owned tables and
+typed record accessors, layer-specific data and inherited mappings, `factor`
+with explicit levels, `after_stat`, all 15 milestone-1 geoms (points, lines,
+paths, columns, bars, histograms with `binwidth`/`boundary`/`center`, supplied
+errorbars/lineranges/ribbons, OLS `geom_smooth` with Student-t 95% confidence
+bands, reference lines `hline`/`vline`/`abline`, segments, and text),
+continuous/discrete position scales with transforms, Wilkinson extended breaks,
+`LabelFormat`, `expand`, and `xlim`/`ylim`/`lims`, 657 R/X11 named colours with
+HCL hue, `gradient`/`gradient2`, Viridis, ColorBrewer 2.0, grey, and manual
+palettes plus continuous colourbars, size/alpha/shape/linetype scales,
+`coord_cartesian`/`coord_flip`/`coord_fixed`, multi-variable `facet_wrap` and
+`facet_grid` with proportional `space=`, all 8 complete themes plus `theme(...)`
+element inheritance, bundled Liberation Sans 2.1.5 metrics with `textLength`
+layout preflight, deterministic streaming SVG, and all six proposal gallery
+examples. [Draw a chart](../tutorial/07-modules/26-plotting.md) renders its SVG
+examples during the book build. Milestone 2+ scope (PNG rasteriser, loess,
+jitter, broader geoms, date scales, reflected `records()`, dataframe bridge, and
+polar coordinates) remains tracked under **B80** in the
 [backlog](../backlog.md).
 
 ## B81: LRU cache

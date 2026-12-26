@@ -4,12 +4,15 @@ Read-only text inputs accept whole strings and scalar-aligned substring views; s
 [Text inputs and substring views](text-input-views.md) for borrowing and native-copy contracts.
 
 `std.plot` draws layered charts as deterministic SVG files or byte streams.
-It is implemented in Plenty and needs no plotting runtime, R installation,
-display server, or external shared library. Import it with `import std.plot as gg`.
+It follows the layered grammar of graphics with ggplot2-style names, runs
+entirely in Plenty, and needs no plotting runtime, R installation, display
+server, or external shared library. Import it with `import std.plot as gg` or
+`from std.plot import ...`.
 
-This is the core/SVG portion of the [plotting proposal](../../proposals/std-plot.md),
-not the complete first milestone or a drop-in replacement for ggplot2. See the
-[plotting tutorial](../../tutorial/07-modules/26-plotting.md) for runnable examples.
+See the [plotting tutorial](../../tutorial/07-modules/26-plotting.md) for
+walkthroughs, [scales and guides](plot-scales.md) for axes and palettes,
+[facets](plot-facets.md) for multi-panel layouts, and
+[uncertainty and intervals](plot-intervals.md) for supplied bounds.
 
 ```plenty
 import std.plot as gg
@@ -38,212 +41,301 @@ True True
 
 ## Data and ownership
 
-`table(list[(str, Column)])` consumes named columns without copying their lists.
-Columns have equal lengths and unique nonempty names; an empty table has height
-zero.
-`Column.Num`, `Int`, `Text`, and `Bool` contain lists of `f64`, `i64`, `str`,
-and `bool`. `MaybeNum` and `MaybeText` contain lists of `Option[f64]` and
-`Option[str]`. `Table.height()` and `Table.names()` inspect the table.
+`table(list[(str, Column)]) -> Result[Table, PlotError]` consumes named columns
+without copying their lists. Columns must have equal lengths and unique nonempty
+names; an empty table has height zero.
 
-`Table.share()` gives another immutable owner of the same columns without
-allocating. `ggplot` consumes a table. `Plot.plus(components)` borrows the
-original plot and returns an independent specification, sharing its table and
-copying its mappings and components. Both plots remain usable.
+| `Column` variant | Payload | Scale kind |
+| --- | --- | --- |
+| `Column.Num` | `list[f64]` | Continuous |
+| `Column.Int` | `list[i64]` | Continuous (discrete with `factor`) |
+| `Column.Text` | `list[str]` | Discrete |
+| `Column.Bool` | `list[bool]` | Discrete (`"TRUE"` / `"FALSE"`) |
+| `Column.MaybeNum` | `list[Option[f64]]` | Continuous (allows `Nothing`) |
+| `Column.MaybeText` | `list[Option[str]]` | Discrete (allows `Nothing`) |
 
-`columns(&dictionary)` copies a `dict[str, list[f64]]`, retaining its key order.
-`rows(&records, fields)` evaluates typed accessors and builds columns. Construct
-fields with `num`, `integer`, `text`, and `flag`; each takes a name and an owned
-callback such as `def(row: &Reading) -> f64: row.temperature`. These constructors
-allocate a boxed callback. `rows` consumes the field list and retains no callbacks
-or borrowed records. This also supports lists of tuples and derived columns.
+`Table.height()` returns the row count and `Table.names()` returns
+`Result[list[str], PlotError]`. `Table.share()` returns another immutable owner
+of the same columns without allocating.
 
-## Mappings and components
+`columns(&dict[str, list[f64]])` copies numeric columns in dictionary key order.
+`rows(&[T], list[Field[T]])` evaluates typed accessors over records or tuples
+and builds a `Table`. Construct `Field[T]` entries with `num`, `integer`,
+`text`, and `flag` (returning `Field.Num`, `Int`, `Text`, `Bool`); each takes a
+column name and an owned callback such as `def(r: &Row) -> f64: r.x`, allocates
+a boxed callback, and returns `Result[Field[T], PlotError]`. `rows` consumes the
+field list and retains neither callbacks nor borrowed records.
 
-`aes(x, y, colour=, color=, fill=, group=, ymin=, ymax=)` maps column
-**names**, not expressions.
-`colour` and `color` are aliases; supplying both nonempty names is an error.
-An empty name leaves that mapping unset. Numeric columns are continuous; text
-and bool columns are discrete. `factor("name")` makes a numeric column discrete.
-Numeric factors sort by numeric value; other levels sort by their string value.
-`Int` positions and continuous colours convert to `f64`, with its usual precision
-limit; factor labels preserve exact integers.
+`ggplot(data, mapping, components) -> Result[Plot, PlotError]` consumes `data`
+and eagerly validates column names, required aesthetics, column kinds, and
+component settings. `Plot.plus(components)` borrows the original plot and
+returns an independent `Plot`, sharing its immutable tables and copying its
+mappings and components; both plots remain usable.
 
-`ggplot(table, mapping, components)` eagerly checks names, required aesthetics,
-column kinds, and component settings. Constants belong in a geom, such as
-`geom_point(colour="red")`; a colour
-name inside `aes` would instead be looked up as a column.
+All layer, scale, coordinate, facet, label, and theme constructors return
+`Component` (wrapping `Layer`, `Labels`, `Theme`, `ThemeMod`, `PositionScale`,
+`ColourScaleConfig`, `AestheticScale`, `ShapeScaleConfig`, `LinetypeScaleConfig`,
+and `Facet`). Optional parameters that distinguish "omitted" from a default
+accept `Unset` (`Unset.Unset`).
 
-Every geom accepts `data=`, `mapping=`, and `inherit_aes=True`. Omitted data
-uses the plot table; supplied data is an owned table and can have different
-columns and a different row count. A layer mapping overrides only its nonempty
-aesthetics; other aesthetics inherit the plot mapping. Use
-`inherit_aes=False` to start with an empty mapping. Empty names do not clear
-individual inherited aesthetics. Inherited names are looked up in the layer's
-table, so a summary table without the plot's grouping column normally needs
-`inherit_aes=False`. Only effective layer mappings are validated.
+## Mappings and layers
 
-Position and colour scales train across all layers, so a category has the same
-position and colour wherever it appears. Mixing discrete and continuous
-mappings on one scale is an error. `plus` preserves the original specification
-and shares the immutable plot and layer tables.
+`aes(...) -> Mapping` maps column **names** (not expressions) to aesthetics:
 
-| Constructor | Behavior |
-| --- | --- |
-| `geom_point` | Points; requires x and y; `size` is a diameter in millimetres |
-| `geom_line` | Connects points sorted by x within each group |
-| `geom_path` | Connects points in input order within each group |
-| `geom_col` | Bars with supplied continuous y heights |
-| `geom_bar` | Counts rows at each x, per group; omit y |
-| `geom_histogram` | Counts continuous x in equal-width bins; omit y |
-| `geom_errorbar` | Supplied `ymin`/`ymax` intervals with caps |
-| `geom_linerange` | Supplied `ymin`/`ymax` intervals without caps |
-| `geom_ribbon` | Filled band between `ymin` and `ymax`, sorted by x within groups |
+- Position and endpoints: `x`, `y`, `xmin`, `xmax`, `ymin`, `ymax`, `xend`, `yend`
+- Visual aesthetics: `colour` (alias `color`), `fill`, `alpha`, `size`, `shape`,
+  `linetype`, `linewidth`
+- Grouping, labels, and weights: `group`, `label`, `weight`
 
-See [uncertainty and intervals](plot-intervals.md) for bound validation,
-missing-value gaps, grouping, and transformations. These geoms draw supplied
-bounds; they do not estimate confidence intervals.
+Supplying both nonempty `colour` and `color` returns `PlotError.Conflict`. An
+empty string leaves an aesthetic unset. Position, colour, fill, alpha, size,
+shape, linetype, and linewidth parameters accept `Aes = str | Factor | AfterStat`:
 
-Each geom accepts `colour`/`color`, `alpha`, and `na_rm`; bars also accept `fill`
-and `position`. Lines and interval geoms use `linewidth`; ribbons also accept
-`fill`. Numeric settings accept integer or float
-arguments. Supported constant colours are black, white, red, green, blue, grey,
-gray, orange, purple, yellow, pink, brown, navy, transparent, and `#RRGGBB` or
-`#RRGGBBAA`. More R colour names are not yet supported.
+- `str` names a column. Numeric columns are continuous; text and bool columns
+  are discrete. `Int` positions and continuous aesthetics convert to `f64`
+  (subject to `f64` precision); factor labels preserve exact integers.
+- `factor(name, levels=Nothing) -> Factor` treats a column as discrete. Without
+  `levels`, numeric factors sort numerically and other levels sort lexically.
+  `levels=Some([... ]?)` sets an explicit level order (levels must be distinct).
+- `after_stat(name) -> AfterStat` maps a statistic computed by a layer on `y`:
+  - `geom_bar`: `"count"`, `"prop"`
+  - `geom_histogram`: `"count"`, `"density"`, `"ncount"`, `"ndensity"`, `"width"`
+    (normalized per group)
 
-Discrete colour/fill mappings default to an eight-colour palette, repeated for
-additional levels. Continuous mappings default to an RGB gradient from `#132B43`
-to `#56B1F7`. Legends are automatic. This is not yet ggplot2's variable-size HCL
-palette or its continuous colour-bar guide.
+`after_stat` on other aesthetics, `factor` on continuous-only aesthetics
+(`alpha`, `size`), and unimplemented aesthetic slots (`linewidth`, `weight`,
+`xmin`, `xmax`) return `PlotError.InvalidSetting`.
 
-### Manual palettes and gradients
+Constants belong on a geom (`geom_point(colour="red")`), not in `aes()`. When
+`aes(colour="red")` names a missing column that is a valid colour, `UnknownColumn`
+suggests passing it as a geom setting; near-miss column names receive a
+did-you-mean hint.
 
-`scale_colour_manual(values)` and `scale_fill_manual(values)` consume a
-`dict[str, str]` mapping level labels to colours. For example,
-`gg.scale_fill_manual({"North": "navy", "South": "#D55E00"}?)` keeps each
-region's colour stable when rows are reordered or a region is absent.
-Dictionary order does not change the sorted legend order. Every observed level
-must have an entry; extra entries are allowed. Numeric categories need `factor`
-and keys matching their displayed labels. Invalid colours, missing entries, and
-continuous mappings return errors from `ggplot` or `plus`.
+Every geom accepts `data=`, `mapping=`, and `inherit_aes=`. Omitted `data` uses
+the plot table; supplied `data` is an owned `Table` and may have different
+columns and row counts. A layer mapping overrides only its nonempty aesthetics;
+use `inherit_aes=False` to start from an empty mapping. Reference-line geoms
+(`geom_hline`, `geom_vline`, `geom_abline`) default to `inherit_aes=False`; all
+other geoms default to `inherit_aes=True`.
 
-`scale_colour_gradient(low="#132B43", high="#56B1F7")` and
-`scale_fill_gradient(...)` set continuous endpoints. Both endpoints must be
-six-digit `#RRGGBB` colours, with either hex letter case. Interpolation is in
-encoded RGB channels, truncating to integer channels; it is **not** ggplot2's
-Lab interpolation. The finite data minimum and maximum map to the endpoints;
-a constant column maps to the midpoint. Legend swatches use the same mapping.
-Discrete data with a gradient returns `WrongKind`.
+| Constructor | Required / key aesthetics | Notable parameters and defaults |
+| --- | --- | --- |
+| `geom_point` | `x`, `y` | `size` (diameter mm, default 1.5), `shape: Shape`, `alpha`, `colour`/`color` |
+| `geom_line` | `x`, `y` (sorted by `x` per group) | `linewidth` (mm, default 0.5), `linetype`, `alpha`, `colour`/`color` |
+| `geom_path` | `x`, `y` (input order per group) | `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color` |
+| `geom_col` | `x`, continuous `y` | `fill`, `colour`/`color`, `width` (0.9), `alpha`, `position` (`Stack`) |
+| `geom_bar` | `x` (omit `y` or use `after_stat`) | `fill`, `colour`/`color`, `width` (0.9), `alpha`, `position` (`Stack`) |
+| `geom_histogram` | continuous `x` (omit `y` or `after_stat`) | `bins` (30, 1–10,000), `binwidth`, `boundary`, `center`, `fill`, `colour`, `alpha`, `position` |
+| `geom_errorbar` | `x`, `ymin`, `ymax` | `width` (0.2), `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color` |
+| `geom_linerange` | `x`, `ymin`, `ymax` | `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color` |
+| `geom_ribbon` | continuous `x`, `ymin`, `ymax` | `fill`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha` (0.3) |
+| `geom_smooth` | continuous `x`, continuous `y` | `method=Smooth.Lm`, `se=True`, `level=0.95`, `n=80`, `colour` (`#3366FF`), `fill` (`#999999`), `linewidth` (1.0), `linetype`, `alpha` (0.4) |
+| `geom_hline` | `yintercept` or mapped `y` | `yintercept: f64 \| i64 \| list[f64]`, `colour`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
+| `geom_vline` | `xintercept` or mapped `x` | `xintercept: f64 \| i64 \| list[f64]`, `colour`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
+| `geom_abline` | — | `slope=1.0`, `intercept=0.0`, `colour`, `linewidth` (0.5), `linetype`, `alpha` (1.0), `inherit_aes=False` |
+| `geom_segment` | `x`, `y`, `xend`, `yend` | `colour`, `linewidth` (0.5), `linetype`, `alpha` |
+| `geom_text` | `x`, `y`, mapped or constant `label` | `label`, `size` (3.88 mm), `alpha`, `hjust` (0.5), `vjust` (0.5), `nudge_x`/`nudge_y` (0.0), `angle` (0.0), `family`, `face=Face.Plain` |
 
-The `scale_color_manual` and `scale_color_gradient` spellings are aliases.
-The last scale component for each aesthetic wins, regardless of its position
-relative to geoms. `plus` can replace a scale without changing the original
-plot. Colour and fill are independent; different palettes get separate legends
-even when they map the same column. Constant geom colours override mappings.
-Missing values are still omitted, rather than given a palette colour. Scale
-limits, custom breaks, `na_value`, and palette functions are not yet exposed.
+Every geom accepts `na_rm: bool = False`, and numeric settings accept `f64 | i64`.
+`size` and `linewidth` must lie in `(0, 100]` mm, `alpha` in `[0, 1]`, and bar or
+error-bar `width` in `(0, 1]`.
+
+### Grouping, positions, binning, and smoothing
 
 Default groups follow the interaction of discrete mappings; an explicit `group`
-replaces this rule. Bar positions use colour/fill groups independently of x.
-`position_identity`, `position_stack`, `position_fill`, and `position_dodge`
-select unadjusted, stacked, proportion, and side-by-side bars. Positive and
-negative stacks accumulate separately. Stacks follow reverse group order,
-matching the top-to-bottom discrete legend. Dodge reserves one slot for every
-group, including when a group is absent at a particular x. Bar `width` is in
-data units (default 0.9); automatic numeric resolution-based widths are deferred.
+replaces this rule. Bar positions use `Position` (`Identity`, `Stack`, `Dodge`,
+`Fill`, `DodgeWidth(f64)`), constructed with `position_identity()`,
+`position_stack()`, `position_fill()`, and `position_dodge(width=Unset.Unset)`
+(`width` in `(0, 1e100]`). Positive and negative stacks accumulate separately in
+reverse group order (matching the top-to-bottom legend). Dodge reserves one slot
+for every group at each `x`. Bar `width` is in data units.
 
-Histogram `bins` defaults to 30 and may be 1–10,000. Bins span the finite x range;
-they are left-closed/right-open, except that the final bin includes the maximum.
-An identical-value input uses a unit-width bin centred on that value. Empty bins
-do not produce rectangles. This deliberately small binning API does not yet
-implement ggplot2's boundary/centre/binwidth alignment or computed statistics.
-Count/bin layers require discrete colour/fill mappings. If an explicit group
-combines different mapped colours in one output bar, rendering reports a conflict
-instead of selecting one arbitrarily.
+Histogram bins span the finite `x` range (or the range aligned to `boundary` or
+`center`; setting both returns `Conflict`). Supply `binwidth` (`(0, 1e100]`) or
+`bins` (1–10,000, default 30 with a note). At most 10,000 bins may be produced.
+Bins are left-closed/right-open, with the final bin including the maximum;
+identical values form a unit-width bin centred on that value, and empty bins
+produce no rectangles. Count and bin layers require discrete colour/fill
+mappings; an explicit group mixing different mapped colours reports `Conflict`.
 
-Rows with missing or non-finite mapped values are omitted and counted in returned
-notes; `na_rm=True` suppresses the note. These observation-only diagnostic
-counts saturate at `i64.MAX`; semantic row counts, groups, and numerical
-aggregates do not saturate. A missing y interrupts a line/path
-within its group. Numeric data magnitudes above `1e100` are rejected during construction.
+`geom_smooth(method=Smooth.Lm)` fits ordinary least squares per group over `n`
+grid points (`[2, 1000]`) and, when `se=True`, draws a pointwise Student-t
+confidence band at `level` (`(0, 1)`). Rendering records a method note; groups
+with fewer than 3 finite observations omit the band with a note, and groups with
+fewer than 2 distinct `x` values are skipped with a note.
 
-## Labels, coordinates, and themes
+Rows with missing, non-finite, or scale-excluded mapped values are omitted and
+counted in returned notes; `na_rm=True` silences the note. Diagnostic counts
+saturate at `i64.MAX`; semantic counts, groups, and numeric aggregates do not.
+Missing values interrupt lines, paths, and ribbons within a group. Numeric data
+magnitudes above `1e100` are rejected.
 
-`facet_wrap` and `facet_grid` split layers into panels, with fixed or free
-position scales and shared colour legends. See [facets](plot-facets.md) for
-panel ordering, independent statistics and repeated reference layers.
+## Colours, scales, and guides
 
-`labs(title=, x=, y=, colour=, fill=)` overrides nonempty labels; default axis and
-legend labels come from column names. Later nonempty label settings win.
+Colour strings accept all 657 lowercase R/X11 colour names, `grey0`–`grey100` /
+`gray0`–`gray100`, `transparent`, and case-insensitive hex `#RRGGBB` or `#RRGGBBAA`.
 
-`theme_grey`, `theme_minimal`, and `theme_classic` select grey-panel, white-grid,
-and plain-axis styles. They accept `base_size` in points and `legend_position`
-(`Legend.Right` or `Legend.Hidden`). A later theme replaces the earlier theme.
-These are compact styles, not the proposal's complete theme-element tree.
+Scales train across all layers, so a category or value maps consistently
+everywhere; mixing discrete and continuous data on one scale returns
+`WrongKind`. The last scale component for an aesthetic wins.
 
-`coord_flip()` exchanges the displayed axes. `coord_cartesian(xlim=(low, high),
-ylim=(low, high))` clips and zooms **after** counting and stacking, preserving
-statistics. Omit either pair to use its automatic range. Only one coordinate
-component is allowed. Coordinate limits are expressed in original data units,
-including on transformed axes. See [position scales](plot-scales.md) for
-transforms, category order, breaks, labels, and the distinction between scale
-limits and coordinate zoom.
+- **Position scales:** `scale_{x,y}_continuous`, `_discrete`, `_log10`, `_sqrt`,
+  `_reverse`, plus `xlim`, `ylim`, and `lims`, with Wilkinson extended breaks,
+  `LabelFormat` formatters, and `expand`.
+- **Colour and fill scales:** default discrete HCL hue (`scale_{colour,color,fill}_hue`),
+  default continuous RGB gradient (`_gradient`), diverging `_gradient2`,
+  perceptual `_viridis_d`/`_viridis_c` (`Viridis`), greyscale `_grey`/`_gray`,
+  ColorBrewer `_brewer` (`Brewer`), and named `_manual`. Continuous colour/fill
+  scales draw a gradient colourbar guide.
+- **Other aesthetic scales:** `scale_size` / `scale_size_continuous`,
+  `scale_alpha` / `scale_alpha_continuous`, `scale_shape` / `scale_shape_discrete`
+  / `scale_shape_manual` (`Shape`), and `scale_linetype` / `scale_linetype_discrete`
+  / `scale_linetype_manual` (`Linetype`).
 
-Layout plans text boxes before writing any SVG. Margins adapt to axis labels,
-titles and a right-hand legend. Titles, tick labels and legend labels wrap at
-word boundaries; an overlong word splits between Unicode scalars. Explicit
-newlines start new lines, and other whitespace is normalised. Tick boxes must
-not overlap. A chart that cannot fit returns `InvalidSetting` before writing
-to the supplied writer; increase dimensions, shorten labels, use fewer breaks,
-or hide the legend. No ticks or legend entries are silently removed.
+Legends are generated automatically from active non-position mappings. Discrete
+colour and shape scales with the same title and levels merge into one legend, as
+do identical colour and fill scales. See [scales and guides](plot-scales.md) for
+full signatures, enums, interpolation, and validation rules.
 
-SVG text names `Liberation Sans, Arial, Helvetica, sans-serif`; no fonts or
-font metrics ship. Deterministic character advances define each text box, and
-SVG `textLength` with `lengthAdjust="spacingAndGlyphs"` constrains the displayed
-width to that box. This may stretch/compress glyphs with a fallback font.
-The guarantee concerns the planned boxes in conforming SVG viewers, not
-identical glyph outlines across fonts. Complex-script shaping, font-specific
-vertical metrics, rotated ticks, and multi-column legends remain unsupported.
+## Labels, coordinates, facets, and themes
+
+`labs(title=, subtitle=, caption=, tag=, x=, y=, colour=, color=, fill=, size=, alpha=, shape=, linetype=)`
+overrides nonempty labels; default axis and legend titles come from scale names
+or mapped column names (or `after_stat` names). Later nonempty settings win;
+supplying both `colour` and `color` in one call returns `Conflict`. Convenience
+helpers: `xlab(label)`, `ylab(label)`, and `ggtitle(label, subtitle="")`.
+
+Only one coordinate component is allowed per plot (`Conflict` otherwise):
+
+- `coord_cartesian(xlim=, ylim=, expand=True)` clips and zooms **after**
+  statistics in original data units.
+- `coord_flip(xlim=, ylim=, expand=True)` swaps the displayed horizontal and
+  vertical axes after scale training.
+- `coord_fixed(ratio=1.0, xlim=, ylim=, expand=True)` locks the physical y-to-x
+  aspect ratio per data unit (`ratio` in `(0, 1e6]`).
+
+`facet_wrap` and `facet_grid` split layers into labelled panels with single or
+multiple variables, fixed or free scales, and optional proportional panel sizing
+(`space=` in `facet_grid`). See [facets](plot-facets.md).
+
+### Complete themes and `theme(...)`
+
+Complete themes set the visual style and reset prior `theme(...)` edits:
+`theme_grey` (default, alias `theme_gray`), `theme_bw`, `theme_minimal`,
+`theme_classic`, `theme_light`, `theme_dark`, `theme_void`, and `theme_linedraw`.
+Every complete theme accepts `base_size` (`[1, 100]` pt, default `11`),
+`base_family` (default Liberation Sans stack), `ink`, `paper`, and
+`legend_position` (`Legend.Right`, `Left`, `Top`, `Bottom`, `Hidden`; default
+`Right`).
+
+`theme(...)` modifies individual elements on top of the active complete theme,
+following ggplot2's element inheritance tree:
+
+- Layout scalars: `legend_position: Legend`, `panel_spacing` (`>= 0`), `plot_margin` (`>= 0`)
+- Text elements (`TextElement = ElementText | ElementBlank | Unset`): `text`,
+  `title`, `plot_title`, `plot_subtitle`, `plot_caption`, `plot_tag`,
+  `axis_title`, `axis_title_x`, `axis_title_y`, `axis_text`, `axis_text_x`,
+  `axis_text_y`, `legend_title`, `legend_text`, `strip_text`, `strip_text_x`,
+  `strip_text_y`
+- Line elements (`LineElement = ElementLine | ElementBlank | Unset`): `line`,
+  `axis_line`, `axis_line_x`, `axis_line_y`, `axis_ticks`, `axis_ticks_x`,
+  `axis_ticks_y`, `panel_grid`, `panel_grid_major`, `panel_grid_major_x`,
+  `panel_grid_major_y`, `panel_grid_minor`, `panel_grid_minor_x`,
+  `panel_grid_minor_y`
+- Rectangle elements (`RectElement = ElementRect | ElementBlank | Unset`):
+  `rect`, `plot_background`, `panel_background`, `panel_border`,
+  `legend_background`, `legend_key`, `strip_background`
+
+Construct element overrides with:
+
+- `element_text(family="", face=, colour="", color="", size=, hjust=, vjust=, angle=, margin=)`
+  (`size` in `[1, 100]` pt, `margin >= 0`, `Face.Plain | Bold | Italic | BoldItalic`)
+- `element_line(colour="", color="", linewidth=, linetype=)` (`linewidth` in `[0, 100]`, `Linetype`)
+- `element_rect(fill="", colour="", color="", linewidth=, linetype=)` (`linewidth` in `[0, 100]`)
+- `element_blank()` suppresses drawing of that element (explicit child overrides
+  in `theme(...)` un-blank their own subtree)
+
+### Text metrics and layout preflight
+
+Text measurement uses bundled Liberation Sans 2.1.5 advance widths and kerning
+pairs (Regular and Bold across ASCII, Latin-1, Latin Extended-A, Greek, and
+common plotting symbols, with fallback advances for wider scalars). SVG text
+declares `Liberation Sans, Arial, Helvetica, sans-serif` (or `base_family`) and
+emits `textLength` with `lengthAdjust="spacingAndGlyphs"` so planned bounding
+boxes hold even when a viewer substitutes a fallback font.
+
+Layout plans all titles, subtitles, captions, tags, wrapped or rotated tick
+labels, legends, and facet panels before writing any SVG. Word wrapping splits
+at word boundaries and splits overlong words between Unicode scalars; explicit
+newlines start new lines. Tick boxes must not overlap. If elements cannot fit,
+rendering returns `InvalidSetting` before writing to the supplied writer;
+increase dimensions, shorten labels, use fewer breaks, or move/hide the legend.
+Complex-script shaping and multi-column legends are not supported.
 
 ## Output and failures
 
-`plot.save("chart.svg", width=6.0, height=4.0, units=Units.In, dpi=300.0)`
-writes SVG and returns `Result[list[str], PlotError]`. `write_svg(&mut writer, ...)`
-accepts any [`std.io.Writer`](io.md) and also returns notes. Both borrow the plot,
-so it can be rendered repeatedly. `Units.Cm`, `Mm`, and `Px` are also supported;
-`dpi` converts pixel dimensions to physical dimensions and never rasterises SVG.
-Dimensions must be between 2 and 100 inches on each axis.
+`plot.save(path, width=6.0, height=4.0, units=Units.In, dpi=300.0)` writes an
+`.svg` file and returns `Result[list[str], PlotError]`. `plot.write_svg(&mut writer, ...)`
+streams to any [`std.io.Writer`](io.md) and returns notes. Both borrow `self`,
+so a plot can be rendered repeatedly. `Units` supports `In`, `Cm`, `Mm`, and
+`Px`; `dpi` must be finite and positive and converts pixel dimensions to
+physical units without rasterising SVG. Dimensions must be 2–100 inches per axis.
 
-Rendering prepares per-layer rows, writes SVG fragments directly to the writer,
-and flushes it. `save` uses a 16 KiB file buffer. It does not collect the complete
-SVG unless the caller selects a memory cursor. Output uses two-decimal coordinates, stable element order and
-identifiers, and no timestamps or machine-specific font discovery. Identical
-inputs with the same toolchain produce identical bytes.
+Rendering writes SVG fragments directly to the writer and flushes it (`save`
+uses a 16 KiB buffer) rather than materialising the whole document in memory.
+Output is byte-for-byte deterministic for identical inputs and toolchain:
+two-decimal coordinates, fixed element order, sequential IDs, and no timestamps
+or host font discovery.
 
-`save` truncates an existing destination, including before layout preflight.
-A rendering, allocation, or I/O failure
-can leave partial output; it is not an atomic file replacement. For transactional
-publication, write a temporary file and rename it after success. A stream failure
-is `PlotError.Write(completed, cause)`, where `completed` counts bytes in the
-**failing fragment**, not the entire plot. Flush/close failures use `Io`.
+`save` truncates an existing destination before layout preflight and is not
+atomic; for transactional publication, write to a temporary file and rename on
+success.
 
-Other errors are `UnknownColumn`, `DuplicateColumn`, `ShapeMismatch`,
-`MissingAesthetic`, `WrongKind`, `Conflict`, `InvalidSetting`, `Allocation`,
-and `Bytes`. No library messages are printed. `ggplot` catches mapping
-and setting mistakes; rendering can additionally reject unsupported numeric
-magnification, XML-forbidden text, or insufficient layout space. Allocation
-failure is always returned; no infallible native plotting allocator is involved.
+All errors are returned as `PlotError` (no library messages are printed, and all
+allocations are fallible):
+
+| Variant | Meaning |
+| --- | --- |
+| `Allocation(AllocError)` | Memory allocation failure |
+| `Write(i64, StreamError)` | Stream write failure (`i64` is bytes written in the failing fragment) |
+| `Io(StreamError)` | File open, flush, or close failure |
+| `UnknownColumn(str)` | Mapped or facet column absent from table |
+| `DuplicateColumn(str)` | Duplicate column name in `table` |
+| `ShapeMismatch(str)` | Unequal column lengths or mismatched `breaks`/`labels` lengths |
+| `MissingAesthetic(str)` | Required aesthetic missing for a layer |
+| `WrongKind(str)` | Discrete/continuous kind mismatch for a geom or scale |
+| `Conflict(str)` | Conflicting spellings or components (`colour`+`color`, two coords, `boundary`+`center`, etc.) |
+| `InvalidSetting(str)` | Out-of-range parameter, unknown colour, XML-forbidden text, or insufficient layout space |
 
 ## Current scope
 
-Not yet implemented: `after_stat`, statistical
-smoothing, date scales and other colour scales, full themes and font
-metrics, PNG/PDF, dataframe input, or record reflection. These remain part of
-the accepted proposal; priorities are tracked in [B80](../../backlog.md).
+Milestone 1 of the [plotting proposal](../../proposals/std-plot.md) is
+implemented: the core layered grammar, 15 geoms, position/colour/aesthetic
+scales, 8 complete themes plus `theme(...)`, multi-variable facets, bundled
+Liberation Sans metrics, and deterministic streaming SVG.
+
+Planned later milestones in the [backlog](../../backlog.md) cover loess
+smoothing, seeded jitter, broader geoms (boxplot, violin, density, tile, area,
+step, and more), date/datetime scales, a Plenty PNG rasteriser with embedded
+glyph outlines, reflected `records()`, a separate `std.dataframe` bridge, and
+polar/radial coordinates.
 
 ## Acknowledgements
 
-- [ggplot2](https://ggplot2.tidyverse.org/) supplies the model for the public names,
-  layered composition, aesthetic mappings, grouping, and stacked-bar semantics.
-  Its source was consulted during implementation; no ggplot2 code or data ships.
-- Hadley Wickham's [A Layered Grammar of Graphics](https://vita.had.co.nz/papers/layered-grammar.html)
-  describes the data/mapping/layer/scale/coordinate separation used by the module.
+- [ggplot2](https://ggplot2.tidyverse.org/) and Hadley Wickham's
+  [A Layered Grammar of Graphics](https://vita.had.co.nz/papers/layered-grammar.html)
+  provide the modelled API names, layered composition, aesthetic mappings,
+  grouping, and stacked-bar semantics; no ggplot2 R code or data ships.
+- [Liberation Sans](https://github.com/liberationfonts/liberation-fonts) 2.1.5
+  supplies the bundled advance-width and kerning tables in
+  `stdlib/internal/plot_metrics.plenty`, under the SIL Open Font License 1.1.
+- [Viridis / matplotlib colormaps](https://bids.github.io/colormap/)
+  (Nathaniel J. Smith, Stefan van der Walt, and Eric Firing) supply the bundled
+  RGB stops in `stdlib/internal/plot_colours.plenty`, under CC0 1.0 Public Domain.
+- [ColorBrewer 2.0](https://colorbrewer2.org/) by Cynthia Brewer supplies the
+  bundled qualitative, sequential, and diverging palettes in
+  `stdlib/internal/plot_colours.plenty`, under the Apache-2.0 licence.
+- Justin Talbot, Sharon Lin, and Pat Hanrahan,
+  ["An Extension of Wilkinson's Algorithm for Positioning Tick Labels on Axes"](https://vis.stanford.edu/papers/tick-labels)
+  (IEEE TVCG, 2010), describes the published extended axis-labeling algorithm
+  implemented for automatic continuous breaks.

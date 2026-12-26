@@ -1,9 +1,13 @@
 # `std.plot` examples beside ggplot2 and plotnine
 
-**Status: Not implemented.** These examples illustrate the
-[`std.plot` proposal](../std-plot.md). The Plenty fences show proposed API and
-are not compiled. Each example assumes a table with the columns of the R dataset
-named (`mtcars`, `diamonds`, `mpg`) and these imports:
+**Status: Milestone 1 implemented.** All six gallery examples below run on the
+implemented Milestone 1 [`std.plot`](../../design/stdlib/plot.md) module (only
+the future `records(&cars)?` shorthand awaits B77). These `text` fences remain
+uncompiled companion excerpts beside ggplot2 and plotnine for the
+[`std.plot` proposal](../std-plot.md); see the
+[plotting tutorial](../../tutorial/07-modules/26-plotting.md) for runnable
+examples. Each example assumes a table with the columns of the R dataset named
+(`mtcars`, `diamonds`, `mpg`) and these imports:
 
 ```text
 from std.plot import ggplot, aes, factor, after_stat, labs, theme, theme_minimal

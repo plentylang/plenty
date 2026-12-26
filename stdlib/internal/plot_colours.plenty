@@ -1,0 +1,2426 @@
+
+# Part of std.plot: colours, palettes, and colour scales.
+# Named colours match R's 657 X11/rgb.txt colour names.
+# Viridis/Magma/Inferno/Plasma/Cividis RGB stops are CC0 1.0 Public Domain
+# (Nathaniel J. Smith, Stefan van der Walt, Eric Firing / matplotlib).
+# ColorBrewer 2.0 palettes are Apache-2.0 (Cynthia Brewer, colorbrewer2.org).
+
+@copy
+pub enum Viridis:
+    Viridis
+    Magma
+    Inferno
+    Plasma
+    Cividis
+
+@copy
+pub enum Brewer:
+    Set1
+    Set2
+    Set3
+    Dark2
+    Paired
+    Pastel1
+    Pastel2
+    Accent
+    Blues
+    Greens
+    Greys
+    Oranges
+    Purples
+    Reds
+    YlGn
+    YlGnBu
+    YlOrBr
+    YlOrRd
+    RdBu
+    RdYlBu
+    RdYlGn
+    Spectral
+    PiYG
+    PRGn
+    BrBG
+    PuOr
+
+pub enum ColourScale:
+    Default
+    Hue(f64, f64, f64, f64, i64)
+    Manual(dict[str, str])
+    Gradient(str, str)
+    Gradient2(str, str, str, f64)
+    ViridisD(Viridis, f64, f64, i64)
+    ViridisC(Viridis, f64, f64, i64)
+    Grey(f64, f64)
+    Brewer(Brewer, i64)
+
+pub class ColourScaleConfig:
+    _paint: ColourScale
+    _name: str
+    _na_value: str
+    _limits: Option[(f64, f64)]
+    _dlimits: Option[list[str]]
+    _breaks: Option[list[f64]]
+    _labels: Option[list[str]]
+    _label_fmt: LabelFormat
+
+def colour_labels_opt(value: Option[list[str]] | LabelFormat) -> (Option[list[str]], LabelFormat):
+    match value:
+        case labels: Option[list[str]]:
+            (labels, LabelFormat.Default)
+        case fmt: LabelFormat:
+            (Nothing, fmt)
+
+def colour_scale_default_config() -> ColourScaleConfig:
+    ColourScaleConfig(ColourScale.Default, "", "grey50", Nothing, Nothing, Nothing, Nothing, LabelFormat.Default)
+
+def colour_scale_is_continuous(paint: &ColourScale) -> bool:
+    match paint:
+        case ColourScale.Gradient(_, _) | ColourScale.Gradient2(_, _, _, _) | ColourScale.ViridisC(_, _, _, _):
+            True
+        case _:
+            False
+
+pub def scale_colour_hue(name: str = "", h: (f64, f64) = (15.0, 375.0), c: f64 | i64 = 100.0, l: f64 | i64 = 65.0, direction: i64 = 1, na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Hue(h[0], h[1], numeric(&c), numeric(&l), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_color_hue(name: str = "", h: (f64, f64) = (15.0, 375.0), c: f64 | i64 = 100.0, l: f64 | i64 = 65.0, direction: i64 = 1, na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    scale_colour_hue(name, h, c, l, direction, na_value, limits, labels)
+
+pub def scale_fill_hue(name: str = "", h: (f64, f64) = (15.0, 375.0), c: f64 | i64 = 100.0, l: f64 | i64 = 65.0, direction: i64 = 1, na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Hue(h[0], h[1], numeric(&c), numeric(&l), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_colour_manual(values: dict[str, str], name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Manual(values), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_color_manual(values: dict[str, str], name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    scale_colour_manual(values, name, na_value, limits, labels)
+
+pub def scale_fill_manual(values: dict[str, str], name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Manual(values), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_colour_gradient(low: str = "#132B43", high: str = "#56B1F7", name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Gradient(low, high), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+
+pub def scale_color_gradient(low: str = "#132B43", high: str = "#56B1F7", name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    scale_colour_gradient(low, high, name, limits, breaks, labels, na_value)
+
+pub def scale_fill_gradient(low: str = "#132B43", high: str = "#56B1F7", name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Gradient(low, high), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+
+pub def scale_colour_gradient2(low: str = "#832424", mid: str = "white", high: str = "#3A3A98", midpoint: f64 | i64 = 0.0, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Gradient2(low, mid, high, numeric(&midpoint)), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+
+pub def scale_color_gradient2(low: str = "#832424", mid: str = "white", high: str = "#3A3A98", midpoint: f64 | i64 = 0.0, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    scale_colour_gradient2(low, mid, high, midpoint, name, limits, breaks, labels, na_value)
+
+pub def scale_fill_gradient2(low: str = "#832424", mid: str = "white", high: str = "#3A3A98", midpoint: f64 | i64 = 0.0, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Gradient2(low, mid, high, numeric(&midpoint)), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+
+pub def scale_colour_viridis_d(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.ViridisD(option, numeric(&begin), numeric(&end), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_color_viridis_d(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    scale_colour_viridis_d(option, begin, end, direction, name, na_value, limits, labels)
+
+pub def scale_fill_viridis_d(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.ViridisD(option, numeric(&begin), numeric(&end), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_colour_viridis_c(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.ViridisC(option, numeric(&begin), numeric(&end), direction), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+
+pub def scale_color_viridis_c(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    scale_colour_viridis_c(option, begin, end, direction, name, limits, breaks, labels, na_value)
+
+pub def scale_fill_viridis_c(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.ViridisC(option, numeric(&begin), numeric(&end), direction), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+
+pub def scale_colour_grey(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Grey(numeric(&start), numeric(&end)), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_color_grey(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    scale_colour_grey(start, end, name, na_value, limits, labels)
+
+pub def scale_fill_grey(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Grey(numeric(&start), numeric(&end)), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_colour_gray(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    scale_colour_grey(start, end, name, na_value, limits, labels)
+
+pub def scale_color_gray(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    scale_colour_grey(start, end, name, na_value, limits, labels)
+
+pub def scale_fill_gray(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    scale_fill_grey(start, end, name, na_value, limits, labels)
+
+pub def scale_colour_brewer(palette: Brewer = Brewer.Set1, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Brewer(palette, direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+pub def scale_color_brewer(palette: Brewer = Brewer.Set1, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    scale_colour_brewer(palette, direction, name, na_value, limits, labels)
+
+pub def scale_fill_brewer(palette: Brewer = Brewer.Set1, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Brewer(palette, direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+
+def clamp_channel(value: i64) -> i64:
+    if value < 0:
+        return 0
+    if value > 255:
+        return 255
+    value
+
+def clamp_unit(value: f64) -> f64:
+    if value < 0.0:
+        return 0.0
+    if value > 1.0:
+        return 1.0
+    value
+
+def rgb_to_hex(r: i64, g: i64, b: i64) -> Result[str, PlotError]:
+    cr = clamp_channel(r)
+    cg = clamp_channel(g)
+    cb = clamp_channel(b)
+    allocated(f"#{cr:02x}{cg:02x}{cb:02x}")
+
+def rgb_to_hex_upper(r: i64, g: i64, b: i64) -> Result[str, PlotError]:
+    cr = clamp_channel(r)
+    cg = clamp_channel(g)
+    cb = clamp_channel(b)
+    allocated(f"#{cr:02X}{cg:02X}{cb:02X}")
+
+def hex_nibble(byte: u8) -> i64:
+    if byte >= 48u8 and byte <= 57u8:
+        return i64(byte - 48u8)
+    if byte >= 65u8 and byte <= 70u8:
+        return i64(byte - 55u8)
+    if byte >= 97u8 and byte <= 102u8:
+        return i64(byte - 87u8)
+    -1
+
+def parse_hex_pair(hi: u8, lo: u8) -> i64:
+    h = hex_nibble(hi)
+    l = hex_nibble(lo)
+    if h < 0 or l < 0:
+        return -1
+    # Both nibbles are in 0..15, so h * 16 + l is in 0..255.
+    unchecked:
+        h * 16 + l
+
+def parse_grey_level(bytes: &[u8]) -> Option[(i64, i64, i64)]:
+    n_bytes = len(bytes)
+    if n_bytes < 5 or n_bytes > 7:
+        return Nothing
+    if bytes[0] != 103u8 or bytes[1] != 114u8 or (bytes[2] != 101u8 and bytes[2] != 97u8) or bytes[3] != 121u8:
+        return Nothing
+    mut level = -1
+    if n_bytes == 5:
+        d0 = bytes[4]
+        if d0 >= 48u8 and d0 <= 57u8:
+            level = i64(d0 - 48u8)
+    elif n_bytes == 6:
+        d0 = bytes[4]
+        d1 = bytes[5]
+        if d0 >= 49u8 and d0 <= 57u8 and d1 >= 48u8 and d1 <= 57u8:
+            # d0 in 1..9 and d1 in 0..9 yield 10..99.
+            unchecked:
+                level = i64(d0 - 48u8) * 10 + i64(d1 - 48u8)
+    else:
+        if bytes[4] == 49u8 and bytes[5] == 48u8 and bytes[6] == 48u8:
+            level = 100
+    if level < 0:
+        return Nothing
+    # X11 rgb.txt uses 127 for grey50/gray50 and 229 for grey90/gray90; all
+    # other grey0..grey100 entries equal (level * 255 + 50) // 100.
+    ch = if level == 50:
+        127
+    elif level == 90:
+        229
+    else:
+        # level is in 0..100, so level * 255 + 50 is in 50..25550.
+        unchecked:
+            (level * 255 + 50) // 100
+    Some((ch, ch, ch))
+
+def resolve_named_table(value: str, first: u8) -> Option[(i64, i64, i64)]:
+    match first:
+        case 97u8:
+            match value:
+                case "aliceblue":
+                    Some((240, 248, 255))
+                case "antiquewhite":
+                    Some((250, 235, 215))
+                case "antiquewhite1":
+                    Some((255, 239, 219))
+                case "antiquewhite2":
+                    Some((238, 223, 204))
+                case "antiquewhite3":
+                    Some((205, 192, 176))
+                case "antiquewhite4":
+                    Some((139, 131, 120))
+                case "aquamarine":
+                    Some((127, 255, 212))
+                case "aquamarine1":
+                    Some((127, 255, 212))
+                case "aquamarine2":
+                    Some((118, 238, 198))
+                case "aquamarine3":
+                    Some((102, 205, 170))
+                case "aquamarine4":
+                    Some((69, 139, 116))
+                case "azure":
+                    Some((240, 255, 255))
+                case "azure1":
+                    Some((240, 255, 255))
+                case "azure2":
+                    Some((224, 238, 238))
+                case "azure3":
+                    Some((193, 205, 205))
+                case "azure4":
+                    Some((131, 139, 139))
+                case _:
+                    Nothing
+        case 98u8:
+            match value:
+                case "beige":
+                    Some((245, 245, 220))
+                case "bisque":
+                    Some((255, 228, 196))
+                case "bisque1":
+                    Some((255, 228, 196))
+                case "bisque2":
+                    Some((238, 213, 183))
+                case "bisque3":
+                    Some((205, 183, 158))
+                case "bisque4":
+                    Some((139, 125, 107))
+                case "black":
+                    Some((0, 0, 0))
+                case "blanchedalmond":
+                    Some((255, 235, 205))
+                case "blue":
+                    Some((0, 0, 255))
+                case "blue1":
+                    Some((0, 0, 255))
+                case "blue2":
+                    Some((0, 0, 238))
+                case "blue3":
+                    Some((0, 0, 205))
+                case "blue4":
+                    Some((0, 0, 139))
+                case "blueviolet":
+                    Some((138, 43, 226))
+                case "brown":
+                    Some((165, 42, 42))
+                case "brown1":
+                    Some((255, 64, 64))
+                case "brown2":
+                    Some((238, 59, 59))
+                case "brown3":
+                    Some((205, 51, 51))
+                case "brown4":
+                    Some((139, 35, 35))
+                case "burlywood":
+                    Some((222, 184, 135))
+                case "burlywood1":
+                    Some((255, 211, 155))
+                case "burlywood2":
+                    Some((238, 197, 145))
+                case "burlywood3":
+                    Some((205, 170, 125))
+                case "burlywood4":
+                    Some((139, 115, 85))
+                case _:
+                    Nothing
+        case 99u8:
+            match value:
+                case "cadetblue":
+                    Some((95, 158, 160))
+                case "cadetblue1":
+                    Some((152, 245, 255))
+                case "cadetblue2":
+                    Some((142, 229, 238))
+                case "cadetblue3":
+                    Some((122, 197, 205))
+                case "cadetblue4":
+                    Some((83, 134, 139))
+                case "chartreuse":
+                    Some((127, 255, 0))
+                case "chartreuse1":
+                    Some((127, 255, 0))
+                case "chartreuse2":
+                    Some((118, 238, 0))
+                case "chartreuse3":
+                    Some((102, 205, 0))
+                case "chartreuse4":
+                    Some((69, 139, 0))
+                case "chocolate":
+                    Some((210, 105, 30))
+                case "chocolate1":
+                    Some((255, 127, 36))
+                case "chocolate2":
+                    Some((238, 118, 33))
+                case "chocolate3":
+                    Some((205, 102, 29))
+                case "chocolate4":
+                    Some((139, 69, 19))
+                case "coral":
+                    Some((255, 127, 80))
+                case "coral1":
+                    Some((255, 114, 86))
+                case "coral2":
+                    Some((238, 106, 80))
+                case "coral3":
+                    Some((205, 91, 69))
+                case "coral4":
+                    Some((139, 62, 47))
+                case "cornflowerblue":
+                    Some((100, 149, 237))
+                case "cornsilk":
+                    Some((255, 248, 220))
+                case "cornsilk1":
+                    Some((255, 248, 220))
+                case "cornsilk2":
+                    Some((238, 232, 205))
+                case "cornsilk3":
+                    Some((205, 200, 177))
+                case "cornsilk4":
+                    Some((139, 136, 120))
+                case "cyan":
+                    Some((0, 255, 255))
+                case "cyan1":
+                    Some((0, 255, 255))
+                case "cyan2":
+                    Some((0, 238, 238))
+                case "cyan3":
+                    Some((0, 205, 205))
+                case "cyan4":
+                    Some((0, 139, 139))
+                case _:
+                    Nothing
+        case 100u8:
+            match value:
+                case "darkblue":
+                    Some((0, 0, 139))
+                case "darkcyan":
+                    Some((0, 139, 139))
+                case "darkgoldenrod":
+                    Some((184, 134, 11))
+                case "darkgoldenrod1":
+                    Some((255, 185, 15))
+                case "darkgoldenrod2":
+                    Some((238, 173, 14))
+                case "darkgoldenrod3":
+                    Some((205, 149, 12))
+                case "darkgoldenrod4":
+                    Some((139, 101, 8))
+                case "darkgray":
+                    Some((169, 169, 169))
+                case "darkgreen":
+                    Some((0, 100, 0))
+                case "darkgrey":
+                    Some((169, 169, 169))
+                case "darkkhaki":
+                    Some((189, 183, 107))
+                case "darkmagenta":
+                    Some((139, 0, 139))
+                case "darkolivegreen":
+                    Some((85, 107, 47))
+                case "darkolivegreen1":
+                    Some((202, 255, 112))
+                case "darkolivegreen2":
+                    Some((188, 238, 104))
+                case "darkolivegreen3":
+                    Some((162, 205, 90))
+                case "darkolivegreen4":
+                    Some((110, 139, 61))
+                case "darkorange":
+                    Some((255, 140, 0))
+                case "darkorange1":
+                    Some((255, 127, 0))
+                case "darkorange2":
+                    Some((238, 118, 0))
+                case "darkorange3":
+                    Some((205, 102, 0))
+                case "darkorange4":
+                    Some((139, 69, 0))
+                case "darkorchid":
+                    Some((153, 50, 204))
+                case "darkorchid1":
+                    Some((191, 62, 255))
+                case "darkorchid2":
+                    Some((178, 58, 238))
+                case "darkorchid3":
+                    Some((154, 50, 205))
+                case "darkorchid4":
+                    Some((104, 34, 139))
+                case "darkred":
+                    Some((139, 0, 0))
+                case "darksalmon":
+                    Some((233, 150, 122))
+                case "darkseagreen":
+                    Some((143, 188, 143))
+                case "darkseagreen1":
+                    Some((193, 255, 193))
+                case "darkseagreen2":
+                    Some((180, 238, 180))
+                case "darkseagreen3":
+                    Some((155, 205, 155))
+                case "darkseagreen4":
+                    Some((105, 139, 105))
+                case "darkslateblue":
+                    Some((72, 61, 139))
+                case "darkslategray":
+                    Some((47, 79, 79))
+                case "darkslategray1":
+                    Some((151, 255, 255))
+                case "darkslategray2":
+                    Some((141, 238, 238))
+                case "darkslategray3":
+                    Some((121, 205, 205))
+                case "darkslategray4":
+                    Some((82, 139, 139))
+                case "darkslategrey":
+                    Some((47, 79, 79))
+                case "darkturquoise":
+                    Some((0, 206, 209))
+                case "darkviolet":
+                    Some((148, 0, 211))
+                case "deeppink":
+                    Some((255, 20, 147))
+                case "deeppink1":
+                    Some((255, 20, 147))
+                case "deeppink2":
+                    Some((238, 18, 137))
+                case "deeppink3":
+                    Some((205, 16, 118))
+                case "deeppink4":
+                    Some((139, 10, 80))
+                case "deepskyblue":
+                    Some((0, 191, 255))
+                case "deepskyblue1":
+                    Some((0, 191, 255))
+                case "deepskyblue2":
+                    Some((0, 178, 238))
+                case "deepskyblue3":
+                    Some((0, 154, 205))
+                case "deepskyblue4":
+                    Some((0, 104, 139))
+                case "dimgray":
+                    Some((105, 105, 105))
+                case "dimgrey":
+                    Some((105, 105, 105))
+                case "dodgerblue":
+                    Some((30, 144, 255))
+                case "dodgerblue1":
+                    Some((30, 144, 255))
+                case "dodgerblue2":
+                    Some((28, 134, 238))
+                case "dodgerblue3":
+                    Some((24, 116, 205))
+                case "dodgerblue4":
+                    Some((16, 78, 139))
+                case _:
+                    Nothing
+        case 102u8:
+            match value:
+                case "firebrick":
+                    Some((178, 34, 34))
+                case "firebrick1":
+                    Some((255, 48, 48))
+                case "firebrick2":
+                    Some((238, 44, 44))
+                case "firebrick3":
+                    Some((205, 38, 38))
+                case "firebrick4":
+                    Some((139, 26, 26))
+                case "floralwhite":
+                    Some((255, 250, 240))
+                case "forestgreen":
+                    Some((34, 139, 34))
+                case _:
+                    Nothing
+        case 103u8:
+            match value:
+                case "gainsboro":
+                    Some((220, 220, 220))
+                case "ghostwhite":
+                    Some((248, 248, 255))
+                case "gold":
+                    Some((255, 215, 0))
+                case "gold1":
+                    Some((255, 215, 0))
+                case "gold2":
+                    Some((238, 201, 0))
+                case "gold3":
+                    Some((205, 173, 0))
+                case "gold4":
+                    Some((139, 117, 0))
+                case "goldenrod":
+                    Some((218, 165, 32))
+                case "goldenrod1":
+                    Some((255, 193, 37))
+                case "goldenrod2":
+                    Some((238, 180, 34))
+                case "goldenrod3":
+                    Some((205, 155, 29))
+                case "goldenrod4":
+                    Some((139, 105, 20))
+                case "gray":
+                    Some((190, 190, 190))
+                case "green":
+                    Some((0, 255, 0))
+                case "green1":
+                    Some((0, 255, 0))
+                case "green2":
+                    Some((0, 238, 0))
+                case "green3":
+                    Some((0, 205, 0))
+                case "green4":
+                    Some((0, 139, 0))
+                case "greenyellow":
+                    Some((173, 255, 47))
+                case "grey":
+                    Some((190, 190, 190))
+                case _:
+                    Nothing
+        case 104u8:
+            match value:
+                case "honeydew":
+                    Some((240, 255, 240))
+                case "honeydew1":
+                    Some((240, 255, 240))
+                case "honeydew2":
+                    Some((224, 238, 224))
+                case "honeydew3":
+                    Some((193, 205, 193))
+                case "honeydew4":
+                    Some((131, 139, 131))
+                case "hotpink":
+                    Some((255, 105, 180))
+                case "hotpink1":
+                    Some((255, 110, 180))
+                case "hotpink2":
+                    Some((238, 106, 167))
+                case "hotpink3":
+                    Some((205, 96, 144))
+                case "hotpink4":
+                    Some((139, 58, 98))
+                case _:
+                    Nothing
+        case 105u8:
+            match value:
+                case "indianred":
+                    Some((205, 92, 92))
+                case "indianred1":
+                    Some((255, 106, 106))
+                case "indianred2":
+                    Some((238, 99, 99))
+                case "indianred3":
+                    Some((205, 85, 85))
+                case "indianred4":
+                    Some((139, 58, 58))
+                case "ivory":
+                    Some((255, 255, 240))
+                case "ivory1":
+                    Some((255, 255, 240))
+                case "ivory2":
+                    Some((238, 238, 224))
+                case "ivory3":
+                    Some((205, 205, 193))
+                case "ivory4":
+                    Some((139, 139, 131))
+                case _:
+                    Nothing
+        case 107u8:
+            match value:
+                case "khaki":
+                    Some((240, 230, 140))
+                case "khaki1":
+                    Some((255, 246, 143))
+                case "khaki2":
+                    Some((238, 230, 133))
+                case "khaki3":
+                    Some((205, 198, 115))
+                case "khaki4":
+                    Some((139, 134, 78))
+                case _:
+                    Nothing
+        case 108u8:
+            match value:
+                case "lavender":
+                    Some((230, 230, 250))
+                case "lavenderblush":
+                    Some((255, 240, 245))
+                case "lavenderblush1":
+                    Some((255, 240, 245))
+                case "lavenderblush2":
+                    Some((238, 224, 229))
+                case "lavenderblush3":
+                    Some((205, 193, 197))
+                case "lavenderblush4":
+                    Some((139, 131, 134))
+                case "lawngreen":
+                    Some((124, 252, 0))
+                case "lemonchiffon":
+                    Some((255, 250, 205))
+                case "lemonchiffon1":
+                    Some((255, 250, 205))
+                case "lemonchiffon2":
+                    Some((238, 233, 191))
+                case "lemonchiffon3":
+                    Some((205, 201, 165))
+                case "lemonchiffon4":
+                    Some((139, 137, 112))
+                case "lightblue":
+                    Some((173, 216, 230))
+                case "lightblue1":
+                    Some((191, 239, 255))
+                case "lightblue2":
+                    Some((178, 223, 238))
+                case "lightblue3":
+                    Some((154, 192, 205))
+                case "lightblue4":
+                    Some((104, 131, 139))
+                case "lightcoral":
+                    Some((240, 128, 128))
+                case "lightcyan":
+                    Some((224, 255, 255))
+                case "lightcyan1":
+                    Some((224, 255, 255))
+                case "lightcyan2":
+                    Some((209, 238, 238))
+                case "lightcyan3":
+                    Some((180, 205, 205))
+                case "lightcyan4":
+                    Some((122, 139, 139))
+                case "lightgoldenrod":
+                    Some((238, 221, 130))
+                case "lightgoldenrod1":
+                    Some((255, 236, 139))
+                case "lightgoldenrod2":
+                    Some((238, 220, 130))
+                case "lightgoldenrod3":
+                    Some((205, 190, 112))
+                case "lightgoldenrod4":
+                    Some((139, 129, 76))
+                case "lightgoldenrodyellow":
+                    Some((250, 250, 210))
+                case "lightgray":
+                    Some((211, 211, 211))
+                case "lightgreen":
+                    Some((144, 238, 144))
+                case "lightgrey":
+                    Some((211, 211, 211))
+                case "lightpink":
+                    Some((255, 182, 193))
+                case "lightpink1":
+                    Some((255, 174, 185))
+                case "lightpink2":
+                    Some((238, 162, 173))
+                case "lightpink3":
+                    Some((205, 140, 149))
+                case "lightpink4":
+                    Some((139, 95, 101))
+                case "lightsalmon":
+                    Some((255, 160, 122))
+                case "lightsalmon1":
+                    Some((255, 160, 122))
+                case "lightsalmon2":
+                    Some((238, 149, 114))
+                case "lightsalmon3":
+                    Some((205, 129, 98))
+                case "lightsalmon4":
+                    Some((139, 87, 66))
+                case "lightseagreen":
+                    Some((32, 178, 170))
+                case "lightskyblue":
+                    Some((135, 206, 250))
+                case "lightskyblue1":
+                    Some((176, 226, 255))
+                case "lightskyblue2":
+                    Some((164, 211, 238))
+                case "lightskyblue3":
+                    Some((141, 182, 205))
+                case "lightskyblue4":
+                    Some((96, 123, 139))
+                case "lightslateblue":
+                    Some((132, 112, 255))
+                case "lightslategray":
+                    Some((119, 136, 153))
+                case "lightslategrey":
+                    Some((119, 136, 153))
+                case "lightsteelblue":
+                    Some((176, 196, 222))
+                case "lightsteelblue1":
+                    Some((202, 225, 255))
+                case "lightsteelblue2":
+                    Some((188, 210, 238))
+                case "lightsteelblue3":
+                    Some((162, 181, 205))
+                case "lightsteelblue4":
+                    Some((110, 123, 139))
+                case "lightyellow":
+                    Some((255, 255, 224))
+                case "lightyellow1":
+                    Some((255, 255, 224))
+                case "lightyellow2":
+                    Some((238, 238, 209))
+                case "lightyellow3":
+                    Some((205, 205, 180))
+                case "lightyellow4":
+                    Some((139, 139, 122))
+                case "limegreen":
+                    Some((50, 205, 50))
+                case "linen":
+                    Some((250, 240, 230))
+                case _:
+                    Nothing
+        case 109u8:
+            match value:
+                case "magenta":
+                    Some((255, 0, 255))
+                case "magenta1":
+                    Some((255, 0, 255))
+                case "magenta2":
+                    Some((238, 0, 238))
+                case "magenta3":
+                    Some((205, 0, 205))
+                case "magenta4":
+                    Some((139, 0, 139))
+                case "maroon":
+                    Some((176, 48, 96))
+                case "maroon1":
+                    Some((255, 52, 179))
+                case "maroon2":
+                    Some((238, 48, 167))
+                case "maroon3":
+                    Some((205, 41, 144))
+                case "maroon4":
+                    Some((139, 28, 98))
+                case "mediumaquamarine":
+                    Some((102, 205, 170))
+                case "mediumblue":
+                    Some((0, 0, 205))
+                case "mediumorchid":
+                    Some((186, 85, 211))
+                case "mediumorchid1":
+                    Some((224, 102, 255))
+                case "mediumorchid2":
+                    Some((209, 95, 238))
+                case "mediumorchid3":
+                    Some((180, 82, 205))
+                case "mediumorchid4":
+                    Some((122, 55, 139))
+                case "mediumpurple":
+                    Some((147, 112, 219))
+                case "mediumpurple1":
+                    Some((171, 130, 255))
+                case "mediumpurple2":
+                    Some((159, 121, 238))
+                case "mediumpurple3":
+                    Some((137, 104, 205))
+                case "mediumpurple4":
+                    Some((93, 71, 139))
+                case "mediumseagreen":
+                    Some((60, 179, 113))
+                case "mediumslateblue":
+                    Some((123, 104, 238))
+                case "mediumspringgreen":
+                    Some((0, 250, 154))
+                case "mediumturquoise":
+                    Some((72, 209, 204))
+                case "mediumvioletred":
+                    Some((199, 21, 133))
+                case "midnightblue":
+                    Some((25, 25, 112))
+                case "mintcream":
+                    Some((245, 255, 250))
+                case "mistyrose":
+                    Some((255, 228, 225))
+                case "mistyrose1":
+                    Some((255, 228, 225))
+                case "mistyrose2":
+                    Some((238, 213, 210))
+                case "mistyrose3":
+                    Some((205, 183, 181))
+                case "mistyrose4":
+                    Some((139, 125, 123))
+                case "moccasin":
+                    Some((255, 228, 181))
+                case _:
+                    Nothing
+        case 110u8:
+            match value:
+                case "navajowhite":
+                    Some((255, 222, 173))
+                case "navajowhite1":
+                    Some((255, 222, 173))
+                case "navajowhite2":
+                    Some((238, 207, 161))
+                case "navajowhite3":
+                    Some((205, 179, 139))
+                case "navajowhite4":
+                    Some((139, 121, 94))
+                case "navy":
+                    Some((0, 0, 128))
+                case "navyblue":
+                    Some((0, 0, 128))
+                case _:
+                    Nothing
+        case 111u8:
+            match value:
+                case "oldlace":
+                    Some((253, 245, 230))
+                case "olivedrab":
+                    Some((107, 142, 35))
+                case "olivedrab1":
+                    Some((192, 255, 62))
+                case "olivedrab2":
+                    Some((179, 238, 58))
+                case "olivedrab3":
+                    Some((154, 205, 50))
+                case "olivedrab4":
+                    Some((105, 139, 34))
+                case "orange":
+                    Some((255, 165, 0))
+                case "orange1":
+                    Some((255, 165, 0))
+                case "orange2":
+                    Some((238, 154, 0))
+                case "orange3":
+                    Some((205, 133, 0))
+                case "orange4":
+                    Some((139, 90, 0))
+                case "orangered":
+                    Some((255, 69, 0))
+                case "orangered1":
+                    Some((255, 69, 0))
+                case "orangered2":
+                    Some((238, 64, 0))
+                case "orangered3":
+                    Some((205, 55, 0))
+                case "orangered4":
+                    Some((139, 37, 0))
+                case "orchid":
+                    Some((218, 112, 214))
+                case "orchid1":
+                    Some((255, 131, 250))
+                case "orchid2":
+                    Some((238, 122, 233))
+                case "orchid3":
+                    Some((205, 105, 201))
+                case "orchid4":
+                    Some((139, 71, 137))
+                case _:
+                    Nothing
+        case 112u8:
+            match value:
+                case "palegoldenrod":
+                    Some((238, 232, 170))
+                case "palegreen":
+                    Some((152, 251, 152))
+                case "palegreen1":
+                    Some((154, 255, 154))
+                case "palegreen2":
+                    Some((144, 238, 144))
+                case "palegreen3":
+                    Some((124, 205, 124))
+                case "palegreen4":
+                    Some((84, 139, 84))
+                case "paleturquoise":
+                    Some((175, 238, 238))
+                case "paleturquoise1":
+                    Some((187, 255, 255))
+                case "paleturquoise2":
+                    Some((174, 238, 238))
+                case "paleturquoise3":
+                    Some((150, 205, 205))
+                case "paleturquoise4":
+                    Some((102, 139, 139))
+                case "palevioletred":
+                    Some((219, 112, 147))
+                case "palevioletred1":
+                    Some((255, 130, 171))
+                case "palevioletred2":
+                    Some((238, 121, 159))
+                case "palevioletred3":
+                    Some((205, 104, 137))
+                case "palevioletred4":
+                    Some((139, 71, 93))
+                case "papayawhip":
+                    Some((255, 239, 213))
+                case "peachpuff":
+                    Some((255, 218, 185))
+                case "peachpuff1":
+                    Some((255, 218, 185))
+                case "peachpuff2":
+                    Some((238, 203, 173))
+                case "peachpuff3":
+                    Some((205, 175, 149))
+                case "peachpuff4":
+                    Some((139, 119, 101))
+                case "peru":
+                    Some((205, 133, 63))
+                case "pink":
+                    Some((255, 192, 203))
+                case "pink1":
+                    Some((255, 181, 197))
+                case "pink2":
+                    Some((238, 169, 184))
+                case "pink3":
+                    Some((205, 145, 158))
+                case "pink4":
+                    Some((139, 99, 108))
+                case "plum":
+                    Some((221, 160, 221))
+                case "plum1":
+                    Some((255, 187, 255))
+                case "plum2":
+                    Some((238, 174, 238))
+                case "plum3":
+                    Some((205, 150, 205))
+                case "plum4":
+                    Some((139, 102, 139))
+                case "powderblue":
+                    Some((176, 224, 230))
+                case "purple":
+                    Some((160, 32, 240))
+                case "purple1":
+                    Some((155, 48, 255))
+                case "purple2":
+                    Some((145, 44, 238))
+                case "purple3":
+                    Some((125, 38, 205))
+                case "purple4":
+                    Some((85, 26, 139))
+                case _:
+                    Nothing
+        case 114u8:
+            match value:
+                case "red":
+                    Some((255, 0, 0))
+                case "red1":
+                    Some((255, 0, 0))
+                case "red2":
+                    Some((238, 0, 0))
+                case "red3":
+                    Some((205, 0, 0))
+                case "red4":
+                    Some((139, 0, 0))
+                case "rosybrown":
+                    Some((188, 143, 143))
+                case "rosybrown1":
+                    Some((255, 193, 193))
+                case "rosybrown2":
+                    Some((238, 180, 180))
+                case "rosybrown3":
+                    Some((205, 155, 155))
+                case "rosybrown4":
+                    Some((139, 105, 105))
+                case "royalblue":
+                    Some((65, 105, 225))
+                case "royalblue1":
+                    Some((72, 118, 255))
+                case "royalblue2":
+                    Some((67, 110, 238))
+                case "royalblue3":
+                    Some((58, 95, 205))
+                case "royalblue4":
+                    Some((39, 64, 139))
+                case _:
+                    Nothing
+        case 115u8:
+            match value:
+                case "saddlebrown":
+                    Some((139, 69, 19))
+                case "salmon":
+                    Some((250, 128, 114))
+                case "salmon1":
+                    Some((255, 140, 105))
+                case "salmon2":
+                    Some((238, 130, 98))
+                case "salmon3":
+                    Some((205, 112, 84))
+                case "salmon4":
+                    Some((139, 76, 57))
+                case "sandybrown":
+                    Some((244, 164, 96))
+                case "seagreen":
+                    Some((46, 139, 87))
+                case "seagreen1":
+                    Some((84, 255, 159))
+                case "seagreen2":
+                    Some((78, 238, 148))
+                case "seagreen3":
+                    Some((67, 205, 128))
+                case "seagreen4":
+                    Some((46, 139, 87))
+                case "seashell":
+                    Some((255, 245, 238))
+                case "seashell1":
+                    Some((255, 245, 238))
+                case "seashell2":
+                    Some((238, 229, 222))
+                case "seashell3":
+                    Some((205, 197, 191))
+                case "seashell4":
+                    Some((139, 134, 130))
+                case "sienna":
+                    Some((160, 82, 45))
+                case "sienna1":
+                    Some((255, 130, 71))
+                case "sienna2":
+                    Some((238, 121, 66))
+                case "sienna3":
+                    Some((205, 104, 57))
+                case "sienna4":
+                    Some((139, 71, 38))
+                case "skyblue":
+                    Some((135, 206, 235))
+                case "skyblue1":
+                    Some((135, 206, 255))
+                case "skyblue2":
+                    Some((126, 192, 238))
+                case "skyblue3":
+                    Some((108, 166, 205))
+                case "skyblue4":
+                    Some((74, 112, 139))
+                case "slateblue":
+                    Some((106, 90, 205))
+                case "slateblue1":
+                    Some((131, 111, 255))
+                case "slateblue2":
+                    Some((122, 103, 238))
+                case "slateblue3":
+                    Some((105, 89, 205))
+                case "slateblue4":
+                    Some((71, 60, 139))
+                case "slategray":
+                    Some((112, 128, 144))
+                case "slategray1":
+                    Some((198, 226, 255))
+                case "slategray2":
+                    Some((185, 211, 238))
+                case "slategray3":
+                    Some((159, 182, 205))
+                case "slategray4":
+                    Some((108, 123, 139))
+                case "slategrey":
+                    Some((112, 128, 144))
+                case "snow":
+                    Some((255, 250, 250))
+                case "snow1":
+                    Some((255, 250, 250))
+                case "snow2":
+                    Some((238, 233, 233))
+                case "snow3":
+                    Some((205, 201, 201))
+                case "snow4":
+                    Some((139, 137, 137))
+                case "springgreen":
+                    Some((0, 255, 127))
+                case "springgreen1":
+                    Some((0, 255, 127))
+                case "springgreen2":
+                    Some((0, 238, 118))
+                case "springgreen3":
+                    Some((0, 205, 102))
+                case "springgreen4":
+                    Some((0, 139, 69))
+                case "steelblue":
+                    Some((70, 130, 180))
+                case "steelblue1":
+                    Some((99, 184, 255))
+                case "steelblue2":
+                    Some((92, 172, 238))
+                case "steelblue3":
+                    Some((79, 148, 205))
+                case "steelblue4":
+                    Some((54, 100, 139))
+                case _:
+                    Nothing
+        case 116u8:
+            match value:
+                case "tan":
+                    Some((210, 180, 140))
+                case "tan1":
+                    Some((255, 165, 79))
+                case "tan2":
+                    Some((238, 154, 73))
+                case "tan3":
+                    Some((205, 133, 63))
+                case "tan4":
+                    Some((139, 90, 43))
+                case "thistle":
+                    Some((216, 191, 216))
+                case "thistle1":
+                    Some((255, 225, 255))
+                case "thistle2":
+                    Some((238, 210, 238))
+                case "thistle3":
+                    Some((205, 181, 205))
+                case "thistle4":
+                    Some((139, 123, 139))
+                case "tomato":
+                    Some((255, 99, 71))
+                case "tomato1":
+                    Some((255, 99, 71))
+                case "tomato2":
+                    Some((238, 92, 66))
+                case "tomato3":
+                    Some((205, 79, 57))
+                case "tomato4":
+                    Some((139, 54, 38))
+                case "turquoise":
+                    Some((64, 224, 208))
+                case "turquoise1":
+                    Some((0, 245, 255))
+                case "turquoise2":
+                    Some((0, 229, 238))
+                case "turquoise3":
+                    Some((0, 197, 205))
+                case "turquoise4":
+                    Some((0, 134, 139))
+                case _:
+                    Nothing
+        case 118u8:
+            match value:
+                case "violet":
+                    Some((238, 130, 238))
+                case "violetred":
+                    Some((208, 32, 144))
+                case "violetred1":
+                    Some((255, 62, 150))
+                case "violetred2":
+                    Some((238, 58, 140))
+                case "violetred3":
+                    Some((205, 50, 120))
+                case "violetred4":
+                    Some((139, 34, 82))
+                case _:
+                    Nothing
+        case 119u8:
+            match value:
+                case "wheat":
+                    Some((245, 222, 179))
+                case "wheat1":
+                    Some((255, 231, 186))
+                case "wheat2":
+                    Some((238, 216, 174))
+                case "wheat3":
+                    Some((205, 186, 150))
+                case "wheat4":
+                    Some((139, 126, 102))
+                case "white":
+                    Some((255, 255, 255))
+                case "whitesmoke":
+                    Some((245, 245, 245))
+                case _:
+                    Nothing
+        case 121u8:
+            match value:
+                case "yellow":
+                    Some((255, 255, 0))
+                case "yellow1":
+                    Some((255, 255, 0))
+                case "yellow2":
+                    Some((238, 238, 0))
+                case "yellow3":
+                    Some((205, 205, 0))
+                case "yellow4":
+                    Some((139, 139, 0))
+                case "yellowgreen":
+                    Some((154, 205, 50))
+                case _:
+                    Nothing
+        case _:
+            Nothing
+
+def resolve_named_colour_rgb(value: str) -> Option[(i64, i64, i64)]:
+    bytes = value.as_bytes()
+    if len(bytes) == 0:
+        return Nothing
+    match parse_grey_level(bytes):
+        case Some(rgb):
+            return Some(rgb)
+        case Nothing:
+            pass
+    resolve_named_table(value, bytes[0])
+
+def resolve_colour_rgb(value: str) -> Option[(i64, i64, i64)]:
+    bytes = value.as_bytes()
+    if len(bytes) == 7 and bytes[0] == 35u8:
+        r = parse_hex_pair(bytes[1], bytes[2])
+        g = parse_hex_pair(bytes[3], bytes[4])
+        b = parse_hex_pair(bytes[5], bytes[6])
+        if r >= 0 and g >= 0 and b >= 0:
+            return Some((r, g, b))
+        return Nothing
+    resolve_named_colour_rgb(value)
+
+def valid_colour(value: str) -> bool:
+    if value == "" or value == "transparent":
+        return True
+    bytes = value.as_bytes()
+    n = len(bytes)
+    if (n == 7 or n == 9) and bytes[0] == 35u8:
+        for index in range(1, n):
+            if hex_nibble(bytes[index]) < 0:
+                return False
+        return True
+    resolve_named_colour_rgb(value).is_some()
+
+def svg_colour(value: str) -> Result[str, PlotError]:
+    if value == "" or value == "transparent" or value.startswith("#"):
+        return Ok(value)
+    match value:
+        case "black" | "white" | "red" | "green" | "blue" | "grey" | "gray" | "orange" | "purple" | "yellow" | "pink" | "brown" | "navy":
+            return Ok(value)
+        case _:
+            pass
+    match resolve_named_colour_rgb(value):
+        case Some(rgb):
+            rgb_to_hex(rgb[0], rgb[1], rgb[2])
+        case Nothing:
+            Err(PlotError.InvalidSetting("colour: use a supported name or #RRGGBB/#RRGGBBAA"))
+
+def srgb_gamma_channel(linear: f64) -> i64:
+    clamped = clamp_unit(linear)
+    encoded = 12.92 * clamped if clamped <= 0.0031308 else 1.055 * clamped.pow(1.0 / 2.4) - 0.055
+    clamp_channel(i64((encoded * 255.0 + 0.5).floor()))
+
+# Convert CIE L*u*v* polar (HCL) coordinates to sRGB hex, matching R's
+# grDevices::hcl (D65 white point Xn=0.95047, Yn=1.0, Zn=1.08883).
+def hcl_to_hex(h: f64, c: f64, l: f64) -> Result[str, PlotError]:
+    xn = 0.95047
+    yn = 1.0
+    zn = 1.08883
+    denom_n = xn + 15.0 * yn + 3.0 * zn
+    u_n = 4.0 * xn / denom_n
+    v_n = 9.0 * yn / denom_n
+    rad = h * (std.math.pi / 180.0)
+    u = c * rad.cos()
+    v = c * rad.sin()
+    mut x = 0.0
+    mut y = 0.0
+    mut z = 0.0
+    if l > 0.0:
+        if l > 8.0:
+            t = (l + 16.0) / 116.0
+            y = yn * t * t * t
+        else:
+            k = 3.0 / 29.0
+            y = yn * l * k * k * k
+        u_prime = u / (13.0 * l) + u_n
+        v_prime = v / (13.0 * l) + v_n
+        if v_prime != 0.0:
+            x = y * (9.0 * u_prime) / (4.0 * v_prime)
+            z = y * (12.0 - 3.0 * u_prime - 20.0 * v_prime) / (4.0 * v_prime)
+    rl = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z
+    gl = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z
+    bl = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z
+    rgb_to_hex_upper(srgb_gamma_channel(rl), srgb_gamma_channel(gl), srgb_gamma_channel(bl))
+
+def hcl_palette_colour(index: i64, count: i64, h_low: f64, h_high: f64, c: f64, l: f64, direction: i64) -> Result[str, PlotError]:
+    if count <= 1:
+        return hcl_to_hex(h_low, c, l)
+    # Reverse the sequence when direction is negative, matching scales::hue_pal.
+    # count > 1 guarantees count - 1 >= 1 and eff is clamped into 0..count - 1.
+    eff_raw = unchecked:
+        count - 1 - index if direction < 0 else index
+    eff = if eff_raw < 0:
+        0
+    elif eff_raw >= count:
+        unchecked:
+            count - 1
+    else:
+        eff_raw
+    span = h_high - h_low
+    rem = std.math.abs_float(span).fmod(360.0)
+    mut end_h = h_high
+    if rem < 1.0 and std.math.abs_float(span) >= 1.0:
+        end_h = h_high - 360.0 / f64(count) if span >= 0.0 else h_high + 360.0 / f64(count)
+    # count > 1 ensures count - 1 >= 1.
+    denom = unchecked:
+        f64(count - 1)
+    hue = h_low + (end_h - h_low) * f64(eff) / denom
+    hcl_to_hex(hue, c, l)
+
+def viridis_stop_count(option: Viridis) -> i64:
+    match option:
+        case Viridis.Viridis:
+            17
+        case Viridis.Magma:
+            19
+        case Viridis.Inferno:
+            17
+        case Viridis.Plasma:
+            17
+        case Viridis.Cividis:
+            16
+
+def viridis_stop(option: Viridis, index: i64) -> (i64, i64, i64):
+    match option:
+        case Viridis.Viridis:
+            match index:
+                case 0:
+                    (68, 1, 84)
+                case 1:
+                    (72, 24, 106)
+                case 2:
+                    (71, 45, 123)
+                case 3:
+                    (66, 64, 134)
+                case 4:
+                    (59, 82, 139)
+                case 5:
+                    (51, 99, 141)
+                case 6:
+                    (44, 114, 142)
+                case 7:
+                    (38, 130, 142)
+                case 8:
+                    (33, 145, 140)
+                case 9:
+                    (31, 160, 136)
+                case 10:
+                    (40, 174, 128)
+                case 11:
+                    (63, 188, 115)
+                case 12:
+                    (94, 201, 98)
+                case 13:
+                    (132, 212, 75)
+                case 14:
+                    (173, 220, 48)
+                case 15:
+                    (216, 226, 25)
+                case _:
+                    (253, 231, 37)
+        case Viridis.Magma:
+            match index:
+                case 0:
+                    (0, 0, 4)
+                case 1:
+                    (13, 8, 42)
+                case 2:
+                    (29, 17, 71)
+                case 3:
+                    (49, 17, 101)
+                case 4:
+                    (69, 16, 119)
+                case 5:
+                    (90, 22, 126)
+                case 6:
+                    (112, 31, 129)
+                case 7:
+                    (134, 39, 129)
+                case 8:
+                    (156, 46, 127)
+                case 9:
+                    (178, 53, 123)
+                case 10:
+                    (200, 62, 115)
+                case 11:
+                    (221, 73, 104)
+                case 12:
+                    (238, 91, 94)
+                case 13:
+                    (248, 118, 92)
+                case 14:
+                    (253, 148, 103)
+                case 15:
+                    (254, 178, 123)
+                case 16:
+                    (254, 207, 146)
+                case 17:
+                    (252, 234, 169)
+                case _:
+                    (252, 253, 191)
+        case Viridis.Inferno:
+            match index:
+                case 0:
+                    (0, 0, 4)
+                case 1:
+                    (13, 8, 41)
+                case 2:
+                    (33, 12, 74)
+                case 3:
+                    (56, 9, 98)
+                case 4:
+                    (81, 14, 108)
+                case 5:
+                    (106, 23, 110)
+                case 6:
+                    (130, 32, 108)
+                case 7:
+                    (155, 41, 100)
+                case 8:
+                    (180, 51, 89)
+                case 9:
+                    (204, 66, 72)
+                case 10:
+                    (224, 85, 54)
+                case 11:
+                    (239, 109, 33)
+                case 12:
+                    (248, 135, 14)
+                case 13:
+                    (251, 164, 10)
+                case 14:
+                    (249, 194, 42)
+                case 15:
+                    (244, 223, 83)
+                case _:
+                    (252, 255, 164)
+        case Viridis.Plasma:
+            match index:
+                case 0:
+                    (13, 8, 135)
+                case 1:
+                    (44, 5, 148)
+                case 2:
+                    (70, 3, 159)
+                case 3:
+                    (95, 1, 166)
+                case 4:
+                    (119, 1, 168)
+                case 5:
+                    (143, 13, 164)
+                case 6:
+                    (166, 32, 152)
+                case 7:
+                    (187, 52, 136)
+                case 8:
+                    (204, 71, 120)
+                case 9:
+                    (219, 92, 104)
+                case 10:
+                    (232, 112, 89)
+                case 11:
+                    (243, 133, 74)
+                case 12:
+                    (250, 156, 60)
+                case 13:
+                    (254, 180, 47)
+                case 14:
+                    (252, 205, 37)
+                case 15:
+                    (246, 230, 38)
+                case _:
+                    (240, 249, 33)
+        case Viridis.Cividis:
+            match index:
+                case 0:
+                    (0, 32, 77)
+                case 1:
+                    (0, 43, 102)
+                case 2:
+                    (25, 59, 109)
+                case 3:
+                    (51, 70, 107)
+                case 4:
+                    (71, 81, 109)
+                case 5:
+                    (88, 94, 111)
+                case 6:
+                    (103, 105, 113)
+                case 7:
+                    (118, 118, 118)
+                case 8:
+                    (134, 131, 121)
+                case 9:
+                    (151, 144, 119)
+                case 10:
+                    (168, 158, 117)
+                case 11:
+                    (187, 173, 112)
+                case 12:
+                    (206, 188, 104)
+                case 13:
+                    (225, 204, 93)
+                case 14:
+                    (243, 220, 78)
+                case _:
+                    (255, 234, 70)
+
+def viridis_colour(option: Viridis, t: f64) -> Result[str, PlotError]:
+    clamped = clamp_unit(t)
+    count = viridis_stop_count(option)
+    # viridis_stop_count is always in 16..19, so max_idx is in 15..18.
+    max_idx = unchecked:
+        count - 1
+    scaled = clamped * f64(max_idx)
+    lo = i64(scaled.floor())
+    if lo >= max_idx:
+        rgb = viridis_stop(option, max_idx)
+        return rgb_to_hex_upper(rgb[0], rgb[1], rgb[2])
+    frac = scaled - f64(lo)
+    # lo < max_idx <= 18, so lo + 1 <= max_idx cannot overflow.
+    hi = unchecked:
+        lo + 1
+    c0 = viridis_stop(option, lo)
+    c1 = viridis_stop(option, hi)
+    r = i64((f64(c0[0]) + (f64(c1[0]) - f64(c0[0])) * frac + 0.5).floor())
+    g = i64((f64(c0[1]) + (f64(c1[1]) - f64(c0[1])) * frac + 0.5).floor())
+    b = i64((f64(c0[2]) + (f64(c1[2]) - f64(c0[2])) * frac + 0.5).floor())
+    rgb_to_hex_upper(r, g, b)
+
+def brewer_is_qualitative(palette: Brewer) -> bool:
+    match palette:
+        case Brewer.Set1 | Brewer.Set2 | Brewer.Set3 | Brewer.Dark2 | Brewer.Paired | Brewer.Pastel1 | Brewer.Pastel2 | Brewer.Accent:
+            True
+        case _:
+            False
+
+def brewer_stop_count(palette: Brewer) -> i64:
+    match palette:
+        case Brewer.Set1:
+            9
+        case Brewer.Set2:
+            8
+        case Brewer.Set3:
+            12
+        case Brewer.Dark2:
+            8
+        case Brewer.Paired:
+            12
+        case Brewer.Pastel1:
+            9
+        case Brewer.Pastel2:
+            8
+        case Brewer.Accent:
+            8
+        case Brewer.Blues:
+            9
+        case Brewer.Greens:
+            9
+        case Brewer.Greys:
+            9
+        case Brewer.Oranges:
+            9
+        case Brewer.Purples:
+            9
+        case Brewer.Reds:
+            9
+        case Brewer.YlGn:
+            9
+        case Brewer.YlGnBu:
+            9
+        case Brewer.YlOrBr:
+            9
+        case Brewer.YlOrRd:
+            9
+        case Brewer.RdBu:
+            11
+        case Brewer.RdYlBu:
+            11
+        case Brewer.RdYlGn:
+            11
+        case Brewer.Spectral:
+            11
+        case Brewer.PiYG:
+            11
+        case Brewer.PRGn:
+            11
+        case Brewer.BrBG:
+            11
+        case Brewer.PuOr:
+            11
+
+def brewer_stop(palette: Brewer, index: i64) -> str:
+    match palette:
+        case Brewer.Set1:
+            match index:
+                case 0:
+                    "#E41A1C"
+                case 1:
+                    "#377EB8"
+                case 2:
+                    "#4DAF4A"
+                case 3:
+                    "#984EA3"
+                case 4:
+                    "#FF7F00"
+                case 5:
+                    "#FFFF33"
+                case 6:
+                    "#A65628"
+                case 7:
+                    "#F781BF"
+                case _:
+                    "#999999"
+        case Brewer.Set2:
+            match index:
+                case 0:
+                    "#66C2A5"
+                case 1:
+                    "#FC8D62"
+                case 2:
+                    "#8DA0CB"
+                case 3:
+                    "#E78AC3"
+                case 4:
+                    "#A6D854"
+                case 5:
+                    "#FFD92F"
+                case 6:
+                    "#E5C494"
+                case _:
+                    "#B3B3B3"
+        case Brewer.Set3:
+            match index:
+                case 0:
+                    "#8DD3C7"
+                case 1:
+                    "#FFFFB3"
+                case 2:
+                    "#BEBADA"
+                case 3:
+                    "#FB8072"
+                case 4:
+                    "#80B1D3"
+                case 5:
+                    "#FDB462"
+                case 6:
+                    "#B3DE69"
+                case 7:
+                    "#FCCDE5"
+                case 8:
+                    "#D9D9D9"
+                case 9:
+                    "#BC80BD"
+                case 10:
+                    "#CCEBC5"
+                case _:
+                    "#FFED6F"
+        case Brewer.Dark2:
+            match index:
+                case 0:
+                    "#1B9E77"
+                case 1:
+                    "#D95F02"
+                case 2:
+                    "#7570B3"
+                case 3:
+                    "#E7298A"
+                case 4:
+                    "#66A61E"
+                case 5:
+                    "#E6AB02"
+                case 6:
+                    "#A6761D"
+                case _:
+                    "#666666"
+        case Brewer.Paired:
+            match index:
+                case 0:
+                    "#A6CEE3"
+                case 1:
+                    "#1F78B4"
+                case 2:
+                    "#B2DF8A"
+                case 3:
+                    "#33A02C"
+                case 4:
+                    "#FB9A99"
+                case 5:
+                    "#E31A1C"
+                case 6:
+                    "#FDBF6F"
+                case 7:
+                    "#FF7F00"
+                case 8:
+                    "#CAB2D6"
+                case 9:
+                    "#6A3D9A"
+                case 10:
+                    "#FFFF99"
+                case _:
+                    "#B15928"
+        case Brewer.Pastel1:
+            match index:
+                case 0:
+                    "#FBB4AE"
+                case 1:
+                    "#B3CDE3"
+                case 2:
+                    "#CCEBC5"
+                case 3:
+                    "#DECBE4"
+                case 4:
+                    "#FED9A6"
+                case 5:
+                    "#FFFFCC"
+                case 6:
+                    "#E5D8BD"
+                case 7:
+                    "#FDDAEC"
+                case _:
+                    "#F2F2F2"
+        case Brewer.Pastel2:
+            match index:
+                case 0:
+                    "#B3E2CD"
+                case 1:
+                    "#FDCDAC"
+                case 2:
+                    "#CBD5E8"
+                case 3:
+                    "#F4CAE4"
+                case 4:
+                    "#E6F5C9"
+                case 5:
+                    "#FFF2AE"
+                case 6:
+                    "#F1E2CC"
+                case _:
+                    "#CCCCCC"
+        case Brewer.Accent:
+            match index:
+                case 0:
+                    "#7FC97F"
+                case 1:
+                    "#BEAED4"
+                case 2:
+                    "#FDC086"
+                case 3:
+                    "#FFFF99"
+                case 4:
+                    "#386CB0"
+                case 5:
+                    "#F0027F"
+                case 6:
+                    "#BF5B17"
+                case _:
+                    "#666666"
+        case Brewer.Blues:
+            match index:
+                case 0:
+                    "#F7FBFF"
+                case 1:
+                    "#DEEBF7"
+                case 2:
+                    "#C6DBEF"
+                case 3:
+                    "#9ECAE1"
+                case 4:
+                    "#6BAED6"
+                case 5:
+                    "#4292C6"
+                case 6:
+                    "#2171B5"
+                case 7:
+                    "#08519C"
+                case _:
+                    "#08306B"
+        case Brewer.Greens:
+            match index:
+                case 0:
+                    "#F7FCF5"
+                case 1:
+                    "#E5F5E0"
+                case 2:
+                    "#C7E9C0"
+                case 3:
+                    "#A1D99B"
+                case 4:
+                    "#74C476"
+                case 5:
+                    "#41AB5D"
+                case 6:
+                    "#238B45"
+                case 7:
+                    "#006D2C"
+                case _:
+                    "#00441B"
+        case Brewer.Greys:
+            match index:
+                case 0:
+                    "#FFFFFF"
+                case 1:
+                    "#F0F0F0"
+                case 2:
+                    "#D9D9D9"
+                case 3:
+                    "#BDBDBD"
+                case 4:
+                    "#969696"
+                case 5:
+                    "#737373"
+                case 6:
+                    "#525252"
+                case 7:
+                    "#252525"
+                case _:
+                    "#000000"
+        case Brewer.Oranges:
+            match index:
+                case 0:
+                    "#FFF5EB"
+                case 1:
+                    "#FEE6CE"
+                case 2:
+                    "#FDD0A2"
+                case 3:
+                    "#FDAE6B"
+                case 4:
+                    "#FD8D3C"
+                case 5:
+                    "#F16913"
+                case 6:
+                    "#D94801"
+                case 7:
+                    "#A63603"
+                case _:
+                    "#7F2704"
+        case Brewer.Purples:
+            match index:
+                case 0:
+                    "#FCFBFD"
+                case 1:
+                    "#EFEDF5"
+                case 2:
+                    "#DADAEB"
+                case 3:
+                    "#BCBDDC"
+                case 4:
+                    "#9E9AC8"
+                case 5:
+                    "#807DBA"
+                case 6:
+                    "#6A51A3"
+                case 7:
+                    "#54278F"
+                case _:
+                    "#3F007D"
+        case Brewer.Reds:
+            match index:
+                case 0:
+                    "#FFF5F5"
+                case 1:
+                    "#FEE0D2"
+                case 2:
+                    "#FCBBA1"
+                case 3:
+                    "#FC9272"
+                case 4:
+                    "#FB6A4A"
+                case 5:
+                    "#EF3B2C"
+                case 6:
+                    "#CB181D"
+                case 7:
+                    "#A50F15"
+                case _:
+                    "#67000D"
+        case Brewer.YlGn:
+            match index:
+                case 0:
+                    "#FFFFE5"
+                case 1:
+                    "#F7FCB9"
+                case 2:
+                    "#D9F0A3"
+                case 3:
+                    "#ADDD8E"
+                case 4:
+                    "#78C679"
+                case 5:
+                    "#41AB5D"
+                case 6:
+                    "#238443"
+                case 7:
+                    "#006837"
+                case _:
+                    "#004529"
+        case Brewer.YlGnBu:
+            match index:
+                case 0:
+                    "#FFFFD9"
+                case 1:
+                    "#EDF8B1"
+                case 2:
+                    "#C7E9B4"
+                case 3:
+                    "#7FCDBB"
+                case 4:
+                    "#41B6C4"
+                case 5:
+                    "#1D91C0"
+                case 6:
+                    "#225EA8"
+                case 7:
+                    "#253494"
+                case _:
+                    "#081D58"
+        case Brewer.YlOrBr:
+            match index:
+                case 0:
+                    "#FFFFE5"
+                case 1:
+                    "#FFF7BC"
+                case 2:
+                    "#FEE391"
+                case 3:
+                    "#FEC44F"
+                case 4:
+                    "#FE9929"
+                case 5:
+                    "#EC7014"
+                case 6:
+                    "#CC4C02"
+                case 7:
+                    "#993404"
+                case _:
+                    "#662506"
+        case Brewer.YlOrRd:
+            match index:
+                case 0:
+                    "#FFFFE5"
+                case 1:
+                    "#FFEDA0"
+                case 2:
+                    "#FED976"
+                case 3:
+                    "#FEB24C"
+                case 4:
+                    "#FD8D3C"
+                case 5:
+                    "#FC4E2A"
+                case 6:
+                    "#E31A1C"
+                case 7:
+                    "#BD0026"
+                case _:
+                    "#800026"
+        case Brewer.RdBu:
+            match index:
+                case 0:
+                    "#67001F"
+                case 1:
+                    "#B2182B"
+                case 2:
+                    "#D6604D"
+                case 3:
+                    "#F4A582"
+                case 4:
+                    "#FDDBC7"
+                case 5:
+                    "#F7F7F7"
+                case 6:
+                    "#D1E5F0"
+                case 7:
+                    "#92C5DE"
+                case 8:
+                    "#4393C3"
+                case 9:
+                    "#2166AC"
+                case _:
+                    "#053061"
+        case Brewer.RdYlBu:
+            match index:
+                case 0:
+                    "#A50026"
+                case 1:
+                    "#D73027"
+                case 2:
+                    "#F46D43"
+                case 3:
+                    "#FDAE61"
+                case 4:
+                    "#FEE090"
+                case 5:
+                    "#FFFFBF"
+                case 6:
+                    "#E0F3F8"
+                case 7:
+                    "#ABD9E9"
+                case 8:
+                    "#74ADD1"
+                case 9:
+                    "#4575B4"
+                case _:
+                    "#313695"
+        case Brewer.RdYlGn:
+            match index:
+                case 0:
+                    "#A50026"
+                case 1:
+                    "#D73027"
+                case 2:
+                    "#F46D43"
+                case 3:
+                    "#FDAE61"
+                case 4:
+                    "#FEE08B"
+                case 5:
+                    "#FFFFBF"
+                case 6:
+                    "#D9EF8B"
+                case 7:
+                    "#A6D96A"
+                case 8:
+                    "#66BD63"
+                case 9:
+                    "#1A9850"
+                case _:
+                    "#006837"
+        case Brewer.Spectral:
+            match index:
+                case 0:
+                    "#9E0142"
+                case 1:
+                    "#D53E4F"
+                case 2:
+                    "#F46D43"
+                case 3:
+                    "#FDAE61"
+                case 4:
+                    "#FEE08B"
+                case 5:
+                    "#FFFFBF"
+                case 6:
+                    "#E6F598"
+                case 7:
+                    "#ABDDA4"
+                case 8:
+                    "#66C2A5"
+                case 9:
+                    "#3288BD"
+                case _:
+                    "#5E4FA2"
+        case Brewer.PiYG:
+            match index:
+                case 0:
+                    "#8E0152"
+                case 1:
+                    "#C51B7D"
+                case 2:
+                    "#DE77AE"
+                case 3:
+                    "#F1B6DA"
+                case 4:
+                    "#FDE0EF"
+                case 5:
+                    "#F7F7F7"
+                case 6:
+                    "#E6F5D0"
+                case 7:
+                    "#B8E186"
+                case 8:
+                    "#7FBC41"
+                case 9:
+                    "#4D9221"
+                case _:
+                    "#276419"
+        case Brewer.PRGn:
+            match index:
+                case 0:
+                    "#40004B"
+                case 1:
+                    "#762A83"
+                case 2:
+                    "#9970AB"
+                case 3:
+                    "#C2A5CF"
+                case 4:
+                    "#E7D4E8"
+                case 5:
+                    "#F7F7F7"
+                case 6:
+                    "#D9F0D3"
+                case 7:
+                    "#A6DBA0"
+                case 8:
+                    "#5AAE61"
+                case 9:
+                    "#1B7837"
+                case _:
+                    "#00441B"
+        case Brewer.BrBG:
+            match index:
+                case 0:
+                    "#543005"
+                case 1:
+                    "#8C510A"
+                case 2:
+                    "#BF812D"
+                case 3:
+                    "#DFC27D"
+                case 4:
+                    "#F6E8C3"
+                case 5:
+                    "#F5F5F5"
+                case 6:
+                    "#C7EAE5"
+                case 7:
+                    "#80CDC1"
+                case 8:
+                    "#35978F"
+                case 9:
+                    "#01665E"
+                case _:
+                    "#003C30"
+        case Brewer.PuOr:
+            match index:
+                case 0:
+                    "#7F3B08"
+                case 1:
+                    "#B35806"
+                case 2:
+                    "#E08214"
+                case 3:
+                    "#FDB863"
+                case 4:
+                    "#FEE0B2"
+                case 5:
+                    "#F7F7F7"
+                case 6:
+                    "#D8DAEB"
+                case 7:
+                    "#B2ABD2"
+                case 8:
+                    "#8073AC"
+                case 9:
+                    "#542788"
+                case _:
+                    "#2D004B"
+
+def brewer_colour(palette: Brewer, index: i64, count: i64, direction: i64) -> Result[str, PlotError]:
+    n = brewer_stop_count(palette)
+    if count <= 0:
+        return Ok(brewer_stop(palette, 0))
+    if brewer_is_qualitative(palette):
+        # count >= 1; eff is the index in the requested order, wrapped modulo n (8..12).
+        stop_idx = unchecked:
+            eff = count - 1 - index if direction < 0 else index
+            pos = 0 if eff < 0 else eff
+            pos % n
+        return Ok(brewer_stop(palette, stop_idx))
+    if count <= 1:
+        # n is 9 or 11; integer division by 2 selects the neutral/middle stop.
+        return Ok(brewer_stop(palette, n // 2))
+    # count > 1; clamp eff into 0..count - 1 and sample evenly across 0..n - 1.
+    eff_raw = unchecked:
+        count - 1 - index if direction < 0 else index
+    eff = if eff_raw < 0:
+        0
+    elif eff_raw >= count:
+        unchecked:
+            count - 1
+    else:
+        eff_raw
+    max_stop = unchecked:
+        n - 1
+    denom = unchecked:
+        f64(count - 1)
+    raw_idx = i64((f64(eff) * f64(max_stop) / denom + 0.5).floor())
+    stop_idx = if raw_idx < 0:
+        0
+    elif raw_idx > max_stop:
+        max_stop
+    else:
+        raw_idx
+    Ok(brewer_stop(palette, stop_idx))
+
+# Gamma-2.2 spaced greys matching R's grDevices::grey.colors.
+def grey_colour(index: i64, count: i64, start: f64, end: f64) -> Result[str, PlotError]:
+    val = if count <= 1:
+        clamp_unit(start)
+    else:
+        # count > 1 ensures count - 1 >= 1.
+        denom = unchecked:
+            f64(count - 1)
+        t = clamp_unit(f64(index) / denom)
+        s_pow = clamp_unit(start).pow(2.2)
+        e_pow = clamp_unit(end).pow(2.2)
+        (s_pow + (e_pow - s_pow) * t).pow(1.0 / 2.2)
+    ch = clamp_channel(i64((val * 255.0 + 0.5).floor()))
+    rgb_to_hex_upper(ch, ch, ch)
+
+def gradient_colour(low: str, high: str, t: f64) -> Result[str, PlotError]:
+    clamped = clamp_unit(t)
+    c1 = match resolve_colour_rgb(low):
+        case Some(rgb):
+            rgb
+        case Nothing:
+            return Err(PlotError.InvalidSetting("gradient endpoints must be valid named colours or #RRGGBB"))
+    c2 = match resolve_colour_rgb(high):
+        case Some(rgb):
+            rgb
+        case Nothing:
+            return Err(PlotError.InvalidSetting("gradient endpoints must be valid named colours or #RRGGBB"))
+    r = i64(f64(c1[0]) * (1.0 - clamped) + f64(c2[0]) * clamped)
+    g = i64(f64(c1[1]) * (1.0 - clamped) + f64(c2[1]) * clamped)
+    b = i64(f64(c1[2]) * (1.0 - clamped) + f64(c2[2]) * clamped)
+    rgb_to_hex(r, g, b)
+
+def gradient2_colour(low: str, mid: str, high: str, midpoint: f64, value: f64, dmin: f64, dmax: f64) -> Result[str, PlotError]:
+    extent = std.math.max(std.math.abs_float(dmin - midpoint), std.math.abs_float(dmax - midpoint))
+    t = clamp_unit((value - midpoint) / (2.0 * extent) + 0.5) if extent > 0.0 else 0.5
+    if t <= 0.5:
+        return gradient_colour(low, mid, t * 2.0)
+    gradient_colour(mid, high, (t - 0.5) * 2.0)
+
+def validate_colour_scale(config: &ColourScaleConfig, has_mapping: bool, discrete: bool, levels: &list[str], check_level_counts: bool = True) -> Result[(), PlotError]:
+    if config._na_value != "" and not valid_colour(config._na_value):
+        return Err(PlotError.InvalidSetting("na_value must be empty or a valid colour"))
+    match config._limits:
+        case Some(pair):
+            lo, hi = pair
+            if not finite(lo) or not finite(hi) or lo >= hi or std.math.abs_float(lo) > 1.0e100 or std.math.abs_float(hi) > 1.0e100:
+                return Err(PlotError.InvalidSetting("colour limits must be finite, increasing, and within +/-1e100"))
+        case Nothing:
+            pass
+    match &config._dlimits:
+        case Some(dlimits):
+            mut seen = allocated(set[str]())?
+            for level in dlimits:
+                if *level in seen:
+                    return Err(PlotError.InvalidSetting("discrete colour limits must be distinct"))
+                allocated(seen.add(*level))?
+        case Nothing:
+            pass
+    match &config._breaks:
+        case Some(breaks):
+            mut seen = allocated(list[f64]())?
+            for value in breaks:
+                if not finite(*value) or std.math.abs_float(*value) > 1.0e100 or *value in seen:
+                    return Err(PlotError.InvalidSetting("colour breaks must be distinct finite values within +/-1e100"))
+                allocated(seen.append(*value))?
+            match &config._labels:
+                case Some(labels):
+                    if len(labels) != len(breaks):
+                        return Err(PlotError.ShapeMismatch("colour labels and breaks must have equal lengths"))
+                case Nothing:
+                    pass
+        case Nothing:
+            match &config._labels:
+                case Some(labels):
+                    if colour_scale_is_continuous(&config._paint):
+                        return Err(PlotError.InvalidSetting("continuous colour labels require explicit breaks"))
+                    if check_level_counts and has_mapping and discrete:
+                        expected = match &config._dlimits:
+                            case Some(dlimits):
+                                len(dlimits)
+                            case Nothing:
+                                len(levels)
+                        if len(labels) != expected:
+                            return Err(PlotError.ShapeMismatch("discrete colour labels must match the ordered levels"))
+                case Nothing:
+                    pass
+    match config._label_fmt:
+        case LabelFormat.Number(accuracy):
+            if not finite(accuracy) or accuracy <= 0.0:
+                return Err(PlotError.InvalidSetting("LabelFormat.Number accuracy must be finite and positive"))
+        case _:
+            pass
+    match &config._paint:
+        case ColourScale.Default:
+            pass
+        case ColourScale.Hue(h_low, h_high, c, l, direction):
+            if has_mapping and not discrete:
+                return Err(PlotError.WrongKind("hue colour scales require discrete data; use factor"))
+            if not finite(*h_low) or not finite(*h_high):
+                return Err(PlotError.InvalidSetting("hue range must be finite"))
+            if not finite(*c) or *c < 0.0 or *c > 200.0:
+                return Err(PlotError.InvalidSetting("hue chroma c must be in [0, 200]"))
+            if not finite(*l) or *l < 0.0 or *l > 100.0:
+                return Err(PlotError.InvalidSetting("hue luminance l must be in [0, 100]"))
+            if *direction != 1 and *direction != -1:
+                return Err(PlotError.InvalidSetting("direction must be 1 or -1"))
+        case ColourScale.Manual(values):
+            if has_mapping and not discrete:
+                return Err(PlotError.WrongKind("manual colour scales require discrete data; use factor"))
+            for value in values.values():
+                if *value == "" or not valid_colour(*value):
+                    return Err(PlotError.InvalidSetting("manual palette contains an invalid colour"))
+            if check_level_counts:
+                match &config._dlimits:
+                    case Some(dlimits):
+                        for level in dlimits:
+                            if *level not in values:
+                                return Err(PlotError.InvalidSetting("manual palette must name every mapped level"))
+                    case Nothing:
+                        for level in levels:
+                            if *level not in values:
+                                return Err(PlotError.InvalidSetting("manual palette must name every mapped level"))
+        case ColourScale.Gradient(low, high):
+            if has_mapping and discrete:
+                return Err(PlotError.WrongKind("gradient colour scales require continuous data"))
+            if resolve_colour_rgb(*low).is_none() or resolve_colour_rgb(*high).is_none():
+                return Err(PlotError.InvalidSetting("gradient endpoints must be valid named colours or #RRGGBB"))
+        case ColourScale.Gradient2(low, mid, high, midpoint):
+            if has_mapping and discrete:
+                return Err(PlotError.WrongKind("gradient2 colour scales require continuous data"))
+            if resolve_colour_rgb(*low).is_none() or resolve_colour_rgb(*mid).is_none() or resolve_colour_rgb(*high).is_none():
+                return Err(PlotError.InvalidSetting("gradient2 endpoints must be valid named colours or #RRGGBB"))
+            if not finite(*midpoint) or std.math.abs_float(*midpoint) > 1.0e100:
+                return Err(PlotError.InvalidSetting("gradient2 midpoint must be finite and within +/-1e100"))
+        case ColourScale.ViridisD(option, begin, end, direction):
+            if has_mapping and not discrete:
+                return Err(PlotError.WrongKind("viridis_d colour scales require discrete data; use factor"))
+            if not finite(*begin) or not finite(*end) or *begin < 0.0 or *begin > 1.0 or *end < 0.0 or *end > 1.0:
+                return Err(PlotError.InvalidSetting("viridis begin and end must be in [0, 1]"))
+            if *direction != 1 and *direction != -1:
+                return Err(PlotError.InvalidSetting("direction must be 1 or -1"))
+        case ColourScale.ViridisC(option, begin, end, direction):
+            if has_mapping and discrete:
+                return Err(PlotError.WrongKind("viridis_c colour scales require continuous data"))
+            if not finite(*begin) or not finite(*end) or *begin < 0.0 or *begin > 1.0 or *end < 0.0 or *end > 1.0:
+                return Err(PlotError.InvalidSetting("viridis begin and end must be in [0, 1]"))
+            if *direction != 1 and *direction != -1:
+                return Err(PlotError.InvalidSetting("direction must be 1 or -1"))
+        case ColourScale.Grey(start, end):
+            if has_mapping and not discrete:
+                return Err(PlotError.WrongKind("grey colour scales require discrete data; use factor"))
+            if not finite(*start) or not finite(*end) or *start < 0.0 or *start > 1.0 or *end < 0.0 or *end > 1.0:
+                return Err(PlotError.InvalidSetting("grey start and end must be in [0, 1]"))
+        case ColourScale.Brewer(palette, direction):
+            if has_mapping and not discrete:
+                return Err(PlotError.WrongKind("brewer colour scales require discrete data; use factor"))
+            if *direction != 1 and *direction != -1:
+                return Err(PlotError.InvalidSetting("direction must be 1 or -1"))
+    Ok(())
+
+def scale_paint_colour(paint: &ColourScale, discrete: bool, levels: &list[str], index: i64, value: f64, low: f64, high: f64) -> Result[str, PlotError]:
+    t = clamp_unit((value - low) / (high - low)) if high > low else 0.5
+    match paint:
+        case ColourScale.Default:
+            if discrete:
+                return hcl_palette_colour(index, len(levels), 15.0, 375.0, 100.0, 65.0, 1)
+            gradient_colour("#132B43", "#56B1F7", t)
+        case ColourScale.Hue(h_low, h_high, c, l, direction):
+            hcl_palette_colour(index, len(levels), *h_low, *h_high, *c, *l, *direction)
+        case ColourScale.Manual(values):
+            svg_colour(values[levels[index]])
+        case ColourScale.Gradient(g_low, g_high):
+            gradient_colour(*g_low, *g_high, t)
+        case ColourScale.Gradient2(g_low, g_mid, g_high, midpoint):
+            gradient2_colour(*g_low, *g_mid, *g_high, *midpoint, value, low, high)
+        case ColourScale.ViridisD(option, begin, end, direction):
+            count = len(levels)
+            raw_t = if count <= 1:
+                0.0
+            else:
+                # count > 1 ensures count - 1 >= 1.
+                denom = unchecked:
+                    f64(count - 1)
+                clamp_unit(f64(index) / denom)
+            a = *begin if *direction >= 0 else *end
+            b = *end if *direction >= 0 else *begin
+            viridis_colour(*option, a + (b - a) * raw_t)
+        case ColourScale.ViridisC(option, begin, end, direction):
+            a = *begin if *direction >= 0 else *end
+            b = *end if *direction >= 0 else *begin
+            viridis_colour(*option, a + (b - a) * t)
+        case ColourScale.Grey(start, end):
+            grey_colour(index, len(levels), *start, *end)
+        case ColourScale.Brewer(palette, direction):
+            brewer_colour(*palette, index, len(levels), *direction)

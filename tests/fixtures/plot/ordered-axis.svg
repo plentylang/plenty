@@ -1,28 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="432.00pt" height="288.00pt" viewBox="0 0 432.00 288.00">
-<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="#333333">
-<rect x="0.00" y="0.00" width="432.00" height="288.00" fill="white" stroke="none"/>
-<rect x="70.37" y="18.16" width="291.26" height="211.96" fill="#EBEBEB" stroke="none"/>
-<line x1="124.98" y1="18.16" x2="124.98" y2="230.12" stroke="white" stroke-width="0.50"/>
-<text x="124.98" y="251.08" font-size="8.80" text-anchor="middle" textLength="24.64" lengthAdjust="spacingAndGlyphs">Third</text>
-<line x1="216.00" y1="18.16" x2="216.00" y2="230.12" stroke="white" stroke-width="0.50"/>
-<text x="216.00" y="251.08" font-size="8.80" text-anchor="middle" textLength="24.64" lengthAdjust="spacingAndGlyphs">First</text>
-<line x1="307.02" y1="18.16" x2="307.02" y2="230.12" stroke="white" stroke-width="0.50"/>
-<text x="307.02" y="251.08" font-size="8.80" text-anchor="middle" textLength="27.28" lengthAdjust="spacingAndGlyphs">Empty</text>
-<line x1="70.37" y1="220.49" x2="361.63" y2="220.49" stroke="white" stroke-width="0.50"/>
-<text x="64.37" y="223.13" font-size="8.80" text-anchor="end" textLength="5.46" lengthAdjust="spacingAndGlyphs">1</text>
-<line x1="70.37" y1="124.14" x2="361.63" y2="124.14" stroke="white" stroke-width="0.50"/>
-<text x="64.37" y="126.78" font-size="8.80" text-anchor="end" textLength="5.46" lengthAdjust="spacingAndGlyphs">2</text>
-<line x1="70.37" y1="27.79" x2="361.63" y2="27.79" stroke="white" stroke-width="0.50"/>
-<text x="64.37" y="30.43" font-size="8.80" text-anchor="end" textLength="5.46" lengthAdjust="spacingAndGlyphs">3</text>
-<text x="216.00" y="271.60" font-size="11.00" text-anchor="middle" textLength="6.82" lengthAdjust="spacingAndGlyphs">x</text>
-<g transform="translate(19.70,124.14) rotate(-90)">
-<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="6.82" lengthAdjust="spacingAndGlyphs">y</text>
+<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="black">
+<rect x="0.00" y="0.00" width="432.00" height="288.00" fill="white" stroke="white" stroke-width="1.42"/>
+<rect x="63.38" y="11.66" width="305.24" height="221.96" fill="#EBEBEB" stroke="none"/>
+<line x1="168.31" y1="11.66" x2="168.31" y2="233.62" stroke="white" stroke-width="0.71"/>
+<line x1="263.69" y1="11.66" x2="263.69" y2="233.62" stroke="white" stroke-width="0.71"/>
+<line x1="120.61" y1="11.66" x2="120.61" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="120.61" y1="233.62" x2="120.61" y2="236.62" stroke="#333333" stroke-width="1.42"/>
+<text x="120.61" y="254.58" font-size="8.80" text-anchor="middle" textLength="20.05" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">Third</text>
+<line x1="216.00" y1="11.66" x2="216.00" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="216.00" y1="233.62" x2="216.00" y2="236.62" stroke="#333333" stroke-width="1.42"/>
+<text x="216.00" y="254.58" font-size="8.80" text-anchor="middle" textLength="17.11" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">First</text>
+<line x1="311.39" y1="11.66" x2="311.39" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="311.39" y1="233.62" x2="311.39" y2="236.62" stroke="#333333" stroke-width="1.42"/>
+<text x="311.39" y="254.58" font-size="8.80" text-anchor="middle" textLength="24.94" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">Empty</text>
+<line x1="63.38" y1="198.31" x2="368.62" y2="198.31" stroke="white" stroke-width="0.71"/>
+<line x1="63.38" y1="147.86" x2="368.62" y2="147.86" stroke="white" stroke-width="0.71"/>
+<line x1="63.38" y1="97.42" x2="368.62" y2="97.42" stroke="white" stroke-width="0.71"/>
+<line x1="63.38" y1="46.97" x2="368.62" y2="46.97" stroke="white" stroke-width="0.71"/>
+<line x1="63.38" y1="223.53" x2="368.62" y2="223.53" stroke="white" stroke-width="1.42"/>
+<line x1="60.38" y1="223.53" x2="63.38" y2="223.53" stroke="#333333" stroke-width="1.42"/>
+<text x="57.38" y="226.17" font-size="8.80" text-anchor="end" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1</text>
+<line x1="63.38" y1="173.09" x2="368.62" y2="173.09" stroke="white" stroke-width="1.42"/>
+<line x1="60.38" y1="173.09" x2="63.38" y2="173.09" stroke="#333333" stroke-width="1.42"/>
+<text x="57.38" y="175.73" font-size="8.80" text-anchor="end" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.5</text>
+<line x1="63.38" y1="122.64" x2="368.62" y2="122.64" stroke="white" stroke-width="1.42"/>
+<line x1="60.38" y1="122.64" x2="63.38" y2="122.64" stroke="#333333" stroke-width="1.42"/>
+<text x="57.38" y="125.28" font-size="8.80" text-anchor="end" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">2</text>
+<line x1="63.38" y1="72.19" x2="368.62" y2="72.19" stroke="white" stroke-width="1.42"/>
+<line x1="60.38" y1="72.19" x2="63.38" y2="72.19" stroke="#333333" stroke-width="1.42"/>
+<text x="57.38" y="74.83" font-size="8.80" text-anchor="end" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">2.5</text>
+<line x1="63.38" y1="21.75" x2="368.62" y2="21.75" stroke="white" stroke-width="1.42"/>
+<line x1="60.38" y1="21.75" x2="63.38" y2="21.75" stroke="#333333" stroke-width="1.42"/>
+<text x="57.38" y="24.39" font-size="8.80" text-anchor="end" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">3</text>
+<text x="216.00" y="273.10" font-size="11.00" text-anchor="middle" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">x</text>
+<g transform="translate(13.20,122.64) rotate(-90)">
+<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">y</text>
 </g>
-<defs><clipPath id="panel"><rect x="70.37" y="18.16" width="291.26" height="211.96"/></clipPath></defs>
+<defs><clipPath id="panel"><rect x="63.38" y="11.66" width="305.24" height="221.96"/></clipPath></defs>
 <g clip-path="url(#panel)">
 <g data-geom="point" opacity="1.00">
-<circle cx="216.00" cy="220.49" r="2.13" fill="black"/>
-<circle cx="124.98" cy="27.79" r="2.13" fill="black"/>
+<circle cx="216.00" cy="223.53" r="2.13" fill="black"/>
+<circle cx="120.61" cy="21.75" r="2.13" fill="black"/>
 </g>
 </g>
 </g>

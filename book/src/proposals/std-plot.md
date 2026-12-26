@@ -1,17 +1,23 @@
 # `std.plot`: a ggplot2-style plotting module
 
-**Status: Partially implemented. Design accepted.** The
-[core/SVG reference](../design/stdlib/plot.md) describes the implemented subset:
-tables and record accessors, layer-specific data and inherited mappings, nine
-geoms, grouped counts/binning and bar positions, continuous/discrete position
-scales with transforms and explicit breaks/labels, named manual palettes and
-RGB gradients, fixed/free wrapped and grid facets, supplied interval/ribbon
-geoms, basic themes/legends, wrapped text boxes with layout preflight, and
-streaming SVG. This does not complete milestone 1: the remaining scales,
-smoothing, measured layout and the full example
-gallery remain future work, tracked under B80 in the [backlog](../backlog.md).
-The [decisions](#decisions) remain the target design. Code fences here show
-proposed API and are not compiled; use the reference and tutorial for current API.
+**Status: Partly implemented (Milestone 1 complete). Design accepted.** The
+[`std.plot` reference](../design/stdlib/plot.md) documents Milestone 1, which is
+implemented: tables and record accessors, layer-specific data and inherited
+mappings, `factor`/`after_stat`, all 15 milestone-1 geoms (including
+`geom_smooth(method=Smooth.Lm)` with Student-t 95% confidence bands, reference
+lines, segments, text, and supplied intervals/ribbons), histogram
+`binwidth`/`boundary`/`center`, position/colour/size/alpha/shape/linetype scales
+with Wilkinson extended breaks and `LabelFormat`, 657 R/X11 colours plus HCL,
+gradient/gradient2, Viridis, ColorBrewer, grey, and manual palettes with
+colourbars, `coord_cartesian`/`coord_flip`/`coord_fixed`, multi-variable
+`facet_wrap`/`facet_grid` with `space=`, all 8 complete themes plus `theme(...)`,
+bundled Liberation Sans 2.1.5 metrics, streaming SVG, and all six gallery
+examples. Milestone 2+ work (PNG rasteriser and embedded glyph outlines, loess,
+seeded jitter, broader geoms, date scales, reflected `records()`, a separate
+`std.dataframe` bridge, and polar/radial coordinates) remains tracked under B80
+in the [backlog](../backlog.md). The [decisions](#decisions) remain the target
+design. Code fences here show proposed API and are not compiled; use the
+reference and tutorial for current API.
 
 ## Problem
 

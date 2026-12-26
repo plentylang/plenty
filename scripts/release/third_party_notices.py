@@ -257,6 +257,23 @@ EMBEDDED = (
         "71d4831349a61efa5c9fe521a344d8b335844d3a/LICENSE",
         "similar-3.2.1-LICENSE.txt",
     ),
+    (
+        "Liberation Sans 2.1.5 (std.plot font advance and kerning metrics)",
+        "OFL-1.1",
+        "stdlib/internal/plot_metrics.plenty contains glyph advance widths and "
+        "ASCII kerning pairs extracted from Liberation Sans by "
+        "scripts/gen_plot_metrics.py.",
+        "https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5",
+        "liberation-sans-OFL-1.1.txt",
+    ),
+    (
+        "ColorBrewer 2.0 (std.plot colour palettes)",
+        "Apache-2.0",
+        "stdlib/internal/plot_colours.plenty embeds qualitative, sequential, "
+        "and diverging palette hex values from ColorBrewer 2.0.",
+        "https://colorbrewer2.org/",
+        "colorbrewer-Apache-2.0.txt",
+    ),
 )
 
 

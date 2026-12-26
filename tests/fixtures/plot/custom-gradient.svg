@@ -1,41 +1,75 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="432.00pt" height="288.00pt" viewBox="0 0 432.00 288.00">
-<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="#333333">
-<rect x="0.00" y="0.00" width="432.00" height="288.00" fill="white" stroke="none"/>
-<rect x="62.12" y="18.16" width="261.03" height="211.96" fill="#EBEBEB" stroke="none"/>
-<line x1="73.99" y1="18.16" x2="73.99" y2="230.12" stroke="white" stroke-width="0.50"/>
-<text x="73.99" y="251.08" font-size="8.80" text-anchor="middle" textLength="5.46" lengthAdjust="spacingAndGlyphs">0</text>
-<line x1="192.64" y1="18.16" x2="192.64" y2="230.12" stroke="white" stroke-width="0.50"/>
-<text x="192.64" y="251.08" font-size="8.80" text-anchor="middle" textLength="5.46" lengthAdjust="spacingAndGlyphs">1</text>
-<line x1="311.29" y1="18.16" x2="311.29" y2="230.12" stroke="white" stroke-width="0.50"/>
-<text x="311.29" y="251.08" font-size="8.80" text-anchor="middle" textLength="5.46" lengthAdjust="spacingAndGlyphs">2</text>
-<line x1="62.12" y1="230.12" x2="323.15" y2="230.12" stroke="white" stroke-width="0.50"/>
-<text x="56.12" y="232.76" font-size="8.80" text-anchor="end" textLength="13.73" lengthAdjust="spacingAndGlyphs">0.5</text>
-<line x1="62.12" y1="124.14" x2="323.15" y2="124.14" stroke="white" stroke-width="0.50"/>
-<text x="56.12" y="126.78" font-size="8.80" text-anchor="end" textLength="5.46" lengthAdjust="spacingAndGlyphs">1</text>
-<line x1="62.12" y1="18.16" x2="323.15" y2="18.16" stroke="white" stroke-width="0.50"/>
-<text x="56.12" y="20.80" font-size="8.80" text-anchor="end" textLength="13.73" lengthAdjust="spacingAndGlyphs">1.5</text>
-<text x="192.64" y="271.60" font-size="11.00" text-anchor="middle" textLength="6.82" lengthAdjust="spacingAndGlyphs">x</text>
-<g transform="translate(19.70,124.14) rotate(-90)">
-<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="6.82" lengthAdjust="spacingAndGlyphs">y</text>
+<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="black">
+<rect x="0.00" y="0.00" width="432.00" height="288.00" fill="white" stroke="white" stroke-width="1.42"/>
+<rect x="55.70" y="11.66" width="274.27" height="221.96" fill="#EBEBEB" stroke="none"/>
+<line x1="99.33" y1="11.66" x2="99.33" y2="233.62" stroke="white" stroke-width="0.71"/>
+<line x1="161.67" y1="11.66" x2="161.67" y2="233.62" stroke="white" stroke-width="0.71"/>
+<line x1="224.00" y1="11.66" x2="224.00" y2="233.62" stroke="white" stroke-width="0.71"/>
+<line x1="286.34" y1="11.66" x2="286.34" y2="233.62" stroke="white" stroke-width="0.71"/>
+<line x1="68.16" y1="11.66" x2="68.16" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="68.16" y1="233.62" x2="68.16" y2="236.62" stroke="#333333" stroke-width="1.42"/>
+<text x="68.16" y="254.58" font-size="8.80" text-anchor="middle" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">0</text>
+<line x1="130.50" y1="11.66" x2="130.50" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="130.50" y1="233.62" x2="130.50" y2="236.62" stroke="#333333" stroke-width="1.42"/>
+<text x="130.50" y="254.58" font-size="8.80" text-anchor="middle" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">0.5</text>
+<line x1="192.83" y1="11.66" x2="192.83" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="192.83" y1="233.62" x2="192.83" y2="236.62" stroke="#333333" stroke-width="1.42"/>
+<text x="192.83" y="254.58" font-size="8.80" text-anchor="middle" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1</text>
+<line x1="255.17" y1="11.66" x2="255.17" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="255.17" y1="233.62" x2="255.17" y2="236.62" stroke="#333333" stroke-width="1.42"/>
+<text x="255.17" y="254.58" font-size="8.80" text-anchor="middle" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.5</text>
+<line x1="317.50" y1="11.66" x2="317.50" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="317.50" y1="233.62" x2="317.50" y2="236.62" stroke="#333333" stroke-width="1.42"/>
+<text x="317.50" y="254.58" font-size="8.80" text-anchor="middle" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">2</text>
+<line x1="55.70" y1="205.87" x2="329.97" y2="205.87" stroke="white" stroke-width="0.71"/>
+<line x1="55.70" y1="150.38" x2="329.97" y2="150.38" stroke="white" stroke-width="0.71"/>
+<line x1="55.70" y1="94.89" x2="329.97" y2="94.89" stroke="white" stroke-width="0.71"/>
+<line x1="55.70" y1="39.41" x2="329.97" y2="39.41" stroke="white" stroke-width="0.71"/>
+<line x1="55.70" y1="233.62" x2="329.97" y2="233.62" stroke="white" stroke-width="1.42"/>
+<line x1="52.70" y1="233.62" x2="55.70" y2="233.62" stroke="#333333" stroke-width="1.42"/>
+<text x="49.70" y="236.26" font-size="8.80" text-anchor="end" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">0.5</text>
+<line x1="55.70" y1="178.13" x2="329.97" y2="178.13" stroke="white" stroke-width="1.42"/>
+<line x1="52.70" y1="178.13" x2="55.70" y2="178.13" stroke="#333333" stroke-width="1.42"/>
+<text x="49.70" y="180.77" font-size="8.80" text-anchor="end" textLength="17.13" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">0.75</text>
+<line x1="55.70" y1="122.64" x2="329.97" y2="122.64" stroke="white" stroke-width="1.42"/>
+<line x1="52.70" y1="122.64" x2="55.70" y2="122.64" stroke="#333333" stroke-width="1.42"/>
+<text x="49.70" y="125.28" font-size="8.80" text-anchor="end" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1</text>
+<line x1="55.70" y1="67.15" x2="329.97" y2="67.15" stroke="white" stroke-width="1.42"/>
+<line x1="52.70" y1="67.15" x2="55.70" y2="67.15" stroke="#333333" stroke-width="1.42"/>
+<text x="49.70" y="69.79" font-size="8.80" text-anchor="end" textLength="17.13" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.25</text>
+<line x1="55.70" y1="11.66" x2="329.97" y2="11.66" stroke="white" stroke-width="1.42"/>
+<line x1="52.70" y1="11.66" x2="55.70" y2="11.66" stroke="#333333" stroke-width="1.42"/>
+<text x="49.70" y="14.30" font-size="8.80" text-anchor="end" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="#4D4D4D">1.5</text>
+<text x="192.83" y="273.10" font-size="11.00" text-anchor="middle" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">x</text>
+<g transform="translate(13.20,122.64) rotate(-90)">
+<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">y</text>
 </g>
-<defs><clipPath id="panel"><rect x="62.12" y="18.16" width="261.03" height="211.96"/></clipPath></defs>
+<defs><clipPath id="panel"><rect x="55.70" y="11.66" width="274.27" height="221.96"/></clipPath></defs>
 <g clip-path="url(#panel)">
 <g data-geom="point" opacity="1.00">
-<circle cx="73.99" cy="124.14" r="2.13" fill="#000000"/>
-<circle cx="192.64" cy="124.14" r="2.13" fill="#7f4020"/>
-<circle cx="311.29" cy="124.14" r="2.13" fill="#fe8040"/>
+<circle cx="68.16" cy="122.64" r="2.13" fill="#000000"/>
+<circle cx="192.83" cy="122.64" r="2.13" fill="#7f4020"/>
+<circle cx="317.50" cy="122.64" r="2.13" fill="#fe8040"/>
 </g>
 </g>
-<text x="389.27" y="29.16" font-size="11.00" text-anchor="start" textLength="6.82" lengthAdjust="spacingAndGlyphs">x</text>
-<rect x="389.27" y="37.56" width="11.00" height="11.00" fill="#000000" stroke="none"/>
-<text x="406.27" y="46.36" font-size="8.80" text-anchor="start" textLength="5.46" lengthAdjust="spacingAndGlyphs">0</text>
-<rect x="389.27" y="53.88" width="11.00" height="11.00" fill="#3f2010" stroke="none"/>
-<text x="406.27" y="62.68" font-size="8.80" text-anchor="start" textLength="13.73" lengthAdjust="spacingAndGlyphs">0.5</text>
-<rect x="389.27" y="70.20" width="11.00" height="11.00" fill="#7f4020" stroke="none"/>
-<text x="406.27" y="79.00" font-size="8.80" text-anchor="start" textLength="5.46" lengthAdjust="spacingAndGlyphs">1</text>
-<rect x="389.27" y="86.52" width="11.00" height="11.00" fill="#be6030" stroke="none"/>
-<text x="406.27" y="95.32" font-size="8.80" text-anchor="start" textLength="13.73" lengthAdjust="spacingAndGlyphs">1.5</text>
-<rect x="389.27" y="102.84" width="11.00" height="11.00" fill="#fe8040" stroke="none"/>
-<text x="406.27" y="111.64" font-size="8.80" text-anchor="start" textLength="5.46" lengthAdjust="spacingAndGlyphs">2</text>
+<rect x="392.17" y="7.66" width="38.33" height="100.68" fill="white" stroke="none"/>
+<text x="396.17" y="22.66" font-size="11.00" text-anchor="start" textLength="5.50" lengthAdjust="spacingAndGlyphs" fill="black">x</text>
+<defs><linearGradient id="panel-cbar-c" x1="0" y1="1" x2="0" y2="0">
+<stop offset="0.0%" stop-color="#000000"/>
+<stop offset="12.5%" stop-color="#1f1008"/>
+<stop offset="25.0%" stop-color="#3f2010"/>
+<stop offset="37.5%" stop-color="#5f3018"/>
+<stop offset="50.0%" stop-color="#7f4020"/>
+<stop offset="62.5%" stop-color="#9e5028"/>
+<stop offset="75.0%" stop-color="#be6030"/>
+<stop offset="87.5%" stop-color="#de7038"/>
+<stop offset="100.0%" stop-color="#fe8040"/>
+</linearGradient></defs>
+<rect x="396.17" y="33.06" width="12.10" height="66.00" fill="url(#panel-cbar-c)" stroke="none"/>
+<text x="414.27" y="101.70" font-size="8.80" text-anchor="start" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="black">0</text>
+<text x="414.27" y="85.20" font-size="8.80" text-anchor="start" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="black">0.5</text>
+<text x="414.27" y="68.70" font-size="8.80" text-anchor="start" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="black">1</text>
+<text x="414.27" y="52.20" font-size="8.80" text-anchor="start" textLength="12.23" lengthAdjust="spacingAndGlyphs" fill="black">1.5</text>
+<text x="414.27" y="35.70" font-size="8.80" text-anchor="start" textLength="4.89" lengthAdjust="spacingAndGlyphs" fill="black">2</text>
 </g>
 </svg>
