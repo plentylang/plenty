@@ -1,0 +1,980 @@
+
+# Part of std.plot: themes, theme element tree, linetypes, and labels.
+
+@copy
+pub enum Legend:
+    Right
+    Left
+    Top
+    Bottom
+    Hidden
+
+@copy
+pub enum Face:
+    Plain
+    Bold
+    Italic
+    BoldItalic
+
+@copy
+pub enum Linetype:
+    Solid
+    Dashed
+    Dotted
+    Dotdash
+    Longdash
+    Twodash
+    Blank
+
+@copy
+pub enum ElementBlank:
+    Blank
+
+@copy
+pub class ElementText:
+    _family: str
+    _face: Option[Face]
+    _colour: str
+    _size: Option[f64]
+    _hjust: Option[f64]
+    _vjust: Option[f64]
+    _angle: Option[f64]
+    _margin: Option[f64]
+    _conflict: bool
+
+@copy
+pub class ElementLine:
+    _colour: str
+    _linewidth: Option[f64]
+    _linetype: Option[Linetype]
+    _conflict: bool
+
+@copy
+pub class ElementRect:
+    _fill: str
+    _colour: str
+    _linewidth: Option[f64]
+    _linetype: Option[Linetype]
+    _conflict: bool
+
+pub type TextElement = ElementText | ElementBlank | Unset
+pub type LineElement = ElementLine | ElementBlank | Unset
+pub type RectElement = ElementRect | ElementBlank | Unset
+
+@copy
+enum TextSlot:
+    Inherit
+    Blank
+    Spec(ElementText)
+
+@copy
+enum LineSlot:
+    Inherit
+    Blank
+    Spec(ElementLine)
+
+@copy
+enum RectSlot:
+    Inherit
+    Blank
+    Spec(ElementRect)
+
+def face_option(value: &(Face | Unset)) -> Option[Face]:
+    match value:
+        case face: Face:
+            Some(*face)
+        case _:
+            Nothing
+
+def linetype_option(value: &(Linetype | Unset)) -> Option[Linetype]:
+    match value:
+        case lt: Linetype:
+            Some(*lt)
+        case _:
+            Nothing
+
+def legend_option(value: &(Legend | Unset)) -> Option[Legend]:
+    match value:
+        case pos: Legend:
+            Some(*pos)
+        case _:
+            Nothing
+
+def text_slot(value: TextElement) -> TextSlot:
+    match value:
+        case spec: ElementText:
+            TextSlot.Spec(spec)
+        case blank: ElementBlank:
+            TextSlot.Blank
+        case _:
+            TextSlot.Inherit
+
+def line_slot(value: LineElement) -> LineSlot:
+    match value:
+        case spec: ElementLine:
+            LineSlot.Spec(spec)
+        case blank: ElementBlank:
+            LineSlot.Blank
+        case _:
+            LineSlot.Inherit
+
+def rect_slot(value: RectElement) -> RectSlot:
+    match value:
+        case spec: ElementRect:
+            RectSlot.Spec(spec)
+        case blank: ElementBlank:
+            RectSlot.Blank
+        case _:
+            RectSlot.Inherit
+
+pub def element_text(family: str = "", face: Face | Unset = Unset.Unset, colour: str = "", color: str = "", size: f64 | i64 | Unset = Unset.Unset, hjust: f64 | i64 | Unset = Unset.Unset, vjust: f64 | i64 | Unset = Unset.Unset, angle: f64 | i64 | Unset = Unset.Unset, margin: f64 | i64 | Unset = Unset.Unset) -> ElementText:
+    use_color = color != ""
+    ElementText(family, face_option(&face), color if use_color else colour, numeric_option(&size), numeric_option(&hjust), numeric_option(&vjust), numeric_option(&angle), numeric_option(&margin), use_color and colour != "")
+
+pub def element_line(colour: str = "", color: str = "", linewidth: f64 | i64 | Unset = Unset.Unset, linetype: Linetype | Unset = Unset.Unset) -> ElementLine:
+    use_color = color != ""
+    ElementLine(color if use_color else colour, numeric_option(&linewidth), linetype_option(&linetype), use_color and colour != "")
+
+pub def element_rect(fill: str = "", colour: str = "", color: str = "", linewidth: f64 | i64 | Unset = Unset.Unset, linetype: Linetype | Unset = Unset.Unset) -> ElementRect:
+    use_color = color != ""
+    ElementRect(fill, color if use_color else colour, numeric_option(&linewidth), linetype_option(&linetype), use_color and colour != "")
+
+pub def element_blank() -> ElementBlank:
+    ElementBlank.Blank
+
+@copy
+pub class Theme:
+    _kind: i64
+    _size: f64
+    _family: str
+    _ink: str
+    _paper: str
+    _legend: Legend
+
+def default_theme() -> Theme:
+    Theme(0, 11.0, "", "", "", Legend.Right)
+
+pub def theme_grey(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    Component.Theme(Theme(0, numeric(&base_size), base_family, ink, paper, legend_position))
+
+pub def theme_gray(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    theme_grey(base_size, base_family, ink, paper, legend_position)
+
+pub def theme_minimal(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    Component.Theme(Theme(1, numeric(&base_size), base_family, ink, paper, legend_position))
+
+pub def theme_classic(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    Component.Theme(Theme(2, numeric(&base_size), base_family, ink, paper, legend_position))
+
+pub def theme_bw(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    Component.Theme(Theme(3, numeric(&base_size), base_family, ink, paper, legend_position))
+
+pub def theme_light(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    Component.Theme(Theme(4, numeric(&base_size), base_family, ink, paper, legend_position))
+
+pub def theme_dark(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    Component.Theme(Theme(5, numeric(&base_size), base_family, ink, paper, legend_position))
+
+pub def theme_void(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    Component.Theme(Theme(6, numeric(&base_size), base_family, ink, paper, legend_position))
+
+pub def theme_linedraw(base_size: f64 | i64 = 11, base_family: str = "", ink: str = "", paper: str = "", legend_position: Legend = Legend.Right) -> Component:
+    Component.Theme(Theme(7, numeric(&base_size), base_family, ink, paper, legend_position))
+
+@copy
+pub class ThemeMod:
+    _legend_position: Option[Legend]
+    _panel_spacing: Option[f64]
+    _plot_margin: Option[f64]
+    _text: TextSlot
+    _title: TextSlot
+    _plot_title: TextSlot
+    _plot_subtitle: TextSlot
+    _plot_caption: TextSlot
+    _plot_tag: TextSlot
+    _axis_title: TextSlot
+    _axis_title_x: TextSlot
+    _axis_title_y: TextSlot
+    _axis_text: TextSlot
+    _axis_text_x: TextSlot
+    _axis_text_y: TextSlot
+    _legend_title: TextSlot
+    _legend_text: TextSlot
+    _strip_text: TextSlot
+    _strip_text_x: TextSlot
+    _strip_text_y: TextSlot
+    _line: LineSlot
+    _axis_line: LineSlot
+    _axis_line_x: LineSlot
+    _axis_line_y: LineSlot
+    _axis_ticks: LineSlot
+    _axis_ticks_x: LineSlot
+    _axis_ticks_y: LineSlot
+    _panel_grid: LineSlot
+    _panel_grid_major: LineSlot
+    _panel_grid_major_x: LineSlot
+    _panel_grid_major_y: LineSlot
+    _panel_grid_minor: LineSlot
+    _panel_grid_minor_x: LineSlot
+    _panel_grid_minor_y: LineSlot
+    _rect: RectSlot
+    _plot_background: RectSlot
+    _panel_background: RectSlot
+    _panel_border: RectSlot
+    _legend_background: RectSlot
+    _legend_key: RectSlot
+    _strip_background: RectSlot
+
+pub def theme(legend_position: Legend | Unset = Unset.Unset, panel_spacing: f64 | i64 | Unset = Unset.Unset, plot_margin: f64 | i64 | Unset = Unset.Unset, text: TextElement = Unset.Unset, title: TextElement = Unset.Unset, plot_title: TextElement = Unset.Unset, plot_subtitle: TextElement = Unset.Unset, plot_caption: TextElement = Unset.Unset, plot_tag: TextElement = Unset.Unset, axis_title: TextElement = Unset.Unset, axis_title_x: TextElement = Unset.Unset, axis_title_y: TextElement = Unset.Unset, axis_text: TextElement = Unset.Unset, axis_text_x: TextElement = Unset.Unset, axis_text_y: TextElement = Unset.Unset, legend_title: TextElement = Unset.Unset, legend_text: TextElement = Unset.Unset, strip_text: TextElement = Unset.Unset, strip_text_x: TextElement = Unset.Unset, strip_text_y: TextElement = Unset.Unset, line: LineElement = Unset.Unset, axis_line: LineElement = Unset.Unset, axis_line_x: LineElement = Unset.Unset, axis_line_y: LineElement = Unset.Unset, axis_ticks: LineElement = Unset.Unset, axis_ticks_x: LineElement = Unset.Unset, axis_ticks_y: LineElement = Unset.Unset, panel_grid: LineElement = Unset.Unset, panel_grid_major: LineElement = Unset.Unset, panel_grid_major_x: LineElement = Unset.Unset, panel_grid_major_y: LineElement = Unset.Unset, panel_grid_minor: LineElement = Unset.Unset, panel_grid_minor_x: LineElement = Unset.Unset, panel_grid_minor_y: LineElement = Unset.Unset, rect: RectElement = Unset.Unset, plot_background: RectElement = Unset.Unset, panel_background: RectElement = Unset.Unset, panel_border: RectElement = Unset.Unset, legend_background: RectElement = Unset.Unset, legend_key: RectElement = Unset.Unset, strip_background: RectElement = Unset.Unset) -> Component:
+    Component.ThemeMod(ThemeMod(legend_option(&legend_position), numeric_option(&panel_spacing), numeric_option(&plot_margin), text_slot(text), text_slot(title), text_slot(plot_title), text_slot(plot_subtitle), text_slot(plot_caption), text_slot(plot_tag), text_slot(axis_title), text_slot(axis_title_x), text_slot(axis_title_y), text_slot(axis_text), text_slot(axis_text_x), text_slot(axis_text_y), text_slot(legend_title), text_slot(legend_text), text_slot(strip_text), text_slot(strip_text_x), text_slot(strip_text_y), line_slot(line), line_slot(axis_line), line_slot(axis_line_x), line_slot(axis_line_y), line_slot(axis_ticks), line_slot(axis_ticks_x), line_slot(axis_ticks_y), line_slot(panel_grid), line_slot(panel_grid_major), line_slot(panel_grid_major_x), line_slot(panel_grid_major_y), line_slot(panel_grid_minor), line_slot(panel_grid_minor_x), line_slot(panel_grid_minor_y), rect_slot(rect), rect_slot(plot_background), rect_slot(panel_background), rect_slot(panel_border), rect_slot(legend_background), rect_slot(legend_key), rect_slot(strip_background)))
+
+@copy
+class ConcreteText:
+    blank: bool
+    family: str
+    face: Face
+    colour: str
+    size: f64
+    hjust: f64
+    vjust: f64
+    angle: f64
+    margin: f64
+
+@copy
+class ConcreteLine:
+    blank: bool
+    colour: str
+    linewidth: f64
+    linetype: Linetype
+
+@copy
+class ConcreteRect:
+    blank: bool
+    fill: str
+    colour: str
+    linewidth: f64
+    linetype: Linetype
+
+@copy
+class ResolvedTheme:
+    base_size: f64
+    base_family: str
+    ink: str
+    paper: str
+    legend_position: Legend
+    panel_spacing: f64
+    plot_margin: f64
+    plot_title: ConcreteText
+    plot_subtitle: ConcreteText
+    plot_caption: ConcreteText
+    plot_tag: ConcreteText
+    axis_title_x: ConcreteText
+    axis_title_y: ConcreteText
+    axis_text_x: ConcreteText
+    axis_text_y: ConcreteText
+    legend_title: ConcreteText
+    legend_text: ConcreteText
+    strip_text_x: ConcreteText
+    strip_text_y: ConcreteText
+    axis_line_x: ConcreteLine
+    axis_line_y: ConcreteLine
+    axis_ticks_x: ConcreteLine
+    axis_ticks_y: ConcreteLine
+    panel_grid_major_x: ConcreteLine
+    panel_grid_major_y: ConcreteLine
+    panel_grid_minor_x: ConcreteLine
+    panel_grid_minor_y: ConcreteLine
+    plot_background: ConcreteRect
+    panel_background: ConcreteRect
+    panel_border: ConcreteRect
+    legend_background: ConcreteRect
+    legend_key: ConcreteRect
+    strip_background: ConcreteRect
+
+# Built-in theme slots inherit blank from ancestors (`from_user = False`),
+# while explicit `theme(...)` overrides un-blank their own subtree, matching
+# ggplot2's `inherit.blank` convention.
+@copy
+class TextNode:
+    slot: TextSlot
+    from_user: bool
+
+@copy
+class LineNode:
+    slot: LineSlot
+    from_user: bool
+
+@copy
+class RectNode:
+    slot: RectSlot
+    from_user: bool
+
+@copy
+class ThemeTree:
+    base_size: f64
+    base_family: str
+    ink: str
+    paper: str
+    legend_position: Legend
+    panel_spacing: f64
+    plot_margin: f64
+    text: TextNode
+    title: TextNode
+    plot_title: TextNode
+    plot_subtitle: TextNode
+    plot_caption: TextNode
+    plot_tag: TextNode
+    axis_title: TextNode
+    axis_title_x: TextNode
+    axis_title_y: TextNode
+    axis_text: TextNode
+    axis_text_x: TextNode
+    axis_text_y: TextNode
+    legend_title: TextNode
+    legend_text: TextNode
+    strip_text: TextNode
+    strip_text_x: TextNode
+    strip_text_y: TextNode
+    line: LineNode
+    axis_line: LineNode
+    axis_line_x: LineNode
+    axis_line_y: LineNode
+    axis_ticks: LineNode
+    axis_ticks_x: LineNode
+    axis_ticks_y: LineNode
+    panel_grid: LineNode
+    panel_grid_major: LineNode
+    panel_grid_major_x: LineNode
+    panel_grid_major_y: LineNode
+    panel_grid_minor: LineNode
+    panel_grid_minor_x: LineNode
+    panel_grid_minor_y: LineNode
+    rect: RectNode
+    plot_background: RectNode
+    panel_background: RectNode
+    panel_border: RectNode
+    legend_background: RectNode
+    legend_key: RectNode
+    strip_background: RectNode
+
+def base_text_node(spec: ElementText) -> TextNode:
+    TextNode(TextSlot.Spec(spec), False)
+
+def base_line_node(spec: ElementLine) -> LineNode:
+    LineNode(LineSlot.Spec(spec), False)
+
+def base_rect_node(spec: ElementRect) -> RectNode:
+    RectNode(RectSlot.Spec(spec), False)
+
+def inherit_text_node() -> TextNode:
+    TextNode(TextSlot.Inherit, False)
+
+def inherit_line_node() -> LineNode:
+    LineNode(LineSlot.Inherit, False)
+
+def blank_text_node() -> TextNode:
+    TextNode(TextSlot.Blank, False)
+
+def blank_line_node() -> LineNode:
+    LineNode(LineSlot.Blank, False)
+
+def blank_rect_node() -> RectNode:
+    RectNode(RectSlot.Blank, False)
+
+def merge_text_spec(old: ElementText, incoming: ElementText) -> ElementText:
+    ElementText(incoming._family if incoming._family != "" else old._family, incoming._face if incoming._face.is_some() else old._face, incoming._colour if incoming._colour != "" else old._colour, incoming._size if incoming._size.is_some() else old._size, incoming._hjust if incoming._hjust.is_some() else old._hjust, incoming._vjust if incoming._vjust.is_some() else old._vjust, incoming._angle if incoming._angle.is_some() else old._angle, incoming._margin if incoming._margin.is_some() else old._margin, old._conflict or incoming._conflict)
+
+def merge_line_spec(old: ElementLine, incoming: ElementLine) -> ElementLine:
+    ElementLine(incoming._colour if incoming._colour != "" else old._colour, incoming._linewidth if incoming._linewidth.is_some() else old._linewidth, incoming._linetype if incoming._linetype.is_some() else old._linetype, old._conflict or incoming._conflict)
+
+def merge_rect_spec(old: ElementRect, incoming: ElementRect) -> ElementRect:
+    ElementRect(incoming._fill if incoming._fill != "" else old._fill, incoming._colour if incoming._colour != "" else old._colour, incoming._linewidth if incoming._linewidth.is_some() else old._linewidth, incoming._linetype if incoming._linetype.is_some() else old._linetype, old._conflict or incoming._conflict)
+
+def apply_text_slot(node: TextNode, incoming: TextSlot) -> TextNode:
+    match incoming:
+        case TextSlot.Inherit:
+            node
+        case TextSlot.Blank:
+            TextNode(TextSlot.Blank, True)
+        case TextSlot.Spec(spec):
+            match node.slot:
+                case TextSlot.Spec(old):
+                    TextNode(TextSlot.Spec(merge_text_spec(old, spec)), True)
+                case _:
+                    TextNode(TextSlot.Spec(spec), True)
+
+def apply_line_slot(node: LineNode, incoming: LineSlot) -> LineNode:
+    match incoming:
+        case LineSlot.Inherit:
+            node
+        case LineSlot.Blank:
+            LineNode(LineSlot.Blank, True)
+        case LineSlot.Spec(spec):
+            match node.slot:
+                case LineSlot.Spec(old):
+                    LineNode(LineSlot.Spec(merge_line_spec(old, spec)), True)
+                case _:
+                    LineNode(LineSlot.Spec(spec), True)
+
+def apply_rect_slot(node: RectNode, incoming: RectSlot) -> RectNode:
+    match incoming:
+        case RectSlot.Inherit:
+            node
+        case RectSlot.Blank:
+            RectNode(RectSlot.Blank, True)
+        case RectSlot.Spec(spec):
+            match node.slot:
+                case RectSlot.Spec(old):
+                    RectNode(RectSlot.Spec(merge_rect_spec(old, spec)), True)
+                case _:
+                    RectNode(RectSlot.Spec(spec), True)
+
+def build_theme_tree(base: &Theme) -> Result[ThemeTree, PlotError]:
+    size = base._size
+    half_line = size / 2.0
+    base_line = size / 22.0
+    base_rect = size / 22.0
+    family = base._family if base._family != "" else "Liberation Sans,Arial,Helvetica,sans-serif"
+    custom_ink = base._ink != ""
+    ink_raw = base._ink if custom_ink else "black"
+    paper_raw = base._paper if base._paper != "" else "white"
+    ink = svg_colour(ink_raw)?
+    paper = svg_colour(paper_raw)?
+    grey10 = ink_raw if custom_ink else "#1A1A1A"
+    grey20 = ink_raw if custom_ink else "#333333"
+    grey30 = ink_raw if custom_ink else "#4D4D4D"
+    # Start with theme_grey defaults, then specialise for the other 7 built-in themes.
+    # Slot specs store raw colour inputs so each value passes through `svg_colour` once.
+    mut tree = ThemeTree(
+        size,
+        family,
+        ink,
+        paper,
+        base._legend,
+        half_line,
+        half_line,
+        base_text_node(ElementText(family, Some(Face.Plain), ink_raw, Some(size), Some(0.5), Some(0.5), Some(0.0), Some(0.0), False)),
+        inherit_text_node(),
+        base_text_node(ElementText("", Nothing, "", Some(size * 1.2), Some(0.0), Some(1.0), Nothing, Some(half_line), False)),
+        base_text_node(ElementText("", Nothing, "", Some(size), Some(0.0), Some(1.0), Nothing, Some(half_line), False)),
+        base_text_node(ElementText("", Nothing, "", Some(size * 0.8), Some(1.0), Some(1.0), Nothing, Some(half_line), False)),
+        base_text_node(ElementText("", Nothing, "", Some(size * 1.2), Some(0.5), Some(0.5), Nothing, Nothing, False)),
+        inherit_text_node(),
+        base_text_node(ElementText("", Nothing, "", Nothing, Nothing, Some(1.0), Nothing, Some(half_line * 0.5), False)),
+        base_text_node(ElementText("", Nothing, "", Nothing, Nothing, Some(1.0), Some(90.0), Some(half_line * 0.5), False)),
+        base_text_node(ElementText("", Nothing, grey30, Some(size * 0.8), Nothing, Nothing, Nothing, Nothing, False)),
+        base_text_node(ElementText("", Nothing, "", Nothing, Nothing, Some(1.0), Nothing, Some(half_line * 0.4), False)),
+        base_text_node(ElementText("", Nothing, "", Nothing, Some(1.0), Nothing, Nothing, Some(half_line * 0.4), False)),
+        base_text_node(ElementText("", Nothing, "", Nothing, Some(0.0), Nothing, Nothing, Nothing, False)),
+        base_text_node(ElementText("", Nothing, "", Some(size * 0.8), Some(0.0), Nothing, Nothing, Nothing, False)),
+        base_text_node(ElementText("", Nothing, grey10, Some(size * 0.8), Nothing, Nothing, Nothing, Some(half_line * 0.8), False)),
+        inherit_text_node(),
+        base_text_node(ElementText("", Nothing, "", Nothing, Nothing, Nothing, Some(-90.0), Nothing, False)),
+        base_line_node(ElementLine(ink_raw, Some(base_line), Some(Linetype.Solid), False)),
+        blank_line_node(),
+        inherit_line_node(),
+        inherit_line_node(),
+        base_line_node(ElementLine(grey20, Nothing, Nothing, False)),
+        inherit_line_node(),
+        inherit_line_node(),
+        base_line_node(ElementLine(paper_raw, Nothing, Nothing, False)),
+        inherit_line_node(),
+        inherit_line_node(),
+        inherit_line_node(),
+        base_line_node(ElementLine("", Some(base_line * 0.5), Nothing, False)),
+        inherit_line_node(),
+        inherit_line_node(),
+        base_rect_node(ElementRect(paper_raw, ink_raw, Some(base_rect), Some(Linetype.Solid), False)),
+        base_rect_node(ElementRect(paper_raw, paper_raw, Nothing, Nothing, False)),
+        base_rect_node(ElementRect("#EBEBEB", "transparent", Nothing, Nothing, False)),
+        blank_rect_node(),
+        base_rect_node(ElementRect("", "transparent", Nothing, Nothing, False)),
+        base_rect_node(ElementRect("#EBEBEB", "transparent", Nothing, Nothing, False)),
+        base_rect_node(ElementRect("#D9D9D9", "transparent", Nothing, Nothing, False)),
+    )
+    if base._kind == 1:
+        # theme_minimal: white panel, #EBEBEB grid, no border, ticks, or strip background.
+        tree.axis_ticks = blank_line_node()
+        tree.panel_background = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.panel_grid = base_line_node(ElementLine("#EBEBEB", Nothing, Nothing, False))
+        tree.legend_background = blank_rect_node()
+        tree.legend_key = blank_rect_node()
+        tree.strip_background = blank_rect_node()
+    elif base._kind == 2:
+        # theme_classic: white panel, no grid, black axis lines, outlined strip.
+        tree.panel_background = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.panel_grid = blank_line_node()
+        tree.axis_line = base_line_node(ElementLine(ink_raw, Some(base_line), Nothing, False))
+        tree.legend_key = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.strip_background = base_rect_node(ElementRect(paper_raw, ink_raw, Some(base_rect * 2.0), Nothing, False))
+    elif base._kind == 3:
+        # theme_bw: white panel, grey20 border, #EBEBEB grid, bordered grey85 strip.
+        tree.panel_background = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.panel_border = base_rect_node(ElementRect("transparent", grey20, Some(base_rect), Nothing, False))
+        tree.panel_grid = base_line_node(ElementLine("#EBEBEB", Nothing, Nothing, False))
+        tree.legend_key = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.strip_background = base_rect_node(ElementRect("#D9D9D9", grey20, Some(base_rect), Nothing, False))
+    elif base._kind == 4:
+        # theme_light: white panel, light grey border/grid/ticks, grey70 strip with white text.
+        tree.panel_background = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.panel_border = base_rect_node(ElementRect("transparent", "#B3B3B3", Some(base_rect), Nothing, False))
+        tree.panel_grid = base_line_node(ElementLine("#DEDEDE", Nothing, Nothing, False))
+        tree.panel_grid_major = base_line_node(ElementLine("", Some(base_line * 0.5), Nothing, False))
+        tree.panel_grid_minor = base_line_node(ElementLine("", Some(base_line * 0.25), Nothing, False))
+        tree.axis_ticks = base_line_node(ElementLine("#B3B3B3", Some(base_line * 0.5), Nothing, False))
+        tree.legend_key = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.strip_background = base_rect_node(ElementRect("#B3B3B3", "transparent", Nothing, Nothing, False))
+        tree.strip_text = base_text_node(ElementText("", Nothing, paper_raw, Some(size * 0.8), Nothing, Nothing, Nothing, Some(half_line * 0.8), False))
+    elif base._kind == 5:
+        # theme_dark: dark grey panel and grid, dark strip with light text.
+        tree.panel_background = base_rect_node(ElementRect("#7F7F7F", "transparent", Nothing, Nothing, False))
+        tree.panel_grid = base_line_node(ElementLine("#6B6B6B", Nothing, Nothing, False))
+        tree.panel_grid_major = base_line_node(ElementLine("", Some(base_line * 0.5), Nothing, False))
+        tree.panel_grid_minor = base_line_node(ElementLine("", Some(base_line * 0.25), Nothing, False))
+        tree.axis_ticks = base_line_node(ElementLine(grey20, Some(base_line * 0.5), Nothing, False))
+        tree.legend_key = base_rect_node(ElementRect("#7F7F7F", "transparent", Nothing, Nothing, False))
+        tree.strip_background = base_rect_node(ElementRect("#262626", "transparent", Nothing, Nothing, False))
+        tree.strip_text = base_text_node(ElementText("", Nothing, "#E5E5E5", Some(size * 0.8), Nothing, Nothing, Nothing, Some(half_line * 0.8), False))
+    elif base._kind == 6:
+        # theme_void: blank lines, rects, and axes; retain titles, legends, and strip labels.
+        tree.line = blank_line_node()
+        tree.rect = blank_rect_node()
+        tree.axis_title = blank_text_node()
+        tree.axis_text = blank_text_node()
+        tree.axis_ticks = blank_line_node()
+        tree.axis_line = blank_line_node()
+        tree.panel_grid = blank_line_node()
+        tree.plot_background = blank_rect_node()
+        tree.panel_background = blank_rect_node()
+        tree.panel_border = blank_rect_node()
+        tree.legend_background = blank_rect_node()
+        tree.legend_key = blank_rect_node()
+        tree.strip_background = blank_rect_node()
+    elif base._kind == 7:
+        # theme_linedraw: crisp black lines and border on white panel, black strip with white text.
+        tree.panel_background = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.panel_border = base_rect_node(ElementRect("transparent", ink_raw, Some(base_rect), Nothing, False))
+        tree.panel_grid = base_line_node(ElementLine(ink_raw, Nothing, Nothing, False))
+        tree.panel_grid_major = base_line_node(ElementLine("", Some(base_line * 0.2), Nothing, False))
+        tree.panel_grid_minor = base_line_node(ElementLine("", Some(base_line * 0.1), Nothing, False))
+        tree.axis_ticks = base_line_node(ElementLine(ink_raw, Some(base_line * 0.5), Nothing, False))
+        tree.axis_text = base_text_node(ElementText("", Nothing, ink_raw, Some(size * 0.8), Nothing, Nothing, Nothing, Nothing, False))
+        tree.legend_key = base_rect_node(ElementRect(paper_raw, "transparent", Nothing, Nothing, False))
+        tree.strip_background = base_rect_node(ElementRect(ink_raw, "transparent", Nothing, Nothing, False))
+        tree.strip_text = base_text_node(ElementText("", Nothing, paper_raw, Some(size * 0.8), Nothing, Nothing, Nothing, Some(half_line * 0.8), False))
+    Ok(tree)
+
+def apply_theme_mod(tree: &mut ThemeTree, m: &ThemeMod) -> ():
+    match m._legend_position:
+        case Some(pos):
+            tree.legend_position = pos
+        case Nothing:
+            pass
+    match m._panel_spacing:
+        case Some(spacing):
+            tree.panel_spacing = spacing
+        case Nothing:
+            pass
+    match m._plot_margin:
+        case Some(margin):
+            tree.plot_margin = margin
+        case Nothing:
+            pass
+    tree.text = apply_text_slot(tree.text, m._text)
+    tree.title = apply_text_slot(tree.title, m._title)
+    tree.plot_title = apply_text_slot(tree.plot_title, m._plot_title)
+    tree.plot_subtitle = apply_text_slot(tree.plot_subtitle, m._plot_subtitle)
+    tree.plot_caption = apply_text_slot(tree.plot_caption, m._plot_caption)
+    tree.plot_tag = apply_text_slot(tree.plot_tag, m._plot_tag)
+    tree.axis_title = apply_text_slot(tree.axis_title, m._axis_title)
+    tree.axis_title_x = apply_text_slot(tree.axis_title_x, m._axis_title_x)
+    tree.axis_title_y = apply_text_slot(tree.axis_title_y, m._axis_title_y)
+    tree.axis_text = apply_text_slot(tree.axis_text, m._axis_text)
+    tree.axis_text_x = apply_text_slot(tree.axis_text_x, m._axis_text_x)
+    tree.axis_text_y = apply_text_slot(tree.axis_text_y, m._axis_text_y)
+    tree.legend_title = apply_text_slot(tree.legend_title, m._legend_title)
+    tree.legend_text = apply_text_slot(tree.legend_text, m._legend_text)
+    tree.strip_text = apply_text_slot(tree.strip_text, m._strip_text)
+    tree.strip_text_x = apply_text_slot(tree.strip_text_x, m._strip_text_x)
+    tree.strip_text_y = apply_text_slot(tree.strip_text_y, m._strip_text_y)
+    tree.line = apply_line_slot(tree.line, m._line)
+    tree.axis_line = apply_line_slot(tree.axis_line, m._axis_line)
+    tree.axis_line_x = apply_line_slot(tree.axis_line_x, m._axis_line_x)
+    tree.axis_line_y = apply_line_slot(tree.axis_line_y, m._axis_line_y)
+    tree.axis_ticks = apply_line_slot(tree.axis_ticks, m._axis_ticks)
+    tree.axis_ticks_x = apply_line_slot(tree.axis_ticks_x, m._axis_ticks_x)
+    tree.axis_ticks_y = apply_line_slot(tree.axis_ticks_y, m._axis_ticks_y)
+    tree.panel_grid = apply_line_slot(tree.panel_grid, m._panel_grid)
+    tree.panel_grid_major = apply_line_slot(tree.panel_grid_major, m._panel_grid_major)
+    tree.panel_grid_major_x = apply_line_slot(tree.panel_grid_major_x, m._panel_grid_major_x)
+    tree.panel_grid_major_y = apply_line_slot(tree.panel_grid_major_y, m._panel_grid_major_y)
+    tree.panel_grid_minor = apply_line_slot(tree.panel_grid_minor, m._panel_grid_minor)
+    tree.panel_grid_minor_x = apply_line_slot(tree.panel_grid_minor_x, m._panel_grid_minor_x)
+    tree.panel_grid_minor_y = apply_line_slot(tree.panel_grid_minor_y, m._panel_grid_minor_y)
+    tree.rect = apply_rect_slot(tree.rect, m._rect)
+    tree.plot_background = apply_rect_slot(tree.plot_background, m._plot_background)
+    tree.panel_background = apply_rect_slot(tree.panel_background, m._panel_background)
+    tree.panel_border = apply_rect_slot(tree.panel_border, m._panel_border)
+    tree.legend_background = apply_rect_slot(tree.legend_background, m._legend_background)
+    tree.legend_key = apply_rect_slot(tree.legend_key, m._legend_key)
+    tree.strip_background = apply_rect_slot(tree.strip_background, m._strip_background)
+
+def resolve_colour_or(value: str, fallback: str) -> Result[str, PlotError]:
+    if value == "":
+        return Ok(fallback)
+    svg_colour(value)
+
+def resolve_text_node(node: TextNode, parent: ConcreteText) -> Result[ConcreteText, PlotError]:
+    match node.slot:
+        case TextSlot.Inherit:
+            Ok(parent)
+        case TextSlot.Blank:
+            Ok(ConcreteText(True, parent.family, parent.face, parent.colour, parent.size, parent.hjust, parent.vjust, parent.angle, parent.margin))
+        case TextSlot.Spec(spec):
+            if parent.blank and not node.from_user:
+                return Ok(ConcreteText(True, parent.family, parent.face, parent.colour, parent.size, parent.hjust, parent.vjust, parent.angle, parent.margin))
+            colour = resolve_colour_or(spec._colour, parent.colour)?
+            Ok(ConcreteText(False, spec._family if spec._family != "" else parent.family, spec._face.unwrap_or(parent.face), colour, spec._size.unwrap_or(parent.size), spec._hjust.unwrap_or(parent.hjust), spec._vjust.unwrap_or(parent.vjust), spec._angle.unwrap_or(parent.angle), spec._margin.unwrap_or(parent.margin)))
+
+def resolve_line_node(node: LineNode, parent: ConcreteLine) -> Result[ConcreteLine, PlotError]:
+    match node.slot:
+        case LineSlot.Inherit:
+            Ok(parent)
+        case LineSlot.Blank:
+            Ok(ConcreteLine(True, parent.colour, parent.linewidth, parent.linetype))
+        case LineSlot.Spec(spec):
+            if parent.blank and not node.from_user:
+                return Ok(ConcreteLine(True, parent.colour, parent.linewidth, parent.linetype))
+            colour = resolve_colour_or(spec._colour, parent.colour)?
+            Ok(ConcreteLine(False, colour, spec._linewidth.unwrap_or(parent.linewidth), spec._linetype.unwrap_or(parent.linetype)))
+
+def resolve_rect_node(node: RectNode, parent: ConcreteRect) -> Result[ConcreteRect, PlotError]:
+    match node.slot:
+        case RectSlot.Inherit:
+            Ok(parent)
+        case RectSlot.Blank:
+            Ok(ConcreteRect(True, parent.fill, parent.colour, parent.linewidth, parent.linetype))
+        case RectSlot.Spec(spec):
+            if parent.blank and not node.from_user:
+                return Ok(ConcreteRect(True, parent.fill, parent.colour, parent.linewidth, parent.linetype))
+            fill = resolve_colour_or(spec._fill, parent.fill)?
+            colour = resolve_colour_or(spec._colour, parent.colour)?
+            Ok(ConcreteRect(False, fill, colour, spec._linewidth.unwrap_or(parent.linewidth), spec._linetype.unwrap_or(parent.linetype)))
+
+def resolve_theme(base: &Theme, mods: &list[ThemeMod]) -> Result[ResolvedTheme, PlotError]:
+    validate_theme(base)?
+    for m in mods:
+        validate_theme_mod(m)?
+    mut tree = build_theme_tree(base)?
+    for m in mods:
+        apply_theme_mod(&mut tree, m)
+    base_line = tree.base_size / 22.0
+    root_text = ConcreteText(False, tree.base_family, Face.Plain, tree.ink, tree.base_size, 0.5, 0.5, 0.0, 0.0)
+    root_line = ConcreteLine(False, tree.ink, base_line, Linetype.Solid)
+    root_rect = ConcreteRect(False, tree.paper, tree.ink, base_line, Linetype.Solid)
+    text = resolve_text_node(tree.text, root_text)?
+    title = resolve_text_node(tree.title, text)?
+    plot_title = resolve_text_node(tree.plot_title, title)?
+    plot_subtitle = resolve_text_node(tree.plot_subtitle, title)?
+    plot_caption = resolve_text_node(tree.plot_caption, title)?
+    plot_tag = resolve_text_node(tree.plot_tag, title)?
+    axis_title = resolve_text_node(tree.axis_title, title)?
+    axis_title_x = resolve_text_node(tree.axis_title_x, axis_title)?
+    axis_title_y = resolve_text_node(tree.axis_title_y, axis_title)?
+    axis_text = resolve_text_node(tree.axis_text, text)?
+    axis_text_x = resolve_text_node(tree.axis_text_x, axis_text)?
+    axis_text_y = resolve_text_node(tree.axis_text_y, axis_text)?
+    legend_title = resolve_text_node(tree.legend_title, title)?
+    legend_text = resolve_text_node(tree.legend_text, text)?
+    strip_text = resolve_text_node(tree.strip_text, text)?
+    strip_text_x = resolve_text_node(tree.strip_text_x, strip_text)?
+    strip_text_y = resolve_text_node(tree.strip_text_y, strip_text)?
+    line = resolve_line_node(tree.line, root_line)?
+    axis_line = resolve_line_node(tree.axis_line, line)?
+    axis_line_x = resolve_line_node(tree.axis_line_x, axis_line)?
+    axis_line_y = resolve_line_node(tree.axis_line_y, axis_line)?
+    axis_ticks = resolve_line_node(tree.axis_ticks, line)?
+    axis_ticks_x = resolve_line_node(tree.axis_ticks_x, axis_ticks)?
+    axis_ticks_y = resolve_line_node(tree.axis_ticks_y, axis_ticks)?
+    panel_grid = resolve_line_node(tree.panel_grid, line)?
+    panel_grid_major = resolve_line_node(tree.panel_grid_major, panel_grid)?
+    panel_grid_major_x = resolve_line_node(tree.panel_grid_major_x, panel_grid_major)?
+    panel_grid_major_y = resolve_line_node(tree.panel_grid_major_y, panel_grid_major)?
+    panel_grid_minor = resolve_line_node(tree.panel_grid_minor, panel_grid)?
+    panel_grid_minor_x = resolve_line_node(tree.panel_grid_minor_x, panel_grid_minor)?
+    panel_grid_minor_y = resolve_line_node(tree.panel_grid_minor_y, panel_grid_minor)?
+    rect = resolve_rect_node(tree.rect, root_rect)?
+    plot_background = resolve_rect_node(tree.plot_background, rect)?
+    panel_background = resolve_rect_node(tree.panel_background, rect)?
+    panel_border = resolve_rect_node(tree.panel_border, rect)?
+    legend_background = resolve_rect_node(tree.legend_background, rect)?
+    legend_key = resolve_rect_node(tree.legend_key, rect)?
+    strip_background = resolve_rect_node(tree.strip_background, rect)?
+    Ok(ResolvedTheme(
+        tree.base_size,
+        tree.base_family,
+        tree.ink,
+        tree.paper,
+        tree.legend_position,
+        tree.panel_spacing,
+        tree.plot_margin,
+        plot_title,
+        plot_subtitle,
+        plot_caption,
+        plot_tag,
+        axis_title_x,
+        axis_title_y,
+        axis_text_x,
+        axis_text_y,
+        legend_title,
+        legend_text,
+        strip_text_x,
+        strip_text_y,
+        axis_line_x,
+        axis_line_y,
+        axis_ticks_x,
+        axis_ticks_y,
+        panel_grid_major_x,
+        panel_grid_major_y,
+        panel_grid_minor_x,
+        panel_grid_minor_y,
+        plot_background,
+        panel_background,
+        panel_border,
+        legend_background,
+        legend_key,
+        strip_background,
+    ))
+
+def validate_theme(t: &Theme) -> Result[(), PlotError]:
+    if not finite(t._size) or t._size < 1.0 or t._size > 100.0:
+        return Err(PlotError.InvalidSetting("base_size must be in [1, 100] points"))
+    if t._ink != "" and not valid_colour(t._ink):
+        return Err(PlotError.InvalidSetting("theme ink: use a supported colour name or hex code"))
+    if t._paper != "" and not valid_colour(t._paper):
+        return Err(PlotError.InvalidSetting("theme paper: use a supported colour name or hex code"))
+    Ok(())
+
+def validate_text_slot(slot: TextSlot) -> Result[(), PlotError]:
+    match slot:
+        case TextSlot.Spec(spec):
+            if spec._conflict:
+                return Err(PlotError.Conflict("element_text: colour and color"))
+            if spec._colour != "" and not valid_colour(spec._colour):
+                return Err(PlotError.InvalidSetting("element_text colour: use a supported colour name or hex code"))
+            match spec._size:
+                case Some(size):
+                    if not finite(size) or size < 1.0 or size > 100.0:
+                        return Err(PlotError.InvalidSetting("element_text size must be in [1, 100] points"))
+                case Nothing:
+                    pass
+            match spec._hjust:
+                case Some(hjust):
+                    if not finite(hjust) or std.math.abs_float(hjust) > 1.0e6:
+                        return Err(PlotError.InvalidSetting("element_text hjust must be finite and within +/-1e6"))
+                case Nothing:
+                    pass
+            match spec._vjust:
+                case Some(vjust):
+                    if not finite(vjust) or std.math.abs_float(vjust) > 1.0e6:
+                        return Err(PlotError.InvalidSetting("element_text vjust must be finite and within +/-1e6"))
+                case Nothing:
+                    pass
+            match spec._angle:
+                case Some(angle):
+                    if not finite(angle) or std.math.abs_float(angle) > 1.0e6:
+                        return Err(PlotError.InvalidSetting("element_text angle must be finite and within +/-1e6"))
+                case Nothing:
+                    pass
+            match spec._margin:
+                case Some(margin):
+                    if not finite(margin) or margin < 0.0 or margin > 1000.0:
+                        return Err(PlotError.InvalidSetting("element_text margin must be finite and in [0, 1000]"))
+                case Nothing:
+                    pass
+        case _:
+            pass
+    Ok(())
+
+def validate_line_slot(slot: LineSlot) -> Result[(), PlotError]:
+    match slot:
+        case LineSlot.Spec(spec):
+            if spec._conflict:
+                return Err(PlotError.Conflict("element_line: colour and color"))
+            if spec._colour != "" and not valid_colour(spec._colour):
+                return Err(PlotError.InvalidSetting("element_line colour: use a supported colour name or hex code"))
+            match spec._linewidth:
+                case Some(width):
+                    if not finite(width) or width < 0.0 or width > 100.0:
+                        return Err(PlotError.InvalidSetting("element_line linewidth must be finite and in [0, 100]"))
+                case Nothing:
+                    pass
+        case _:
+            pass
+    Ok(())
+
+def validate_rect_slot(slot: RectSlot) -> Result[(), PlotError]:
+    match slot:
+        case RectSlot.Spec(spec):
+            if spec._conflict:
+                return Err(PlotError.Conflict("element_rect: colour and color"))
+            if spec._fill != "" and not valid_colour(spec._fill):
+                return Err(PlotError.InvalidSetting("element_rect fill: use a supported colour name or hex code"))
+            if spec._colour != "" and not valid_colour(spec._colour):
+                return Err(PlotError.InvalidSetting("element_rect colour: use a supported colour name or hex code"))
+            match spec._linewidth:
+                case Some(width):
+                    if not finite(width) or width < 0.0 or width > 100.0:
+                        return Err(PlotError.InvalidSetting("element_rect linewidth must be finite and in [0, 100]"))
+                case Nothing:
+                    pass
+        case _:
+            pass
+    Ok(())
+
+def validate_theme_mod(m: &ThemeMod) -> Result[(), PlotError]:
+    match m._panel_spacing:
+        case Some(spacing):
+            if not finite(spacing) or spacing < 0.0 or spacing > 1000.0:
+                return Err(PlotError.InvalidSetting("panel_spacing must be finite and in [0, 1000]"))
+        case Nothing:
+            pass
+    match m._plot_margin:
+        case Some(margin):
+            if not finite(margin) or margin < 0.0 or margin > 1000.0:
+                return Err(PlotError.InvalidSetting("plot_margin must be finite and in [0, 1000]"))
+        case Nothing:
+            pass
+    validate_text_slot(m._text)?
+    validate_text_slot(m._title)?
+    validate_text_slot(m._plot_title)?
+    validate_text_slot(m._plot_subtitle)?
+    validate_text_slot(m._plot_caption)?
+    validate_text_slot(m._plot_tag)?
+    validate_text_slot(m._axis_title)?
+    validate_text_slot(m._axis_title_x)?
+    validate_text_slot(m._axis_title_y)?
+    validate_text_slot(m._axis_text)?
+    validate_text_slot(m._axis_text_x)?
+    validate_text_slot(m._axis_text_y)?
+    validate_text_slot(m._legend_title)?
+    validate_text_slot(m._legend_text)?
+    validate_text_slot(m._strip_text)?
+    validate_text_slot(m._strip_text_x)?
+    validate_text_slot(m._strip_text_y)?
+    validate_line_slot(m._line)?
+    validate_line_slot(m._axis_line)?
+    validate_line_slot(m._axis_line_x)?
+    validate_line_slot(m._axis_line_y)?
+    validate_line_slot(m._axis_ticks)?
+    validate_line_slot(m._axis_ticks_x)?
+    validate_line_slot(m._axis_ticks_y)?
+    validate_line_slot(m._panel_grid)?
+    validate_line_slot(m._panel_grid_major)?
+    validate_line_slot(m._panel_grid_major_x)?
+    validate_line_slot(m._panel_grid_major_y)?
+    validate_line_slot(m._panel_grid_minor)?
+    validate_line_slot(m._panel_grid_minor_x)?
+    validate_line_slot(m._panel_grid_minor_y)?
+    validate_rect_slot(m._rect)?
+    validate_rect_slot(m._plot_background)?
+    validate_rect_slot(m._panel_background)?
+    validate_rect_slot(m._panel_border)?
+    validate_rect_slot(m._legend_background)?
+    validate_rect_slot(m._legend_key)?
+    validate_rect_slot(m._strip_background)?
+    Ok(())
+
+@copy
+pub class Labels:
+    _title: str
+    _subtitle: str
+    _caption: str
+    _tag: str
+    _x: str
+    _y: str
+    _colour: str
+    _fill: str
+    _size: str
+    _alpha: str
+    _shape: str
+    _linetype: str
+    _conflict: bool
+
+pub def labs(title: str = "", subtitle: str = "", caption: str = "", tag: str = "", x: str = "", y: str = "", colour: str = "", color: str = "", fill: str = "", size: str = "", alpha: str = "", shape: str = "", linetype: str = "") -> Component:
+    use_color = color != ""
+    Component.Labels(Labels(title, subtitle, caption, tag, x, y, color if use_color else colour, fill, size, alpha, shape, linetype, use_color and colour != ""))
+
+pub def xlab(label: str) -> Component:
+    labs(x=label)
+
+pub def ylab(label: str) -> Component:
+    labs(y=label)
+
+pub def ggtitle(label: str, subtitle: str = "") -> Component:
+    labs(title=label, subtitle=subtitle)
+
+def empty_labels() -> Labels:
+    Labels("", "", "", "", "", "", "", "", "", "", "", "", False)
+
+def merge_labels(target: &mut Labels, source: &Labels) -> ():
+    if source._title != "":
+        target._title = source._title
+    if source._subtitle != "":
+        target._subtitle = source._subtitle
+    if source._caption != "":
+        target._caption = source._caption
+    if source._tag != "":
+        target._tag = source._tag
+    if source._x != "":
+        target._x = source._x
+    if source._y != "":
+        target._y = source._y
+    if source._colour != "":
+        target._colour = source._colour
+    if source._fill != "":
+        target._fill = source._fill
+    if source._size != "":
+        target._size = source._size
+    if source._alpha != "":
+        target._alpha = source._alpha
+    if source._shape != "":
+        target._shape = source._shape
+    if source._linetype != "":
+        target._linetype = source._linetype
+    target._conflict = target._conflict or source._conflict
+
+def linetype_dasharray(lt: Linetype, stroke_pt: f64) -> Result[str, PlotError]:
+    u = std.math.max(1.0, stroke_pt) if finite(stroke_pt) else 1.0
+    d1 = u
+    d2 = 2.0 * u
+    d3 = 3.0 * u
+    d4 = 4.0 * u
+    d6 = 6.0 * u
+    d7 = 7.0 * u
+    match lt:
+        case Linetype.Solid:
+            Ok("")
+        case Linetype.Blank:
+            Ok("")
+        case Linetype.Dashed:
+            allocated(f" stroke-dasharray=\"{d4:.2f},{d4:.2f}\"")
+        case Linetype.Dotted:
+            allocated(f" stroke-dasharray=\"{d1:.2f},{d3:.2f}\"")
+        case Linetype.Dotdash:
+            allocated(f" stroke-dasharray=\"{d1:.2f},{d3:.2f},{d4:.2f},{d3:.2f}\"")
+        case Linetype.Longdash:
+            allocated(f" stroke-dasharray=\"{d7:.2f},{d3:.2f}\"")
+        case Linetype.Twodash:
+            allocated(f" stroke-dasharray=\"{d2:.2f},{d2:.2f},{d6:.2f},{d2:.2f}\"")
+
+def face_svg_attrs(face: Face) -> str:
+    match face:
+        case Face.Plain:
+            ""
+        case Face.Bold:
+            " font-weight=\"bold\""
+        case Face.Italic:
+            " font-style=\"italic\""
+        case Face.BoldItalic:
+            " font-weight=\"bold\" font-style=\"italic\""

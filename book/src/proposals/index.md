@@ -84,7 +84,7 @@ does not imply an implementation commitment.
 | [Generated library contracts and C headers](ffi-export-contracts.md) | [Exports](../design/facilities/04-interop/exports.md), [contracts](../design/facilities/04-interop/contracts.md) | B27, B28 |
 | [Choosing storage for library results](result-storage.md) | [SQLite row collection](../design/stdlib/sqlite-rows.md) and explicit allocator containers | B13 remaining library result storage |
 | [Standard library scope](standard-library-scope.md) | [Embedded library](../design/stdlib/index.md), including data formats, TLS, HTTP, SQLite, signals and testing | Remaining B38–B70 scope |
-| [`std.plot`](std-plot.md) | [Core SVG plotting](../design/stdlib/plot.md) | B53 additional geoms and facets; B97 quantity axis labels |
+| [`std.plot`](std-plot.md) | [Milestone 1 SVG plotting](../design/stdlib/plot.md) | B80 milestone 2+ (PNG rasteriser, loess, broader geoms, date scales, reflected records, dataframe bridge, polar coords); B97 quantity axis labels |
 | [Keyword arguments, defaults, and static unpacking](keyword-arguments-and-unpacking.md) | [Named calls and fresh defaults](https://github.com/plentylang/completed-proposals/blob/main/named-arguments-and-fresh-defaults.md) under the narrower design | B36: splats and signature markers remain separate candidates |
 | [Automatic SIMD for pipelines](automatic-simd.md) | [Filter counts and wrapping folds over lists and views](../design/language/09-iteration/06-pipelines.md#automatic-simd) | B23: bitwise and 64-bit filters, column folds and ranges |
 | [Columnar lists](columnar-list.md) | [Primitive-field `clist`](../design/facilities/01-builtins/clists.md) with local scalar pipelines and automatic SIMD counts | B76: richer views, fields, chunks and interchange |

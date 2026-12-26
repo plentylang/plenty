@@ -9,8 +9,9 @@
 Map bounds with `aes(x="time", ymin="lower", ymax="upper")`. A y mapping is
 optional and ignored by these geoms, so they can inherit a centre-value mapping
 shared with points or a line. All three accept layer data/mapping overrides,
-colour, alpha, linewidth and `na_rm`. Ribbons also accept fill.
-They do not compute statistical estimates, errors or confidence levels.
+colour, alpha, linewidth, linetype, and `na_rm`. Ribbons also accept fill.
+They draw caller-supplied bounds rather than estimating intervals; for linear
+regression confidence ribbons, use [`geom_smooth`](plot.md#grouping-positions-binning-and-smoothing).
 
 ## Bounds and transformations
 

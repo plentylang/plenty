@@ -556,7 +556,7 @@
         - [`std.random`](design/stdlib/random.md)
         - [`std.stat`](design/stdlib/stat.md)
         - [`std.plot`](design/stdlib/plot.md)
-            - [Position scales](design/stdlib/plot-scales.md)
+            - [Plot scales and guides](design/stdlib/plot-scales.md)
             - [Facets](design/stdlib/plot-facets.md)
             - [Uncertainty and intervals](design/stdlib/plot-intervals.md)
         - [Source builds for GUI packages](design/stdlib/gui-build.md)
