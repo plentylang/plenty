@@ -36,7 +36,6 @@ pub class Board:
     pub kind: Bytes
     pub count: i64
     pub notes: list[Bytes]
-    pub missed_runs: i64
 
     pub def mount(self: &mut Board, session: &Json, view: &mut View[News]) -> Result[(), BoardError]:
         match session:
@@ -76,6 +75,9 @@ pub class Board:
         elif name == "note":
             if Some(Json.Text(text)) = value.get("text"):
                 self.notes.append(std.bytes.from_text(text).map_error(BoardError.Allocation)?).map_error(BoardError.Allocation)?
+        elif name == "burst":
+            for _ in range(60):
+                view.broadcast("board", News.Count(7), others=True).map_error(BoardError.View)?
         elif name == "leave":
             view.redirect("/elsewhere").map_error(BoardError.View)?
         elif name == "fail":
@@ -98,8 +100,8 @@ pub class Board:
         Ok(())
 
     pub def missed(self: &mut Board, view: &mut View[News]) -> Result[(), BoardError]:
-        unchecked:
-            self.missed_runs += 1
+        # As if read again from a store.
+        self.count = 1000
         Ok(())
 
     pub def template(self) -> bytes:
@@ -112,13 +114,17 @@ pub class Board:
         Ok(Json.Object([Member("count", Json.Int(self.count)), Member("notes", Json.Array(notes))].map_error(BoardError.Allocation)?))
 
 def blank() -> Result[Board, AllocError]:
-    Ok(Board(std.bytes.empty()?, 0, list[Bytes]()?, 0))
+    Ok(Board(std.bytes.empty()?, 0, list[Bytes]()?))
 
 pub enum SiteFailure:
     Any
 
 def any[T, E](result: Result[T, E]) -> Result[T, SiteFailure]:
     result.map_error(def(cause: E) -> SiteFailure: SiteFailure.Any)
+
+# Copying an application's parts fails only for want of memory.
+def copied[T, E](result: Result[T, E]) -> Result[T, AllocError]:
+    result.map_error(def(cause: E) -> AllocError: AllocError.OutOfMemory)
 
 type BoardLive = Live[Board, News, BoardError]
 
@@ -163,7 +169,7 @@ pub class Site:
         self.pages.channel(&topic, blank().map_error(LiveError[BoardError].Allocation)?)
 
     pub def duplicate(self) -> Result[Site, AllocError]:
-        Ok(Site(self.pages.copy().unwrap(), std.actor.webapp.page.shell("en").unwrap(), self.sessions.copy().unwrap()))
+        Ok(Site(copied(self.pages.copy())?, copied(self.shell.copy())?, copied(self.sessions.copy())?))
 
 const board: str = "<b>{{ count }}</b><ul>{% for note in notes %}<li>{{ note }}</li>{% endfor %}</ul>"
 

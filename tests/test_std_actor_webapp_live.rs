@@ -58,6 +58,10 @@ fn get(server: &Server, path: &str, cookie: &str) -> Reply {
     response(&mut client, false)
 }
 
+fn start_with(settings: &str) -> Server {
+    Server::start_program(&SITE.replace("# SETTINGS", settings))
+}
+
 /// What live.js reads from the document at `path`.
 struct Page {
     topic: String,
@@ -411,6 +415,22 @@ fn a_page_whose_mount_fails_refuses_the_join() {
     let mut socket = Socket::open(&server, "");
     assert_eq!(socket.join(&broken.topic, &broken.token).0, "error");
     socket.joined(&fine);
+    ends_cleanly(server, 0);
+}
+
+#[test]
+fn a_page_that_lost_messages_reads_its_sources_again() {
+    let server = start_with("settings.mailbox = 1");
+    let first = page(&server, "/?shared", "");
+    // Slow to render, so that messages arrive meanwhile.
+    let second = page(&server, "/?bulky", "");
+    let mut ann = Socket::open(&server, "");
+    let mut bob = Socket::open(&server, "");
+    ann.joined(&first);
+    bob.joined(&second);
+    ann.click(&first, "burst", json!({}));
+    // Whichever messages arrive first, the page then learns of the loss.
+    while bob.push(&second, "diff")["diff"]["p"]["0"] != "1000" {}
     ends_cleanly(server, 0);
 }
 
