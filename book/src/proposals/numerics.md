@@ -1,15 +1,15 @@
 # A numerics core for scientific work
 
-**Status: Milestones 1–2 implemented; milestone 3 remaining.** This page scopes
-a numerical library for Plenty and tracks the remaining milestone. Milestones 1–2
-shipped [`std.numeric`](../design/stdlib/numeric.md) (`special`, `optimize`,
-`integrate`, `differentiate`, `interpolate`), extended
+**Status: Implemented (milestones 1–3).** This page scopes a numerical library
+for Plenty; all three planned milestones have shipped under
+[`std.numeric`](../design/stdlib/numeric.md) (`special`, `optimize`,
+`integrate`, `differentiate`, `interpolate`, `fft`), extended
 [`std.stat`](../design/stdlib/stat.md) with Student's t, χ², F, gamma, beta,
 binomial and Poisson distributions, and extended
 [`std.linalg`](../design/stdlib/linalg.md) with `det`, `lstsq`, `vector_from`
-and `into_list`. It
-replaces issues #492 (optimization) and #493 (evaluating `numeris`). Remaining
-milestone 3 work belongs to [B38](../backlog.md). Shipped neighbours are
+and `into_list`. It replaces issues #492 (optimization) and #493 (evaluating
+`numeris`). Any further **Later** candidates below require a stated use case
+under [B38](../backlog.md). Shipped neighbours are
 [`std.linalg`](../design/stdlib/linalg.md),
 [`std.stat`](../design/stdlib/stat.md), [`std.math`](../design/stdlib/math.md),
 [`std.complex`](../design/stdlib/complex.md), [`std.random`](../design/stdlib/random.md),

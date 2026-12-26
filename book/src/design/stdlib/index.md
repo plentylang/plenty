@@ -85,9 +85,10 @@ toolchain and locked native dependencies.
 | [`std.net`](net.md) | TCP listeners and streams, UDP sockets, IP addresses and name lookup, with deadlines and cancellation | `NetError` |
 | [`std.numeric`](numeric.md) | Shared `NumericError`/`Report` and accurate `f64` grids, summation (`fsum`), dot product, norm, differences, polynomial evaluation, fitting (`polyfit`) and roots (`roots`) | `NumericError` |
 | [`std.numeric.differentiate`](numeric-differentiate.md) | Scalar Ridders/Richardson differentiation (orders 1–4) plus finite-difference `gradient`, `jacobian` and `hessian` | `NumericError` |
-| [`std.numeric.integrate`](numeric-integrate.md) | Adaptive Gauss–Kronrod quadrature (`quad`, finite and infinite limits), `trapezoid` and `simpson` over samples | `NumericError` |
+| [`std.numeric.fft`](numeric-fft.md) | Arbitrary-length complex and real Fast Fourier Transforms (`fft`, `ifft`, `rfft`, `irfft`) and frequency grids (`fftfreq`, `rfftfreq`) | `NumericError` |
+| [`std.numeric.integrate`](numeric-integrate.md) | Adaptive Gauss–Kronrod quadrature (`quad`, finite and infinite limits), `trapezoid`, `simpson`, and ODE initial-value solvers (`solve_ivp`, stiff `solve_ivp_radau`) | `NumericError` |
 | [`std.numeric.interpolate`](numeric-interpolate.md) | Piecewise linear, cubic spline (natural, clamped, not-a-knot) and monotone PCHIP 1-D interpolation | `NumericError` |
-| [`std.numeric.optimize`](numeric-optimize.md) | Scalar and multivariate root finding, scalar and multivariate minimization (Nelder–Mead, BFGS, L-BFGS-B), nonlinear least squares and `curve_fit` | `NumericError` |
+| [`std.numeric.optimize`](numeric-optimize.md) | Scalar and multivariate root finding, scalar and multivariate minimization (Nelder–Mead, BFGS, L-BFGS-B), nonlinear least squares, `curve_fit` and dense linear programming (`linprog`) | `NumericError` |
 | [`std.numeric.special`](numeric-special.md) | Gamma, log-gamma, digamma, beta, regularized incomplete gamma/beta with inverses, and `erf`/`erfc`/`erfinv`/`erfcinv` | `NumericError` |
 | [`std.order`](order.md) | The three-way comparison result `Order`, with `reverse` and `then`; also a prelude name | None |
 | [`std.path`](path.md) | Lossless Linux paths, lexical operations, checked text conversion and escaped display | `IoError`, `AllocError` |

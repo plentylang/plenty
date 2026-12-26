@@ -5,6 +5,7 @@ import std.math as math
 from std.numeric import NumericError
 
 const MAX_DERIV_ORDER: i64 = 3
+const MIN_NORMAL: f64 = 2.2250738585072014e-308
 
 @copy
 pub enum Boundary:
@@ -174,6 +175,35 @@ def norm_u(t: f64, x0: f64, h: f64) -> f64:
         return dt / h
     (t / h) - (x0 / h)
 
+# When all secants are subnormal, scale them before division. Forming
+# h * slope from a rounded subnormal would distort even a straight line.
+def hermite_secants(
+    xs: &list[f64], ys: &list[f64], hs: &mut list[f64], deltas: &mut list[f64], boundary_max: f64,
+) -> Result[(f64, f64), NumericError]:
+    mut largest = boundary_max
+    for i in range(len(hs)):
+        ip1 = unchecked:
+            i + 1
+        h = xs[ip1] - xs[i]
+        dy = ys[ip1] - ys[i]
+        delta = (dy / h) if math.isfinite(dy) else ((ys[ip1] / h) - (ys[i] / h))
+        if not math.isfinite(delta):
+            return Err(NumericError.Overflow)
+        hs[i] = h
+        deltas[i] = delta
+        largest = math.max(largest, delta.fabs())
+    if largest >= MIN_NORMAL:
+        return Ok((1.0, largest))
+    # |dy| <= MIN_NORMAL * f64.MAX <= 4, so scaling by 2^1020 is safe.
+    scale = 1.1235582092889474e307
+    largest = boundary_max * scale
+    for i in range(len(hs)):
+        ip1 = unchecked:
+            i + 1
+        deltas[i] = ((ys[ip1] - ys[i]) * scale) / hs[i]
+        largest = math.max(largest, deltas[i].fabs())
+    Ok((scale, largest))
+
 # Hermite cubic coefficients in normalized local coordinate u = (t - x_i) / h_i in [0, 1]:
 # S_i(x_i + h_i * u) = ca[i] + cb[i]*u + cc[i]*u^2 + cd[i]*u^3.
 # Storing coefficients in y-units avoids overflowing 1/h^2 on tiny knot spacings;
@@ -182,10 +212,10 @@ def build_hermite_coeffs(
     xs: &list[f64],
     ys: &list[f64],
     slopes: &list[f64],
-) -> Result[(list[f64], list[f64], list[f64], list[f64]), NumericError]:
+    slope_scale: f64,
+) -> Result[(list[f64], list[f64], list[f64]), NumericError]:
     segs = unchecked:
         len(xs) - 1
-    mut ca = alloc_list(segs)?
     mut cb = alloc_list(segs)?
     mut cc = alloc_list(segs)?
     mut cd = alloc_list(segs)?
@@ -194,19 +224,18 @@ def build_hermite_coeffs(
             i + 1
         h = xs[ip1] - xs[i]
         dy = ys[ip1] - ys[i]
-        hm0 = h * slopes[i]
-        hm1 = h * slopes[ip1]
+        hm0 = (h / slope_scale) * slopes[i]
+        hm1 = (h / slope_scale) * slopes[ip1]
         dm0 = dy - hm0
         dm1 = dy - hm1
         c_val = (dm0 + dm1) + dm0
         d_val = -(dm0 + dm1)
         if not math.isfinite(hm0) or not math.isfinite(c_val) or not math.isfinite(d_val):
             return Err(NumericError.Overflow)
-        ca[i] = ys[i]
         cb[i] = hm0
         cc[i] = c_val
         cd[i] = d_val
-    Ok((ca, cb, cc, cd))
+    Ok((cb, cc, cd))
 
 def cubic_eval_at(
     xs: &list[f64],
@@ -218,10 +247,14 @@ def cubic_eval_at(
     extrapolate: bool,
 ) -> Result[f64, NumericError]:
     idx = locate_segment(xs, t, extrapolate)?
-    if cb[idx] == 0.0 and cc[idx] == 0.0 and cd[idx] == 0.0:
-        return Ok(ca[idx])
     ip1 = unchecked:
         idx + 1
+    # The last knot belongs to the preceding segment. Reconstructing its
+    # value from the polynomial can cancel all its significant digits.
+    if t == xs[ip1]:
+        return Ok(ca[ip1])
+    if cb[idx] == 0.0 and cc[idx] == 0.0 and cd[idx] == 0.0:
+        return Ok(ca[idx])
     h = xs[ip1] - xs[idx]
     u = norm_u(t, xs[idx], h)
     val = if cd[idx] == 0.0 and cc[idx] == 0.0:
@@ -450,8 +483,8 @@ pub class Linear1D:
         if t == x1:
             return Ok(y1)
         slope = self._slopes[idx]
-        if slope == 0.0:
-            # Slope underflowed to 0.0 despite y0 != y1; interpolate in normalized coordinate u
+        if slope.fabs() < MIN_NORMAL:
+            # A subnormal slope has lost precision. Use the normalized coordinate
             # (anchored at the closer knot during extrapolation to avoid (1 - u) * y0 + u * y1 cancellation).
             h = x1 - x0
             val_u = if t > x0 and t < x1:
@@ -501,10 +534,13 @@ pub class Linear1D:
             return Ok(total)
         f0 = self._eval_seg(idx, t0)?
         f1 = self._eval_seg(idx, t1)?
-        avg = 0.5 * f0 + 0.5 * f1
-        if avg == 0.0:
-            return Ok(0.0)
-        area = span * avg
+        total_y = f0 + f1
+        area = if total_y.fabs() < 2.0 * MIN_NORMAL:
+            (0.5 * span) * total_y
+        elif math.isfinite(total_y):
+            span * (0.5 * total_y)
+        else:
+            span * (0.5 * f0 + 0.5 * f1)
         if not math.isfinite(area):
             return Err(NumericError.Overflow)
         Ok(area)
@@ -646,23 +682,12 @@ pub def cubic_spline(
         n - 1
     mut hs = alloc_list(segs)?
     mut deltas = alloc_list(segs)?
-    mut delta_scale = 0.0
-    for i in range(segs):
-        ip1 = unchecked:
-            i + 1
-        h = xs[ip1] - xs[i]
-        dy = ys[ip1] - ys[i]
-        delta = (dy / h) if math.isfinite(dy) else ((ys[ip1] / h) - (ys[i] / h))
-        if not math.isfinite(delta):
-            return Err(NumericError.Overflow)
-        hs[i] = h
-        deltas[i] = delta
-        delta_scale = math.max(delta_scale, delta.fabs())
-    match boundary:
+    boundary_max = match boundary:
         case Boundary.Clamped(d0, dn):
-            delta_scale = math.max(delta_scale, math.max(d0.fabs(), dn.fabs()))
+            math.max(d0.fabs(), dn.fabs())
         case _:
-            pass
+            0.0
+    (slope_scale, delta_scale) = hermite_secants(&xs, &ys, &mut hs, &mut deltas, boundary_max)?
     mut slopes = alloc_list(n)?
     if delta_scale > 0.0:
         mut s_deltas = alloc_list(segs)?
@@ -713,10 +738,10 @@ pub def cubic_spline(
                 case Boundary.Clamped(d0, dn):
                     d[0] = 1.0
                     du[0] = 0.0
-                    rhs[0] = d0 / delta_scale
+                    rhs[0] = (d0 * slope_scale) / delta_scale
                     dl[last] = 0.0
                     d[last] = 1.0
-                    rhs[last] = dn / delta_scale
+                    rhs[last] = (dn * slope_scale) / delta_scale
                 case Boundary.Natural:
                     d[0] = 2.0
                     du[0] = 1.0
@@ -752,8 +777,8 @@ pub def cubic_spline(
             if not math.isfinite(sv):
                 return Err(NumericError.Overflow)
             slopes[i] = sv
-    (ca, cb, cc, cd) = build_hermite_coeffs(&xs, &ys, &slopes)?
-    Ok(CubicSpline(xs, ca, cb, cc, cd, extrapolate))
+    (cb, cc, cd) = build_hermite_coeffs(&xs, &ys, &slopes, slope_scale)?
+    Ok(CubicSpline(xs, ys, cb, cc, cd, extrapolate))
 
 def pchip_edge_slope(h0: f64, h1: f64, m0: f64, m1: f64) -> f64:
     if m0 == 0.0:
@@ -802,15 +827,7 @@ pub def pchip(x: &[f64], y: &[f64], extrapolate: bool = False) -> Result[Pchip, 
         n - 1
     mut hs = alloc_list(segs)?
     mut deltas = alloc_list(segs)?
-    for i in range(segs):
-        ip1 = unchecked:
-            i + 1
-        h = xs[ip1] - xs[i]
-        delta = (ys[ip1] - ys[i]) / h
-        if not math.isfinite(delta):
-            return Err(NumericError.Overflow)
-        hs[i] = h
-        deltas[i] = delta
+    (slope_scale, _) = hermite_secants(&xs, &ys, &mut hs, &mut deltas, 0.0)?
     mut slopes = alloc_list(n)?
     if n == 2:
         slopes[0] = deltas[0]
@@ -845,5 +862,5 @@ pub def pchip(x: &[f64], y: &[f64], extrapolate: bool = False) -> Result[Pchip, 
         sm2 = unchecked:
             segs - 2
         slopes[last] = pchip_edge_slope(hs[sm1], hs[sm2], deltas[sm1], deltas[sm2])
-    (ca, cb, cc, cd) = build_hermite_coeffs(&xs, &ys, &slopes)?
-    Ok(Pchip(xs, ca, cb, cc, cd, extrapolate))
+    (cb, cc, cd) = build_hermite_coeffs(&xs, &ys, &slopes, slope_scale)?
+    Ok(Pchip(xs, ys, cb, cc, cd, extrapolate))

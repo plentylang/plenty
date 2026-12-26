@@ -32,10 +32,11 @@ def main() -> Result[(), AllocError | IoError | NumericError]:
 |---|---|
 | `std.numeric` | `NumericError`, `Report`, grids, accurate summation, dot product, norm, differences, polynomial evaluation, fitting (`polyfit`) and roots (`roots`) |
 | [`std.numeric.special`](numeric-special.md) | Gamma, log-gamma, digamma, beta, regularized incomplete gamma/beta with inverses, `erf`/`erfc`/`erfinv`/`erfcinv` |
-| [`std.numeric.optimize`](numeric-optimize.md) | Scalar and multivariate root finding, scalar and multivariate minimization (Nelder–Mead, BFGS, L-BFGS-B), nonlinear least squares and `curve_fit` |
-| [`std.numeric.integrate`](numeric-integrate.md) | Adaptive Gauss–Kronrod quadrature (`quad`, finite and infinite limits), `trapezoid` and `simpson` over samples |
+| [`std.numeric.optimize`](numeric-optimize.md) | Scalar and multivariate root finding, scalar and multivariate minimization (Nelder–Mead, BFGS, L-BFGS-B), nonlinear least squares, `curve_fit` and dense linear programming (`linprog`) |
+| [`std.numeric.integrate`](numeric-integrate.md) | Adaptive Gauss–Kronrod quadrature (`quad`, finite and infinite limits), `trapezoid`, `simpson`, and ODE initial-value solvers (`solve_ivp` Dormand–Prince 5(4), stiff `solve_ivp_radau`) |
 | [`std.numeric.differentiate`](numeric-differentiate.md) | Scalar Ridders/Richardson `derivative` plus finite-difference `gradient`, `jacobian` and `hessian` |
 | [`std.numeric.interpolate`](numeric-interpolate.md) | Piecewise linear, cubic spline (natural, clamped, not-a-knot) and monotone PCHIP interpolation |
+| [`std.numeric.fft`](numeric-fft.md) | Arbitrary-length complex and real Fast Fourier Transforms (`fft`, `ifft`, `rfft`, `irfft`) and frequency bins (`fftfreq`, `rfftfreq`) |
 | [`std.linalg`](linalg.md) | Dense `f64` matrices, products, solves and decompositions |
 | [`std.stat`](stat.md) | Descriptive statistics and continuous/discrete probability distributions |
 
@@ -46,9 +47,9 @@ subinterval budget:
 
 ```plenty fragment
 pub class Report:
-    pub x: list[f64]      # last iterate; one element for scalar solvers, empty for quad
-    pub fun: f64          # objective value, residual, or last integral estimate
-    pub iterations: i64   # iterations or subintervals used
+    pub x: list[f64]      # last iterate or ODE state y; one element for scalar solvers, empty for quad
+    pub fun: f64          # objective value, residual, last integral estimate, or last ODE time t
+    pub iterations: i64   # iterations, ODE steps, or subintervals used
     pub evaluations: i64
 ```
 
@@ -60,7 +61,9 @@ pub class Report:
 | `NoBracket` | Bracket endpoints have the same nonzero sign |
 | `NonFinite` | An input or callback result was NaN or infinite (where finite values are required) |
 | `Overflow` | Finite inputs produced an unrepresentable nonfinite result |
-| `Unconverged(Report)` | Iteration, evaluation or subinterval limit reached; retains the last iterate and counts |
+| `Infeasible` | Constraints admit no feasible solution (for example in `linprog`) |
+| `Unbounded` | Objective is unbounded over the feasible region (for example in `linprog`) |
+| `Unconverged(Report)` | Iteration, evaluation, step or subinterval limit reached; retains the last iterate and counts |
 | `Linalg(la.LinalgError)` | Underlying dense linear-algebra failure (non-allocation faults from `std.linalg`) |
 | `Allocation(AllocError)` | Storage allocation failed (including allocation failures originating in `std.linalg`) |
 

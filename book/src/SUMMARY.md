@@ -527,6 +527,7 @@
             - [`std.numeric.integrate`](design/stdlib/numeric-integrate.md)
             - [`std.numeric.differentiate`](design/stdlib/numeric-differentiate.md)
             - [`std.numeric.interpolate`](design/stdlib/numeric-interpolate.md)
+            - [`std.numeric.fft`](design/stdlib/numeric-fft.md)
         - [`std.order`](design/stdlib/order.md)
         - [`std.path`](design/stdlib/path.md)
         - [`std.process`](design/stdlib/process.md)

@@ -1,0 +1,748 @@
+# One-dimensional Fast Fourier Transforms in pure Plenty.
+# Power-of-two lengths use iterative Cooley-Tukey (1965); 5-smooth composite
+# lengths use Stockham auto-sort mixed-radix passes (radices 2, 3, 5); all
+# other lengths use Bluestein's chirp-z transform (1970). Real transforms use
+# half-size Hermitian packing for even lengths. API and normalization follow
+# NumPy/SciPy (unnormalized forward, 1/n inverse).
+import std.complex as cx
+import std.math as math
+from std.complex import Complex
+from std.numeric import NumericError
+
+# Exact IEEE 754 f64 butterfly constants for radices 3 and 5.
+const SQRT3_2: f64 = 0.8660254037844386
+const C5_1: f64 = 0.30901699437494745
+const S5_1: f64 = 0.9510565162951535
+const C5_2: f64 = -0.8090169943749473
+const S5_2: f64 = 0.5877852522924732
+
+# Inputs with max magnitude outside [SCALE_LO, SCALE_HI] are normalized by
+# max_abs before transforming so intermediates never overflow or lose
+# subnormal precision.
+const SCALE_HI: f64 = 1e100
+const SCALE_LO: f64 = 1e-100
+
+def alloc_complex_cap(n: i64) -> Result[list[Complex], NumericError]:
+    match list[Complex].with_capacity(n):
+        case Ok(items):
+            Ok(items)
+        case Err(error):
+            Err(NumericError.Allocation(error))
+
+def alloc_complex_zeros(n: i64) -> Result[list[Complex], NumericError]:
+    mut out = alloc_complex_cap(n)?
+    for _ in range(n):
+        match out.append(Complex(0.0, 0.0)):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+def alloc_f64_cap(n: i64) -> Result[list[f64], NumericError]:
+    match list[f64].with_capacity(n):
+        case Ok(items):
+            Ok(items)
+        case Err(error):
+            Err(NumericError.Allocation(error))
+
+def alloc_f64_zeros(n: i64) -> Result[list[f64], NumericError]:
+    mut out = alloc_f64_cap(n)?
+    for _ in range(n):
+        match out.append(0.0):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+def is_power_of_two(n: i64) -> bool:
+    if n <= 0:
+        return False
+    # n >= 1, so n - 1 >= 0 cannot underflow.
+    unchecked:
+        (n & (n - 1)) == 0
+
+def is_5_smooth(n: i64) -> bool:
+    if n <= 0:
+        return False
+    mut t = n
+    while t % 2 == 0:
+        t = t // 2
+    while t % 3 == 0:
+        t = t // 3
+    while t % 5 == 0:
+        t = t // 5
+    t == 1
+
+def add_mod_u64(a: u64, b: u64, m: u64) -> u64:
+    # Precondition: a < m, b < m, m > 0.
+    unchecked:
+        if a >= m - b:
+            a - (m - b)
+        else:
+            a + b
+
+# Exact (k * k) % m without 64-bit overflow for any u64 k and m > 0.
+def sq_mod_u64(k: u64, m: u64) -> u64:
+    # Precondition: m > 0.
+    if k < 4294967296u64:
+        res = unchecked:
+            (k * k) % m
+        return res
+    unchecked:
+        mut base = k % m
+        mut exp = base
+        mut acc = 0u64
+        while exp > 0u64:
+            if (exp & 1u64) == 1u64:
+                acc = add_mod_u64(acc, base, m)
+            base = add_mod_u64(base, base, m)
+            exp = exp >> 1
+        acc
+
+# In-place iterative Cooley-Tukey radix-2 FFT.
+# Twiddles are computed directly per butterfly offset (outer loop over j) so
+# trig calls stay O(n) with zero cumulative recurrence drift.
+def fft_radix2_inplace(buf: &mut list[Complex], sign: f64) -> ():
+    n = len(buf)
+    if n <= 1:
+        return
+    # Precondition: n is a power of two in [2, 2^62]. Bit-reversal and stage
+    # indices stay within 0..=1.5*n < i64.MAX, and m << 1 stops at m == n.
+    unchecked:
+        mut j = 0
+        for i in range(1, n):
+            mut bit = n >> 1
+            while j >= bit:
+                j -= bit
+                bit = bit >> 1
+            j += bit
+            if i < j:
+                tmp = buf[i]
+                buf[i] = buf[j]
+                buf[j] = tmp
+        mut m = 2
+        while m <= n:
+            half = m >> 1
+            mf = f64(m)
+            for jj in range(half):
+                w = if jj == 0:
+                    Complex(1.0, 0.0)
+                elif jj * 2 == half:
+                    Complex(0.0, sign)
+                else:
+                    cx.from_polar(1.0, sign * f64.TAU * f64(jj) / mf)
+                mut k = jj
+                while k < n:
+                    kh = k + half
+                    u = buf[k]
+                    v = w * buf[kh]
+                    buf[k] = u + v
+                    buf[kh] = u - v
+                    k += m
+            if m == n:
+                break
+            m = m << 1
+
+# Stockham auto-sort DIT pass for radix 2 (s * m == len(src) == len(dst), 2 | m).
+def stockham_r2_pass(
+    src: &list[Complex],
+    dst: &mut list[Complex],
+    s: i64,
+    m: i64,
+    sign: f64,
+) -> ():
+    # Precondition: s >= 1, m >= 2 even, s * m == len(src) <= i64.MAX.
+    unchecked:
+        m_next = m // 2
+        s_next = s * 2
+        s_next_f = f64(s_next)
+        for p in range(s):
+            w1 = if p == 0:
+                Complex(1.0, 0.0)
+            elif p * 2 == s:
+                Complex(0.0, sign)
+            else:
+                cx.from_polar(1.0, sign * f64.TAU * f64(p) / s_next_f)
+            for q in range(m_next):
+                in0 = q * s + p
+                in1 = (q + m_next) * s + p
+                a0 = src[in0]
+                a1 = w1 * src[in1]
+                base = q * s_next + p
+                dst[base] = a0 + a1
+                dst[base + s] = a0 - a1
+
+# Stockham auto-sort DIT pass for radix 3 (s * m == len(src) == len(dst), 3 | m).
+def stockham_r3_pass(
+    src: &list[Complex],
+    dst: &mut list[Complex],
+    s: i64,
+    m: i64,
+    sign: f64,
+) -> ():
+    # Precondition: s >= 1, m >= 3 divisible by 3, s * m == len(src) <= i64.MAX.
+    unchecked:
+        m_next = m // 3
+        m2 = m_next * 2
+        s_next = s * 3
+        s2 = s * 2
+        s_next_f = f64(s_next)
+        s3 = sign * SQRT3_2
+        for p in range(s):
+            w1 = if p == 0:
+                Complex(1.0, 0.0)
+            else:
+                cx.from_polar(1.0, sign * f64.TAU * f64(p) / s_next_f)
+            w2 = if p == 0:
+                Complex(1.0, 0.0)
+            else:
+                cx.from_polar(1.0, sign * f64.TAU * f64(p * 2) / s_next_f)
+            for q in range(m_next):
+                a0 = src[q * s + p]
+                a1 = w1 * src[(q + m_next) * s + p]
+                a2 = w2 * src[(q + m2) * s + p]
+                t1 = a1 + a2
+                t2 = a1 - a2
+                y0 = a0 + t1
+                m1 = Complex(a0.re - 0.5 * t1.re, a0.im - 0.5 * t1.im)
+                m2_val = Complex(-s3 * t2.im, s3 * t2.re)
+                base = q * s_next + p
+                dst[base] = y0
+                dst[base + s] = m1 + m2_val
+                dst[base + s2] = m1 - m2_val
+
+# Stockham auto-sort DIT pass for radix 5 (s * m == len(src) == len(dst), 5 | m).
+def stockham_r5_pass(
+    src: &list[Complex],
+    dst: &mut list[Complex],
+    s: i64,
+    m: i64,
+    sign: f64,
+) -> ():
+    # Precondition: s >= 1, m >= 5 divisible by 5, s * m == len(src) <= i64.MAX.
+    unchecked:
+        m_next = m // 5
+        m2 = m_next * 2
+        m3 = m_next * 3
+        m4 = m_next * 4
+        s_next = s * 5
+        s2 = s * 2
+        s3 = s * 3
+        s4 = s * 4
+        s_next_f = f64(s_next)
+        s1_c = sign * S5_1
+        s2_c = sign * S5_2
+        for p in range(s):
+            w1 = if p == 0:
+                Complex(1.0, 0.0)
+            else:
+                cx.from_polar(1.0, sign * f64.TAU * f64(p) / s_next_f)
+            w2 = if p == 0:
+                Complex(1.0, 0.0)
+            else:
+                cx.from_polar(1.0, sign * f64.TAU * f64(p * 2) / s_next_f)
+            w3 = if p == 0:
+                Complex(1.0, 0.0)
+            else:
+                cx.from_polar(1.0, sign * f64.TAU * f64(p * 3) / s_next_f)
+            w4 = if p == 0:
+                Complex(1.0, 0.0)
+            else:
+                cx.from_polar(1.0, sign * f64.TAU * f64(p * 4) / s_next_f)
+            for q in range(m_next):
+                a0 = src[q * s + p]
+                a1 = w1 * src[(q + m_next) * s + p]
+                a2 = w2 * src[(q + m2) * s + p]
+                a3 = w3 * src[(q + m3) * s + p]
+                a4 = w4 * src[(q + m4) * s + p]
+                t1 = a1 + a4
+                t2 = a2 + a3
+                t3 = a1 - a4
+                t4 = a2 - a3
+                y0 = a0 + t1 + t2
+                m1 = a0 + t1.scale(C5_1) + t2.scale(C5_2)
+                m2_val = a0 + t1.scale(C5_2) + t2.scale(C5_1)
+                u1 = t3.scale(s1_c) + t4.scale(s2_c)
+                u2 = t3.scale(s2_c) - t4.scale(s1_c)
+                iu1 = Complex(-u1.im, u1.re)
+                iu2 = Complex(-u2.im, u2.re)
+                base = q * s_next + p
+                dst[base] = y0
+                dst[base + s] = m1 + iu1
+                dst[base + s2] = m2_val + iu2
+                dst[base + s3] = m2_val - iu2
+                dst[base + s4] = m1 - iu1
+
+def fft_stockham(buf: list[Complex], sign: f64) -> Result[list[Complex], NumericError]:
+    n = len(buf)
+    mut a = buf
+    mut b = alloc_complex_zeros(n)?
+    mut use_a = True
+    mut s = 1
+    mut m = n
+    while m > 1:
+        r = if m % 5 == 0:
+            5
+        elif m % 3 == 0:
+            3
+        else:
+            2
+        if use_a:
+            if r == 5:
+                stockham_r5_pass(&a, &mut b, s, m, sign)
+            elif r == 3:
+                stockham_r3_pass(&a, &mut b, s, m, sign)
+            else:
+                stockham_r2_pass(&a, &mut b, s, m, sign)
+        else:
+            if r == 5:
+                stockham_r5_pass(&b, &mut a, s, m, sign)
+            elif r == 3:
+                stockham_r3_pass(&b, &mut a, s, m, sign)
+            else:
+                stockham_r2_pass(&b, &mut a, s, m, sign)
+        use_a = not use_a
+        # r divides m and s * m == n <= i64.MAX.
+        unchecked:
+            s = s * r
+            m = m // r
+    if use_a:
+        return Ok(a)
+    Ok(b)
+
+# Bluestein's chirp-z transform for arbitrary lengths not 5-smooth.
+# Reduces a length-n DFT to a circular convolution of power-of-two length
+# m >= 2*n - 1, preserving full 53-bit phase accuracy via exact modular squaring.
+def fft_bluestein(buf: list[Complex], sign: f64) -> Result[list[Complex], NumericError]:
+    n = len(buf)
+    min_m_res = checked:
+        2 * n - 1
+    need = match min_m_res:
+        case Ok(v):
+            v
+        case Err(_):
+            return Err(NumericError.Domain)
+    mut m = 1
+    while m < need:
+        next_m_res = checked:
+            m * 2
+        m = match next_m_res:
+            case Ok(v):
+                v
+            case Err(_):
+                return Err(NumericError.Domain)
+    mut chirp = alloc_complex_cap(n)?
+    nf = f64(n)
+    # 1 <= n <= i64.MAX, so 2 * u64(n) <= 2^64 - 2 fits in u64.
+    nu = u64(n)
+    mod_val = unchecked:
+        nu * 2u64
+    for k in range(n):
+        rem = sq_mod_u64(u64(k), mod_val)
+        c = if rem == 0u64:
+            Complex(1.0, 0.0)
+        elif rem == nu:
+            Complex(-1.0, 0.0)
+        else:
+            cx.from_polar(1.0, sign * f64.PI * f64(rem) / nf)
+        match chirp.append(c):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    mut a = alloc_complex_zeros(m)?
+    mut b = alloc_complex_zeros(m)?
+    for k in range(n):
+        a[k] = buf[k] * chirp[k]
+    b[0] = chirp[0].conj()
+    for k in range(1, n):
+        c_conj = chirp[k].conj()
+        b[k] = c_conj
+        # 1 <= k < n and m >= 2*n - 1, so n <= m - k < m.
+        mk = unchecked:
+            m - k
+        b[mk] = c_conj
+    fft_radix2_inplace(&mut a, -1.0)
+    fft_radix2_inplace(&mut b, -1.0)
+    for k in range(m):
+        a[k] = a[k] * b[k]
+    fft_radix2_inplace(&mut a, 1.0)
+    inv_m = 1.0 / f64(m)
+    mut out = alloc_complex_cap(n)?
+    for k in range(n):
+        val = a[k].scale(inv_m) * chirp[k]
+        match out.append(val):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+# Core unnormalized complex DFT of length n >= 1.
+def fft_core(buf: list[Complex], sign: f64) -> Result[list[Complex], NumericError]:
+    n = len(buf)
+    if n <= 1:
+        return Ok(buf)
+    if is_power_of_two(n):
+        mut work = buf
+        fft_radix2_inplace(&mut work, sign)
+        return Ok(work)
+    if is_5_smooth(n):
+        return fft_stockham(buf, sign)
+    fft_bluestein(buf, sign)
+
+def fft_complex_impl(x: &[Complex], inverse: bool) -> Result[list[Complex], NumericError]:
+    n = len(x)
+    if n == 0:
+        return Err(NumericError.Domain)
+    mut max_abs = 0.0
+    for i in range(n):
+        z = x[i]
+        if not math.isfinite(z.re) or not math.isfinite(z.im):
+            return Err(NumericError.NonFinite)
+        max_abs = math.max(max_abs, math.max(z.re.fabs(), z.im.fabs()))
+    if max_abs == 0.0:
+        return alloc_complex_zeros(n)
+    if n == 1:
+        mut single = alloc_complex_cap(1)?
+        match single.append(x[0]):
+            case Ok(_):
+                return Ok(single)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    need_scale = max_abs > SCALE_HI or max_abs < SCALE_LO
+    mut buf = alloc_complex_cap(n)?
+    for i in range(n):
+        z = x[i]
+        v = Complex(z.re / max_abs, z.im / max_abs) if need_scale else z
+        match buf.append(v):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    sign = 1.0 if inverse else -1.0
+    mut out = fft_core(buf, sign)?
+    if inverse:
+        nf = f64(n)
+        for i in range(n):
+            z = out[i]
+            re = ((z.re / nf) * max_abs) if need_scale else (z.re / nf)
+            im = ((z.im / nf) * max_abs) if need_scale else (z.im / nf)
+            if not math.isfinite(re) or not math.isfinite(im):
+                return Err(NumericError.Overflow)
+            out[i] = Complex(re, im)
+    elif need_scale:
+        for i in range(n):
+            z = out[i]
+            re = z.re * max_abs
+            im = z.im * max_abs
+            if not math.isfinite(re) or not math.isfinite(im):
+                return Err(NumericError.Overflow)
+            out[i] = Complex(re, im)
+    else:
+        for i in range(n):
+            z = out[i]
+            if not math.isfinite(z.re) or not math.isfinite(z.im):
+                return Err(NumericError.Overflow)
+    Ok(out)
+
+pub def fft(x: &[Complex]) -> Result[list[Complex], NumericError]:
+    fft_complex_impl(x, False)
+
+pub def ifft(x: &[Complex]) -> Result[list[Complex], NumericError]:
+    fft_complex_impl(x, True)
+
+# Half-size Hermitian-packed real FFT for even length n = 2 * m (m >= 1).
+def rfft_even(x: &[f64], max_abs: f64, need_scale: bool) -> Result[list[Complex], NumericError]:
+    n = len(x)
+    m = n // 2
+    out_len = unchecked:
+        m + 1
+    mut packed = alloc_complex_cap(m)?
+    for k in range(m):
+        i0 = unchecked:
+            k * 2
+        i1 = unchecked:
+            i0 + 1
+        re = (x[i0] / max_abs) if need_scale else x[i0]
+        im = (x[i1] / max_abs) if need_scale else x[i1]
+        match packed.append(Complex(re, im)):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    big_z = fft_core(packed, -1.0)?
+    mut out = alloc_complex_zeros(out_len)?
+    out[0] = Complex(big_z[0].re + big_z[0].im, 0.0)
+    out[m] = Complex(big_z[0].re - big_z[0].im, 0.0)
+    mf = f64(m)
+    for k in range(1, m):
+        mk = unchecked:
+            m - k
+        zk = big_z[k]
+        zmc = big_z[mk].conj()
+        even = Complex(0.5 * (zk.re + zmc.re), 0.5 * (zk.im + zmc.im))
+        odd = Complex(0.5 * (zk.im - zmc.im), -0.5 * (zk.re - zmc.re))
+        is_mid = unchecked:
+            k * 2 == m
+        w = Complex(0.0, -1.0) if is_mid else cx.from_polar(1.0, -f64.PI * f64(k) / mf)
+        out[k] = even + w * odd
+    if need_scale:
+        for k in range(out_len):
+            z = out[k]
+            re = z.re * max_abs
+            im = z.im * max_abs
+            if not math.isfinite(re) or not math.isfinite(im):
+                return Err(NumericError.Overflow)
+            out[k] = Complex(re, im)
+    else:
+        for k in range(out_len):
+            z = out[k]
+            if not math.isfinite(z.re) or not math.isfinite(z.im):
+                return Err(NumericError.Overflow)
+    Ok(out)
+
+# Real FFT for odd length n >= 3.
+def rfft_odd(x: &[f64], max_abs: f64, need_scale: bool) -> Result[list[Complex], NumericError]:
+    n = len(x)
+    out_len = unchecked:
+        (n // 2) + 1
+    mut buf = alloc_complex_cap(n)?
+    for i in range(n):
+        re = (x[i] / max_abs) if need_scale else x[i]
+        match buf.append(Complex(re, 0.0)):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    full = fft_core(buf, -1.0)?
+    mut out = alloc_complex_cap(out_len)?
+    for k in range(out_len):
+        z = full[k]
+        im_raw = 0.0 if k == 0 else z.im
+        re = (z.re * max_abs) if need_scale else z.re
+        im = (im_raw * max_abs) if need_scale else im_raw
+        if not math.isfinite(re) or not math.isfinite(im):
+            return Err(NumericError.Overflow)
+        match out.append(Complex(re, im)):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def rfft(x: &[f64]) -> Result[list[Complex], NumericError]:
+    n = len(x)
+    if n == 0:
+        return Err(NumericError.Domain)
+    mut max_abs = 0.0
+    for i in range(n):
+        v = x[i]
+        if not math.isfinite(v):
+            return Err(NumericError.NonFinite)
+        max_abs = math.max(max_abs, v.fabs())
+    out_len = unchecked:
+        (n // 2) + 1
+    if max_abs == 0.0:
+        return alloc_complex_zeros(out_len)
+    if n == 1:
+        mut single = alloc_complex_cap(1)?
+        match single.append(Complex(x[0], 0.0)):
+            case Ok(_):
+                return Ok(single)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    need_scale = max_abs > SCALE_HI or max_abs < SCALE_LO
+    if n % 2 == 0:
+        return rfft_even(x, max_abs, need_scale)
+    rfft_odd(x, max_abs, need_scale)
+
+# Half-size Hermitian-packed inverse real FFT for even output length m_out = 2 * m.
+def irfft_even(
+    x: &[Complex],
+    m_out: i64,
+    max_abs: f64,
+    need_scale: bool,
+) -> Result[list[f64], NumericError]:
+    m = m_out // 2
+    mut big_z = alloc_complex_zeros(m)?
+    x0 = (x[0].re / max_abs) if need_scale else x[0].re
+    xm = (x[m].re / max_abs) if need_scale else x[m].re
+    big_z[0] = Complex(0.5 * (x0 + xm), 0.5 * (x0 - xm))
+    mf = f64(m)
+    for k in range(1, m):
+        mk = unchecked:
+            m - k
+        xk = Complex(x[k].re / max_abs, x[k].im / max_abs) if need_scale else x[k]
+        xmk = Complex(x[mk].re / max_abs, x[mk].im / max_abs) if need_scale else x[mk]
+        xmc = xmk.conj()
+        even = Complex(0.5 * (xk.re + xmc.re), 0.5 * (xk.im + xmc.im))
+        diff = Complex(0.5 * (xk.re - xmc.re), 0.5 * (xk.im - xmc.im))
+        is_mid = unchecked:
+            k * 2 == m
+        w_inv = Complex(0.0, 1.0) if is_mid else cx.from_polar(1.0, f64.PI * f64(k) / mf)
+        odd = w_inv * diff
+        big_z[k] = Complex(even.re - odd.im, even.im + odd.re)
+    z_time = fft_core(big_z, 1.0)?
+    mut out = alloc_f64_cap(m_out)?
+    for k in range(m):
+        zk = z_time[k]
+        r0 = ((zk.re / mf) * max_abs) if need_scale else (zk.re / mf)
+        r1 = ((zk.im / mf) * max_abs) if need_scale else (zk.im / mf)
+        if not math.isfinite(r0) or not math.isfinite(r1):
+            return Err(NumericError.Overflow)
+        match out.append(r0):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+        match out.append(r1):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+# Inverse real FFT for odd output length m_out >= 3.
+def irfft_odd(
+    x: &[Complex],
+    m_out: i64,
+    max_abs: f64,
+    need_scale: bool,
+) -> Result[list[f64], NumericError]:
+    mut full = alloc_complex_zeros(m_out)?
+    x0 = (x[0].re / max_abs) if need_scale else x[0].re
+    full[0] = Complex(x0, 0.0)
+    len_x = len(x)
+    for k in range(1, len_x):
+        zk = Complex(x[k].re / max_abs, x[k].im / max_abs) if need_scale else x[k]
+        mk = unchecked:
+            m_out - k
+        full[k] = zk
+        full[mk] = zk.conj()
+    time = fft_core(full, 1.0)?
+    mf = f64(m_out)
+    mut out = alloc_f64_cap(m_out)?
+    for k in range(m_out):
+        v = ((time[k].re / mf) * max_abs) if need_scale else (time[k].re / mf)
+        if not math.isfinite(v):
+            return Err(NumericError.Overflow)
+        match out.append(v):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def irfft(
+    x: &[Complex],
+    n: Option[Positive[i64]] = Nothing,
+) -> Result[list[f64], NumericError]:
+    len_x = len(x)
+    if len_x == 0:
+        return Err(NumericError.Domain)
+    m_out = match n:
+        case Nothing:
+            if len_x < 2:
+                return Err(NumericError.Domain)
+            checked_m = checked:
+                2 * (len_x - 1)
+            match checked_m:
+                case Ok(val):
+                    val
+                case Err(_):
+                    return Err(NumericError.Domain)
+        case Some(nv):
+            mv = nv.get()
+            expected = unchecked:
+                (mv // 2) + 1
+            if len_x != expected:
+                return Err(NumericError.Domain)
+            mv
+    is_even = (m_out % 2) == 0
+    last_idx = unchecked:
+        len_x - 1
+    mut max_abs = 0.0
+    for i in range(len_x):
+        z = x[i]
+        if not math.isfinite(z.re) or not math.isfinite(z.im):
+            return Err(NumericError.NonFinite)
+        max_abs = math.max(max_abs, z.re.fabs())
+        if i > 0 and (not is_even or i < last_idx):
+            max_abs = math.max(max_abs, z.im.fabs())
+    if max_abs == 0.0:
+        return alloc_f64_zeros(m_out)
+    if m_out == 1:
+        mut single = alloc_f64_cap(1)?
+        match single.append(x[0].re):
+            case Ok(_):
+                return Ok(single)
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    need_scale = max_abs > SCALE_HI or max_abs < SCALE_LO
+    if is_even:
+        return irfft_even(x, m_out, max_abs, need_scale)
+    irfft_odd(x, m_out, max_abs, need_scale)
+
+def freq_bin(k: i64, nf: f64, d: f64, denom: f64, denom_ok: bool) -> Result[f64, NumericError]:
+    if k == 0:
+        return Ok(0.0)
+    val = (f64(k) / denom) if denom_ok else ((f64(k) / nf) / d)
+    if not math.isfinite(val):
+        return Err(NumericError.Overflow)
+    Ok(val)
+
+pub def fftfreq(n: Positive[i64], d: f64 = 1.0) -> Result[list[f64], NumericError]:
+    if not math.isfinite(d):
+        return Err(NumericError.NonFinite)
+    if d <= 0.0:
+        return Err(NumericError.Domain)
+    nv = n.get()
+    nf = f64(nv)
+    denom = nf * d
+    denom_ok = math.isfinite(denom) and denom != 0.0
+    mut out = alloc_f64_cap(nv)?
+    # nv >= 1, so (nv - 1) // 2 + 1 <= nv and -(nv // 2) > i64.MIN.
+    pos_end = unchecked:
+        ((nv - 1) // 2) + 1
+    for k in range(pos_end):
+        v = freq_bin(k, nf, d, denom, denom_ok)?
+        match out.append(v):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    neg_start = unchecked:
+        -(nv // 2)
+    for k in range(neg_start, 0):
+        v = freq_bin(k, nf, d, denom, denom_ok)?
+        match out.append(v):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)
+
+pub def rfftfreq(n: Positive[i64], d: f64 = 1.0) -> Result[list[f64], NumericError]:
+    if not math.isfinite(d):
+        return Err(NumericError.NonFinite)
+    if d <= 0.0:
+        return Err(NumericError.Domain)
+    nv = n.get()
+    nf = f64(nv)
+    denom = nf * d
+    denom_ok = math.isfinite(denom) and denom != 0.0
+    # nv >= 1, so (nv // 2) + 1 cannot overflow.
+    out_len = unchecked:
+        (nv // 2) + 1
+    mut out = alloc_f64_cap(out_len)?
+    for k in range(out_len):
+        v = freq_bin(k, nf, d, denom, denom_ok)?
+        match out.append(v):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(NumericError.Allocation(error))
+    Ok(out)

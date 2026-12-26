@@ -73,6 +73,12 @@ reference pages, concluded investigations, and rejected designs. Further
 extensions remain tracked in the [backlog](../backlog.md); a rejected proposal
 does not imply an implementation commitment.
 
+Locally implemented proposals awaiting archive publication:
+
+| Proposal | Reference | Remaining |
+| --- | --- | --- |
+| [Numerics core](numerics.md) — milestones 1–3 (`std.numeric` and submodules, `std.stat` distributions, `std.linalg` additions) | [`std.numeric`](../design/stdlib/numeric.md), [`std.stat`](../design/stdlib/stat.md), [`std.linalg`](../design/stdlib/linalg.md) | B38 (future **Later** candidates only) |
+
 ## Partly implemented
 
 | Proposal | Shipped | Remaining |
@@ -110,7 +116,6 @@ does not imply an implementation commitment.
 | [Linearity, typestate, and execution responsibility](linear-integration.md) — shared boundaries and deferred worker/async contracts | B72 (issue #149) |
 | [GCC backend (`plenty_codegen_gcc`)](codegen-gcc.md) | B20 |
 | [Go-style scoped tasks](stackful-tasks.md), with [runtime choices](stackful-tasks/runtime.md) and [native spike evidence](stackful-tasks/evidence.md) — exploratory fixed-stack alternative; no lightweight scheduler adopted | B22 investigation; implementation uncommitted |
-| [Numerics core](numerics.md) — `std.numeric` in Plenty over `std.linalg`; a scoped SciPy subset in three milestones; `basin` and `numeris` not adopted | B38 |
 | [Value-dependent types for check elimination](value-dependent-types.md) — `Index[v]` tied to an immutable view binding, after constant `Bounded` facts and a measurement gate; solver refinements and full dependent types rejected | B83 |
 
 ## Design assessments with remaining implementation

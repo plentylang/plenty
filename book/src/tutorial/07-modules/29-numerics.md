@@ -1,12 +1,14 @@
 # Solve equations, integrate, and use statistical distributions
 
 The `std.numeric` family and `std.stat` handle everyday scientific computing in
-Plenty. Scalar routines, special functions, interpolation, differentiation, and
-multivariate minimization run in pure Plenty with no native dependencies;
-linalg-backed fitting and root solvers (`polyfit`, degree ≥ 3 `roots`,
-`least_squares`, `curve_fit`, and multivariate `root`) use the optional
-`std.linalg` engine. All callbacks return `Result`, so math failures propagate
-directly instead of turning into silent NaNs.
+Plenty. Scalar routines, special functions, interpolation, differentiation,
+multivariate minimization, explicit ODE integration (`solve_ivp`), and
+`std.numeric.fft` run in pure Plenty with no native dependencies; linalg-backed
+fitting, root, stiff ODE, and linear programming solvers (`polyfit`, degree ≥ 3
+`roots`, `least_squares`, `curve_fit`, multivariate `root`, `solve_ivp_radau`,
+`solve_ivp_radau_jac`, and `linprog`) use the optional `std.linalg` engine. All
+callbacks return `Result`, so math failures propagate directly instead of
+turning into silent NaNs.
 
 ## Grids, accurate sums, and special functions
 
@@ -165,6 +167,43 @@ def main() -> Result[(), AllocError | IoError | NumericError | MathError | PlotE
 ```output
 True True True
 ```
+
+## Solving ODEs and computing frequency spectra
+
+`std.numeric.integrate.solve_ivp` integrates initial-value problems `y' = f(t, y)`
+in pure Plenty with Dormand–Prince 5(4) and continuous dense output (`t_eval`),
+writing derivatives into a solver-owned buffer so step evaluations do not
+allocate. `std.numeric.fft` computes arbitrary-length complex and real FFTs
+over [`std.complex`](../../design/stdlib/complex.md):
+
+```plenty
+import std.numeric as num
+import std.numeric.fft as fft
+import std.numeric.integrate as integ
+from std.numeric import NumericError
+
+def main() -> Result[(), AllocError | IoError | NumericError]:
+    # Harmonic oscillator: y'' = -y, written as y0' = y1, y1' = -y0
+    osc = def(_t: f64, y: &list[f64], dydt: &mut list[f64]) -> Result[(), NumericError]:
+        dydt[0] = y[1]
+        dydt[1] = -y[0]
+        Ok(())
+    t_grid = num.linspace(0.0, 2.0 * f64.PI, 33)?
+    sol = integ.solve_ivp(&osc, 0.0, 2.0 * f64.PI, &[1.0, 0.0]?, rtol=1e-8, atol=1e-10, t_eval=Some(&t_grid[:]))?
+    # Take the first 32 samples (one full period of cos) without copying.
+    spec = fft.rfft(&sol.y[0][0:32])?
+    freqs = fft.rfftfreq(32, d=1.0 / 32.0)?
+    print((sol.y[0][32] - 1.0).fabs() < 1e-6, spec[1].abs() > 15.9, (freqs[1] - 1.0).fabs() < 1e-12)?
+    Ok(())
+```
+```output
+True True True
+```
+
+For stiff ODEs (`solve_ivp_radau`, `solve_ivp_radau_jac`) and dense linear
+programming (`opt.linprog`), see [`std.numeric.integrate`](../../design/stdlib/numeric-integrate.md)
+and [`std.numeric.optimize`](../../design/stdlib/numeric-optimize.md) (both use
+the optional `std.linalg` engine).
 
 See the [`std.numeric`](../../design/stdlib/numeric.md),
 [`std.linalg`](../../design/stdlib/linalg.md), and

@@ -2,15 +2,15 @@
 
 `std.numeric.optimize` provides scalar and multivariate root finding, scalar
 and multivariate minimization (unconstrained and box-constrained), nonlinear
-least squares, and curve fitting with fallible generic callbacks. Callbacks
-return `Result[T, E]`, and solvers return `Result[Root, NumericError | E]`,
-`Result[Minimum, NumericError | E]`, or `Result[Fit, NumericError | E]`,
-propagating callback errors directly.
+least squares, curve fitting, and dense linear programming. Nonlinear solvers
+accept fallible generic callbacks returning `Result[T, E]` and return
+`Result[Root, NumericError | E]`, `Result[Minimum, NumericError | E]`, or
+`Result[Fit, NumericError | E]`, propagating callback errors directly.
 
 Scalar solvers, `minimize_nelder_mead`, `minimize_bfgs`, and `minimize_lbfgsb`
-are pure Plenty and require no native engine. `least_squares`, `curve_fit`, and
-multivariate `root` use [`std.linalg`](linalg.md) decompositions and require
-the optional linalg engine.
+are pure Plenty and require no native engine. `least_squares`, `curve_fit`,
+multivariate `root`, and `linprog` use [`std.linalg`](linalg.md) decompositions
+and require the optional linalg engine.
 
 ```plenty
 import std.math as math
@@ -53,6 +53,13 @@ pub class Fit:
     pub covariance: Option[la.Matrix] # estimated parameter covariance, or Nothing if unidentifiable
     pub iterations: i64
     pub evaluations: i64
+
+pub class LinearProgram:
+    pub x: list[f64]          # optimal primal solution vector
+    pub fun: f64              # optimal objective value cᵀx
+    pub slack: list[f64]      # inequality slacks b_ub - A_ub x
+    pub residual: list[f64]   # equality residuals b_eq - A_eq x
+    pub iterations: i64       # total simplex pivots across Phase I and Phase II
 ```
 
 Scalar solvers allocate only on return (or `Unconverged(Report)`). Multivariate
@@ -219,6 +226,12 @@ pub def root[E, F: Callable[[&list[f64], &mut list[f64]], Result[(), E]]](
 ) -> Result[Root, NumericError | E]
 ```
 
+For these three solvers, `max_evaluations` counts residual vectors, including
+finite differences for each free parameter and the final Jacobian used for
+covariance. One `curve_fit` evaluation calls the model once per observation.
+If the budget runs out before the Jacobian is complete, the solver returns
+`Unconverged` with the last iterate and the number of evaluations used.
+
 - `least_squares` minimizes `0.5 * ||r(x)||_2^2` over `m` residuals using
   SVD-based Levenberg–Marquardt when unbounded and Coleman–Li Trust-Region
   Reflective (TRF) when finite bounds are supplied. Passing `0` selects
@@ -257,32 +270,97 @@ def main() -> Result[(), AllocError | IoError | NumericError | MathError]:
 True True
 ```
 
+## Linear programming
+
+```plenty fragment
+pub def linprog(
+    c: &[f64],
+    a_ub: Option[&la.Matrix] = Nothing,
+    b_ub: Option[&[f64]] = Nothing,
+    a_eq: Option[&la.Matrix] = Nothing,
+    b_eq: Option[&[f64]] = Nothing,
+    lower: Option[&[f64]] = Nothing,
+    upper: Option[&[f64]] = Nothing,
+    tol: f64 = 1e-9,
+    max_iterations: NonNegative[i64] = 0,
+) -> Result[LinearProgram, NumericError]
+```
+
+Minimizes `cᵀx` subject to `A_ub x ≤ b_ub`, `A_eq x = b_eq`, and
+`lower ≤ x ≤ upper` using a two-phase bounded revised simplex solver with LU
+basis factorizations (`std.linalg.Matrix.lu`), product-form eta updates, Harris
+two-pass ratio tests, and automatic Bland anti-cycling.
+
+- **Engine requirement:** Requires the optional linalg engine to link (when
+  both `a_ub` and `a_eq` are `Nothing`, the box LP solves in closed form
+  without invoking LU at runtime).
+- **Bounds:** `lower` defaults to `0.0` (`x ≥ 0`) and `upper` defaults to
+  `+f64.INF` when omitted. Pass `-f64.INF` in `lower` for free or upper-bounded
+  variables, and equal bounds `lower[j] == upper[j]` for fixed variables.
+- **Constraint pairs:** `a_ub` and `b_ub` must either both be `Some` or both be
+  `Nothing`, and likewise for `a_eq` and `b_eq`.
+- **Iteration limit:** Passing `max_iterations = 0` selects
+  `max(1000, 10 * (m + n_canon))` where `m` is the total constraint count and
+  `n_canon` is the canonical variable count.
+- **Feasibility and boundedness:** Infeasible problems return
+  `NumericError.Infeasible`; problems with objectives unbounded below return
+  `NumericError.Unbounded`.
+- **Allocation:** Allocates canonical constraint storage, `std.linalg` basis LU
+  factors, product-form eta buffers, and the `LinearProgram` output vectors
+  (`x`, `slack`, `residual`). Box-only problems (`a_ub` and `a_eq` both
+  `Nothing`) skip canonical constraint storage, LU factors, and eta buffers,
+  allocating only bound validation and output vectors.
+
+```plenty linalg
+import std.linalg as la
+import std.numeric.optimize as opt
+from std.linalg import LinalgError
+from std.numeric import NumericError
+
+def main() -> Result[(), AllocError | IoError | NumericError | LinalgError]:
+    c = [-3.0, -2.0]?
+    a_ub = la.matrix(2, 2, &[1.0, 1.0, 2.0, 1.0]?)?
+    b_ub = [4.0, 5.0]?
+    sol = opt.linprog(&c, a_ub=Some(&a_ub), b_ub=Some(&b_ub[:]))?
+    print((sol.x[0] - 1.0).fabs() < 1e-9, (sol.x[1] - 3.0).fabs() < 1e-9, (sol.fun + 9.0).fabs() < 1e-9)?
+    Ok(())
+```
+```output
+True True True
+```
+
 ## Errors and limits
 
 - `NumericError.Domain`: negative tolerances, all-zero tolerance combinations,
-  `gtol <= 0.0` (in `minimize_bfgs` and `minimize_lbfgsb`), `a >= b`,
-  `x0 == x1`, empty `x0`/`x`/`p0`, length mismatches across `x`/`y`/`sigma`/`lower`/`upper`,
-  `sigma[i] <= 0.0`, `lower[i] > upper[i]`, or callbacks that resize their
-  borrowed output buffer.
+  `gtol <= 0.0` (in `minimize_bfgs` and `minimize_lbfgsb`), `tol <= 0.0` (in
+  `linprog`), `a >= b`, `x0 == x1`, empty `x0`/`x`/`p0`/`c`, length or shape
+  mismatches across `x`/`y`/`sigma`/`lower`/`upper`/`a_ub`/`b_ub`/`a_eq`/`b_eq`,
+  mismatched `Some`/`Nothing` constraint pairs in `linprog`, `+f64.INF` in
+  `linprog` `lower` or `-f64.INF` in `linprog` `upper`, `sigma[i] <= 0.0`,
+  `lower[i] > upper[i]`, or callbacks that resize their borrowed output buffer.
 - `NumericError.NoBracket`: same-sign endpoints in `brentq` or `chandrupatla`.
 - `NumericError.NonFinite`: nonfinite arguments or callback outputs (in
-  `minimize_lbfgsb`, `least_squares`, and `curve_fit`, `lower` permits
-  `-f64.INF` and `upper` permits `+f64.INF`; in `least_squares`, `curve_fit`,
-  and `root`, nonfinite trial-step residuals shrink the trust-region radius,
-  while nonfinite initial or finite-difference Jacobian evaluations return
-  `NonFinite`).
+  `minimize_lbfgsb`, `least_squares`, `curve_fit`, and `linprog`, `lower`
+  permits `-f64.INF` and `upper` permits `+f64.INF`; in `least_squares`,
+  `curve_fit`, and `root`, nonfinite trial-step residuals shrink the
+  trust-region radius, while nonfinite initial or finite-difference Jacobian
+  evaluations return `NonFinite`).
 - `NumericError.Overflow`: finite inputs or steps that overflow `f64` (in
-  `newton`, `secant`, `minimize_nelder_mead`, `least_squares`, `curve_fit`, or
-  `root` including `1.0 / sigma[i]`, initial cost, and finite-difference
-  Jacobians).
+  `newton`, `secant`, `minimize_nelder_mead`, `least_squares`, `curve_fit`,
+  `root`, or `linprog` including shifted right-hand sides, basis solves, and
+  final objective/slack/residual evaluation).
+- `NumericError.Infeasible`: no primal point satisfies the linear constraints
+  and variable bounds in `linprog`.
+- `NumericError.Unbounded`: the linear objective `cᵀx` is unbounded below over
+  the feasible region in `linprog`.
 - `NumericError.Unconverged(report)`: iteration or evaluation limit reached, or
   line-search / trust-region / derivative stagnation before tolerances are met;
   retains the last iterate, objective/residual value, and counts.
 - `NumericError.Linalg(error)`: non-allocation dense linear-algebra faults from
-  `std.linalg` in `least_squares`, `curve_fit`, and `root`.
+  `std.linalg` in `least_squares`, `curve_fit`, `root`, and `linprog`.
 - `NumericError.Allocation(error)`: storage allocation failure for result
-  records (`Root`, `Minimum`, `Fit`, `Report`) or solver workspaces (including
-  allocations inside `std.linalg`).
+  records (`Root`, `Minimum`, `Fit`, `LinearProgram`, `Report`) or solver
+  workspaces (including allocations inside `std.linalg`).
 - `memory` in `minimize_lbfgsb` has a fixed ceiling of `64` (compile error for
   literals/constants above `64`; runtime trap for dynamic values above `64`).
 - Callback errors `E` propagate directly without wrapping.
@@ -295,3 +373,4 @@ True True
 - `minimize_bfgs` and strong Wolfe line search follow J. Nocedal & S. J. Wright, *Numerical Optimization* (2nd ed., 2006), Chapters 3 and 6.
 - `minimize_lbfgsb` follows R. H. Byrd, P. Lu, J. Nocedal & C. Zhu (1995), "A Limited Memory Algorithm for Bound Constrained Optimization", *SIAM J. Sci. Comput.* 16(5):1190–1208, and J. L. Morales & J. Nocedal (2011), *ACM TOMS* 38(1).
 - `least_squares` and `root` follow J. J. Moré (1978) (MINPACK `lmdif`), M. A. Branch, T. F. Coleman & Y. Li (1999) (Trust-Region Reflective), and M. J. D. Powell (1970) (MINPACK `hybrd`).
+- `linprog` implements the two-phase bounded revised simplex method following V. Chvátal, *Linear Programming* (1983), I. Maros, *Computational Techniques of the Simplex Method* (2003), P. M. J. Harris (1973) (two-pass ratio test), and R. G. Bland (1977) (anti-cycling rule); API design follows [SciPy `scipy.optimize.linprog`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.linprog.html).
