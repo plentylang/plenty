@@ -3,10 +3,10 @@
 mod support;
 
 use super::test_std_actor_http_server::{Server, WAIT, counter, response};
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const APP: &str = include_str!("fixtures/actor_http/services.plenty");
 const SERIAL: &str = include_str!("fixtures/actor_http/services_serial.plenty");
@@ -170,6 +170,65 @@ fn connections_finish_with_services_before_those_stop() {
             );
         }
     });
+}
+
+/// The harness sets a drain_timeout of two seconds.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// Finishes the server, and returns its report and how long that took.
+fn timed_finish(server: Server) -> (String, Duration) {
+    let started = Instant::now();
+    let summary = server.finish();
+    (summary, started.elapsed())
+}
+
+#[test]
+fn services_stop_though_a_client_lingers() {
+    each_server(&[("stopping_ms", "300u32")], |server, parallel| {
+        let mut client = server.connect();
+        write!(client.get_mut(), "GET /stay/0 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        // The head shows that service 0 knows the connection.
+        client.fill_buf().unwrap();
+        let reading = std::thread::spawn(move || response(&mut client, false));
+        let (summary, took) = timed_finish(server);
+        // Only a service that receives Stopping completes this answer.
+        assert_eq!(reading.join().unwrap().body, b"77", "{summary}");
+        assert!(took >= DRAIN && took < DRAIN * 2, "{took:?}: {summary}");
+        if parallel {
+            assert!(has(&summary, "drained False"), "{summary}");
+        } else {
+            assert!(has(&summary, "stopping 0 at 0"), "{summary}");
+        }
+    });
+}
+
+#[test]
+fn a_service_that_never_finishes_cannot_hold_up_shutdown() {
+    let settings: [(&[(&str, &str)], &str); 2] = [
+        // Endless work, so it cannot receive Stopping.
+        (&[], "/spin/0"),
+        // Endless work on Stopping.
+        (&[("stopping_ms", "60000u32")], "/add/0"),
+    ];
+    for (settings, path) in settings {
+        each_server(settings, |server, parallel| {
+            text(&server, path);
+            let mut lingering = server.connect();
+            write!(
+                lingering.get_mut(),
+                "GET /stay/1 HTTP/1.1\r\nHost: x\r\n\r\n"
+            )
+            .unwrap();
+            lingering.fill_buf().unwrap();
+            let (summary, took) = timed_finish(server);
+            // Both steps in full, and a second for the process to end.
+            let most = DRAIN * 2 + Duration::from_secs(1);
+            assert!(took >= DRAIN * 2 && took < most, "{took:?}: {summary}");
+            if parallel {
+                assert!(has(&summary, "drained False"), "{summary}");
+            }
+        });
+    }
 }
 
 #[test]

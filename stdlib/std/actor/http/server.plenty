@@ -2075,7 +2075,8 @@ pub enum ServiceEvent[M]:
     Message(M)
     # A timer, a request, a reply, watched readiness or a blocking result.
     Actor(Mail[Notice[M], ServerError])
-    # Every connection has ended; the service stops after this event.
+    # The server is shutting down and connections have ended, or used up
+    # their drain_timeout. The service stops after this event.
     Stopping
 
 pub protocol Service[M, E]:
@@ -2329,7 +2330,8 @@ def service_result[T, S](ran: Result[T, ServerError], actors: &S, failed: StageC
 # services)` builds each service in its own heap, and again when it restarts.
 # Connections are admitted once every service has started. A drain ends the
 # connections first, then sends each service Stopping. Each of these steps
-# takes at most config.drain_timeout.
+# takes at most config.drain_timeout, also when a client or service does not
+# finish.
 pub def serve_with_services[G: Callable[[i64, &Services], Result[S, SE]], F: Callable[[&Services], Result[H, FE]], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], service: G, factory: F, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
     serve_application(listener, tls, Functions[G, F, S, H, SE, FE](service, factory), settings, config, stop, pool)
 

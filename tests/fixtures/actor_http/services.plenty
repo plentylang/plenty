@@ -9,6 +9,7 @@ const mailbox: Positive[i64] = 1024
 const refuse: bool = False
 const pooled: bool = False
 const pause_ms: u32 = 0u32
+const stopping_ms: u32 = 0u32
 
 @copy
 pub enum Ask:
@@ -18,6 +19,8 @@ pub enum Ask:
     Trap
     Flood(Address, i64)
     Late(Address)
+    Watch(Address)
+    Spin(Address)
 
 pub class Counter:
     pub index: i64
@@ -48,6 +51,13 @@ pub class Counter:
             case ServiceEvent.Message(Ask.Late(sender)):
                 self.waiting = Some(sender)
                 drop(context.after(&std.time.milliseconds(20u32), 9).map_error(ServerError.Timer)?)
+            case ServiceEvent.Message(Ask.Watch(sender)):
+                self.waiting = Some(sender)
+                drop(context.send(sender, Notice[Ask].Message(Ask.Total(-1))))
+            case ServiceEvent.Message(Ask.Spin(sender)):
+                drop(context.send(sender, Notice[Ask].Message(Ask.Total(0))))
+                while True:
+                    pass
             case ServiceEvent.Actor(Mail.Timer(timer)):
                 match self.waiting:
                     case Some(sender):
@@ -56,6 +66,15 @@ pub class Counter:
                         pass
             case ServiceEvent.Stopping:
                 note(&f"stopping {self.index} at {self.total}"?)
+                match self.waiting:
+                    case Some(sender):
+                        drop(context.send(sender, Notice[Ask].Message(Ask.Total(77))))
+                    case Nothing:
+                        pass
+                if stopping_ms > 0u32:
+                    until = std.time.deadline_after(&std.time.monotonic_now(), &std.time.milliseconds(stopping_ms)).unwrap()
+                    while not until.expired(&std.time.monotonic_now()):
+                        pass
             case _:
                 pass
         Ok(())
@@ -84,6 +103,12 @@ pub class App:
                     case "trap":
                         context.send(service, Notice[Ask].Message(Ask.Trap)).unwrap()
                         response.send_text(200, "trapped")?
+                    case "spin":
+                        # Answered before the service begins an endless loop.
+                        context.send(service, Notice[Ask].Message(Ask.Spin(me))).unwrap()
+                    case "stay":
+                        # Starts an answer that ends when the service stops.
+                        context.send(service, Notice[Ask].Message(Ask.Watch(me))).unwrap()
                     case "hold":
                         # Answered while the server drains; see Stopping.
                         self.held = True
@@ -99,6 +124,11 @@ pub class App:
                         response.send_text(200, &f"{self.has_pool}"?)?
                     case _:
                         response.send_text(200, "ok")?
+            case Event.Message(Ask.Total(-1)):
+                response.start(ResponseHead(1, 200, "OK", []?))?
+            case Event.Message(Ask.Total(77)):
+                drop(response.write(b"77")?)
+                response.finish()?
             case Event.Message(Ask.Total(total)):
                 if not self.held or response.is_stopping():
                     response.send_text(200, &f"{total}"?)?
