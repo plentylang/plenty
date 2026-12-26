@@ -190,12 +190,23 @@ pub class Response:
     _requested: i64
     # The handler has received its last event, or failed on a WebSocket.
     _ended: bool
+    # The handler has work that must outlast its client.
+    _held: bool
 
     pub def is_stopping(self) -> bool:
         self._stopping
 
     pub def close_after(self: &mut Response) -> ():
         self._keep = False
+
+    # While `held`, losing the client does not end the handler of a request
+    # that has been received whole and has no response yet: messages and timers
+    # still arrive, so work that the response reports can finish. The handler
+    # is not told of the loss. Its connection ends once it starts the response
+    # or lets go, and at the latest after response_timeout, unless that is
+    # zero, or drain_timeout. A new request starts without a hold.
+    pub def hold(self: &mut Response, held: bool) -> ():
+        self._held = held
 
     # Asks for one Event.Writable on an open WebSocket or event stream, for
     # work that waits for something other than this connection's queue. It
@@ -753,7 +764,7 @@ def lingering_after(current: i64, count: i64) -> i64:
         current + (count if count < remaining else remaining)
 
 def response(limit: i64) -> Result[Response, BytesError]:
-    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing, False, False, Nothing, False, 0, False))
+    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing, False, False, Nothing, False, 0, False, False))
 
 # The same driver uses TCP or TLS. Both transports advance only on available
 # bytes and return back-pressure rather than waiting.
@@ -1209,7 +1220,7 @@ class Client[F, H]:
                 # Losing a long-lived connection is ordinary, also while it
                 # lingers after its last event.
                 if self.phase < 6 and not active.reply._ended:
-                    return Err(error)
+                    self.outlast(error, &mut active.wire, &active.reply, context)?
                 self.severed = True
                 std.actor.net.Events(True, 0, False, False, False, Nothing)
         if self.severed and self.phase == 5:
@@ -1243,8 +1254,12 @@ class Client[F, H]:
                                     self.set_deadline(context)?
                                 else:
                                     active.wire.close(context)?
-                                    self.stop(context)?
-                                    return Ok(())
+                                    match replace(self.failure, Nothing):
+                                        case Some(error):
+                                            return Err(error)
+                                        case Nothing:
+                                            self.stop(context)?
+                                            return Ok(())
                         case Nothing:
                             pass
                     if timer.tag() >= 0 and not events.mine:
@@ -1272,16 +1287,38 @@ class Client[F, H]:
                     return Ok(())
                 case _ as other:
                     self.call(&mut active.handler, Event[M].Actor(other), &mut active.reply, context)?
-            if not self.retiring:
+            if self.failure.is_some():
+                if self.phase >= 6:
+                    # The handler opened a long-lived connection to a client
+                    # that has gone, and hears so in the usual way.
+                    self.failure = Nothing
+                    return self.lost(&mut active.wire, &mut active.reply, &mut active.handler, context)
+                if not self.is_held(&active.reply):
+                    return Err(replace(self.failure, Nothing).unwrap())
+            elif not self.retiring:
                 match self.advance(&mut active.wire, &mut active.decoder, &mut active.reply, &mut active.handler, context):
                     case Ok(_):
                         pass
                     case Err(error):
-                        if self.phase != 5 or not active.reply._ended:
-                            return Err(error)
-                        drop(active.wire.close(context))
-                        return self.stop(context)
+                        if self.phase == 5 and active.reply._ended:
+                            drop(active.wire.close(context))
+                            return self.stop(context)
+                        self.outlast(error, &mut active.wire, &active.reply, context)?
         self.active = Some(active)
+        Ok(())
+
+    # Whether the handler goes on without its client.
+    def is_held(self, reply: &Response) -> bool:
+        self.phase == 4 and reply._held and not reply.is_started()
+
+    # A failed connection ends its actor with the error, at once or when the
+    # handler no longer holds the response.
+    def outlast[M](self: &mut Client[F, H], error: ServerError, wire: &mut Wire, reply: &Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if not self.is_held(reply):
+            return Err(error)
+        drop(wire.close(context))
+        if self.failure.is_none():
+            self.failure = Some(error)
         Ok(())
 
     def call[M](self: &mut Client[F, H], handler: &mut H, event: Event[M], reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
@@ -1584,6 +1621,7 @@ class Client[F, H]:
             reply._body_done = False
             reply._refused = False
             reply._requested = 0
+            reply._held = False
             self.phase = 1
             self.set_deadline(context)?
             # Buffered input and an already observed EOF need no new socket edge.

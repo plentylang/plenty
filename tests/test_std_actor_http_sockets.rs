@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 const SOCKETS: &str = include_str!("fixtures/actor_http/sockets.plenty");
 const WRITABLE: &str = include_str!("fixtures/actor_http/writable.plenty");
+const HOLD: &str = include_str!("fixtures/actor_http/hold.plenty");
+const HOLD_CLIENT: &str = include_str!("fixtures/actor_http/hold_client.py");
 const FACTORY_ERROR: &str = include_str!("fixtures/actor_http/factory_error.plenty");
 const TEXT: u8 = 1;
 const BINARY: u8 = 2;
@@ -778,5 +780,136 @@ fn requested_writable_events_arrive_over_tls() {
         let summary = server.finish();
         assert_eq!(counter(&summary, "requests"), 2, "{summary}");
         assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+    }
+}
+
+const TRANSPORTS: [(&str, &str); 4] =
+    [("False", "0"), ("True", "0"), ("False", "3"), ("True", "3")];
+
+fn start_holding(secure: &str, workers: &str, more: &[(&str, &str)]) -> Server {
+    let mut settings = vec![
+        ("secure", secure),
+        ("workers", workers),
+        ("timeout_ms", "8000u32"),
+    ];
+    settings.extend(more);
+    Server::start(HOLD, &settings)
+}
+
+/// Returns what the client printed.
+fn leave(server: &Server, secure: &str, scenario: &str) -> String {
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            HOLD_CLIENT,
+            &server.port.to_string(),
+            &format!("{}/ca.pem", support::tls_fixtures()),
+            secure,
+            scenario,
+        ])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{scenario}, TLS {secure}: {errors}{}",
+        server.errors()
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The handler goes on after its client has gone, and then ends as failed.
+#[test]
+fn a_held_response_outlasts_its_client() {
+    for (secure, workers) in TRANSPORTS {
+        let server = start_holding(secure, workers, &[]);
+        let lost = [
+            "/release",
+            "/answer",
+            "/let-go",
+            "pipelined reset",
+            "next request",
+        ];
+        for scenario in lost {
+            leave(&server, secure, scenario);
+        }
+        // The usual event tells of a stream without a client.
+        leave(&server, secure, "/stream");
+        leave(&server, secure, "pipelined");
+        let summary = server.finish();
+        let label = format!("TLS {secure}, {workers} workers: {summary}");
+        assert_eq!(counter(&summary, "failed"), lost.len() as i64, "{label}");
+        assert_eq!(counter(&summary, "trapped"), 0, "{label}");
+        assert!(summary.starts_with("events 2\n"), "{label}");
+    }
+}
+
+/// A client that closes in order may or may not have its response lost.
+#[test]
+fn a_held_response_outlasts_a_client_that_closes() {
+    for (secure, workers) in TRANSPORTS {
+        let server = start_holding(secure, workers, &[]);
+        leave(&server, secure, "close");
+        leave(&server, secure, "goodbye");
+        let summary = server.finish();
+        assert!(counter(&summary, "failed") <= 2, "{summary}");
+        assert_eq!(counter(&summary, "trapped"), 0, "{summary}");
+    }
+}
+
+/// Nothing wakes the connection but the handler's own timers and messages.
+#[test]
+fn a_held_response_does_not_spin() {
+    for secure in ["False", "True"] {
+        for scenario in ["pipelined", "pipelined reset", "close", "goodbye"] {
+            let server = start_holding(secure, "0", &[]);
+            let turns: i64 = leave(&server, secure, scenario).trim().parse().unwrap();
+            let summary = server.finish();
+            // Each turn takes a timer and a message, and the client asks for
+            // the turns on a new connection every 10 ms or more.
+            let delivered = counter(&summary, "delivered");
+            assert!(
+                delivered < 2000 + 30 * turns,
+                "{scenario}, TLS {secure}, {turns} turns: {summary}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_held_response_that_is_never_released_ends_at_its_timeout() {
+    for (secure, workers) in TRANSPORTS {
+        let timeout = [("response_timeout_ms", "1000u32")];
+        let server = start_holding(secure, workers, &timeout);
+        leave(&server, secure, "never");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+    }
+    // The client's place in `capacity` is taken until then.
+    for secure in ["False", "True"] {
+        let settings = [("response_timeout_ms", "2000u32"), ("capacity", "2")];
+        let server = start_holding(secure, "0", &settings);
+        leave(&server, secure, "full");
+        server.finish();
+    }
+}
+
+#[test]
+fn a_held_response_does_not_keep_a_server_running() {
+    for (secure, workers) in TRANSPORTS {
+        let slow = [("response_timeout_ms", "60000u32")];
+        let server = start_holding(secure, workers, &slow);
+        leave(&server, secure, "shutdown");
+        let summary = server.finish();
+        assert!(summary.starts_with("events 1\n"), "{summary}");
+        assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+
+        // Never released: only the drain, of 2 s, ends it.
+        let server = start_holding(secure, workers, &slow);
+        leave(&server, secure, "left");
+        let start = Instant::now();
+        let summary = server.finish();
+        assert!(start.elapsed() > Duration::from_secs(1), "{summary}");
+        assert!(summary.starts_with("events 1\n"), "{summary}");
     }
 }
