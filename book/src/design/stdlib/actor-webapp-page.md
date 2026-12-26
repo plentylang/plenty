@@ -78,9 +78,9 @@ supported.
 ## One copy for each connection
 
 Build the shell and the assets once at startup. `Shell.copy()` and
-`Assets.copy()` return `Result` of an independent value for another actor, such
-as in an application's `duplicate` method. Copied assets share the files and
-keep their `ETag` values.
+`Assets.copy()` return an independent value for another actor, such as in an
+application's `duplicate` method; their only error is `AllocError`. Copied
+assets share the files and keep their `ETag` values.
 
 ## Errors
 

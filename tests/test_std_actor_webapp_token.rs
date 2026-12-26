@@ -258,6 +258,45 @@ fn an_actor_handler_signs_and_verifies() {
 }
 
 #[test]
+fn a_secret_from_the_environment_is_checked_at_startup() {
+    let source = r#"
+import std.actor.webapp.token
+import std.time
+from std.actor.webapp.token import TokenError
+from std.time import Timestamp
+
+def main() -> Result[(), AllocError | IoError | TokenError]:
+    keys = std.actor.webapp.token.keys_from_env("PLENTY_TEST_SECRET")?
+    print(keys.sign("live", b"user:7", &Timestamp(1001, 0u32), &std.time.seconds(60u32))?)?
+    Ok(())
+"#;
+    let (_dir, program) = support::build_file(source);
+    let run = |secret: Option<&str>| {
+        let mut command = std::process::Command::new(&program);
+        command.env_remove("PLENTY_TEST_SECRET");
+        if let Some(secret) = secret {
+            command.env("PLENTY_TEST_SECRET", secret);
+        }
+        command.output().unwrap()
+    };
+    let output = run(Some("0123456789abcdef0123456789abcdef"));
+    assert!(output.status.success());
+    assert_eq!(output.stdout, format!("{KNOWN}\n").as_bytes());
+    let short = "0123456789abcdef0123456789abcde";
+    for (secret, message) in [
+        (None, "MissingSecret"),
+        (Some(""), "InvalidSecret"),
+        (Some(short), "InvalidSecret"),
+    ] {
+        let output = run(secret);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        assert!(error.contains(message), "{error}");
+        assert!(!error.contains(short), "{error}");
+    }
+}
+
+#[test]
 fn a_copy_has_both_secrets_and_is_independent() {
     let output = run(r#"
 hour = std.time.seconds(3600u32)

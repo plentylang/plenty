@@ -30,7 +30,7 @@ pub class Site:
     # The assets that `assets` was copied from, for HEAD requests.
     pub first: Option[Assets]
 
-    pub def duplicate(self) -> Result[Site, SiteError]:
+    pub def duplicate(self) -> Result[Site, AllocError]:
         Ok(Site(self.shell.copy()?, self.assets.copy()?, self.routes.copy()?, Nothing))
 
     pub def answer(self: &mut Site, request: &std.actor.webapp.site.Request) -> Result[Reply, SiteError]:

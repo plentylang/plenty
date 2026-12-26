@@ -5,6 +5,7 @@
 import std.bytes
 import std.crypto
 import std.encoding
+import std.env
 import std.json
 from std.bytes import Bytes
 from std.crypto import CryptoError, Mac
@@ -30,6 +31,8 @@ const max_token: i64 = 5516
 pub enum TokenError:
     # A secret below min_secret bytes.
     InvalidSecret
+    # The environment variable with the secret is unset.
+    MissingSecret
     # An empty purpose, or one above max_purpose bytes.
     InvalidPurpose
     # A payload above max_payload bytes.
@@ -51,6 +54,8 @@ pub enum TokenError:
         message = match self:
             case TokenError.InvalidSecret:
                 "a token secret needs at least 32 bytes"
+            case TokenError.MissingSecret:
+                "the environment variable for the token secret is not set"
             case TokenError.InvalidPurpose:
                 "a token purpose needs 1 to 255 bytes"
             case TokenError.TooLarge:
@@ -124,14 +129,14 @@ pub class Keys:
         Ok(())
 
     # Independent keys with the same secrets, such as for another actor.
-    pub def copy(self) -> Result[Keys, TokenError]:
+    pub def copy(self) -> Result[Keys, AllocError]:
         mut previous: Option[Bytes] = Nothing
         match &self._previous:
             case Some(secret):
-                previous = Some(allocated(secret.copy())?)
+                previous = Some(secret.copy()?)
             case Nothing:
                 pass
-        Ok(Keys(allocated(self._current.copy())?, previous))
+        Ok(Keys(self._current.copy()?, previous))
 
     # Signs `payload` for `purpose`. The token is accepted before
     # now + lifetime, rounded up to a whole second. The payload is readable
@@ -226,3 +231,15 @@ def claims_limits() -> std.json.Limits:
 # every server that must accept the tokens.
 pub def keys(secret: &[u8]) -> Result[Keys, TokenError]:
     Ok(Keys(checked_secret(secret)?, Nothing))
+
+# The secret from the environment variable `name`. The value's bytes are the
+# secret; they are not decoded.
+pub def keys_from_env(name: &strview) -> Result[Keys, TokenError]:
+    match std.env.get_bytes(name.as_bytes()):
+        case Ok(Some(secret)):
+            keys(&secret)
+        case Err(IoError.Data(DataError.Allocation(cause))):
+            Err(TokenError.Allocation(cause))
+        # An error is a name that no variable can have.
+        case _:
+            Err(TokenError.MissingSecret)
