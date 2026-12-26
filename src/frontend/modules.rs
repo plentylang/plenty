@@ -94,6 +94,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/actor/net.plenty"),
     ),
     (
+        "std.actor.pubsub",
+        include_str!("../../stdlib/std/actor/pubsub.plenty"),
+    ),
+    (
         "std.actor.tls",
         include_str!("../../stdlib/std/actor/tls.plenty"),
     ),
