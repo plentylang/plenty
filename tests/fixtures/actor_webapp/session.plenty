@@ -1,0 +1,44 @@
+import std.actor.webapp.session
+import std.actor.webapp.token
+import std.bytes
+import std.fmt
+import std.json
+import std.report
+import std.time
+from std.actor.webapp.session import SessionError, Sessions
+from std.actor.webapp.token import TokenError
+from std.http import Header, RequestHead
+from std.json import Json, Member
+from std.time import Timestamp
+
+type Fault = AllocError | IoError | std.bytes.BytesError | SessionError | TokenError | std.fmt.FormatError | std.json.JsonError
+
+const first: bytes = b"0123456789abcdef0123456789abcdef"
+const second: bytes = b"another secret of thirty-two by."
+
+def at(seconds: i64) -> Timestamp:
+    Timestamp(seconds, 0u32)
+
+def named(name: &strview) -> Result[Sessions, Fault]:
+    Ok(std.actor.webapp.session.sessions(std.actor.webapp.token.keys(first)?, name)?)
+
+# The `name=value` part of a Set-Cookie value, as the browser returns it.
+def pair(cookie: &strview) -> Result[str, AllocError]:
+    cookie[:cookie.find(";").unwrap()]
+
+def request(lines: list[str]) -> Result[RequestHead, AllocError]:
+    mut headers: list[Header] = []?
+    for line in lines:
+        headers.append(Header("Cookie", line))?
+    Ok(RequestHead("GET", "/", 1, headers))
+
+def show(sessions: &Sessions, lines: list[str], now: i64) -> Result[(), Fault]:
+    match sessions.read(&request(lines)?, &at(now)):
+        case Ok(Some(session)):
+            claims = session.claims()?
+            print(std.bytes.to_text(session.identity())?, std.json.encode_text(&claims, &std.json.limits())?)?
+        case Ok(Nothing):
+            print("none")?
+        case Err(error):
+            print(str.repr(error)?)?
+    Ok(())

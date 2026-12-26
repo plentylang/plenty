@@ -666,12 +666,32 @@ match &value:
         print(len(members), first_a, first_b, std.json.find(members, "c").is_none())?
     case _:
         print("not an object")?
+match value.get("a"):
+    case Some(Json.Int(n)):
+        print("a", *n)?
+    case _:
+        print("no whole number a")?
+number = value.get("a").unwrap()
+print(value.get("c").is_none(), number.get("a").is_none())?
+nested = std.json.parse_text("{\"\":[{\"x\":1}],\"o\":{\"x\":\"y\"}}", &bounds)?
+inner = nested.get("o").unwrap()
+match inner.get("x"):
+    case Some(Json.Text(text)):
+        print(text)?
+    case _:
+        print("no text x")?
+array = nested.get("").unwrap()
+print(nested.get("missing").is_none(), array.get("x").is_none())?
 strict = std.json.limits()
 source = std.bytes.from_text("{\"a\":1,\"a\":2}")?
 print(events(&source, &strict, 0)?)?
 "#,
         r#"
 3 1 2 True
+a 1
+True True
+y
+True True
 StartObject Key("a") Number("1") Key("a") Number("2") EndObject
 "#,
     );

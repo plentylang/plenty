@@ -118,6 +118,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/actor/webapp/site.plenty"),
     ),
     (
+        "std.actor.webapp.session",
+        include_str!("../../stdlib/std/actor/webapp/session.plenty"),
+    ),
+    (
         "std.actor.webapp.token",
         include_str!("../../stdlib/std/actor/webapp/token.plenty"),
     ),
@@ -137,6 +141,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
             include_str!("../../stdlib/std/actor/http/server.plenty"),
             include_str!("../../stdlib/internal/actor_http_workers.plenty")
         ),
+    ),
+    (
+        "std.actor.webapp.assets",
+        include_str!("../../stdlib/std/actor/webapp/assets.plenty"),
     ),
     (
         "std.actor.blocking",
@@ -377,6 +385,26 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     (
         "std.tempfile",
         include_str!("../../stdlib/std/tempfile.plenty"),
+    ),
+];
+
+/// Files that `include_str` and `include_bytes` read in standard modules:
+/// the module, the path as it writes it, and the contents.
+const STANDARD_FILES: &[(&str, &str, &[u8])] = &[
+    (
+        "std.actor.webapp.assets",
+        "assets/phoenix.min.js",
+        include_bytes!("../../stdlib/std/actor/webapp/assets/phoenix.min.js"),
+    ),
+    (
+        "std.actor.webapp.assets",
+        "assets/phoenix-LICENSE.md",
+        include_bytes!("../../stdlib/std/actor/webapp/assets/phoenix-LICENSE.md"),
+    ),
+    (
+        "std.actor.webapp.assets",
+        "assets/live.js",
+        include_bytes!("../../stdlib/std/actor/webapp/assets/live.js"),
     ),
 ];
 
@@ -1777,25 +1805,24 @@ impl Loader {
     }
 
     /// Reads the files named by `include_str` and `include_bytes` in the
-    /// module at `path`, making each constant's initializer the literal it
-    /// denotes. Each file is a program input, so the program cache notices
-    /// an edit.
-    fn embed(&mut self, path: &Path, package: usize, module: &mut Module) -> Result<()> {
+    /// module, making each constant's initializer the literal it denotes.
+    /// Each file on disk is a program input, so the program cache notices an
+    /// edit; a standard module's files are part of the compiler.
+    fn embed(&mut self, source: &ModuleSource, package: usize, module: &mut Module) -> Result<()> {
         for embed in std::mem::take(&mut module.embeds) {
-            let relative = Path::new(&embed.path);
-            if relative.is_absolute() {
-                return Err(embed.at.error(format!(
-                    "included path `{}` must be relative to the source file",
-                    embed.path
-                )));
-            }
-            let joined = path.parent().unwrap_or(Path::new("")).join(relative);
-            let file = included_file(&self.packages, package, &joined, &embed.path)
-                .map_err(|message| embed.at.error(message))?;
-            let data = std::fs::read(&file)
-                .map_err(|e| embed.at.error(format!("reading `{}`: {e}", embed.path)))?;
-            self.inputs
-                .push(inputs::File::included(&joined, package, &data));
+            let data = match source {
+                ModuleSource::File(path) => self.included(path, package, &embed)?,
+                ModuleSource::Standard(name) => STANDARD_FILES
+                    .iter()
+                    .find(|(module, path, _)| module == name && *path == embed.path)
+                    .map(|(_, _, data)| data.to_vec())
+                    .ok_or_else(|| {
+                        embed.at.error(format!(
+                            "`{}` is not embedded with the standard library",
+                            embed.path
+                        ))
+                    })?,
+            };
             let kind = if embed.text {
                 Expression::Text(String::from_utf8(data).map_err(|e| {
                     embed.at.error(format!(
@@ -1813,6 +1840,25 @@ impl Loader {
             }];
         }
         Ok(())
+    }
+
+    /// The contents of the file that `embed` names in the module at `path`.
+    fn included(&mut self, path: &Path, package: usize, embed: &Embed) -> Result<Vec<u8>> {
+        let relative = Path::new(&embed.path);
+        if relative.is_absolute() {
+            return Err(embed.at.error(format!(
+                "included path `{}` must be relative to the source file",
+                embed.path
+            )));
+        }
+        let joined = path.parent().unwrap_or(Path::new("")).join(relative);
+        let file = included_file(&self.packages, package, &joined, &embed.path)
+            .map_err(|message| embed.at.error(message))?;
+        let data = std::fs::read(&file)
+            .map_err(|e| embed.at.error(format!("reading `{}`: {e}", embed.path)))?;
+        self.inputs
+            .push(inputs::File::included(&joined, package, &data));
+        Ok(data)
     }
 
     fn file(
@@ -1895,9 +1941,7 @@ impl Loader {
                 let (module, at) = parse_source(&source, &text, name)?;
                 (module, at, input, false)
             };
-        if let ModuleSource::File(path) = &source {
-            self.embed(path, package, &mut module)?;
-        }
+        self.embed(&source, package, &mut module)?;
         if !from_prefetch {
             self.prefetch_from(&module.imports, package);
         }
