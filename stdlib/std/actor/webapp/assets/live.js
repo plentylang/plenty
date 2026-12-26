@@ -401,16 +401,25 @@
       }
     }
 
-    // An expired token needs a new page. A token that was never valid, a page
-    // too large to send, or more pages than one connection holds, ends the
-    // matter. Phoenix's client tries again by itself after other reasons.
+    // An expired token needs a new page. So does a page that worked until its
+    // visitor logged out; the server decides what to show instead. A token
+    // that was never valid, a page too large to send, or more pages than one
+    // connection holds, ends the matter. Phoenix's client tries again by
+    // itself after other reasons.
     refused(reply){
       this.setStatus("error")
       console.error("live page refused", reply)
       const reason = isObject(reply) ? reply.reason : null
       if(!["expired", "unauthorized", "too_large", "too_many"].includes(reason)){ return }
+      const worked = this.tree !== null
       this.leave()
-      if(reason === "expired" && (this.tree !== null || !reloaded)){ reload() }
+      if(reason === "expired" && (worked || !reloaded) || reason === "unauthorized" && worked){
+        reload()
+      } else if(![...views.values()].some(view => view.channel)){
+        // The server closes a socket without topics, and Phoenix's client
+        // would open it again, for ever.
+        this.socket.disconnect()
+      }
     }
 
     leave(){
@@ -482,7 +491,13 @@
         if(isObject(reply) && has(reply, "diff")){ this.change(reply) }
         if(this.status === "connected"){ done() }
       }))
-      push.receive("error", settle(reply => console.error(`live event ${event} failed`, reply)))
+      push.receive("error", settle(reply => {
+        console.error(`live event ${event} failed`, reply)
+        const detail = {name: event, reason: isObject(reply) ? reply.reason : undefined}
+        // An update may have removed the element since.
+        const source = target.isConnected ? target : this.root
+        source.dispatchEvent(new CustomEvent("live-refused", {bubbles: true, detail}))
+      }))
       // The reply may have carried a difference that is now lost.
       push.receive("timeout", settle(() => this.fail(new Error(`no reply to ${event}`))))
     }

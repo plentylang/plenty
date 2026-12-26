@@ -32,7 +32,13 @@
   room.onError(() => { status.textContent = "Reconnecting"; });
   room.join()
     .receive("ok", ({ name }) => { byId("name").textContent = name; status.textContent = "Connected"; })
-    .receive("error", ({ reason }) => { socket.disconnect(); status.textContent = `Refused: ${reason}`; });
+    .receive("error", ({ reason }) => {
+      // Otherwise the socket would connect, and be refused, again and again.
+      socket.disconnect();
+      // This visitor logged out in another tab, or the session has expired.
+      if (reason === "unauthorized") location.replace("/");
+      else status.textContent = `Refused: ${reason}`;
+    });
 
   let told = 0;
   field.addEventListener("input", () => {

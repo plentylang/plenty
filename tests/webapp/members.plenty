@@ -1,0 +1,106 @@
+# Live pages for visitors with a session. "/login?ada" starts one, "/logout"
+# ends it and disconnects the visitor's sockets, and "/" shows a count that
+# all pages share, or "Log in first".
+import std.actor.webapp
+import std.actor.webapp.live
+import std.actor.webapp.page
+import std.actor.webapp.reply
+import std.actor.webapp.session
+import std.actor.webapp.token
+import std.bytes
+import std.net
+import std.signal
+import std.template
+import std.time
+from std.actor.http.server import ServerError
+from std.actor.webapp.live import Live, LiveError, Pages, View, ViewError
+from std.actor.webapp.page import Assets, PageError, Shell
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.session import SessionError, Sessions
+from std.actor.webapp.site import Request
+from std.json import Json, Member
+from std.sync import CancellationToken
+from std.thread import spawn
+
+pub class Counter:
+    pub count: i64
+
+    pub def mount(self: &mut Counter, session: &Json, view: &mut View[i64]) -> Result[(), ViewError]:
+        view.subscribe("count")
+
+    pub def event(self: &mut Counter, name: str, value: &Json, view: &mut View[i64]) -> Result[(), ViewError]:
+        unchecked:
+            view.broadcast("count", self.count + 1)
+
+    pub def message(self: &mut Counter, message: i64, view: &mut View[i64]) -> Result[(), ViewError]:
+        self.count = message
+        Ok(())
+
+    pub def missed(self: &mut Counter, view: &mut View[i64]) -> Result[(), ViewError]:
+        Ok(())
+
+    pub def template(self) -> bytes:
+        b"counter"
+
+    pub def context(self) -> Result[Json, ViewError]:
+        Ok(Json.Object([Member("count", Json.Int(self.count))].unwrap()))
+
+type SiteError = LiveError[ViewError] | PageError | ServerError | SessionError | AllocError
+
+pub class Site:
+    pub pages: Pages
+    pub shell: Shell
+    pub assets: Assets
+    pub sessions: Sessions
+
+    pub def answer(self: &mut Site, request: &Request) -> Result[Reply, SiteError]:
+        if Some(reply) = self.assets.answer(&request.head, &request.target)?:
+            return Ok(reply)
+        now = std.time.wall_now()
+        path = &request.target.path
+        if path == "/login":
+            mut reply = std.actor.webapp.reply.see_other("/")?
+            reply.add("Set-Cookie", &self.sessions.start(request.target.query.as_bytes(), &now)?)?
+            return Ok(reply)
+        found = self.sessions.read(&request.head, &now)?
+        if path == "/logout":
+            mut reply = std.actor.webapp.reply.see_other("/")?
+            reply.add("Set-Cookie", &self.sessions.end()?)?
+            if Some(session) = &found:
+                reply.disconnect(session.identity())?
+            return Ok(reply)
+        match &found:
+            case Some(session):
+                user = std.bytes.from_bytes(session.identity())?
+                Ok(self.pages.reply(&self.shell, "Count", Counter(0), Json.Null, Some(&user))?)
+            case Nothing:
+                Ok(self.shell.reply(200, "Log in", "<p>Log in first</p>")?)
+
+    pub def channel(self: &mut Site, topic: str) -> Result[Option[Live[Counter, i64, ViewError]], SiteError]:
+        Ok(self.pages.channel(&topic, Counter(0))?)
+
+    pub def duplicate(self) -> Result[Site, AllocError]:
+        Ok(Site(self.pages.copy()?, self.shell.copy()?, self.assets.copy()?, self.sessions.copy()?))
+
+def main() -> ():
+    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
+    mut templates = std.template.engine(&std.template.limits()).unwrap()
+    templates.add("counter", """<button data-live-click="add">{{ count }}</button>""").unwrap()
+    mut pages = std.actor.webapp.live.pages(keys.copy().unwrap()).unwrap()
+    pages.add(b"counter", templates.compile_html("counter").unwrap()).unwrap()
+    mut assets = std.actor.webapp.page.assets().unwrap()
+    mut shell = std.actor.webapp.page.shell("en").unwrap()
+    shell.add_client(&mut assets, "/socket").unwrap()
+    mut sessions = std.actor.webapp.session.sessions(keys.copy().unwrap(), "members").unwrap()
+    sessions.allow_plain_http()
+    mut settings = std.actor.webapp.config(keys, "socket").unwrap()
+    pages.prepare(&mut settings).unwrap()
+    settings.sessions = Some(sessions.copy().unwrap())
+    # SETTINGS
+
+    signals = std.signal.listen().unwrap()
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    stop = CancellationToken().unwrap()
+    with spawn(std.signal.cancel_on, signals, stop.share()).unwrap(), stop.cancel_on_exit():
+        std.actor.webapp.serve(listener, Nothing, Site(pages, shell, assets, sessions), settings, &stop, Nothing).unwrap()

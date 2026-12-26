@@ -111,6 +111,10 @@ copied the cookie can use it until it expires. If that matters, use a short
 `lifetime`, or store a random session identifier in the claims and check it against a
 list on the server.
 
+`end` does not close channel sockets that are open. Call `Reply.disconnect` with
+`session.identity()` in the same reply, as in
+[the chat lesson](../../tutorial/11-concurrency/chat-channels.md#know-who-is-speaking).
+
 ## Errors
 
 | `SessionError` | Cause |

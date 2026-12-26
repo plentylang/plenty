@@ -118,8 +118,9 @@ class Browser {
 
 class Page {
   constructor(browser, targetId, sessionId){
-    // `frames` are the texts received on WebSockets, once Network is enabled.
-    Object.assign(this, {browser, targetId, sessionId, errors: [], frames: []})
+    // `frames` are the texts received on WebSockets, `opened` and `closed` count
+    // WebSockets, all once Network is enabled.
+    Object.assign(this, {browser, targetId, sessionId, errors: [], frames: [], opened: 0, closed: 0})
   }
 
   send(method, params){ return this.browser.send(method, params, this.sessionId) }
@@ -133,6 +134,10 @@ class Page {
       this.errors.push(`${params.entry.text} ${params.entry.url || ""}`.trim())
     } else if(method === "Network.webSocketFrameReceived"){
       this.frames.push(params.response.payloadData)
+    } else if(method === "Network.webSocketCreated"){
+      this.opened++
+    } else if(method === "Network.webSocketClosed"){
+      this.closed++
     }
   }
 

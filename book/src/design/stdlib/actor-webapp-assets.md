@@ -55,6 +55,20 @@ waiting for a reply) or `live-error`. A connected page that has become too
 large to send has both `live-connected` and `live-error`, and keeps its last
 contents until the server's page fits again.
 
+When the server refuses an event, its element gets the bubbling DOM event
+`live-refused`, or the live element does if that one is gone. `detail` has the
+event's `name` and the [`reason`](actor-webapp-live.md#events). The page shows
+nothing by itself; a deferred script can:
+
+```js
+document.addEventListener("live-refused", ({ detail }) => {
+  document.getElementById("notice").textContent =
+    detail.reason === "rate" ? "Too fast. Try again." : "That did not work.";
+});
+```
+
+Put `notice` outside the live element, or updates may clear it.
+
 ## Updates
 
 - Focus, selection and scroll positions survive an update.
@@ -70,8 +84,14 @@ contents until the server's page fits again.
 - Redirects are followed only to paths on the same origin.
 
 A refused join is retried with increasing delays, except for some reasons:
-`expired` reloads the page, once, and `unauthorized`, `too_large` and
-`too_many` stop.
+
+| Refused as | The page |
+|---|---|
+| `expired` | Is loaded again, once |
+| `unauthorized` | Is loaded again if it had worked, as after a [logout](actor-webapp-session.md#logout); otherwise stops |
+| `too_large`, `too_many` | Stops |
+
+Once all live elements of a page have stopped, its socket is closed.
 
 ## Hooks
 

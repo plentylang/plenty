@@ -174,9 +174,34 @@ The cookie is for HTTPS only. To try the program over plain HTTP on your own
 machine, call `sessions.allow_plain_http()` before copying `sessions`.
 
 The browser sends the cookie with the handshake, so the page needs no code for
-it. The identity is read once, when the connection opens. Logging out stops new
-connections, but another tab's open connection keeps its identity until it
-closes.
+it. The identity is read once, when the connection opens, so clearing the cookie
+does not end connections that are already open. Logging out must do both:
+
+```plenty fragment
+# In Chat.answer, when the visitor posts to /logout:
+reply.add("Set-Cookie", &self.sessions.end()?)?
+if Some(session) = self.sessions.read(&request.head, &std.time.wall_now())?:
+    reply.disconnect(session.identity())?
+```
+
+`disconnect` closes every socket of that identity, in all tabs and browsers and
+on all of the server's threads. They receive nothing more from that moment, and
+close one second later. `phoenix.js` then connects again by itself. A browser
+without the cookie has no identity now, and `Room.join` refuses it. The page
+should then stop trying and show the login form, so change its `room.join()` to:
+
+```js
+room.join().receive("error", ({ reason }) => {
+  socket.disconnect();
+  if (reason === "unauthorized") location.replace("/");
+});
+```
+
+`disconnect` revokes nothing. Whoever still has a valid cookie or token for that
+identity, such as the same visitor in another browser, connects again. To keep
+somebody out, let `Room.join` refuse them. Reply quickly too: the browser drops
+its cookie only when the reply arrives, and a tab that reconnects before then is
+let in again.
 
 Remove `allow_missing` too. Browsers name the site a page came from in the
 `Origin` field, and this program's own client does not send one. Pages served

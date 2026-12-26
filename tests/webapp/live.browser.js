@@ -162,6 +162,39 @@ describe("live page client", {skip: skipReason()}, () => {
     assert.equal(await page.run(`${$("input")}.value`), "one two")
   })
 
+  test("a refused event keeps the form, and the page goes on", async () => {
+    expected = ["live event save failed"]
+    await open(node(["<form data-live-submit=save data-live-reset><input name=t></form><p>", "</p>"], "0"))
+    await page.run(`${$("input")}.focus()`)
+    await page.type("hi")
+    await page.run(`window.refused = []; document.addEventListener("live-refused",
+      ({target, detail}) => refused.push([target.tagName, detail])); 0`)
+    server.onEvent = () => ["error", {reason: "too many values"}]
+    await page.key("Enter", "Enter", "\r")
+    await until("the error", () => page.errors.some(e => e.includes("live event save failed")))
+    await page.until(`${ROOT}.className === 'live-connected' && ${$("input")}.value === 'hi'`)
+    server.onEvent = () => ["ok", {diff: {p: {0: "1"}}}]
+    await page.key("Enter", "Enter", "\r")
+    await page.until(`${$("p")}.textContent === '1' && ${$("input")}.value === ''`)
+    assert.deepEqual(await page.run("refused"), [["FORM", {name: "save", reason: "too many values"}]])
+    assert.deepEqual([server.joins.length, server.connections], [1, 1])
+  })
+
+  test("a refusal is announced on the page if its element is gone", async () => {
+    expected = ["live event go failed"]
+    await open(node(["", ""], html("<button data-live-click=go>x</button>")))
+    await page.run(`window.refused = []; document.addEventListener("live-refused",
+      ({target, detail}) => refused.push([target.dataset.live, detail])); 0`)
+    server.onEvent = () => {
+      server.push("diff", {diff: {p: {0: html("<p>gone</p>")}}})
+      return ["error", {reason: "rate"}]
+    }
+    await page.click("button")
+    await page.until("refused.length === 1")
+    assert.equal(await page.run(`${$("button")} === null`), true)
+    assert.deepEqual(await page.run("refused"), [["page1", {name: "go", reason: "rate"}]])
+  })
+
   test("the reply decides whether the form is reset", async () => {
     await open(node(["<form data-live-submit=save data-live-reset='", "'><input name=t></form>"], "true"))
     await page.run(`${$("input")}.focus()`)
@@ -400,8 +433,26 @@ describe("live page client", {skip: skipReason()}, () => {
       await sleep(PAST_FIRST_RETRY_MS)
       assert.equal(server.joins.length, 1)
       assert.equal(server.requests.filter(url => url === "/path").length, 1)
+      // Nor does it hold a connection, which the server would have to close.
+      await until("the socket to close", () => server.sockets.size === 0)
+      assert.equal(server.connections, 1)
     })
   }
+
+  test("a page whose visitor logged out is loaded again after a reconnect", async () => {
+    expected = ["WebSocket", "live page refused"]
+    await open(html("<p>x</p>"))
+    server.onJoin = () => ["error", {reason: "unauthorized"}]
+    server.requests = []
+    server.drop()
+    // The new page is refused too, and then stops.
+    await until("the page to be requested", () => server.requests.includes("/path?q=1"))
+    await until("its join", () => server.joins.length === 3)
+    await page.until(`${ROOT}?.className === 'live-error'`)
+    await sleep(PAST_FIRST_RETRY_MS)
+    assert.equal(server.joins.length, 3)
+    assert.equal(server.requests.filter(url => url === "/path?q=1").length, 1)
+  })
 
   test("a page too large to update is marked until it fits again", async () => {
     expected = ["live page too large"]

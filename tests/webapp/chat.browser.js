@@ -3,7 +3,7 @@
 "use strict"
 const assert = require("node:assert/strict")
 const {after, afterEach, before, beforeEach, describe, test} = require("node:test")
-const {Browser, skipReason} = require("./browser.js")
+const {Browser, skipReason, until} = require("./browser.js")
 const {Program} = require("./program.js")
 
 const SECRET = "the browser tests' own secret, 32 bytes or more"
@@ -185,26 +185,57 @@ describe(`the chat example on ${name}`, {skip: skipReason()}, () => {
     }
     // Closing one tab leaves the other in the room.
     await leave(second)
-    pages.splice(pages.indexOf(second), 1)
     await say(first, "three")
     await first.until("document.querySelectorAll('#messages li').length === 3")
   })
 
-  test("a socket opened before logging out cannot be opened again", async () => {
+  test("logging out in one tab logs out the other, and nobody else", async () => {
+    const watched = async browser => {
+      const page = await visit(browser, "/chat")
+      await page.send("Network.enable")
+      await page.open(`${server.origin}/chat`)
+      await page.until(connected)
+      await until("its socket", () => page.opened === 1)
+      return page
+    }
     const first = await login(browsers[0], "Ada")
-    const second = await visit(browsers[0], "/chat")
-    await second.until(connected)
-    await first.click("form[action='/logout'] button")
-    await first.until("location.pathname === '/' && document.readyState === 'complete'")
-    // The other tab's connection keeps the identity it was opened with.
-    await say(second, "still here")
-    await second.until("document.querySelectorAll('#messages li').length === 1")
-    expected = ["WebSocket"]
-    server.stop("SIGTERM")
-    await second.until("document.getElementById('status').textContent === 'Reconnecting'")
-    await server.exited
-    server = await program.start({PORT: String(server.port), SECRET})
-    await second.until("document.getElementById('status').textContent === 'Refused: unauthorized'", 30000)
+    await login(browsers[1], "Bob")
+    const second = await watched(browsers[0])
+    const bob = await watched(browsers[1])
+    await bob.until(here("Ada (2 tabs),Bob (2 tabs)"))
+
+    // phoenix.js does not connect again in a hidden tab.
+    await second.send("Page.bringToFront")
+    await first.run("document.querySelector(\"form[action='/logout']\").requestSubmit()")
+    for(const page of [first, second]){
+      await page.until("location.pathname === '/' && document.readyState === 'complete'")
+    }
+    await bob.until(here("Bob (2 tabs)"))
+    assert.equal(second.opened, 2, "one new connection, refused")
+
+    // The cookie is gone from the browser, so no script can join either.
+    assert.equal(await second.run(`new Promise(resolve => {
+      const socket = new Phoenix.Socket("/socket")
+      socket.connect()
+      const done = answer => { socket.disconnect(); resolve(answer) }
+      socket.channel("room:lobby").join()
+        .receive("ok", () => done("joined")).receive("error", ({reason}) => done(reason))
+    })`), "unauthorized")
+
+    await say(bob, "anyone?")
+    await bob.until("document.querySelectorAll('#messages li').length === 1")
+    assert.deepEqual([bob.opened, bob.closed], [1, 0], "the same connection throughout")
+
+    await second.click("input[name=name]")
+    await second.type("Ada")
+    await second.click("button")
+    await second.until(`${connected} && ${here("Ada,Bob (2 tabs)")}`)
+    await say(second, "back")
+    await bob.until("document.querySelectorAll('#messages li').length === 2")
+    assert.deepEqual(await bob.run(messages), ["Bob: anyone?", "Ada: back"])
+    await say(bob, "hello")
+    await second.until("document.querySelectorAll('#messages li').length === 2")
+    assert.deepEqual(await second.run(messages), ["Ada: back", "Bob: hello"])
   })
 
   test("the form stays in place when the notices above it fill", async () => {

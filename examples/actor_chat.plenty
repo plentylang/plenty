@@ -80,6 +80,10 @@ pub class Chat:
         if post and path == "/logout":
             mut reply = std.actor.webapp.reply.see_other("/")?
             reply.add("Set-Cookie", &self.sessions.end()?)?
+            # Closes the visitor's sockets in every tab. They connect again by
+            # themselves, and without the cookie they are refused.
+            if Some(session) = self.sessions.read(&request.head, &std.time.wall_now())?:
+                reply.disconnect(session.identity())?
             return Ok(reply)
         Ok(std.actor.webapp.reply.not_found()?)
 

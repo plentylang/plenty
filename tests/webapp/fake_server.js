@@ -40,6 +40,7 @@ class FakeServer {
     this.joins = [] // payloads
     this.events = []
     this.requests = []
+    this.connections = 0
     this.refuse = false // refuse new connections
     this.onJoin = () => ["ok", {rendered: this.tree}]
     this.onEvent = () => ["ok", {}] // null: no reply
@@ -74,6 +75,7 @@ class FakeServer {
     if(this.refuse || !request.url.startsWith("/live/websocket?")){ return socket.destroy() }
     socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    this.connections++
     this.sockets.add(socket)
     socket.on("close", () => this.sockets.delete(socket))
     socket.on("error", () => {})
