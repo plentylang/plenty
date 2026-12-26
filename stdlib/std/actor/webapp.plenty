@@ -722,10 +722,10 @@ pub class Config:
     pub def copy(self) -> Result[Config, AllocError]:
         sessions = match &self.sessions:
             case Some(rules):
-                Some(duplicated_session(rules.copy())?)
+                Some(rules.copy()?)
             case Nothing:
                 Nothing
-        Ok(Config(copy(self.server)?, duplicated_origin(self.origins.copy())?, sessions, self.max_body, self.shards, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, self.service_timers, duplicated_keys(self._keys.copy())?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
+        Ok(Config(copy(self.server)?, self.origins.copy()?, sessions, self.max_body, self.shards, self.max_topics, self.max_subscriptions, self.max_tasks, self.max_message, self.max_events, copy(self.interval)?, copy(self.idle)?, self.mailbox, self.service_timers, self._keys.copy()?, self._purpose.copy()?, self._path.copy()?, copies(&self._anonymous)?, copies(&self._services)?))
 
     def is_valid(self) -> bool:
         if self.shards.get() > std.actor.http.server.max_services or len(self._services) > std.actor.http.server.max_services - self.shards.get():
@@ -750,34 +750,6 @@ def copies(source: &list[Bytes]) -> Result[list[Bytes], AllocError]:
     for entry in source:
         made.append(entry.copy()?)?
     Ok(made)
-
-# Copying these fails only for want of memory.
-def duplicated_keys(result: Result[Keys, TokenError]) -> Result[Keys, AllocError]:
-    match result:
-        case Ok(value):
-            Ok(value)
-        case Err(TokenError.Allocation(cause)):
-            Err(cause)
-        case Err(_):
-            Err(AllocError.OutOfMemory)
-
-def duplicated_origin(result: Result[Origins, OriginError]) -> Result[Origins, AllocError]:
-    match result:
-        case Ok(value):
-            Ok(value)
-        case Err(OriginError.Allocation(cause)):
-            Err(cause)
-        case Err(_):
-            Err(AllocError.OutOfMemory)
-
-def duplicated_session(result: Result[Sessions, SessionError]) -> Result[Sessions, AllocError]:
-    match result:
-        case Ok(value):
-            Ok(value)
-        case Err(SessionError.Allocation(cause)):
-            Err(cause)
-        case Err(_):
-            Err(AllocError.OutOfMemory)
 
 # Who may connect.
 enum Admission:
@@ -954,8 +926,11 @@ pub class Connection[H, C, P, W]:
                 self._window = std.time.monotonic_now()
                 self.expect_join(context)
 
+    # Starts the time in which a topic must be joined. A refused join comes
+    # here too, and neither extends that time nor takes another timer.
     def expect_join(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        self._idle = Some(context.after(&self._config.idle, 0).map_error(ServerError.Timer)?)
+        if self._idle.is_none():
+            self._idle = Some(context.after(&self._config.idle, 0).map_error(ServerError.Timer)?)
         Ok(())
 
     def on_socket(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
@@ -988,6 +963,9 @@ pub class Connection[H, C, P, W]:
                     drop(known(self._client.timer(timer, context))?)
             case _:
                 pass
+        # Channels that ended left subscriptions, and perhaps publications.
+        if len(self._socket._desk.ended) > 0 or len(self._socket._desk.tasks) > 0:
+            self.settle(context)?
         self.wait(woken, response, context)
 
     def is_due(self, expected: &Option[Timer], timer: Timer) -> bool:
@@ -1001,7 +979,9 @@ pub class Connection[H, C, P, W]:
     def closed(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         self._phase = Phase.Ended
         for index in range(len(self._channels)):
-            self.begin(index, 0, Nothing)
+            # Its pushes go nowhere, but must not fail: a channel may well push
+            # before it broadcasts.
+            self.begin(index, self._socket._most, Nothing)
             drop(self._channels[index].receive(Event[P].Closing, &mut self._socket))
             self._socket._frames.clear()
         drop(settle(&mut self._socket._desk, &mut self._client, &self._services, context)?)
@@ -1081,9 +1061,13 @@ pub class Connection[H, C, P, W]:
         self.reply(Some(joined), ref, &topic, "ok", b"{}", response)?
         self.ending(&seat, std.actor.webapp.wire.event_close, b"{}", response)
 
-    # Lets a channel finish. Its error has no one left to hear it.
+    # Lets a channel finish. Its error has no one left to hear it. There is no
+    # later event to push in, so what does not fit now waits with the replies.
     def part(self: &mut Connection[H, C, P, W], index: i64, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
-        self.begin(index, self.room(response), Nothing)
+        # `emit` keeps the difference positive.
+        spare = unchecked:
+            self._socket._most - self._pending_size
+        self.begin(index, spare, Nothing)
         drop(self._channels[index].receive(Event[P].Closing, &mut self._socket))
         self.flush(response)
 
@@ -1106,6 +1090,9 @@ pub class Connection[H, C, P, W]:
             self.part(index, response, context)?
             seat = self.vacate(index, context)?
             self.ending(&seat, std.actor.webapp.wire.event_close, b"{}", response)?
+            # Before the new channel subscribes, which should not hear the
+            # last of the old one.
+            self.settle(context)?
         if len(self._channels) >= self._config.max_topics:
             return self.reply(Some(joined), ref, &topic, "error", b"{\"reason\":\"too many channels joined\"}", response)
         if self._socket._identity.is_none() and not self.is_open_to_all(&topic):
@@ -1154,7 +1141,10 @@ pub class Connection[H, C, P, W]:
         # published after the reply.
         self.settle(context)?
         self.emit(frame, response)?
-        self.flush(response)
+        self.flush(response)?
+        if self._socket._desk.refused:
+            self._socket._seats[index].waiting = True
+        Ok(())
 
     # Whether a join is accepted, and the response as JSON. One that cannot
     # be sent refuses it.
@@ -1535,14 +1525,42 @@ pub class Paged[A, C, PE, CE, P]:
         paged[A, C, PE, CE, P](self._pages.site.duplicate()?, &self._origins, self._max_body)
 
 def paged[A, C, PE, CE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]) -> Result[Paged[A, C, PE, CE, P], AllocError]:
-    pages = match std.actor.webapp.site.site_handler[A, PE, Traffic[P]](app, duplicated_origin(allowed.copy())?, max_body):
+    pages = match std.actor.webapp.site.site_handler[A, PE, Traffic[P]](app, allowed.copy()?, max_body):
         case Ok(made):
             made
         case Err(ServerError.Allocation(cause)):
             return Err(cause)
         case Err(_):
             return Err(AllocError.OutOfMemory)
-    Ok(Paged[A, C, PE, CE, P](pages, duplicated_origin(allowed.copy())?, max_body))
+    Ok(Paged[A, C, PE, CE, P](pages, allowed.copy()?, max_body))
+
+# The Host of an application with services.
+pub class Crewed[A, C, S, PE, CE, SE, P]:
+    _pages: SiteHandler[A, PE, Traffic[P]]
+    _origins: Origins
+    _max_body: NonNegative[i64]
+
+    pub def receive(self: &mut Crewed[A, C, S, PE, CE, SE, P], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), PE | ServerError]:
+        self._pages.receive(event, response, context)
+
+    pub def channel(self: &mut Crewed[A, C, S, PE, CE, SE, P], topic: str) -> Result[Option[C], CE]:
+        self._pages.site.channel(topic)
+
+    pub def service(self, name: str) -> Result[S, SE]:
+        self._pages.site.service(name)
+
+    pub def duplicate(self) -> Result[Crewed[A, C, S, PE, CE, SE, P], AllocError]:
+        crewed[A, C, S, PE, CE, SE, P](self._pages.site.duplicate()?, &self._origins, self._max_body)
+
+def crewed[A, C, S, PE, CE, SE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]) -> Result[Crewed[A, C, S, PE, CE, SE, P], AllocError]:
+    pages = match std.actor.webapp.site.site_handler[A, PE, Traffic[P]](app, allowed.copy()?, max_body):
+        case Ok(made):
+            made
+        case Err(ServerError.Allocation(cause)):
+            return Err(cause)
+        case Err(_):
+            return Err(AllocError.OutOfMemory)
+    Ok(Crewed[A, C, S, PE, CE, SE, P](pages, allowed.copy()?, max_body))
 
 # How the server runs the shards and services of `settings`.
 def crew(settings: &Config) -> Result[std.actor.http.server.ServiceConfig, ServerError]:
@@ -1582,4 +1600,24 @@ pub def serve_parallel[A: Application[C, PE, CE], C: Channel[P, JE], P, PE, CE, 
     if len(settings._services) > 0:
         return Err(ServerError.InvalidConfig)
     host = kept(paged[A, C, PE, CE, P](app, &settings.origins, settings.max_body))?
+    run_host_parallel(listener, tls, host, settings, stop, workers, pool, carry[P])
+
+# Serves an application whose own services run beside its connections: one
+# for each name given to Config.add_service.
+pub def serve_with_services[A: Staffed[C, S, PE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, PE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
+    host = kept(crewed[A, C, S, PE, CE, SE, P](app, &settings.origins, settings.max_body))?
+    run_host(listener, tls, host, settings, stop, pool, carry[P])
+
+# `serve_with_services` on this many threads.
+pub def serve_with_services_parallel[A: Staffed[C, S, PE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, PE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], app: A, settings: Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool]) -> Result[ParallelReport, ServerError]:
+    host = kept(crewed[A, C, S, PE, CE, SE, P](app, &settings.origins, settings.max_body))?
+    run_host_parallel(listener, tls, host, settings, stop, workers, pool, carry[P])
+
+# Serves any Host, which handles the server's own events, for uploads and
+# streamed answers.
+pub def serve_host[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, settings: Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
+    run_host(listener, tls, host, settings, stop, pool, carry[P])
+
+# `serve_host` on this many threads.
+pub def serve_host_parallel[H: Host[P, C, S, HE, CE, SE], C: Channel[P, JE], S: Service[P, WE], P, HE, CE, SE, JE, WE](listener: TcpListener, tls: Option[ServerConfig], host: H, settings: Config, stop: &CancellationToken, workers: i64, pool: Option[&Pool]) -> Result[ParallelReport, ServerError]:
     run_host_parallel(listener, tls, host, settings, stop, workers, pool, carry[P])
