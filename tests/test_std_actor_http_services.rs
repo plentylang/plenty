@@ -97,6 +97,28 @@ fn a_failed_or_trapped_service_restarts_at_the_same_address() {
 }
 
 #[test]
+fn a_service_learns_that_an_earlier_run_had_started() {
+    each_server(&[], |server, _| {
+        for service in ["0", "1", "2"] {
+            assert_eq!(text(&server, &format!("/restarted/{service}")), "0");
+        }
+        for failure in ["/fail/1", "/trap/1"] {
+            text(&server, "/add/1");
+            text(&server, "/add/1");
+            text(&server, failure);
+            await_restart(&server, "/add/1");
+            assert_eq!(text(&server, "/restarted/1"), "1", "{failure}");
+            // A restart says nothing about the other services, nor to a
+            // connection.
+            assert_eq!(text(&server, "/restarted/0"), "0");
+            assert_eq!(text(&server, "/restarted/2"), "0");
+            assert_eq!(text(&server, "/restarted"), "False");
+        }
+        server.finish();
+    });
+}
+
+#[test]
 fn exceeding_the_restart_limit_ends_serving() {
     each_server(&[("restarts", "1")], |server, _| {
         assert_eq!(text(&server, "/add/1"), "1");
@@ -122,6 +144,8 @@ fn a_service_that_cannot_start_admits_no_connection() {
                 .filter(|line| *line == "started 2 of 3")
                 .count();
             assert_eq!(starts, 3, "{summary}");
+            // None of them had finished starting.
+            assert!(!has(&summary, "restarted 2"), "{summary}");
         }
     });
 }

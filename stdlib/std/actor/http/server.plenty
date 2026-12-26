@@ -2151,6 +2151,10 @@ pub class Services:
     pub pool: Option[PoolKey]
     # A pool of the framework that wraps the application; Nothing otherwise.
     pub own_pool: Option[PoolKey]
+    # For a service: whether an earlier run of it had finished starting and then
+    # failed, so that connections may have used that run. An earlier run that
+    # failed while it started does not count. Always False for a connection.
+    pub restarted: bool
 
 pub enum ServiceEvent[M]:
     Message(M)
@@ -2377,7 +2381,11 @@ pub class ServiceNode[A, H, FE, S]:
                 # Tags of services are 1..count.
                 index = unchecked:
                     tag - 1
-                origin = storage(supervisor.acceptor.factory.duplicate())?
+                mut origin = storage(supervisor.acceptor.factory.duplicate())?
+                # Bits are only ever set, and no connection is admitted before
+                # all of them are. Only this duplicate has the answer.
+                origin.services.restarted = unchecked:
+                    supervisor.ready & (1u64 << u64(index)) != 0u64
                 Ok(Some(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Service(ServiceActor[A, H, FE, S](Some(origin), index, supervisor.acceptor.address.unwrap(), Nothing, Nothing)))))
             case _:
                 Ok(Nothing)
@@ -2394,7 +2402,7 @@ def service_sizes(settings: &ServiceConfig, config: &Config) -> Result[(i64, i64
     Ok(sizes)
 
 def supervisor_node[A, H, FE, S](listener: TcpListener, running: A, tls: Option[ServerConfig], settings: &ServiceConfig, config: &Config, counters: AdmissionCounters, failed: StageCounter, pool: Option[PoolKey], own_pool: Option[PoolKey]) -> Result[ServiceNode[A, H, FE, S], AllocError]:
-    connections = ServicesFactory[A, H, FE](running, Services([]?, pool, own_pool))
+    connections = ServicesFactory[A, H, FE](running, Services([]?, pool, own_pool, False))
     acceptor = Acceptor(factory=connections, socket=listener, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, supervised=True, mailbox=settings.connection_mailbox.get())
     Ok(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Supervising(Supervisor[A, H, FE](acceptor, copy(settings)?, 0u64, 0, False, failed))))
 

@@ -21,6 +21,7 @@ pub enum Ask:
     Flood(Address, i64)
     Late(Address)
     Watch(Address)
+    Restarted(Address)
     Spin(Address)
 
 pub class Counter:
@@ -28,9 +29,12 @@ pub class Counter:
     pub total: i64
     pub peers: i64
     pub waiting: Option[Address]
+    pub restarted: bool
 
     pub def started(self: &mut Counter, context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
         note(&f"started {self.index} of {self.peers}"?)
+        if self.restarted:
+            note(&f"restarted {self.index}"?)
         if refuse and self.index == services - 1:
             return Err(HttpError.Broken)
         if pause_ms > 0u32:
@@ -44,6 +48,8 @@ pub class Counter:
             case ServiceEvent.Message(Ask.Add(sender)):
                 self.total += 1
                 drop(context.send(sender, Notice[Ask].Message(Ask.Total(self.total))))
+            case ServiceEvent.Message(Ask.Restarted(sender)):
+                drop(context.send(sender, Notice[Ask].Message(Ask.Total(1 if self.restarted else 0))))
             case ServiceEvent.Message(Ask.Fail):
                 return Err(HttpError.Broken)
             case ServiceEvent.Message(Ask.Trap):
@@ -92,6 +98,7 @@ pub class Counter:
 pub class App:
     pub targets: list[Address]
     pub has_pool: bool
+    pub restarted: bool
     pub accepted: i64
     pub held: bool
 
@@ -105,6 +112,12 @@ pub class App:
                 match parts[1]:
                     case "add":
                         context.send(service, Notice[Ask].Message(Ask.Add(me))).unwrap()
+                    case "restarted":
+                        # Of a service, or without a number of this connection.
+                        if len(parts) > 2:
+                            context.send(service, Notice[Ask].Message(Ask.Restarted(me))).unwrap()
+                        else:
+                            response.send_text(200, &f"{self.restarted}"?)?
                     case "late":
                         context.send(service, Notice[Ask].Message(Ask.Late(me))).unwrap()
                     case "fail":
@@ -153,7 +166,7 @@ pub class App:
         Ok(())
 
 def counter(index: i64, known: &Services) -> Result[Counter, AppError]:
-    Ok(Counter(index, 0, len(known.addresses), Nothing))
+    Ok(Counter(index, 0, len(known.addresses), Nothing, known.restarted))
 
 def connect(known: &Services) -> Result[App, AppError]:
-    Ok(App(copy(&known.addresses)?, known.pool.is_some(), 0, False))
+    Ok(App(copy(&known.addresses)?, known.pool.is_some(), known.restarted, 0, False))

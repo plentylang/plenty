@@ -5,7 +5,7 @@ pub class Settled:
     pub def service(self, index: i64, known: &Services) -> Result[Counter, AppError]:
         if refuse:
             return Err(HttpError.Broken)
-        Ok(Counter(index, self.greeting.len(), len(known.addresses), Nothing))
+        Ok(Counter(index, self.greeting.len(), len(known.addresses), Nothing, known.restarted))
 
     pub def connection(self, known: &Services) -> Result[Greeter, AppError]:
         Ok(Greeter(connect(known)?, self.greeting.copy()?))
