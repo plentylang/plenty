@@ -127,6 +127,20 @@ class ThirdPartyNotices(unittest.TestCase):
         self.assertIn("UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0)", (vendor / "tables.rs").read_text())
         self.assertNotIn("unicode-normalization", self.notices.render([self.package], "dataframe"))
 
+    def test_compiler_notices_include_the_phoenix_client(self):
+        output = self.notices.render([self.package])
+        assets = REPO / "stdlib/std/actor/webapp/assets"
+        self.assertIn("## Phoenix 1.9.0-dev JavaScript client", output)
+        self.assertIn((assets / "phoenix-LICENSE.md").read_text().rstrip(), output)
+        # The notice and module name one upstream commit: a changed file needs
+        # a new commit in both, and a new digest here.
+        digest = hashlib.sha256((assets / "phoenix.min.js").read_bytes()).hexdigest()
+        self.assertEqual(digest, "1e456513a839e9dff2f75209a7aa343bc501b0ede5010ee51882fcffff62cf4f")
+        commit = "5d4037f2bcefd3ccb5afaefbd61382fca1c290b2"
+        self.assertIn(commit, output)
+        self.assertIn(commit, assets.with_suffix(".plenty").read_text())
+        self.assertNotIn("Phoenix", self.notices.render([self.package], "dataframe"))
+
     def test_every_repository_vendor_directory_has_a_notice(self):
         # Cargo.lock stands in for `cargo metadata`, which this test avoids so
         # it runs without a Rust toolchain; the release build checks the

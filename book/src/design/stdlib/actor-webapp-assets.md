@@ -1,0 +1,98 @@
+# `std.actor.webapp.assets`
+
+The browser files for live pages, embedded in the compiler. A program contains
+only the files it names.
+
+| Constant | Type | Contents |
+|---|---|---|
+| `PHOENIX_JS` | `bytes` | Phoenix's channel client; defines the global `Phoenix` |
+| `PHOENIX_LICENSE` | `bytes` | The MIT notice to include wherever `PHOENIX_JS` is redistributed |
+| `LIVE_JS` | `bytes` | The live page client; defines the global `PlentyLive` |
+
+Load the scripts in this order, with `defer`. `data-socket` is the path of the
+socket, `/live` by default; the client connects to `/live/websocket`.
+
+```html
+<script defer src="/phoenix.js"></script>
+<script defer src="/live.js" data-socket="/live"></script>
+```
+
+## Page attributes
+
+Each live page is an element with `data-live="<id>"` and
+`data-session="<token>"`. These attributes work inside it:
+
+| Attribute | Effect |
+|---|---|
+| `data-live-click="event"` | Send `event` on a click |
+| `data-live-change="event"` | Send `event` when a form or a single control is edited |
+| `data-live-submit="event"` | Send `event` instead of submitting the form |
+| `data-live-key="event"` | Send `event` on a key press |
+| `data-value-<name>="text"` | Add `<name>` to the value of a click or key event |
+| `data-live-keys="Enter Escape"` | Limit `data-live-key` to these [key names](https://developer.mozilla.org/en-US/docs/Web/API/UI_Events/Keyboard_event_key_values); `Space` is the space key |
+| `data-live-debounce="ms"` | Quiet time before a text edit is sent; 250 by default |
+| `data-live-reset` | Clear the form after a successful submit, unless it was edited since |
+| `data-live-ignore` | Leave the element and its contents alone after the first render |
+| `data-live-hook="Name"` | Call the hook `Name` for this element |
+| `id`, `data-key` | Identify an element among its siblings, so a reordered list keeps its elements |
+
+Event values are objects of text:
+
+| Event | Value |
+|---|---|
+| Click | The `data-value-*` attributes |
+| Key | The same, and `key` |
+| Change or submit of a form | Fields by name. A repeated name gives a list; files are omitted; a submit includes the button used |
+| Change of a single control | Its `name`, or `value` if unnamed. An unchecked checkbox gives `""` |
+
+The live element has the class `live-connected`, `live-loading` (joining, or
+waiting for a reply) or `live-error`.
+
+## Updates
+
+- Focus, selection and scroll positions survive an update.
+- A control's value changes only when the server's value for it changes, and
+  never while it has the focus. A focused checkbox or radio button does follow
+  the server.
+- Events are dropped while the page is disconnected.
+- After a reconnect the server starts a new page. Text the user has typed is
+  kept, and edited `data-live-change` forms are sent again.
+- An update that does not fit the page changes nothing; the client joins again
+  for a complete page. It does the same if an event has no reply in 10 seconds.
+- Redirects are followed only to paths on the same origin.
+
+A refused join is retried with increasing delays, except for two reasons.
+`expired` reloads the page, once. `unauthorized` stops.
+
+## Hooks
+
+A hook connects other scripts to an element. All three functions are optional.
+Define hooks in a deferred script after `live.js`:
+
+```js
+PlentyLive.hooks.Chart = {
+  mounted(element) {},
+  updated(element) {},
+  destroyed(element) {}
+}
+```
+
+## Security
+
+The client inserts the server's markup without sanitizing it. Escaping is the
+job of the server's templates, so connect only to the origin that served the
+page. Neither script uses `eval` or inline scripts or styles. This policy is
+enough for them:
+
+```text
+default-src 'none'; script-src 'self'; connect-src 'self'
+```
+
+With `require-trusted-types-for 'script'`, also allow the policy
+`plenty-live`.
+
+## Acknowledgements
+
+- [Phoenix](https://github.com/phoenixframework/phoenix) (MIT): `PHOENIX_JS` is
+  its unmodified JavaScript client, version 1.9.0-dev. `LIVE_JS` follows the
+  model of Phoenix LiveView.
