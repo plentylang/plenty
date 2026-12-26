@@ -121,8 +121,8 @@ pub class Session:
     pub def claims(self) -> Result[Json, SessionError]:
         parsed(std.json.parse(&self._payload[self.claims_at():], &claims_limits()))
 
-    pub def copy(self) -> Result[Session, SessionError]:
-        Ok(Session(allocated(self._payload.copy())?))
+    pub def copy(self) -> Result[Session, AllocError]:
+        Ok(Session(self._payload.copy()?))
 
     def claims_at(self) -> i64:
         1 + i64(self._payload.get(0))
@@ -142,8 +142,8 @@ pub class Sessions:
         self._secure = False
 
     # Independent settings with the same keys, such as for another actor.
-    pub def copy(self) -> Result[Sessions, SessionError]:
-        Ok(Sessions(allocated(copy(self.lifetime))?, signed(self._keys.copy())?, allocated(self._name.copy())?, self._secure))
+    pub def copy(self) -> Result[Sessions, AllocError]:
+        Ok(Sessions(copy(self.lifetime)?, self._keys.copy()?, self._name.copy()?, self._secure))
 
     # The request's session. Nothing when there is none, it is altered or
     # expired, or the request has several cookies of this name: one of them

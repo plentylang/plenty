@@ -62,10 +62,10 @@ __Host-chat=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax
 | `Sessions.start(identity: &[u8], now: &Timestamp, claims: Option[&Json] = Nothing)` | `Result[str, SessionError]` | The `Set-Cookie` value that starts or replaces a session |
 | `Sessions.read(head: &RequestHead, now: &Timestamp)` | `Result[Option[Session], SessionError]` | The request's session |
 | `Sessions.end()` | `Result[str, SessionError]` | The `Set-Cookie` value that removes the cookie |
-| `Sessions.copy()` | `Result[Sessions, SessionError]` | Independent settings with the same keys, for another actor |
+| `Sessions.copy()` | `Result[Sessions, AllocError]` | Independent settings with the same keys, for another actor |
 | `Session.identity()` | `&[u8]` | The bytes given to `start`; never empty |
 | `Session.claims()` | `Result[Json, SessionError]` | The claims given to `start`, parsed on each call; `Json.Null` without claims |
-| `Session.copy()` | `Result[Session, SessionError]` | An independent copy |
+| `Session.copy()` | `Result[Session, AllocError]` | An independent copy |
 
 The identity says who the visitor is, such as a user id. Two identities are the
 same when their bytes are equal. For a visitor without an account, use a random

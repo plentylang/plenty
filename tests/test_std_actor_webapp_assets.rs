@@ -1,4 +1,6 @@
 //! The browser files of `std.actor.webapp.assets`, which the compiler embeds.
+mod support;
+
 use std::process::Command;
 
 const PHOENIX_JS: &[u8] = include_bytes!("../stdlib/std/actor/webapp/assets/phoenix.min.js");
@@ -51,4 +53,61 @@ def main() -> Result[(), IoError]:
     assert_eq!(output, format!("{}\n", LIVE_JS.len()).as_bytes());
     assert!(!contains(&program, &PHOENIX_JS[..200]));
     assert!(!contains(&program, &PHOENIX_LICENSE[..200]));
+}
+
+#[test]
+fn a_page_without_the_client_does_not_carry_it() {
+    let (program, _) = build(
+        "\
+import std.actor.webapp.page
+def main() -> Result[(), std.actor.webapp.page.PageError]:
+    shell = std.actor.webapp.page.shell(\"en\")?
+    drop(shell.render(\"t\", \"b\")?)
+    Ok(())
+",
+    );
+    assert!(!contains(&program, &PHOENIX_JS[..200]));
+    assert!(!contains(&program, &LIVE_JS[..200]));
+}
+
+#[test]
+fn a_shell_serves_and_loads_the_client() {
+    let output = support::run_file_stdout(
+        r#"
+import std.actor.webapp.page
+import std.bytes
+import std.http
+from std.actor.webapp.page import PageError
+from std.http import Header, RequestHead
+
+def main() -> Result[(), AllocError | IoError | PageError | std.bytes.BytesError]:
+    mut shell = std.actor.webapp.page.shell("en")?
+    mut assets = std.actor.webapp.page.assets()?
+    # A refused socket adds nothing, so the call can be repeated.
+    print(str.repr(shell.add_client(&mut assets, "https://x.test/socket"))?)?
+    shell.add_client(&mut assets, "/socket")?
+    shell.add_script("/chat.js")?
+    print(shell.render("t", "b")?.to_text()?)?
+    for path in ["/phoenix.js", "/live.js", "/chat.js"]?:
+        head = RequestHead("GET", path, 1, [Header("Host", "x")]?)
+        print(path, assets.answer(&head, &std.http.request_target(&head).unwrap())?.is_some())?
+    print(str.repr(shell.add_client(&mut assets, "/socket"))?)?
+    Ok(())
+"#,
+    );
+    let scripts: Vec<_> = output.lines().filter(|l| l.contains("<script")).collect();
+    assert_eq!(
+        scripts,
+        [
+            r#"<script defer src="/phoenix.js"></script>"#,
+            r#"<script defer src="/live.js" data-socket="/socket"></script>"#,
+            r#"<script defer src="/chat.js"></script>"#,
+        ]
+    );
+    assert!(output.contains("InvalidUrl"), "{output}");
+    assert!(
+        output.contains("/phoenix.js True\n/live.js True\n/chat.js False"),
+        "{output}"
+    );
+    assert!(output.contains("DuplicateAsset"), "{output}");
 }

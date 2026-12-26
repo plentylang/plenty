@@ -1,0 +1,49 @@
+// The chat page: phoenix.js for the connection, plain DOM for the rest. The
+// browser sends the session cookie with the connection. Text from others is
+// only ever set as textContent.
+(() => {
+  const chat = document.getElementById("chat");
+  if (!chat) return;
+  const byId = (id) => document.getElementById(id);
+  const status = byId("status");
+  const field = byId("send").elements.text;
+
+  const socket = new Phoenix.Socket("/socket");
+  socket.onError(() => { status.textContent = "Reconnecting"; });
+  socket.connect();
+  const room = socket.channel("room:lobby");
+
+  let typing;
+  room.on("said", ({ from, text }) => {
+    byId("typing").textContent = "";
+    byId("messages").append(item(`${from}: ${text}`));
+  });
+  room.on("typing", ({ from }) => {
+    byId("typing").textContent = `${from} is typing`;
+    clearTimeout(typing);
+    typing = setTimeout(() => { byId("typing").textContent = ""; }, 3000);
+  });
+  room.onError(() => { status.textContent = "Reconnecting"; });
+  room.join()
+    .receive("ok", ({ name }) => { byId("name").textContent = name; status.textContent = "Connected"; })
+    .receive("error", ({ reason }) => { room.leave(); status.textContent = `Refused: ${reason}`; });
+
+  let told = 0;
+  field.addEventListener("input", () => {
+    if (Date.now() - told > 2000) { told = Date.now(); room.push("typing", {}); }
+  });
+  byId("send").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = field.value;
+    room.push("say", { text })
+      .receive("ok", () => { if (field.value === text) field.value = ""; status.textContent = "Connected"; })
+      .receive("error", ({ reason }) => { status.textContent = reason; })
+      .receive("timeout", () => { status.textContent = "Not sent"; });
+  });
+
+  function item(text) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    return li;
+  }
+})();

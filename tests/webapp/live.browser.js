@@ -162,6 +162,35 @@ describe("live page client", {skip: skipReason()}, () => {
     assert.equal(await page.run(`${$("input")}.value`), "one two")
   })
 
+  test("an event the server refuses leaves the page running and the form filled", async () => {
+    expected = ["failed"]
+    await open(node(["<form data-live-submit=save data-live-reset><input name=t></form><p>", "</p>"], "0"))
+    await page.run(`${$("input")}.focus()`)
+    await page.type("hi")
+    for(const [index, reason] of ["invalid", "unknown", "rate"].entries()){
+      server.onEvent = () => ["error", {reason}]
+      await page.key("Enter", "Enter", "\r")
+      await event(index)
+      await page.until(`${ROOT}.className === 'live-connected'`)
+      assert.equal(await page.run(`${$("input")}.value`), "hi")
+    }
+    server.onEvent = () => ["ok", {diff: {p: {0: "1"}}}]
+    await page.key("Enter", "Enter", "\r")
+    await page.until(`${$("p")}.textContent === '1' && ${$("input")}.value === ''`)
+    assert.equal(server.joins.length, 1)
+  })
+
+  test("a difference between an event and its reply is applied first", async () => {
+    await open(node(["<button data-live-click=add>+</button><p>", "</p><b>", "</b>"], "0", "0"))
+    server.onEvent = () => {
+      server.push("diff", {diff: {p: {0: {s: ["", ""], d: ["1"]}, 1: "1"}}})
+      return ["ok", {diff: {p: {0: {p: {0: "2"}}}}}] // only fits after the first
+    }
+    await page.click("button")
+    await page.until(`${$("p")}.textContent === '2' && ${$("b")}.textContent === '1'`)
+    assert.equal(server.joins.length, 1)
+  })
+
   test("a waiting change is sent before a click", async () => {
     await open(html("<form data-live-change=c><input name=x data-live-debounce=60000></form><button data-live-click=k>k</button>"))
     await page.run(`${$("input")}.focus()`)

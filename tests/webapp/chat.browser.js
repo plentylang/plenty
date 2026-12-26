@@ -1,0 +1,132 @@
+// examples/actor_chat.plenty with real browser pages. Opt-in:
+// PLENTY_BROWSER_TESTS=1 node --test tests/webapp/chat.browser.js
+"use strict"
+const assert = require("node:assert/strict")
+const {after, afterEach, before, beforeEach, describe, test} = require("node:test")
+const {Browser, skipReason} = require("./browser.js")
+const {Program} = require("./program.js")
+
+const SECRET = "the browser tests' own secret, 32 bytes or more"
+const connected = "document.getElementById('status')?.textContent === 'Connected'"
+const messages = "[...document.querySelectorAll('#messages li')].map(e => e.textContent)"
+
+describe("the chat example", {skip: skipReason()}, () => {
+  let program, server, browsers, pages, expected
+
+  before(async () => {
+    program = new Program("examples/actor_chat.plenty")
+    server = await program.start({PORT: "0", SECRET})
+    // Cookies are per browser, so each visitor needs one.
+    browsers = [await Browser.launch(), await Browser.launch()]
+  })
+  after(async () => {
+    for(const browser of browsers || []){ await browser.close() }
+    await server?.stop("SIGTERM")
+    program?.remove()
+  })
+  beforeEach(() => { pages = []; expected = [] })
+  afterEach(async () => {
+    const surprises = pages.flatMap(page => page.errors)
+      .filter(e => !e.includes("favicon") && !expected.some(x => e.includes(x)))
+    for(const page of pages){
+      await page.send("Network.clearBrowserCookies")
+      await page.close()
+    }
+    assert.deepEqual(surprises, [])
+  })
+
+  async function visit(browser, path = "/"){
+    const page = await browser.page()
+    pages.push(page)
+    await page.open(server.origin + path)
+    await page.until("document.readyState === 'complete' && location.protocol === 'http:'")
+    return page
+  }
+
+  async function login(browser, name){
+    const page = await visit(browser)
+    await page.click("input[name=name]")
+    await page.type(name)
+    await page.click("button")
+    await page.until(connected)
+    return page
+  }
+
+  async function say(page, text){
+    await page.click("#send input")
+    await page.type(text)
+    await page.click("#send button")
+  }
+
+  test("the page without a session goes to the login form", async () => {
+    const page = await visit(browsers[0], "/chat")
+    assert.equal(await page.run("location.pathname"), "/")
+    assert.equal(await page.run("document.querySelectorAll('input[name=name]').length"), 1)
+  })
+
+  test("the form logs in and its cookie identifies the socket", async () => {
+    const page = await login(browsers[0], "Zo\u00eb <b>")
+    assert.equal(await page.run("location.pathname"), "/chat")
+    assert.equal(await page.run("document.getElementById('name').textContent"), "Zo\u00eb <b>")
+    assert.equal(await page.run("document.cookie"), "", "scripts cannot read the session")
+  })
+
+  test("the policy blocks inline scripts and lets the page's own files load", async () => {
+    const page = await login(browsers[0], "Ada")
+    expected = ["Content Security Policy"]
+    await page.run(`(() => {
+      const script = document.createElement("script")
+      script.textContent = "window.injected = true"
+      document.body.append(script)
+    })()`)
+    assert.equal(await page.run("window.injected === undefined"), true)
+    assert.equal(await page.run("[...document.styleSheets].some(s => s.href.endsWith('/chat.css') && s.cssRules.length > 0)"), true)
+    assert.equal(page.errors.some(e => e.includes("Content Security Policy")), true)
+  })
+
+  test("messages and typing reach the other visitor as text", async () => {
+    const ada = await login(browsers[0], "Ada")
+    const bob = await login(browsers[1], "Bob")
+    await say(ada, "<img src=x onerror=alert(1)>")
+    for(const page of [ada, bob]){
+      await page.until("document.querySelectorAll('#messages li').length === 1")
+      assert.deepEqual(await page.run(messages), ["Ada: <img src=x onerror=alert(1)>"])
+    }
+    await ada.until("document.querySelector('#send input').value === ''")
+    await bob.click("#send input")
+    await bob.type("h")
+    await ada.until("document.getElementById('typing').textContent === 'Bob is typing'")
+    assert.equal(await bob.run("document.getElementById('typing').textContent"), "")
+  })
+
+  test("a refused message stays in the field with the reason", async () => {
+    const page = await login(browsers[0], "Ada")
+    await say(page, "x".repeat(501))
+    await page.until("document.getElementById('status').textContent === 'a message has 1 to 500 bytes'")
+    assert.equal(await page.run("document.querySelector('#send input').value.length"), 501)
+    assert.deepEqual(await page.run(messages), [])
+  })
+
+  test("logging out ends the session", async () => {
+    const page = await login(browsers[0], "Ada")
+    await page.click("form[action='/logout'] button")
+    await page.until("location.pathname === '/' && document.readyState === 'complete'")
+    await page.open(`${server.origin}/chat`)
+    await page.until("document.querySelector('input[name=name]') !== null")
+    assert.equal(await page.run("location.pathname"), "/")
+  })
+
+  test("open pages rejoin after the server restarts", async () => {
+    const ada = await login(browsers[0], "Ada")
+    const bob = await login(browsers[1], "Bob")
+    expected = ["WebSocket"]
+    const port = String(server.port)
+    assert.equal(await server.stop("SIGTERM"), 0)
+    for(const page of [ada, bob]){ await page.until("document.getElementById('status').textContent === 'Reconnecting'") }
+    server = await program.start({PORT: port, SECRET})
+    for(const page of [ada, bob]){ await page.until(connected, 30000) }
+    await say(bob, "back")
+    await ada.until("document.querySelectorAll('#messages li').length === 1")
+    assert.deepEqual(await ada.run(messages), ["Bob: back"])
+  })
+})

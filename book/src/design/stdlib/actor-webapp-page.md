@@ -8,11 +8,10 @@ const STYLE: bytes = include_bytes("app.css")
 
 mut shell = std.actor.webapp.page.shell("en")?
 shell.add_style("/app.css")?
-shell.add_script("/phoenix.js")?
-shell.add_live_script("/live.js", "/socket")?
 
 mut assets = std.actor.webapp.page.assets()?
 assets.add("/app.css", STYLE)?
+shell.add_client(&mut assets, "/socket")?
 
 root = std.actor.webapp.page.live_root("counter", &session, &html)?
 shell.reply(200, "Counter", &root)
@@ -25,6 +24,7 @@ shell.reply(200, "Counter", &root)
 | `shell(language)` | A `Shell`: what the pages of an application share. `language` is the `lang` attribute |
 | `Shell.add_style(url)`, `.add_icon(url)` | Append a link to the head |
 | `Shell.add_script(url)` | Append a deferred script; scripts run in order after the document is parsed |
+| `Shell.add_client(assets, socket)` | Serve [`phoenix.js` and `live.js`](actor-webapp-assets.md) at `/phoenix.js` and `/live.js`, and add both scripts. Add scripts that use them afterwards |
 | `Shell.add_live_script(url, socket)` | The script of live pages, with the path of its socket |
 | `Shell.set_policy(policy)` | Replace the Content-Security-Policy; empty sends none |
 | `Shell.render(title, body, max_bytes=1048576)` | The document as `Bytes` |
