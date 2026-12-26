@@ -39,7 +39,7 @@ The visitor keeps the cookie, so let them try again.
 |---|---|
 | The topic shard that passes the disconnect on had no room for a second, or did not confirm it within another | Until the load falls |
 | That shard restarted after a failure and does not know all sockets yet | 21 s |
-| A socket of the identity has no room in its queue | Until it catches up or closes |
+| A socket of the identity has no room in its queue | Until it catches up or closes; [longer if somebody wants it to](#when-a-logout-keeps-failing) |
 | The server is shutting down | |
 
 After a `503`, some or all of the sockets may have been closed. While a shard is
@@ -57,6 +57,19 @@ their sockets usually do close. More `shards` help.
   seconds. Limit the rate of logouts, as of any request, in the proxy.
 - One reply can disconnect at most 16 identities. If `answer` returns an error,
   it disconnects nobody.
+
+## When a logout keeps failing
+
+Somebody else who has the visitor's cookie or token can make logouts fail for
+as long as they like: they open sockets, keep their queues full, and connect
+again when they are closed. This needs a slow handler that clients can trigger,
+and is easiest with a small `mailbox`. The visitor's own sockets still close,
+but the browser keeps its cookie, which matters on a shared computer.
+
+So offer a second way out after a `503`: a request whose reply deletes the
+[session cookie](actor-webapp-session.md) and does not call `disconnect`. It
+always succeeds, and says nothing about other open sockets. Do not make it the
+first choice, since the visitor cannot repeat the logout without the cookie.
 
 ## What a disconnect does not do
 
