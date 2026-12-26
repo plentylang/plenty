@@ -6,26 +6,52 @@ and [arithmetic blocks](../design/language/03-types/numbers.md#unchecked-blocks)
 define current behavior. All proof syntax, commands and diagnostics here are
 illustrative. No solver or proof language has been chosen.
 
+## Start with a question the code already asks
+
+Can either subtraction in [`Bytes.copy_within`](../design/stdlib/bytes.md#the-range-rule)
+overflow? Try answering that with a single command on unmodified Plenty.
+
+```text
+plenty verify --function std.bytes.Bytes.copy_within
+```
+
+The relevant lines in `stdlib/std/bytes.plenty` already say enough.
+
+```text
+if not within(start, stop, count):
+    __trap("Bytes.copy_within: start..stop is outside 0..=len()")
+available = unchecked:
+    count - (stop - start)
+```
+
+The local helper `within` tests `start >= 0 and start <= stop and stop <= count`.
+Expand that small predicate on the path that reaches the subtraction. A
+useful report could fit in three lines.
+
+```text
+Bytes.copy_within    2 of 2 unchecked arithmetic operations proved safe
+    stop - start                 lies between 0 and count
+    count - (stop - start)       lies between 0 and count
+```
+
+This answers the question even though invalid arguments deliberately trap
+and the native byte copy has its own contract. The programmer wrote one
+guard, used a named helper and added no proof annotations.
+
+**Try this much before adding syntax.** Leave ordinary builds alone.
+If the tool needs help, point to the operation and explain the missing
+fact in Plenty terms. A programmer should be able to act on that explanation
+without learning how a solver searches for proofs.
+
 ## What is left to prove?
 
-A reviewer of a money transfer wants to know whether a rejected transfer
-leaves both accounts untouched. A reviewer of a sorting routine wants to
-know whether every input element survives, including duplicates. Plenty
-can already answer many questions about both implementations. Only the
-author knows which of these promises the program should make.
+Plenty already checks [conflicting borrows](../design/language/05-ownership/index.md)
+and [integer ranges](../design/language/03-types/intervals.md). A verifier
+can reuse those facts. The application author supplies the promises that
+cannot be read from the types. Should a rejected transfer leave both
+accounts untouched? Must a sort preserve duplicates?
 
-| Plenty can establish today | What an author might ask it to prove |
-| --- | --- |
-| [Ownership and borrowing](../design/language/05-ownership/index.md) prevent conflicting loans | Two accounts change by equal and opposite amounts |
-| [Integer intervals](../design/language/03-types/intervals.md) establish that many operations fit | A running offset plus the reported progress fits, because the progress is bounded by the remaining length |
-| [Bounded integers](../design/language/03-types/bounded.md) constrain individual values | The sum of the reservations never exceeds the budget |
-| [Value parameters](../design/language/07-generics/values.md) can tie two fixed array lengths together | One array is a permutation of the other |
-| A function handles or declares escaping arithmetic errors | Every error path restores the input state |
-
-Let programmers state these properties alongside ordinary Plenty code.
-An optional verifier would use the compiler's facts to establish them for
-all inputs satisfying the stated conditions. A report should distinguish
-three questions about a function.
+Keep three claims separate in reports.
 
 | Claim | What the verifier must establish |
 | --- | --- |
@@ -33,8 +59,8 @@ three questions about a function.
 | Absence of traps | No reachable operation in the stated scope can trap under the listed assumptions |
 | Termination | Every execution finishes under the stated assumptions about callees and the environment |
 
-A proof about one arithmetic suite can answer a smaller question than any
-of these whole-function claims.
+The examples below explore how much extra notation these stronger promises
+might need. Each extension would have to earn its place separately.
 
 ## A transfer that conserves money
 
@@ -67,7 +93,7 @@ def transfer(source: &mut Account, destination: &mut Account,
     if amount > source.balance:
         return Err(TransferError.InsufficientFunds)
 
-    proven:
+    unchecked:
         if amount > u64.MAX - destination.balance:
             return Err(TransferError.CapacityExceeded)
         source.balance -= amount
@@ -84,7 +110,8 @@ the destination has enough space.
 In a specification, `old(e)` denotes the value of `e` on entry. Specification
 arithmetic uses mathematical integers so even the sum of two maximum
 balances is meaningful. The implementation uses machine integers. Every
-intermediate subtraction and addition in `proven:` must fit its type.
+intermediate subtraction and addition in the `unchecked:` suite must fit
+its type for the arithmetic proof to pass.
 
 Change the credit to `destination.balance += 1`. A useful diagnostic would
 show a concrete execution violating the postcondition.
@@ -110,8 +137,9 @@ conserves money. Add the missing promise to the contract.
 ```
 
 For calls that return, this specifies which inputs succeed, including zero
-and exact fits. To require the implementation's choice of error,
-add these clauses alongside the existing failure guarantees.
+and exact fits. If the choice of error also matters, keep the original
+state guarantees and replace the `result.is_ok()` clause with these two
+conditions.
 
 ```text
     ensures Err(TransferError.InsufficientFunds):
@@ -121,8 +149,12 @@ add these clauses alongside the existing failure guarantees.
         amount > u64.MAX - old(destination.balance)
 ```
 
-All matching clauses apply. If both checks fail, only `InsufficientFunds`
-satisfies the contract. The state guarantees matter even with typed errors.
+All matching clauses apply. With these two error variants, a valid transfer
+can return neither error. If both checks fail, only `InsufficientFunds`
+satisfies the contract. Adding a third variant would require revisiting
+that reasoning.
+
+The state guarantees matter even with typed errors.
 Moving the debit above the capacity check would leave the source short on
 failure. [Propagating an error](../design/language/03-types/numbers.md#checked-blocks)
 does not roll back earlier assignments.
@@ -135,12 +167,13 @@ contains this comment above an `unchecked:` suite.
 > Progress is checked before advancing, so 0 <= at <= len(source).
 
 The helper retries short writes. It advances by the number of bytes accepted
-and reports partial progress on failure. Here is the loop with that comment
-expressed as a proof obligation.
+and reports partial progress on failure. First try deriving the bounds
+from the initialization, loop guard and progress checks. If that fails,
+the smallest useful addition might be one line expressing the comment.
 
 ```text
 pub def write_all[W: Writer](writer: &mut W, source: &[u8]) -> Result[(), Partial]:
-    proven:
+    unchecked:
         stop = len(source)
         mut at = 0
         while at < stop:
@@ -238,19 +271,19 @@ contract. Acceptance does not imply flushing or durable storage. Termination
 additionally requires each call to return and interruptions eventually to
 stop recurring on each suffix. Only positive progress decreases `stop - at`.
 
-## A small vocabulary for contracts
+## How much notation would we need?
 
-| Proposed construct | Responsibility |
+| If programmers need to… | Try first |
 | --- | --- |
-| `requires` | A verified caller establishes the condition at every reachable call |
-| `ensures` | The implementation establishes a condition on every applicable return, including early returns through `?` |
-| `old(e)` | Refer to an entry value without a runtime copy |
-| `invariant` | Establish a fact initially and preserve it across iterations |
-| `prove p` | Establish a proposition at this point before using it later |
-| `proven:` | Prove that the integer operations covered by `unchecked:` cannot trap in this lexical suite |
-| `decreases` | Show that a measure in a well-founded order decreases on every iteration or recursive step |
-| `ghost` | Describe state erased before code generation |
-| `lemma` | Name and prove a reusable mathematical fact |
+| Check arithmetic in a selected function | Verify its `unchecked:` suites as written |
+| Explain a loop bound the tool misses | One `invariant` beside the loop guard |
+| Rely on a helper without inspecting its body | `requires` for the caller and `ensures` for each applicable return, including `?` |
+| Describe a change to mutable state | `old(e)` for the entry value |
+
+Keep `proven:` as an alternative only if projects need to mark individual
+suites for mandatory verification. Giving two spellings the same runtime
+behavior would otherwise leave readers guessing which to use. A failed
+verification must remain visible even if a normal build succeeds.
 
 For example, callers of `clamp` would have to establish that the bounds
 are ordered. They could then use all four guarantees without inspecting
@@ -271,10 +304,11 @@ def clamp(value: i64, low: i64, high: i64) -> i64:
     value
 ```
 
-Plenty already checks [static assertions](../design/language/07-generics/values.md#per-instance-static-assertions)
-for each generic instantiation. A `prove` statement could also use facts
-about runtime inputs known on the current path. A failed proof would leave
-an open obligation. It could never introduce an assumption.
+Keep more specialized ideas in reserve. Unlike a [static assertion](../design/language/07-generics/values.md#per-instance-static-assertions),
+a local `prove` could use facts about runtime inputs on the current path.
+It would have to establish its claim before using it. Reusable lemmas,
+ghost state and `decreases` measures for termination address separate
+problems. None is needed to check the two subtractions in `copy_within`.
 
 Specifications need pure, well-defined expressions. A verifier must check
 that an index in a specification is valid and that a mathematical helper
@@ -318,10 +352,9 @@ destructors. A failed allocation attempt counts. Peak live bytes require a
 model of allocation, release, ownership transfer and the accounting boundary.
 Stack usage and execution time need separate target-specific evidence.
 
-## Where to start
+## How to decide
 
-Try proving the arithmetic in defensive loops like `write_all` with the
-compiler's existing facts and a small set of explicit invariants. Measure
-how many English justifications can become checked promises, then decide
-whether to extend the language. The [verifier design and experiments](optional-verification/tooling.md)
-cover the trust boundary, diagnostics, AI-assisted proofs and evaluation plan.
+Compare what a maintainer has to read, write and repair with and without
+verification. The [verifier experiments](optional-verification/tooling.md#experiments-and-decision-points)
+start with ordinary source and test whether a small hint helps. A useful
+standalone arithmetic checker would be a successful outcome on its own.

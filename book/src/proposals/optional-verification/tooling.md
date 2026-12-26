@@ -5,56 +5,58 @@ All commands, output and syntax are hypothetical.
 
 ## Keep ordinary compilation predictable
 
-Plenty's [interval analysis](../../design/language/03-types/intervals.md)
-can prove that `(n % 10) * 10` lies in `0..90` for an `i64` input. It can
-therefore construct a `Bounded[i64, 0, 100]` from the expression. Now consider
-a subtraction.
+The [value-dependent types proposal](../value-dependent-types.md) identifies
+cost and predictability problems with solver calls during ordinary type
+checking. Try a separate command on one function. Use the same source,
+compiler checks and generated code whether or not verification runs.
+
+The first experiment has one job. For every integer operation governed by
+`unchecked:` in that function, could its arithmetic trap be reached?
+An unsupported operation stays visible as **unknown**. A run that proves
+nothing must say so. If CI requests proof of all selected operations,
+both unknown and disproved results fail that request.
+
+Compare the [two subtractions in `copy_within`](../optional-verification.md#start-with-a-question-the-code-already-asks)
+with the addition in [`Bytes.ascii_run`](../../design/stdlib/bytes.md#scanning).
+Without a model of the native scanner, a useful diagnostic might read
+
+```text
+Bytes.ascii_run    could not prove that this addition fits i64
+    start + __bytes_run(&self[start:stop], 0u8)
+    The range check establishes 0 <= start <= stop.
+    A bound on the result of __bytes_run is missing.
+    A result at most stop - start would suffice.
+```
+
+The maintainer can inspect the scanner's contract. The tool must never
+silently assume a bound from the comment beside the call. If the project
+accepts a trusted native contract, list it with every proof that uses it.
+
+### If function contracts prove worthwhile
+
+[Prusti](https://pm.inf.ethz.ch/publications/AstrauskasMuellerPoliSummers19b.pdf)
+uses the Rust compiler's ownership information to automate reasoning about
+memory. Try the same principle in Plenty. In the transfer example, derive
+the separation of the two balances from the exclusive borrows. Asking the
+programmer to restate it would duplicate the borrow checker's work.
 
 ```text
 def difference(a: u64, b: u64) -> u64:
     requires a >= b
-    proven:
+    unchecked:
         a - b
 ```
 
-Each operand can span the whole `u64` interval. The relation between them
-establishes that the subtraction fits.
-
-The [value-dependent types proposal](../value-dependent-types.md) argues
-against making solver-based refinement typing part of ordinary compilation.
-Cost, predictability and diagnostics matter even for a programmer who never
-writes a specification. Give verification its own command and allow projects
-to require it in CI.
-
-```text
-plenty verify --function transfer
-plenty verify --module std.io
-plenty verify --all
-```
+Both operands span the whole `u64` range. Their relationship makes the
+subtraction safe. In an ordinary build, `difference(2, 3)` traps. In a
+verified caller, the call fails verification because `2 >= 3` is false.
+A public wrapper could check the inputs and return a typed error instead.
 
 A focused run should list the implementations checked and the contracts
 taken on trust. Verifying one caller against a declaration does not certify
-the callee. A project run should follow those dependencies and report any
-remaining assumptions. For generic functions, distinguish a proof using
-only protocol guarantees from checks of selected concrete instantiations.
-Checking one writer cannot establish a claim about every `W: Writer`.
-
-| Arithmetic suite | Behavior |
-| --- | --- |
-| [`checked:`](../../design/language/03-types/numbers.md#checked-blocks) | Return a recoverable error on failure |
-| [`unchecked:`](../../design/language/03-types/numbers.md#unchecked-blocks) | Trap on failure |
-| Proposed `proven:` | Require a proof during verification and retain runtime traps in ordinary builds |
-
-For the first experiment, compile `proven:` exactly like `unchecked:`.
-Keep its lexical scope, ordinary result type and traps. Indexing, casts,
-nested `checked:` blocks and calls retain their own rules. A proof about
-arithmetic in `write_all` gives no guarantee that a writer cannot trap.
-
-Treat `requires` as a logical premise. In an ordinary build, calling
-`difference(2, 3)` reaches a subtraction that traps. In a verified caller
-the call itself fails verification because `2 >= 3` is false. A public
-wrapper can check `a >= b` and return a typed error before calling
-`difference`. This lets unverified clients use a total operation.
+the callee. Distinguish a proof relying only on protocol guarantees from
+checks of selected instantiations. Checking one writer cannot establish a
+claim about every `W: Writer`.
 
 A failed or skipped verification must never authorize an optimization.
 If a future build removes checks based on proofs, it must establish all
@@ -203,25 +205,46 @@ scheduling and environmental progress.
 
 ## Experiments and decision points
 
-1. **Check arithmetic justifications.** Sample `unchecked:` suites in
-   `std.bytes`, `std.io`, collections, codecs and numeric routines. Record
-   the sample size, how many obligations existing facts settle, how many
-   need annotations and which remain unresolved. Remove guards deliberately
-   and check that the verifier catches the regressions. Measure verification
-   time, peak memory and any cost to ordinary compilation.
-2. **Verify function contracts.** Try the transfer and `clamp`. Test every
-   return path, including `?`, and mutations before failure. Check that the
-   strengthened transfer contract rejects an implementation that always
-   fails. Measure how much callers can establish using contracts alone.
-3. **Add mathematical models.** Try sequences for short writes, multisets
-   for sorting and allocation effects for allocation-free routines. Require
-   the verifier to catch duplicate bytes, lost elements and allocations in
-   error cleanup. Report which assumptions each result depends on.
-4. **Investigate independent proof checking.** For goals needing induction
-   or reusable lemmas, evaluate exporting obligations to Lean or checking
-   solver certificates. Account for the trusted translation from Plenty
-   before deciding whether a dedicated proof language is justified.
+Start with a fixed sample of `unchecked:` suites from `std.bytes`, `std.io`,
+collections, codecs and numeric routines. Record the operations in scope
+before running the tool. Keep unsupported cases in the denominator.
 
-The first experiment can stand alone. Its value depends on how often it
-catches a broken justification, how clearly it explains the failure and
-how much work it takes to maintain the annotations.
+| Question | Experiment |
+| --- | --- |
+| What works without edits? | Count operations proved by existing interval facts, then by following guards and small helpers. Record unresolved cases, elapsed time, peak memory and any cost to ordinary builds. |
+| Is a hint worth a language change? | For loops like `write_all`, compare automatic inference with one explicit invariant. Count additional proofs and lines the maintainer must read. |
+| Can a programmer act on a failure? | Remove a necessary guard. Ask a maintainer unfamiliar with the verifier to explain the diagnostic and repair the code. Repeat with a missing native contract. |
+| Will the proof survive maintenance? | Rename locals, extract a predicate and edit an unrelated function. Record changed verdicts, timeouts and time spent repairing proofs. |
+
+For inference, try simple bounds suggested by the loop guard. Check each
+candidate on entry and every path back to the guard. If a candidate fails,
+show the step that lost the bound. [ExplainHoudini](https://www.microsoft.com/en-us/research/publication/explainhoudini-making-houdini-inference-transparent/)
+explores explaining why an inference tool discarded a proposed annotation.
+
+The maintenance test matters. In [interviews with 14 experienced Dafny users](https://doi.org/10.1145/3763181),
+some reported substantial work stabilizing proofs after small changes.
+Participants also described using specifications to assess the impact of
+optimizations. Measure both costs and benefits on Plenty code, including
+proofs initially written by an agent.
+
+**Stop at the simplest useful version.** If the tool can check existing
+guards reliably, consider it on its own merits. If a common case
+needs solver tuning, extra assertions after a rename or a rewrite of clear
+code, narrow the supported cases or improve the analysis before asking
+programmers for more notation.
+
+### Later experiments
+
+- **Test the promise itself.** [IronSpec](https://www.usenix.org/conference/osdi24/presentation/goldweber)
+  found ten specification bugs across six verified systems. Can a transfer
+  of one cent between two accounts holding one cent each return an error?
+  Ask this of the contract alone. The initial transfer contract permits
+  rejection. Either strengthening should rule it out. A correct
+  implementation can mask a weak promise in ordinary tests.
+- **Test richer models separately.** Try sequences for short writes,
+  multisets for sorting and allocation effects for cleanup. Check whether
+  each catches a real mistake that the simpler tool misses.
+- **Revisit proof assistants only for recurring needs.** If important
+  cases require induction or reusable lemmas, evaluate exporting goals to
+  Lean or checking solver certificates. Keep the translation from Plenty
+  in the trust assessment.
