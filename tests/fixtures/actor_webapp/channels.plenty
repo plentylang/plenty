@@ -24,6 +24,9 @@ from std.thread import spawn
 const workers: i64 = 0
 const with_sessions: bool = False
 
+# An identity that is not text.
+const not_text: bytes = b"\xff\x00\xfe"
+
 const secret: bytes = b"0123456789abcdef0123456789abcdef"
 
 type Failed = SocketError | AllocError | std.bytes.BytesError
@@ -143,6 +146,27 @@ pub class Room:
                         if Err(SocketError.NoPresence) = socket.watch_presence():
                             return Ok(socket.reply_error("off")?)
                         socket.reply_encoded(b"{}")?
+                    case "disconnect":
+                        socket.disconnect(text(&value).as_bytes())?
+                    case "disconnect bytes":
+                        socket.disconnect(not_text)?
+                    case "disconnect until full":
+                        mut made = 0
+                        for _ in range(number(&value)):
+                            match socket.disconnect(b"nobody"):
+                                case Err(SocketError.Full):
+                                    break
+                                case _ as sent:
+                                    sent?
+                            unchecked:
+                                made += 1
+                        socket.reply(&Json.Int(made))?
+                    case "fill":
+                        # Publishes at most this often, while there is room.
+                        for _ in range(number(&value)):
+                            if socket.has_room():
+                                socket.publish("elsewhere", list(b"news")?)?
+                        socket.reply_encoded(b"{}")?
                     case "fail":
                         socket.push_encoded("last words", b"{}")?
                         return Err(AllocError.OutOfMemory)
@@ -176,6 +200,18 @@ pub class Chat:
 
     # Hands out what a page would hold.
     pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, PageFailed]:
+        if request.target.path == "/logout":
+            mut reply = std.actor.webapp.reply.text(200, "bye")?
+            reply.disconnect(b"nobody")?
+            reply.disconnect(b"ann")?
+            return Ok(reply)
+        if request.target.path == "/logout/many":
+            mut reply = std.actor.webapp.reply.text(200, "bye")?
+            mut made = 0
+            while reply.disconnect(b"nobody").is_ok() and made < 100:
+                unchecked:
+                    made += 1
+            return Ok(std.actor.webapp.reply.text(200, &str.from(made)?)?)
         now = std.time.wall_now()
         hour = std.time.seconds(3600u32)
         body = match request.target.path:
@@ -183,6 +219,8 @@ pub class Chat:
                 self.keys.sign("socket", b"ann", &now, &hour)?
             case "/token/bob":
                 self.keys.sign("socket", b"bob", &now, &hour)?
+            case "/token/bytes":
+                self.keys.sign("socket", not_text, &now, &hour)?
             case "/token/expired":
                 self.keys.sign("socket", b"ann", &std.time.Timestamp(1000, 0u32), &hour)?
             case "/token/other":

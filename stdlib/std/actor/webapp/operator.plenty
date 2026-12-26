@@ -4,7 +4,6 @@
 # book/src/design/stdlib/actor-webapp.md.
 import std.actor.blocking
 import std.bytes
-import std.math
 import std.time
 from std.actor import Context, Timer
 from std.actor.blocking import Job, PoolKey
@@ -17,10 +16,13 @@ from std.time import Instant, seconds
 const actor_lines: i64 = 5
 const server_lines: i64 = 50
 const span: u32 = 10
+# As many more, for lines that an overload must not crowd out.
+const urgent_actor_lines: i64 = 1
+const urgent_server_lines: i64 = 10
 # The longest text of a line.
 const most_text: i64 = 200
 
-# Each counted line took a call, so the counts stay far below 2**63.
+# Of small limits, or of counts where each line took a call, so they stay far below 2**63.
 pub def sum_of(left: i64, right: i64) -> i64:
     unchecked:
         left + right
@@ -29,6 +31,7 @@ pub def sum_of(left: i64, right: i64) -> i64:
 pub class Line:
     pub text: list[u8]
     pub omitted: i64
+    pub is_urgent: bool
 
 # The lines of one actor that have yet to be sent.
 pub class Reporter:
@@ -39,23 +42,31 @@ pub class Reporter:
     _omitted: i64
 
     pub def say(self: &mut Reporter, what: &strview) -> ():
+        self.limited(what, False)
+
+    # For a failure with consequences for security.
+    pub def warn(self: &mut Reporter, what: &strview) -> ():
+        self.limited(what, True)
+
+    def limited(self: &mut Reporter, what: &strview, is_urgent: bool) -> ():
         if not self._enabled:
             return
         now = std.time.monotonic_now()
         if is_over(&self._since, &now):
             self._since = Some(now)
             self._taken = 0
-        if self._taken >= actor_lines:
+        most = sum_of(actor_lines, urgent_actor_lines if is_urgent else 0)
+        if self._taken >= most:
             self.omit(1)
             return
-        self._taken = std.math.min(self._taken, actor_lines) + 1
-        self.append(what)
+        self._taken = sum_of(self._taken, 1)
+        self.append(what, is_urgent)
 
-    def append(self: &mut Reporter, what: &strview) -> ():
+    def append(self: &mut Reporter, what: &strview, is_urgent: bool) -> ():
         text = what.as_bytes()
         match list(&text[:most_text]):
             case Ok(kept):
-                if self._lines.append(Line(kept, self._omitted)).is_ok():
+                if self._lines.append(Line(kept, self._omitted, is_urgent)).is_ok():
                     self._omitted = 0
                     return
             case Err(_):
@@ -68,7 +79,7 @@ pub class Reporter:
     # Before the actor ends, so that its count is not lost.
     pub def finish(self: &mut Reporter) -> ():
         if self._omitted > 0:
-            self.append("")
+            self.append("", False)
 
     pub def next(self: &mut Reporter) -> Option[Line]:
         self._lines.pop(0)
@@ -104,10 +115,11 @@ pub class Operator:
             self._taken = 0
         lost = sum_of(line.omitted, 1)
         # Lines of earlier spans remain while standard error is full.
-        if self._taken >= server_lines or len(self._lines) >= server_lines or self._lines.append(line).is_err():
+        most = sum_of(server_lines, urgent_server_lines if line.is_urgent else 0)
+        if self._taken >= most or len(self._lines) >= most or self._lines.append(line).is_err():
             self._omitted = sum_of(self._omitted, lost)
         else:
-            self._taken = std.math.min(self._taken, server_lines) + 1
+            self._taken = sum_of(self._taken, 1)
         self.write(context)
 
     def write[M](self: &mut Operator, context: &mut Context[Notice[M], ServerError]) -> ():
@@ -121,7 +133,7 @@ pub class Operator:
                 return self.wait(context)
             match list[u8]():
                 case Ok(text):
-                    drop(self._lines.append(Line(text, 0)))
+                    drop(self._lines.append(Line(text, 0, False)))
                 case Err(_):
                     pass
             if len(self._lines) == 0:

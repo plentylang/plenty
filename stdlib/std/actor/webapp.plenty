@@ -13,6 +13,7 @@ import std.actor.webapp.presence
 import std.actor.webapp.site
 import std.actor.webapp.wire
 import std.bytes
+import std.crypto
 import std.encoding
 import std.http
 import std.http.websocket.session
@@ -28,7 +29,7 @@ from std.actor.pubsub import Client, Packet, PubSubError, PublishError, Shard, S
 from std.actor.webapp.operator import Line, Operator, Reporter, reporter
 from std.actor.webapp.origin import OriginError, Origins, Verdict
 from std.actor.webapp.presence import Output, Presence, PresenceError, Track
-from std.actor.webapp.reply import Reply
+from std.actor.webapp.reply import Reply, max_disconnects
 from std.actor.webapp.session import Session, SessionError, Sessions
 from std.actor.webapp.site import Request, SiteHandler
 from std.actor.webapp.token import Keys, TokenError
@@ -190,13 +191,36 @@ def author[P](task: &Task[P]) -> Author:
         case Task.Answer(caller, _):
             Author.Service(Some(*caller))
 
+# Where the sockets of `identity` listen for a disconnect. No text starts with
+# this byte, and every topic that a client or the application names is text.
+def identity_topic(identity: &[u8]) -> Result[Bytes, AllocError]:
+    mut made = std.bytes.from_bytes(identity_mark)?
+    match std.crypto.sha256(identity):
+        case Ok(digest):
+            made.extend(&digest)?
+        case Err(std.crypto.CryptoError.Allocation(cause)):
+            return Err(cause)
+        case Err(_):
+            return Err(AllocError.OutOfMemory)
+    Ok(made)
+
+const identity_mark: bytes = b"\xff"
+
+def is_disconnect[P](task: &Task[P]) -> bool:
+    match task:
+        case Task.Publish(topic, _, _, _):
+            std.bytes.starts_with(topic, identity_mark)
+        case _:
+            False
+
 # The subscriptions and unfinished work of one actor's callbacks.
 class Desk[P]:
     held: list[Held]
     ended: list[Subscription]
     tasks: list[Waiting[P]]
-    # Authors of dropped tasks, who have yet to be told.
-    dropped: list[Author]
+    # Authors of dropped tasks, who have yet to be told, and whether the task
+    # was a disconnect.
+    dropped: list[(Author, bool)]
     # Timers to start, and how many run or will.
     timers: list[(Duration, i64)]
     running: i64
@@ -237,7 +261,7 @@ class Desk[P]:
                     break
         match found:
             case Some(index):
-                self.dropped.append(author(&self.tasks[index].task))?
+                self.dropped.append((author(&self.tasks[index].task), False))?
                 drop(self.tasks.pop(index))
                 Ok(True)
             case Nothing:
@@ -262,6 +286,10 @@ class Desk[P]:
     def publish(self: &mut Desk[P], topic: &[u8], post: Post[P], others: bool) -> Result[(), SocketError]:
         name = checked_topic(topic)?
         self.add(Task[P].Publish(name, post, self.seat, others))
+
+    def disconnect(self: &mut Desk[P], identity: &[u8]) -> Result[(), SocketError]:
+        topic = allocated(identity_topic(identity))?
+        self.add(Task[P].Publish(topic, Post[P].Frame(False, allocated(list[u8]())?), self.seat, False))
 
     def ask(self: &mut Desk[P], service: &strview, message: P) -> Result[(), SocketError]:
         for index, name in enumerate(&self.services):
@@ -403,7 +431,7 @@ class Roster:
         Ok(())
 
 def desk[P](services: list[Bytes], seat: i64, max_held: i64, max_tasks: i64, max_timers: i64) -> Result[Desk[P], AllocError]:
-    Ok(Desk[P](list[Held]()?, list[Subscription]()?, list[Waiting[P]]()?, list[Author]()?, list[(Duration, i64)]()?, 0, services, max_held, max_tasks, max_timers, first_pause, seat, False))
+    Ok(Desk[P](list[Held]()?, list[Subscription]()?, list[Waiting[P]]()?, list[(Author, bool)]()?, list[(Duration, i64)]()?, 0, services, max_held, max_tasks, max_timers, first_pause, seat, False))
 
 def checked_topic(topic: &[u8]) -> Result[Bytes, SocketError]:
     if len(topic) < 1 or len(topic) > std.actor.webapp.wire.max_field:
@@ -598,6 +626,13 @@ pub class Socket[P]:
     # with Bus.send, arrives as Event.Message for this channel only.
     pub def send(self: &mut Socket[P], service: &strview, message: P) -> Result[(), SocketError]:
         self._desk.ask(service, message)
+
+    # Closes every socket of `identity`, perhaps this one, on all workers.
+    # They stop at once and close a second later. It revokes nothing: see
+    # std.actor.webapp.reply.Reply.disconnect. Without room for a second it is
+    # dropped, with Event.Unsent.
+    pub def disconnect(self: &mut Socket[P], identity: &[u8]) -> Result[(), SocketError]:
+        self._desk.disconnect(identity)
 
     # Shows this client as present on the topic, under `key`, until `untrack`
     # or the end of the channel. `meta` is a JSON object. A second call with
@@ -856,7 +891,7 @@ def settle[P, W](desk: &mut Desk[P], client: &mut Client[Post[P], W], services: 
                 case Nothing:
                     kept(copy(now))?
             if is_refused and now.saturating_duration_since(&first) >= seconds(1u32):
-                kept(desk.dropped.append(author(&task)))?
+                kept(desk.dropped.append((author(&task), is_disconnect(&task))))?
                 continue
             if not is_behind:
                 kept(stuck.append(len(desk.tasks)))?
@@ -872,6 +907,10 @@ def settle[P, W](desk: &mut Desk[P], client: &mut Client[Post[P], W], services: 
 pub protocol Host[P, C, S, HE, CE, SE]:
     # The server's events, except those of a channel socket.
     def receive(self: &mut Host[P, C, S, HE, CE, SE], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), HE]:
+        pass
+    # Called after `receive`: identities whose sockets are to close, such as
+    # those of Reply.take_disconnects.
+    def disconnects(self: &mut Host[P, C, S, HE, CE, SE]) -> Option[list[Bytes]]:
         pass
     # The channel for a topic. Nothing refuses it as an unmatched topic.
     def channel(self: &mut Host[P, C, S, HE, CE, SE], topic: str) -> Result[Option[C], CE]:
@@ -966,6 +1005,11 @@ pub class Bus[P]:
     pub def broadcast_encoded(self: &mut Bus[P], topic: &str, event: &str, payload: &[u8]) -> Result[(), SocketError]:
         made = framed(std.actor.webapp.wire.broadcast_encoded(topic, event, payload, &self._bounds))?
         self._desk.publish(topic.as_bytes(), allocated(posted[P](made))?, False)
+
+    # Socket.disconnect, for a service; BusEvent.Unsent(Nothing) follows if it
+    # is dropped.
+    pub def disconnect(self: &mut Bus[P], identity: &[u8]) -> Result[(), SocketError]:
+        self._desk.disconnect(identity)
 
     # The channel whose Socket.send is being handled. It can be kept.
     pub def sender(self) -> Option[Caller]:
@@ -1243,7 +1287,15 @@ enum Phase:
     # Ignoring the rest of a refused handshake.
     Refused
     Open
+    # Told to close. Nothing is handled or delivered until then.
+    Leaving
     Ended
+
+# How long a disconnected socket stays silent before it closes. phoenix.js
+# connects again 10 ms after a socket closes, and the browser should by then
+# have the reply that clears its cookie; its other tabs may well hear of the
+# disconnect before that reply arrives.
+const parting: u32 = 1000
 
 # The handler of one connection.
 pub class Connection[H, C, P, W]:
@@ -1264,8 +1316,11 @@ pub class Connection[H, C, P, W]:
     # The channel that was last told of room.
     _served: i64
     _next: i64
-    # The socket closes when this is due and no topic is joined.
+    # The socket closes when this is due and no topic is joined, or it is
+    # leaving.
     _idle: Option[Timer]
+    # The close code of a socket that is leaving.
+    _code: i64
     # Due when work that did not fit should be tried again.
     _retry: Option[Timer]
     # Due when presences must be sent again.
@@ -1284,10 +1339,18 @@ pub class Connection[H, C, P, W]:
         match self._phase:
             case Phase.Open:
                 return self.on_socket(event, response, context)
+            case Phase.Leaving:
+                return self.leaving(event, response, context)
             case Phase.Ended:
                 return Ok(())
             case _:
                 pass
+        # A reply's disconnect that waits for room.
+        if std.actor.http.server.Event.Actor(Mail.Timer(timer)) = &event:
+            if self.is_due(&self._retry, *timer):
+                self._retry = Nothing
+                self.settle(context, True)?
+                return self.complain(context)
         match event:
             case std.actor.http.server.Event.Head(head, target):
                 if same(&self._config._path, target.path.as_bytes()):
@@ -1304,10 +1367,44 @@ pub class Connection[H, C, P, W]:
     def page(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         match self._host.receive(event, response, context):
             case Ok(_):
+                if Some(identities) = self._host.disconnects():
+                    self.disconnect(&identities, context)?
                 Ok(())
             case Err(_):
                 self._socket.report("a request handler returned an error")
                 Err(ServerError.Handler)
+
+    # Publishes what a reply asked for. The connection may end with the reply,
+    # without notice, so an operator hears at once of what has to wait.
+    def disconnect(self: &mut Connection[H, C, P, W], identities: &list[Bytes], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        most = self._socket._desk.max_tasks
+        # A limit for channels, which may be smaller.
+        self._socket._desk.max_tasks = std.math.max(most, max_disconnects)
+        for identity in identities:
+            match self._socket._desk.disconnect(identity):
+                case Ok(_):
+                    pass
+                case Err(SocketError.Wire(WireError.Allocation(cause))):
+                    return Err(ServerError.Allocation(cause))
+                case Err(_):
+                    self._socket._reporter.warn(disconnect_dropped)
+        self._socket._desk.max_tasks = most
+        self.settle(context)?
+        if len(self._socket._desk.tasks) > 0:
+            self._socket._reporter.warn("a reply's disconnect waits for room, and is lost if its connection closes")
+        self.complain(context)
+
+    def lost(self: &mut Connection[H, C, P, W], was_disconnect: bool) -> ():
+        if was_disconnect:
+            self._socket._reporter.warn(disconnect_dropped)
+        else:
+            self._socket.report("a closing connection dropped a message: no room")
+
+    # Reports what was dropped before the socket opened.
+    def complain(self: &mut Connection[H, C, P, W], context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        for _ in replace(self._socket._desk.dropped, kept(list[(Author, bool)]())?):
+            self._socket._reporter.warn(disconnect_dropped)
+        Ok(())
 
     def open(self: &mut Connection[H, C, P, W], head: &RequestHead, target: &RequestTarget, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         self._phase = Phase.Refused
@@ -1325,7 +1422,44 @@ pub class Connection[H, C, P, W]:
                 self._socket._session = session
                 self._socket._roster.address = Some(context.address())
                 self._window = std.time.monotonic_now()
+                if Some(own) = &self._socket._identity:
+                    # Seat 0 is no channel's. This one is not the
+                    # application's, so its limit does not count it.
+                    kept(self._socket._desk.held.append(Held(kept(identity_topic(own))?, 0, Nothing, False, False, False)))?
+                    # is_valid bounds it.
+                    unchecked:
+                        self._socket._desk.max_held += 1
+                    self.settle(context)?
                 self.expect_join(context)
+
+    # Ends the channels now and the socket after `parting`.
+    def retire(self: &mut Connection[H, C, P, W], code: i64, response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        if not response.is_open():
+            return Ok(())
+        if Some(running) = replace(self._idle, Nothing):
+            drop(context.cancel(running))
+        if Some(running) = replace(self._retry, Nothing):
+            drop(context.cancel(running))
+        if Some(running) = replace(self._renew, Nothing):
+            drop(context.cancel(running))
+        self.closed(context)?
+        self._phase = Phase.Leaving
+        self._code = code
+        self._idle = Some(context.after(&milliseconds(parting), 0).map_error(ServerError.Timer)?)
+        Ok(())
+
+    def leaving(self: &mut Connection[H, C, P, W], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
+        match event:
+            case std.actor.http.server.Event.WebSocket(Message.Close(_), _):
+                self._phase = Phase.Ended
+            case std.actor.http.server.Event.Actor(Mail.Timer(timer)):
+                if self.is_due(&self._idle, timer):
+                    self._idle = Nothing
+                    if response.is_open():
+                        return response.close_websocket(self._code, "disconnected" if self._code == 4001 else "try again")
+            case _:
+                pass
+        Ok(())
 
     # Starts the time in which a topic must be joined. A refused join comes
     # here too, and neither extends that time nor takes another timer.
@@ -1344,6 +1478,8 @@ pub class Connection[H, C, P, W]:
                     self.incoming(kind, &data, response, context)?
             case std.actor.http.server.Event.Message(Traffic.Bus(packet)):
                 if Some(news) = known(self._client.receive(packet, context))?:
+                    if Some(code) = self.is_disconnected(&news):
+                        return self.retire(code, response, context)
                     self.published(news, response, context)?
             case std.actor.http.server.Event.Message(Traffic.Answer(id, message)):
                 if Some(index) = self.seated(id):
@@ -1376,9 +1512,12 @@ pub class Connection[H, C, P, W]:
         if len(self._socket._desk.ended) > 0 or len(self._socket._desk.tasks) > 0:
             self.settle(context)?
         # What these calls drop in turn waits for the next event.
-        for dropped in replace(self._socket._desk.dropped, kept(list[Author]())?):
-            self._socket.report("a channel's message was dropped: no room")
-            if Author.Channel(seat) = dropped:
+        for who, was_disconnect in replace(self._socket._desk.dropped, kept(list[(Author, bool)]())?):
+            if was_disconnect:
+                self._socket._reporter.warn(disconnect_dropped)
+            else:
+                self._socket.report("a channel's message was dropped: no room")
+            if Author.Channel(seat) = who:
                 if Some(index) = self.seated(seat):
                     self.call(index, Event[P].Unsent, Nothing, response, context)?
         if not self.greet(context)? and self._retry.is_none():
@@ -1407,12 +1546,11 @@ pub class Connection[H, C, P, W]:
             self.close(index)
             self._socket._frames.clear()
         settled = settle(&mut self._socket._desk, &mut self._client, &self._services, True, context)
-        # This actor ends now, so nothing can wait.
-        # The dropped were among the tasks.
-        lost = unchecked:
-            len(self._socket._desk.tasks) + len(self._socket._desk.dropped)
-        for _ in range(lost):
-            self._socket.report("a closing connection dropped a message: no room")
+        # The callbacks are over, so nothing can wait.
+        for _, was_disconnect in replace(self._socket._desk.dropped, kept(list[(Author, bool)]())?):
+            self.lost(was_disconnect)
+        for entry in replace(self._socket._desk.tasks, kept(list[Waiting[P]]())?):
+            self.lost(is_disconnect(&entry.task))
         self._socket._reporter.finish()
         self._client.close(context)
         if self._socket._roster.told:
@@ -1723,6 +1861,31 @@ pub class Connection[H, C, P, W]:
                 return True
         False
 
+    # The close code, if this is news of the client's identity: 4001 for a
+    # disconnect. If one may have been lost, the client has to connect again.
+    def is_disconnected(self: &mut Connection[H, C, P, W], news: &std.actor.pubsub.Event[Post[P]]) -> Option[i64]:
+        match news:
+            case std.actor.pubsub.Event.Message(ticket, _):
+                Some(4001) if self.is_personal(*ticket) else Nothing
+            case std.actor.pubsub.Event.Missed(ticket, _):
+                Some(1013) if self.is_personal(*ticket) else Nothing
+            case std.actor.pubsub.Event.Subscribed(ticket):
+                Some(1013) if self.is_personal(*ticket) and self._client.was_delayed(*ticket) else Nothing
+            case std.actor.pubsub.Event.Refused(ticket):
+                if self.is_personal(*ticket):
+                    self._socket.report("a socket closed: the shard of its identity is full")
+                    return Some(1013)
+                Nothing
+            case _:
+                Nothing
+
+    def is_personal(self, ticket: Subscription) -> bool:
+        match self._socket._desk.holder(ticket):
+            case Some(at):
+                self._socket._desk.held[at].seat == 0
+            case Nothing:
+                False
+
     def published(self: &mut Connection[H, C, P, W], news: std.actor.pubsub.Event[Post[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
         match news:
             case std.actor.pubsub.Event.Message(ticket, post):
@@ -1936,6 +2099,7 @@ pub class Connection[H, C, P, W]:
                 return True
         False
 
+const disconnect_dropped: str = "a disconnect was dropped: no room"
 const unmatched: bytes = b"{\"reason\":\"unmatched topic\"}"
 const too_large: bytes = b"{\"reason\":\"too_large\"}"
 const crashed: bytes = b"{\"reason\":\"join crashed\"}"
@@ -1983,7 +2147,8 @@ def pubsub_settings(settings: &Config) -> std.actor.pubsub.Settings:
     # Ended subscriptions count until their shard has been told.
     # is_valid allows a million.
     unchecked:
-        made.per_client = settings.max_subscriptions * 2
+        # One more is for the client's identity.
+        made.per_client = settings.max_subscriptions * 2 + 1
     made.topics = settings.shard_topics
     made.subscriptions = settings.shard_subscriptions
     made
@@ -2006,7 +2171,7 @@ def connection[H, C, P, W](host: H, settings: Config, known_actors: &Services, w
     socket = Socket[P](Nothing, Nothing, bounds, 0, most, kept(list[Frame]())?, work, kept(list[Seat]())?, roster, kept(reporter(settings.warnings))?, 0, Nothing)
     keeper = address_at(known_actors, place(&settings, False))
     operator = address_at(known_actors, place(&settings, True))
-    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, kept(Deque[Frame]())?, 0, 0, 1, Nothing, Nothing, Nothing, std.time.monotonic_now(), 0))
+    Ok(Connection[H, C, P, W](host, settings, services, keeper, operator, client, socket, kept(list[C]())?, Phase.Pages, kept(Deque[Frame]())?, 0, 0, 1, Nothing, 0, Nothing, Nothing, std.time.monotonic_now(), 0))
 
 # Service names are the application's own, so they can be written.
 def complain(to: &mut Reporter, name: &Bytes, what: &strview) -> ():
@@ -2049,9 +2214,12 @@ class Worker[P, S, W]:
         self.handle(event, context)?
         self.bus._caller = Nothing
         # What these calls drop in turn waits for the next event.
-        for dropped in replace(self.bus._desk.dropped, kept(list[Author]())?):
-            complain(&mut self.bus._reporter, &self.name, "dropped a message: no room")
-            if Author.Service(caller) = dropped:
+        for who, was_disconnect in replace(self.bus._desk.dropped, kept(list[(Author, bool)]())?):
+            if was_disconnect:
+                self.bus._reporter.warn(disconnect_dropped)
+            else:
+                complain(&mut self.bus._reporter, &self.name, "dropped a message: no room")
+            if Author.Service(caller) = who:
                 self.call(BusEvent[P].Unsent(caller), context)?
         Ok(())
 
@@ -2315,26 +2483,39 @@ pub class Platform[H, C, P, S, W]:
     pub def duplicate(self) -> Result[Platform[H, C, P, S, W], AllocError]:
         Ok(Platform[H, C, P, S, W](self._host.duplicate()?, self._config.copy()?, self._wrap))
 
+# An application's answers, without what they ask of this module.
+pub class Front[A, PE]:
+    pub app: A
+    pub leaving: Option[list[Bytes]]
+
+    pub def answer(self: &mut Front[A, PE], request: &Request) -> Result[Reply, PE]:
+        mut reply = self.app.answer(request)?
+        self.leaving = reply.take_disconnects()
+        Ok(reply)
+
 # The Host of an application without services.
 pub class Paged[A, C, PE, CE, P]:
-    _pages: SiteHandler[A, PE, Traffic[P]]
+    _pages: SiteHandler[Front[A, PE], PE, Traffic[P]]
     _origins: Origins
     _max_body: NonNegative[i64]
 
     pub def receive(self: &mut Paged[A, C, PE, CE, P], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), PE | ServerError]:
         self._pages.receive(event, response, context)
 
+    pub def disconnects(self: &mut Paged[A, C, PE, CE, P]) -> Option[list[Bytes]]:
+        replace(self._pages.site.leaving, Nothing)
+
     pub def channel(self: &mut Paged[A, C, PE, CE, P], topic: str) -> Result[Option[C], CE]:
-        self._pages.site.channel(topic)
+        self._pages.site.app.channel(topic)
 
     pub def service(self, name: str) -> Result[NoService[P], ServerError]:
         Err(ServerError.InvalidConfig)
 
     pub def duplicate(self) -> Result[Paged[A, C, PE, CE, P], AllocError]:
-        paged[A, C, PE, CE, P](self._pages.site.duplicate()?, &self._origins, self._max_body)
+        paged[A, C, PE, CE, P](self._pages.site.app.duplicate()?, &self._origins, self._max_body)
 
 def paged[A, C, PE, CE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]) -> Result[Paged[A, C, PE, CE, P], AllocError]:
-    pages = match std.actor.webapp.site.site_handler[A, PE, Traffic[P]](app, allowed.copy()?, max_body):
+    pages = match std.actor.webapp.site.site_handler[Front[A, PE], PE, Traffic[P]](Front[A, PE](app, Nothing), allowed.copy()?, max_body):
         case Ok(made):
             made
         case Err(ServerError.Allocation(cause)):
@@ -2345,24 +2526,27 @@ def paged[A, C, PE, CE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]
 
 # The Host of an application with services.
 pub class Crewed[A, C, S, PE, CE, SE, P]:
-    _pages: SiteHandler[A, PE, Traffic[P]]
+    _pages: SiteHandler[Front[A, PE], PE, Traffic[P]]
     _origins: Origins
     _max_body: NonNegative[i64]
 
     pub def receive(self: &mut Crewed[A, C, S, PE, CE, SE, P], event: std.actor.http.server.Event[Traffic[P]], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), PE | ServerError]:
         self._pages.receive(event, response, context)
 
+    pub def disconnects(self: &mut Crewed[A, C, S, PE, CE, SE, P]) -> Option[list[Bytes]]:
+        replace(self._pages.site.leaving, Nothing)
+
     pub def channel(self: &mut Crewed[A, C, S, PE, CE, SE, P], topic: str) -> Result[Option[C], CE]:
-        self._pages.site.channel(topic)
+        self._pages.site.app.channel(topic)
 
     pub def service(self, name: str) -> Result[S, SE]:
-        self._pages.site.service(name)
+        self._pages.site.app.service(name)
 
     pub def duplicate(self) -> Result[Crewed[A, C, S, PE, CE, SE, P], AllocError]:
-        crewed[A, C, S, PE, CE, SE, P](self._pages.site.duplicate()?, &self._origins, self._max_body)
+        crewed[A, C, S, PE, CE, SE, P](self._pages.site.app.duplicate()?, &self._origins, self._max_body)
 
 def crewed[A, C, S, PE, CE, SE, P](app: A, allowed: &Origins, max_body: NonNegative[i64]) -> Result[Crewed[A, C, S, PE, CE, SE, P], AllocError]:
-    pages = match std.actor.webapp.site.site_handler[A, PE, Traffic[P]](app, allowed.copy()?, max_body):
+    pages = match std.actor.webapp.site.site_handler[Front[A, PE], PE, Traffic[P]](Front[A, PE](app, Nothing), allowed.copy()?, max_body):
         case Ok(made):
             made
         case Err(ServerError.Allocation(cause)):

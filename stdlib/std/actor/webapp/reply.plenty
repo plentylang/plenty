@@ -11,6 +11,9 @@ from std.actor.http.server import Event, Response, ServerError
 from std.bytes import Bytes
 from std.http import Framing, HttpError, RequestHead
 
+# Identities that one reply can disconnect.
+pub const max_disconnects: i64 = 16
+
 class Field:
     name: Bytes
     value: Bytes
@@ -50,6 +53,8 @@ pub class Reply:
     _status: i64
     _fields: list[Field]
     _body: Body
+    # Nothing until `disconnect` is called.
+    _leaving: Option[list[Bytes]]
 
     # Adds a response field. The server sets Content-Length, Connection and
     # Transfer-Encoding. A character that could end the field, such as a line
@@ -59,6 +64,25 @@ pub class Reply:
             return Err(ServerError.Http(HttpError.InvalidHeader))
         field = Field(allocated(std.bytes.from_bytes(name.as_bytes()))?, allocated(std.bytes.from_bytes(value.as_bytes()))?)
         allocated(self._fields.append(field))
+
+    # Closes every channel socket of `identity`, as Socket.identity gives it,
+    # on all workers: for a logout, or a user who is blocked. It revokes
+    # nothing. A cookie or token that is still valid opens a new socket, so
+    # clear the cookie in the same reply, and have Channel.join refuse a
+    # blocked user. Fails with OutputFull after max_disconnects identities.
+    pub def disconnect(self: &mut Reply, identity: &[u8]) -> Result[(), ServerError]:
+        if self._leaving.is_none():
+            self._leaving = Some(allocated(list[Bytes]())?)
+        if Some(leaving) = &mut self._leaving:
+            if len(leaving) >= max_disconnects:
+                return Err(ServerError.OutputFull)
+            allocated(leaving.append(allocated(std.bytes.from_bytes(identity))?))?
+        Ok(())
+
+    # The identities given to `disconnect`, for std.actor.webapp or a Host
+    # that sends replies itself; see its method `disconnects`.
+    pub def take_disconnects(self: &mut Reply) -> Option[list[Bytes]]:
+        replace(self._leaving, Nothing)
 
     pub def status(self) -> i64:
         self._status
@@ -94,7 +118,7 @@ def bodiless(status: i64) -> bool:
     status == 204 or status == 304
 
 def built(status: i64, content_type: &strview, body: Body) -> Result[Reply, ServerError]:
-    mut reply = Reply(status, allocated(list[Field].new())?, body)
+    mut reply = Reply(status, allocated(list[Field].new())?, body, Nothing)
     reply.add("Content-Type", content_type)?
     Ok(reply)
 
@@ -113,7 +137,7 @@ pub def text(status: i64, body: &strview) -> Result[Reply, ServerError]:
 
 # An empty body and no Content-Type, for 204, 304 and redirects.
 pub def empty(status: i64) -> Result[Reply, ServerError]:
-    Ok(Reply(status, allocated(list[Field].new())?, Body.Static(b"")))
+    Ok(Reply(status, allocated(list[Field].new())?, Body.Static(b""), Nothing))
 
 # 303 tells the browser to fetch `location` with GET. A location from the
 # client can lead to any site: check it with is_local first.

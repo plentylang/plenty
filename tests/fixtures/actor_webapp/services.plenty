@@ -18,6 +18,7 @@ from std.sync import CancellationToken
 from std.thread import spawn
 
 const workers: i64 = 0
+const secret: bytes = b"0123456789abcdef0123456789abcdef"
 # The tally holds more topics than it needs for a while.
 const crowded: bool = False
 
@@ -38,6 +39,8 @@ pub enum Talk:
     Timers(i64)
     # Do nothing else for this many milliseconds.
     Busy(i64)
+    # Disconnect every socket of "ann".
+    Out
     Fail
     Trap
 
@@ -115,6 +118,8 @@ pub class Tally:
                 bus.unsubscribe("another spare")?
             case BusEvent.Timer(-2):
                 pass
+            case BusEvent.Message(Talk.Out):
+                bus.disconnect(b"ann")?
             case BusEvent.Message(Talk.Fail):
                 return Err(AllocError.OutOfMemory)
             case BusEvent.Message(Talk.Trap):
@@ -183,6 +188,8 @@ pub class Room:
                         socket.send("tally", Talk.Data(filled(n)?))?
                     case "tick":
                         socket.send("tally", Talk.Tick(n))?
+                    case "out":
+                        socket.send("tally", Talk.Out)?
                     case "fail":
                         socket.send("tally", Talk.Fail)?
                     case "trap":
@@ -212,6 +219,10 @@ pub class Chat:
     pub visits: i64
 
     pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, ServerError]:
+        if request.target.path == "/token":
+            keys = std.actor.webapp.token.keys(secret).unwrap()
+            hour = std.time.seconds(3600u32)
+            return std.actor.webapp.reply.text(200, &keys.sign("socket", b"ann", &std.time.wall_now(), &hour).unwrap())
         std.actor.webapp.reply.text(200, "a page")
 
     pub def channel(self: &mut Chat, topic: str) -> Result[Option[Room], AllocError]:
@@ -232,7 +243,7 @@ def cancel_from_stdin(stop: CancellationToken) -> ():
 def main() -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
     print(listener.local_address().unwrap().port).unwrap()
-    keys = std.actor.webapp.token.keys(b"0123456789abcdef0123456789abcdef").unwrap()
+    keys = std.actor.webapp.token.keys(secret).unwrap()
     mut settings = std.actor.webapp.config(keys, "socket").unwrap()
     settings.allow_anonymous("").unwrap()
     settings.add_service("tally").unwrap()

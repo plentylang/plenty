@@ -1496,3 +1496,269 @@ fn a_closed_standard_error_delays_nobody() {
     // The server starts without standard error.
     serve_unread("", None);
 }
+
+/// A socket with the identity that `path` hands out.
+fn connect_as(server: &Server, path: &str) -> Client {
+    connect_with(server, SOCKET, &auth(&page(server, path)))
+}
+
+/// Reads frames until one contains `part`.
+fn hear_until(client: &mut Client, part: &str) {
+    while !hear(client).contains(part) {}
+}
+
+/// Two sockets of ann and one of bob, in one room. `disconnect` is given
+/// bob's and ends ann's.
+fn log_out(server: &Server, disconnect: impl Fn(&mut Client)) {
+    let mut bob = connect_as(server, "/token/bob");
+    join(&mut bob, "1", "room:a");
+    let mut anns: Vec<_> = (0..2)
+        .map(|_| {
+            let mut client = connect_as(server, "/token");
+            join(&mut client, "1", "room:a");
+            // Its subscriptions are in place.
+            say(&mut client, r#"["1","2","room:a","shout",0]"#);
+            hear(&mut client);
+            client
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    disconnect(&mut bob);
+    let returned = std::time::Instant::now();
+    // Its channels end at once.
+    for _ in 0..2 {
+        hear_until(&mut bob, "left");
+    }
+    assert!(start.elapsed().as_millis() < 900);
+    // Nothing is delivered or handled from then on.
+    say(&mut bob, r#"["1","3","room:a","shout",1]"#);
+    for client in &mut anns {
+        say(client, r#"["1","3","room:a","shout",2]"#);
+        say(client, r#"["1","4","room:a","echo",1]"#);
+    }
+    for client in &mut anns {
+        loop {
+            let (_, opcode, _, payload) = read_frame(client);
+            let text = String::from_utf8_lossy(&payload).into_owned();
+            if opcode == CLOSE {
+                assert_eq!(close_code(&payload), 4001);
+                break;
+            }
+            // The other's first message.
+            assert_eq!(text, r#"[null,null,"room:a","shout",0]"#);
+        }
+        // The browser has had time to process a reply that clears a cookie.
+        assert!(returned.elapsed().as_millis() >= 800);
+    }
+    // phoenix.js connects again at once, now without the cookie.
+    let mut again = connect(server);
+    say(&mut again, r#"["1","1","room:a","phx_join",{}]"#);
+    let refused = error("\"1\"", "1", "room:a", "unauthorized");
+    assert_eq!(hear(&mut again), refused);
+    // A cookie or token that is still valid opens a new socket.
+    let mut again = connect_as(server, "/token");
+    join(&mut again, "1", "room:a");
+    hear_until(&mut bob, r#""shout",1"#);
+    beat(&mut bob, "5");
+    beat(&mut again, "5");
+}
+
+#[test]
+fn a_disconnect_closes_every_socket_of_an_identity() {
+    for workers in [0, 3] {
+        let source = program(&["settings.shards = 2"]).replace(
+            "const workers: i64 = 0",
+            &format!("const workers: i64 = {workers}"),
+        );
+        let server = Server::start_program(&source);
+        log_out(&server, |_| assert_eq!(page(&server, "/logout"), "bye"));
+        log_out(&server, |bob| {
+            say(bob, r#"["1","2","room:a","disconnect","ann"]"#);
+        });
+        // A reply takes a limited number.
+        assert_eq!(page(&server, "/logout/many"), "16");
+        assert_eq!(counter(&server.finish(), "heaps"), 0);
+    }
+}
+
+#[test]
+fn a_client_can_disconnect_itself_and_an_identity_need_not_be_text() {
+    let server = start(&[]);
+    let mut ann = connect_as(&server, "/token");
+    join(&mut ann, "1", "room:a");
+    let mut client = connect_as(&server, "/token/bytes");
+    join(&mut client, "1", "room:a");
+    say(&mut client, r#"["1","2","room:a","disconnect bytes",0]"#);
+    assert_eq!(hear_close(&mut client), 4001);
+    hear_until(&mut ann, "left");
+    beat(&mut ann, "2");
+    server.finish();
+}
+
+#[test]
+fn a_service_can_disconnect() {
+    let server = Server::start_program(SERVICES);
+    let mut other = connect(&server);
+    enter(&mut other, "room:a");
+    let mut ann = connect_as(&server, "/token");
+    say(&mut other, r#"["1","2","room:a","out",0]"#);
+    assert_eq!(hear_close(&mut ann), 4001);
+    beat(&mut other, "3");
+    server.finish();
+}
+
+#[test]
+fn a_client_cannot_name_the_topic_of_an_identity() {
+    use sha2::Digest as _;
+    let server = start(&[]);
+    let mut ann = connect_as(&server, "/token");
+    join(&mut ann, "1", "room:a");
+    let mut topic = vec![0xff];
+    topic.extend(sha2::Sha256::digest(b"ann"));
+    // Its bytes, as JSON text that is not UTF-8 and in a binary message.
+    let mut text = br#"["1","1",""#.to_vec();
+    for byte in &topic {
+        match byte {
+            b'"' | b'\\' | 0..32 => text.extend(format!("\\u{byte:04x}").bytes()),
+            _ => text.push(*byte),
+        }
+    }
+    text.extend(br#"","phx_join",{}]"#);
+    let mut binary = vec![0, 1, 1, topic.len() as u8, 4];
+    binary.extend(b"11");
+    binary.extend(&topic);
+    binary.extend(b"echo");
+    for (opcode, message) in [(TEXT, text), (2, binary)] {
+        let mut bob = connect_as(&server, "/token/bob");
+        bob.get_mut().write_all(&masked(opcode, &message)).unwrap();
+        // 1007 for a text message that is not UTF-8.
+        let code = hear_close(&mut bob);
+        assert!(code == 1007 || code == 1008, "{code}");
+    }
+    // Its bytes as characters are another topic.
+    let escaped: String = topic.iter().map(|byte| format!("\\u{byte:04x}")).collect();
+    let mut bob = connect_as(&server, "/token/bob");
+    join(&mut bob, "1", "room:b");
+    say(
+        &mut bob,
+        &format!(r#"["2","2","{escaped}","phx_join",{{}}]"#),
+    );
+    assert!(hear(&mut bob).contains("unmatched topic"));
+    say(
+        &mut bob,
+        &format!(r#"["1","3","room:b","publish","{escaped}"]"#),
+    );
+    beat(&mut bob, "4");
+    beat(&mut ann, "4");
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    beat(&mut ann, "5");
+    server.finish();
+}
+
+#[test]
+fn a_disconnected_socket_ends_all_its_channels() {
+    let server = start(&["settings.max_events = 1000000"]);
+    let mut bob = connect_as(&server, "/token/bob");
+    let mut ann = connect_as(&server, "/token");
+    // More than max_tasks.
+    for id in 0..70 {
+        join(&mut bob, "1", &format!("room:{id}"));
+        join(&mut ann, "1", &format!("room:{id}"));
+    }
+    page(&server, "/logout");
+    let mut left = std::collections::BTreeSet::new();
+    while left.len() < 70 {
+        let frame = hear(&mut bob);
+        assert!(frame.contains("left"), "{frame}");
+        left.insert(frame);
+    }
+    assert_eq!(hear_close(&mut ann), 4001);
+    server.finish();
+}
+
+#[test]
+fn a_full_queue_refuses_a_disconnect() {
+    let server = start(&["settings.max_tasks = 3"]);
+    let mut client = connect_as(&server, "/token");
+    join(&mut client, "1", "room:a");
+    say(
+        &mut client,
+        r#"["1","2","room:a","disconnect until full",9]"#,
+    );
+    assert_eq!(hear(&mut client), ok("1", "2", "room:a", "3"));
+    server.finish();
+}
+
+#[test]
+fn a_socket_whose_identity_finds_no_room_is_closed() {
+    let server = start(&["settings.shards = 1", "settings.shard_topics = 1"]);
+    let mut ann = connect_as(&server, "/token");
+    // The shard has its topic once a second socket of ann stays open.
+    let mut other = connect_as(&server, "/token");
+    beat(&mut other, "1");
+    let mut bob = connect_as(&server, "/token/bob");
+    assert_eq!(hear_close(&mut bob), 1013);
+    warned(&server, 8, |lines| {
+        lines
+            .iter()
+            .any(|line| line == "a socket closed: the shard of its identity is full")
+    });
+    beat(&mut ann, "2");
+    server.finish();
+}
+
+#[test]
+fn an_operator_hears_of_a_disconnect_that_finds_no_room() {
+    let source = program(&["settings.shards = 1", "settings.max_events = 1000000"])
+        .replace("const workers: i64 = 0", "const workers: i64 = 3");
+    let server = Server::start_program(&source);
+    let mut client = connect_as(&server, "/token/bob");
+    join(&mut client, "1", "room:a");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let fillers: Vec<_> = (0..40)
+        .map(|_| {
+            let mut filler = connect_as(&server, "/token/bob");
+            join(&mut filler, "1", "room:b");
+            filler
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        for mut filler in fillers {
+            let stop = &stop;
+            scope.spawn(move || {
+                let fill = masked(TEXT, br#"["1","2","room:b","fill",64]"#).repeat(20);
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    filler.get_mut().write_all(&fill).unwrap();
+                    let mut replies = 0;
+                    while replies < 20 {
+                        replies += usize::from(hear(&mut filler).contains("phx_reply"));
+                    }
+                }
+            });
+        }
+        // The fillers' own lines, far more than the limit, do not crowd out
+        // these.
+        let mut errors = String::new();
+        let mut until = |line: &str, act: &mut dyn FnMut()| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !errors.contains(line) && std::time::Instant::now() < deadline {
+                act();
+                errors = server.errors();
+            }
+            errors.contains(line)
+        };
+        let dropped = until("webapp: a disconnect was dropped: no room", &mut || {
+            // The channel hears of it too. Its own queue must not fill, as
+            // that ends it.
+            say(&mut client, r#"["1","2","room:a","disconnect","nobody"]"#);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        });
+        let waited = until("webapp: a reply's disconnect waits for room", &mut || {
+            page(&server, "/logout");
+        });
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(dropped && waited, "{dropped} {waited}: {errors}");
+        hear_until(&mut client, "unsent");
+    });
+    server.finish();
+}
