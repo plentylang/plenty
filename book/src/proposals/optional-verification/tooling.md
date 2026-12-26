@@ -35,7 +35,9 @@ plenty verify --all
 A focused run should list the implementations checked and the contracts
 taken on trust. Verifying one caller against a declaration does not certify
 the callee. A project run should follow those dependencies and report any
-remaining assumptions.
+remaining assumptions. For generic functions, distinguish a proof using
+only protocol guarantees from checks of selected concrete instantiations.
+Checking one writer cannot establish a claim about every `W: Writer`.
 
 | Arithmetic suite | Behavior |
 | --- | --- |
@@ -43,11 +45,22 @@ remaining assumptions.
 | [`unchecked:`](../../design/language/03-types/numbers.md#unchecked-blocks) | Trap on failure |
 | Proposed `proven:` | Require a proof during verification and retain runtime traps in ordinary builds |
 
-For the first experiment, keep every runtime check. A failed or skipped
-verification must never authorize an optimization. If a future build uses
-proofs to remove checks, it must establish all preconditions at each call,
-including unverified and foreign entry points. Where a precondition cannot
-be enforced at runtime, retain the checks or reject the optimization.
+For the first experiment, compile `proven:` exactly like `unchecked:`.
+Keep its lexical scope, ordinary result type and traps. Indexing, casts,
+nested `checked:` blocks and calls retain their own rules. A proof about
+arithmetic in `write_all` gives no guarantee that a writer cannot trap.
+
+Treat `requires` as a logical premise. In an ordinary build, calling
+`difference(2, 3)` reaches a subtraction that traps. In a verified caller
+the call itself fails verification because `2 >= 3` is false. A public
+wrapper can check `a >= b` and return a typed error before calling
+`difference`. This lets unverified clients use a total operation.
+
+A failed or skipped verification must never authorize an optimization.
+If a future build removes checks based on proofs, it must establish all
+preconditions at each call, including unverified and foreign entry points.
+Where a precondition cannot be established statically or enforced at
+runtime, retain the checks or reject the optimization.
 Any reused proof must match the code, contracts, dependencies and target
 semantics it relied on.
 
@@ -63,11 +76,17 @@ describing the actual operations, branch conditions, mutations and exits.
    overflow, early returns, cleanup and traps.
 3. At a call, prove the callee's preconditions and apply its guarantees.
    Treat any effects outside the supported model as unresolved.
-4. At a loop, prove the invariant initially and after an arbitrary iteration
-   starting from any state satisfying it. Use the invariant and exit condition
-   after the loop. Check a decreasing measure separately for termination.
-5. Check every applicable postcondition on each return path. Check absence
-   of traps separately so a trap cannot masquerade as a successful return.
+4. At a loop, prove the invariant on entry. Forget prior facts about
+   locations the loop can change. Assume the invariant at an arbitrary
+   iteration and split on the guard. Every path back to the head, including
+   `continue`, must restore the invariant. Check a decreasing measure
+   separately for termination.
+5. For a pure loop guard, normal exit gives the invariant and the negated
+   guard. Model any effects of evaluating the guard before using exit facts.
+   A `break` carries the facts at that statement. For example, breaking
+   early from the loop in `write_all` could reach `Ok(())` with `at < stop`.
+6. Check every applicable postcondition on each return path, including
+   propagated errors. Check absence of traps separately.
 
 Start with linear integer arithmetic. A decision procedure or an SMT solver
 such as Z3 or cvc5 could check whether the path facts and the negation of
@@ -76,12 +95,16 @@ each goal can hold together. For the transfer, one query asks whether
 ```text
 0 <= amount <= a <= u64.MAX
 0 <= b <= u64.MAX - amount
-(a - amount) + (b + amount) != a + b
+a_after == a - amount
+b_after == b + amount
+a_after + b_after != a + b
 ```
 
-has any solution. The arithmetic domain matters. Mathematical integers
-with explicit range checks work here. Wrapping operations, bit shifts and
-floored division need faithful models of their own.
+has any solution. Generate the two `_after` equations from the assignments
+in the implementation. Taking them from the postconditions would assume
+part of the very contract under test. Mathematical integers with explicit
+range checks work here. Wrapping operations, bit shifts and floored division
+need faithful models of their own.
 
 | Outcome | What the tool can say |
 | --- | --- |
@@ -109,7 +132,7 @@ function and establish the postcondition without changing the specification.
 def reverse(items: &mut [i64]) -> ():
     ensures:
         for all i in range(len(items)):
-            items[i] == old(items[len(items) - 1 - i])
+            items[i] == old(items)[len(items) - 1 - i]
     ...
 ```
 
@@ -119,26 +142,39 @@ A companion file such as `reverse.proof.plenty` could hold long derivations.
 Keep the public promise beside the function so a reviewer can read it
 without following every proof step.
 
-For example, `plenty verify --json` might report this goal after a pair
-of indices moves inward.
+Consider the [slice reversal example](../../design/language/04-expressions/slices.md#slice-views).
+It uses inclusive endpoints, initially `lo = 0` and `hi = len(items) - 1`.
+While `lo < hi`, it swaps the endpoints and moves both inward. If an
+agent suggests `lo <= hi` as an invariant, `plenty verify --json` could
+report a concrete failure.
 
 ```text
 {
   "function": "reverse",
-  "status": "unknown",
-  "obligations": [{
-    "kind": "loop_invariant_preservation",
-    "line": 12,
-    "goal": "left + 1 <= right - 1",
-    "facts": ["0 <= left", "left < right", "right <= len(items)"]
-  }]
+  "claim": "loop_invariant_preservation",
+  "status": "disproved",
+  "goal": "lo <= hi",
+  "input": {"items": [7, 9]},
+  "before": {"lo": 0, "hi": 1},
+  "after": {"lo": 1, "hi": 0}
 }
 ```
 
-Adjacent indices violate the goal. If `right` is exclusive, the author
-might stop when fewer than two elements remain. The agent should check
-whether the state is reachable and whether the invariant describes the
-algorithm before changing either.
+The swap produced the correct answer. The invariant was too strong.
+Even an empty view starts with `hi == -1`. For `n = len(items)`, try
+
+```text
+invariant 0 <= lo <= hi + 1 <= n
+invariant lo + hi == n - 1
+decreases hi + 1 - lo
+```
+
+These establish safe endpoints under the guard and allow them to cross
+by one. To prove the contents, track two more facts for each valid index.
+Outside the inclusive interval, the element already equals its mirror
+in the entry sequence. Inside, it retains its entry value. The sum of the
+endpoints makes each swap a swap of mirrors. At exit the interval is empty
+or contains only the middle element, which is its own mirror.
 
 **Review the proposition as carefully as the proof.** A passing proof
 can conceal an impossible precondition, an unreachable success case or a
