@@ -615,6 +615,8 @@ mod test_std_actor_http_services;
 mod test_std_actor_http_sockets;
 #[path = "test_std_actor_net.rs"]
 mod test_std_actor_net;
+#[path = "test_std_actor_pubsub.rs"]
+mod test_std_actor_pubsub;
 #[path = "test_std_actor_tls.rs"]
 mod test_std_actor_tls;
 #[path = "test_std_actor_webapp_assets.rs"]

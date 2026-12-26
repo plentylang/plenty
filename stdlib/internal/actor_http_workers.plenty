@@ -64,7 +64,7 @@ def run_attached_pinned[F, H, M](listener: TcpListener, create: F, tls: Option[S
     counters = storage(admission_counters(actors))?
     node = storage(acceptor_node[F, H](listener, create, tls, config, counters))?
     root = network(actors.start(node, config.checkpoint_budget.get()))?
-    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, pinned_root_live[Node[F, H], M]))?
+    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, pinned_root_live[Node[F, H], M], False))?
     network(actors.shutdown())?
     Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))
 
@@ -87,7 +87,7 @@ pub def serve_application_parallel[A: Application[M, S, H, SE, FE], S: Service[M
     failed = storage(actors.add_counter())?
     node = storage(supervisor_node[A, H, FE, S](listener, running, tls, settings, config, counters, failed, key))?
     root = network(actors.start(node, config.checkpoint_budget.get()))?
-    ran = network(drive[std.actor.HttpWorkers[ServiceNode[A, H, FE, S], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, pinned_root_live[ServiceNode[A, H, FE, S], M]))
+    ran = network(drive[std.actor.HttpWorkers[ServiceNode[A, H, FE, S], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, pinned_root_live[ServiceNode[A, H, FE, S], M], True))
     drained = service_result(ran, &actors, failed)?
     network(actors.shutdown())?
     Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))
