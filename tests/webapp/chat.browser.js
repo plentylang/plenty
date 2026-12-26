@@ -66,6 +66,53 @@ describe(`the chat example on ${name}`, {skip: skipReason()}, () => {
     await page.click("#send button")
   }
 
+  const people = "[...document.querySelectorAll('#people li')].map(e => e.textContent).join()"
+  const here = names => `${people} === ${JSON.stringify(names)}`
+  async function leave(page){
+    pages.splice(pages.indexOf(page), 1)
+    await page.close()
+  }
+
+  test("everybody sees who is here, with one entry for each person", async () => {
+    const ann = await login(browsers[0], "Ann")
+    await ann.until(here("Ann"))
+    const bob = await login(browsers[1], "Bob <b>")
+    for(const page of [ann, bob]){ await page.until(here("Ann,Bob <b>")) }
+
+    const second = await visit(browsers[0], "/chat")
+    for(const page of [ann, bob, second]){ await page.until(here("Ann (2 tabs),Bob <b>")) }
+    await leave(second)
+    for(const page of [ann, bob]){ await page.until(here("Ann,Bob <b>")) }
+    await ann.click("form[action='/logout'] button")
+    await bob.until(here("Bob <b>"))
+  })
+
+  test("after a restart everybody is here again", async () => {
+    expected = ["WebSocket"]
+    const all = [await login(browsers[0], "Ann"), await visit(browsers[0], "/chat"), await login(browsers[1], "Bob")]
+    for(const page of all){
+      await page.until(here("Ann (2 tabs),Bob"))
+      await page.run("window.same = true; 0")
+    }
+    const port = String(server.port)
+    assert.equal(await server.stop("SIGTERM"), 0)
+    for(const page of all){
+      await page.until("document.getElementById('status').textContent === 'Reconnecting'")
+      // Only the new server's answer can fill it again.
+      await page.run("document.getElementById('people').replaceChildren(); 0")
+    }
+    server = await program.start({PORT: port, SECRET})
+    // phoenix.js reconnects a hidden tab only once it is shown.
+    for(const page of all.slice(1)){ await page.until(`${connected} && ${here("Ann,Bob")}`, 30000) }
+    await all[0].send("Page.bringToFront")
+    for(const page of all){
+      await page.until(`${connected} && ${here("Ann (2 tabs),Bob")}`)
+      assert.equal(await page.run("window.same"), true)
+    }
+    await leave(all[2])
+    for(const page of all.slice(0, 2)){ await page.until(here("Ann (2 tabs)")) }
+  })
+
   test("the page without a session goes to the login form", async () => {
     const page = await visit(browsers[0], "/chat")
     assert.equal(await page.run("location.pathname"), "/")
@@ -137,7 +184,7 @@ describe(`the chat example on ${name}`, {skip: skipReason()}, () => {
       assert.deepEqual(await page.run(messages), ["Ada: one", "Ada: two"])
     }
     // Closing one tab leaves the other in the room.
-    await second.close()
+    await leave(second)
     pages.splice(pages.indexOf(second), 1)
     await say(first, "three")
     await first.until("document.querySelectorAll('#messages li').length === 3")
@@ -158,6 +205,21 @@ describe(`the chat example on ${name}`, {skip: skipReason()}, () => {
     await server.exited
     server = await program.start({PORT: String(server.port), SECRET})
     await second.until("document.getElementById('status').textContent === 'Refused: unauthorized'", 30000)
+  })
+
+  test("the form stays in place when the notices above it fill", async () => {
+    const ada = await login(browsers[0], "Ada")
+    await ada.until(here("Ada"))
+    const moved = await ada.run(`(() => {
+      const top = () => document.getElementById("send").getBoundingClientRect().top
+      const [people, typing] = ["people", "typing"].map(id => document.getElementById(id))
+      typing.textContent = "Bob is typing"
+      const full = top()
+      typing.textContent = ""
+      people.replaceChildren()
+      return full - top()
+    })()`)
+    assert.equal(moved, 0)
   })
 
   test("open pages rejoin after the server restarts", async () => {

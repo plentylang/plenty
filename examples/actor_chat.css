@@ -1,5 +1,6 @@
 body { font: 1rem/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
-#people { display: flex; gap: .5rem; list-style: none; padding: 0; }
+/* The height keeps the form from moving under a pointer when the list fills. */
+#people { min-height: 1.5rem; display: flex; gap: .5rem; list-style: none; padding: 0; }
 #people li { background: #def; color: #024; border-radius: 1rem; padding: 0 .75rem; }
 #messages { list-style: none; padding: 0; min-height: 10rem; overflow-wrap: anywhere; }
 #typing { min-height: 1.5rem; color: #666; }

@@ -22,7 +22,7 @@ import std.time
 from std.actor.webapp import Event, Join, Socket, SocketError
 from std.actor.webapp.page import Assets, Shell
 from std.actor.webapp.reply import Reply
-from std.actor.webapp.session import SessionError, Sessions
+from std.actor.webapp.session import Sessions
 from std.actor.webapp.site import Request, SiteError
 from std.actor.webapp.wire import Payload
 from std.bytes import Bytes, BytesError
@@ -30,7 +30,6 @@ from std.json import Json, Member
 from std.sync import CancellationToken
 from std.thread import spawn
 
-type PageFailure = SiteError | SessionError
 type RoomFailure = AllocError | BytesError | SocketError
 
 const script: bytes = include_bytes("actor_chat.js")
@@ -48,6 +47,7 @@ const login_page: str = """<main><h1>Chat</h1>
 const chat_page: str = """<main id="chat"><h1>Lobby</h1>
 <form action="/logout" method="post"><span id="name"></span> <button>Log out</button></form>
 <p id="status" role="status">Connecting</p>
+<ul id="people" aria-label="Who is here"></ul>
 <ol id="messages" aria-live="polite"></ol>
 <p id="typing"></p>
 <form id="send"><label>Message <input name="text" autocomplete="off"></label> <button>Send</button></form>
@@ -62,7 +62,7 @@ pub class Chat:
     pub assets: Assets
     pub sessions: Sessions
 
-    pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, PageFailure]:
+    pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, SiteError]:
         if Some(reply) = self.assets.answer(&request.head, &request.target)?:
             return Ok(reply)
         get = request.head.method == "GET" or request.head.method == "HEAD"
@@ -85,7 +85,7 @@ pub class Chat:
 
     # Anyone can take any name here. An application with accounts checks a
     # password and uses the account's id as the identity.
-    def login(self, request: &Request) -> Result[Reply, PageFailure]:
+    def login(self, request: &Request) -> Result[Reply, SiteError]:
         form = match request.form():
             case Ok(form):
                 form
@@ -119,6 +119,8 @@ pub class Room:
                 self.name = name.copy()?
             case Nothing:
                 return Ok(Join.Refuse("unauthorized"))
+        # Everybody sees who is here. Ends with the channel.
+        socket.track(&self.name.to_text()?, &Json.Object([]?))?
         Ok(Join.Reply(field("name", self.name.to_text()?)?))
 
     pub def receive(self: &mut Room, event: Event[()], socket: &mut Socket[()]) -> Result[(), RoomFailure]:
@@ -155,7 +157,7 @@ def said(body: &Json) -> Option[str]:
         case _:
             Nothing
 
-type StartFailure = PageFailure | IoError | std.actor.http.server.ServerError | std.net.NetError | std.secrets.SecretsError | std.signal.SignalError
+type StartFailure = SiteError | IoError | std.actor.http.server.ServerError | std.net.NetError | std.secrets.SecretsError | std.signal.SignalError
 
 def secret() -> Result[Bytes, StartFailure]:
     match std.env.get("SECRET")?:

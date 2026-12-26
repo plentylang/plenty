@@ -3,8 +3,8 @@
 One browser on a [WebSocket](actor-live-connections.md) needs one actor. A chat
 also needs messages to travel between actors, a way to say which room they are
 for, and replies that match requests. Phoenix channels define all three, and
-`std.actor.webapp` speaks their
-protocol, so Phoenix's own JavaScript client works with a Plenty server.
+`std.actor.webapp` speaks their protocol, so Phoenix's own JavaScript client
+works with a Plenty server.
 
 A client **joins** a *topic*, here `room:lobby`. The server makes one `Channel`
 value for each join, and that value handles the client's events on that topic.
@@ -147,30 +147,67 @@ script and adds it to your pages. Set messages as `textContent`, never as
 ## Know who is speaking
 
 This program lets anyone join under any name, which only suits a demonstration.
-By default a client without an identity cannot join any topic, and a handshake
-must carry the `Origin` of your own site. Remove `allow_anonymous` and
-`allow_missing`, and give each visitor a
-[session](../../design/stdlib/actor-webapp-session.md):
+Remove `allow_anonymous`, and a client without an identity cannot join any
+topic. Then give each visitor a
+[session](../../design/stdlib/actor-webapp-session.md), kept in a signed cookie:
 
 ```plenty fragment
-# At login, after checking who the visitor is:
-reply.add("Set-Cookie", &self.sessions.start(name.as_bytes(), &std.time.wall_now())?)?
+# In main, before `keys` is given to config. Chat holds `sessions` in a field.
+mut sessions = std.actor.webapp.session.sessions(keys.copy()?, "chat")?
 
-# In main:
+# In main, once there are settings:
 settings.sessions = Some(sessions.copy()?)
 
-# In Room.join:
+# In Chat.answer, after checking who the visitor is:
+reply.add("Set-Cookie", &self.sessions.start(name.as_bytes(), &std.time.wall_now())?)?
+
+# In Room.join, instead of reading the payload:
 match socket.identity():
     case Some(name):
         self.name = name.copy()?
+        Ok(Join.Accept)
     case Nothing:
-        return Ok(Join.Refuse("unauthorized"))
+        Ok(Join.Refuse("unauthorized"))
 ```
+
+The cookie is for HTTPS only. To try the program over plain HTTP on your own
+machine, call `sessions.allow_plain_http()` before copying `sessions`.
 
 The browser sends the cookie with the handshake, so the page needs no code for
 it. The identity is read once, when the connection opens. Logging out stops new
 connections, but another tab's open connection keeps its identity until it
 closes.
 
+Remove `allow_missing` too. Browsers name the site a page came from in the
+`Origin` field, and this program's own client does not send one. Pages served
+from the same host and port as the socket are then accepted without further
+settings, and other sites are refused, so they cannot use your visitors'
+cookies. If your pages are on another address, name it:
+
+```plenty fragment
+settings.origins.allow("https://example.com")?
+```
+
+## Show who is here
+
+Each connection can announce its visitor, here at the end of `Room.join`:
+
+```plenty fragment
+socket.track(&self.name.to_text()?, &Json.Object([]?))?
+```
+
+Every client on the topic is told when that list changes, and `phoenix.js`
+keeps it up to date:
+
+```js
+const presence = new Phoenix.Presence(room);
+presence.onSync(() => showNames(presence.list((name) => name)));
+```
+
+A visitor with two tabs is listed once, with two entries in `metas`. A visitor
+whose connection breaks without a goodbye stays listed for up to 30 seconds. A
+hidden tab that lost its connection returns to the list when it is shown again,
+because `phoenix.js` waits until then to reconnect.
+
 The repository's `examples/actor_chat.plenty` is the complete application, with
-a login form, pages and "Ada is typing".
+a login form, pages, a list of who is here, and "Ada is typing".

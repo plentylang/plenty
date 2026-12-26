@@ -23,6 +23,12 @@
     clearTimeout(typing);
     typing = setTimeout(() => { byId("typing").textContent = ""; }, 3000);
   });
+  // Follows who is in the room. A visitor has one meta for each open tab.
+  const presence = new Phoenix.Presence(room);
+  presence.onSync(() => {
+    const names = presence.list((name, { metas }) => metas.length > 1 ? `${name} (${metas.length} tabs)` : name);
+    byId("people").replaceChildren(...names.sort().map(item));
+  });
   room.onError(() => { status.textContent = "Reconnecting"; });
   room.join()
     .receive("ok", ({ name }) => { byId("name").textContent = name; status.textContent = "Connected"; })
