@@ -237,8 +237,9 @@ proxies log. The framework logs neither.
 |---|---|
 | A valid token | The token's whole payload |
 | No token, and a valid session with `settings.sessions` set | The [session's](actor-webapp-session.md) identity |
-| An authentic token that has expired | `Nothing`; the page can then ask for a new one |
+| An authentic token that has expired | As without a token. If that gives `Nothing`, the page can ask for a new one |
 | Neither | `Nothing` |
+| A valid token and a valid session with different identities | The handshake is refused |
 | A malformed or altered token, or one for another purpose | The handshake is refused |
 
 A client without an identity can join only topics that start with a prefix given

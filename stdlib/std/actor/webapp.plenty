@@ -1955,6 +1955,7 @@ pub class Connection[H, C, P, W]:
         if frame_cost(frame.data.len()) <= self.room(response):
             self._socket._seats[index].watch = Watch.Shown
             return response.send_message(Kind.Text, &frame.data)
+        self._socket._seats[index].watch = Watch.Asked
         Ok(())
 
     def untracked(self: &mut Connection[H, C, P, W], id: i64, key: &[u8], response: &mut Response, context: &mut Context[Notice[Traffic[P]], ServerError]) -> Result[(), ServerError]:
