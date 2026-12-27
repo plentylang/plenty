@@ -625,7 +625,7 @@ fn dial_and_lookup_from_an_actor() {
 fn deadline_and_output_room_helpers_accept_representation_boundaries() {
     let net = include_str!("../stdlib/std/actor/net.plenty");
     let later = net
-        .split("def later(")
+        .split("const longest: u64")
         .nth(1)
         .unwrap()
         .split("# Buffer sizes")
@@ -633,13 +633,13 @@ fn deadline_and_output_room_helpers_accept_representation_boundaries() {
         .unwrap();
     let output_room = &net[net.find("def output_room(").unwrap()..];
     let source = format!(
-        r#"def later({later}
+        r#"const longest: u64{later}
 {output_room}
 def main() -> Result[(), IoError]:
     print("__test_begin_no_allocations__")?
     a = later(0u64, u64.MAX)
-    b = later(u64.MAX, 0u64)
-    c = later(u64.MAX, 1u64)
+    b = later(longest, u64.MAX)
+    c = later(longest, 1u64)
     d = output_room(i64.MAX, 9223372036854775806)
     e = output_room(i64.MAX, 0)
     f = count_refusal(9223372036854775806)
@@ -671,7 +671,7 @@ def main() -> Result[(), IoError]:
             .join("\n");
         assert_eq!(
             actual,
-            "18446744073709551615 18446744073709551615 18446744073709551615 1 9223372036854775807 9223372036854775807 9223372036854775807"
+            "4611686018427387903 9223372036854775806 4611686018427387904 1 9223372036854775807 9223372036854775807 9223372036854775807"
         );
     }
 }

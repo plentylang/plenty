@@ -21,6 +21,8 @@ const capacity: i64 = 32
 const heap_limit: i64 = 1048576
 const timeout_ms: u32 = 1000u32
 const response_timeout_ms: u32 = 5000u32
+# Every timeout is the longest Duration.
+const unlimited: bool = False
 const factory_fails: bool = False
 const secure: bool = False
 const signal_stop: bool = False
@@ -65,6 +67,16 @@ def main() -> ():
     config.response_timeout = std.time.milliseconds(response_timeout_ms)
     config.handshake_timeout = std.time.milliseconds(timeout_ms)
     config.drain_timeout = std.time.seconds(2u32)
+    if unlimited:
+        longest = u64.MAX
+        config.idle_timeout = std.time.nanoseconds(longest)
+        config.head_timeout = std.time.nanoseconds(longest)
+        config.body_timeout = std.time.nanoseconds(longest)
+        config.write_timeout = std.time.nanoseconds(longest)
+        config.response_timeout = std.time.nanoseconds(longest)
+        config.handshake_timeout = std.time.nanoseconds(longest)
+        config.heartbeat = std.time.nanoseconds(longest)
+        config.drain_timeout = std.time.nanoseconds(longest)
     stop = CancellationToken().unwrap()
     with spawn(cancel_from_stdin, signals, stop.share()).unwrap() as task:
         report = run(listener, &config, &stop)

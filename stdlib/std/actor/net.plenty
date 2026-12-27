@@ -20,14 +20,15 @@ const max_writes: i64 = 4
 def now() -> u64:
     __time_monotonic()
 
+# A longer span counts as this one, 146 years. The timer for a deadline is
+# started a little after `now` was read, so a deadline at the end of the clock
+# would be out of its range.
+const longest: u64 = u64.MAX // 4u64
+
 def later(at: u64, span: u64) -> u64:
-    due = checked:
-        at + span
-    match due:
-        case Ok(value):
-            value
-        case Err(_):
-            u64.MAX
+    # The clock starts near zero at boot, so the sum is far below u64.MAX.
+    unchecked:
+        at + (longest if span > longest else span)
 
 # Buffer sizes and deadlines for each connection. A zero duration turns that
 # deadline off.

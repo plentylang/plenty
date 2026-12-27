@@ -194,8 +194,12 @@ storage. If transport growth runs out of memory after encryption, TLS
 drains the ciphertext through the existing allocation. The HTTP response queue separately owns the bytes that must
 survive a partial write and the end of the handler callback.
 
-Zero phase durations disable those phase timers. A zero drain duration instead
-requests immediate teardown. The independent heap, buffer and protocol limits
+Zero turns off `idle_timeout`, `head_timeout`, `body_timeout`, `write_timeout`,
+`response_timeout`, `handshake_timeout` and `heartbeat`. A zero `drain_timeout`
+instead requests immediate teardown. Any of these durations above 146 years
+counts as 146 years.
+
+The independent heap, buffer and protocol limits
 all apply: increasing `max_body` alone does not increase available memory.
 The runtime has at most 1024 live actor heaps per process, including the server's
 acceptor and any other stages. Capacity is not a promise that admission can
