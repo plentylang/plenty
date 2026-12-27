@@ -2,7 +2,7 @@
 
 **Status: Partly implemented (Phases 1–3 complete). Design accepted.** The
 [`std.plot` reference](../design/stdlib/plot.md) documents Phases 1–3,
-which are implemented: tables, reflected `records()` over `@serial` (with
+which are implemented: tables, `@serial` `records()` (with
 optional `fields=` selection and nullable `MaybeInt`/`MaybeBool` columns),
 typed record accessors (including `date` and `datetime`), layer-specific data
 and inherited mappings, `factor` with explicit levels, `after_stat`, all 27

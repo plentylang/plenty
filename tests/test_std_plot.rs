@@ -7488,8 +7488,8 @@ class WithBigU64:
             print("unexpected err", err)?
 
     match gg.records(&wm, fields=[""]?):
-        case Err(PlotError.InvalidSetting(_)):
-            print("empty_field", True)?
+        case Err(PlotError.InvalidSetting(msg)):
+            print("empty_field", "empty" in msg)?
         case Ok(_):
             print("unexpected ok")?
         case Err(err):
@@ -7570,7 +7570,15 @@ class BadSchema:
         r#"
     reord = [Reordered(0), Reordered(1)]?
     t = gg.records(&reord)?
-    print("reord", t.height(), t.names()?)?
+    reord_h = t.height()
+    reord_names = t.names()?
+    pr = gg.ggplot(t, gg.aes("x", "y"), [
+        gg.geom_point(),
+        gg.coord_cartesian(xlim=(0.0, 5.0), ylim=(0.0, 5.0), expand=False),
+    ]?)?
+    mut c_r = std.io.cursor(std.bytes.empty()?)
+    drop(pr.write_svg(&mut c_r)?)
+    print("reord", reord_h, reord_names, c_r.data.to_text()?.count("<circle ") == 2)?
 
     match gg.records(&[BadSchema(0), BadSchema(1)]?):
         case Err(PlotError.WrongKind(msg)):
@@ -7623,6 +7631,575 @@ class BadSchema:
     );
     assert_eq!(
         output.trim(),
-        "reord 2 [\"x\", \"y\"]\nkind True\ndup True\nmissing True True\nextra True\nnoop True\nempty_name True"
+        "reord 2 [\"x\", \"y\"] True\nkind True\ndup True\nmissing True True\nextra True\nnoop True\nempty_name True"
+    );
+}
+
+#[test]
+fn records_maybe_columns_scales_facets_geoms_and_promotions() {
+    let output = run_plot_with_header(
+        r#"
+import std.serial
+
+@serial
+class NullableMix:
+    # Null-first int & bool, value-first num & text, all-nothing.
+    n_int: Option[i64]
+    n_bool: Option[bool]
+    v_num: Option[f64]
+    v_text: Option[str]
+    all_null: Option[f64]
+    x: f64
+
+class PromoRow:
+    step: i64
+
+    def __encode__[E, S: std.serial.Encoder[E]](self, out: &mut S) -> Result[(), std.serial.SerialError[E]]:
+        std.serial.wrap(out.start_object())?
+        std.serial.at(std.serial.wrap(out.field("mi_to_mn")), std.serial.Step.Field("mi_to_mn"))?
+        if self.step == 0:
+            std.serial.at(std.serial.wrap(out.integer(1)), std.serial.Step.Field("mi_to_mn"))?
+        elif self.step == 1:
+            std.serial.at(std.serial.wrap(out.null()), std.serial.Step.Field("mi_to_mn"))?
+        else:
+            std.serial.at(std.serial.wrap(out.decimal(3.5)), std.serial.Step.Field("mi_to_mn"))?
+        std.serial.at(std.serial.wrap(out.field("mn_to_mi")), std.serial.Step.Field("mn_to_mi"))?
+        if self.step == 0:
+            std.serial.at(std.serial.wrap(out.decimal(1.5)), std.serial.Step.Field("mn_to_mi"))?
+        elif self.step == 1:
+            std.serial.at(std.serial.wrap(out.null()), std.serial.Step.Field("mn_to_mi"))?
+        else:
+            std.serial.at(std.serial.wrap(out.integer(4)), std.serial.Step.Field("mn_to_mi"))?
+        std.serial.wrap(out.end_object())
+"#,
+        r#"
+    rows = [
+        NullableMix(Nothing, Nothing, Some(10.0), Some("alpha"), Nothing, 1.0),
+        NullableMix(Some(10), Some(True), Nothing, Nothing, Nothing, 2.0),
+        NullableMix(Some(2), Some(False), Some(30.0), Some("beta"), Nothing, 3.0),
+        NullableMix(Some(10), Some(True), Some(20.0), Some("alpha"), Nothing, 4.0),
+    ]?
+    t = gg.records(&rows)?
+
+    # Numeric factor ordering on MaybeInt: "2" must appear before "10" (not lexical "10" < "2"),
+    # and multi-layer merge with Column.Int preserves numeric order.
+    extra = gg.table([
+        ("x", Column.Num([5.0]?)),
+        ("v_num", Column.Num([25.0]?)),
+        ("n_int", Column.Int([100]?)),
+    ]?)?
+    p_fac = gg.ggplot(t.share(), gg.aes("x", "v_num", colour=gg.factor("n_int")), [
+        gg.geom_point(),
+        gg.geom_point(data=extra),
+    ]?)?
+    mut c_fac = std.io.cursor(std.bytes.empty()?)
+    drop(p_fac.write_svg(&mut c_fac)?)
+    svg_fac = c_fac.data.to_text()?
+    pos2 = svg_fac.find(">2<").unwrap_or(-1)
+    pos10 = svg_fac.find(">10<").unwrap_or(-1)
+    pos100 = svg_fac.find(">100<").unwrap_or(-1)
+    print("fac_order", pos2 >= 0 and pos2 < pos10 and pos10 < pos100)?
+
+    # MaybeBool in facet_wrap and facet_grid renders TRUE, FALSE, and (missing) strips.
+    p_fw = gg.ggplot(t.share(), gg.aes("x", "v_num"), [
+        gg.geom_point(),
+        gg.facet_wrap("n_bool"),
+    ]?)?
+    mut c_fw = std.io.cursor(std.bytes.empty()?)
+    drop(p_fw.write_svg(&mut c_fw, width=10.0, height=6.0)?)
+    svg_fw = c_fw.data.to_text()?
+    print("facet_wrap", "TRUE" in svg_fw, "FALSE" in svg_fw, "(missing)" in svg_fw)?
+
+    p_fg = gg.ggplot(t.share(), gg.aes("x", "v_num"), [
+        gg.geom_point(),
+        gg.facet_grid(cols="n_bool"),
+    ]?)?
+    mut c_fg = std.io.cursor(std.bytes.empty()?)
+    drop(p_fg.write_svg(&mut c_fg, width=10.0, height=5.0)?)
+    svg_fg = c_fg.data.to_text()?
+    print("facet_grid", "TRUE" in svg_fg, "FALSE" in svg_fg, "(missing)" in svg_fg)?
+
+    # MaybeInt on scale_x_log10 and geom_boxplot; MaybeBool on geom_bar.
+    p_log = gg.ggplot(t.share(), gg.aes("n_int", "x"), [
+        gg.geom_point(),
+        gg.scale_x_log10(breaks=Some([2.0, 5.0, 10.0]?)),
+    ]?)?
+    mut c_log = std.io.cursor(std.bytes.empty()?)
+    notes_log = p_log.write_svg(&mut c_log)?
+    print("log10", len(notes_log) > 0, "<circle " in c_log.data.to_text()?)?
+
+    p_box = gg.ggplot(t.share(), gg.aes("v_text", "n_int"), [gg.geom_boxplot()]?)?
+    mut c_box = std.io.cursor(std.bytes.empty()?)
+    drop(p_box.write_svg(&mut c_box)?)
+    svg_box = c_box.data.to_text()?
+    print("boxplot", "alpha" in svg_box, "beta" in svg_box)?
+
+    p_bar = gg.ggplot(t.share(), gg.aes("n_bool"), [gg.geom_bar()]?)?
+    mut c_bar = std.io.cursor(std.bytes.empty()?)
+    drop(p_bar.write_svg(&mut c_bar)?)
+    svg_bar = c_bar.data.to_text()?
+    print("bar", "TRUE" in svg_bar, "FALSE" in svg_bar)?
+
+    # MaybeBool rejected on continuous scale and continuous aesthetics.
+    match gg.ggplot(t.share(), gg.aes("n_bool", "x"), [gg.geom_point(), gg.scale_x_continuous()]?):
+        case Err(PlotError.WrongKind(_)):
+            print("bool_cont_scale", True)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+    match gg.ggplot(t.share(), gg.aes("x", "x", size="n_bool"), [gg.geom_point()]?):
+        case Err(PlotError.WrongKind(_)):
+            print("bool_size", True)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+    match gg.ggplot(t.share(), gg.aes("x", "x", alpha="n_bool"), [gg.geom_point()]?):
+        case Err(PlotError.WrongKind(_)):
+            print("bool_alpha", True)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    # All-Nothing column becomes continuous MaybeNum and drops rows with a note.
+    p_null = gg.ggplot(t, gg.aes("x", "all_null"), [gg.geom_point()]?)?
+    mut c_null = std.io.cursor(std.bytes.empty()?)
+    notes_null = p_null.write_svg(&mut c_null)?
+    print("all_null", len(notes_null) > 0, "<circle " not in c_null.data.to_text()?)?
+
+    # MaybeInt -> MaybeNum and MaybeNum -> MaybeInt promotions render exact expected values.
+    promo = [PromoRow(0), PromoRow(1), PromoRow(2)]?
+    tp = gg.records(&promo)?
+    pp = gg.ggplot(tp, gg.aes("mi_to_mn", "mn_to_mi"), [
+        gg.geom_point(),
+        gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(0.0, 5.0), expand=False),
+    ]?)?
+    mut c_p = std.io.cursor(std.bytes.empty()?)
+    notes_p = pp.write_svg(&mut c_p)?
+    svg_p = c_p.data.to_text()?
+    # 2 valid points (1.0, 1.5) and (3.5, 4.0); row 1 dropped as missing.
+    print("promo", len(notes_p) > 0, svg_p.count("<circle ") == 2)?
+"#,
+    );
+    assert_eq!(
+        output.trim(),
+        "fac_order True\nfacet_wrap True True True\nfacet_grid True True True\nlog10 True True\nboxplot True True\nbar True True\nbool_cont_scale True\nbool_size True\nbool_alpha True\nall_null True True\npromo True True"
+    );
+}
+
+#[test]
+fn records_poisoning_limits_boundaries_and_bytes() {
+    let output = run_plot_with_header(
+        r#"
+import std.serial
+
+class SwallowsErr:
+    row: i64
+    retry: bool
+
+    def __encode__[E, S: std.serial.Encoder[E]](self, out: &mut S) -> Result[(), std.serial.SerialError[E]]:
+        std.serial.wrap(out.start_object())?
+        std.serial.wrap(out.field("x"))?
+        if self.row == 0:
+            std.serial.wrap(out.integer(10))?
+        else:
+            _ = out.text("bad")
+            if self.retry:
+                std.serial.wrap(out.integer(20))?
+            else:
+                return Ok(())
+        std.serial.wrap(out.end_object())
+
+class DeepSkip:
+    depth: i64
+    as_object: bool
+
+    def __encode__[E, S: std.serial.Encoder[E]](self, out: &mut S) -> Result[(), std.serial.SerialError[E]]:
+        std.serial.wrap(out.start_object())?
+        std.serial.wrap(out.field("keep"))?
+        std.serial.wrap(out.integer(1))?
+        std.serial.wrap(out.field("deep"))?
+        for _ in range(self.depth):
+            if self.as_object:
+                std.serial.wrap(out.start_object())?
+                std.serial.wrap(out.field("n"))?
+            else:
+                std.serial.wrap(out.start_array())?
+        std.serial.wrap(out.integer(0))?
+        for _ in range(self.depth):
+            if self.as_object:
+                std.serial.wrap(out.end_object())?
+            else:
+                std.serial.wrap(out.end_array())?
+        std.serial.wrap(out.end_object())
+
+class WideRecord:
+    count: i64
+
+    def __encode__[E, S: std.serial.Encoder[E]](self, out: &mut S) -> Result[(), std.serial.SerialError[E]]:
+        std.serial.wrap(out.start_object())?
+        for i in range(self.count):
+            name = match f"f{i}":
+                case Ok(s):
+                    s
+                case Err(e):
+                    return Err(std.serial.error(out.allocation(e)))
+            std.serial.wrap(out.field(&name))?
+            std.serial.wrap(out.integer(i))?
+        std.serial.wrap(out.end_object())
+
+class FaultEmitter:
+    kind: i64
+
+    def __encode__[E, S: std.serial.Encoder[E]](self, out: &mut S) -> Result[(), std.serial.SerialError[E]]:
+        if self.kind == 0:
+            return Err(std.serial.error(out.reject(std.serial.Fault.OutOfRange)))
+        if self.kind == 1:
+            return Err(std.serial.error(out.reject(std.serial.Fault.StackLimit)))
+        Err(std.serial.error(out.reject(std.serial.Fault.Unrepresentable)))
+
+class FilteredDrift:
+    mode: i64
+
+    def __encode__[E, S: std.serial.Encoder[E]](self, out: &mut S) -> Result[(), std.serial.SerialError[E]]:
+        std.serial.wrap(out.start_object())?
+        if self.mode == 0:
+            std.serial.wrap(out.field("a"))?
+            std.serial.wrap(out.integer(1))?
+            std.serial.wrap(out.field("b"))?
+            std.serial.wrap(out.integer(2))?
+        elif self.mode == 1:
+            std.serial.wrap(out.field("a"))?
+            std.serial.wrap(out.integer(1))?
+        else:
+            std.serial.wrap(out.field("a"))?
+            std.serial.wrap(out.integer(1))?
+            std.serial.wrap(out.field("a"))?
+            std.serial.wrap(out.integer(3))?
+            std.serial.wrap(out.field("b"))?
+            std.serial.wrap(out.integer(2))?
+        std.serial.wrap(out.end_object())
+
+@serial
+class EmptyRecord:
+    pass
+
+@serial
+class BoundaryRow:
+    zero: u64
+    max_ok: u64
+    min_i64: i64
+    huge: u64
+    raw: std.bytes.Bytes
+
+@serial
+class Node:
+    val: i64
+    next: Option[Box[Node]]
+
+@serial
+class WithTree:
+    x: f64
+    tree: Node
+"#,
+        r#"
+    # Sticky _failed poison prevents silent data loss when __encode__ swallows an Err.
+    match gg.records(&[SwallowsErr(0, True), SwallowsErr(1, True)]?):
+        case Err(PlotError.WrongKind(msg)):
+            print("poison_retry", "already failed" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    match gg.records(&[SwallowsErr(0, False), SwallowsErr(1, False)]?):
+        case Err(PlotError.WrongKind(msg)):
+            print("poison_ok", "already failed" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    # Exact u64/i64 boundaries, skipping unselected u64.MAX, and Bytes base64 Text column.
+    raw = std.bytes.from_bytes(b"hi")?
+    brows = [BoundaryRow(0u64, 9223372036854775807u64, -9223372036854775807 - 1, 18446744073709551615u64, raw)]?
+    tb = gg.records(&brows, fields=["zero", "max_ok", "min_i64", "raw"]?)?
+    tb_h = tb.height()
+    pb = gg.ggplot(tb, gg.aes("raw", "zero"), [gg.geom_point()]?)?
+    mut c_b = std.io.cursor(std.bytes.empty()?)
+    drop(pb.write_svg(&mut c_b)?)
+    print("bounds_bytes", tb_h == 1, "aGk=" in c_b.data.to_text()?)?
+
+    # fields=[]? still rejects non-records; empty slice still validates fields.
+    scalars = [1, 2]?
+    match gg.records(&scalars, fields=[]?):
+        case Err(PlotError.WrongKind(_)):
+            print("empty_fields_scalar", True)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    dicts = [{"x": 1.0}?]?
+    match gg.records(&dicts, fields=[]?):
+        case Err(PlotError.WrongKind(_)):
+            print("empty_fields_dict", True)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    empty_rows: list[BoundaryRow] = []?
+    match gg.records(&empty_rows, fields=[""]?):
+        case Err(PlotError.InvalidSetting(msg)):
+            print("empty_slice_empty_name", "empty" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    match gg.records(&empty_rows, fields=["a", "a"]?):
+        case Err(PlotError.DuplicateColumn(msg)):
+            print("empty_slice_dup", msg == "a")?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    # 0-field record with fields=["x"]? reports "record has no fields".
+    empties = [EmptyRecord()]?
+    match gg.records(&empties, fields=["x"]?):
+        case Err(PlotError.UnknownColumn(msg)):
+            print("zero_fields", "record has no fields" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    # Filtered row-1 missing and duplicate field errors.
+    match gg.records(&[FilteredDrift(0), FilteredDrift(1)]?, fields=["a", "b"]?):
+        case Err(PlotError.ShapeMismatch(msg)):
+            print("filt_missing", "record[1]" in msg and "b" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    match gg.records(&[FilteredDrift(0), FilteredDrift(2)]?, fields=["a", "b"]?):
+        case Err(PlotError.DuplicateColumn(msg)):
+            print("filt_dup", "record[1]" in msg and "a" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    # Skip nesting depth: 256 succeeds, 257 fails (arrays and objects).
+    ok_arr = gg.records(&[DeepSkip(256, False)]?, fields=["keep"]?)?
+    ok_obj = gg.records(&[DeepSkip(256, True)]?, fields=["keep"]?)?
+    print("skip_256", ok_arr.height() == 1, ok_obj.height() == 1)?
+
+    match gg.records(&[DeepSkip(257, False)]?, fields=["keep"]?):
+        case Err(PlotError.InvalidSetting(msg)):
+            print("skip_257_arr", "256" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    match gg.records(&[DeepSkip(257, True)]?, fields=["keep"]?):
+        case Err(PlotError.InvalidSetting(msg)):
+            print("skip_257_obj", "256" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    # Field count caps: 4097 in fields= and 4097 in unfiltered record fail.
+    mut too_many = list[str]()?
+    for i in range(4097):
+        too_many.append(f"c{i}"?)?
+    match gg.records(&empty_rows, fields=too_many):
+        case Err(PlotError.InvalidSetting(msg)):
+            print("cap_fields", "4096" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    match gg.records(&[WideRecord(4097)]?):
+        case Err(PlotError.InvalidSetting(msg)):
+            print("cap_wide", "4096" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    # RecordEncoder.reject mappings for Fault.OutOfRange, StackLimit, Unrepresentable.
+    match gg.records(&[FaultEmitter(0)]?):
+        case Err(PlotError.InvalidSetting(msg)):
+            print("fault_range", "supported range" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    match gg.records(&[FaultEmitter(1)]?):
+        case Err(PlotError.InvalidSetting(msg)):
+            print("fault_stack", "stack limit" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    match gg.records(&[FaultEmitter(2)]?):
+        case Err(PlotError.WrongKind(msg)):
+            print("fault_unrep", "plot table" in msg)?
+        case Ok(_):
+            print("unexpected ok")?
+        case Err(err):
+            print("unexpected err", err)?
+
+    # Recursive @serial type exercises std.serial stack budgeting with RecordEncoder.
+    leaf = Node(1, Nothing)
+    root = Node(2, Some(Box(leaf)?))
+    trees = [WithTree(3.5, root)]?
+    tt = gg.records(&trees, fields=["x"]?)?
+    print("recursive", tt.height() == 1, tt.names()? == ["x"]?)?
+"#,
+    );
+    assert_eq!(
+        output.trim(),
+        "poison_retry True\npoison_ok True\nbounds_bytes True True\nempty_fields_scalar True\nempty_fields_dict True\nempty_slice_empty_name True\nempty_slice_dup True\nzero_fields True\nfilt_missing True\nfilt_dup True\nskip_256 True True\nskip_257_arr True\nskip_257_obj True\ncap_fields True\ncap_wide True\nfault_range True\nfault_stack True\nfault_unrep True\nrecursive True True"
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn records_allocation_failure_preserves_retry() {
+    let header = r#"
+@serial
+class Meta:
+    tag: str
+    xs: list[i64]
+
+@serial
+class RecItem:
+    a: Option[i64]
+    b: Option[f64]
+    c: Option[str]
+    d: Option[bool]
+    empty: Option[f64]
+
+@serial
+class RecOrder:
+    region: str
+    amount: f64
+    meta: Meta
+"#;
+    let mut body = String::from(
+        r#"
+items = [
+    RecItem(Nothing, Some(1.0), Nothing, Some(True), Nothing),
+    RecItem(Some(4), Nothing, Some("k"), Nothing, Nothing),
+    RecItem(Some(6), Some(2.5), Some("m"), Some(False), Nothing),
+]?
+orders = [
+    RecOrder("North", 10.0, Meta("w", [1, 2]?)),
+    RecOrder("South", 20.0, Meta("a", [3]?)),
+]?
+"#,
+    );
+    let mut helpers = String::new();
+    let budgets: Vec<_> = (0..64).step_by(4).chain([128, 256]).collect();
+    for budget in &budgets {
+        body.push_str(&format!("rec_check{budget}(&items, &orders)?\n"));
+        helpers.push_str(&format!(
+            r#"
+def rec_check{budget}(items: &[RecItem], orders: &[RecOrder]) -> Result[(), AllocError | PlotError | BytesError | IoError]:
+    print("__test_fail_allocations_after_{budget}__")?
+    r1 = gg.records(items)
+    print("__test_restore_allocations__")?
+    match r1:
+        case Ok(t):
+            print("ok1", t.height())?
+        case Err(PlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom1")?
+        case Err(e):
+            print("bad1", e)?
+
+    sel = ["region", "amount"]?
+    print("__test_fail_allocations_after_{budget}__")?
+    r2 = gg.records(orders, fields=sel)
+    print("__test_restore_allocations__")?
+    match r2:
+        case Ok(t):
+            print("ok2", t.height())?
+        case Err(PlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom2")?
+        case Err(e):
+            print("bad2", e)?
+
+    # Exercise format_record_error and unknown_record_field under tight allocation budgets.
+    print("__test_fail_allocations_after_{budget}__")?
+    r3 = gg.records(orders)
+    print("__test_restore_allocations__")?
+    match r3:
+        case Err(PlotError.WrongKind(_)):
+            print("err3")?
+        case Err(PlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom3")?
+        case Ok(_):
+            print("bad3_ok")?
+        case Err(e):
+            print("bad3", e)?
+
+    bad_sel = ["region", "amout"]?
+    print("__test_fail_allocations_after_{budget}__")?
+    r4 = gg.records(orders, fields=bad_sel)
+    print("__test_restore_allocations__")?
+    match r4:
+        case Err(PlotError.UnknownColumn(_)):
+            print("err4")?
+        case Err(PlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom4")?
+        case Ok(_):
+            print("bad4_ok")?
+        case Err(e):
+            print("bad4", e)?
+
+    # Borrowed inputs remain cleanly usable for retry.
+    ok_retry = gg.records(items)?
+    if ok_retry.height() != 3:
+        print("retry_bad")?
+    Ok(())
+"#
+        ));
+    }
+    let output = support::run_file_stdout(&format!("{}\n{helpers}", program_with(header, &body)));
+    assert_eq!(output.lines().count(), budgets.len() * 4);
+    assert!(
+        output.contains("oom1") && output.contains("ok1 3"),
+        "{output}"
+    );
+    assert!(
+        output.contains("oom2") && output.contains("ok2 2"),
+        "{output}"
+    );
+    assert!(
+        output.contains("oom3") && output.contains("err3"),
+        "{output}"
+    );
+    assert!(
+        output.contains("oom4") && output.contains("err4"),
+        "{output}"
+    );
+    assert!(
+        output.lines().all(|line| matches!(
+            line,
+            "ok1 3" | "oom1" | "ok2 2" | "oom2" | "err3" | "oom3" | "err4" | "oom4"
+        )),
+        "{output}"
     );
 }

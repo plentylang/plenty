@@ -256,12 +256,26 @@ pub class RecordEncoder:
     # Nested container stack while skipping: 0 array; 1 object expecting key/field;
     # 2 object expecting value.
     _skip_kinds: list[i64]
+    _failed: bool
 
     def begin_row(self: &mut RecordEncoder, row: i64) -> ():
         self._row = row
         self._state = 0
         self._current_col = -1
         self._skip_kinds.clear()
+
+    def settle(self: &mut RecordEncoder, result: Result[(), PlotError]) -> Result[(), PlotError]:
+        match result:
+            case Ok(_):
+                Ok(())
+            case Err(cause):
+                self._failed = True
+                Err(cause)
+
+    def check_alive(self) -> Result[(), PlotError]:
+        if self._failed:
+            return Err(PlotError.WrongKind("record encoder already failed"))
+        Ok(())
 
     def skip_before_value(self: &mut RecordEncoder) -> Result[(), PlotError]:
         if len(self._skip_kinds) == 0:
@@ -300,7 +314,8 @@ pub class RecordEncoder:
     pub def allocation(self, cause: AllocError) -> PlotError:
         PlotError.Allocation(cause)
 
-    pub def null(self: &mut RecordEncoder) -> Result[(), PlotError]:
+    def do_null(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
         col = self.before_scalar()?
         if col < 0:
             return Ok(())
@@ -309,7 +324,12 @@ pub class RecordEncoder:
         self._state = 1
         Ok(())
 
-    pub def boolean(self: &mut RecordEncoder, value: bool) -> Result[(), PlotError]:
+    pub def null(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_null()
+        self.settle(result)
+
+    def do_boolean(self: &mut RecordEncoder, value: bool) -> Result[(), PlotError]:
+        self.check_alive()?
         col = self.before_scalar()?
         if col < 0:
             return Ok(())
@@ -318,7 +338,12 @@ pub class RecordEncoder:
         self._state = 1
         Ok(())
 
-    pub def integer(self: &mut RecordEncoder, value: i64) -> Result[(), PlotError]:
+    pub def boolean(self: &mut RecordEncoder, value: bool) -> Result[(), PlotError]:
+        result = self.do_boolean(value)
+        self.settle(result)
+
+    def do_integer(self: &mut RecordEncoder, value: i64) -> Result[(), PlotError]:
+        self.check_alive()?
         col = self.before_scalar()?
         if col < 0:
             return Ok(())
@@ -327,7 +352,12 @@ pub class RecordEncoder:
         self._state = 1
         Ok(())
 
-    pub def unsigned(self: &mut RecordEncoder, value: u64) -> Result[(), PlotError]:
+    pub def integer(self: &mut RecordEncoder, value: i64) -> Result[(), PlotError]:
+        result = self.do_integer(value)
+        self.settle(result)
+
+    def do_unsigned(self: &mut RecordEncoder, value: u64) -> Result[(), PlotError]:
+        self.check_alive()?
         col = self.before_scalar()?
         if col < 0:
             return Ok(())
@@ -338,7 +368,12 @@ pub class RecordEncoder:
         self._state = 1
         Ok(())
 
-    pub def decimal(self: &mut RecordEncoder, value: f64) -> Result[(), PlotError]:
+    pub def unsigned(self: &mut RecordEncoder, value: u64) -> Result[(), PlotError]:
+        result = self.do_unsigned(value)
+        self.settle(result)
+
+    def do_decimal(self: &mut RecordEncoder, value: f64) -> Result[(), PlotError]:
+        self.check_alive()?
         col = self.before_scalar()?
         if col < 0:
             return Ok(())
@@ -347,7 +382,12 @@ pub class RecordEncoder:
         self._state = 1
         Ok(())
 
-    pub def text(self: &mut RecordEncoder, value: &str) -> Result[(), PlotError]:
+    pub def decimal(self: &mut RecordEncoder, value: f64) -> Result[(), PlotError]:
+        result = self.do_decimal(value)
+        self.settle(result)
+
+    def do_text(self: &mut RecordEncoder, value: &str) -> Result[(), PlotError]:
+        self.check_alive()?
         col = self.before_scalar()?
         if col < 0:
             return Ok(())
@@ -356,20 +396,30 @@ pub class RecordEncoder:
         self._state = 1
         Ok(())
 
-    pub def start_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+    pub def text(self: &mut RecordEncoder, value: &str) -> Result[(), PlotError]:
+        result = self.do_text(value)
+        self.settle(result)
+
+    def do_start_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
         if self._state == 0:
             return Err(PlotError.WrongKind("expected a record with named fields, found an array or tuple"))
         if self._state == 2:
             return Err(PlotError.WrongKind("lists, sets, and tuples are not supported"))
         if self._state == 3:
-            self.skip_before_value()?
             if len(self._skip_kinds) >= 256:
                 return Err(PlotError.InvalidSetting("unselected field nesting exceeds limit of 256"))
+            self.skip_before_value()?
             allocated(self._skip_kinds.append(0))?
             return Ok(())
         Err(PlotError.WrongKind("unexpected array while encoding record"))
 
-    pub def end_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+    pub def start_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_start_array()
+        self.settle(result)
+
+    def do_end_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
         if self._state == 3:
             if len(self._skip_kinds) == 0 or self._skip_kinds[-1] != 0:
                 return Err(PlotError.WrongKind("unexpected end of array while skipping unselected field"))
@@ -379,21 +429,31 @@ pub class RecordEncoder:
             return Ok(())
         Err(PlotError.WrongKind("unexpected end of array while encoding record"))
 
-    pub def start_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+    pub def end_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_end_array()
+        self.settle(result)
+
+    def do_start_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
         if self._state == 0:
             self._state = 1
             return Ok(())
         if self._state == 2:
             return Err(PlotError.WrongKind("nested records, mappings, and enums with payloads are not supported"))
         if self._state == 3:
-            self.skip_before_value()?
             if len(self._skip_kinds) >= 256:
                 return Err(PlotError.InvalidSetting("unselected field nesting exceeds limit of 256"))
+            self.skip_before_value()?
             allocated(self._skip_kinds.append(1))?
             return Ok(())
         Err(PlotError.WrongKind("unexpected object while encoding record"))
 
-    pub def key(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+    pub def start_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_start_object()
+        self.settle(result)
+
+    def do_key(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+        self.check_alive()?
         if self._state == 3:
             if len(self._skip_kinds) == 0 or self._skip_kinds[-1] != 1:
                 return Err(PlotError.WrongKind("unexpected key while skipping unselected field"))
@@ -403,7 +463,12 @@ pub class RecordEncoder:
             return Err(PlotError.WrongKind("expected a record with named fields, not a mapping or tagged enum variant"))
         Err(PlotError.WrongKind("unexpected key while encoding record"))
 
-    pub def field(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+    pub def key(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+        result = self.do_key(name)
+        self.settle(result)
+
+    def do_field(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+        self.check_alive()?
         if self._state == 3:
             if len(self._skip_kinds) == 0 or self._skip_kinds[-1] != 1:
                 return Err(PlotError.WrongKind("unexpected field while skipping unselected field"))
@@ -450,12 +515,18 @@ pub class RecordEncoder:
                     return Ok(())
                 Err(PlotError.ShapeMismatch(allocated(f"unexpected field \"{*name}\" not present in first record")?))
 
-    pub def end_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+    pub def field(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+        result = self.do_field(name)
+        self.settle(result)
+
+    def do_end_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
         if self._state == 1:
             if self._filter and self._row == 0:
                 for i in range(len(self._names)):
                     if self._seen_row[i] != 0:
                         return Err(unknown_record_field(self._names[i], &self._all_row0_fields)?)
+                self._all_row0_fields.clear()
             else:
                 for i in range(len(self._names)):
                     if self._seen_row[i] != self._row:
@@ -471,6 +542,10 @@ pub class RecordEncoder:
                 self._state = 1
             return Ok(())
         Err(PlotError.WrongKind("unexpected end of object while encoding record"))
+
+    pub def end_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_end_object()
+        self.settle(result)
 
 def format_record_error(row: i64, error: std.serial.SerialError[PlotError]) -> PlotError:
     match &error.cause:
@@ -551,28 +626,26 @@ def format_record_error(row: i64, error: std.serial.SerialError[PlotError]) -> P
             other
 
 def record_encoder_new(fields: list[str] | Unset) -> Result[RecordEncoder, PlotError]:
-    mut names = allocated(list[str]())?
     mut cols = allocated(list[RecordColumn]())?
     mut index = allocated(dict[str, i64]())?
     mut seen_row = allocated(list[i64]())?
     mut filter = False
-    match fields:
+    names = match fields:
         case selected: list[str]:
             filter = True
             if len(selected) > 4096:
                 return Err(PlotError.InvalidSetting("fields exceeds maximum of 4096 columns"))
-            for name in &selected:
+            for pos, name in enumerate(&selected):
                 if *name == "":
                     return Err(PlotError.InvalidSetting("field names must not be empty"))
                 if *name in index:
                     return Err(PlotError.DuplicateColumn(*name))
-                pos = len(names)
-                allocated(names.append(*name))?
                 allocated(cols.append(RecordColumn.Nulls(0)))?
                 allocated(seen_row.append(-1))?
                 allocated(index.insert(*name, pos))?
+            selected
         case _:
-            pass
+            allocated(list[str]())?
     Ok(RecordEncoder(
         0,
         names,
@@ -584,12 +657,15 @@ def record_encoder_new(fields: list[str] | Unset) -> Result[RecordEncoder, PlotE
         0,
         -1,
         allocated(list[i64]())?,
+        False,
     ))
 
 def record_encoder_begin_row(encoder: &mut RecordEncoder, row: i64) -> ():
     encoder.begin_row(row)
 
 def record_encoder_check_row(encoder: &RecordEncoder, row: i64) -> Result[(), PlotError]:
+    if encoder._failed:
+        return Err(PlotError.WrongKind(allocated(f"record[{row}]: record encoder already failed")?))
     if encoder._state != 4:
         return Err(PlotError.WrongKind(allocated(f"record[{row}]: encoder did not emit a complete record object")?))
     Ok(())

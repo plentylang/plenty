@@ -72,30 +72,44 @@ of the same columns without allocating.
 
 `records(&[T], fields=Unset.Unset) -> Result[Table, PlotError]` is the
 recommended way to build a `Table` from a sequence of `@serial` classes (or
-types with a handwritten `std.serial` `__encode__` hook). It drives
-[`std.serial.encode`](serial.md) into `RecordEncoder` (an internal-state
-`std.serial.Encoder[PlotError]` adapter with no public constructor) directly
-into plot columns without building an intermediate tree:
+types with a handwritten [`std.serial`](serial.md) `__encode__` hook). It
+streams fields through `std.serial.encode` directly into plot columns without
+building an intermediate tree (via the non-constructible `RecordEncoder`
+adapter):
 
-- Scalar fields become columns under their wire names (`f32`/`f64` → `Num`,
-  signed integers and `u8`/`u16`/`u32`/`u64` up to `i64.MAX` → `Int`, `str` and
-  nullary `@serial` enum variants → `Text`, `bool` → `Bool`; `Box[T]` is
-  transparent). `Option[T]` fields with any `Nothing` produce `MaybeNum`,
-  `MaybeInt`, `MaybeText`, or `MaybeBool`; a column where every row is `Nothing`
-  becomes `MaybeNum`.
-- Pass `fields: list[str] | Unset` (consumed) to select and order a subset of
-  fields (up to 4,096). Unselected fields—including nested records, lists,
-  dictionaries, tuples, and payload enums up to nesting depth 256—are skipped
-  without copying.
-- Nested records, lists, sets, tuples, dictionaries, and payload enums on
-  selected fields fail with `PlotError.WrongKind` naming the row and field path
-  (for example `record[0].meta`). Unsigned values above `i64.MAX` fail with
-  `InvalidSetting`; missing requested fields fail with `UnknownColumn` and a
-  did-you-mean hint; duplicate field names fail with `DuplicateColumn`; and
-  handwritten encoders with inconsistent schemas across rows fail with
-  `ShapeMismatch`.
-- An empty input slice (or an explicit empty `fields=[]?`) returns an empty
-  table (height 0, 0 columns) after validating any supplied `fields` names.
+- Scalar fields become columns under their wire names (up to 4,096 fields per
+  record): `f32`/`f64` → `Num`, signed integers and `u8`/`u16`/`u32`/`u64` up
+  to `i64.MAX` → `Int`, `str`, nullary `@serial` enum variants, and
+  `std.bytes.Bytes`/`bytes` (canonical padded Base64 per `std.serial`) → `Text`,
+  `bool` → `Bool`; `Box[T]` is transparent. `Option[T]` fields with any
+  `Nothing` produce `MaybeNum`, `MaybeInt`, `MaybeText`, or `MaybeBool`; a
+  column where every row is `Nothing` becomes `MaybeNum`. Handwritten encoders
+  that mix integers and floats in one column widen that column to `Num` or
+  `MaybeNum`.
+- Pass `fields: list[str] | Unset` to select and order a subset of fields (up
+  to 4,096). `fields` takes an owned `list[str] | Unset` (retaining the list as
+  column names) rather than `Option[&[str]]` so callers can pass inline
+  `fields=["wt", "mpg"]?` literals consistently with `rows` and `lims` (because
+  anonymous sums cannot hold borrowed `&[str]` slices). Unselected fields—
+  including nested records, lists, dictionaries, tuples, and payload enums up
+  to nesting depth 256—are skipped without storing them in the table
+  (`std.serial.encode` still traverses skipped fields).
+- Non-record top-level values (scalars, arrays, tuples, dictionaries, or
+  enums), nested records/collections/dictionaries/tuples/payload enums on
+  selected fields, and incompatible cross-row scalar kind changes fail with
+  `PlotError.WrongKind` naming the row and field path (for example
+  `record[0].meta`). Empty field names, unsigned values above `i64.MAX`, more
+  than 4,096 fields, unselected nesting deeper than 256, and `std.serial`
+  `StackLimit`/`OutOfRange` faults fail with `InvalidSetting`. Missing
+  requested fields fail with `UnknownColumn` and a did-you-mean hint; duplicate
+  field names fail with `DuplicateColumn`; missing or extra fields on later
+  rows of a handwritten encoder fail with `ShapeMismatch`.
+- An empty input slice validates `fields` for empty names, duplicates, and the
+  4,096-column limit and returns an empty table (height 0, 0 columns; unknown
+  field names cannot be detected without at least one record, and unlike `rows`
+  there are no typed accessors to infer empty column types). An explicit
+  `fields=[]?` on a nonempty slice still validates record structure and skip
+  depth before returning an empty table.
 
 `columns(&dict[str, list[f64]])` copies numeric columns in dictionary key order.
 `rows(&[T], list[Field[T]])` evaluates typed accessors over records or tuples
@@ -135,8 +149,9 @@ empty string leaves an aesthetic unset. `x`, `y`, `colour`, `color`, `fill`,
 `ymin`, `ymax`, `xend`, and `yend` accept `str`:
 
 - `str` names a column. Numeric and temporal columns are continuous; text and
-  bool columns are discrete. `Int` positions and continuous aesthetics convert
-  to `f64` (subject to `f64` precision); factor labels preserve exact integers.
+  bool columns are discrete. `Int` and `MaybeInt` positions and continuous
+  aesthetics convert to `f64` (subject to `f64` precision); factor labels
+  preserve exact integers.
 - `factor(name, levels=Nothing) -> Factor` treats a column as discrete. Without
   `levels`, numeric factors sort numerically and other levels sort lexically.
   `levels=Some([... ]?)` sets an explicit level order (levels must be distinct).
@@ -440,23 +455,23 @@ allocations are fallible):
 | `Allocation(AllocError)` | Memory allocation failure |
 | `Write(i64, StreamError)` | Stream write failure (`i64` is bytes written in the failing fragment) |
 | `Io(StreamError)` | File open, flush, or close failure |
-| `UnknownColumn(str)` | Mapped or facet column absent from table |
-| `DuplicateColumn(str)` | Duplicate column name in `table` |
-| `ShapeMismatch(str)` | Unequal column lengths or mismatched `breaks`/`labels` or `colours`/`values` lengths |
+| `UnknownColumn(str)` | Mapped, facet, or `records` `fields=` column absent from table/record |
+| `DuplicateColumn(str)` | Duplicate column or field name in `table` or `records` |
+| `ShapeMismatch(str)` | Unequal column lengths, cross-row missing/extra fields in `records`, or mismatched `breaks`/`labels` or `colours`/`values` lengths |
 | `MissingAesthetic(str)` | Required aesthetic missing for a layer |
-| `WrongKind(str)` | Discrete/continuous kind mismatch for a geom or scale |
+| `WrongKind(str)` | Discrete/continuous kind mismatch, or non-record/nested/incompatible field kind in `records` |
 | `Conflict(str)` | Conflicting spellings or components (`colour`+`color`, two coords, `boundary`+`center`, etc.) |
-| `InvalidSetting(str)` | Out-of-range parameter, unknown colour, malformed font, XML-forbidden text, or insufficient layout space |
+| `InvalidSetting(str)` | Out-of-range parameter, unknown colour, malformed font, XML-forbidden text, `records` limit/range/empty-name failure, or insufficient layout space |
 
 ## Current scope
 
 Phases 1–3 of the [plotting proposal](../../proposals/std-plot.md) are
-implemented: the core layered grammar, reflected `records()` over `@serial`,
-27 geoms plus `stat_summary`, position, temporal, colour, identity, and
-aesthetic scales, `guides(...)`, 8 complete themes plus `theme(...)`,
-multi-variable facets with `Labeller` and `margins`, bundled Liberation Sans
-metrics and subset outlines, custom `.ttf` loading, deterministic streaming SVG
-(`Text.Font` and `Text.Paths`), and pure-Plenty PNG rendering.
+implemented: the core layered grammar, `@serial` `records()`, 27 geoms plus
+`stat_summary`, position, temporal, colour, identity, and aesthetic scales,
+`guides(...)`, 8 complete themes plus `theme(...)`, multi-variable facets with
+`Labeller` and `margins`, bundled Liberation Sans metrics and subset outlines,
+custom `.ttf` loading, deterministic streaming SVG (`Text.Font` and
+`Text.Paths`), and pure-Plenty PNG rendering.
 
 Planned future work in the [backlog](../../backlog.md) covers a separate
 `std.dataframe` bridge, 2D and quantile geoms (`contour`, `density_2d`,

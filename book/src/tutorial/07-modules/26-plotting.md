@@ -47,9 +47,13 @@ uses one constant colour. Unknown column names fail when the plot is constructed
 
 ## Plot your own records
 
-Mark a class `@serial` and pass a slice of records to `gg.records` to build a
-table directly from its scalar field names. Pass `fields=[...]?` to copy only a
-subset of fields (skipping any unselected fields, including nested collections).
+Annotate a class with `@serial` (which asks the compiler to generate field
+serialization hooks; see
+[decode configuration into classes](30-typed-configuration.md) and
+[derived serialization](../../design/stdlib/serial-derive.md)) and pass a slice
+of records to `gg.records` to build a table directly from its scalar field
+names. Pass `fields=[...]?` to select a subset of fields and skip unselected
+fields (including nested collections).
 
 ```plenty
 import std.plot as gg

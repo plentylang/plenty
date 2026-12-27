@@ -810,13 +810,12 @@ Phases 1–3 of [`std.plot`](../design/stdlib/plot.md) deliver:
   `.ttf` loading (`font_file`/`use_font`), vector-outline SVG (`Text.Paths`),
   and deterministic pure-Plenty anti-aliased scanline PNG rendering
   (`write_png` and `.png` support in `save`).
-- **Phase 3 (`records`):** reflected `records(&[T], fields=...)` over
-  [`std.serial.Encoder`](../design/stdlib/serial.md) streaming `@serial`
-  records directly into plot columns without an intermediate tree, nullable
-  `Column.MaybeInt` and `Column.MaybeBool` support, optional `fields=` column
-  selection/ordering that skips unselected nested fields, and row/field-path
-  error diagnostics for unsupported nested records, collections, and payload
-  enums.
+- **Phase 3 (`records`):** `@serial` `records(&[T], fields=...)` over
+  [`std.serial.Encoder`](../design/stdlib/serial.md) streaming records directly
+  into plot columns without an intermediate tree, nullable `Column.MaybeInt`
+  and `Column.MaybeBool` support, optional `fields=` column selection/ordering
+  that skips unselected nested fields, and row/field-path error diagnostics for
+  unsupported nested records, collections, and payload enums.
 
 Remaining Phase 4–5 scope (a separate `std.dataframe` bridge, Milestone 3 geoms
 `contour`/`density_2d`/`bin_2d`/`hex`/`polygon`/`quantile`, binned/`sec_axis`
