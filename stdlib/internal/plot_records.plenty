@@ -218,23 +218,26 @@ def record_finish_column(column: RecordColumn) -> Result[Column, PlotError]:
         case RecordColumn.MaybeBool(xs):
             Ok(Column.MaybeBool(xs))
 
-def unknown_record_field(name: str, available: &list[str]) -> Result[PlotError, PlotError]:
-    mut uniq = allocated(list[str]())?
-    mut seen: set[str] = allocated(set[str]())?
+class RecordField:
+    # Skipped fields have no output column, but participate in row validation.
+    column: i64
+    seen_row: i64
+
+def unknown_record_field(name: str, schema: &dict[str, RecordField]) -> Result[PlotError, PlotError]:
+    mut available = allocated(list[str]())?
     mut best_name = ""
     mut best_dist = 99
-    for candidate in available:
-        if *candidate not in seen:
-            allocated(seen.add(*candidate))?
-            allocated(uniq.append(*candidate))?
+    for candidate, field in schema.items():
+        if field.seen_row == 0:
+            allocated(available.append(*candidate))?
             d = edit_distance(name, *candidate)?
             if d < best_dist:
                 best_dist = d
                 best_name = *candidate
-    mut msg = if len(uniq) == 0:
+    mut msg = if len(available) == 0:
         allocated(f"records: unknown field \"{name}\" (record has no fields)")?
     else:
-        joined = allocated(", ".join(&uniq))?
+        joined = allocated(", ".join(&available))?
         allocated(f"records: unknown field \"{name}\" (available: {joined})")?
     if best_name != "" and best_dist <= 2:
         msg = allocated(f"{msg}; did you mean \"{best_name}\"?")?
@@ -244,10 +247,9 @@ pub class RecordEncoder:
     _row: i64
     _names: list[str]
     _columns: list[RecordColumn]
-    _index: dict[str, i64]
-    _seen_row: list[i64]
+    _schema: dict[str, RecordField]
+    _field_count: i64
     _filter: bool
-    _all_row0_fields: list[str]
     # 0 before root object; 1 inside root object expecting field or end_object;
     # 2 expecting scalar value for _current_col; 3 skipping unselected field;
     # 4 finished root object for current row.
@@ -260,6 +262,7 @@ pub class RecordEncoder:
 
     def begin_row(self: &mut RecordEncoder, row: i64) -> ():
         self._row = row
+        self._field_count = 0
         self._state = 0
         self._current_col = -1
         self._skip_kinds.clear()
@@ -452,6 +455,11 @@ pub class RecordEncoder:
         result = self.do_start_object()
         self.settle(result)
 
+    pub def start_serial_dictionary(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        if self._state == 0:
+            return self.settle(Err(PlotError.WrongKind("expected a record with named fields, found a dictionary")))
+        self.start_object()
+
     def do_key(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
         self.check_alive()?
         if self._state == 3:
@@ -478,42 +486,27 @@ pub class RecordEncoder:
             return Err(PlotError.WrongKind("unexpected field while encoding record"))
         if *name == "":
             return Err(PlotError.InvalidSetting("field names must not be empty"))
-        if self._filter:
-            if self._row == 0 and len(self._all_row0_fields) < 4096:
-                allocated(self._all_row0_fields.append(*name))?
-            match self._index.get(*name):
-                case Some(idx):
-                    if self._seen_row[idx] == self._row:
-                        return Err(PlotError.DuplicateColumn(*name))
-                    self._seen_row[idx] = self._row
-                    self._current_col = idx
-                    self._state = 2
-                    return Ok(())
-                case Nothing:
-                    self._state = 3
-                    self._skip_kinds.clear()
-                    return Ok(())
-        match self._index.get(*name):
-            case Some(idx):
-                if self._seen_row[idx] == self._row:
+        if self._field_count >= 4096:
+            return Err(PlotError.InvalidSetting("record exceeds maximum of 4096 fields"))
+        unchecked:
+            self._field_count += 1
+        match self._schema.get_mut(name):
+            case Some(field):
+                if field.seen_row == self._row:
                     return Err(PlotError.DuplicateColumn(*name))
-                self._seen_row[idx] = self._row
-                self._current_col = idx
-                self._state = 2
-                Ok(())
+                field.seen_row = self._row
+                self._current_col = field.column
             case Nothing:
-                if self._row == 0:
-                    if len(self._names) >= 4096:
-                        return Err(PlotError.InvalidSetting("record exceeds maximum of 4096 fields"))
-                    idx = len(self._names)
+                if self._row != 0:
+                    return Err(PlotError.ShapeMismatch(allocated(f"unexpected field \"{*name}\" not present in first record")?))
+                self._current_col = -1
+                if not self._filter:
+                    self._current_col = len(self._names)
                     allocated(self._names.append(*name))?
                     allocated(self._columns.append(RecordColumn.Nulls(0)))?
-                    allocated(self._seen_row.append(0))?
-                    allocated(self._index.insert(*name, idx))?
-                    self._current_col = idx
-                    self._state = 2
-                    return Ok(())
-                Err(PlotError.ShapeMismatch(allocated(f"unexpected field \"{*name}\" not present in first record")?))
+                allocated(self._schema.insert(*name, RecordField(self._current_col, 0)))?
+        self._state = 3 if self._current_col < 0 else 2
+        Ok(())
 
     pub def field(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
         result = self.do_field(name)
@@ -522,16 +515,14 @@ pub class RecordEncoder:
     def do_end_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
         self.check_alive()?
         if self._state == 1:
-            if self._filter and self._row == 0:
-                for i in range(len(self._names)):
-                    if self._seen_row[i] != 0:
-                        return Err(unknown_record_field(self._names[i], &self._all_row0_fields)?)
-                self._all_row0_fields.clear()
-            else:
-                for i in range(len(self._names)):
-                    if self._seen_row[i] != self._row:
-                        missing = self._names[i]
-                        return Err(PlotError.ShapeMismatch(allocated(f"missing field \"{missing}\"")?))
+            # Duplicates and new names have already failed, so a count
+            # mismatch is the only way a name can be absent.
+            if self._field_count != len(self._schema):
+                for name, field in self._schema.items():
+                    if field.seen_row != self._row:
+                        if self._row == 0:
+                            return Err(unknown_record_field(*name, &self._schema)?)
+                        return Err(PlotError.ShapeMismatch(allocated(f"missing field \"{*name}\"")?))
             self._state = 4
             return Ok(())
         if self._state == 3:
@@ -627,8 +618,7 @@ def format_record_error(row: i64, error: std.serial.SerialError[PlotError]) -> P
 
 def record_encoder_new(fields: list[str] | Unset) -> Result[RecordEncoder, PlotError]:
     mut cols = allocated(list[RecordColumn]())?
-    mut index = allocated(dict[str, i64]())?
-    mut seen_row = allocated(list[i64]())?
+    mut schema = allocated(dict[str, RecordField]())?
     mut filter = False
     names = match fields:
         case selected: list[str]:
@@ -638,11 +628,10 @@ def record_encoder_new(fields: list[str] | Unset) -> Result[RecordEncoder, PlotE
             for pos, name in enumerate(&selected):
                 if *name == "":
                     return Err(PlotError.InvalidSetting("field names must not be empty"))
-                if *name in index:
+                if *name in schema:
                     return Err(PlotError.DuplicateColumn(*name))
                 allocated(cols.append(RecordColumn.Nulls(0)))?
-                allocated(seen_row.append(-1))?
-                allocated(index.insert(*name, pos))?
+                allocated(schema.insert(*name, RecordField(pos, -1)))?
             selected
         case _:
             allocated(list[str]())?
@@ -650,10 +639,9 @@ def record_encoder_new(fields: list[str] | Unset) -> Result[RecordEncoder, PlotE
         0,
         names,
         cols,
-        index,
-        seen_row,
+        schema,
+        0,
         filter,
-        allocated(list[str]())?,
         0,
         -1,
         allocated(list[i64]())?,

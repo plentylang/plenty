@@ -87,30 +87,33 @@ adapter):
   that mix integers and floats in one column widen that column to `Num` or
   `MaybeNum`.
 - Pass `fields: list[str] | Unset` to select and order a subset of fields (up
-  to 4,096). `fields` takes an owned `list[str] | Unset` (retaining the list as
-  column names) rather than `Option[&[str]]` so callers can pass inline
-  `fields=["wt", "mpg"]?` literals consistently with `rows` and `lims` (because
-  anonymous sums cannot hold borrowed `&[str]` slices). Unselected fields—
-  including nested records, lists, sets, dictionaries, tuples, and payload
-  enums up to nesting depth 256—are skipped without storing them in the table
-  (`std.serial.encode` still traverses skipped fields).
-- Non-record top-level values (scalars, arrays, tuples, dictionaries, or
-  enums), nested records/collections/dictionaries/tuples/payload enums on
-  selected fields, and incompatible cross-row scalar kind changes fail with
-  `PlotError.WrongKind` naming the row and field path (for example
-  `record[0].meta`). Empty field names, unsigned values above `i64.MAX`, more
-  than 4,096 fields, unselected nesting deeper than 256, and `std.serial`
-  `StackLimit`/`OutOfRange` faults fail with `InvalidSetting`. Missing
-  requested fields fail with `UnknownColumn` (listing available fields and a
-  did-you-mean hint when a near match exists); duplicate field names fail with
-  `DuplicateColumn`; missing or extra fields on later rows of a handwritten
-  encoder fail with `ShapeMismatch`.
-- An empty input slice validates `fields` for empty names, duplicates, and the
-  4,096-column limit and returns an empty table (height 0, 0 columns; unknown
-  field names cannot be detected without at least one record, and unlike `rows`
-  there are no typed accessors to infer empty column types). An explicit
-  `fields=[]?` on a nonempty slice still validates record structure and skip
-  depth before returning an empty table.
+  to 4,096). The builder takes ownership of the list and uses it for the
+  column names. You can pass a literal such as `fields=["wt", "mpg"]?`.
+  Every record must have the same set of up to 4,096 unique top-level field
+  names, including unselected fields. Field order can vary between records.
+  The builder tracks these names for validation and stores only selected
+  values. Serialization traverses unselected values, including nested records,
+  lists, sets, dictionaries, tuples, and payload enums up to depth 256.
+- `WrongKind` identifies the row and includes the path supplied by the
+  encoder (for example `record[0].meta`). In handwritten hooks, use
+  [`std.serial.at`](serial.md#handwritten-hooks) to supply field names.
+  Each row must encode as a record.
+  Scalars, arrays, tuples, dictionaries (even empty ones), and derived enums
+  cannot serve as rows. Selected fields cannot contain nested records,
+  collections, tuples, or payload enums, or change between incompatible
+  scalar kinds.
+- `InvalidSetting` covers empty field names, selected unsigned values above
+  `i64.MAX`, field or nesting limits, and `std.serial` faults `StackLimit`
+  and `OutOfRange`. A requested field absent from the first record produces
+  `UnknownColumn` with the available fields and a suggestion for a near match.
+  Duplicate names produce `DuplicateColumn`. Missing or extra fields in
+  later records produce `ShapeMismatch`.
+- An empty input slice validates the requested names for duplicates, empty
+  names, and the 4,096-column limit. It returns an empty table because there
+  is no record to supply field names or types. An explicit `fields=[]?`
+  validates each record and returns an empty table. Records with no fields
+  also produce an empty table. `RecordEncoder.start_serial_dictionary`
+  distinguishes empty dictionaries from those records.
 
 `columns(&dict[str, list[f64]])` copies numeric columns in dictionary key order.
 `rows(&[T], list[Field[T]])` evaluates typed accessors over records or tuples

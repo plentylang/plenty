@@ -7954,6 +7954,13 @@ class WithTree:
         case Err(err):
             print("unexpected err", err)?
 
+    # There is no key event to distinguish an empty dictionary from an empty class.
+    empty_dicts = [dict[str, i64]()?]?
+    if Err(PlotError.WrongKind(msg)) = gg.records(&empty_dicts):
+        print("empty_dict", "record[0]" in msg)?
+    if Err(PlotError.WrongKind(_)) = gg.records(&empty_dicts, fields=[]?):
+        print("empty_dict_filtered")?
+
     empty_rows: list[BoundaryRow] = []?
     match gg.records(&empty_rows, fields=[""]?):
         case Err(PlotError.InvalidSetting(msg)):
@@ -7973,6 +7980,7 @@ class WithTree:
 
     # 0-field record with fields=["x"]? reports "record has no fields".
     empties = [EmptyRecord()]?
+    print("empty_class", gg.records(&empties)?.height())?
     match gg.records(&empties, fields=["x"]?):
         case Err(PlotError.UnknownColumn(msg)):
             print("zero_fields", "record has no fields" in msg)?
@@ -7997,6 +8005,16 @@ class WithTree:
             print("unexpected ok")?
         case Err(err):
             print("unexpected err", err)?
+
+    # Projection skips values but validates the full top-level schema.
+    if Err(PlotError.ShapeMismatch(msg)) = gg.records(&[FilteredDrift(0), FilteredDrift(1)]?, fields=["a"]?):
+        print("skip_missing", "record[1]" in msg and "b" in msg)?
+    if Err(PlotError.ShapeMismatch(msg)) = gg.records(&[FilteredDrift(1), FilteredDrift(0)]?, fields=[]?):
+        print("skip_extra", "record[1]" in msg and "b" in msg)?
+    if Err(PlotError.DuplicateColumn(msg)) = gg.records(&[FilteredDrift(0), FilteredDrift(2)]?, fields=["b"]?):
+        print("skip_dup", "record[1]" in msg and "a" in msg)?
+    if Err(PlotError.DuplicateColumn(_)) = gg.records(&[FilteredDrift(2)]?, fields=[]?):
+        print("skip_dup_first")?
 
     # Skip nesting depth: 256 succeeds, 257 fails (arrays and objects).
     ok_arr = gg.records(&[DeepSkip(256, False)]?, fields=["keep"]?)?
@@ -8037,6 +8055,13 @@ class WithTree:
             print("unexpected ok")?
         case Err(err):
             print("unexpected err", err)?
+
+    projected = gg.records(&[WideRecord(4096), WideRecord(4096)]?, fields=["f4095"]?)?
+    print("cap_projection", projected.height(), projected.names()?)?
+    if Err(PlotError.InvalidSetting(msg)) = gg.records(&[WideRecord(4097)]?, fields=["f4096"]?):
+        print("cap_filtered", "4096" in msg)?
+    if Err(PlotError.InvalidSetting(msg)) = gg.records(&[WideRecord(4096), WideRecord(4097)]?, fields=[]?):
+        print("cap_filtered_later", "record[1]" in msg and "4096" in msg)?
 
     match gg.records(&[WideRecord(4097)]?):
         case Err(PlotError.InvalidSetting(msg)):
@@ -8081,7 +8106,7 @@ class WithTree:
     );
     assert_eq!(
         output.trim(),
-        "poison_retry True\npoison_ok True\nbounds_bytes True True True True\nempty_fields_scalar True\nempty_fields_dict True\nempty_slice_empty_name True\nempty_slice_dup True\nzero_fields True\nfilt_missing True\nfilt_dup True\nskip_256 True True\nskip_257_arr True\nskip_257_obj True\ncap_4096 True True True\ncap_fields True\ncap_wide True\nfault_range True\nfault_stack True\nfault_unrep True\nrecursive True True"
+        "poison_retry True\npoison_ok True\nbounds_bytes True True True True\nempty_fields_scalar True\nempty_fields_dict True\nempty_dict True\nempty_dict_filtered\nempty_slice_empty_name True\nempty_slice_dup True\nempty_class 0\nzero_fields True\nfilt_missing True\nfilt_dup True\nskip_missing True\nskip_extra True\nskip_dup True\nskip_dup_first\nskip_256 True True\nskip_257_arr True\nskip_257_obj True\ncap_4096 True True True\ncap_fields True\ncap_projection 2 [\"f4095\"]\ncap_filtered True\ncap_filtered_later True\ncap_wide True\nfault_range True\nfault_stack True\nfault_unrep True\nrecursive True True"
     );
 }
 

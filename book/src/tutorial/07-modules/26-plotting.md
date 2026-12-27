@@ -52,8 +52,9 @@ serialization hooks; see
 [decode configuration into classes](30-typed-configuration.md) and
 [derived serialization](../../design/stdlib/serial-derive.md)) and pass a slice
 of records to `gg.records` to build a table directly from its scalar field
-names. Pass `fields=[...]?` to select a subset of fields and skip unselected
-fields (including nested collections).
+names. Pass `fields=["region", "amount"]?` to choose columns and their order.
+You can leave out nested collections. Every row must have the same field
+names, including the ones you leave out.
 
 ```plenty
 import std.plot as gg
