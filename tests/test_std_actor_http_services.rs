@@ -198,7 +198,7 @@ fn connections_finish_with_services_before_those_stop() {
     });
 }
 
-/// The harness sets a drain_timeout of two seconds.
+/// The default drain_timeout in the harness.
 const DRAIN: Duration = Duration::from_secs(2);
 
 /// Finishes the server, and returns its report and how long that took.
@@ -231,27 +231,25 @@ fn services_stop_though_a_client_lingers() {
 /// Stops each server while the clients of `shutdown_client.py` are in the
 /// state that `mode` names, and returns once every connection ended as it
 /// should. The clients keep their own side open until the server has gone.
-/// Repeats a stop that takes `limit`, up to twice: a busy machine can delay
-/// one, but a client that holds up the server delays each.
-fn stop_with_clients(mode: &str, limit: Duration, check: impl Fn(&str)) {
+fn stop_with_clients(mode: &str, check: impl Fn(&str)) {
     for secure in ["False", "True"] {
-        for driver in [SERIAL, PARALLEL] {
-            let mut slow = vec![];
-            loop {
-                let server = Server::start(&format!("{APP}\n{driver}"), &[("secure", secure)]);
-                let (summary, took) = stop_with(server, secure, mode);
-                check(&summary);
-                if took < limit {
-                    break;
-                }
-                slow.push(took);
-                assert!(slow.len() < 3, "TLS={secure}: {slow:?}: {summary}");
-            }
+        let mut settings = vec![("secure", secure)];
+        if mode == "idle" {
+            // Keep both ways of timing out well beyond Server::finish's WAIT.
+            // Shutdown must close the idle sockets itself, even on a busy runner.
+            settings.extend([("timeout_ms", "30000u32"), ("drain_seconds", "30u32")]);
         }
+        each_server(&settings, |server, parallel| {
+            let summary = stop_with(server, secure, mode);
+            if mode == "idle" && parallel {
+                assert!(has(&summary, "drained True"), "TLS={secure}: {summary}");
+            }
+            check(&summary);
+        });
     }
 }
 
-fn stop_with(server: Server, secure: &str, mode: &str) -> (String, Duration) {
+fn stop_with(server: Server, secure: &str, mode: &str) -> String {
     let mut client = Command::new("python3")
         .args([
             concat!(
@@ -269,31 +267,31 @@ fn stop_with(server: Server, secure: &str, mode: &str) -> (String, Duration) {
         .unwrap();
     let mut lines = BufReader::new(client.stdout.take().unwrap()).lines();
     assert_eq!(lines.next().unwrap().unwrap(), "ready");
-    let (summary, took) = timed_finish(server);
+    let summary = server.finish();
     let done = lines.next().map(Result::unwrap);
     assert_eq!(done.as_deref(), Some("done"), "TLS={secure}: {summary}");
     drop(client.stdin.take());
     assert!(client.wait().unwrap().success());
-    (summary, took)
+    summary
 }
 
 #[test]
 fn idle_connections_do_not_hold_up_shutdown() {
-    stop_with_clients("idle", DRAIN / 2, |summary| {
+    stop_with_clients("idle", |summary| {
         assert_eq!(counter(summary, "requests"), 12, "{summary}");
     });
 }
 
 #[test]
 fn a_request_sent_before_the_stop_is_answered() {
-    stop_with_clients("sent", Duration::MAX, |summary| {
+    stop_with_clients("sent", |summary| {
         assert_eq!(counter(summary, "requests"), 24, "{summary}");
     });
 }
 
 #[test]
 fn a_request_that_meets_the_stop_is_answered_whole_or_not_at_all() {
-    stop_with_clients("racing", Duration::MAX, |_| ());
+    stop_with_clients("racing", |_| ());
 }
 
 #[test]
