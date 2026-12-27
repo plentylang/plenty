@@ -127,8 +127,11 @@
   // with the number of that input.
   const touched = new WeakMap()
   let inputs = 0
-  // Controls with nothing newer than a submit that the server has accepted.
+  // Controls with nothing newer than a submit that the server has accepted:
+  // from then on its values count.
   const submitted = new WeakSet()
+  // Whether a mouse button or finger is down, perhaps on a submit button.
+  let pressed = false
 
   const CONTROLS = "input, textarea, select"
   const isElement = node => get(node, "nodeType") === Node.ELEMENT_NODE
@@ -137,8 +140,9 @@
   const hasControls = element =>
     call(element, "matches", CONTROLS) || call(element, "querySelector", CONTROLS) !== null
   // A control with another name is another field, and must not get the text.
-  const kind = node => get(node, "nodeName") +
-    (isElement(node) && call(node, "matches", CONTROLS) ? ` ${get(node, "name")}` : "")
+  // Nor may the choice of one option become that of another.
+  const kind = node => !isElement(node) || !call(node, "matches", CONTROLS) ? get(node, "nodeName") :
+    `${get(node, "nodeName")} ${get(node, "name")}${checks(node) ? ` ${get(node, "value")}` : ""}`
   const next = node => get(node, "nextSibling")
   const noteOpen = scope => scope.querySelectorAll("details, dialog").forEach(element =>
     serverOpen.set(element, element.hasAttribute("open")))
@@ -388,9 +392,8 @@
   }
 
   // Whether the user entered something else than the server has.
-  const edited = control => touched.has(control) && differs(control)
-
-  function differs(control){
+  function edited(control){
+    if(!touched.has(control)){ return false }
     if(control.localName === "select"){
       const untouched = !control.multiple && control.selectedIndex <= 0 &&
         ![...control.options].some(o => o.defaultSelected)
@@ -415,6 +418,7 @@
       this.failures = 0
       this.resent = new Set() // unanswered events that repeat a form
       this.lost = 0 // connections that ended before such an answer
+      this.newer = new Set() // controls changed after the submit being answered
       this.retry = null // the timer to send forms again
       this.stopped = false // the server's page is too large to send
       noteOpen(root)
@@ -481,6 +485,7 @@
 
     resend(){
       for(const target of this.root.querySelectorAll("[data-live-change]")){
+        if(!(target instanceof HTMLFormElement) && !target.matches(CONTROLS)){ continue }
         // The chosen button of a group speaks for it.
         if(get(target, "type") === "radio" && !target.checked){ continue }
         const controls = [...(get(target, "elements") ?? [target])]
@@ -550,12 +555,15 @@
     }
 
     held(control, keepInput){
-      const mine = touched.has(control)
-      if(mine && (keepInput || this.retry !== null)){ return "keep" }
-      if(control === get(document, "activeElement") && !checks(control)){
+      const mine = touched.has(control) && !submitted.has(control)
+      if(mine && (keepInput || this.retry !== null || this.newer.has(control))){ return "keep" }
+      const focused = get(document, "activeElement")
+      if(control === focused && !checks(control)){
         // The server cannot answer input that it is never told of.
-        return mine && !reporter(control) && !submitted.has(control) ? "keep" : "later"
+        return mine && !reporter(control) ? "keep" : "later"
       }
+      // What the user is about to submit must be what they saw.
+      if(mine && (pressed || focused && submits(focused, control.form))){ return "later" }
       const sources = [...this.pending.values()]
       if(waiting){ sources.push(waiting.target) }
       return sources.some(source => source === control.form || call(source, "contains", control)) ? "later" : null
@@ -597,13 +605,9 @@
       }
       push.receive("ok", settle(reply => {
         const saved = type === "submit" ? [...get(target, "elements")] : []
-        saved.filter(control => !(touched.get(control) > sent)).forEach(control => submitted.add(control))
+        saved.forEach(control => (touched.get(control) > sent ? this.newer : submitted).add(control))
         if(isObject(reply) && has(reply, "diff")){ this.change(reply) }
-        // What the server has is no longer the user's alone, so a newer value
-        // may replace it after a reconnect.
-        for(const control of saved){
-          if(!together(control).some(differs)){ touched.delete(control) }
-        }
+        this.newer.clear()
         if(this.status === "connected"){ done() }
       }))
       push.receive("error", settle(reply => {
@@ -737,10 +741,15 @@
   // `form` attribute belongs to that form, wherever it is.
   function reporter(control){
     const near = call(control, "closest", "[data-live-change]")
+    // An editable or custom element, or the form itself.
+    if(!call(control, "matches", CONTROLS)){ return near }
     const form = get(control, "form") ?? null
     if(near && (near === form || !(near instanceof HTMLFormElement))){ return near }
     return form && hasAttribute(form, "data-live-change") ? form : null
   }
+
+  const submits = (element, form) => form !== null && call(element, "matches", "button, input") &&
+    /^(submit|image)$/.test(element.type) && element.form === form
 
   function onTouch({target}){
     if(!(target instanceof Element) || !call(target, "matches", CONTROLS)){ return }
@@ -758,7 +767,16 @@
   }
 
   // Once the focus has moved, or has come back within the same task.
-  const onLeave = () => queueMicrotask(() => views.forEach(view => view.catchUp()))
+  const catchUp = () => views.forEach(view => view.catchUp())
+  const onLeave = () => queueMicrotask(catchUp)
+
+  const onPress = () => { pressed = true }
+  // After the click that follows. Safari does not focus a clicked button, so
+  // the focus alone does not tell.
+  const onRelease = () => setTimeout(() => {
+    pressed = false
+    catchUp()
+  })
 
   function onInput(event){
     const bound = binding(event, "change")
@@ -809,6 +827,9 @@
     call(document, "addEventListener", "input", onInput)
     call(document, "addEventListener", "reset", onReset)
     call(document, "addEventListener", "focusout", onLeave)
+    call(document, "addEventListener", "pointerdown", onPress, true)
+    call(document, "addEventListener", "pointerup", onRelease, true)
+    call(document, "addEventListener", "pointercancel", onRelease, true)
     call(document, "addEventListener", "submit", onSubmit)
     call(document, "addEventListener", "keydown", onKey)
     const socket = new globalThis.Phoenix.Socket(endpoint)

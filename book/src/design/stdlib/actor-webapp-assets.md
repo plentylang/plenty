@@ -78,16 +78,21 @@ Put `notice` outside the live element, or updates may clear it.
   A focused checkbox or radio button does not wait for the focus. A focused
   control with input that was neither reported by `data-live-change` nor
   submitted never shows it.
+- Input also stays while the user clicks or has the focus on a submit button of
+  its form, so what they submit is what they saw. What they enter after a submit
+  outlives its answer.
 - So a handler that corrects a field to the value it already had changes
   nothing on the page. Show a message as well.
-- A control whose `name` changes is a new control. An editable element
+- A control whose `name` changes is a new control and loses its input, so do not
+  number names by position. The same goes for the `value` of a checkbox or radio
+  button. An editable element
   (`contenteditable`) needs `data-live-ignore`, or updates undo the edits.
 - Events are dropped while the page is disconnected.
 - A hidden page that loses its connection reconnects when it is shown again.
 - After a reconnect the server starts a new page. What the user has entered is
   kept, and `data-live-change` forms with such input are sent again. That can
   overwrite a newer value, so save shared data on `submit`, not on `change`.
-  Submitted input is not kept if the answer rendered it as the field's value.
+  Once a submit has been accepted, the server's newer values replace its fields.
 - If the connection ends before a form sent again is answered, the next try
   waits 1 second, then 2, up to 30.
 - A second click on a submit button sends a second event, also before the first
