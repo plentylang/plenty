@@ -946,7 +946,7 @@ match p.write_svg(&mut stalled, width=-1.0):
         print("dimensions")?
     case _:
         print("wrong")?
-match p.save("invalid.png"):
+match p.save("invalid.pdf"):
     case Err(PlotError.InvalidSetting(_)):
         print("format")?
     case _:
@@ -1828,7 +1828,7 @@ data = gg.table([
     ("a", Column.Num([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]?)),
 ]?)?
 p = gg.ggplot(data, gg.aes("x", "y", alpha="a", group="a"), [
-    gg.geom_smooth(n=3), gg.scale_alpha(name="Opacity", range=(0.2, 0.9)),
+    gg.geom_smooth(method=gg.Smooth.Lm, n=3), gg.scale_alpha(name="Opacity", range=(0.2, 0.9)),
 ]?)?
 "#;
     let mapped = render(body);
@@ -3777,7 +3777,7 @@ data = gg.table([
 ]?)?
 p = gg.ggplot(data, gg.aes("x", "y"), [
     gg.geom_ribbon(mapping=gg.aes(ymin="lo", ymax="hi"), fill="steelblue", linetype=gg.Linetype.Blank),
-    gg.geom_smooth(linetype=gg.Linetype.Blank),
+    gg.geom_smooth(method=gg.Smooth.Lm, linetype=gg.Linetype.Blank),
     gg.geom_errorbar(mapping=gg.aes(ymin="lo", ymax="hi"), linetype=gg.Linetype.Blank),
 ]?)?
 "#,
@@ -4227,5 +4227,2166 @@ p = gg.ggplot(data, gg.aes("x", "y", size="s", colour="s", fill="s"), [
     assert!(
         (sz_labels[0] - sz_labels[1]).abs() < 0.01,
         "SizeGuide labels misaligned: {sz_labels:?}"
+    );
+}
+
+// ============================================================================
+// Milestone 2: LOESS, new geoms/stats, dates, scales/guides/facets, fonts/PNG
+// ============================================================================
+
+fn program_with(header: &str, body: &str) -> String {
+    format!(
+        "import std.plot as gg\nimport std.io\nimport std.bytes\nfrom std.plot import Column, PlotError\nfrom std.io import StreamError\nfrom std.bytes import BytesError\n{header}\ndef main() -> Result[(), AllocError | IoError | PlotError | BytesError]:\n{}    Ok(())\n",
+        body.lines()
+            .map(|line| format!("    {line}\n"))
+            .collect::<String>()
+    )
+}
+
+fn render_size_with(header: &str, body: &str, width: f64, height: f64) -> String {
+    support::run_file_stdout(&program_with(
+        header,
+        &format!(
+            "{body}\nmut output = std.io.cursor(std.bytes.empty()?)\nnotes = p.write_svg(&mut output, width={width:.1}, height={height:.1})?\nprint(output.data.to_text()?)?"
+        ),
+    ))
+}
+
+fn render_with_notes_header(
+    header: &str,
+    body: &str,
+    width: f64,
+    height: f64,
+) -> (String, Vec<String>) {
+    let out = support::run_file_stdout(&program_with(
+        header,
+        &format!(
+            "{body}\nmut output = std.io.cursor(std.bytes.empty()?)\nnotes = p.write_svg(&mut output, width={width:.1}, height={height:.1})?\nprint(output.data.to_text()?)?\nprint(\"__NOTES_BEGIN__\")?\nfor note in &notes:\n    print(note)?\nprint(\"__NOTES_END__\")?"
+        ),
+    ));
+    let (svg, rest) = out
+        .split_once("\n__NOTES_BEGIN__\n")
+        .unwrap_or_else(|| panic!("missing notes sentinel in output:\n{out}"));
+    let notes_block = rest
+        .split("__NOTES_END__")
+        .next()
+        .unwrap_or_else(|| panic!("missing notes end sentinel in output:\n{out}"));
+    let notes = notes_block
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(String::from)
+        .collect();
+    (svg.to_string(), notes)
+}
+
+#[test]
+fn m2_loess_default_smoothing_and_interpolation() {
+    // 1. Default geom_smooth() uses Smooth.Loess (span=0.75, degree=2) and matches
+    //    R stats::loess(y ~ x, span=0.75, degree=2, control=loess.control(surface="direct"))
+    //    on y = sin(x) + 0.1 * cos(3 * x) over 25 equally spaced x in [0, 6].
+    let dataset = r#"
+mut xs = list[f64]()?
+mut ys = list[f64]()?
+for i in range(25):
+    x = f64(i) * 0.25
+    xs.append(x)?
+    ys.append(std.math.sin(x).unwrap_or(0.0) + 0.1 * std.math.cos(3.0 * x).unwrap_or(0.0))?
+data = gg.table([("x", Column.Num(xs)), ("y", Column.Num(ys))]?)?
+"#;
+    let body = format!(
+        "{dataset}\np = gg.ggplot(data, gg.aes(\"x\", \"y\"), [\n    gg.geom_point(),\n    gg.geom_smooth(n=13),\n    gg.coord_cartesian(xlim=(0.0, 6.0), ylim=(-1.5, 1.5), expand=False),\n]?)?"
+    );
+    let (svg, notes) = render_with_notes_header("import std.math", &body, 8.0, 6.0);
+    assert_valid_svg(&svg);
+    assert!(
+        notes.iter().any(|n| n.contains("'loess'")),
+        "expected default smooth note mentioning 'loess', got: {notes:?}"
+    );
+    assert!(
+        notes.iter().all(|n| !n.contains("interpolated")),
+        "n=25 must use exact LOESS, not interpolated: {notes:?}"
+    );
+
+    let (left, top, pw, ph) = parse_clip_rect(&svg, "panel");
+    let to_data = |(px, py): (f64, f64)| -> (f64, f64) {
+        let x = (px - left) / pw * 6.0;
+        let y = -1.5 + (top + ph - py) / ph * 3.0;
+        (x, y)
+    };
+    let smooth = geom_section(&svg, "smooth");
+    let poly_tag = smooth
+        .split("<polygon ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    let line_tag = smooth
+        .split("<polyline ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    let fit_pts: Vec<(f64, f64)> = parse_points_attr(line_tag)
+        .into_iter()
+        .map(to_data)
+        .collect();
+    let band_pts: Vec<(f64, f64)> = parse_points_attr(poly_tag)
+        .into_iter()
+        .map(to_data)
+        .collect();
+    assert_eq!(fit_pts.len(), 13);
+    assert_eq!(band_pts.len(), 26);
+
+    // Reference values from R stats::loess(y ~ x, span=0.75, degree=2, surface="direct").
+    let r_ref: [(f64, f64, f64, f64); 13] = [
+        (0.0, 0.028977, -0.086529, 0.144483),
+        (0.5, 0.522801, 0.454945, 0.590657),
+        (1.0, 0.833637, 0.775137, 0.892136),
+        (1.5, 0.957524, 0.894495, 1.020553),
+        (2.0, 0.902545, 0.836269, 0.968822),
+        (2.5, 0.588743, 0.522466, 0.655020),
+        (3.0, 0.120434, 0.054157, 0.186711),
+        (3.5, -0.350126, -0.416403, -0.283849),
+        (4.0, -0.720747, -0.787024, -0.654471),
+        (4.5, -0.918517, -0.981546, -0.855488),
+        (5.0, -0.911719, -0.970218, -0.853219),
+        (5.5, -0.716179, -0.784035, -0.648323),
+        (6.0, -0.325369, -0.440874, -0.209863),
+    ];
+    for (j, &(rx, rfit, rlo, rhi)) in r_ref.iter().enumerate() {
+        let (fx, fy) = fit_pts[j];
+        let (ux, uy) = band_pts[j];
+        let (lx, ly) = band_pts[25 - j];
+        assert!(
+            (fx - rx).abs() < 0.015,
+            "grid x[{j}]: got {fx}, expected {rx}"
+        );
+        assert!(
+            (fy - rfit).abs() < 0.015,
+            "LOESS fit y[{j}] at x={rx}: got {fy}, expected {rfit}"
+        );
+        assert!((ux - rx).abs() < 0.015 && (lx - rx).abs() < 0.015);
+        assert!(
+            (uy - rhi).abs() < 0.02,
+            "LOESS upper SE[{j}] at x={rx}: got {uy}, expected {rhi}"
+        );
+        assert!(
+            (ly - rlo).abs() < 0.02,
+            "LOESS lower SE[{j}] at x={rx}: got {ly}, expected {rlo}"
+        );
+    }
+
+    // 2. degree=1 and custom span=1.5 match R stats::loess reference peaks/troughs.
+    for (args, exp_15, exp_45) in [
+        ("n=13, degree=1", 0.619042_f64, -0.622532_f64),
+        ("n=13, span=1.5", 0.633239_f64, -0.562137_f64),
+    ] {
+        let variant_body = format!(
+            "{dataset}\np = gg.ggplot(data, gg.aes(\"x\", \"y\"), [\n    gg.geom_smooth({args}),\n    gg.coord_cartesian(xlim=(0.0, 6.0), ylim=(-1.5, 1.5), expand=False),\n]?)?"
+        );
+        let v_svg = render_size_with("import std.math", &variant_body, 8.0, 6.0);
+        assert_valid_svg(&v_svg);
+        let (vl, vt, vw, vh) = parse_clip_rect(&v_svg, "panel");
+        let v_line = geom_section(&v_svg, "smooth")
+            .split("<polyline ")
+            .nth(1)
+            .unwrap()
+            .split("/>")
+            .next()
+            .unwrap();
+        let v_pts: Vec<(f64, f64)> = parse_points_attr(v_line)
+            .into_iter()
+            .map(|(px, py)| ((px - vl) / vw * 6.0, -1.5 + (vt + vh - py) / vh * 3.0))
+            .collect();
+        assert_eq!(v_pts.len(), 13);
+        assert!(
+            (v_pts[3].1 - exp_15).abs() < 0.02,
+            "LOESS ({args}) at x=1.5: got {}, expected {exp_15}",
+            v_pts[3].1
+        );
+        assert!(
+            (v_pts[9].1 - exp_45).abs() < 0.02,
+            "LOESS ({args}) at x=4.5: got {}, expected {exp_45}",
+            v_pts[9].1
+        );
+    }
+
+    // 3. Large n=300 uses interpolated LOESS and emits the interpolated note.
+    let big_body = r#"
+mut xs = list[f64]()?
+mut ys = list[f64]()?
+for i in range(300):
+    x = f64(i) * 6.0 / 299.0
+    xs.append(x)?
+    ys.append(std.math.sin(x).unwrap_or(0.0))?
+data = gg.table([("x", Column.Num(xs)), ("y", Column.Num(ys))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_smooth(n=90),
+    gg.coord_cartesian(xlim=(0.0, 6.0), ylim=(-1.5, 1.5), expand=False),
+]?)?
+"#;
+    let (big_svg, big_notes) = render_with_notes_header("import std.math", big_body, 8.0, 6.0);
+    assert_valid_svg(&big_svg);
+    assert!(
+        big_notes.iter().any(|n| n.contains("interpolated")),
+        "expected n=300 LOESS note to mention 'interpolated', got: {big_notes:?}"
+    );
+    let (bl, bt, bw, bh) = parse_clip_rect(&big_svg, "panel");
+    let big_smooth = geom_section(&big_svg, "smooth");
+    assert_eq!(big_smooth.matches("<polygon ").count(), 1);
+    let big_line = big_smooth
+        .split("<polyline ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    let big_pts: Vec<(f64, f64)> = parse_points_attr(big_line)
+        .into_iter()
+        .map(|(px, py)| ((px - bl) / bw * 6.0, -1.5 + (bt + bh - py) / bh * 3.0))
+        .collect();
+    assert_eq!(big_pts.len(), 90);
+    // Peak and trough match R stats::loess(sin(x) ~ x, span=0.75, degree=2): peak=0.9445, trough=-0.9176.
+    let peak_y = big_pts
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let trough_y = big_pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    assert!(
+        (peak_y - 0.9445).abs() < 0.015 && (trough_y + 0.9176).abs() < 0.015,
+        "interpolated LOESS diverged from R stats::loess on sin(x): peak={peak_y}, trough={trough_y}"
+    );
+}
+
+#[test]
+fn m2_geoms_area_density_freqpoly_step_and_summary() {
+    // 1. geom_area: Stack, Fill, Identity + coord_flip.
+    let area_data = r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 1.0, 2.0, 3.0]?)),
+    ("y", Column.Num([2.0, 4.0, 2.0, 1.0, 3.0, 5.0]?)),
+    ("g", Column.Text(["A", "A", "A", "B", "B", "B"]?)),
+]?)?
+"#;
+    // Stack: totals at x=1,2,3 are 3, 7, 7.
+    let svg_area_stack = render_size(
+        &format!(
+            "{area_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\", fill=\"g\"), [\n    gg.geom_area(position=gg.position_stack()),\n    gg.coord_cartesian(xlim=(1.0, 3.0), ylim=(0.0, 8.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_area_stack);
+    let (al, at, aw, ah) = parse_clip_rect(&svg_area_stack, "panel");
+    let area_sec = geom_section(&svg_area_stack, "area");
+    let area_polys: Vec<Vec<(f64, f64)>> = area_sec
+        .split("<polygon ")
+        .skip(1)
+        .map(|s| {
+            parse_points_attr(s.split("/>").next().unwrap())
+                .into_iter()
+                .map(|(px, py)| (1.0 + (px - al) / aw * 2.0, (at + ah - py) / ah * 8.0))
+                .collect()
+        })
+        .collect();
+    assert_eq!(area_polys.len(), 2);
+    // Max stacked y at x=1,2,3 across the two polygons must equal 3, 7, 7.
+    for (idx, expected_top) in [(0usize, 3.0_f64), (1, 7.0), (2, 7.0)] {
+        let max_y = area_polys
+            .iter()
+            .map(|p| p[idx].1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (max_y - expected_top).abs() < 0.06,
+            "stacked area top[{idx}]={max_y} != {expected_top}"
+        );
+    }
+
+    // Fill: upper boundary reaches 1.0 at all x.
+    let svg_area_fill = render_size(
+        &format!(
+            "{area_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\", fill=\"g\"), [\n    gg.geom_area(position=gg.position_fill()),\n    gg.coord_cartesian(xlim=(1.0, 3.0), ylim=(0.0, 1.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_area_fill);
+    let (fl, ft, fw, fh) = parse_clip_rect(&svg_area_fill, "panel");
+    let fill_polys: Vec<Vec<(f64, f64)>> = geom_section(&svg_area_fill, "area")
+        .split("<polygon ")
+        .skip(1)
+        .map(|s| {
+            parse_points_attr(s.split("/>").next().unwrap())
+                .into_iter()
+                .map(|(px, py)| (1.0 + (px - fl) / fw * 2.0, (ft + fh - py) / fh))
+                .collect()
+        })
+        .collect();
+    assert_eq!(fill_polys.len(), 2);
+    for idx in 0..3 {
+        let max_y = fill_polys
+            .iter()
+            .map(|p| p[idx].1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (max_y - 1.0).abs() < 0.02,
+            "fill area top[{idx}]={max_y} != 1.0"
+        );
+    }
+
+    // Identity: both polygons share y=0 baseline and peak at 4 and 5 respectively.
+    let svg_area_id = render_size(
+        &format!(
+            "{area_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\", fill=\"g\"), [\n    gg.geom_area(position=gg.position_identity(), alpha=0.5),\n    gg.coord_cartesian(xlim=(1.0, 3.0), ylim=(0.0, 6.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_area_id);
+    let (il, it, iw, ih) = parse_clip_rect(&svg_area_id, "panel");
+    let id_polys: Vec<Vec<(f64, f64)>> = geom_section(&svg_area_id, "area")
+        .split("<polygon ")
+        .skip(1)
+        .map(|s| {
+            parse_points_attr(s.split("/>").next().unwrap())
+                .into_iter()
+                .map(|(px, py)| (1.0 + (px - il) / iw * 2.0, (it + ih - py) / ih * 6.0))
+                .collect()
+        })
+        .collect();
+    assert_eq!(id_polys.len(), 2);
+    for poly in &id_polys {
+        // Return path (last 3 points) must lie on baseline y=0.
+        for pt in &poly[3..] {
+            assert!(pt.1.abs() < 0.05, "identity area baseline not at 0: {pt:?}");
+        }
+    }
+
+    // Area + coord_flip: horizontal values span 0..7 along SVG x-axis.
+    let svg_area_flip = render_size(
+        &format!(
+            "{area_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\", fill=\"g\"), [\n    gg.geom_area(),\n    gg.coord_flip(xlim=(1.0, 3.0), ylim=(0.0, 8.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_area_flip);
+    let (fpl, _fpt, fpw, _fph) = parse_clip_rect(&svg_area_flip, "panel");
+    let max_flip_x = geom_section(&svg_area_flip, "area")
+        .split("<polygon ")
+        .skip(1)
+        .flat_map(|s| parse_points_attr(s.split("/>").next().unwrap()))
+        .map(|(px, _)| (px - fpl) / fpw * 8.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (max_flip_x - 7.0).abs() < 0.08,
+        "flipped stacked area max value={max_flip_x} != 7.0"
+    );
+
+    // 2. geom_density: Silverman KDE integral ~= 1, scaled peak == 1, adjust, trim, stack.
+    let dens_data = r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]?))]?)?
+"#;
+    let svg_dens = render_size(
+        &format!(
+            "{dens_data}\np = gg.ggplot(data, gg.aes(\"x\", y=gg.after_stat(\"density\")), [\n    gg.geom_density(fill=\"steelblue\", alpha=0.3),\n    gg.coord_cartesian(xlim=(-2.0, 8.0), ylim=(0.0, 0.5), expand=False),\n]?)?"
+        ),
+        8.0,
+        5.0,
+    );
+    assert_valid_svg(&svg_dens);
+    let (dl, dt, dw, dh) = parse_clip_rect(&svg_dens, "panel");
+    let dens_sec = geom_section(&svg_dens, "density");
+    assert_eq!(dens_sec.matches("<polygon ").count(), 1);
+    let dens_line = dens_sec
+        .split("<polyline ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    let dens_pts: Vec<(f64, f64)> = parse_points_attr(dens_line)
+        .into_iter()
+        .map(|(px, py)| (-2.0 + (px - dl) / dw * 10.0, (dt + dh - py) / dh * 0.5))
+        .collect();
+    let trapz: f64 = dens_pts
+        .windows(2)
+        .map(|w| 0.5 * (w[0].1 + w[1].1) * (w[1].0 - w[0].0))
+        .sum();
+    assert!(
+        (trapz - 1.0).abs() < 0.03,
+        "KDE density should integrate to ~1.0, got {trapz}"
+    );
+    let (peak_x, default_peak_y) = dens_pts
+        .iter()
+        .copied()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert!(
+        (peak_x - 3.0).abs() < 0.25,
+        "KDE peak should be near x=3.0, got {peak_x}"
+    );
+    // Untrimmed extends past [1.0, 5.0].
+    assert!(
+        dens_pts.first().unwrap().0 < 0.9 && dens_pts.last().unwrap().0 > 5.1,
+        "untrimmed density should extend beyond [1, 5]: {}..{}",
+        dens_pts.first().unwrap().0,
+        dens_pts.last().unwrap().0
+    );
+
+    // after_stat("scaled") normalizes peak to 1.0; trim=True restricts domain to [1, 5].
+    let svg_dens_scaled = render_size(
+        &format!(
+            "{dens_data}\np = gg.ggplot(data, gg.aes(\"x\", y=gg.after_stat(\"scaled\")), [\n    gg.geom_density(trim=True),\n    gg.coord_cartesian(xlim=(0.0, 6.0), ylim=(0.0, 1.2), expand=False),\n]?)?"
+        ),
+        8.0,
+        5.0,
+    );
+    assert_valid_svg(&svg_dens_scaled);
+    let (sl, st, sw, sh) = parse_clip_rect(&svg_dens_scaled, "panel");
+    let scaled_pts: Vec<(f64, f64)> = geom_section(&svg_dens_scaled, "density")
+        .split("<polyline ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap()
+        .pipe(parse_points_attr)
+        .into_iter()
+        .map(|(px, py)| ((px - sl) / sw * 6.0, (st + sh - py) / sh * 1.2))
+        .collect();
+    let scaled_peak = scaled_pts
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (scaled_peak - 1.0).abs() < 0.02,
+        "after_stat(scaled) peak={scaled_peak} != 1.0"
+    );
+    assert!(
+        (scaled_pts.first().unwrap().0 - 1.0).abs() < 0.05
+            && (scaled_pts.last().unwrap().0 - 5.0).abs() < 0.05,
+        "trim=True should restrict x to [1, 5], got {}..{}",
+        scaled_pts.first().unwrap().0,
+        scaled_pts.last().unwrap().0
+    );
+
+    // adjust=0.4 produces a sharper/taller peak than adjust=2.0.
+    let dens_peak_for_adjust = |adj: f64| -> f64 {
+        let s = render_size(
+            &format!(
+                "{dens_data}\np = gg.ggplot(data, gg.aes(\"x\"), [\n    gg.geom_density(adjust={adj:.1}),\n    gg.coord_cartesian(xlim=(-2.0, 8.0), ylim=(0.0, 1.0), expand=False),\n]?)?"
+            ),
+            6.0,
+            4.0,
+        );
+        let (_, t, _, h) = parse_clip_rect(&s, "panel");
+        let line = geom_section(&s, "density")
+            .split("<polyline ")
+            .nth(1)
+            .unwrap()
+            .split("/>")
+            .next()
+            .unwrap();
+        parse_points_attr(line)
+            .into_iter()
+            .map(|(_, py)| (t + h - py) / h)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let narrow_peak = dens_peak_for_adjust(0.4);
+    let wide_peak = dens_peak_for_adjust(2.0);
+    assert!(
+        narrow_peak > default_peak_y && default_peak_y > wide_peak,
+        "expected adjust=0.4 peak ({narrow_peak}) > default ({default_peak_y}) > adjust=2.0 ({wide_peak})"
+    );
+
+    // Stacked density with 2 overlapping groups.
+    let svg_dens_stack = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0, 1.5, 2.5, 3.5, 4.5, 5.5]?)),
+    ("g", Column.Text(["A", "A", "A", "A", "A", "B", "B", "B", "B", "B"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", fill="g"), [
+    gg.geom_density(position=gg.position_stack()),
+    gg.coord_cartesian(xlim=(-2.0, 8.0), ylim=(0.0, 1.0), expand=False),
+]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_dens_stack);
+    let (_, dst, _, dsh) = parse_clip_rect(&svg_dens_stack, "panel");
+    let ds_sec = geom_section(&svg_dens_stack, "density");
+    assert_eq!(ds_sec.matches("<polygon ").count(), 2);
+    let stacked_max_y = ds_sec
+        .split("<polygon ")
+        .skip(1)
+        .flat_map(|s| parse_points_attr(s.split("/>").next().unwrap()))
+        .map(|(_, py)| (dst + dsh - py) / dsh)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        stacked_max_y > 0.35,
+        "stacked overlapping densities should exceed single-group peak (~0.23), got {stacked_max_y}"
+    );
+
+    // 3. geom_freqpoly: bins, binwidth, after_stat("density").
+    let fp_data = r#"
+data = gg.table([("x", Column.Num([0.5, 0.8, 1.2, 2.5, 2.6, 2.9, 3.5, 5.5]?))]?)?
+"#;
+    let svg_fp_bw = render_size(
+        &format!(
+            "{fp_data}\np = gg.ggplot(data, gg.aes(\"x\"), [\n    gg.geom_freqpoly(binwidth=2.0, boundary=0.0),\n    gg.coord_cartesian(xlim=(0.0, 6.0), ylim=(0.0, 5.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_fp_bw);
+    let (fbl, fbt, fbw, fbh) = parse_clip_rect(&svg_fp_bw, "panel");
+    let fp_pts: Vec<(f64, f64)> = geom_section(&svg_fp_bw, "freqpoly")
+        .split("<polyline ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap()
+        .pipe(parse_points_attr)
+        .into_iter()
+        .map(|(px, py)| ((px - fbl) / fbw * 6.0, (fbt + fbh - py) / fbh * 5.0))
+        .collect();
+    // Bins [0,2)=3, [2,4)=4, [4,6]=1 at midpoints 1, 3, 5.
+    assert_eq!(fp_pts.len(), 3, "unexpected freqpoly points: {fp_pts:?}");
+    for (pt, (ex, ey)) in fp_pts.iter().zip([(1.0, 3.0), (3.0, 4.0), (5.0, 1.0)]) {
+        assert!(
+            (pt.0 - ex).abs() < 0.05 && (pt.1 - ey).abs() < 0.05,
+            "freqpoly bin mismatch: got {pt:?}, expected ({ex}, {ey})"
+        );
+    }
+
+    // bins=4 and after_stat("density"): sum(y * bw) == 1.0.
+    let svg_fp_dens = render_size(
+        &format!(
+            "{fp_data}\np = gg.ggplot(data, gg.aes(\"x\", y=gg.after_stat(\"density\")), [\n    gg.geom_freqpoly(bins=4),\n    gg.coord_cartesian(xlim=(-1.0, 7.0), ylim=(0.0, 1.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_fp_dens);
+    let (fdl, fdt, fdw, fdh) = parse_clip_rect(&svg_fp_dens, "panel");
+    let fpd_pts: Vec<(f64, f64)> = geom_section(&svg_fp_dens, "freqpoly")
+        .split("<polyline ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap()
+        .pipe(parse_points_attr)
+        .into_iter()
+        .map(|(px, py)| (-1.0 + (px - fdl) / fdw * 8.0, (fdt + fdh - py) / fdh))
+        .collect();
+    assert!(fpd_pts.len() >= 3 && fpd_pts.len() <= 5);
+    let bw_est = fpd_pts[1].0 - fpd_pts[0].0;
+    let total_area: f64 = fpd_pts.iter().map(|p| p.1 * bw_est).sum();
+    assert!(
+        (total_area - 1.0).abs() < 0.05,
+        "freqpoly after_stat(density) area={total_area} != 1.0"
+    );
+
+    // 4. geom_step: Hv, Vh, Mid, missing-value breaks, and coord_flip.
+    let extract_step_segs = |svg: &str| -> Vec<(f64, f64, f64, f64)> {
+        let (l, t, w, h) = parse_clip_rect(svg, "panel");
+        geom_section(svg, "step")
+            .split("<line ")
+            .skip(1)
+            .map(|tag| {
+                let x1 = parse_attr(tag, "x1");
+                let y1 = parse_attr(tag, "y1");
+                let x2 = parse_attr(tag, "x2");
+                let y2 = parse_attr(tag, "y2");
+                (
+                    (x1 - l) / w * 4.0,
+                    (t + h - y1) / h * 4.0,
+                    (x2 - l) / w * 4.0,
+                    (t + h - y2) / h * 4.0,
+                )
+            })
+            .collect()
+    };
+    let step_data = r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0]?)),
+    ("y", Column.Num([1.0, 3.0, 2.0]?)),
+]?)?
+"#;
+    let svg_hv = render_size(
+        &format!(
+            "{step_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\"), [\n    gg.geom_step(direction=gg.StepDirection.Hv),\n    gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(0.0, 4.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    let hv_segs = extract_step_segs(&svg_hv);
+    assert_eq!(hv_segs.len(), 4);
+    for (seg, exp) in hv_segs.iter().zip([
+        (1.0, 1.0, 2.0, 1.0),
+        (2.0, 1.0, 2.0, 3.0),
+        (2.0, 3.0, 3.0, 3.0),
+        (3.0, 3.0, 3.0, 2.0),
+    ]) {
+        assert!(
+            (seg.0 - exp.0).abs() < 0.03
+                && (seg.1 - exp.1).abs() < 0.03
+                && (seg.2 - exp.2).abs() < 0.03
+                && (seg.3 - exp.3).abs() < 0.03,
+            "Hv segment {seg:?} != {exp:?}"
+        );
+    }
+
+    let svg_vh = render_size(
+        &format!(
+            "{step_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\"), [\n    gg.geom_step(direction=gg.StepDirection.Vh),\n    gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(0.0, 4.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    let vh_segs = extract_step_segs(&svg_vh);
+    assert_eq!(vh_segs.len(), 4);
+    for (seg, exp) in vh_segs.iter().zip([
+        (1.0, 1.0, 1.0, 3.0),
+        (1.0, 3.0, 2.0, 3.0),
+        (2.0, 3.0, 2.0, 2.0),
+        (2.0, 2.0, 3.0, 2.0),
+    ]) {
+        assert!(
+            (seg.0 - exp.0).abs() < 0.03
+                && (seg.1 - exp.1).abs() < 0.03
+                && (seg.2 - exp.2).abs() < 0.03
+                && (seg.3 - exp.3).abs() < 0.03,
+            "Vh segment {seg:?} != {exp:?}"
+        );
+    }
+
+    let svg_mid = render_size(
+        &format!(
+            "{step_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\"), [\n    gg.geom_step(direction=gg.StepDirection.Mid),\n    gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(0.0, 4.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    let mid_segs = extract_step_segs(&svg_mid);
+    assert_eq!(mid_segs.len(), 6);
+    for (seg, exp) in mid_segs.iter().zip([
+        (1.0, 1.0, 1.5, 1.0),
+        (1.5, 1.0, 1.5, 3.0),
+        (1.5, 3.0, 2.0, 3.0),
+        (2.0, 3.0, 2.5, 3.0),
+        (2.5, 3.0, 2.5, 2.0),
+        (2.5, 2.0, 3.0, 2.0),
+    ]) {
+        assert!(
+            (seg.0 - exp.0).abs() < 0.03
+                && (seg.1 - exp.1).abs() < 0.03
+                && (seg.2 - exp.2).abs() < 0.03
+                && (seg.3 - exp.3).abs() < 0.03,
+            "Mid segment {seg:?} != {exp:?}"
+        );
+    }
+
+    // Missing value breaks step into two runs: [1,2] and [4,5] -> 2 steps = 4 lines (not 8).
+    let svg_step_na = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0]?)),
+    ("y", Column.MaybeNum([Some(1.0), Some(2.0), Nothing, Some(3.0), Some(1.0)]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.geom_step(na_rm=True)]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_step_na);
+    assert_eq!(
+        geom_section(&svg_step_na, "step").matches("<line ").count(),
+        4
+    );
+
+    // Step + coord_flip: Hv maps (1,1)->(1,2)->(3,2) in flipped (x=data_y, y=data_x).
+    let svg_step_flip = render_size(
+        &format!(
+            "{step_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\"), [\n    gg.geom_step(direction=gg.StepDirection.Hv),\n    gg.coord_flip(xlim=(0.0, 4.0), ylim=(0.0, 4.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_step_flip);
+    let flip_segs = extract_step_segs(&svg_step_flip);
+    assert_eq!(flip_segs.len(), 4);
+    assert!(
+        (flip_segs[0].0 - 1.0).abs() < 0.03
+            && (flip_segs[0].1 - 1.0).abs() < 0.03
+            && (flip_segs[0].2 - 1.0).abs() < 0.03
+            && (flip_segs[0].3 - 2.0).abs() < 0.03,
+        "flipped Hv first segment wrong: {:?}",
+        flip_segs[0]
+    );
+
+    // 5. stat_summary: all 6 SummaryFun variants & all 6 SummaryGeom variants.
+    // Group A: [2, 4, 6, 8] -> mean=5, median=5, sd=sqrt(20/3)=2.581989, se=1.290994, min=2, max=8.
+    // Group B: [10, 10, 14, 26] -> mean=15, median=12, min=10, max=26.
+    let sum_data = r#"
+data = gg.table([
+    ("g", Column.Text(["A", "A", "A", "A", "B", "B", "B", "B"]?)),
+    ("y", Column.Num([2.0, 4.0, 6.0, 8.0, 10.0, 10.0, 14.0, 26.0]?)),
+]?)?
+"#;
+    let sd_a = (20.0_f64 / 3.0).sqrt();
+    let se_a = sd_a / 2.0;
+    for (fun_name, exp_y_a, exp_lo_a, exp_hi_a) in [
+        ("Mean", 5.0, 5.0, 5.0),
+        ("Median", 5.0, 5.0, 5.0),
+        ("MeanSe", 5.0, 5.0 - se_a, 5.0 + se_a),
+        ("MeanSdl", 5.0, 5.0 - 2.0 * sd_a, 5.0 + 2.0 * sd_a),
+        ("MedianHilow", 5.0, 2.0, 8.0),
+        ("MinMax", 5.0, 2.0, 8.0),
+    ] {
+        let mult_arg = if fun_name == "MeanSdl" {
+            ", mult=2.0"
+        } else {
+            ""
+        };
+        let svg_s = render_size(
+            &format!(
+                "{sum_data}\np = gg.ggplot(data, gg.aes(\"g\", \"y\"), [\n    gg.stat_summary(fun=gg.SummaryFun.{fun_name}{mult_arg}, geom=gg.SummaryGeom.Pointrange),\n    gg.coord_cartesian(ylim=(-5.0, 35.0), expand=False),\n]?)?"
+            ),
+            6.0,
+            4.0,
+        );
+        assert_valid_svg(&svg_s);
+        let (_, st, _, sh) = parse_clip_rect(&svg_s, "panel");
+        let to_y = |py: f64| -5.0 + (st + sh - py) / sh * 40.0;
+        let sec = geom_section(&svg_s, "summary");
+        let circles: Vec<f64> = sec
+            .split("<circle ")
+            .skip(1)
+            .map(|t| to_y(parse_attr(t, "cy")))
+            .collect();
+        let lines: Vec<(f64, f64)> = sec
+            .split("<line ")
+            .skip(1)
+            .map(|t| {
+                let a = to_y(parse_attr(t, "y1"));
+                let b = to_y(parse_attr(t, "y2"));
+                (a.min(b), a.max(b))
+            })
+            .collect();
+        assert_eq!(circles.len(), 2, "SummaryFun.{fun_name} circle count");
+        assert_eq!(lines.len(), 2, "SummaryFun.{fun_name} line count");
+        assert!(
+            (circles[0] - exp_y_a).abs() < 0.25,
+            "SummaryFun.{fun_name} A center={} != {exp_y_a}",
+            circles[0]
+        );
+        if fun_name == "MedianHilow" {
+            // MedianHilow uses 2.5%..97.5% quantiles inside [2, 8].
+            assert!(
+                lines[0].0 >= 1.9 && lines[0].0 <= 2.6 && lines[0].1 >= 7.4 && lines[0].1 <= 8.1,
+                "SummaryFun.MedianHilow A interval={:?} out of expected quantile range",
+                lines[0]
+            );
+        } else {
+            assert!(
+                (lines[0].0 - exp_lo_a).abs() < 0.25 && (lines[0].1 - exp_hi_a).abs() < 0.25,
+                "SummaryFun.{fun_name} A interval={:?} != ({exp_lo_a}, {exp_hi_a})",
+                lines[0]
+            );
+        }
+    }
+
+    // Verify all 6 SummaryGeom render targets emit expected SVG primitives.
+    for (geom_name, exp_circles, exp_lines, exp_rects) in [
+        ("Pointrange", 2usize, 2usize, 0usize),
+        ("Point", 2, 0, 0),
+        ("Line", 0, 1, 0),
+        ("Col", 0, 0, 2),
+        ("Errorbar", 0, 6, 0),
+        ("Linerange", 0, 2, 0),
+    ] {
+        let extra = if geom_name == "Line" {
+            ", mapping=gg.aes(\"g\", \"y\", group=\"grp\")"
+        } else {
+            ""
+        };
+        let svg_g = render_size(
+            &format!(
+                "data = gg.table([\n    (\"g\", Column.Text([\"A\", \"A\", \"B\", \"B\"]?)),\n    (\"y\", Column.Num([2.0, 6.0, 10.0, 14.0]?)),\n    (\"grp\", Column.Text([\"all\", \"all\", \"all\", \"all\"]?)),\n]?)?\np = gg.ggplot(data, gg.aes(\"g\", \"y\"), [\n    gg.stat_summary(fun=gg.SummaryFun.MeanSe, geom=gg.SummaryGeom.{geom_name}, fill=\"steelblue\"{extra}),\n]?)?"
+            ),
+            6.0,
+            4.0,
+        );
+        assert_valid_svg(&svg_g);
+        let sec = geom_section(&svg_g, "summary");
+        assert_eq!(
+            sec.matches("<circle ").count(),
+            exp_circles,
+            "SummaryGeom.{geom_name} circles: {sec}"
+        );
+        assert_eq!(
+            sec.matches("<line ").count(),
+            exp_lines,
+            "SummaryGeom.{geom_name} lines: {sec}"
+        );
+        assert_eq!(
+            sec.matches("<rect ").count(),
+            exp_rects,
+            "SummaryGeom.{geom_name} rects: {sec}"
+        );
+    }
+}
+
+trait PipeExt: Sized {
+    fn pipe<B, F: FnOnce(Self) -> B>(self, f: F) -> B {
+        f(self)
+    }
+}
+impl<T> PipeExt for T {}
+
+#[test]
+fn m2_geoms_boxplot_violin_pointrange_tile_raster_rect_label_jitter() {
+    // 1. geom_boxplot: exact Q1/median/Q3/whiskers + outlier + dodge2 + coord_flip.
+    // Sorted n=9: [10, 12, 14, 15, 16, 18, 20, 22, 40]
+    // R type-7 quantiles: Q1=14, median=16, Q3=20, IQR=6, upper fence=29 -> whiskers 10..22, outlier 40.
+    let svg_box = render_size(
+        r#"
+data = gg.table([
+    ("g", Column.Text(["A", "A", "A", "A", "A", "A", "A", "A", "A"]?)),
+    ("y", Column.Num([10.0, 12.0, 14.0, 15.0, 16.0, 18.0, 20.0, 22.0, 40.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("g", "y"), [
+    gg.geom_boxplot(fill="lightblue", outlier_colour="red"),
+    gg.coord_cartesian(ylim=(0.0, 50.0), expand=False),
+]?)?
+"#,
+        6.0,
+        5.0,
+    );
+    assert_valid_svg(&svg_box);
+    let (_, bt, _, bh) = parse_clip_rect(&svg_box, "panel");
+    let to_y = |py: f64| (bt + bh - py) / bh * 50.0;
+    let box_sec = geom_section(&svg_box, "boxplot");
+    let rect_tag = box_sec
+        .split("<rect ")
+        .nth(1)
+        .unwrap()
+        .split("/>")
+        .next()
+        .unwrap();
+    let ry = parse_attr(rect_tag, "y");
+    let rh = parse_attr(rect_tag, "height");
+    let q3_got = to_y(ry);
+    let q1_got = to_y(ry + rh);
+    assert!(
+        (q1_got - 14.0).abs() < 0.25 && (q3_got - 20.0).abs() < 0.25,
+        "boxplot Q1={q1_got}, Q3={q3_got} != (14, 20)"
+    );
+    let box_lines: Vec<(f64, f64, f64, f64)> = box_sec
+        .split("<line ")
+        .skip(1)
+        .map(|t| {
+            (
+                parse_attr(t, "x1"),
+                to_y(parse_attr(t, "y1")),
+                parse_attr(t, "x2"),
+                to_y(parse_attr(t, "y2")),
+            )
+        })
+        .collect();
+    assert_eq!(box_lines.len(), 3, "expected 2 whiskers + 1 median line");
+    // Lower whisker 10..14, upper whisker 20..22, horizontal median at 16.
+    assert!((box_lines[0].1 - 10.0).abs() < 0.25 && (box_lines[0].3 - 14.0).abs() < 0.25);
+    assert!((box_lines[1].1 - 20.0).abs() < 0.25 && (box_lines[1].3 - 22.0).abs() < 0.25);
+    assert!(
+        (box_lines[2].1 - 16.0).abs() < 0.25 && (box_lines[2].3 - 16.0).abs() < 0.25,
+        "median line y={:?} != 16.0",
+        box_lines[2]
+    );
+    assert_eq!(box_sec.matches("<circle ").count(), 1);
+    let out_cy = to_y(parse_attr(box_sec.split("<circle ").nth(1).unwrap(), "cy"));
+    assert!((out_cy - 40.0).abs() < 0.25, "outlier y={out_cy} != 40.0");
+
+    // Boxplot with position_dodge2(padding=0.2, preserve=Preserve.Single) + coord_flip.
+    let svg_box_d2 = render_size(
+        r#"
+data = gg.table([
+    ("cat", Column.Text(["A", "A", "A", "A", "A", "A", "B", "B", "B"]?)),
+    ("sub", Column.Text(["S1", "S1", "S1", "S2", "S2", "S2", "S1", "S1", "S1"]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2.0, 4.0, 6.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("cat", "y", fill="sub"), [
+    gg.geom_boxplot(position=gg.position_dodge2(padding=0.2, preserve=gg.Preserve.Single)),
+]?)?
+"#,
+        7.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_box_d2);
+    let d2_rects: Vec<(f64, f64)> = geom_section(&svg_box_d2, "boxplot")
+        .split("<rect ")
+        .skip(1)
+        .map(|t| (parse_attr(t, "x"), parse_attr(t, "width")))
+        .collect();
+    assert_eq!(d2_rects.len(), 3);
+    // Preserve.Single gives all 3 boxes identical width; padding=0.2 leaves a clear gap between A's two boxes.
+    assert!(
+        (d2_rects[0].1 - d2_rects[1].1).abs() < 0.5 && (d2_rects[0].1 - d2_rects[2].1).abs() < 0.5,
+        "Preserve.Single widths differ: {d2_rects:?}"
+    );
+    let mut a_boxes = vec![d2_rects[0], d2_rects[1]];
+    a_boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(
+        a_boxes[1].0 > a_boxes[0].0 + a_boxes[0].1 + 1.0,
+        "padding=0.2 should create gap between dodged boxes: {a_boxes:?}"
+    );
+
+    let svg_box_flip = render_size(
+        r#"
+data = gg.table([
+    ("g", Column.Text(["A", "A", "A", "A", "A"]?)),
+    ("y", Column.Num([10.0, 14.0, 16.0, 20.0, 22.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("g", "y"), [
+    gg.geom_boxplot(),
+    gg.coord_flip(ylim=(0.0, 30.0), expand=False),
+]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_box_flip);
+    let (fl, _, fw, _) = parse_clip_rect(&svg_box_flip, "panel");
+    let fb_sec = geom_section(&svg_box_flip, "boxplot");
+    let fb_med = fb_sec.split("<line ").nth(3).unwrap();
+    let med_x1 = parse_attr(fb_med, "x1");
+    let med_x2 = parse_attr(fb_med, "x2");
+    assert!(
+        (med_x1 - med_x2).abs() < 0.05 && ((med_x1 - fl) / fw * 30.0 - 16.0).abs() < 0.25,
+        "flipped boxplot median line not vertical at x=16: x1={med_x1}, x2={med_x2}"
+    );
+
+    // 2. geom_violin: Area, Count, Width + symmetry + coord_flip.
+    let violin_stats = |scale_variant: &str, flip: bool| -> Vec<(f64, f64)> {
+        let coord = if flip { ", gg.coord_flip()" } else { "" };
+        let s = render_size(
+            &format!(
+                r#"
+mut gs = list[str]()?
+mut ys = list[f64]()?
+for i in range(10):
+    gs.append("Small")?
+    ys.append(f64(i) * 0.5)?
+for i in range(30):
+    gs.append("Large")?
+    ys.append(f64(i) * 0.4)?
+data = gg.table([("g", Column.Text(gs)), ("y", Column.Num(ys))]?)?
+p = gg.ggplot(data, gg.aes("g", "y", fill="g"), [
+    gg.geom_violin(scale=gg.ViolinScale.{scale_variant}){coord},
+]?)?
+"#
+            ),
+            7.0,
+            5.0,
+        );
+        assert_valid_svg(&s);
+        let vsec = geom_section(&s, "violin");
+        let polys: Vec<Vec<(f64, f64)>> = vsec
+            .split("<polygon ")
+            .skip(1)
+            .map(|t| parse_points_attr(t.split("/>").next().unwrap()))
+            .collect();
+        assert_eq!(
+            polys.len(),
+            2,
+            "expected 2 violin polygons for {scale_variant}"
+        );
+        // Verify symmetry of each closed violin polygon around its axis.
+        polys
+            .iter()
+            .map(|pts| {
+                assert!(pts.len() >= 10 && pts.len() % 2 == 0);
+                let half = pts.len() / 2;
+                let mut max_hw = 0.0_f64;
+                let center = if flip {
+                    0.5 * (pts[0].1 + pts[pts.len() - 1].1)
+                } else {
+                    0.5 * (pts[0].0 + pts[pts.len() - 1].0)
+                };
+                for k in 0..half {
+                    let p_r = pts[k];
+                    let p_l = pts[pts.len() - 1 - k];
+                    if flip {
+                        assert!((p_r.0 - p_l.0).abs() < 0.05, "flipped violin asymmetric x");
+                        let mid = 0.5 * (p_r.1 + p_l.1);
+                        assert!((mid - center).abs() < 0.15, "flipped violin off-center");
+                        max_hw = max_hw.max((p_r.1 - p_l.1).abs() * 0.5);
+                    } else {
+                        assert!((p_r.1 - p_l.1).abs() < 0.05, "violin asymmetric y");
+                        let mid = 0.5 * (p_r.0 + p_l.0);
+                        assert!((mid - center).abs() < 0.15, "violin off-center");
+                        max_hw = max_hw.max((p_r.0 - p_l.0).abs() * 0.5);
+                    }
+                }
+                // Shoelace polygon area.
+                let mut area2 = 0.0_f64;
+                for i in 0..pts.len() {
+                    let j = (i + 1) % pts.len();
+                    area2 += pts[i].0 * pts[j].1 - pts[j].0 * pts[i].1;
+                }
+                (max_hw, area2.abs() * 0.5)
+            })
+            .collect()
+    };
+    let v_width = violin_stats("Width", false);
+    assert!(
+        (v_width[0].0 - v_width[1].0).abs() < 0.5,
+        "ViolinScale.Width must equalize max half-widths: {v_width:?}"
+    );
+    let v_area = violin_stats("Area", false);
+    let area_ratio = v_area[0].1 / v_area[1].1;
+    assert!(
+        (area_ratio - 1.0).abs() < 0.12,
+        "ViolinScale.Area must equalize polygon areas: {v_area:?} (ratio={area_ratio})"
+    );
+    let v_count = violin_stats("Count", false);
+    // Alphabetical level order: [0]="Large" (30 obs), [1]="Small" (10 obs) -> ~3x area ratio.
+    let count_ratio = v_count[0].1 / v_count[1].1;
+    assert!(
+        count_ratio > 2.2,
+        "ViolinScale.Count must scale area with n (30 vs 10): {v_count:?} (ratio={count_ratio})"
+    );
+    let _ = violin_stats("Area", true);
+
+    // 3. geom_pointrange: ymin/ymax/y + fatten scaling + coord_flip.
+    let pr_svg = |fatten: f64, flip: bool| -> String {
+        let coord = if flip {
+            "gg.coord_flip(xlim=(0.0, 4.0), ylim=(0.0, 10.0), expand=False)"
+        } else {
+            "gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(0.0, 10.0), expand=False)"
+        };
+        render_size(
+            &format!(
+                r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 3.0]?)),
+    ("y", Column.Num([4.0, 7.0]?)),
+    ("lo", Column.Num([2.0, 5.0]?)),
+    ("hi", Column.Num([6.0, 9.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", ymin="lo", ymax="hi"), [
+    gg.geom_pointrange(fatten={fatten:.1}),
+    {coord},
+]?)?
+"#
+            ),
+            6.0,
+            4.0,
+        )
+    };
+    let svg_pr4 = pr_svg(4.0, false);
+    let svg_pr8 = pr_svg(8.0, false);
+    assert_valid_svg(&svg_pr4);
+    let r4 = parse_attr(
+        geom_section(&svg_pr4, "pointrange")
+            .split("<circle ")
+            .nth(1)
+            .unwrap(),
+        "r",
+    );
+    let r8 = parse_attr(
+        geom_section(&svg_pr8, "pointrange")
+            .split("<circle ")
+            .nth(1)
+            .unwrap(),
+        "r",
+    );
+    assert!(
+        (r8 - 2.0 * r4).abs() < 0.05,
+        "fatten=8.0 should double circle radius over fatten=4.0: r4={r4}, r8={r8}"
+    );
+    let svg_pr_flip = pr_svg(4.0, true);
+    assert_valid_svg(&svg_pr_flip);
+    let prf_line = geom_section(&svg_pr_flip, "pointrange")
+        .split("<line ")
+        .nth(1)
+        .unwrap();
+    assert!(
+        (parse_attr(prf_line, "y1") - parse_attr(prf_line, "y2")).abs() < 0.05,
+        "flipped pointrange line must be horizontal"
+    );
+
+    // 4. geom_tile & geom_raster: auto-inferred cell size, explicit width/height, hjust/vjust.
+    let grid_data = r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 1.0, 2.0]?)),
+    ("y", Column.Num([10.0, 10.0, 20.0, 20.0]?)),
+    ("z", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+]?)?
+"#;
+    let svg_tile_auto = render_size(
+        &format!(
+            "{grid_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\", fill=\"z\"), [\n    gg.geom_tile(),\n    gg.coord_cartesian(xlim=(0.0, 3.0), ylim=(0.0, 30.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_tile_auto);
+    let (_, _, tw_p, th_p) = parse_clip_rect(&svg_tile_auto, "panel");
+    let tile_rects: Vec<(f64, f64)> = geom_section(&svg_tile_auto, "tile")
+        .split("<rect ")
+        .skip(1)
+        .map(|t| {
+            (
+                parse_attr(t, "width") / tw_p * 3.0,
+                parse_attr(t, "height") / th_p * 30.0,
+            )
+        })
+        .collect();
+    assert_eq!(tile_rects.len(), 4);
+    for (dw, dh) in &tile_rects {
+        assert!(
+            (dw - 1.0).abs() < 0.03 && (dh - 10.0).abs() < 0.3,
+            "auto tile size=({dw}, {dh}) != (1.0, 10.0)"
+        );
+    }
+
+    let svg_tile_exp = render_size(
+        &format!(
+            "{grid_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\", fill=\"z\"), [\n    gg.geom_tile(width=0.5, height=4.0),\n    gg.coord_cartesian(xlim=(0.0, 3.0), ylim=(0.0, 30.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    let (_, _, tw2, th2) = parse_clip_rect(&svg_tile_exp, "panel");
+    let first_exp = geom_section(&svg_tile_exp, "tile")
+        .split("<rect ")
+        .nth(1)
+        .unwrap();
+    let exp_w = parse_attr(first_exp, "width") / tw2 * 3.0;
+    let exp_h = parse_attr(first_exp, "height") / th2 * 30.0;
+    assert!(
+        (exp_w - 0.5).abs() < 0.03 && (exp_h - 4.0).abs() < 0.25,
+        "explicit tile size=({exp_w}, {exp_h}) != (0.5, 4.0)"
+    );
+
+    // geom_raster: no stroke, hjust/vjust shifts cells by (0.5 - hjust) * w, (0.5 - vjust) * h.
+    let svg_rast_c = render_size(
+        &format!(
+            "{grid_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\", fill=\"z\"), [\n    gg.geom_raster(),\n    gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(0.0, 40.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    let svg_rast_o = render_size(
+        &format!(
+            "{grid_data}\np = gg.ggplot(data, gg.aes(\"x\", \"y\", fill=\"z\"), [\n    gg.geom_raster(hjust=0.0, vjust=0.0),\n    gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(0.0, 40.0), expand=False),\n]?)?"
+        ),
+        6.0,
+        4.0,
+    );
+    let rc_sec = geom_section(&svg_rast_c, "raster");
+    assert!(rc_sec.contains("stroke=\"none\""));
+    let (rcl, rct, rcw, rch) = parse_clip_rect(&svg_rast_c, "panel");
+    let (rol, rot, row_w, roh) = parse_clip_rect(&svg_rast_o, "panel");
+    let r1 = rc_sec.split("<rect ").nth(1).unwrap();
+    let r2 = geom_section(&svg_rast_o, "raster")
+        .split("<rect ")
+        .nth(1)
+        .unwrap();
+    let x_c = (parse_attr(r1, "x") - rcl) / rcw * 4.0;
+    let x_o = (parse_attr(r2, "x") - rol) / row_w * 4.0;
+    let y_c = (rct + rch - (parse_attr(r1, "y") + parse_attr(r1, "height"))) / rch * 40.0;
+    let y_o = (rot + roh - (parse_attr(r2, "y") + parse_attr(r2, "height"))) / roh * 40.0;
+    assert!(
+        ((x_o - x_c) - 0.5).abs() < 0.05 && ((y_o - y_c) - 5.0).abs() < 0.4,
+        "raster hjust=0,vjust=0 shift wrong: dx={}, dy={}",
+        x_o - x_c,
+        y_o - y_c
+    );
+
+    // 5. geom_rect: exact xmin/xmax/ymin/ymax corners.
+    let svg_rect = render_size(
+        r#"
+data = gg.table([
+    ("x1", Column.Num([1.0, 4.0]?)),
+    ("x2", Column.Num([3.0, 7.0]?)),
+    ("y1", Column.Num([2.0, 5.0]?)),
+    ("y2", Column.Num([6.0, 9.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes(xmin="x1", xmax="x2", ymin="y1", ymax="y2"), [
+    gg.geom_rect(fill="coral", colour="black"),
+    gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 10.0), expand=False),
+]?)?
+"#,
+        6.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_rect);
+    let (rl, rt, rw, rh) = parse_clip_rect(&svg_rect, "panel");
+    let r_tags: Vec<(f64, f64, f64, f64)> = geom_section(&svg_rect, "rect")
+        .split("<rect ")
+        .skip(1)
+        .map(|t| {
+            let rx = parse_attr(t, "x");
+            let ry = parse_attr(t, "y");
+            let w = parse_attr(t, "width");
+            let h = parse_attr(t, "height");
+            (
+                (rx - rl) / rw * 10.0,
+                (rx + w - rl) / rw * 10.0,
+                (rt + rh - (ry + h)) / rh * 10.0,
+                (rt + rh - ry) / rh * 10.0,
+            )
+        })
+        .collect();
+    assert_eq!(r_tags.len(), 2);
+    for (got, exp) in r_tags
+        .iter()
+        .zip([(1.0, 3.0, 2.0, 6.0), (4.0, 7.0, 5.0, 9.0)])
+    {
+        assert!(
+            (got.0 - exp.0).abs() < 0.05
+                && (got.1 - exp.1).abs() < 0.05
+                && (got.2 - exp.2).abs() < 0.05
+                && (got.3 - exp.3).abs() < 0.05,
+            "geom_rect corners {got:?} != {exp:?}"
+        );
+    }
+
+    // 6. geom_label: rounded <rect rx=... ry=...> + <text> + label_padding / label_r.
+    let label_svg = |pad: f64, r: f64| -> String {
+        render_size(
+            &format!(
+                r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0]?)),
+    ("y", Column.Num([2.0, 4.0]?)),
+    ("lbl", Column.Text(["Alpha", "Beta"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", label="lbl"), [
+    gg.geom_label(fill="ivory", colour="navy", label_padding={pad:.2}, label_r={r:.2}),
+]?)?
+"#
+            ),
+            6.0,
+            4.0,
+        )
+    };
+    let svg_lbl1 = label_svg(0.25, 0.15);
+    let svg_lbl2 = label_svg(0.60, 0.45);
+    assert_valid_svg(&svg_lbl1);
+    assert_valid_svg(&svg_lbl2);
+    let lsec1 = geom_section(&svg_lbl1, "label");
+    let lsec2 = geom_section(&svg_lbl2, "label");
+    assert_eq!(lsec1.matches("<rect ").count(), 2);
+    assert!(lsec1.contains(">Alpha</text>") && lsec1.contains(">Beta</text>"));
+    let lr1 = lsec1.split("<rect ").nth(1).unwrap();
+    let lr2 = lsec2.split("<rect ").nth(1).unwrap();
+    assert!(
+        parse_attr(lr1, "rx") > 0.0 && (parse_attr(lr1, "rx") - parse_attr(lr1, "ry")).abs() < 0.01
+    );
+    assert!(
+        parse_attr(lr2, "rx") > parse_attr(lr1, "rx") * 2.5,
+        "larger label_r should increase rx: {} vs {}",
+        parse_attr(lr1, "rx"),
+        parse_attr(lr2, "rx")
+    );
+    assert!(
+        parse_attr(lr2, "width") > parse_attr(lr1, "width") + 4.0
+            && parse_attr(lr2, "height") > parse_attr(lr1, "height") + 4.0,
+        "larger label_padding should enlarge label box"
+    );
+
+    // 7. geom_jitter & position_jitter: deterministic seed, distinct seeds, bounded perturbation.
+    let jitter_body = |layer_expr: &str| -> String {
+        format!(
+            r#"
+data = gg.table([
+    ("x", Column.Num([2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]?)),
+    ("y", Column.Num([5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    {layer_expr},
+    gg.coord_cartesian(xlim=(1.0, 3.0), ylim=(4.0, 6.0), expand=False),
+]?)?
+"#
+        )
+    };
+    let j_a1 = render_size(
+        &jitter_body("gg.geom_jitter(width=0.2, height=0.1, seed=123u64)"),
+        6.0,
+        4.0,
+    );
+    let j_a2 = render_size(
+        &jitter_body("gg.geom_jitter(width=0.2, height=0.1, seed=123u64)"),
+        6.0,
+        4.0,
+    );
+    let j_pos = render_size(
+        &jitter_body(
+            "gg.geom_point(position=gg.position_jitter(width=0.2, height=0.1, seed=123u64))",
+        ),
+        6.0,
+        4.0,
+    );
+    let j_b = render_size(
+        &jitter_body("gg.geom_jitter(width=0.2, height=0.1, seed=999u64)"),
+        6.0,
+        4.0,
+    );
+    assert_eq!(
+        j_a1, j_a2,
+        "same jitter seed must be byte-for-byte identical"
+    );
+    assert_eq!(
+        j_a1, j_pos,
+        "geom_jitter and geom_point(position_jitter) with same seed must match"
+    );
+    assert_ne!(j_a1, j_b, "different jitter seeds must differ");
+
+    let (jl, jt, jw, jh) = parse_clip_rect(&j_a1, "panel");
+    let j_pts: Vec<(f64, f64)> = geom_section(&j_a1, "point")
+        .split("<circle ")
+        .skip(1)
+        .map(|t| {
+            (
+                1.0 + (parse_attr(t, "cx") - jl) / jw * 2.0,
+                4.0 + (jt + jh - parse_attr(t, "cy")) / jh * 2.0,
+            )
+        })
+        .collect();
+    assert_eq!(j_pts.len(), 8);
+    let mut moved = 0usize;
+    for &(jx, jy) in &j_pts {
+        assert!(
+            (jx - 2.0).abs() <= 0.215 && (jy - 5.0).abs() <= 0.115,
+            "jitter exceeded bounds (0.2, 0.1): ({jx}, {jy})"
+        );
+        if (jx - 2.0).abs() > 0.01 || (jy - 5.0).abs() > 0.01 {
+            moved += 1;
+        }
+    }
+    assert!(
+        moved >= 6,
+        "expected jitter to perturb points, moved={moved}"
+    );
+}
+
+#[test]
+fn m2_dates_datetimes_and_calendar_scales() {
+    // 1. ymd / parse_date leap-day handling, validation, Column.{Date,MaybeDate,DateTime,MaybeDateTime}, rows().
+    let out = support::run_file_stdout(&program_with(
+        r#"
+import std.time
+
+pub class Event:
+    pub day: i64
+    pub when: std.time.Timestamp
+    pub val: f64
+
+def event_day(e: &Event) -> i64:
+    e.day
+
+def event_when(e: &Event) -> std.time.Timestamp:
+    std.time.Timestamp(e.when.seconds, e.when.nanoseconds)
+
+def event_val(e: &Event) -> f64:
+    e.val
+"#,
+        r#"
+leap = gg.ymd(2024, 2, 29)?
+parsed = gg.parse_date("2024-02-29")?
+print(leap == parsed)?
+match gg.ymd(2023, 2, 29):
+    case Err(PlotError.InvalidSetting(_)):
+        print("nonleap_ymd_err")?
+    case _:
+        print("unexpected")?
+match gg.parse_date("2023-02-29"):
+    case Err(PlotError.InvalidSetting(_)):
+        print("nonleap_parse_err")?
+    case _:
+        print("unexpected")?
+match gg.parse_date("bad-date"):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bad_parse_err")?
+    case _:
+        print("unexpected")?
+
+# Build table via rows() with date() and datetime() accessors.
+d1 = gg.ymd(2024, 1, 1)?
+d2 = gg.ymd(2024, 4, 1)?
+events = [
+    Event(d1, std.time.Timestamp(1718438400, 0u32), 10.0),
+    Event(d2, std.time.Timestamp(1718467200, 0u32), 20.0),
+]?
+rt = gg.rows(&events, [
+    gg.date("d", event_day)?,
+    gg.datetime("ts", event_when)?,
+    gg.num("v", event_val)?,
+]?)?
+pr = gg.ggplot(rt, gg.aes("d", "v"), [gg.geom_point()]?)?
+mut buf = std.io.cursor(std.bytes.empty()?)
+drop(pr.write_svg(&mut buf)?)
+print(len(buf.data) > 100)?
+
+# MaybeDate and MaybeDateTime tolerate Nothing with na_rm=True.
+mt = gg.table([
+    ("md", Column.MaybeDate([Some(d1), Nothing, Some(d2)]?)),
+    ("mt", Column.MaybeDateTime([
+        Some(std.time.Timestamp(1718438400, 0u32)),
+        Nothing,
+        Some(std.time.Timestamp(1718467200, 0u32)),
+    ]?)),
+    ("v", Column.Num([1.0, 2.0, 3.0]?)),
+]?)?
+pm = gg.ggplot(mt, gg.aes("md", "mt"), [gg.geom_point(na_rm=True)]?)?
+mut buf2 = std.io.cursor(std.bytes.empty()?)
+drop(pm.write_svg(&mut buf2)?)
+print(len(buf2.data) > 100)?
+
+# Temporal mismatch rejections -> WrongKind.
+num_tbl = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([3.0, 4.0]?))]?)?
+match gg.ggplot(num_tbl.share(), gg.aes("x", "y"), [gg.geom_point(), gg.scale_x_date()]?):
+    case Err(PlotError.WrongKind(_)):
+        print("num_on_date_wk")?
+    case _:
+        print("unexpected")?
+match gg.ggplot(num_tbl, gg.aes("x", "y"), [gg.geom_point(), gg.scale_x_datetime()]?):
+    case Err(PlotError.WrongKind(_)):
+        print("num_on_dt_wk")?
+    case _:
+        print("unexpected")?
+dt_tbl = gg.table([
+    ("d", Column.Date([d1, d2]?)),
+    ("ts", Column.DateTime([
+        std.time.Timestamp(1718438400, 0u32),
+        std.time.Timestamp(1718467200, 0u32),
+    ]?)),
+    ("y", Column.Num([1.0, 2.0]?)),
+]?)?
+match gg.ggplot(dt_tbl.share(), gg.aes("d", "y"), [gg.geom_point(), gg.scale_x_datetime()]?):
+    case Err(PlotError.WrongKind(_)):
+        print("date_on_dt_wk")?
+    case _:
+        print("unexpected")?
+match gg.ggplot(dt_tbl, gg.aes("ts", "y"), [gg.geom_point(), gg.scale_x_date()]?):
+    case Err(PlotError.WrongKind(_)):
+        print("dt_on_date_wk")?
+    case _:
+        print("unexpected")?
+"#,
+    ));
+    assert_eq!(
+        out.trim(),
+        "True\nnonleap_ymd_err\nnonleap_parse_err\nbad_parse_err\nTrue\nTrue\nnum_on_date_wk\nnum_on_dt_wk\ndate_on_dt_wk\ndt_on_date_wk"
+    );
+
+    // 2. scale_x_date automatic breaks across multi-year, multi-month, multi-week, multi-day spans.
+    let svg_years = render_size(
+        r#"
+data = gg.table([
+    ("d", Column.Date([gg.ymd(2020, 1, 1)?, gg.ymd(2025, 1, 1)?]?)),
+    ("y", Column.Num([1.0, 5.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("d", "y"), [gg.geom_line(), gg.scale_x_date()]?)?
+"#,
+        7.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_years);
+    assert!(
+        svg_years.contains(">2020</text>")
+            && svg_years.contains(">2022</text>")
+            && svg_years.contains(">2024</text>"),
+        "expected multi-year breaks in:\n{svg_years}"
+    );
+
+    let svg_months = render_size(
+        r#"
+data = gg.table([
+    ("d", Column.Date([gg.ymd(2024, 1, 1)?, gg.ymd(2024, 8, 1)?]?)),
+    ("y", Column.Num([1.0, 8.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("d", "y"), [gg.geom_line(), gg.scale_x_date()]?)?
+"#,
+        7.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_months);
+    assert!(
+        svg_months.contains("2024") || svg_months.contains("Jan") || svg_months.contains("Mar"),
+        "expected multi-month date tick labels"
+    );
+
+    let svg_weeks = render_size(
+        r#"
+data = gg.table([
+    ("d", Column.Date([gg.ymd(2024, 3, 1)?, gg.ymd(2024, 4, 20)?]?)),
+    ("y", Column.Num([1.0, 4.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("d", "y"), [gg.geom_line(), gg.scale_x_date()]?)?
+"#,
+        7.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_weeks);
+    assert!(
+        svg_weeks.contains("Mar") || svg_weeks.contains("Apr") || svg_weeks.contains("2024-03"),
+        "expected multi-week date tick labels"
+    );
+
+    let svg_days = render_size(
+        r#"
+data = gg.table([
+    ("d", Column.Date([gg.ymd(2024, 5, 1)?, gg.ymd(2024, 5, 6)?]?)),
+    ("y", Column.Num([1.0, 6.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("d", "y"), [gg.geom_line(), gg.scale_x_date()]?)?
+"#,
+        7.0,
+        4.0,
+    );
+    assert_valid_svg(&svg_days);
+    assert!(
+        svg_days.contains("05-02") || svg_days.contains("May 02") || svg_days.contains("May 2"),
+        "expected multi-day date tick labels in:\n{svg_days}"
+    );
+
+    // Explicit date_breaks="1 month" and date_labels="%b %Y" on both x and y date scales.
+    let svg_explicit_date = render_size(
+        r#"
+data = gg.table([
+    ("dx", Column.Date([gg.ymd(2024, 1, 1)?, gg.ymd(2024, 4, 1)?]?)),
+    ("dy", Column.Date([gg.ymd(2024, 1, 1)?, gg.ymd(2024, 3, 1)?]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("dx", "dy"), [
+    gg.geom_point(),
+    gg.scale_x_date(date_breaks="1 month", date_labels="%b %Y"),
+    gg.scale_y_date(date_breaks="1 month", date_labels="%b %Y"),
+]?)?
+"#,
+        8.0,
+        5.0,
+    );
+    assert_valid_svg(&svg_explicit_date);
+    for lbl in ["Jan 2024", "Feb 2024", "Mar 2024", "Apr 2024"] {
+        assert!(
+            svg_explicit_date.contains(&format!(">{lbl}</text>")),
+            "missing explicit date label '{lbl}'"
+        );
+    }
+
+    // 3. scale_x_datetime & scale_y_datetime with sub-day hour/minute breaks & "%H:%M" labels.
+    // 2024-06-15 08:00:00 UTC = 1718438400; +8h = 1718467200; +30m = 1718440200.
+    let svg_dt = render_size_with(
+        "import std.time",
+        r#"
+data = gg.table([
+    ("tx", Column.DateTime([std.time.Timestamp(1718438400, 0u32), std.time.Timestamp(1718467200, 0u32)]?)),
+    ("ty", Column.DateTime([std.time.Timestamp(1718438400, 0u32), std.time.Timestamp(1718440200, 0u32)]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("tx", "ty"), [
+    gg.geom_line(),
+    gg.scale_x_datetime(date_breaks="2 hours", date_labels="%H:%M"),
+    gg.scale_y_datetime(date_breaks="10 mins", date_labels="%H:%M"),
+]?)?
+"#,
+        8.0,
+        5.0,
+    );
+    assert_valid_svg(&svg_dt);
+    for lbl in [
+        "08:00", "10:00", "12:00", "14:00", "16:00", "08:10", "08:20", "08:30",
+    ] {
+        assert!(
+            svg_dt.contains(&format!(">{lbl}</text>")),
+            "missing datetime label '{lbl}'"
+        );
+    }
+}
+
+#[test]
+fn m2_scales_distiller_gradientn_identity_guides_and_facets() {
+    // 1. scale_colour_distiller / scale_fill_distiller: direction=-1 vs direction=1 reverses palette.
+    let dist_body = |dir: i64| -> String {
+        format!(
+            r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0]?)),
+    ("v", Column.Num([0.0, 0.5, 1.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v", fill="v"), [
+    gg.geom_col(),
+    gg.geom_point(),
+    gg.scale_colour_distiller(palette=gg.Brewer.Blues, direction={dir}),
+    gg.scale_fill_distiller(palette=gg.Brewer.Blues, direction={dir}),
+]?)?
+"#
+        )
+    };
+    let svg_d_neg = render_size(&dist_body(-1), 6.0, 4.0);
+    let svg_d_pos = render_size(&dist_body(1), 6.0, 4.0);
+    assert_valid_svg(&svg_d_neg);
+    assert_valid_svg(&svg_d_pos);
+    let extract_fills = |svg: &str, geom: &str, tag: &str| -> Vec<String> {
+        geom_section(svg, geom)
+            .split(tag)
+            .skip(1)
+            .map(|s| {
+                s.split("fill=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    let neg_fills = extract_fills(&svg_d_neg, "col", "<rect ");
+    let pos_fills = extract_fills(&svg_d_pos, "col", "<rect ");
+    assert_eq!(neg_fills.len(), 3);
+    assert_eq!(neg_fills[0], pos_fills[2]);
+    assert_eq!(neg_fills[2], pos_fills[0]);
+    assert_ne!(neg_fills[0], neg_fills[2]);
+
+    // 2. scale_colour_gradientn / scale_fill_gradientn with and without values=Some([...]).
+    let gradn_even = render_size(
+        r##"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0]?)),
+    ("v", Column.Num([0.0, 0.5, 1.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="v", fill="v"), [
+    gg.geom_col(),
+    gg.geom_point(),
+    gg.scale_colour_gradientn(["#ff0000", "#00ff00", "#0000ff"]?),
+    gg.scale_fill_gradientn(["#ff0000", "#00ff00", "#0000ff"]?),
+]?)?
+"##,
+        6.0,
+        4.0,
+    );
+    let even_fills = extract_fills(&gradn_even, "col", "<rect ");
+    assert_eq!(even_fills, vec!["#ff0000", "#00ff00", "#0000ff"]);
+
+    let gradn_vals = render_size(
+        r##"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("v", Column.Num([0.0, 0.2, 0.5, 1.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", fill="v"), [
+    gg.geom_col(),
+    gg.scale_fill_gradientn(["#ff0000", "#00ff00", "#0000ff"]?, values=Some([0.0, 0.2, 1.0]?)),
+]?)?
+"##,
+        6.0,
+        4.0,
+    );
+    let val_fills = extract_fills(&gradn_vals, "col", "<rect ");
+    assert_eq!(val_fills[0], "#ff0000");
+    assert_eq!(val_fills[1], "#00ff00");
+    assert_ne!(
+        val_fills[2], "#00ff00",
+        "v=0.5 must lie between green and blue"
+    );
+    assert_eq!(val_fills[3], "#0000ff");
+
+    // 3. Identity scales: colour, fill, size, alpha, shape, linetype (guide=False vs True + eager rejection).
+    let id_svg = |guide: bool| -> String {
+        let gstr = if guide { "True" } else { "False" };
+        render_size(
+            &format!(
+                r##"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0]?)),
+    ("y", Column.Num([2.0, 3.0]?)),
+    ("col", Column.Text(["#112233", "#445566"]?)),
+    ("fl", Column.Text(["#aabbcc", "#ddeeff"]?)),
+    ("sz", Column.Num([3.0, 6.0]?)),
+    ("al", Column.Num([0.35, 0.75]?)),
+    ("sh", Column.Text(["circle", "triangle"]?)),
+    ("lt", Column.Text(["dashed", "dashed"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="col", fill="fl", size="sz", alpha="al", shape="sh", linetype="lt"), [
+    gg.geom_col(),
+    gg.geom_point(),
+    gg.geom_line(mapping=gg.aes("x", "y", linetype="lt", group="lt"), inherit_aes=False),
+    gg.scale_colour_identity(name="ColId", guide={gstr}),
+    gg.scale_fill_identity(name="FillId", guide={gstr}),
+    gg.scale_size_identity(name="SizeId", guide={gstr}),
+    gg.scale_alpha_identity(name="AlphaId", guide={gstr}),
+    gg.scale_shape_identity(name="ShapeId", guide={gstr}),
+    gg.scale_linetype_identity(name="LtId", guide={gstr}),
+]?)?
+"##
+            ),
+            10.0,
+            12.0,
+        )
+    };
+    let svg_id_off = id_svg(false);
+    let svg_id_on = id_svg(true);
+    assert_valid_svg(&svg_id_off);
+    assert_valid_svg(&svg_id_on);
+    assert!(
+        !svg_id_off.contains(">ColId</text>") && !svg_id_off.contains(">FillId</text>"),
+        "identity scales with guide=False must hide legends"
+    );
+    assert!(
+        svg_id_on.contains(">ColId</text>")
+            && svg_id_on.contains(">FillId</text>")
+            && svg_id_on.contains(">SizeId</text>")
+            && svg_id_on.contains(">AlphaId</text>")
+            && svg_id_on.contains(">ShapeId</text>")
+            && svg_id_on.contains(">LtId</text>"),
+        "identity scales with guide=True must show legends"
+    );
+    assert!(geom_section(&svg_id_off, "col").contains("fill=\"#aabbcc\""));
+    let pt_sec = geom_section(&svg_id_off, "point");
+    assert!(pt_sec.contains("fill=\"#112233\"") && pt_sec.contains("<polygon "));
+    assert!(pt_sec.contains("opacity=\"0.35\""));
+    let r_id = parse_attr(pt_sec.split("<circle ").nth(1).unwrap(), "r");
+    let exp_r_id = 3.0 * 72.0 / 25.4 / 2.0;
+    assert!(
+        (r_id - exp_r_id).abs() < 0.05,
+        "identity size r={r_id} != {exp_r_id}"
+    );
+    assert!(geom_section(&svg_id_off, "line").contains("stroke-dasharray="));
+
+    // Eager rejection of invalid identity values.
+    let id_errs = support::run_file_stdout(&program(
+        r#"
+t_col = gg.table([("x", Column.Num([1.0]?)), ("y", Column.Num([1.0]?)), ("c", Column.Text(["not-a-colour"]?))]?)?
+match gg.ggplot(t_col, gg.aes("x", "y", colour="c"), [gg.geom_point(), gg.scale_colour_identity()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bad_col")?
+    case _:
+        print("unexpected")?
+t_sz = gg.table([("x", Column.Num([1.0]?)), ("y", Column.Num([1.0]?)), ("s", Column.Num([-2.0]?))]?)?
+match gg.ggplot(t_sz, gg.aes("x", "y", size="s"), [gg.geom_point(), gg.scale_size_identity()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bad_size")?
+    case _:
+        print("unexpected")?
+t_al = gg.table([("x", Column.Num([1.0]?)), ("y", Column.Num([1.0]?)), ("a", Column.Num([1.5]?))]?)?
+match gg.ggplot(t_al, gg.aes("x", "y", alpha="a"), [gg.geom_point(), gg.scale_alpha_identity()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bad_alpha")?
+    case _:
+        print("unexpected")?
+t_sh = gg.table([("x", Column.Num([1.0]?)), ("y", Column.Num([1.0]?)), ("sh", Column.Text(["octagon"]?))]?)?
+match gg.ggplot(t_sh, gg.aes("x", "y", shape="sh"), [gg.geom_point(), gg.scale_shape_identity()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bad_shape")?
+    case _:
+        print("unexpected")?
+t_lt = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?)), ("lt", Column.Text(["zigzag", "zigzag"]?))]?)?
+match gg.ggplot(t_lt, gg.aes("x", "y", linetype="lt"), [gg.geom_line(), gg.scale_linetype_identity()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("bad_lt")?
+    case _:
+        print("unexpected")?
+"#,
+    ));
+    assert_eq!(
+        id_errs.trim(),
+        "bad_col\nbad_size\nbad_alpha\nbad_shape\nbad_lt"
+    );
+
+    // 4. guides(): guide_none, guide_legend (title, ncol=2, byrow=True, reverse=True, override_size/alpha),
+    //    guide_colourbar (title, barwidth=16, barheight=90, nbin=16, reverse=True), colour+color conflict.
+    let svg_guides = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("g", Column.Text(["G1", "G2", "G3", "G4"]?)),
+    ("v", Column.Num([0.0, 33.0, 66.0, 100.0]?)),
+    ("s", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", colour="g", fill="v", size="s"), [
+    gg.geom_col(),
+    gg.geom_point(),
+    gg.guides(
+        size=gg.guide_none(),
+        colour=gg.guide_legend(title="Custom Groups", ncol=2, byrow=True, reverse=True, override_size=5, override_alpha=0.5),
+        fill=gg.guide_colourbar(title="Scale Bar", barwidth=16, barheight=90, nbin=16, reverse=True),
+    ),
+]?)?
+"#,
+        9.0,
+        6.0,
+    );
+    assert_valid_svg(&svg_guides);
+    assert!(
+        !svg_guides.contains(">s</text>"),
+        "guide_none should suppress size legend"
+    );
+    assert!(svg_guides.contains(">Custom Groups</text>"));
+    assert!(svg_guides.contains(">Scale Bar</text>"));
+    // Verify ncol=2, byrow=True, reverse=True: order is [G4, G3, G2, G1], so G4 (col 0, row 0) and G3 (col 1, row 0)
+    // share y and G4.x < G3.x, while G2 (col 0, row 1) has same x as G4 and larger y.
+    let text_xy = |lbl: &str| -> (f64, f64) {
+        let line = svg_guides
+            .lines()
+            .find(|l| l.contains(&format!(">{lbl}</text>")))
+            .unwrap_or_else(|| panic!("missing legend label {lbl}"));
+        (parse_attr(line, "x"), parse_attr(line, "y"))
+    };
+    let p_g4 = text_xy("G4");
+    let p_g3 = text_xy("G3");
+    let p_g2 = text_xy("G2");
+    let p_g1 = text_xy("G1");
+    assert!(
+        (p_g4.1 - p_g3.1).abs() < 0.5 && p_g4.0 < p_g3.0 - 5.0,
+        "byrow=True reverse=True row 0 should be [G4, G3]: G4={p_g4:?}, G3={p_g3:?}"
+    );
+    assert!(
+        (p_g4.0 - p_g2.0).abs() < 0.5 && p_g2.1 > p_g4.1 + 5.0 && (p_g2.1 - p_g1.1).abs() < 0.5,
+        "byrow=True reverse=True row 1 should be [G2, G1]: G2={p_g2:?}, G1={p_g1:?}"
+    );
+    // override_size=5 -> r = 5 * 72 / 25.4 / 2 = 7.09; override_alpha=0.5 -> opacity 0.50.
+    assert!(
+        svg_guides.contains("r=\"7.09\"") && svg_guides.contains("opacity=\"0.50\""),
+        "override_size=5 / override_alpha=0.5 not reflected in legend keys"
+    );
+    // Colourbar: width=16.00, height=90.00, 16 stops, reversed gradient y1="0" y2="1".
+    assert!(
+        svg_guides.contains("width=\"16.00\" height=\"90.00\" fill=\"url(#"),
+        "colourbar barwidth=16/barheight=90 missing"
+    );
+    assert_eq!(svg_guides.matches("<stop offset=").count(), 16);
+    assert!(
+        svg_guides.contains("x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\""),
+        "colourbar reverse=True should flip linearGradient direction"
+    );
+
+    // guides(colour=..., color=...) conflict.
+    let g_conf = support::run_file_stdout(&program(
+        r#"
+d = gg.table([("x", Column.Num([1.0]?)), ("y", Column.Num([1.0]?)), ("g", Column.Text(["A"]?))]?)?
+match gg.ggplot(d, gg.aes("x", "y", colour="g"), [gg.geom_point(), gg.guides(colour=gg.guide_none(), color=gg.guide_none())]?):
+    case Err(PlotError.Conflict(_)):
+        print("guides_conflict")?
+    case _:
+        print("unexpected")?
+"#,
+    ));
+    assert_eq!(g_conf.trim(), "guides_conflict");
+
+    // 5. facet_wrap labeller: LabelBoth vs LabelValue.
+    let fw_body = |labeller: &str| -> String {
+        format!(
+            r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0]?)),
+    ("y", Column.Num([1.0, 2.0]?)),
+    ("site", Column.Text(["North", "South"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.facet_wrap("site", labeller=gg.Labeller.{labeller}),
+]?)?
+"#
+        )
+    };
+    let svg_lb = render_size(&fw_body("LabelBoth"), 7.0, 4.0);
+    let svg_lv = render_size(&fw_body("LabelValue"), 7.0, 4.0);
+    assert!(svg_lb.contains(">site = North</text>") && svg_lb.contains(">site = South</text>"));
+    assert!(
+        svg_lv.contains(">North</text>")
+            && svg_lv.contains(">South</text>")
+            && !svg_lv.contains("site = North")
+    );
+
+    // 6. facet_grid(..., margins=True): 3x3 panels & literal "(all)" data stays distinct from margin "(all)".
+    let svg_margins = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("r", Column.Text(["R1", "R1", "R2", "R2"]?)),
+    ("c", Column.Text(["C1", "C2", "C1", "C2"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.facet_grid(rows="r", cols="c", margins=True),
+]?)?
+"#,
+        10.0,
+        8.0,
+    );
+    assert_valid_svg(&svg_margins);
+    assert_eq!(svg_margins.matches("data-panel=").count(), 9);
+    // 4 data cells (4 pts) + 2 row marginals (4 pts) + 2 col marginals (4 pts) + 1 grand total (4 pts) = 16 circles.
+    assert_eq!(svg_margins.matches("<circle ").count(), 16);
+    assert!(svg_margins.contains("(all)"));
+
+    // Literal "(all)" data value must NOT merge with synthetic "(all)" margin panel!
+    let svg_lit_all = render_size(
+        r#"
+data = gg.table([
+    ("x", Column.Num([1.0, 2.0, 3.0]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0]?)),
+    ("r", Column.Text(["R1", "R1", "R1"]?)),
+    ("c", Column.Text(["(all)", "B", "B"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.facet_grid(rows="r", cols="c", margins=True),
+]?)?
+"#,
+        10.0,
+        6.0,
+    );
+    assert_valid_svg(&svg_lit_all);
+    // Rows: ["R1", margin "(all)"] = 2; Cols: ["(all)", "B", margin "(all)"] = 3 -> 6 panels.
+    assert_eq!(svg_lit_all.matches("data-panel=").count(), 6);
+    // Per panel in row 0: literal "(all)" has 1 pt, "B" has 2 pts, margin "(all)" has 3 pts; row 1 (margin) repeats 1+2+3 = 6 -> 12 total.
+    let panel_counts: Vec<usize> = svg_lit_all
+        .split("data-panel=\"")
+        .skip(1)
+        .map(|chunk| {
+            chunk
+                .split("data-panel=\"")
+                .next()
+                .unwrap()
+                .matches("<circle ")
+                .count()
+        })
+        .collect();
+    assert_eq!(
+        panel_counts,
+        vec![1, 2, 3, 1, 2, 3],
+        "literal '(all)' data must remain distinct from margin '(all)' panel: {panel_counts:?}"
+    );
+}
+
+#[test]
+fn m2_text_paths_font_file_and_png_rendering() {
+    // 1. write_svg(..., text=Text.Paths): emits <path d="..."/> and ZERO <text elements;
+    //    missing glyph (U+1F600) records .notdef note.
+    let paths_out = support::run_file_stdout(&program(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([2.0, 4.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.labs(title="temp \u{1F600}", x="Time", y="Value"),
+]?)?
+mut out = std.io.cursor(std.bytes.empty()?)
+notes = p.write_svg(&mut out, width=6.0, height=4.0, text=gg.Text.Paths)?
+print(out.data.to_text()?)?
+print("__NOTES__")?
+for note in &notes:
+    print(note)?
+"#,
+    ));
+    let (svg_paths, notes_part) = paths_out.split_once("\n__NOTES__\n").unwrap();
+    assert_valid_svg(svg_paths);
+    assert_eq!(
+        svg_paths.matches("<text ").count(),
+        0,
+        "Text.Paths must emit zero <text elements"
+    );
+    assert!(
+        svg_paths.matches("<path d=\"").count() >= 5,
+        "Text.Paths must emit glyph <path d=...> elements"
+    );
+    assert!(
+        notes_part.contains("Missing glyph(s) rendered as .notdef."),
+        "expected .notdef note for U+1F600, got: {notes_part}"
+    );
+
+    // 2. font_file + use_font in Text.Paths & PNG, plus missing/corrupt font error handling.
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let corrupt_font = tmp_dir.path().join("corrupt.ttf");
+    std::fs::write(&corrupt_font, b"not a valid truetype font file at all").unwrap();
+    let saved_png = tmp_dir.path().join("saved.png");
+    let saved_png_str = saved_png.to_string_lossy().replace('\\', "/");
+    let corrupt_str = corrupt_font.to_string_lossy().replace('\\', "/");
+
+    let font_and_png_out = support::run_file_stdout(&format!(
+        r##"
+import std.plot as gg
+import std.io
+import std.bytes
+import std.image
+from std.plot import Column, PlotError
+from std.io import StreamError
+from std.bytes import BytesError
+from std.image import ImageError
+
+def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageError | StreamError]:
+    # Missing & corrupt font files return clean PlotError.
+    match gg.font_file("/nonexistent/path/missing.ttf"):
+        case Err(PlotError.Io(_)):
+            print("missing_font_io")?
+        case _:
+            print("unexpected_missing")?
+    match gg.font_file("{corrupt_str}"):
+        case Err(PlotError.InvalidSetting(_)):
+            print("corrupt_font_err")?
+        case _:
+            print("unexpected_corrupt")?
+
+    # Valid TTF font_file + use_font works in both Text.Paths and PNG, differing from default regular font.
+    bold_font = gg.font_file("/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf")?
+    data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+    p_def = gg.ggplot(data.share(), gg.aes("x", "y"), [
+        gg.geom_point(),
+        gg.labs(title="Bold vs Regular"),
+    ]?)?
+    p_bold = gg.ggplot(data.share(), gg.aes("x", "y"), [
+        gg.geom_point(),
+        gg.labs(title="Bold vs Regular"),
+        gg.use_font(bold_font),
+    ]?)?
+    mut svg_def = std.io.cursor(std.bytes.empty()?)
+    mut svg_bold = std.io.cursor(std.bytes.empty()?)
+    drop(p_def.write_svg(&mut svg_def, width=4.0, height=3.0, text=gg.Text.Paths)?)
+    drop(p_bold.write_svg(&mut svg_bold, width=4.0, height=3.0, text=gg.Text.Paths)?)
+    print(svg_def.data.to_text()? != svg_bold.data.to_text()?)?
+    print(not ("<text " in svg_bold.data.to_text()?))?
+
+    mut png_def = std.io.cursor(std.bytes.empty()?)
+    mut png_bold = std.io.cursor(std.bytes.empty()?)
+    drop(p_def.write_png(&mut png_def, width=4.0, height=3.0, dpi=72.0)?)
+    drop(p_bold.write_png(&mut png_bold, width=4.0, height=3.0, dpi=72.0)?)
+    print(png_def.data != png_bold.data)?
+
+    # Byte-for-byte determinism across repeated write_png & save("...png") + exact dimensions + expected pixel colour.
+    red_tbl = gg.table([
+        ("x1", Column.Num([0.0]?)),
+        ("x2", Column.Num([10.0]?)),
+        ("y1", Column.Num([0.0]?)),
+        ("y2", Column.Num([10.0]?)),
+    ]?)?
+    p_red = gg.ggplot(red_tbl, gg.aes(xmin="x1", xmax="x2", ymin="y1", ymax="y2"), [
+        gg.geom_rect(fill="#ff0000", colour="transparent"),
+        gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 10.0), expand=False),
+        gg.theme_void(),
+    ]?)?
+    mut p1 = std.io.cursor(std.bytes.empty()?)
+    mut p2 = std.io.cursor(std.bytes.empty()?)
+    drop(p_red.write_png(&mut p1, width=2.5, height=2.0, dpi=100.0)?)
+    drop(p_red.write_png(&mut p2, width=2.5, height=2.0, dpi=100.0)?)
+    print(p1.data == p2.data)?
+
+    drop(p_red.save("{saved_png_str}", width=2.5, height=2.0, dpi=100.0)?)
+    mut f = std.io.open_file("{saved_png_str}", "r")?
+    mut saved_bytes = std.bytes.empty()?
+    limit: NonNegative[i64] = 10485760
+    match std.io.read_up_to(&mut f, &mut saved_bytes, limit):
+        case Ok(_):
+            pass
+        case Err(partial):
+            drop(f.close())
+            return Err(partial.cause)
+    f.close()?
+    print(p1.data == saved_bytes)?
+
+    img_red = std.image.decode(&p1.data, &std.image.limits())?
+    print(img_red.width())?
+    print(img_red.height())?
+    # Center pixel must be pure red (#ff0000), opaque.
+    cr = img_red.get(125, 100, 0)?
+    cg = img_red.get(125, 100, 1)?
+    cb = img_red.get(125, 100, 2)?
+    ca = img_red.get(125, 100, 3)?
+    print(cr > 240u8 and cg < 15u8 and cb < 15u8 and ca > 240u8)?
+
+    # theme_void() has transparent background at corner (0, 0).
+    corner_a = img_red.get(0, 0, 3)?
+    print(corner_a == 0u8)?
+
+    # Faceted PNG with strips + discrete legend + colourbar.
+    fac_tbl = gg.table([
+        ("x", Column.Num([1.0, 2.0, 1.0, 2.0]?)),
+        ("y", Column.Num([1.0, 3.0, 2.0, 4.0]?)),
+        ("site", Column.Text(["North", "North", "South", "South"]?)),
+        ("grp", Column.Text(["A", "B", "A", "B"]?)),
+        ("val", Column.Num([0.0, 50.0, 75.0, 100.0]?)),
+    ]?)?
+    p_fac = gg.ggplot(fac_tbl, gg.aes("x", "y", colour="grp", fill="val"), [
+        gg.geom_col(),
+        gg.geom_point(size=4.0),
+        gg.facet_wrap("site", ncol=2),
+        gg.labs(title="Faceted PNG"),
+    ]?)?
+    mut b_fac = std.io.cursor(std.bytes.empty()?)
+    drop(p_fac.write_png(&mut b_fac, width=6.0, height=4.0, dpi=72.0)?)
+    img_fac = std.image.decode(&b_fac.data, &std.image.limits())?
+    print(img_fac.width() == 432 and img_fac.height() == 288)?
+
+    # Rotated text/ticks PNG.
+    rot_tbl = gg.table([
+        ("cat", Column.Text(["CategoryOne", "CategoryTwo"]?)),
+        ("y", Column.Num([2.0, 5.0]?)),
+    ]?)?
+    p_rot = gg.ggplot(rot_tbl, gg.aes("cat", "y", label="cat"), [
+        gg.geom_col(fill="steelblue"),
+        gg.geom_text(angle=30.0, colour="black"),
+        gg.theme(axis_text_x=gg.element_text(angle=45.0)),
+    ]?)?
+    mut b_rot = std.io.cursor(std.bytes.empty()?)
+    drop(p_rot.write_png(&mut b_rot, width=5.0, height=4.0, dpi=72.0)?)
+    img_rot = std.image.decode(&b_rot.data, &std.image.limits())?
+    print(img_rot.width() == 360 and img_rot.height() == 288)?
+
+    # M2 geoms PNG: boxplot + violin + label + smooth.
+    m2_tbl = gg.table([
+        ("x", Column.Num([1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0]?)),
+        ("y", Column.Num([1.0, 2.0, 3.0, 4.0, 2.0, 4.0, 5.0, 7.0, 3.0, 4.0, 6.0, 8.0]?)),
+        ("g", Column.Text(["G1", "G1", "G1", "G1", "G2", "G2", "G2", "G2", "G3", "G3", "G3", "G3"]?)),
+    ]?)?
+    lbl_tbl = gg.table([("x", Column.Num([2.0]?)), ("y", Column.Num([7.5]?)), ("t", Column.Text(["Peak"]?))]?)?
+    p_m2 = gg.ggplot(m2_tbl, gg.aes("x", "y"), [
+        gg.geom_violin(mapping=gg.aes("x", "y", group="g"), fill="lavender", alpha=0.5),
+        gg.geom_boxplot(mapping=gg.aes("x", "y", group="g"), width=0.2, fill="white"),
+        gg.geom_smooth(colour="darkred"),
+        gg.geom_label(data=lbl_tbl, mapping=gg.aes("x", "y", label="t"), inherit_aes=False, fill="lightyellow"),
+    ]?)?
+    mut b_m2 = std.io.cursor(std.bytes.empty()?)
+    drop(p_m2.write_png(&mut b_m2, width=6.0, height=4.0, dpi=72.0)?)
+    img_m2 = std.image.decode(&b_m2.data, &std.image.limits())?
+    print(img_m2.width() == 432 and img_m2.height() == 288)?
+
+    # Preflight error writes 0 bytes to writer.
+    mut b_err = std.io.cursor(std.bytes.empty()?)
+    match p_red.write_png(&mut b_err, width=-1.0, height=2.0, dpi=72.0):
+        case Err(PlotError.InvalidSetting(_)):
+            print(len(b_err.data))?
+        case _:
+            print("unexpected_dim_err")?
+
+    dup = gg.table([("x", Column.Num([1.0, 1.0]?)), ("lo", Column.Num([0.0, 0.0]?)), ("hi", Column.Num([2.0, 3.0]?))]?)?
+    p_dup = gg.ggplot(dup, gg.aes("x", ymin="lo", ymax="hi"), [gg.geom_ribbon()]?)?
+    mut b_dup = std.io.cursor(std.bytes.empty()?)
+    match p_dup.write_png(&mut b_dup, width=3.0, height=2.0, dpi=72.0):
+        case Err(PlotError.Conflict(_)):
+            print(len(b_dup.data))?
+        case _:
+            print("unexpected_conflict")?
+    Ok(())
+"##
+    ));
+    assert_eq!(
+        font_and_png_out.trim(),
+        "missing_font_io\ncorrupt_font_err\nTrue\nTrue\nTrue\nTrue\nTrue\n250\n200\nTrue\nTrue\nTrue\nTrue\nTrue\n0\n0"
     );
 }

@@ -1,0 +1,993 @@
+
+# Part of std.plot: TrueType (.ttf) outline parser, font loading, SVG path
+# generation, and adaptive quadratic Bezier polygon flattening.
+
+@copy
+pub enum Text:
+    Font
+    Paths
+
+@copy
+enum OutlineCmd:
+    Move(f64, f64)
+    Line(f64, f64)
+    Quad(f64, f64, f64, f64)
+    Close
+
+class FontData:
+    data: std.bytes.Bytes
+    family: str
+    units_per_em: i64
+    num_glyphs: i64
+    num_hmetrics: i64
+    index_to_loc_fmt: i64
+    cmap4_off: i64
+    cmap4_len: i64
+    cmap4_segs: i64
+    cmap12_off: i64
+    cmap12_len: i64
+    cmap12_groups: i64
+    hmtx_off: i64
+    hmtx_len: i64
+    loca_off: i64
+    loca_len: i64
+    glyf_off: i64
+    glyf_len: i64
+    has_kern: bool
+    kern_pairs_off: i64
+    kern_num_pairs: i64
+
+pub class Font:
+    _data: Shared[FontData]
+
+    pub def share(self) -> Font:
+        Font(self._data.share())
+
+    pub def family(self) -> str:
+        self._data.family
+
+# Bounds-checked big-endian TrueType readers. Every offset is validated against
+# the buffer length before indexing so malformed fonts never trap.
+def ttf_range_ok(size: i64, offset: i64, length: i64) -> bool:
+    if offset < 0 or length < 0 or offset > size:
+        return False
+    # 0 <= offset <= size <= i64.MAX, so size - offset fits without overflow.
+    unchecked:
+        length <= size - offset
+
+def ttf_u8(data: &std.bytes.Bytes, pos: i64) -> Option[i64]:
+    if pos < 0 or pos >= data.len():
+        return Nothing
+    Some(i64(data.get(pos)))
+
+def ttf_u16(data: &std.bytes.Bytes, pos: i64) -> Option[i64]:
+    if not ttf_range_ok(data.len(), pos, 2):
+        return Nothing
+    # Validated pos + 1 < data.len(); two u8 values combine within 0..=65535.
+    unchecked:
+        b0 = i64(data.get(pos))
+        b1 = i64(data.get(pos + 1))
+        Some((b0 << 8) | b1)
+
+def ttf_i16(data: &std.bytes.Bytes, pos: i64) -> Option[i64]:
+    match ttf_u16(data, pos):
+        case Some(val):
+            # val is in 0..=65535, so subtracting 65536 yields -32768..=-1.
+            unchecked:
+                Some(val - 65536 if val >= 32768 else val)
+        case Nothing:
+            Nothing
+
+def ttf_u32(data: &std.bytes.Bytes, pos: i64) -> Option[i64]:
+    if not ttf_range_ok(data.len(), pos, 4):
+        return Nothing
+    # Validated pos + 3 < data.len(); four u8 values combine within 0..=0xFFFFFFFF.
+    unchecked:
+        b0 = i64(data.get(pos))
+        b1 = i64(data.get(pos + 1))
+        b2 = i64(data.get(pos + 2))
+        b3 = i64(data.get(pos + 3))
+        Some((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+
+def ttf_f2dot14(data: &std.bytes.Bytes, pos: i64) -> Option[f64]:
+    match ttf_i16(data, pos):
+        case Some(val):
+            Some(f64(val) / 16384.0)
+        case Nothing:
+            Nothing
+
+def ttf_decode_utf16be_bmp(data: &std.bytes.Bytes, start: i64, length: i64) -> Result[str, PlotError]:
+    if length <= 0 or length % 2 != 0 or not ttf_range_ok(data.len(), start, length):
+        return Ok("")
+    mut out = allocated(std.bytes.empty())?
+    # Validated start + length <= data.len(); offset steps by 2 up to length,
+    # and BMP code points in 0..=0xFFFF encode cleanly into 1..=3 UTF-8 bytes.
+    unchecked:
+        mut offset = 0
+        while offset < length:
+            code = match ttf_u16(data, start + offset):
+                case Some(v):
+                    v
+                case Nothing:
+                    return Ok("")
+            if code >= 0xD800 and code <= 0xDFFF:
+                return Ok("")
+            if code < 0x80:
+                allocated(out.push(u8.wrapping_from(code)))?
+            elif code < 0x800:
+                allocated(out.push(u8.wrapping_from(0xC0 | (code >> 6))))?
+                allocated(out.push(u8.wrapping_from(0x80 | (code & 0x3F))))?
+            else:
+                allocated(out.push(u8.wrapping_from(0xE0 | (code >> 12))))?
+                allocated(out.push(u8.wrapping_from(0x80 | ((code >> 6) & 0x3F))))?
+                allocated(out.push(u8.wrapping_from(0x80 | (code & 0x3F))))?
+            offset += 2
+    match out.to_text():
+        case Ok(text):
+            Ok(text)
+        case Err(std.bytes.BytesError.Allocation(err)):
+            Err(PlotError.Allocation(err))
+        case Err(std.bytes.BytesError.InvalidUtf8):
+            Ok("")
+
+def ttf_extract_family(data: &std.bytes.Bytes, name_off: i64, name_len: i64) -> Result[str, PlotError]:
+    if name_off < 0 or name_len < 6 or not ttf_range_ok(data.len(), name_off, name_len):
+        return Ok("")
+    # name_off + name_len <= data.len(); u16 counts and offsets fit well inside i64.
+    unchecked:
+        count = ttf_u16(data, name_off + 2).unwrap_or(0)
+        str_off = ttf_u16(data, name_off + 4).unwrap_or(0)
+        if 6 + count * 12 > name_len or str_off > name_len:
+            return Ok("")
+        mut mac_off = -1
+        mut mac_len = 0
+        for i in range(count):
+            rec = name_off + 6 + i * 12
+            pid = ttf_u16(data, rec).unwrap_or(-1)
+            eid = ttf_u16(data, rec + 2).unwrap_or(-1)
+            nid = ttf_u16(data, rec + 6).unwrap_or(-1)
+            slen = ttf_u16(data, rec + 8).unwrap_or(0)
+            soff = ttf_u16(data, rec + 10).unwrap_or(0)
+            if nid != 1 or slen <= 0:
+                continue
+            rel_start = str_off + soff
+            if not ttf_range_ok(name_len, rel_start, slen):
+                continue
+            abs_start = name_off + rel_start
+            if pid == 3 and (eid == 1 or eid == 10):
+                decoded = ttf_decode_utf16be_bmp(data, abs_start, slen)?
+                if decoded != "":
+                    return Ok(decoded)
+            elif pid == 1 and eid == 0 and mac_off < 0:
+                mac_off = abs_start
+                mac_len = slen
+        if mac_off >= 0 and mac_len > 0 and ttf_range_ok(data.len(), mac_off, mac_len):
+            mut out = allocated(std.bytes.empty())?
+            for i in range(mac_len):
+                b = data.get(mac_off + i)
+                if b < 32u8 or b >= 127u8:
+                    return Ok("")
+                allocated(out.push(b))?
+            match out.to_text():
+                case Ok(text):
+                    return Ok(text)
+                case Err(std.bytes.BytesError.Allocation(err)):
+                    return Err(PlotError.Allocation(err))
+                case Err(std.bytes.BytesError.InvalidUtf8):
+                    return Ok("")
+    Ok("")
+
+class CmapSelection:
+    c4_off: i64
+    c4_len: i64
+    c4_segs: i64
+    c12_off: i64
+    c12_len: i64
+    c12_groups: i64
+
+def ttf_find_cmaps(data: &std.bytes.Bytes, cmap_off: i64, cmap_len: i64) -> Result[CmapSelection, PlotError]:
+    if cmap_len < 4 or not ttf_range_ok(data.len(), cmap_off, cmap_len):
+        return Err(PlotError.InvalidSetting("font cmap table is truncated"))
+    # cmap_off + cmap_len <= data.len(); every subtable range is checked against
+    # cmap_len before computing absolute offsets, and u16/u32 fields fit in i64.
+    unchecked:
+        num_subtables = ttf_u16(data, cmap_off + 2).unwrap_or(0)
+        if 4 + num_subtables * 8 > cmap_len:
+            return Err(PlotError.InvalidSetting("font cmap subtable directory exceeds table length"))
+
+        mut c4_off = -1
+        mut c4_len = 0
+        mut c4_segs = 0
+        mut c4_priority = 0
+        mut c12_off = -1
+        mut c12_len = 0
+        mut c12_groups = 0
+        mut c12_priority = 0
+
+        for i in range(num_subtables):
+            rec = cmap_off + 4 + i * 8
+            pid = ttf_u16(data, rec).unwrap_or(-1)
+            eid = ttf_u16(data, rec + 2).unwrap_or(-1)
+            rel_off = ttf_u32(data, rec + 4).unwrap_or(-1)
+            if rel_off < 0 or not ttf_range_ok(cmap_len, rel_off, 4):
+                continue
+            sub_off = cmap_off + rel_off
+            fmt = ttf_u16(data, sub_off).unwrap_or(-1)
+            if fmt == 4 and ((pid == 3 and eid == 1) or (pid == 0 and (eid == 3 or eid == 4))):
+                prio = 2 if pid == 3 else 1
+                if prio <= c4_priority:
+                    continue
+                sub_len = ttf_u16(data, sub_off + 2).unwrap_or(0)
+                if sub_len < 16 or not ttf_range_ok(cmap_len, rel_off, sub_len):
+                    continue
+                seg_x2 = ttf_u16(data, sub_off + 6).unwrap_or(0)
+                if seg_x2 < 2 or seg_x2 % 2 != 0:
+                    continue
+                segs = seg_x2 // 2
+                if 16 + segs * 8 > sub_len:
+                    continue
+                c4_off = sub_off
+                c4_len = sub_len
+                c4_segs = segs
+                c4_priority = prio
+            elif fmt == 12 and ((pid == 3 and eid == 10) or (pid == 0 and eid == 4)):
+                prio = 2 if pid == 3 else 1
+                if prio <= c12_priority:
+                    continue
+                if not ttf_range_ok(cmap_len, rel_off, 16):
+                    continue
+                sub_len = ttf_u32(data, sub_off + 4).unwrap_or(0)
+                if sub_len < 16 or not ttf_range_ok(cmap_len, rel_off, sub_len):
+                    continue
+                groups = ttf_u32(data, sub_off + 12).unwrap_or(0)
+                if groups < 0 or groups > (sub_len - 16) // 12:
+                    continue
+                c12_off = sub_off
+                c12_len = sub_len
+                c12_groups = groups
+                c12_priority = prio
+
+        if c4_segs == 0 and c12_groups == 0:
+            return Err(PlotError.InvalidSetting("font has no supported Unicode cmap format 4 or 12 subtable"))
+        Ok(CmapSelection(c4_off, c4_len, c4_segs, c12_off, c12_len, c12_groups))
+
+def ttf_find_kern(data: &std.bytes.Bytes, kern_off: i64, kern_len: i64) -> (bool, i64, i64):
+    if kern_off < 0 or kern_len < 4 or not ttf_range_ok(data.len(), kern_off, kern_len):
+        return (False, 0, 0)
+    # kern_off + kern_len <= data.len(); every subtable slice is range-checked
+    # against kern_len and u16 pair counts stay <= 65535.
+    unchecked:
+        version = ttf_u16(data, kern_off).unwrap_or(-1)
+        if version != 0:
+            return (False, 0, 0)
+        n_tables = ttf_u16(data, kern_off + 2).unwrap_or(0)
+        mut rel = 4
+        for _ in range(n_tables):
+            if not ttf_range_ok(kern_len, rel, 6):
+                return (False, 0, 0)
+            sub_off = kern_off + rel
+            sub_len = ttf_u16(data, sub_off + 2).unwrap_or(0)
+            coverage = ttf_u16(data, sub_off + 4).unwrap_or(0)
+            if sub_len < 6 or not ttf_range_ok(kern_len, rel, sub_len):
+                return (False, 0, 0)
+            fmt = coverage >> 8
+            is_horiz_kern = (coverage & 0x0007) == 0x0001
+            if fmt == 0 and is_horiz_kern and sub_len >= 14:
+                n_pairs = ttf_u16(data, sub_off + 6).unwrap_or(0)
+                if 14 + n_pairs * 6 <= sub_len:
+                    return (True, sub_off + 14, n_pairs)
+            rel += sub_len
+        (False, 0, 0)
+
+def parse_ttf_bytes(data: std.bytes.Bytes, family: str) -> Result[Font, PlotError]:
+    size = data.len()
+    if size < 12:
+        return Err(PlotError.InvalidSetting("font data is too short to be a TrueType font"))
+    sfnt = ttf_u32(&data, 0).unwrap_or(0)
+    if sfnt != 0x00010000 and sfnt != 0x74727565:
+        return Err(PlotError.InvalidSetting("font must be a TrueType (.ttf) outline font"))
+    num_tables = ttf_u16(&data, 4).unwrap_or(0)
+    # num_tables <= 65535, so 12 + num_tables * 16 <= 1048572; all table offsets
+    # and lengths are range-checked against `size` before storing or reading.
+    unchecked:
+        if num_tables <= 0 or 12 + num_tables * 16 > size:
+            return Err(PlotError.InvalidSetting("font table directory is truncated"))
+
+        mut head_off = -1
+        mut head_len = 0
+        mut hhea_off = -1
+        mut hhea_len = 0
+        mut maxp_off = -1
+        mut maxp_len = 0
+        mut cmap_off = -1
+        mut cmap_len = 0
+        mut hmtx_off = -1
+        mut hmtx_len = 0
+        mut loca_off = -1
+        mut loca_len = 0
+        mut glyf_off = -1
+        mut glyf_len = 0
+        mut kern_off = -1
+        mut kern_len = 0
+        mut name_off = -1
+        mut name_len = 0
+
+        for i in range(num_tables):
+            rec = 12 + i * 16
+            tag = ttf_u32(&data, rec).unwrap_or(0)
+            off = ttf_u32(&data, rec + 8).unwrap_or(-1)
+            tlen = ttf_u32(&data, rec + 12).unwrap_or(-1)
+            if not ttf_range_ok(size, off, tlen):
+                return Err(PlotError.InvalidSetting("font table record points outside file bounds"))
+            match tag:
+                case 0x68656164:
+                    head_off = off
+                    head_len = tlen
+                case 0x68686561:
+                    hhea_off = off
+                    hhea_len = tlen
+                case 0x6D617870:
+                    maxp_off = off
+                    maxp_len = tlen
+                case 0x636D6170:
+                    cmap_off = off
+                    cmap_len = tlen
+                case 0x686D7478:
+                    hmtx_off = off
+                    hmtx_len = tlen
+                case 0x6C6F6361:
+                    loca_off = off
+                    loca_len = tlen
+                case 0x676C7966:
+                    glyf_off = off
+                    glyf_len = tlen
+                case 0x6B65726E:
+                    kern_off = off
+                    kern_len = tlen
+                case 0x6E616D65:
+                    name_off = off
+                    name_len = tlen
+                case _:
+                    pass
+
+        if head_off < 0 or hhea_off < 0 or maxp_off < 0 or cmap_off < 0 or hmtx_off < 0 or loca_off < 0 or glyf_off < 0:
+            return Err(PlotError.InvalidSetting("font is missing one or more required TrueType tables"))
+        if head_len < 54 or hhea_len < 36 or maxp_len < 6:
+            return Err(PlotError.InvalidSetting("required TrueType header table is truncated"))
+
+        units_per_em = ttf_u16(&data, head_off + 18).unwrap_or(0)
+        if units_per_em < 16 or units_per_em > 16384:
+            return Err(PlotError.InvalidSetting("font unitsPerEm is out of valid range (16..=16384)"))
+        index_to_loc_fmt = ttf_i16(&data, head_off + 50).unwrap_or(-1)
+        if index_to_loc_fmt != 0 and index_to_loc_fmt != 1:
+            return Err(PlotError.InvalidSetting("font head.indexToLocFormat must be 0 or 1"))
+
+        num_glyphs = ttf_u16(&data, maxp_off + 4).unwrap_or(0)
+        if num_glyphs <= 0:
+            return Err(PlotError.InvalidSetting("font maxp.numGlyphs must be positive"))
+        num_hmetrics = ttf_u16(&data, hhea_off + 34).unwrap_or(0)
+        if num_hmetrics <= 0 or num_hmetrics > num_glyphs:
+            return Err(PlotError.InvalidSetting("font hhea.numberOfHMetrics is out of range"))
+
+        if hmtx_len < num_hmetrics * 4:
+            return Err(PlotError.InvalidSetting("font hmtx table is truncated"))
+        loca_need = (num_glyphs + 1) * (2 if index_to_loc_fmt == 0 else 4)
+        if loca_len < loca_need:
+            return Err(PlotError.InvalidSetting("font loca table is truncated"))
+
+        cmaps = ttf_find_cmaps(&data, cmap_off, cmap_len)?
+        has_kern, kern_pairs_off, kern_num_pairs = ttf_find_kern(&data, kern_off, kern_len)
+        resolved_family = family if family != "" else ttf_extract_family(&data, name_off, name_len)?
+
+        fd = FontData(data, resolved_family, units_per_em, num_glyphs, num_hmetrics, index_to_loc_fmt, cmaps.c4_off, cmaps.c4_len, cmaps.c4_segs, cmaps.c12_off, cmaps.c12_len, cmaps.c12_groups, hmtx_off, hmtx_len, loca_off, loca_len, glyf_off, glyf_len, has_kern, kern_pairs_off, kern_num_pairs)
+        Ok(Font(allocated(Shared(fd))?))
+
+def builtin_font(bold: bool) -> Result[Font, PlotError]:
+    raw = liberation_sans_bold_ttf() if bold else liberation_sans_regular_ttf()
+    data = allocated(std.bytes.from_bytes(raw))?
+    parse_ttf_bytes(data, "Liberation Sans")
+
+pub def font_file(path: &strview, family: str = "") -> Result[Font, PlotError]:
+    mut stream = streamed(std.io.open_file(path, "r"))?
+    mut data = allocated(std.bytes.empty())?
+    limit: NonNegative[i64] = 67108865
+    count = match std.io.read_up_to(&mut stream, &mut data, limit):
+        case Ok(n):
+            n
+        case Err(partial):
+            drop(stream.close())
+            return Err(PlotError.Io(partial.cause))
+    streamed(stream.close())?
+    if count > 67108864:
+        return Err(PlotError.InvalidSetting("font file exceeds 64 MiB limit"))
+    parse_ttf_bytes(data, family)
+
+def ttf_lookup_cmap12(fd: &FontData, cp: i64) -> i64:
+    if fd.cmap12_groups <= 0:
+        return 0
+    # Validated in ttf_find_cmaps: 16 + cmap12_groups * 12 <= cmap12_len.
+    unchecked:
+        mut lo = 0
+        mut hi = fd.cmap12_groups - 1
+        while lo <= hi:
+            mid = lo + (hi - lo) // 2
+            pos = fd.cmap12_off + 16 + mid * 12
+            start_c = ttf_u32(&fd.data, pos).unwrap_or(0)
+            end_c = ttf_u32(&fd.data, pos + 4).unwrap_or(0)
+            if cp < start_c:
+                if mid == 0:
+                    return 0
+                hi = mid - 1
+            elif cp > end_c:
+                lo = mid + 1
+            else:
+                start_gid = ttf_u32(&fd.data, pos + 8).unwrap_or(0)
+                gid = start_gid + (cp - start_c)
+                if gid > 0 and gid < fd.num_glyphs:
+                    return gid
+                return 0
+        0
+
+def ttf_lookup_cmap4(fd: &FontData, cp: i64) -> i64:
+    if fd.cmap4_segs <= 0 or cp < 0 or cp > 0xFFFF:
+        return 0
+    # Validated in ttf_find_cmaps: 16 + cmap4_segs * 8 <= cmap4_len.
+    unchecked:
+        segs = fd.cmap4_segs
+        end_arr = fd.cmap4_off + 14
+        mut lo = 0
+        mut hi = segs - 1
+        mut found = -1
+        while lo <= hi:
+            mid = lo + (hi - lo) // 2
+            end_c = ttf_u16(&fd.data, end_arr + mid * 2).unwrap_or(0xFFFF)
+            if cp <= end_c:
+                found = mid
+                if mid == 0:
+                    break
+                hi = mid - 1
+            else:
+                lo = mid + 1
+        if found < 0:
+            return 0
+        start_arr = end_arr + segs * 2 + 2
+        delta_arr = start_arr + segs * 2
+        range_arr = delta_arr + segs * 2
+        start_c = ttf_u16(&fd.data, start_arr + found * 2).unwrap_or(0xFFFF)
+        if cp < start_c or start_c == 0xFFFF:
+            return 0
+        id_delta = ttf_i16(&fd.data, delta_arr + found * 2).unwrap_or(0)
+        range_entry_off = range_arr + found * 2
+        id_range_offset = ttf_u16(&fd.data, range_entry_off).unwrap_or(0)
+        mut gid = 0
+        if id_range_offset == 0:
+            gid = (cp + id_delta) & 0xFFFF
+        else:
+            glyph_pos = range_entry_off + id_range_offset + (cp - start_c) * 2
+            sub_end = fd.cmap4_off + fd.cmap4_len
+            if glyph_pos < fd.cmap4_off or glyph_pos > sub_end - 2:
+                return 0
+            raw_gid = ttf_u16(&fd.data, glyph_pos).unwrap_or(0)
+            if raw_gid != 0:
+                gid = (raw_gid + id_delta) & 0xFFFF
+        if gid > 0 and gid < fd.num_glyphs:
+            return gid
+        0
+
+def font_glyph_id(font: &Font, codepoint: u32) -> i64:
+    cp = i64(codepoint)
+    fd = &font._data
+    if fd.cmap12_groups > 0:
+        gid = ttf_lookup_cmap12(fd, cp)
+        if gid > 0:
+            return gid
+    if fd.cmap4_segs > 0:
+        return ttf_lookup_cmap4(fd, cp)
+    0
+
+def font_advance_pt(font: &Font, gid: i64, size_pt: f64) -> f64:
+    fd = &font._data
+    if gid < 0 or gid >= fd.num_glyphs:
+        return 0.0
+    # Validated in parse_ttf_bytes: 1 <= num_hmetrics <= num_glyphs and hmtx_len >= num_hmetrics * 4.
+    unchecked:
+        metric_idx = gid if gid < fd.num_hmetrics else fd.num_hmetrics - 1
+        adv = ttf_u16(&fd.data, fd.hmtx_off + metric_idx * 4).unwrap_or(0)
+        f64(adv) / f64(fd.units_per_em) * size_pt
+
+def font_kern_pt(font: &Font, left_gid: i64, right_gid: i64, size_pt: f64) -> f64:
+    fd = &font._data
+    if not fd.has_kern or fd.kern_num_pairs <= 0:
+        return 0.0
+    if left_gid < 0 or left_gid > 0xFFFF or right_gid < 0 or right_gid > 0xFFFF:
+        return 0.0
+    # Validated in ttf_find_kern: 14 + kern_num_pairs * 6 <= subtable length;
+    # both GIDs fit u16 so the packed key fits non-negative i64.
+    unchecked:
+        target = (left_gid << 16) | right_gid
+        mut lo = 0
+        mut hi = fd.kern_num_pairs - 1
+        while lo <= hi:
+            mid = lo + (hi - lo) // 2
+            pos = fd.kern_pairs_off + mid * 6
+            key = ttf_u32(&fd.data, pos).unwrap_or(-1)
+            if key == target:
+                val = ttf_i16(&fd.data, pos + 4).unwrap_or(0)
+                return f64(val) / f64(fd.units_per_em) * size_pt
+            elif key < target:
+                lo = mid + 1
+            else:
+                if mid == 0:
+                    return 0.0
+                hi = mid - 1
+        0.0
+
+def font_text_width(font: &Font, text: str, size_pt: f64) -> f64:
+    mut total = 0.0
+    mut has_prev = False
+    mut prev_gid = 0
+    for ch in &text:
+        code = ord(*ch).unwrap()
+        if code < 32u32:
+            if code == 9u32:
+                sp_gid = font_glyph_id(font, 32u32)
+                if has_prev:
+                    total += font_kern_pt(font, prev_gid, sp_gid, size_pt)
+                total += font_advance_pt(font, sp_gid, size_pt)
+                prev_gid = sp_gid
+                has_prev = True
+            continue
+        gid = font_glyph_id(font, code)
+        if has_prev:
+            total += font_kern_pt(font, prev_gid, gid, size_pt)
+        total += font_advance_pt(font, gid, size_pt)
+        prev_gid = gid
+        has_prev = True
+    std.math.max(0.0, total)
+
+def ttf_glyph_range(fd: &FontData, gid: i64) -> Result[(i64, i64), PlotError]:
+    if gid < 0 or gid >= fd.num_glyphs:
+        return Err(PlotError.InvalidSetting("glyph id out of range"))
+    # Validated in parse_ttf_bytes: loca holds num_glyphs + 1 entries of 2 or 4 bytes.
+    unchecked:
+        mut start_rel = 0
+        mut end_rel = 0
+        if fd.index_to_loc_fmt == 0:
+            p0 = fd.loca_off + gid * 2
+            start_rel = ttf_u16(&fd.data, p0).unwrap_or(0) * 2
+            end_rel = ttf_u16(&fd.data, p0 + 2).unwrap_or(0) * 2
+        else:
+            p0 = fd.loca_off + gid * 4
+            start_rel = ttf_u32(&fd.data, p0).unwrap_or(0)
+            end_rel = ttf_u32(&fd.data, p0 + 4).unwrap_or(0)
+        if start_rel < 0 or end_rel < start_rel or end_rel > fd.glyf_len:
+            return Err(PlotError.InvalidSetting("font loca entry points outside glyf table"))
+        Ok((fd.glyf_off + start_rel, fd.glyf_off + end_rel))
+
+def ttf_append_contour(xs: &list[f64], ys: &list[f64], on_curve: &list[bool], start: i64, end: i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
+    if end <= start:
+        return Ok(())
+    # Callers guarantee 0 <= start < end < len(xs) == len(ys) == len(on_curve).
+    unchecked:
+        first_on = on_curve[start]
+        last_on = on_curve[end]
+        mut sx = 0.0
+        mut sy = 0.0
+        mut loop_start = start
+        mut loop_end = end
+        if first_on:
+            sx = xs[start]
+            sy = ys[start]
+            loop_start = start + 1
+        elif last_on:
+            sx = xs[end]
+            sy = ys[end]
+            loop_end = end - 1
+        else:
+            sx = 0.5 * (xs[end] + xs[start])
+            sy = 0.5 * (ys[end] + ys[start])
+
+        allocated(out.append(OutlineCmd.Move(sx, sy)))?
+        mut has_off = False
+        mut off_x = 0.0
+        mut off_y = 0.0
+        mut idx = loop_start
+        while idx <= loop_end:
+            px = xs[idx]
+            py = ys[idx]
+            if on_curve[idx]:
+                if has_off:
+                    allocated(out.append(OutlineCmd.Quad(off_x, off_y, px, py)))?
+                    has_off = False
+                else:
+                    allocated(out.append(OutlineCmd.Line(px, py)))?
+            else:
+                if has_off:
+                    mx = 0.5 * (off_x + px)
+                    my = 0.5 * (off_y + py)
+                    allocated(out.append(OutlineCmd.Quad(off_x, off_y, mx, my)))?
+                off_x = px
+                off_y = py
+                has_off = True
+            idx += 1
+        if has_off:
+            allocated(out.append(OutlineCmd.Quad(off_x, off_y, sx, sy)))?
+        allocated(out.append(OutlineCmd.Close))
+
+def ttf_parse_simple_glyph(data: &std.bytes.Bytes, g_start: i64, g_end: i64, num_contours: i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
+    if num_contours == 0:
+        return Ok(())
+    if num_contours > 4096:
+        return Err(PlotError.InvalidSetting("glyph contour count exceeds safety limit"))
+    # g_start + 10 <= g_end <= data.len(); num_contours <= 4096, num_points <= 32768,
+    # and every byte read checks pos against g_end.
+    unchecked:
+        end_pts_end = g_start + 10 + num_contours * 2
+        if end_pts_end > g_end - 2:
+            return Err(PlotError.InvalidSetting("simple glyph endPtsOfContours is truncated"))
+
+        mut end_pts = allocated(list[i64].with_capacity(num_contours))?
+        mut prev_end = -1
+        for i in range(num_contours):
+            ep = ttf_u16(data, g_start + 10 + i * 2).unwrap_or(-1)
+            if ep <= prev_end or ep >= 32768:
+                return Err(PlotError.InvalidSetting("simple glyph contour endpoints are invalid"))
+            allocated(end_pts.append(ep))?
+            prev_end = ep
+
+        num_points = prev_end + 1
+        instr_len = ttf_u16(data, end_pts_end).unwrap_or(0)
+        mut pos = end_pts_end + 2 + instr_len
+        if pos > g_end:
+            return Err(PlotError.InvalidSetting("simple glyph instructions exceed glyph bounds"))
+
+        mut flags = allocated(list[i64].with_capacity(num_points))?
+        mut on_curve = allocated(list[bool].with_capacity(num_points))?
+        while len(flags) < num_points:
+            if pos >= g_end:
+                return Err(PlotError.InvalidSetting("simple glyph flags are truncated"))
+            flag = i64(data.get(pos))
+            pos += 1
+            allocated(flags.append(flag))?
+            allocated(on_curve.append((flag & 1) != 0))?
+            if (flag & 8) != 0:
+                if pos >= g_end:
+                    return Err(PlotError.InvalidSetting("simple glyph flag repeat count is truncated"))
+                rep = i64(data.get(pos))
+                pos += 1
+                if rep > num_points - len(flags):
+                    return Err(PlotError.InvalidSetting("simple glyph repeat count overflows point count"))
+                for _ in range(rep):
+                    allocated(flags.append(flag))?
+                    allocated(on_curve.append((flag & 1) != 0))?
+
+        mut xs = allocated(list[f64].with_capacity(num_points))?
+        mut cur_x = 0
+        for i in range(num_points):
+            flag = flags[i]
+            if (flag & 2) != 0:
+                if pos >= g_end:
+                    return Err(PlotError.InvalidSetting("simple glyph x coordinates are truncated"))
+                dx = i64(data.get(pos))
+                pos += 1
+                cur_x += dx if (flag & 16) != 0 else -dx
+            elif (flag & 16) == 0:
+                if pos > g_end - 2:
+                    return Err(PlotError.InvalidSetting("simple glyph 16-bit x coordinate is truncated"))
+                dx = ttf_i16(data, pos).unwrap_or(0)
+                pos += 2
+                cur_x += dx
+            allocated(xs.append(f64(cur_x)))?
+
+        mut ys = allocated(list[f64].with_capacity(num_points))?
+        mut cur_y = 0
+        for i in range(num_points):
+            flag = flags[i]
+            if (flag & 4) != 0:
+                if pos >= g_end:
+                    return Err(PlotError.InvalidSetting("simple glyph y coordinates are truncated"))
+                dy = i64(data.get(pos))
+                pos += 1
+                cur_y += dy if (flag & 32) != 0 else -dy
+            elif (flag & 32) == 0:
+                if pos > g_end - 2:
+                    return Err(PlotError.InvalidSetting("simple glyph 16-bit y coordinate is truncated"))
+                dy = ttf_i16(data, pos).unwrap_or(0)
+                pos += 2
+                cur_y += dy
+            allocated(ys.append(f64(cur_y)))?
+
+        mut contour_start = 0
+        for i in range(num_contours):
+            ep = end_pts[i]
+            ttf_append_contour(&xs, &ys, &on_curve, contour_start, ep, out)?
+            contour_start = ep + 1
+        Ok(())
+
+def ttf_parse_composite_glyph(fd: &FontData, g_start: i64, g_end: i64, depth: i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
+    if depth >= 8:
+        return Err(PlotError.InvalidSetting("composite glyph nesting depth exceeds limit"))
+    # g_start + 10 <= g_end <= fd.data.len(); depth < 8 and components <= 256,
+    # and every component field checks pos against g_end before reading.
+    unchecked:
+        mut pos = g_start + 10
+        mut components = 0
+        while True:
+            if components >= 256:
+                return Err(PlotError.InvalidSetting("composite glyph component count exceeds limit"))
+            if pos > g_end - 4:
+                return Err(PlotError.InvalidSetting("composite glyph component header is truncated"))
+            flags = ttf_u16(&fd.data, pos).unwrap_or(0)
+            comp_gid = ttf_u16(&fd.data, pos + 2).unwrap_or(0)
+            pos += 4
+            components += 1
+            if comp_gid >= fd.num_glyphs:
+                return Err(PlotError.InvalidSetting("composite glyph references invalid component glyph id"))
+
+            mut dx = 0.0
+            mut dy = 0.0
+            args_words = (flags & 0x0001) != 0
+            args_xy = (flags & 0x0002) != 0
+            if args_words:
+                if pos > g_end - 4:
+                    return Err(PlotError.InvalidSetting("composite glyph 16-bit arguments are truncated"))
+                if args_xy:
+                    dx = f64(ttf_i16(&fd.data, pos).unwrap_or(0))
+                    dy = f64(ttf_i16(&fd.data, pos + 2).unwrap_or(0))
+                pos += 4
+            else:
+                if pos > g_end - 2:
+                    return Err(PlotError.InvalidSetting("composite glyph 8-bit arguments are truncated"))
+                if args_xy:
+                    b0 = i64(fd.data.get(pos))
+                    b1 = i64(fd.data.get(pos + 1))
+                    dx = f64(b0 - 256 if b0 >= 128 else b0)
+                    dy = f64(b1 - 256 if b1 >= 128 else b1)
+                pos += 2
+
+            mut a = 1.0
+            mut b = 0.0
+            mut c = 0.0
+            mut d = 1.0
+            if (flags & 0x0008) != 0:
+                if pos > g_end - 2:
+                    return Err(PlotError.InvalidSetting("composite glyph scale is truncated"))
+                s = ttf_f2dot14(&fd.data, pos).unwrap_or(1.0)
+                a = s
+                d = s
+                pos += 2
+            elif (flags & 0x0040) != 0:
+                if pos > g_end - 4:
+                    return Err(PlotError.InvalidSetting("composite glyph xy-scale is truncated"))
+                a = ttf_f2dot14(&fd.data, pos).unwrap_or(1.0)
+                d = ttf_f2dot14(&fd.data, pos + 2).unwrap_or(1.0)
+                pos += 4
+            elif (flags & 0x0080) != 0:
+                if pos > g_end - 8:
+                    return Err(PlotError.InvalidSetting("composite glyph 2x2 matrix is truncated"))
+                a = ttf_f2dot14(&fd.data, pos).unwrap_or(1.0)
+                b = ttf_f2dot14(&fd.data, pos + 2).unwrap_or(0.0)
+                c = ttf_f2dot14(&fd.data, pos + 4).unwrap_or(0.0)
+                d = ttf_f2dot14(&fd.data, pos + 6).unwrap_or(1.0)
+                pos += 8
+
+            # OpenType SCALED_COMPONENT_OFFSET (0x0800) scales (dx, dy) by the 2x2 matrix.
+            if (flags & 0x0800) != 0 and (flags & 0x1000) == 0:
+                sdx = a * dx + c * dy
+                sdy = b * dx + d * dy
+                dx = sdx
+                dy = sdy
+
+            mut sub_cmds = allocated(list[OutlineCmd]())?
+            ttf_collect_outline(fd, comp_gid, depth + 1, &mut sub_cmds)?
+            for cmd in &sub_cmds:
+                match *cmd:
+                    case OutlineCmd.Move(px, py):
+                        allocated(out.append(OutlineCmd.Move(a * px + c * py + dx, b * px + d * py + dy)))?
+                    case OutlineCmd.Line(px, py):
+                        allocated(out.append(OutlineCmd.Line(a * px + c * py + dx, b * px + d * py + dy)))?
+                    case OutlineCmd.Quad(cx, cy, px, py):
+                        allocated(out.append(OutlineCmd.Quad(a * cx + c * cy + dx, b * cx + d * cy + dy, a * px + c * py + dx, b * px + d * py + dy)))?
+                    case OutlineCmd.Close:
+                        allocated(out.append(OutlineCmd.Close))?
+
+            if (flags & 0x0020) == 0:
+                break
+        Ok(())
+
+def ttf_collect_outline(fd: &FontData, gid: i64, depth: i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
+    g_start, g_end = ttf_glyph_range(fd, gid)?
+    if g_start == g_end:
+        return Ok(())
+    # g_start < g_end <= fd.data.len() was validated in ttf_glyph_range.
+    span = unchecked:
+        g_end - g_start
+    if span < 10:
+        return Err(PlotError.InvalidSetting("glyph record is shorter than 10-byte header"))
+    num_contours = ttf_i16(&fd.data, g_start).unwrap_or(0)
+    if num_contours >= 0:
+        ttf_parse_simple_glyph(&fd.data, g_start, g_end, num_contours, out)
+    else:
+        ttf_parse_composite_glyph(fd, g_start, g_end, depth, out)
+
+def font_glyph_outline(font: &Font, gid: i64) -> Result[list[OutlineCmd], PlotError]:
+    mut out = allocated(list[OutlineCmd]())?
+    ttf_collect_outline(&font._data, gid, 0, &mut out)?
+    Ok(out)
+
+class TextXform:
+    x: f64
+    baseline_y: f64
+    scale: f64
+    cos_a: f64
+    sin_a: f64
+    italic: bool
+    scale_px: f64
+
+def make_text_xform(font: &Font, x: f64, baseline_y: f64, size_pt: f64, italic: bool, angle_deg: f64, scale_px: f64) -> TextXform:
+    scale = size_pt / f64(font._data.units_per_em)
+    mut cos_a = 1.0
+    mut sin_a = 0.0
+    if std.math.abs_float(angle_deg) > 1.0e-9:
+        # CCW degrees in screen y-down coordinates matches SVG rotate(-angle_deg).
+        rad = -angle_deg * 3.14159265358979323846 / 180.0
+        cos_a = std.math.cos(rad).unwrap_or(1.0)
+        sin_a = std.math.sin(rad).unwrap_or(0.0)
+    TextXform(x, baseline_y, scale, cos_a, sin_a, italic, scale_px)
+
+def text_anchor_offset(font: &Font, text: str, size_pt: f64, anchor: &strview) -> f64:
+    if anchor == "middle":
+        return -font_text_width(font, text, size_pt) * 0.5
+    if anchor == "end":
+        return -font_text_width(font, text, size_pt)
+    0.0
+
+def text_xform_point(xf: &TextXform, pen_x: f64, fx: f64, fy: f64) -> (f64, f64):
+    # In screen y-down coordinates, ly = -fy * scale; synthetic italic shear
+    # (-0.2125 * ly = +0.2125 * fy * scale) leans tops of glyphs to the right.
+    ly = -fy * xf.scale
+    lx = pen_x + fx * xf.scale - (0.2125 * ly if xf.italic else 0.0)
+    sx = (xf.x + lx * xf.cos_a - ly * xf.sin_a) * xf.scale_px
+    sy = (xf.baseline_y + lx * xf.sin_a + ly * xf.cos_a) * xf.scale_px
+    (sx, sy)
+
+def clean_coord(value: f64) -> f64:
+    0.0 if std.math.abs_float(value) < 1.0e-9 else value
+
+def font_text_svg_path(font: &Font, text: str, x: f64, baseline_y: f64, size_pt: f64, anchor: str, italic: bool, angle_deg: f64, missing: &mut bool) -> Result[str, PlotError]:
+    if text == "" or size_pt <= 0.0:
+        return Ok("")
+    xf = make_text_xform(font, x, baseline_y, size_pt, italic, angle_deg, 1.0)
+    mut pen_x = text_anchor_offset(font, text, size_pt, anchor)
+    mut pieces = allocated(list[str]())?
+    mut has_prev = False
+    mut prev_gid = 0
+    for ch in &text:
+        code = ord(*ch).unwrap()
+        if code < 32u32:
+            if code == 9u32:
+                sp_gid = font_glyph_id(font, 32u32)
+                if has_prev:
+                    pen_x += font_kern_pt(font, prev_gid, sp_gid, size_pt)
+                pen_x += font_advance_pt(font, sp_gid, size_pt)
+                prev_gid = sp_gid
+                has_prev = True
+            continue
+        gid = font_glyph_id(font, code)
+        if gid == 0 and code != 32u32 and code != 0x00A0u32:
+            *missing = True
+        if has_prev:
+            pen_x += font_kern_pt(font, prev_gid, gid, size_pt)
+        cmds = font_glyph_outline(font, gid)?
+        for cmd in &cmds:
+            match *cmd:
+                case OutlineCmd.Move(fx, fy):
+                    px, py = text_xform_point(&xf, pen_x, fx, fy)
+                    allocated(pieces.append(allocated(f"M {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
+                case OutlineCmd.Line(fx, fy):
+                    px, py = text_xform_point(&xf, pen_x, fx, fy)
+                    allocated(pieces.append(allocated(f"L {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
+                case OutlineCmd.Quad(fcx, fcy, fx, fy):
+                    cx, cy = text_xform_point(&xf, pen_x, fcx, fcy)
+                    px, py = text_xform_point(&xf, pen_x, fx, fy)
+                    allocated(pieces.append(allocated(f"Q {clean_coord(cx):.2f} {clean_coord(cy):.2f} {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
+                case OutlineCmd.Close:
+                    allocated(pieces.append("Z"))?
+        pen_x += font_advance_pt(font, gid, size_pt)
+        prev_gid = gid
+        has_prev = True
+    if len(pieces) == 0:
+        return Ok("")
+    allocated(" ".join(&pieces))
+
+# Adaptive De Casteljau flattening for quadratic Beziers. Maximum chord
+# deviation equals 0.25 * ||2*P1 - P0 - P2||, so flatness <= 0.25 px iff
+# dx*dx + dy*dy <= 0.0625.
+def flatten_quad(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, tol_sq: f64, depth: i64, out: &mut list[(f64, f64)]) -> Result[(), PlotError]:
+    dx = 0.25 * (2.0 * x1 - x0 - x2)
+    dy = 0.25 * (2.0 * y1 - y0 - y2)
+    if depth >= 10 or dx * dx + dy * dy <= tol_sq:
+        return allocated(out.append((x2, y2)))
+    mx01 = 0.5 * (x0 + x1)
+    my01 = 0.5 * (y0 + y1)
+    mx12 = 0.5 * (x1 + x2)
+    my12 = 0.5 * (y1 + y2)
+    mx = 0.5 * (mx01 + mx12)
+    my = 0.5 * (my01 + my12)
+    # depth < 10 was checked above, so depth + 1 <= 10.
+    next_depth = unchecked:
+        depth + 1
+    flatten_quad(x0, y0, mx01, my01, mx, my, tol_sq, next_depth, out)?
+    flatten_quad(mx, my, mx12, my12, x2, y2, tol_sq, next_depth, out)
+
+def finish_polygon_contour(contour: &mut list[(f64, f64)], polygons: &mut list[list[(f64, f64)]]) -> Result[(), PlotError]:
+    if len(contour) >= 3:
+        first = contour[0]
+        # len(contour) >= 3 guarantees len(contour) - 1 is in bounds.
+        last_idx = unchecked:
+            len(contour) - 1
+        last = contour[last_idx]
+        if std.math.abs_float(last[0] - first[0]) > 1.0e-9 or std.math.abs_float(last[1] - first[1]) > 1.0e-9:
+            allocated(contour.append(first))?
+        if len(contour) >= 4:
+            allocated(polygons.append(allocated(copy(contour))?))?
+    contour.clear()
+    Ok(())
+
+def font_text_polygons(font: &Font, text: str, x: f64, baseline_y: f64, size_pt: f64, anchor: str, italic: bool, angle_deg: f64, scale_px: f64, missing: &mut bool) -> Result[list[list[(f64, f64)]], PlotError]:
+    mut polygons = allocated(list[list[(f64, f64)]]())?
+    if text == "" or size_pt <= 0.0 or scale_px <= 0.0:
+        return Ok(polygons)
+    xf = make_text_xform(font, x, baseline_y, size_pt, italic, angle_deg, scale_px)
+    mut pen_x = text_anchor_offset(font, text, size_pt, anchor)
+    mut has_prev = False
+    mut prev_gid = 0
+    mut contour = allocated(list[(f64, f64)]())?
+    mut cur_x = 0.0
+    mut cur_y = 0.0
+    tol_sq = 0.0625
+    for ch in &text:
+        code = ord(*ch).unwrap()
+        if code < 32u32:
+            if code == 9u32:
+                sp_gid = font_glyph_id(font, 32u32)
+                if has_prev:
+                    pen_x += font_kern_pt(font, prev_gid, sp_gid, size_pt)
+                pen_x += font_advance_pt(font, sp_gid, size_pt)
+                prev_gid = sp_gid
+                has_prev = True
+            continue
+        gid = font_glyph_id(font, code)
+        if gid == 0 and code != 32u32 and code != 0x00A0u32:
+            *missing = True
+        if has_prev:
+            pen_x += font_kern_pt(font, prev_gid, gid, size_pt)
+        cmds = font_glyph_outline(font, gid)?
+        for cmd in &cmds:
+            match *cmd:
+                case OutlineCmd.Move(fx, fy):
+                    if len(contour) > 0:
+                        finish_polygon_contour(&mut contour, &mut polygons)?
+                    px, py = text_xform_point(&xf, pen_x, fx, fy)
+                    allocated(contour.append((px, py)))?
+                    cur_x = px
+                    cur_y = py
+                case OutlineCmd.Line(fx, fy):
+                    px, py = text_xform_point(&xf, pen_x, fx, fy)
+                    allocated(contour.append((px, py)))?
+                    cur_x = px
+                    cur_y = py
+                case OutlineCmd.Quad(fcx, fcy, fx, fy):
+                    cx, cy = text_xform_point(&xf, pen_x, fcx, fcy)
+                    px, py = text_xform_point(&xf, pen_x, fx, fy)
+                    flatten_quad(cur_x, cur_y, cx, cy, px, py, tol_sq, 0, &mut contour)?
+                    cur_x = px
+                    cur_y = py
+                case OutlineCmd.Close:
+                    finish_polygon_contour(&mut contour, &mut polygons)?
+        if len(contour) > 0:
+            finish_polygon_contour(&mut contour, &mut polygons)?
+        pen_x += font_advance_pt(font, gid, size_pt)
+        prev_gid = gid
+        has_prev = True
+    Ok(polygons)

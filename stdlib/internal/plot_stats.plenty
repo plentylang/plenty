@@ -3,6 +3,7 @@
 
 @copy
 pub enum Smooth:
+    Loess
     Lm
 
 @copy
@@ -378,3 +379,835 @@ def stat_bar_value(count: f64, group_total: f64, var_name: str) -> f64:
             count / group_total if group_total > 0.0 else 0.0
         case _:
             count
+
+
+def quantile_type7(sorted: &list[f64], p: f64) -> f64:
+    n = len(sorted)
+    if n == 0 or not finite(p):
+        return f64.NAN
+    if n == 1 or p <= 0.0:
+        return sorted[0]
+    # n >= 2 proves n - 1 >= 1.
+    last = unchecked:
+        n - 1
+    if p >= 1.0:
+        return sorted[last]
+    h = f64(last) * p
+    lo = i64(h.floor())
+    if lo < 0:
+        return sorted[0]
+    if lo >= last:
+        return sorted[last]
+    # lo < last <= n - 1 < i64.MAX, so lo + 1 fits and indexes sorted.
+    hi = unchecked:
+        lo + 1
+    frac = h - f64(lo)
+    a = sorted[lo]
+    b = sorted[hi]
+    if frac == 0.0 or a == b:
+        return a
+    if frac == 1.0:
+        return b
+    if (a < 0.0) == (b < 0.0):
+        return a + (b - a) * frac
+    a * (1.0 - frac) + b * frac
+
+# Solve the normalized symmetric 3x3 system A * c = [1, 0, 0]^T where a00 = 1.0
+# using Gaussian elimination with partial pivoting.
+def loess_solve_3x3(a01: f64, a02: f64, a11: f64, a12: f64, a22: f64) -> Option[(f64, f64, f64)]:
+    mut r00 = 1.0
+    mut r01 = a01
+    mut r02 = a02
+    mut b0 = 1.0
+
+    mut r10 = a01
+    mut r11 = a11
+    mut r12 = a12
+    mut b1 = 0.0
+
+    mut r20 = a02
+    mut r21 = a12
+    mut r22 = a22
+    mut b2 = 0.0
+
+    p0 = std.math.abs_float(r00)
+    p1 = std.math.abs_float(r10)
+    p2 = std.math.abs_float(r20)
+    if p1 >= p0 and p1 >= p2:
+        t0 = r00
+        t1 = r01
+        t2 = r02
+        tb = b0
+        r00 = r10
+        r01 = r11
+        r02 = r12
+        b0 = b1
+        r10 = t0
+        r11 = t1
+        r12 = t2
+        b1 = tb
+    elif p2 > p0 and p2 > p1:
+        t0 = r00
+        t1 = r01
+        t2 = r02
+        tb = b0
+        r00 = r20
+        r01 = r21
+        r02 = r22
+        b0 = b2
+        r20 = t0
+        r21 = t1
+        r22 = t2
+        b2 = tb
+
+    if not finite(r00) or std.math.abs_float(r00) < 1.0e-12:
+        return Nothing
+
+    f1 = r10 / r00
+    r11 -= f1 * r01
+    r12 -= f1 * r02
+    b1 -= f1 * b0
+
+    f2 = r20 / r00
+    r21 -= f2 * r01
+    r22 -= f2 * r02
+    b2 -= f2 * b0
+
+    if std.math.abs_float(r21) > std.math.abs_float(r11):
+        t1 = r11
+        t2 = r12
+        tb = b1
+        r11 = r21
+        r12 = r22
+        b1 = b2
+        r21 = t1
+        r22 = t2
+        b2 = tb
+
+    if not finite(r11) or std.math.abs_float(r11) < 1.0e-12:
+        return Nothing
+
+    f = r21 / r11
+    r22 -= f * r12
+    b2 -= f * b1
+
+    if not finite(r22) or std.math.abs_float(r22) < 1.0e-12:
+        return Nothing
+
+    c2 = b2 / r22
+    c1 = (b1 - r12 * c2) / r11
+    c0 = (b0 - r01 * c1 - r02 * c2) / r00
+    if not finite(c0) or not finite(c1) or not finite(c2) or c0 <= 0.0:
+        return Nothing
+    Some((c0, c1, c2))
+
+def loess_lower_bound(xs: &list[f64], target: f64) -> i64:
+    mut lo = 0
+    mut hi = len(xs)
+    while lo < hi:
+        # 0 <= lo < hi <= len(xs) <= i64.MAX, so (hi - lo) // 2 fits and mid < hi.
+        mid = unchecked:
+            lo + (hi - lo) // 2
+        if xs[mid] < target:
+            lo = unchecked:
+                mid + 1
+        else:
+            hi = mid
+    lo
+
+# Find the contiguous window [win_lo, win_hi) in sorted xs containing all points
+# with |x_i - x0| < d_max (or all points equal to x0 when d_max == 0).
+def loess_window(xs: &list[f64], x0: f64, q: i64, span: f64) -> (i64, i64, f64):
+    n = len(xs)
+    if span > 1.0 or q >= n:
+        # Caller ensures n >= 2, so n - 1 >= 1.
+        last = unchecked:
+            n - 1
+        raw_max = std.math.max(std.math.abs_float(x0 - xs[0]), std.math.abs_float(xs[last] - x0))
+        # R's loessf.f inflates squared radius by span^(1/d); in 1D d_max scales by sqrt(span).
+        d_max = raw_max * span.sqrt() if span > 1.0 else raw_max
+        return (0, n, d_max)
+
+    pos = loess_lower_bound(xs, x0)
+    # 0 <= pos <= n <= i64.MAX, so pos - 1 >= -1 cannot underflow.
+    mut left = unchecked:
+        pos - 1
+    mut right = pos
+    mut d_max = 0.0
+    for _ in range(q):
+        if left < 0:
+            d_max = std.math.abs_float(xs[right] - x0)
+            # Loop runs q < n times across n items, so right < n.
+            right = unchecked:
+                right + 1
+        elif right >= n:
+            d_max = std.math.abs_float(x0 - xs[left])
+            # left >= 0 proves left - 1 >= -1.
+            left = unchecked:
+                left - 1
+        else:
+            dl = std.math.abs_float(x0 - xs[left])
+            dr = std.math.abs_float(xs[right] - x0)
+            if dl <= dr:
+                d_max = dl
+                left = unchecked:
+                    left - 1
+            else:
+                d_max = dr
+                right = unchecked:
+                    right + 1
+
+    # left >= -1 and left < n, so left + 1 is in [0, n].
+    mut win_lo = unchecked:
+        left + 1
+    mut win_hi = right
+    if d_max <= 0.0:
+        while win_lo > 0:
+            # win_lo > 0 proves win_lo - 1 >= 0.
+            prev = unchecked:
+                win_lo - 1
+            if xs[prev] == x0:
+                win_lo = prev
+            else:
+                break
+        while win_hi < n and xs[win_hi] == x0:
+            # win_hi < n <= i64.MAX proves win_hi + 1 fits.
+            win_hi = unchecked:
+                win_hi + 1
+    (win_lo, win_hi, d_max)
+
+# Evaluate local polynomial regression at x0 over sorted (xs, ys).
+# Returns (yhat, sum_l2, diag_l) where diag_l = l_k(xs[k]) when x0 == xs[k].
+def loess_eval_point(xs: &list[f64], ys: &list[f64], x0: f64, q: i64, span: f64, degree: i64) -> (f64, f64, f64):
+    n = len(xs)
+    (win_lo, win_hi, d_max) = loess_window(xs, x0, q, span)
+    if d_max <= 0.0:
+        mut sum_y = 0.0
+        for i in range(win_lo, win_hi):
+            sum_y += ys[i]
+        # win_hi > win_lo >= 0 for nonempty tied window.
+        count = unchecked:
+            win_hi - win_lo
+        inv_c = 1.0 / f64(count)
+        return (sum_y * inv_c, inv_c, inv_c)
+
+    mut s0 = 0.0
+    mut s1 = 0.0
+    mut s2 = 0.0
+    mut s3 = 0.0
+    mut s4 = 0.0
+    for i in range(win_lo, win_hi):
+        t = (xs[i] - x0) / d_max
+        u = std.math.abs_float(t)
+        if u < 1.0:
+            om = 1.0 - u * u * u
+            w = om * om * om
+            s0 += w
+            wt = w * t
+            s1 += wt
+            wt2 = wt * t
+            s2 += wt2
+            if degree == 2:
+                wt3 = wt2 * t
+                s3 += wt3
+                s4 += wt3 * t
+
+    if s0 <= 0.0 or not finite(s0):
+        # All q nearest neighbors lie exactly at distance d_max (weight 0).
+        # Expand symmetrically to all points within d_max and take their mean.
+        mut lo = win_lo
+        mut hi = win_hi
+        while lo > 0:
+            prev = unchecked:
+                lo - 1
+            if std.math.abs_float(x0 - xs[prev]) <= d_max:
+                lo = prev
+            else:
+                break
+        while hi < n and std.math.abs_float(xs[hi] - x0) <= d_max:
+            hi = unchecked:
+                hi + 1
+        mut sum_y = 0.0
+        for i in range(lo, hi):
+            sum_y += ys[i]
+        count = unchecked:
+            hi - lo
+        inv_c = 1.0 / f64(count)
+        return (sum_y * inv_c, inv_c, inv_c)
+
+    a01 = s1 / s0
+    a11 = s2 / s0
+    mut c0 = 1.0 / s0
+    mut c1 = 0.0
+    mut c2 = 0.0
+    mut solved = False
+
+    if degree == 2:
+        match loess_solve_3x3(a01, a11, a11, s3 / s0, s4 / s0):
+            case Some((n0, n1, n2)):
+                c0 = n0 / s0
+                c1 = n1 / s0
+                c2 = n2 / s0
+                solved = True
+            case Nothing:
+                pass
+
+    if not solved:
+        det = a11 - a01 * a01
+        if finite(det) and det > 1.0e-12:
+            d0 = a11 / (det * s0)
+            d1 = -a01 / (det * s0)
+            if finite(d0) and finite(d1) and d0 > 0.0:
+                c0 = d0
+                c1 = d1
+                c2 = 0.0
+
+    y_ref = ys[win_lo]
+    mut dy_hat = 0.0
+    mut sum_l2 = 0.0
+    for i in range(win_lo, win_hi):
+        t = (xs[i] - x0) / d_max
+        u = std.math.abs_float(t)
+        if u < 1.0:
+            om = 1.0 - u * u * u
+            w = om * om * om
+            li = w * (c0 + t * (c1 + t * c2))
+            dy_hat += li * (ys[i] - y_ref)
+            sum_l2 += li * li
+
+    (y_ref + dy_hat, sum_l2, c0)
+
+def loess_interp_at(knots: &list[f64], vals: &list[f64], x: f64) -> f64:
+    m = len(knots)
+    if m == 0:
+        return f64.NAN
+    if m == 1 or x <= knots[0]:
+        return vals[0]
+    # m >= 2 proves m - 1 >= 1.
+    last = unchecked:
+        m - 1
+    if x >= knots[last]:
+        return vals[last]
+    hi = loess_lower_bound(knots, x)
+    if hi <= 0:
+        return vals[0]
+    if hi >= m:
+        return vals[last]
+    # hi >= 1 proves hi - 1 >= 0.
+    lo = unchecked:
+        hi - 1
+    dx = knots[hi] - knots[lo]
+    if dx <= 0.0 or not finite(dx):
+        return vals[lo]
+    frac = (x - knots[lo]) / dx
+    vals[lo] + (vals[hi] - vals[lo]) * frac
+
+def loess_exact_stats(xs: &list[f64], ys: &list[f64], q: i64, span: f64, degree: i64) -> (f64, f64):
+    n = len(xs)
+    mut rss = 0.0
+    mut tr_l = 0.0
+    mut tr_ltl = 0.0
+    for i in range(n):
+        (yhat, sum_l2, diag_l) = loess_eval_point(xs, ys, xs[i], q, span, degree)
+        resid = ys[i] - yhat
+        rss += resid * resid
+        tr_l += diag_l
+        tr_ltl += sum_l2
+    delta1 = f64(n) - 2.0 * tr_l + tr_ltl
+    (rss, delta1)
+
+class LoessInterpGrid:
+    knots: list[f64]
+    knot_y: list[f64]
+    knot_l2: list[f64]
+    rss: f64
+    delta1: f64
+
+def loess_build_interp_grid(xs: &list[f64], ys: &list[f64], m: i64, q: i64, span: f64, degree: i64) -> Result[LoessInterpGrid, PlotError]:
+    n = len(xs)
+    # Caller guarantees n > 250 and m >= 2.
+    last_x = unchecked:
+        n - 1
+    last_m = unchecked:
+        m - 1
+    xmin = xs[0]
+    xmax = xs[last_x]
+    x_span = xmax - xmin
+
+    mut knots = allocated(list[f64].with_capacity(m))?
+    mut knot_y = allocated(list[f64].with_capacity(m))?
+    mut knot_l2 = allocated(list[f64].with_capacity(m))?
+
+    for k in range(m):
+        xk = if k == 0:
+            xmin
+        elif k == last_m:
+            xmax
+        else:
+            p = f64(k) / f64(last_m)
+            uk = xmin + x_span * p
+            qk = quantile_type7(xs, p)
+            0.5 * uk + 0.5 * qk
+        (yk, l2k, _) = loess_eval_point(xs, ys, xk, q, span, degree)
+        allocated(knots.append(xk))?
+        allocated(knot_y.append(yk))?
+        allocated(knot_l2.append(l2k))?
+
+    mut rss = 0.0
+    for i in range(n):
+        yhat = loess_interp_at(&knots, &knot_y, xs[i])
+        resid = ys[i] - yhat
+        rss += resid * resid
+
+    # degree is 1 or 2, so degree + 1 is 2 or 3.
+    min_enp_i = unchecked:
+        degree + 1
+    min_enp = f64(min_enp_i)
+    max_enp = f64(last_x)
+    raw_enp = (1.25 / span) * min_enp
+    enp = std.math.min(max_enp, std.math.max(min_enp, raw_enp))
+    delta1 = f64(n) - enp
+    Ok(LoessInterpGrid(knots, knot_y, knot_l2, rss, delta1))
+
+def compute_smooth_loess(xs: &list[f64], ys: &list[f64], n_grid: i64, level: f64, span: f64, degree: i64, se: bool) -> Result[Option[SmoothFit], PlotError]:
+    if len(xs) != len(ys):
+        return Err(PlotError.ShapeMismatch("smooth x and y must have equal lengths"))
+    if not finite(span) or span <= 0.0 or span > 10.0:
+        return Err(PlotError.InvalidSetting("loess span must be finite and in (0, 10]"))
+    if degree != 1 and degree != 2:
+        return Err(PlotError.InvalidSetting("loess degree must be 1 or 2"))
+    if n_grid < 2 or n_grid > 1000:
+        return Err(PlotError.InvalidSetting("smooth n_grid must be in [2, 1000]"))
+    if not finite(level) or level <= 0.0 or level >= 1.0:
+        return Err(PlotError.InvalidSetting("smooth level must be finite and in (0, 1)"))
+
+    mut pairs = allocated(list[(f64, f64)].with_capacity(len(xs)))?
+    for i in range(len(xs)):
+        x = xs[i]
+        y = ys[i]
+        if finite(x) and finite(y):
+            allocated(pairs.append((x, y)))?
+
+    n = len(pairs)
+    if n < 2:
+        return Ok(Nothing)
+
+    pairs.sort()
+    mut sxs = allocated(list[f64].with_capacity(n))?
+    mut sys = allocated(list[f64].with_capacity(n))?
+    for pair in &pairs:
+        allocated(sxs.append(pair[0]))?
+        allocated(sys.append(pair[1]))?
+
+    mut distinct_x = 1
+    for i in range(1, n):
+        # i >= 1 proves i - 1 >= 0; distinct_x <= i < n <= i64.MAX.
+        prev = unchecked:
+            i - 1
+        if sxs[i] > sxs[prev]:
+            distinct_x = unchecked:
+                distinct_x + 1
+    if distinct_x < 2:
+        return Ok(Nothing)
+
+    if n <= 2:
+        return compute_smooth_lm(&sxs, &sys, se, level, n_grid)
+
+    eff_degree = 1 if (degree == 2 and (distinct_x < 3 or n < 4)) else degree
+    # eff_degree is 1 or 2, so eff_degree + 1 is 2 or 3.
+    min_q = unchecked:
+        eff_degree + 1
+    raw_q = i64((span * f64(n)).floor()) if span <= 1.0 else n
+    q = std.math.min(n, std.math.max(min_q, raw_q))
+
+    interpolated = n > 250
+    mut rss = 0.0
+    mut delta1 = 0.0
+    mut grid_opt: Option[LoessInterpGrid] = Nothing
+
+    if not interpolated:
+        (r, d) = loess_exact_stats(&sxs, &sys, q, span, eff_degree)
+        rss = r
+        delta1 = d
+    else:
+        m = std.math.min(std.math.max(n_grid, 40), 80)
+        grid = loess_build_interp_grid(&sxs, &sys, m, q, span, eff_degree)?
+        rss = grid.rss
+        delta1 = grid.delta1
+        grid_opt = Some(grid)
+
+    use_se = se and finite(rss) and finite(delta1) and delta1 >= 1.0
+    mut s = 0.0
+    mut t_crit = 0.0
+    if use_se:
+        df = std.math.max(1.0, delta1)
+        dist = stat_result(std.stat.student_t(df))?
+        tc = stat_result(dist.inverse_cdf(0.5 + level / 2.0))?
+        if not finite(tc) or tc < 0.0:
+            return Err(PlotError.InvalidSetting("smooth level is too close to 1 for finite confidence intervals"))
+        s2 = std.math.max(0.0, rss / df)
+        if not finite(s2):
+            return Ok(Nothing)
+        s = s2.sqrt()
+        t_crit = tc
+
+    # n >= 3 and n_grid >= 2 prove n - 1 and n_grid - 1 fit and are positive.
+    last_x = unchecked:
+        n - 1
+    last_grid = unchecked:
+        n_grid - 1
+    xmin = sxs[0]
+    xmax = sxs[last_x]
+    x_span = xmax - xmin
+    mut points = allocated(list[SmoothPoint].with_capacity(n_grid))?
+    interp_eval = interpolated and n_grid > 80
+
+    for j in range(n_grid):
+        x_j = if j == 0:
+            xmin
+        elif j == last_grid:
+            xmax
+        else:
+            xmin + x_span * (f64(j) / f64(last_grid))
+
+        mut y_j = 0.0
+        mut sum_l2 = 0.0
+        if interp_eval:
+            match &grid_opt:
+                case Some(grid):
+                    y_j = loess_interp_at(&grid.knots, &grid.knot_y, x_j)
+                    sum_l2 = std.math.max(0.0, loess_interp_at(&grid.knots, &grid.knot_l2, x_j))
+                case Nothing:
+                    pass
+        else:
+            (yv, l2v, _) = loess_eval_point(&sxs, &sys, x_j, q, span, eff_degree)
+            y_j = yv
+            sum_l2 = std.math.max(0.0, l2v)
+
+        if use_se:
+            se_j = s * sum_l2.sqrt()
+            margin = t_crit * se_j
+            ymin = y_j - margin
+            ymax = y_j + margin
+            if not finite(y_j) or not finite(ymin) or not finite(ymax) or not finite(se_j):
+                return Ok(Nothing)
+            allocated(points.append(SmoothPoint(x_j, y_j, ymin, ymax, se_j)))?
+        else:
+            if not finite(y_j):
+                return Ok(Nothing)
+            allocated(points.append(SmoothPoint(x_j, y_j, y_j, y_j, 0.0)))?
+
+    note = if interpolated:
+        "`geom_smooth()` using method = 'loess' (interpolated); standard error band omitted due to insufficient degrees of freedom." if (se and not use_se) else "`geom_smooth()` using method = 'loess' (interpolated)"
+    else:
+        "`geom_smooth()` using method = 'loess'; standard error band omitted due to insufficient degrees of freedom." if (se and not use_se) else "`geom_smooth()` using method = 'loess'"
+    Ok(Some(SmoothFit(points, use_se, note)))
+
+class BoxplotStats:
+    lower_whisker: f64
+    lower: f64
+    middle: f64
+    upper: f64
+    upper_whisker: f64
+    outliers: list[f64]
+    n: i64
+
+def compute_boxplot(ys: &list[f64], coef: f64) -> Result[Option[BoxplotStats], PlotError]:
+    if not finite(coef) or coef < 0.0:
+        return Err(PlotError.InvalidSetting("boxplot coef must be non-negative"))
+
+    mut sorted = allocated(list[f64].with_capacity(len(ys)))?
+    for y in ys:
+        if finite(*y):
+            allocated(sorted.append(*y))?
+
+    n = len(sorted)
+    if n == 0:
+        return Ok(Nothing)
+
+    sorted.sort()
+    lower = quantile_type7(&sorted, 0.25)
+    middle = quantile_type7(&sorted, 0.5)
+    upper = quantile_type7(&sorted, 0.75)
+    iqr = upper - lower
+    lo_fence = lower - coef * iqr
+    hi_fence = upper + coef * iqr
+
+    mut lower_whisker = lower
+    for y in &sorted:
+        if *y >= lo_fence:
+            lower_whisker = std.math.min(*y, lower)
+            break
+
+    mut upper_whisker = upper
+    # n >= 1 proves n - 1 >= 0.
+    mut idx = unchecked:
+        n - 1
+    while idx >= 0:
+        val = sorted[idx]
+        if val <= hi_fence:
+            upper_whisker = std.math.max(val, upper)
+            break
+        # idx >= 0 proves idx - 1 >= -1.
+        idx = unchecked:
+            idx - 1
+
+    mut outliers = allocated(list[f64]())?
+    for y in &sorted:
+        if *y < lower_whisker or *y > upper_whisker:
+            allocated(outliers.append(*y))?
+
+    Ok(Some(BoxplotStats(lower_whisker, lower, middle, upper, upper_whisker, outliers, n)))
+
+class DensityPoint:
+    x: f64
+    density: f64
+    count: f64
+    scaled: f64
+
+class DensityFit:
+    points: list[DensityPoint]
+    bw: f64
+    n_obs: i64
+
+# Exact R stats::bw.nrd0 Silverman rule-of-thumb bandwidth on finite sorted values.
+def bw_nrd0(sorted: &list[f64]) -> f64:
+    n = len(sorted)
+    if n < 2:
+        return 0.0
+    hi = std.stat.stdev(sorted).unwrap_or(0.0)
+    iqr = quantile_type7(sorted, 0.75) - quantile_type7(sorted, 0.25)
+    mut lo = std.math.min(hi, iqr / 1.34)
+    if not finite(lo) or lo <= 0.0:
+        if finite(hi) and hi > 0.0:
+            lo = hi
+        elif std.math.abs_float(sorted[0]) > 0.0:
+            lo = std.math.abs_float(sorted[0])
+        else:
+            lo = 1.0
+    0.9 * lo * f64(n).pow(-0.2)
+
+def compute_density(xs: &list[f64], n_grid: i64, bw_override: Option[f64], adjust: f64, trim: bool, from_x: Option[f64], to_x: Option[f64]) -> Result[Option[DensityFit], PlotError]:
+    if n_grid < 2 or n_grid > 2048:
+        return Err(PlotError.InvalidSetting("density n_grid must be in [2, 2048]"))
+    if not finite(adjust) or adjust <= 0.0:
+        return Err(PlotError.InvalidSetting("density adjust must be finite and positive"))
+    match bw_override:
+        case Some(b):
+            if not finite(b) or b <= 0.0:
+                return Err(PlotError.InvalidSetting("density bw must be finite and positive"))
+        case Nothing:
+            pass
+    match from_x:
+        case Some(fx):
+            if not finite(fx):
+                return Err(PlotError.InvalidSetting("density from_x must be finite"))
+        case Nothing:
+            pass
+    match to_x:
+        case Some(tx):
+            if not finite(tx):
+                return Err(PlotError.InvalidSetting("density to_x must be finite"))
+        case Nothing:
+            pass
+
+    mut sorted = allocated(list[f64].with_capacity(len(xs)))?
+    for x in xs:
+        if finite(*x):
+            allocated(sorted.append(*x))?
+
+    n = len(sorted)
+    if n < 2:
+        return Ok(Nothing)
+
+    sorted.sort()
+    base_bw = match bw_override:
+        case Some(b):
+            b
+        case Nothing:
+            bw_nrd0(&sorted)
+    bw = base_bw * adjust
+    if not finite(bw) or bw <= 0.0:
+        return Ok(Nothing)
+
+    # n >= 2 proves n - 1 >= 1.
+    last_x = unchecked:
+        n - 1
+    min_x = sorted[0]
+    max_x = sorted[last_x]
+    lo = match from_x:
+        case Some(fx):
+            fx
+        case Nothing:
+            min_x if trim else min_x - 3.0 * bw
+    hi = match to_x:
+        case Some(tx):
+            tx
+        case Nothing:
+            max_x if trim else max_x + 3.0 * bw
+    if not finite(lo) or not finite(hi):
+        return Ok(Nothing)
+    if lo > hi:
+        return Err(PlotError.InvalidSetting("density from_x must not exceed to_x"))
+
+    nf = f64(n)
+    sqrt_2pi = (2.0 * 3.14159265358979323846).sqrt()
+    norm = 1.0 / (nf * bw * sqrt_2pi)
+    if not finite(norm):
+        return Ok(Nothing)
+
+    cutoff = 6.0 * bw
+    inv_bw = 1.0 / bw
+    # n_grid >= 2 proves n_grid - 1 >= 1.
+    last_grid = unchecked:
+        n_grid - 1
+    span = hi - lo
+
+    mut xs_grid = allocated(list[f64].with_capacity(n_grid))?
+    mut densities = allocated(list[f64].with_capacity(n_grid))?
+    mut max_d = 0.0
+    mut win_lo = 0
+    mut win_hi = 0
+
+    for j in range(n_grid):
+        g = if j == 0:
+            lo
+        elif j == last_grid:
+            hi
+        else:
+            lo + span * (f64(j) / f64(last_grid))
+        lo_cut = g - cutoff
+        hi_cut = g + cutoff
+        while win_lo < n and sorted[win_lo] < lo_cut:
+            # win_lo < n <= i64.MAX proves win_lo + 1 fits.
+            win_lo = unchecked:
+                win_lo + 1
+        while win_hi < n and sorted[win_hi] <= hi_cut:
+            # win_hi < n <= i64.MAX proves win_hi + 1 fits.
+            win_hi = unchecked:
+                win_hi + 1
+        mut acc = 0.0
+        for k in range(win_lo, win_hi):
+            u = (g - sorted[k]) * inv_bw
+            acc += (-0.5 * u * u).exp()
+        d = acc * norm
+        if not finite(d):
+            return Ok(Nothing)
+        if d > max_d:
+            max_d = d
+        allocated(xs_grid.append(g))?
+        allocated(densities.append(d))?
+
+    mut points = allocated(list[DensityPoint].with_capacity(n_grid))?
+    for j in range(n_grid):
+        d = densities[j]
+        scaled = d / max_d if max_d > 0.0 else 0.0
+        count = d * nf
+        allocated(points.append(DensityPoint(xs_grid[j], d, count, scaled)))?
+
+    Ok(Some(DensityFit(points, bw, n)))
+
+def stat_density_value(pt: &DensityPoint, var_name: str) -> f64:
+    match var_name:
+        case "" | "density":
+            pt.density
+        case "count":
+            pt.count
+        case "scaled" | "ndensity":
+            pt.scaled
+        case _:
+            pt.density
+
+@copy
+pub enum SummaryFun:
+    Mean
+    Median
+    MeanSe
+    MeanSdl
+    MedianHilow
+    MinMax
+
+def compute_summary(ys: &list[f64], fun: SummaryFun, mult: f64) -> Result[Option[(f64, f64, f64)], PlotError]:
+    if not finite(mult) or mult < 0.0:
+        return Err(PlotError.InvalidSetting("summary mult must be finite and non-negative"))
+
+    mut clean = allocated(list[f64].with_capacity(len(ys)))?
+    for y in ys:
+        if finite(*y):
+            allocated(clean.append(*y))?
+
+    n = len(clean)
+    if n == 0:
+        return Ok(Nothing)
+
+    match fun:
+        case SummaryFun.Mean:
+            m = match std.stat.mean(&clean):
+                case Ok(v):
+                    v
+                case Err(_):
+                    return Ok(Nothing)
+            Ok(Some((m, m, m)))
+        case SummaryFun.Median:
+            clean.sort()
+            med = quantile_type7(&clean, 0.5)
+            Ok(Some((med, med, med)))
+        case SummaryFun.MeanSe:
+            m = match std.stat.mean(&clean):
+                case Ok(v):
+                    v
+                case Err(_):
+                    return Ok(Nothing)
+            se = if n == 1:
+                0.0
+            else:
+                sd = match std.stat.stdev(&clean):
+                    case Ok(v):
+                        v
+                    case Err(_):
+                        return Ok(Nothing)
+                sd / f64(n).sqrt()
+            ymin = m - mult * se
+            ymax = m + mult * se
+            if not finite(ymin) or not finite(ymax):
+                return Ok(Nothing)
+            Ok(Some((m, ymin, ymax)))
+        case SummaryFun.MeanSdl:
+            m = match std.stat.mean(&clean):
+                case Ok(v):
+                    v
+                case Err(_):
+                    return Ok(Nothing)
+            sd = if n == 1:
+                0.0
+            else:
+                match std.stat.stdev(&clean):
+                    case Ok(v):
+                        v
+                    case Err(_):
+                        return Ok(Nothing)
+            ymin = m - mult * sd
+            ymax = m + mult * sd
+            if not finite(ymin) or not finite(ymax):
+                return Ok(Nothing)
+            Ok(Some((m, ymin, ymax)))
+        case SummaryFun.MedianHilow:
+            clean.sort()
+            med = quantile_type7(&clean, 0.5)
+            lo = quantile_type7(&clean, 0.025)
+            hi = quantile_type7(&clean, 0.975)
+            Ok(Some((med, lo, hi)))
+        case SummaryFun.MinMax:
+            m = match std.stat.mean(&clean):
+                case Ok(v):
+                    v
+                case Err(_):
+                    return Ok(Nothing)
+            mut lo = clean[0]
+            mut hi = clean[0]
+            for v in &clean:
+                if *v < lo:
+                    lo = *v
+                if *v > hi:
+                    hi = *v
+            Ok(Some((m, lo, hi)))

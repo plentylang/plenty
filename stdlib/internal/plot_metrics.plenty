@@ -670,3 +670,538 @@ def format_label(value: f64, step: f64, fmt: LabelFormat) -> Result[str, PlotErr
             format_scientific(value, step)
         case LabelFormat.Number(accuracy):
             format_number(value, accuracy)
+
+# Proleptic Gregorian calendar algorithms by Howard Hinnant
+# (https://howardhinnant.github.io/date_algorithms.html, public domain).
+# Plenty's floor division (`//`) and divisor-signed modulo (`%`) handle
+# negative (pre-1970 and BCE) dates directly without branch adjustments.
+def is_leap_year(year: i64) -> bool:
+    (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+
+def days_in_month(year: i64, month: i64) -> i64:
+    match month:
+        case 1 | 3 | 5 | 7 | 8 | 10 | 12:
+            31
+        case 4 | 6 | 9 | 11:
+            30
+        case 2:
+            29 if is_leap_year(year) else 28
+        case _:
+            0
+
+def days_from_civil(year: i64, month: i64, day: i64) -> i64:
+    # Callers pass civil years within +/-1e10, month in 1..12, day in 1..31;
+    # all intermediates stay well inside i64.
+    unchecked:
+        y = year - 1 if month <= 2 else year
+        era = y // 400
+        yoe = y - era * 400
+        mp = month - 3 if month > 2 else month + 9
+        doy = (153 * mp + 2) // 5 + day - 1
+        doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+        era * 146097 + doe - 719468
+
+def civil_from_days(z: i64) -> (i64, i64, i64):
+    # Callers pass day offsets within +/-1e12, so z + 719468 and era * 146097 stay in i64.
+    unchecked:
+        zz = z + 719468
+        era = zz // 146097
+        doe = zz - era * 146097
+        yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+        y = yoe + era * 400
+        doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+        mp = (5 * doy + 2) // 153
+        d = doy - (153 * mp + 2) // 5 + 1
+        m = mp + 3 if mp < 10 else mp - 9
+        yr = y + 1 if m <= 2 else y
+        (yr, m, d)
+
+# 0 = Mon .. 6 = Sun; 1970-01-01 (days = 0) was Thursday (3).
+def day_of_week(days: i64) -> i64:
+    ((days % 7) + 3) % 7
+
+pub def ymd(year: i64, month: i64, day: i64) -> Result[i64, PlotError]:
+    if year < -9999 or year > 9999:
+        return Err(PlotError.InvalidSetting("year must be in [-9999, 9999]"))
+    if month < 1 or month > 12:
+        return Err(PlotError.InvalidSetting("month must be in [1, 12]"))
+    max_day = days_in_month(year, month)
+    if day < 1 or day > max_day:
+        return Err(PlotError.InvalidSetting("day out of range for month and year"))
+    Ok(days_from_civil(year, month, day))
+
+def parse_ascii_digits(bs: &[u8], start: i64, count: i64) -> Option[i64]:
+    mut acc = 0
+    for i in range(count):
+        # Callers ensure start >= 0, count in 1..6, and start + count <= len(bs),
+        # so acc stays <= 999999.
+        b = unchecked:
+            bs[start + i]
+        if b < 48u8 or b > 57u8:
+            return Nothing
+        unchecked:
+            acc = acc * 10 + i64(b - 48u8)
+    Some(acc)
+
+pub def parse_date(text: str) -> Result[i64, PlotError]:
+    bs = text.as_bytes()
+    if len(bs) != 10 or bs[4] != 45u8 or bs[7] != 45u8:
+        return Err(PlotError.InvalidSetting("expected date in YYYY-MM-DD format"))
+    y = match parse_ascii_digits(bs, 0, 4):
+        case Some(v):
+            v
+        case Nothing:
+            return Err(PlotError.InvalidSetting("expected date in YYYY-MM-DD format"))
+    m = match parse_ascii_digits(bs, 5, 2):
+        case Some(v):
+            v
+        case Nothing:
+            return Err(PlotError.InvalidSetting("expected date in YYYY-MM-DD format"))
+    d = match parse_ascii_digits(bs, 8, 2):
+        case Some(v):
+            v
+        case Nothing:
+            return Err(PlotError.InvalidSetting("expected date in YYYY-MM-DD format"))
+    ymd(y, m, d)
+
+def month_short_name(month: i64) -> str:
+    match month:
+        case 1:
+            "Jan"
+        case 2:
+            "Feb"
+        case 3:
+            "Mar"
+        case 4:
+            "Apr"
+        case 5:
+            "May"
+        case 6:
+            "Jun"
+        case 7:
+            "Jul"
+        case 8:
+            "Aug"
+        case 9:
+            "Sep"
+        case 10:
+            "Oct"
+        case 11:
+            "Nov"
+        case _:
+            "Dec"
+
+def month_long_name(month: i64) -> str:
+    match month:
+        case 1:
+            "January"
+        case 2:
+            "February"
+        case 3:
+            "March"
+        case 4:
+            "April"
+        case 5:
+            "May"
+        case 6:
+            "June"
+        case 7:
+            "July"
+        case 8:
+            "August"
+        case 9:
+            "September"
+        case 10:
+            "October"
+        case 11:
+            "November"
+        case _:
+            "December"
+
+def weekday_short_name(dow: i64) -> str:
+    match dow:
+        case 0:
+            "Mon"
+        case 1:
+            "Tue"
+        case 2:
+            "Wed"
+        case 3:
+            "Thu"
+        case 4:
+            "Fri"
+        case 5:
+            "Sat"
+        case _:
+            "Sun"
+
+def format_calendar_parts(year: i64, month: i64, day: i64, dow: i64, hour: i64, minute: i64, second: i64, pattern: str) -> Result[str, PlotError]:
+    mut pieces = allocated(list[str]())?
+    mut in_pct = False
+    for ch in &pattern:
+        if in_pct:
+            in_pct = False
+            part = match *ch:
+                case "Y":
+                    if year < 0:
+                        # Callers bound |year| <= 3e9, so negation cannot overflow.
+                        abs_y = unchecked:
+                            0 - year
+                        allocated(f"-{abs_y:04d}")?
+                    else:
+                        allocated(f"{year:04d}")?
+                case "y":
+                    abs_y = if year < 0:
+                        # Callers bound |year| <= 3e9, so negation cannot overflow.
+                        unchecked:
+                            0 - year
+                    else:
+                        year
+                    y2 = abs_y % 100
+                    allocated(f"{y2:02d}")?
+                case "m":
+                    allocated(f"{month:02d}")?
+                case "d":
+                    allocated(f"{day:02d}")?
+                case "b":
+                    month_short_name(month)
+                case "B":
+                    month_long_name(month)
+                case "a":
+                    weekday_short_name(dow)
+                case "H":
+                    allocated(f"{hour:02d}")?
+                case "M":
+                    allocated(f"{minute:02d}")?
+                case "S":
+                    allocated(f"{second:02d}")?
+                case "%":
+                    "%"
+                case _:
+                    allocated(f"%{*ch}")?
+            allocated(pieces.append(part))?
+        elif *ch == "%":
+            in_pct = True
+        else:
+            allocated(pieces.append(*ch))?
+    if in_pct:
+        allocated(pieces.append("%"))?
+    allocated("".join(&pieces))
+
+def format_date(days: f64, pattern: str) -> Result[str, PlotError]:
+    if not finite(days) or std.math.abs_float(days) > 1.0e12:
+        return Err(PlotError.InvalidSetting("date value out of range"))
+    d_int = i64(days.floor())
+    year, month, day = civil_from_days(d_int)
+    dow = day_of_week(d_int)
+    format_calendar_parts(year, month, day, dow, 0, 0, 0, pattern)
+
+def format_datetime(secs: f64, pattern: str) -> Result[str, PlotError]:
+    if not finite(secs) or std.math.abs_float(secs) > 1.0e15:
+        return Err(PlotError.InvalidSetting("datetime value out of range"))
+    days_f = (secs / 86400.0).floor()
+    days_int = i64(days_f)
+    rem_f = secs - days_f * 86400.0
+    rem_raw = i64(rem_f.floor())
+    # Clamp rare floating-point edge rounding at midnight cleanly into 0..86399.
+    mut adj_days = days_int
+    mut rem_secs = rem_raw
+    if rem_secs < 0:
+        unchecked:
+            adj_days -= 1
+            rem_secs += 86400
+    elif rem_secs >= 86400:
+        unchecked:
+            adj_days += 1
+            rem_secs -= 86400
+    hour = rem_secs // 3600
+    minute = (rem_secs % 3600) // 60
+    second = rem_secs % 60
+    year, month, day = civil_from_days(adj_days)
+    dow = day_of_week(adj_days)
+    format_calendar_parts(year, month, day, dow, hour, minute, second, pattern)
+
+def parse_date_interval(spec: str) -> Result[(i64, str), PlotError]:
+    parts = allocated(spec.split())?
+    mut count = 1
+    mut raw_unit = ""
+    if len(parts) == 1:
+        raw_unit = parts[0]
+    elif len(parts) == 2:
+        parsed = match i64.parse(&parts[0]):
+            case Ok(v):
+                v
+            case Err(_):
+                return Err(PlotError.InvalidSetting("invalid date_breaks interval count"))
+        if parsed < 1 or parsed > 1000000:
+            return Err(PlotError.InvalidSetting("date_breaks interval count must be in [1, 1000000]"))
+        count = parsed
+        raw_unit = parts[1]
+    else:
+        return Err(PlotError.InvalidSetting("invalid date_breaks interval; use e.g. '1 month', '2 weeks', '6 hours'"))
+    lowered = allocated(raw_unit.lower())?
+    unit = match lowered:
+        case "sec" | "secs" | "second" | "seconds":
+            "sec"
+        case "min" | "mins" | "minute" | "minutes":
+            "min"
+        case "hour" | "hours" | "hr" | "hrs":
+            "hour"
+        case "day" | "days":
+            "day"
+        case "week" | "weeks" | "wk" | "wks":
+            "week"
+        case "month" | "months":
+            "month"
+        case "year" | "years" | "yr" | "yrs":
+            "year"
+        case _:
+            return Err(PlotError.InvalidSetting("unknown date_breaks unit; use sec, min, hour, day, week, month, or year"))
+    Ok((count, unit))
+
+def calendar_year_breaks(lo_days: f64, hi_days: f64, step: i64) -> Result[list[f64], PlotError]:
+    mut out = allocated(list[f64]())?
+    if step < 1:
+        return Ok(out)
+    y0, _, _ = civil_from_days(i64(lo_days.floor()))
+    y1, _, _ = civil_from_days(i64(hi_days.ceil()))
+    # step >= 1, |y0|, |y1| <= 3e6, loop capped at 500 breaks.
+    mut cur_y = unchecked:
+        (y0 // step) * step
+    stop_y = unchecked:
+        y1 + step
+    while cur_y <= stop_y and len(out) < 500:
+        d = f64(days_from_civil(cur_y, 1, 1))
+        if d > hi_days + 1.0e-9:
+            break
+        if d >= lo_days - 1.0e-9:
+            allocated(out.append(d))?
+        unchecked:
+            cur_y += step
+    Ok(out)
+
+def calendar_month_breaks(lo_days: f64, hi_days: f64, step: i64) -> Result[list[f64], PlotError]:
+    mut out = allocated(list[f64]())?
+    if step < 1:
+        return Ok(out)
+    y0, m0, _ = civil_from_days(i64(lo_days.floor()))
+    y1, m1, _ = civil_from_days(i64(hi_days.ceil()))
+    # step >= 1, |y0|, |y1| <= 3e6, loop capped at 500 breaks.
+    tm0 = unchecked:
+        y0 * 12 + (m0 - 1)
+    tm1 = unchecked:
+        y1 * 12 + (m1 - 1)
+    mut cur = unchecked:
+        (tm0 // step) * step
+    stop_m = unchecked:
+        tm1 + step
+    while cur <= stop_m and len(out) < 500:
+        y = cur // 12
+        m = unchecked:
+            (cur % 12) + 1
+        d = f64(days_from_civil(y, m, 1))
+        if d > hi_days + 1.0e-9:
+            break
+        if d >= lo_days - 1.0e-9:
+            allocated(out.append(d))?
+        unchecked:
+            cur += step
+    Ok(out)
+
+def calendar_week_breaks(lo_days: f64, hi_days: f64, step: i64) -> Result[list[f64], PlotError]:
+    mut out = allocated(list[f64]())?
+    if step < 1:
+        return Ok(out)
+    d0 = i64(lo_days.ceil())
+    d1 = i64(hi_days.floor())
+    dow = day_of_week(d0)
+    # |d0|, |d1| <= 1e9, 1 <= step <= 1e6, loop capped at 500 breaks.
+    mut cur = unchecked:
+        d0 if dow == 0 else d0 + (7 - dow)
+    day_step = unchecked:
+        step * 7
+    while cur <= d1 and len(out) < 500:
+        allocated(out.append(f64(cur)))?
+        unchecked:
+            cur += day_step
+    Ok(out)
+
+def calendar_day_breaks(lo_days: f64, hi_days: f64, step: i64) -> Result[list[f64], PlotError]:
+    mut out = allocated(list[f64]())?
+    if step < 1:
+        return Ok(out)
+    d0 = i64(lo_days.ceil())
+    d1 = i64(hi_days.floor())
+    rem = d0 % step
+    # |d0|, |d1| <= 1e9, 1 <= step <= 1e6, loop capped at 500 breaks.
+    mut cur = unchecked:
+        d0 if rem == 0 else d0 + (step - rem)
+    while cur <= d1 and len(out) < 500:
+        allocated(out.append(f64(cur)))?
+        unchecked:
+            cur += step
+    Ok(out)
+
+def nice_year_step(raw_years: f64) -> i64:
+    if raw_years <= 1.41:
+        return 1
+    if raw_years <= 3.16:
+        return 2
+    if raw_years <= 7.07:
+        return 5
+    if raw_years <= 14.1:
+        return 10
+    if raw_years <= 31.6:
+        return 20
+    if raw_years <= 70.7:
+        return 50
+    if raw_years <= 141.0:
+        return 100
+    if raw_years <= 316.0:
+        return 200
+    if raw_years <= 707.0:
+        return 500
+    1000
+
+def date_breaks_auto(lo_days: f64, hi_days: f64, target_m: i64, custom_spec: str) -> Result[(list[f64], str), PlotError]:
+    if not finite(lo_days) or not finite(hi_days) or std.math.abs_float(lo_days) > 1.0e9 or std.math.abs_float(hi_days) > 1.0e9:
+        return Err(PlotError.InvalidSetting("date axis limits must be finite and within calendar range"))
+    if lo_days > hi_days:
+        return Ok((allocated(list[f64]())?, "%Y-%m-%d"))
+    span = hi_days - lo_days
+    if custom_spec != "":
+        count, unit = parse_date_interval(custom_spec)?
+        if unit == "year":
+            return Ok((calendar_year_breaks(lo_days, hi_days, count)?, "%Y"))
+        if unit == "month":
+            return Ok((calendar_month_breaks(lo_days, hi_days, count)?, "%b %Y"))
+        if unit == "week":
+            return Ok((calendar_week_breaks(lo_days, hi_days, count)?, "%b %d"))
+        if unit == "day":
+            return Ok((calendar_day_breaks(lo_days, hi_days, count)?, "%b %d"))
+        return Err(PlotError.InvalidSetting("date_breaks unit must be day, week, month, or year for date scales"))
+    if span <= 0.0:
+        mut single = allocated(list[f64]())?
+        allocated(single.append(lo_days.floor()))?
+        return Ok((single, "%Y-%m-%d"))
+    m = std.math.max(2, std.math.min(20, target_m))
+    mut out = allocated(list[f64]())?
+    mut fmt = "%b %d"
+    if span >= 1825.0:
+        step = nice_year_step((span / 365.25) / f64(m))
+        out = calendar_year_breaks(lo_days, hi_days, step)?
+        fmt = "%Y"
+    elif span >= 365.0:
+        months_per = (span / 30.4375) / f64(m)
+        if months_per > 8.0:
+            out = calendar_year_breaks(lo_days, hi_days, 1)?
+            fmt = "%Y"
+        elif months_per > 4.0:
+            out = calendar_month_breaks(lo_days, hi_days, 6)?
+            fmt = "%b %Y"
+        else:
+            out = calendar_month_breaks(lo_days, hi_days, 3)?
+            fmt = "%b %Y"
+    elif span >= 60.0:
+        months_per = (span / 30.4375) / f64(m)
+        step = 2 if months_per > 1.5 else 1
+        out = calendar_month_breaks(lo_days, hi_days, step)?
+        fmt = "%b %Y"
+    elif span >= 14.0:
+        weeks_per = (span / 7.0) / f64(m)
+        step = 2 if weeks_per > 1.5 else 1
+        out = calendar_week_breaks(lo_days, hi_days, step)?
+        fmt = "%b %d"
+    else:
+        days_per = span / f64(m)
+        step = 5 if days_per > 2.5 else (2 if days_per > 1.2 else 1)
+        out = calendar_day_breaks(lo_days, hi_days, step)?
+        fmt = "%b %d"
+    if len(out) == 0:
+        allocated(out.append(lo_days.floor()))?
+    Ok((out, fmt))
+
+def uniform_sec_breaks(lo_secs: f64, hi_secs: f64, step_secs: i64) -> Result[list[f64], PlotError]:
+    mut out = allocated(list[f64]())?
+    if step_secs < 1:
+        return Ok(out)
+    s0 = i64(lo_secs.ceil())
+    s1 = i64(hi_secs.floor())
+    rem = s0 % step_secs
+    # |s0|, |s1| <= 1e14, step_secs <= 3.6e9, loop capped at 500 breaks.
+    mut cur = unchecked:
+        s0 if rem == 0 else s0 + (step_secs - rem)
+    while cur <= s1 and len(out) < 500:
+        allocated(out.append(f64(cur)))?
+        unchecked:
+            cur += step_secs
+    Ok(out)
+
+def datetime_breaks_auto(lo_secs: f64, hi_secs: f64, target_m: i64, custom_spec: str) -> Result[(list[f64], str), PlotError]:
+    if not finite(lo_secs) or not finite(hi_secs) or std.math.abs_float(lo_secs) > 1.0e14 or std.math.abs_float(hi_secs) > 1.0e14:
+        return Err(PlotError.InvalidSetting("datetime axis limits must be finite and within calendar range"))
+    if lo_secs > hi_secs:
+        return Ok((allocated(list[f64]())?, "%Y-%m-%d %H:%M"))
+    span = hi_secs - lo_secs
+    if custom_spec != "":
+        count, unit = parse_date_interval(custom_spec)?
+        if unit == "year" or unit == "month" or unit == "week" or unit == "day":
+            day_breaks, fmt = date_breaks_auto(lo_secs / 86400.0, hi_secs / 86400.0, target_m, custom_spec)?
+            mut scaled = allocated(list[f64]())?
+            for d in &day_breaks:
+                allocated(scaled.append(*d * 86400.0))?
+            return Ok((scaled, fmt))
+        # count is in 1..1000000, so count * 3600 <= 3.6e9 fits easily in i64.
+        step_secs = if unit == "hour":
+            unchecked:
+                count * 3600
+        elif unit == "min":
+            unchecked:
+                count * 60
+        else:
+            count
+        fmt = "%H:%M:%S" if unit == "sec" else "%H:%M"
+        return Ok((uniform_sec_breaks(lo_secs, hi_secs, step_secs)?, fmt))
+    if span <= 0.0:
+        mut single = allocated(list[f64]())?
+        allocated(single.append(lo_secs))?
+        return Ok((single, "%Y-%m-%d %H:%M"))
+    if span >= 172800.0:
+        day_breaks, fmt = date_breaks_auto(lo_secs / 86400.0, hi_secs / 86400.0, target_m, "")?
+        mut scaled = allocated(list[f64]())?
+        for d in &day_breaks:
+            allocated(scaled.append(*d * 86400.0))?
+        return Ok((scaled, fmt))
+    m = std.math.max(2, std.math.min(20, target_m))
+    raw = span / f64(m)
+    chosen = if raw <= 1.0:
+        (1, "%H:%M:%S")
+    elif raw <= 5.0:
+        (5, "%H:%M:%S")
+    elif raw <= 15.0:
+        (15, "%H:%M:%S")
+    elif raw <= 30.0:
+        (30, "%H:%M:%S")
+    elif raw <= 60.0:
+        (60, "%H:%M")
+    elif raw <= 300.0:
+        (300, "%H:%M")
+    elif raw <= 900.0:
+        (900, "%H:%M")
+    elif raw <= 1800.0:
+        (1800, "%H:%M")
+    elif raw <= 3600.0:
+        (3600, "%H:%M")
+    elif raw <= 7200.0:
+        (7200, "%H:%M")
+    elif raw <= 10800.0:
+        (10800, "%H:%M")
+    elif raw <= 21600.0:
+        (21600, "%H:%M")
+    else:
+        (43200, "%H:%M")
+    step_secs, fmt = chosen
+    mut out = uniform_sec_breaks(lo_secs, hi_secs, step_secs)?
+    if len(out) == 0:
+        allocated(out.append(lo_secs))?
+    Ok((out, fmt))

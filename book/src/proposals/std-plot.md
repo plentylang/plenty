@@ -1,23 +1,32 @@
 # `std.plot`: a ggplot2-style plotting module
 
-**Status: Partly implemented (Milestone 1 complete). Design accepted.** The
-[`std.plot` reference](../design/stdlib/plot.md) documents Milestone 1, which is
-implemented: tables and record accessors, layer-specific data and inherited
-mappings, `factor`/`after_stat`, all 15 milestone-1 geoms (including
-`geom_smooth(method=Smooth.Lm)` with Student-t 95% confidence bands, reference
-lines, segments, text, and supplied intervals/ribbons), histogram
-`binwidth`/`boundary`/`center`, position/colour/size/alpha/shape/linetype scales
-with Wilkinson extended breaks and `LabelFormat`, 657 R/X11 colours plus HCL,
-gradient/gradient2, Viridis, ColorBrewer, grey, and manual palettes with
-colourbars, `coord_cartesian`/`coord_flip`/`coord_fixed`, multi-variable
-`facet_wrap`/`facet_grid` with `space=`, all 8 complete themes plus `theme(...)`,
-bundled Liberation Sans 2.1.5 metrics, streaming SVG, and all six gallery
-examples. Milestone 2+ work (PNG rasteriser and embedded glyph outlines, loess,
-seeded jitter, broader geoms, date scales, reflected `records()`, a separate
-`std.dataframe` bridge, and polar/radial coordinates) remains tracked under B80
-in the [backlog](../backlog.md). The [decisions](#decisions) remain the target
-design. Code fences here show proposed API and are not compiled; use the
-reference and tutorial for current API.
+**Status: Partly implemented (Milestones 1 & 2 complete). Design accepted.** The
+[`std.plot` reference](../design/stdlib/plot.md) documents Milestones 1 and 2,
+which are implemented: tables and typed record accessors (including `date` and
+`datetime`), layer-specific data and inherited mappings, `factor` with explicit
+levels, `after_stat`, all 27 milestone-1 and milestone-2 geoms plus
+`stat_summary` (including default loess and OLS `geom_smooth` with Student-t
+confidence bands, `area`, `boxplot`, `violin`, `density`, `freqpoly`,
+`pointrange`, `tile`, `raster`, `rect`, `label`, `step`, and seeded `jitter`),
+`position_dodge2` and `position_jitter`, histogram/freqpoly
+`binwidth`/`boundary`/`center`, continuous/discrete/date/datetime position
+scales with transforms, Wilkinson extended and automatic calendar breaks,
+`LabelFormat`, `strftime` date labels, 657 R/X11 colours plus HCL,
+`gradient`/`gradient2`/`gradientn`, Viridis, ColorBrewer (`_brewer` and
+`_distiller`), grey, manual, and `_identity` scales, `guides()` with
+`guide_none`/`guide_legend`/`guide_colourbar`,
+`coord_cartesian`/`coord_flip`/`coord_fixed`, multi-variable
+`facet_wrap`/`facet_grid` with `space=`, `Labeller`, and `margins=`, all 8
+complete themes plus `theme(...)`, bundled Liberation Sans 2.1.5 metrics and
+subset glyph outlines, custom `.ttf` loading (`font_file`/`use_font`),
+streaming SVG (`Text.Font` and `Text.Paths`), pure-Plenty anti-aliased PNG
+rasterisation, and all six gallery examples. Remaining Milestone 3+ work
+(reflected `records()` after B77, a separate `std.dataframe` bridge,
+Milestone 3 geoms `contour`/`density_2d`/`bin_2d`/`hex`/`polygon`/`quantile`,
+binned/`sec_axis` scales, and `coord_polar`/`coord_radial`/`coord_trans`)
+remains tracked under B80 in the [backlog](../backlog.md). The
+[decisions](#decisions) remain the target design. Code fences here show proposed
+API and are not compiled; use the reference and tutorial for current API.
 
 ## Problem
 
