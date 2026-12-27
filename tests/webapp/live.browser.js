@@ -744,6 +744,15 @@ describe("live page client", {skip: skipReason()}, () => {
 
   const saveForm = (v, n, extra="") => node([`<form ${extra} data-live-submit=save><input name=x data-live-debounce=0 value="`, "\"><input name=y><button>s</button></form><p>", "</p>"], v, n)
   const shows = t => `${$("p")}.textContent==='${t}'`
+  const settled = () => page.until(`${ROOT}.className === 'live-connected'`)
+  const tab = async () => { for(const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", {type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9}) }
+  async function other(type = ""){
+    await open(node(["<form data-live-change=validate data-live-submit=save><input name=x data-live-debounce=0 value=\"", "\"><button>s</button></form><p>", "</p>"], "old", "0"))
+    await page.run(`${X}.focus(); ${X}.select()`); await page.type("mine"); await event(0); await settled()
+    await diff({p: {0: "other", 1: "1"}}, shows("1"))
+    assert.equal(await page.run(`${X}.value`), "mine")
+  }
+
   test("a save rendered by a later difference gives way after a reconnect", async () => {
     expected = ["WebSocket"]
     await open(saveForm("old", "0"))
@@ -870,8 +879,7 @@ describe("live page client", {skip: skipReason()}, () => {
     await page.run(`${$("input")}.focus()`)
     await page.type("v")
     await event(1)
-    const joins = server.joins.length
-    await until("the next join", () => server.joins.length > joins)
+    await until("the third join", () => server.joins.length >= 3)
     server.drop()
     await event(2)
     await sleep(1500)
@@ -898,6 +906,134 @@ describe("live page client", {skip: skipReason()}, () => {
     assert(Date.now() - start < 1700)
   })
 
+  test("the submit button by keyboard sends what the user saw", async () => {
+    await other()
+    await tab()
+    assert.equal(await page.run("document.activeElement.localName"), "button")
+    const shown = await page.run(`${X}.value`)
+    await page.key("Enter", "Enter", "\r"); await event(1)
+    assert.deepEqual([shown, server.events[1].type, server.events[1].value.x], ["mine", "submit", "mine"])
+  })
+  for(const attr of ["", "type=button"]) test(`a clear button in a form empties its field; ${attr}`, async () => {
+    await open(node([`<form data-live-change=c><input name=x data-live-debounce=0 value="`, `"><button ${attr} data-live-click=clear>Clear</button></form><p>`, "</p>"], "", "0"))
+    server.onEvent = ({event, value}) => ["ok", {diff: {p: event === "clear" ? {0: "", 1: "cleared"} : {0: value.x, 1: "typed"}}}]
+    await page.run(`${X}.focus()`); await page.type("abc"); await page.until(shows("typed")); await settled()
+    await page.click("button"); await page.until(shows("cleared")); await settled(); await sleep(500)
+    assert.equal(await page.run(`${X}.value`), "")
+  })
+  test("a button in a form changes its checkboxes", async () => {
+    const f = (all, n) => html("<form data-live-change=c>" + ["a", "b"].map(v => `<input type=checkbox name=i value=${v} ${all.includes(v) ? "checked" : ""}>`).join("") + `<button data-live-click=none>None</button></form><p>${n}</p>`)
+    await open(node(["", ""], f([], 0)))
+    server.onEvent = ({event}) => ["ok", {diff: {p: {0: event === "none" ? f([], "none") : f(["a"], "one")}}}]
+    await page.click("[value=a]"); await page.until(shows("one")); await settled()
+    await page.click("button"); await page.until(shows("none")); await settled(); await sleep(500)
+    assert.equal(await page.run(`${$("[value=a]")}.checked`), false)
+  })
+  test("a form is cleared if the answer changes one of its fields", async () => {
+    await open(node(["<form data-live-change=v data-live-submit=save data-live-reset><input name=x data-live-debounce=0 value=\"", "\"><input name=y data-live-debounce=0><button>s</button></form><p>", "</p>"], "", "0"))
+    server.onEvent = ({type, value}) => ["ok", {diff: {p: type === "submit" ? {0: "", 1: "saved"} : {0: value.x}}}]
+    await page.run(`${X}.focus()`); await page.type("abc"); await event(0); await settled()
+    await page.run(`${$("[name=y]")}.focus()`); await page.type("note"); await event(1); await settled()
+    await page.click("button"); await page.until(shows("saved")); await settled(); await sleep(100)
+    assert.deepEqual(await page.run(`[${X}.value, ${$("[name=y]")}.value]`), ["", ""])
+  })
+  for(const submit of [false, true]) test(`a form survives a reconnect ${submit ? "after its submit was rejected" : "before its submit"}`, async () => {
+    expected = ["WebSocket"]
+    const f = (x, y, n) => node(["<form data-live-change=v data-live-submit=save data-live-reset=\"", "\"><input name=x data-live-debounce=0 value=\"", "\"><input name=y data-live-debounce=0 value=\"", "\"><button>s</button></form><p>", "</p>"], "false", x, y, n)
+    await open(f("", "", "0"))
+    server.onEvent = ({type, value}) => ["ok", {diff: {p: {1: value.x, 2: value.y, 3: type === "submit" ? "too short" : "typed"}}}]
+    await page.run(`${X}.focus()`); await page.type("long text"); await event(0); await settled()
+    await page.run(`${$("[name=y]")}.focus()`); await page.type("z"); await event(1); await settled()
+    if(submit){ await page.click("button"); await page.until(shows("too short")); await settled() }
+    await rejoin(f("", "", "new")); await settled(); await sleep(400)
+    assert.deepEqual(await page.run(`[${X}.value, ${$("[name=y]")}.value]`), ["long text", "z"])
+  })
+  for(const change of ["", "data-live-change=v"]) test(`saved input is not sent again after a reconnect; ${change}`, async () => {
+    expected = ["WebSocket"]
+    const f = (v, n) => saveForm(v, n, change)
+    await open(f("old", "0"))
+    server.onEvent = ({value}) => ["ok", {diff: {p: {0: value.x}}}]
+    await page.run(`${X}.focus(); ${X}.select()`); await page.type("mine"); await sleep(150); await settled()
+    await page.key("Enter", "Enter", "\r"); await until("submit", () => server.events.some(e => e.type === "submit")); await settled()
+    const n = server.events.length
+    await rejoin(f("newer", "2")); await page.until(shows("2")); await sleep(300)
+    await page.run(`${X}.blur()`); await sleep(100)
+    assert.deepEqual([await page.run(`${X}.value`), server.events.slice(n)], ["newer", []])
+  })
+  test("a clear button by keyboard empties a field", async () => {
+    await open(node(["<form data-live-change=c><input name=x data-live-debounce=0 value=\"", "\"><button data-live-click=clear>c</button></form><p>", "</p>"], "", "0"))
+    server.onEvent = ({event, value}) => ["ok", {diff: {p: event === "clear" ? {0: "", 1: "cleared"} : {0: value.x, 1: "typed"}}}]
+    await page.run(`${X}.focus()`); await page.type("abc"); await page.until(shows("typed")); await settled()
+    await tab(); await page.key("Enter", "Enter", "\r"); await page.until(shows("cleared")); await settled(); await sleep(300)
+    const now = await page.run(`${X}.value`); await tab(); await sleep(100)
+    assert.deepEqual([now, await page.run(`${X}.value`)], ["", ""])
+  })
+  test("a save after a clear button sends the cleared field", async () => {
+    await open(node(["<form data-live-change=c data-live-submit=save><input name=x data-live-debounce=0 value=\"", "\"><button data-live-click=clear id=c>c</button><button id=s>s</button></form><p>", "</p>"], "", "0"))
+    server.onEvent = ({event, value}) => ["ok", {diff: {p: event === "clear" ? {0: "", 1: "cleared"} : {0: value.x, 1: event}}}]
+    await page.run(`${X}.focus()`); await page.type("abc"); await page.until(shows("c")); await settled()
+    await page.click("#c"); await page.until(shows("cleared")); await settled(); await sleep(300)
+    await page.click("#s"); await page.until(shows("save"))
+    assert.equal(server.events.at(-1).value.x, "")
+  })
+  test("text of a custom element after a submit outlives the answer", async () => {
+    server.script = `customElements.define("x-in", class extends HTMLElement { static formAssociated = true
+      constructor(){ super(); this.i = this.attachInternals() }
+      set value(v){ this.v = v; this.i.setFormValue(v) }
+      formResetCallback(){ this.v = "" } })`
+    await open(node(["<form data-live-submit=save data-live-reset><x-in name=q data-live-ignore></x-in><button>s</button></form><p>", "</p>"], "0"))
+    const enter = v => page.run(`(e => { e.value = "${v}"; e.dispatchEvent(new Event("input", {bubbles: true})) })(${$("x-in")})`)
+    server.onEvent = async () => { await sleep(200); return ["ok", {diff: {p: {0: "1"}}}] }
+    await enter("a")
+    await page.click("button")
+    await event(0)
+    await enter("ab")
+    await page.until(shows("1"))
+    await settled()
+    assert.equal(await page.run(`${$("x-in")}.v`), "ab")
+  })
+  test("another form's submit button holds nothing back", async () => {
+    await open(node(["<form data-live-change=c><input name=x data-live-debounce=0 value=\"", "\"></form><form><button>s</button></form><p>", "</p>"], "", "0"))
+    await page.run(`${X}.focus()`)
+    await page.type("mine")
+    await event(0)
+    await settled()
+    await page.run(`${$("button")}.focus()`)
+    await diff({p: {0: "other", 1: "1"}}, shows("1"))
+    assert.equal(await page.run(`${X}.value`), "other")
+  })
+  for(const end of ["pointerup", "pointercancel"]){
+    test(`a press that submits nothing holds a value only until ${end}`, async () => {
+      await open(saveForm("old", "0", "data-live-change=validate"))
+      await page.run(`${X}.focus(); ${X}.select()`)
+      await page.type("mine")
+      await event(0)
+      await settled()
+      await page.run(`${X}.blur()`)
+      const send = type => page.run(`${$("button")}.dispatchEvent(new PointerEvent("${type}", {bubbles: true}))`)
+      await send("pointerdown")
+      await diff({p: {0: "other", 1: "1"}}, shows("1"))
+      assert.equal(await page.run(`${X}.value`), "mine")
+      await send(end)
+      await page.until(`${X}.value === "other"`)
+    })
+  }
+  test("text entered after a submit gives way once it is reported", async () => {
+    await open(saveForm("", "0", "data-live-change=validate"))
+    await page.run(`${X}.focus()`)
+    await page.type("bob")
+    await event(0)
+    await settled()
+    server.onEvent = async ({type}) => { if(type === "submit"){ await sleep(200) } return ["ok", {}] }
+    await page.key("Enter", "Enter", "\r")
+    await until("submit", () => server.events.some(e => e.type === "submit"))
+    await page.type("by")
+    await sleep(300)
+    await settled()
+    await page.run(`${$("[name=y]")}.focus()`)
+    await diff({p: {0: "other", 1: "1"}}, shows("1"))
+    assert.equal(await page.run(`${X}.value`), "other")
+  })
   test("events are dropped while there is no connection", async () => {
     expected = ["WebSocket"]
     await open(html("<button data-live-click=k>x</button>"))

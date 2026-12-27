@@ -130,8 +130,8 @@
   // Controls with nothing newer than a submit that the server has accepted:
   // from then on its values count.
   const submitted = new WeakSet()
-  // Whether a mouse button or finger is down, perhaps on a submit button.
-  let pressed = false
+  // The form whose submit button a mouse button or finger is on.
+  let pressed = null
 
   const CONTROLS = "input, textarea, select"
   const isElement = node => get(node, "nodeType") === Node.ELEMENT_NODE
@@ -393,7 +393,7 @@
 
   // Whether the user entered something else than the server has.
   function edited(control){
-    if(!touched.has(control)){ return false }
+    if(!touched.has(control) || submitted.has(control)){ return false }
     if(control.localName === "select"){
       const untouched = !control.multiple && control.selectedIndex <= 0 &&
         ![...control.options].some(o => o.defaultSelected)
@@ -563,7 +563,7 @@
         return mine && !reporter(control) ? "keep" : "later"
       }
       // What the user is about to submit must be what they saw.
-      if(mine && (pressed || focused && submits(focused, control.form))){ return "later" }
+      if(mine && control.form && (pressed === control.form || submits(focused) === control.form)){ return "later" }
       const sources = [...this.pending.values()]
       if(waiting){ sources.push(waiting.target) }
       return sources.some(source => source === control.form || call(source, "contains", control)) ? "later" : null
@@ -608,6 +608,10 @@
         saved.forEach(control => (touched.get(control) > sent ? this.newer : submitted).add(control))
         if(isObject(reply) && has(reply, "diff")){ this.change(reply) }
         this.newer.clear()
+        // The answer keeps the form, as after a mistake: nothing was saved.
+        if(type === "submit" && attribute(target, "data-live-reset") === "false"){
+          saved.forEach(control => submitted.delete(control))
+        }
         if(this.status === "connected"){ done() }
       }))
       push.receive("error", settle(reply => {
@@ -748,12 +752,16 @@
     return form && hasAttribute(form, "data-live-change") ? form : null
   }
 
-  const submits = (element, form) => form !== null && call(element, "matches", "button, input") &&
-    /^(submit|image)$/.test(element.type) && element.form === form
+  // The form that a click on the element submits, or null. A button without a
+  // type is a submit button, but the page handles `data-live-click` itself.
+  const submits = element => element && call(element, "matches", "button, input") &&
+    /^(submit|image)$/.test(element.type) && !hasAttribute(element, "data-live-click") ? element.form : null
 
   function onTouch({target}){
-    if(!(target instanceof Element) || !call(target, "matches", CONTROLS)){ return }
+    if(!(target instanceof Element)){ return }
     inputs++
+    // A custom element can be a field too.
+    if(!call(target, "matches", CONTROLS)){ return touched.set(target, inputs) }
     for(const control of together(target)){
       touched.set(control, inputs)
       submitted.delete(control)
@@ -766,15 +774,17 @@
     for(const control of get(event.target, "elements") ?? []){ touched.delete(control) }
   }
 
-  // Once the focus has moved, or has come back within the same task.
+  // In a later task: until the next element has the focus, no element has it.
   const catchUp = () => views.forEach(view => view.catchUp())
-  const onLeave = () => queueMicrotask(catchUp)
+  const onLeave = () => setTimeout(catchUp)
 
-  const onPress = () => { pressed = true }
+  const onPress = ({target}) => {
+    pressed = target instanceof Element ? submits(call(target, "closest", "button, input")) : null
+  }
   // After the click that follows. Safari does not focus a clicked button, so
   // the focus alone does not tell.
   const onRelease = () => setTimeout(() => {
-    pressed = false
+    pressed = null
     catchUp()
   })
 
@@ -796,10 +806,11 @@
     event.preventDefault()
     flush()
     const {view, target} = bound
-    const sent = JSON.stringify(formValue(target, null))
+    const sent = inputs
     view.push("submit", target, formValue(target, event.submitter), () => {
       // Read after the patch, so the server decides; keep anything newer.
-      if((attribute(target, "data-live-reset") ?? "false") !== "false" && JSON.stringify(formValue(target, null)) === sent){
+      if((attribute(target, "data-live-reset") ?? "false") !== "false" &&
+          ![...get(target, "elements")].some(control => touched.get(control) > sent)){
         call(target, "reset")
       }
     })

@@ -36,7 +36,7 @@ These attributes work inside the element:
 | `data-value-<name>="text"` | Add `<name>` to the value of a click or key event |
 | `data-live-keys="Enter Escape"` | Limit `data-live-key` to these [key names](https://developer.mozilla.org/en-US/docs/Web/API/UI_Events/Keyboard_event_key_values); `Space` is the space key |
 | `data-live-debounce="ms"` | Quiet time before a text edit is sent; 250 by default |
-| `data-live-reset` | Clear the form after a submit is answered, unless it was edited since. The answer can set it to `"false"` to keep the form, such as after a mistake |
+| `data-live-reset` | Clear the form after a submit is answered, unless it was edited since. The answer can set it to `"false"` to keep the form, such as after a mistake; its input then counts as unsaved |
 | `data-live-ignore` | Leave the element and its contents alone after the first render |
 | `data-live-hook="Name"` | Call the hook `Name` for this element |
 | `id`, `data-key` | Identify an element among its siblings, so a reordered list keeps its elements |
@@ -92,7 +92,9 @@ Put `notice` outside the live element, or updates may clear it.
 - After a reconnect the server starts a new page. What the user has entered is
   kept, and `data-live-change` forms with such input are sent again. That can
   overwrite a newer value, so save shared data on `submit`, not on `change`.
-  Once a submit has been accepted, the server's newer values replace its fields.
+  Once a submit has been answered, the server's newer values replace its
+  fields. If the handler rejected the input, set `data-live-reset="false"` in
+  the answer, or a reconnect can replace what the user entered.
 - If the connection ends before a form sent again is answered, the next try
   waits 1 second, then 2, up to 30.
 - A second click on a submit button sends a second event, also before the first
