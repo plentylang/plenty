@@ -59,6 +59,65 @@ frame. A view class cannot declare `__del__`, `__enter__` or `__exit__`.
 Ordinary owned fields still drop normally, including partial initialization
 on an error path. Borrowed fields never retain or destroy their referents.
 
+## Access through a borrowed field
+
+A borrowed field works like a reference binding. Its fields, elements and
+methods are reached directly, and `*holder.field` names a scalar referent. Each
+use reborrows the field; no explicit `&mut` is needed:
+
+```plenty
+class Counter:
+    total: i64
+    def reset(self: &mut Counter) -> ():
+        self.total = 0
+
+class Session:
+    counter: &mut Counter
+    def restart(self: &mut Session, first: i64) -> ():
+        self.counter.reset()
+        self.counter.total = first
+
+def main() -> Result[(), IoError]:
+    mut counter = Counter(7)
+    mut session = Session(&mut counter)
+    session.restart(2)
+    print(counter.total)?
+    Ok(())
+```
+```output
+2
+```
+
+| Access through the field | Field | Holder |
+|---|---|---|
+| Read, or call a `&self` method | `&T` or `&mut T` | Any |
+| Write, or call a `&mut self` method | `&mut T` | A `mut` binding or an `&mut` reference |
+
+A shared holder never lends exclusive access, because other shared references
+to it may exist:
+
+```plenty-error
+class Counter:
+    total: i64
+
+class Session:
+    counter: &mut Counter
+    def restart(self: &Session) -> ():
+        self.counter.total = 0
+
+def main() -> ():
+    ()
+```
+```error
+exclusive field `counter` is reached through the shared reference `self`
+```
+
+The holder and the source stay borrowed while a reference taken through the
+field is live. Separate fields of the referent can be borrowed together through
+an `&mut` holder. Through a named `mut` holder, each loan covers the whole
+source. Values cannot be moved out through the field; use `replace`. As for any
+reference, `*holder.field = value` cannot replace a whole class.
+
 ## Calls and receiver stability
 
 Functions may accept a view class by value, `&View` or `&mut View`, including

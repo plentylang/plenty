@@ -1289,6 +1289,150 @@ print(xs[0]).unwrap()
     );
 }
 
+const REFERENCE_FIELDS: &str = r#"
+class Leaf:
+    v: i64
+    def set(self: &mut Leaf, v: i64) -> ():
+        self.v = v
+    def copy_from(self: &mut Leaf, other: &Leaf) -> ():
+        self.v = other.v
+class Context:
+    n: i64
+    leaf: Leaf
+    other: Leaf
+    xs: list[i64]
+    def set(self: &mut Context, n: i64) -> ():
+        self.n = n
+    def put[T](self: &mut Context, n: i64, x: T) -> T:
+        self.n = n
+        x
+    def peek(self: &Context) -> i64:
+        self.n
+    def lend(self: &mut Context) -> &mut Leaf:
+        &mut self.leaf
+    def meet(self: &mut Context, bus: &Bus) -> ():
+        ()
+class Bus:
+    context: &mut Context
+    k: i64
+class Reader:
+    context: &Context
+class Slot:
+    at: &mut i64
+def same(bus: &Bus) -> &Bus:
+    bus
+def same_reader(reader: &Reader) -> &Reader:
+    reader
+"#;
+
+// Issue #1124.
+#[test]
+fn exclusive_reference_fields_reborrow_for_methods_and_writes() {
+    let through_reference = r#"
+def go(bus: &mut Bus) -> ():
+    bus.context.set(3)
+    print(bus.context.n, bus.context.peek()).unwrap()
+    bus.context.set(bus.context.n | bus.k)
+    print(bus.context.put(5, "a"), bus.context.put[str](6, "b")).unwrap()
+    bus.context.n |= 8
+    bus.context.leaf.set(4)
+    bus.context.leaf.v = bus.context.leaf.v | 8
+    bus.context.other.copy_from(&bus.context.leaf)
+    leaf = &bus.context.leaf
+    bus.context.other.v = leaf.v | 1
+    print(leaf.v).unwrap()
+    print(replace(bus.context.leaf, Leaf(1)).v).unwrap()
+    bus.context.lend().set(2)
+    bus.context.xs.append(7).unwrap()
+    bus.context.xs[0] = 6
+mut c = Context(0, Leaf(0), Leaf(0), [1].unwrap())
+mut bus = Bus(&mut c, 1)
+go(&mut bus)
+print(c.n, c.leaf.v, c.other.v, c.xs).unwrap()
+"#;
+    run_views(
+        &format!("{REFERENCE_FIELDS}{through_reference}"),
+        "3 3\na b\n12\n12\n14 2 13 [6, 7]\n",
+    );
+    run_views(
+        &format!(
+            "{REFERENCE_FIELDS}{}",
+            r#"
+mut c = Context(0, Leaf(0), Leaf(0), [1].unwrap())
+mut bus = Bus(&mut c, 1)
+bus.context.set(bus.k)
+bus.context.set(bus.context.n | 2)
+bus.context.leaf.set(bus.context.peek())
+print(c.n, c.leaf.v).unwrap()
+reader = Reader(&c)
+print(reader.context.n, reader.context.peek(), reader.context.leaf.v).unwrap()
+mut slot = Slot(&mut c.n)
+*slot.at = 4
+*slot.at |= 1
+print(*slot.at).unwrap()
+print(c.n).unwrap()
+"#
+        ),
+        "3 3\n3 3 3\n5\n5\n",
+    );
+}
+
+#[test]
+fn reference_fields_do_not_extend_a_holders_access() {
+    let shared_holder = "exclusive field `context` is reached through the shared reference `bus`";
+    for (holder, statement, expected) in [
+        ("bus: &Bus", "bus.context.set(1)", shared_holder),
+        ("bus: &Bus", "bus.context.n = 1", shared_holder),
+        ("bus: &Bus", "bus.context.leaf.set(1)", shared_holder),
+        (
+            "bus: &Bus",
+            "bus.context.xs.append(1).unwrap()",
+            shared_holder,
+        ),
+        ("bus: Bus", "bus.context.set(1)", "requires a mut binding"),
+        (
+            "bus: &mut Reader",
+            "bus.context.set(1)",
+            "`context` holds a shared reference",
+        ),
+        (
+            "bus: &mut Bus",
+            "bus.context.meet(bus)",
+            "conflicting borrow",
+        ),
+        (
+            "bus: &mut Bus",
+            "leaf = &bus.context.leaf\n    bus.context.set(1)\n    print(leaf.v).unwrap()",
+            "conflicting borrow",
+        ),
+        (
+            "bus: &mut Bus",
+            "leaf = bus.context.lend()\n    bus.context.leaf.v = 1\n    leaf.set(1)",
+            "conflicting borrow",
+        ),
+        (
+            "bus: &mut Bus",
+            "leaf = bus.context.leaf",
+            "cannot move out",
+        ),
+        (
+            "bus: &Bus",
+            "same(bus).context.set(1)",
+            "exclusive field `context` is reached through a shared reference",
+        ),
+        (
+            "reader: &Reader",
+            "same_reader(reader).context.set(1)",
+            "`context` holds a shared reference",
+        ),
+    ] {
+        reject_views(
+            &format!("{REFERENCE_FIELDS}def go({holder}) -> ():\n    {statement}\n"),
+            expected,
+        );
+    }
+}
+
 #[test]
 fn view_classes_standard_success_wrappers_preserve_complete_records() {
     run_views(

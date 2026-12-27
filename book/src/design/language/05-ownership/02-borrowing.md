@@ -16,8 +16,10 @@ reference, independently of the referent's shared or exclusive access mode.
 
 Loans are checked through branches, loops, and early exits and normally end at
 their last use. Moving, replacing, or destroying an owner conflicts with any
-live loan into it. References cannot be stored in aggregates or retained across
-generator suspension. General lifetime annotations are unsupported. Fields can
+live loan into it. A class can store references to one source as a
+[view class](view-classes.md); other aggregates cannot store references, and
+none can be retained across generator suspension. General lifetime annotations
+are unsupported. Fields can
 move out of an owned binding; see
 [moving fields](01-bindings-moves-and-copies.md#moving-fields).
 
@@ -35,7 +37,9 @@ access such as `len(xs)` or `&xs` overlap every element loan.
 a [slice view](../04-expressions/slices.md#slice-views), `&[T]` or `&mut [T]`.
 A view's loan covers its run of elements; see
 [disjoint slice views](#disjoint-slice-views) for when two runs are disjoint.
-Nested fields and collection elements can be projected through these references.
+Nested fields and collection elements can be projected through these references,
+including a reference held in a
+[class field](view-classes.md#access-through-a-borrowed-field).
 Borrowing itself allocates nothing.
 
 ### Disjoint slice views

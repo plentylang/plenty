@@ -29,6 +29,12 @@ A [`for` target](../design/language/09-iteration/01-iterables.md#mutable-loop-bi
 can declare a mutable local independently of the source's access mode.
 Tuple targets select mutability per name.
 
+## Access through borrowed fields
+
+Methods, field reads and writes reach directly through a
+[borrowed class field](../design/language/05-ownership/view-classes.md#access-through-a-borrowed-field).
+Exclusive access requires an exclusive field and an exclusive holder.
+
 ## Callback parameter diagnostics
 
 Missing callback borrows are reported by parameter position with the required

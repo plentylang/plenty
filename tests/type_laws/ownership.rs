@@ -240,3 +240,103 @@ fn loop_binding_mutability_is_independent_of_source_access() {
         }
     }
 }
+
+/// A borrowed field lends no more access than both it and its holder have.
+/// Loans taken through it conflict like loans of a plain reference.
+#[test]
+fn reference_fields_lend_their_holders_access() {
+    const OPERATIONS: [(&str, bool); 9] = [
+        ("print(H.context.n).unwrap()", false),
+        ("print(H.context.peek()).unwrap()", false),
+        ("print(H.context.leaf.v).unwrap()", false),
+        ("H.context.set(1)", true),
+        ("H.context.set(H.context.n)", true),
+        ("H.context.leaf.set(H.k)", true),
+        ("H.context.n = 1", true),
+        ("H.context.leaf.v = H.context.n", true),
+        ("(&mut H.context).set(1)", true),
+    ];
+    for field in ["&", "&mut "] {
+        for (holder, holder_error) in [
+            ("bus: &mut Bus", None),
+            ("mut bus: Bus", None),
+            ("bus: Bus", Some("requires a mut binding")),
+            ("bus: &Bus", Some("shared reference as mutable")),
+        ] {
+            let exclusive = if field == "&" {
+                Some("holds a shared reference")
+            } else {
+                holder_error
+            };
+            let access = |writes: bool| match exclusive {
+                Some(reason) if writes => Reject(reason),
+                _ => Accept,
+            };
+            let check = |body: &str, expected| {
+                // Parameters cannot be `mut`; rebind an owned holder instead.
+                let (parameter, rebind) = match holder.strip_prefix("mut bus") {
+                    Some(ty) => (format!("given{ty}"), "    mut bus = given\n"),
+                    None => (holder.to_string(), ""),
+                };
+                super::check(
+                    format!(
+                        "class Leaf:
+    v: i64
+    def set(self: &mut Leaf, v: i64) -> ():
+        self.v = v
+
+class Context:
+    n: i64
+    leaf: Leaf
+    def set(self: &mut Context, n: i64) -> ():
+        self.n = n
+    def peek(self: &Context) -> i64:
+        self.n
+    def meet(self: &mut Context, bus: &Bus) -> ():
+        ()
+
+class Bus:
+    context: {field}Context
+    k: i64
+
+def probe({parameter}) -> ():
+{rebind}{body}    ()"
+                    ),
+                    expected,
+                );
+            };
+            for (operation, writes) in OPERATIONS {
+                let operation = operation.replace('H', "bus");
+                check(&format!("    {operation}\n"), access(writes));
+                for (loan, exclusive_loan) in [("&", false), ("&mut ", true)] {
+                    let expected = match access(exclusive_loan) {
+                        Accept if exclusive_loan => Reject("conflicting borrow"),
+                        Accept if writes && access(true) == Accept => Reject("conflicting borrow"),
+                        Accept => access(writes),
+                        refused => refused,
+                    };
+                    let source = format!(
+                        "    loan = {loan}bus.context\n    {operation}\n    print(loan.n).unwrap()\n"
+                    );
+                    check(&source, expected);
+                    // The same loan, ended before the operation.
+                    check(
+                        &format!(
+                            "    loan = {loan}bus.context\n    print(loan.n).unwrap()\n    {operation}\n"
+                        ),
+                        access(exclusive_loan || writes),
+                    );
+                }
+            }
+            // An argument that borrows the holder overlaps the receiver.
+            let borrowed = if holder.contains('&') { "bus" } else { "&bus" };
+            check(
+                &format!("    bus.context.meet({borrowed})\n"),
+                match access(true) {
+                    Accept => Reject("conflicting borrow"),
+                    refused => refused,
+                },
+            );
+        }
+    }
+}
