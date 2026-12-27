@@ -1466,8 +1466,8 @@ pub class Connection[H, C, P, W]:
     # The host waits for `settled`, and whether a disconnect may have failed.
     _holding: bool
     _refused: bool
-    # Shards yet to be asked to confirm a reply's disconnects, how many have
-    # yet to answer, and the number of the question.
+    # Topics of a reply's disconnects whose shards are yet to be asked to
+    # confirm them, how many are yet to answer, and the question's number.
     _unasked: list[Bytes]
     _awaited: i64
     _question: u64

@@ -438,6 +438,19 @@ const STANDARD_FILES: &[(&str, &str, &[u8])] = &[
     ),
 ];
 
+/// Parts of other standard modules that need a module of their own, such as
+/// for trusted C declarations. They have no reference page, so neither the
+/// editor's catalogue nor diagnostics offer them.
+const INTERNAL_MODULES: &[&str] = &["std.actor.webapp.operator", "std.actor.webapp.stderr"];
+
+/// The names of the standard modules that programs are meant to import.
+fn public_modules() -> impl Iterator<Item = &'static str> {
+    STANDARD_MODULES
+        .iter()
+        .map(|&(name, _)| name)
+        .filter(|name| !INTERNAL_MODULES.contains(name))
+}
+
 impl ModuleSource {
     fn path(&self) -> PathBuf {
         match self {
@@ -497,12 +510,11 @@ impl ModuleSource {
     }
 }
 
-/// Every standard module's name, in diagnostic order, with the unqualified
+/// Every public standard module's name, in diagnostic order, with the unqualified
 /// names the compiler provides for it beside its Plenty source.
 pub(super) fn standard_modules() -> Vec<(&'static str, Vec<&'static str>)> {
-    STANDARD_MODULES
-        .iter()
-        .map(|&(name, _)| {
+    public_modules()
+        .map(|name| {
             let provided = facility_exports(name)
                 .iter()
                 .map(|export| export.rsplit('.').next().unwrap_or(export))
@@ -2087,7 +2099,7 @@ impl Loader {
                 .iter()
                 .find(|(name, _)| *name == import.module)
             else {
-                let available: Vec<_> = STANDARD_MODULES.iter().map(|(name, _)| *name).collect();
+                let available: Vec<_> = public_modules().collect();
                 return Err(import.at.error(format!(
                     "unknown standard library module `{}`; available modules: {}",
                     import.module,

@@ -1442,9 +1442,9 @@ def main() -> Result[(), std.http.server.ServerError | AllocError | IoError | Ov
     print(needed("GET", "/files-beyond-inline/{name}", "/files-beyond-inline/a")? - base)?
     Ok(())
 "##,
-        // A long method costs nothing extra; a long path or pattern piece
-        // costs only the allocation `split` makes for it.
-        "0\n1\n2",
+        // A long method or pattern costs nothing extra; a long capture costs
+        // the one allocation of its text.
+        "0\n1\n0",
     );
 }
 
@@ -2647,6 +2647,7 @@ fn path_refusal_buffer_preserves_allocation_cancellation_and_failure_limits() {
         .join("\n\n");
     let source = format!(
         r##"import std.bytes
+import std.http.routes
 import std.text
 import std.url
 import std.time

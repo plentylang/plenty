@@ -687,7 +687,7 @@ pub(super) fn recover(error: &(dyn Error + 'static)) -> bool {
     })
 }
 
-/// Every standard module, with the names the compiler provides for it
+/// Every public standard module, with the names the compiler provides for it
 /// rather than declaring in its source.
 pub fn standard_modules() -> Vec<(&'static str, Vec<&'static str>)> {
     modules::standard_modules()
