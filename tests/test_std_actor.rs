@@ -1215,6 +1215,34 @@ fn ordinary_constructor_failure_still_ends_parent() {
     );
 }
 
+/// The error is a union of enums whose variants have two fields, and the chain
+/// is nearly as long as the most heaps a process can have.
+#[test]
+fn a_long_chain_of_parents_fails_one_after_another() {
+    let source = include_str!("fixtures/actor/failing_parents.plenty");
+    let serial = "stage[Node, i64, Problem](1000, 4, 4)";
+    let error = r#"return Err(Fault.Broken(self.depth, f"parent {self.depth}".unwrap()))"#;
+    assert!(source.contains(serial) && source.contains(error));
+    let parallel = source.replace(serial, "parallel_stage[Node, i64, Problem](1000, 4, 4, 2)");
+    let trapping = source.replace(
+        error,
+        "missing: Option[i64] = Nothing\n            drop(missing.unwrap())",
+    );
+    for (source, counts, reports) in [
+        (source, "1000 1000 0 0 0\n0 0\n", 0),
+        (&parallel, "1000 1000 0 0 0\n0 0\n", 0),
+        (&trapping, "1000 1 0 0 999\n0 0\n", 999),
+    ] {
+        let (_dir, executable) = support::build_file(source);
+        let output =
+            support::output_within(&mut Command::new(executable), &[], Duration::from_secs(30));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), counts);
+        assert_eq!(stderr.matches("contained in an actor").count(), reports);
+    }
+}
+
 #[test]
 fn shutdown_ignores_full_mailboxes_is_idempotent_and_allows_stage_reuse() {
     let source = OBSERVED_NODE
