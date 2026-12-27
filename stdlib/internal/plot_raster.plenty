@@ -312,8 +312,12 @@ def canvas_fill_circle(c: &mut Canvas, cx: f64, cy: f64, radius: f64, colour: st
     pcx = (cx + c.tx) * c.scale
     pcy = (cy + c.ty) * c.scale
     pr = radius * c.scale
+    if not finite(pcx) or not finite(pcy) or not finite(pr):
+        return ()
     r_outer = pr + 0.5
     r_outer_sq = r_outer * r_outer
+    if not finite(r_outer_sq):
+        return ()
     has_inner = pr > 0.5
     r_inner = pr - 0.5 if has_inner else 0.0
     r_inner_sq = r_inner * r_inner if has_inner else -1.0
@@ -326,8 +330,6 @@ def canvas_fill_circle(c: &mut Canvas, cx: f64, cy: f64, radius: f64, colour: st
     fa = f64(sa)
     w = c.width
     is_opaque = sa == 255
-    fx0 = f64(x0)
-    fx1 = f64(x1)
     inv_sa = unchecked:
         255 - sa
     sr_sa = unchecked:
@@ -345,21 +347,15 @@ def canvas_fill_circle(c: &mut Canvas, cx: f64, cy: f64, radius: f64, colour: st
             if dy_sq >= r_outer_sq:
                 continue
             dx_max = (r_outer_sq - dy_sq).sqrt()
-            lx = pcx - dx_max
-            rx = pcx + dx_max
-            rx0 = x0 if lx <= fx0 else (x1 if lx >= fx1 else i64(lx.floor()))
-            rx1 = rx0 if rx <= f64(rx0) else (x1 if rx >= fx1 else i64(rx.ceil()))
+            rx0 = raster_clamp_floor_i64(pcx - dx_max, x0, x1)
+            rx1 = raster_clamp_ceil_i64(pcx + dx_max, rx0, x1)
             if rx0 >= rx1:
                 continue
             row_base = iy * w * 4
             if has_inner and dy_sq < r_inner_sq:
                 in_dx = (r_inner_sq - dy_sq).sqrt()
-                ilx = pcx - in_dx - 0.5
-                irx = pcx + in_dx + 0.5
-                frx0 = f64(rx0)
-                frx1 = f64(rx1)
-                in_x0 = rx0 if ilx <= frx0 else (rx1 if ilx >= frx1 else i64(ilx.ceil()))
-                in_x1 = in_x0 if irx <= f64(in_x0) else (rx1 if irx >= frx1 else i64(irx.floor()))
+                in_x0 = raster_clamp_ceil_i64(pcx - in_dx - 0.5, rx0, rx1)
+                in_x1 = raster_clamp_floor_i64(pcx + in_dx + 0.5, in_x0, rx1)
                 # Left AA rim.
                 mut off = row_base + rx0 * 4
                 for ix in range(rx0, in_x0):

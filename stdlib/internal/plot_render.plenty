@@ -185,9 +185,13 @@ def line_raw[W: Writer](writer: &mut W, x1: f64, y1: f64, x2: f64, y2: f64, colo
     op = allocated(f" stroke-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
     emit(writer, allocated(f"<line x1=\"{x1:.2f}\" y1=\"{y1:.2f}\" x2=\"{x2:.2f}\" y2=\"{y2:.2f}\" stroke=\"{colour}\" stroke-width=\"{width_pt:.2f}\"{dash}{op}/>\n")?)
 
-def rectangle[W: Writer](writer: &mut W, x: f64, y: f64, width: f64, height: f64, fill: str, stroke: str = "none", opacity: f64 = 1.0) -> Result[(), PlotError]:
+def rectangle[W: Writer](writer: &mut W, x: f64, y: f64, width: f64, height: f64, fill: str, stroke: str = "none", opacity: f64 = 1.0, lt: Linetype = Linetype.Solid) -> Result[(), PlotError]:
+    eff_stroke = "none" if lt == Linetype.Blank else stroke
+    has_stroke = eff_stroke != "none" and eff_stroke != "" and eff_stroke != "transparent"
     op = allocated(f" fill-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
-    emit(writer, allocated(f"<rect x=\"{x:.2f}\" y=\"{y:.2f}\" width=\"{width:.2f}\" height=\"{height:.2f}\" fill=\"{fill}\" stroke=\"{stroke}\"{op}/>\n")?)
+    sop = allocated(f" stroke-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 and has_stroke else ""
+    dash = linetype_dasharray(lt, 1.0)? if has_stroke else ""
+    emit(writer, allocated(f"<rect x=\"{x:.2f}\" y=\"{y:.2f}\" width=\"{width:.2f}\" height=\"{height:.2f}\" fill=\"{fill}\" stroke=\"{eff_stroke}\"{op}{sop}{dash}/>\n")?)
 
 def draw_shape_marker[W: Writer](writer: &mut W, shape: Shape, px: f64, py: f64, radius: f64, colour: str, solid: bool, opacity: f64) -> Result[(), PlotError]:
     op = allocated(f" opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
@@ -1205,6 +1209,52 @@ def render_scene[W: Writer](writer: &mut W, scene: &Scene, plan: &Layout, w: f64
                 ly += lg.height + 12.0
     emit(writer, "</g>\n")
 
+def preflight_text_str_paths(font: &Font, text: str, checked: &mut dict[i64, bool]) -> Result[(), PlotError]:
+    for ch in &text:
+        code = ord(*ch).unwrap()
+        if code < 32u32:
+            continue
+        gid = font_glyph_id(font, code)
+        if gid == 0 and (code == 32u32 or code == 0x00A0u32):
+            continue
+        if not checked.get(gid, False):
+            drop(font_glyph_outline(font, gid)?)
+            allocated(checked.insert(gid, True))?
+    Ok(())
+
+def preflight_text_block_paths(font: &Font, block: &TextBlock, checked: &mut dict[i64, bool]) -> Result[(), PlotError]:
+    for line in &block.lines:
+        preflight_text_str_paths(font, *line, checked)?
+    Ok(())
+
+def preflight_legend_paths(font: &Font, lg: &LegendBox, checked: &mut dict[i64, bool]) -> Result[(), PlotError]:
+    preflight_text_block_paths(font, &lg.title, checked)?
+    for k in &lg.keys:
+        preflight_text_block_paths(font, &k.text, checked)?
+    for tk in &lg.cbar_ticks:
+        preflight_text_block_paths(font, &tk.text, checked)?
+    Ok(())
+
+def preflight_scene_text_paths(font: &Font, scene: &Scene, plan: &Layout, checked: &mut dict[i64, bool]) -> Result[(), PlotError]:
+    preflight_text_block_paths(font, &plan.title, checked)?
+    preflight_text_block_paths(font, &plan.subtitle, checked)?
+    preflight_text_block_paths(font, &plan.caption, checked)?
+    preflight_text_block_paths(font, &plan.tag, checked)?
+    preflight_text_block_paths(font, &plan.x_title, checked)?
+    preflight_text_block_paths(font, &plan.y_title, checked)?
+    for tk in &plan.x_ticks:
+        preflight_text_block_paths(font, &tk.text, checked)?
+    for tk in &plan.y_ticks:
+        preflight_text_block_paths(font, &tk.text, checked)?
+    for lg in &plan.legends:
+        preflight_legend_paths(font, lg, checked)?
+    for layer in &scene.layers:
+        if text_or_label(layer.layer._kind):
+            for row in &layer.rows:
+                if row.valid and row.text != "":
+                    preflight_text_str_paths(font, row.text, checked)?
+    Ok(())
+
 def svg_start[W: Writer](writer: &mut W, w: f64, h: f64) -> Result[(), PlotError]:
     emit(writer, allocated(f"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.2f}pt\" height=\"{h:.2f}pt\" viewBox=\"0 0 {w:.2f} {h:.2f}\">\n")?)?
     Ok(())
@@ -1218,6 +1268,13 @@ def draw[W: Writer](plot: &Plot, writer: &mut W, width: f64, height: f64, units:
         case Nothing:
             scene = prepare_scene(plot, &resolved)?
             plan = scene_plan(&scene, w, h, (0.0, 0.0, 0.0, 0.0), "panel")?
+            if text == Text.Paths:
+                match &scene.custom_font:
+                    case Some(f):
+                        mut checked = allocated(dict[i64, bool]())?
+                        preflight_scene_text_paths(f, &scene, &plan, &mut checked)?
+                    case Nothing:
+                        pass
             mut text_ctx = make_svg_text_ctx(text, &scene.custom_font)
             svg_start(writer, w, h)?
             render_scene(writer, &scene, &plan, w, h, "panel", False, &mut text_ctx)?
@@ -1520,6 +1577,21 @@ def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, 
     for ch in &row_heights:
         allocated(row_offsets.append(acc_y))?
         acc_y += *ch + spacing
+
+    if text == Text.Paths:
+        match &scenes[0].custom_font:
+            case Some(f):
+                mut checked = allocated(dict[i64, bool]())?
+                preflight_text_block_paths(f, &tag_blk, &mut checked)?
+                preflight_text_block_paths(f, &title, &mut checked)?
+                preflight_text_block_paths(f, &subtitle, &mut checked)?
+                preflight_text_block_paths(f, &caption, &mut checked)?
+                for lg in &legends:
+                    preflight_legend_paths(f, lg, &mut checked)?
+                for index, scene in enumerate(&scenes):
+                    preflight_scene_text_paths(f, scene, &plans[index], &mut checked)?
+            case Nothing:
+                pass
 
     mut text_ctx = make_svg_text_ctx(text, &scenes[0].custom_font)
     svg_start(writer, w, h)?
@@ -1968,9 +2040,9 @@ def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64,
                 fx2 = coordinate(row.bottom, ylo, yhi, left, width)
                 fy1 = coordinate(row.x - row.width / 2.0, xlo, xhi, top + height, -height)
                 fy2 = coordinate(row.x + row.width / 2.0, xlo, xhi, top + height, -height)
-                rectangle(writer, std.math.min(fx1, fx2), std.math.min(fy1, fy2), std.math.abs_float(fx2 - fx1), std.math.abs_float(fy2 - fy1), row.fill, row.colour, op)?
+                rectangle(writer, std.math.min(fx1, fx2), std.math.min(fy1, fy2), std.math.abs_float(fx2 - fx1), std.math.abs_float(fy2 - fy1), row.fill, row.colour, op, row.linetype)?
             else:
-                rectangle(writer, x1, std.math.min(y1, y2), x2 - x1, std.math.abs_float(y2 - y1), row.fill, row.colour, op)?
+                rectangle(writer, x1, std.math.min(y1, y2), x2 - x1, std.math.abs_float(y2 - y1), row.fill, row.colour, op, row.linetype)?
     emit(writer, "</g>\n")
 
 def draw_area_or_density[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64, f64, i64)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
@@ -2140,7 +2212,8 @@ def draw_violin[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64,
             else:
                 stroke = first.size * 72.0 / 25.4
                 dash = linetype_dasharray(first.linetype, stroke)?
-                emit(writer, allocated(f"<polygon points=\"{joined}\" fill=\"{fill_col}\"{op_attr} stroke=\"{first.colour}\" stroke-width=\"{stroke:.2f}\"{dash}/>\n")?)?
+                sop = allocated(f" stroke-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+                emit(writer, allocated(f"<polygon points=\"{joined}\" fill=\"{fill_col}\"{op_attr} stroke=\"{first.colour}\" stroke-width=\"{stroke:.2f}\"{dash}{sop}/>\n")?)?
         start = stop
     Ok(())
 
@@ -2266,7 +2339,8 @@ def draw_label[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64,
         if stroke_col == "none":
             emit(writer, allocated(f"<rect x=\"{bx:.2f}\" y=\"{by:.2f}\" width=\"{bw:.2f}\" height=\"{bh:.2f}\" rx=\"{r:.2f}\" ry=\"{r:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"none\"/>\n")?)?
         else:
-            emit(writer, allocated(f"<rect x=\"{bx:.2f}\" y=\"{by:.2f}\" width=\"{bw:.2f}\" height=\"{bh:.2f}\" rx=\"{r:.2f}\" ry=\"{r:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"{stroke_col}\" stroke-width=\"{border_pt:.2f}\"/>\n")?)?
+            sop = allocated(f" stroke-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+            emit(writer, allocated(f"<rect x=\"{bx:.2f}\" y=\"{by:.2f}\" width=\"{bw:.2f}\" height=\"{bh:.2f}\" rx=\"{r:.2f}\" ry=\"{r:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"{stroke_col}\" stroke-width=\"{border_pt:.2f}\"{sop}/>\n")?)?
         tx = bx + bw / 2.0
         ty = by + bh / 2.0 + pt_size * 0.35
         fam = geom._family if geom._family != "" else theme.base_family
@@ -2384,13 +2458,13 @@ def draw_summary[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f6
                     fx2 = coordinate(base_y, ylo, yhi, left, width)
                     fy1 = coordinate(row.x - row.width / 2.0, xlo, xhi, top + height, -height)
                     fy2 = coordinate(row.x + row.width / 2.0, xlo, xhi, top + height, -height)
-                    rectangle(writer, std.math.min(fx1, fx2), std.math.min(fy1, fy2), std.math.abs_float(fx2 - fx1), std.math.abs_float(fy2 - fy1), fill_col, stroke_col, op)?
+                    rectangle(writer, std.math.min(fx1, fx2), std.math.min(fy1, fy2), std.math.abs_float(fx2 - fx1), std.math.abs_float(fy2 - fy1), fill_col, stroke_col, op, row.linetype)?
                 else:
                     x1 = coordinate(row.x - row.width / 2.0, xlo, xhi, left, width)
                     x2 = coordinate(row.x + row.width / 2.0, xlo, xhi, left, width)
                     y1 = coordinate(row.y, ylo, yhi, top + height, -height)
                     y2 = coordinate(base_y, ylo, yhi, top + height, -height)
-                    rectangle(writer, std.math.min(x1, x2), std.math.min(y1, y2), std.math.abs_float(x2 - x1), std.math.abs_float(y2 - y1), fill_col, stroke_col, op)?
+                    rectangle(writer, std.math.min(x1, x2), std.math.min(y1, y2), std.math.abs_float(x2 - x1), std.math.abs_float(y2 - y1), fill_col, stroke_col, op, row.linetype)?
             return Ok(())
         case SummaryGeom.Errorbar | SummaryGeom.Linerange:
             with_caps = geom._m2.summary_geom == SummaryGeom.Errorbar

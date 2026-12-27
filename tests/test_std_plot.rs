@@ -6246,7 +6246,9 @@ for note in &notes:
     )
     .unwrap();
     let saved_png = tmp_dir.path().join("saved.png");
+    let missing_font = tmp_dir.path().join("missing.ttf");
     let saved_png_str = saved_png.to_string_lossy().replace('\\', "/");
+    let missing_str = missing_font.to_string_lossy().replace('\\', "/");
     let corrupt_str = corrupt_font.to_string_lossy().replace('\\', "/");
     let bold_ttf_str = bold_ttf.to_string_lossy().replace('\\', "/");
 
@@ -6275,7 +6277,7 @@ def has_non_white_pixels(img: &std.image.Image) -> Result[bool, ImageError]:
 
 def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageError | StreamError]:
     # Missing & corrupt font files return clean PlotError.
-    match gg.font_file("/nonexistent/path/missing.ttf"):
+    match gg.font_file("{missing_str}"):
         case Err(PlotError.Io(_)):
             print("missing_font_io")?
         case _:
@@ -6305,6 +6307,12 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
     drop(p_bold.write_svg(&mut svg_bold, width=4.0, height=3.0, text=gg.Text.Paths)?)
     print(svg_def.data.to_text()? != svg_bold.data.to_text()?)?
     print(not ("<text " in svg_bold.data.to_text()?))?
+    mut svg_font_def = std.io.cursor(std.bytes.empty()?)
+    mut svg_font_bold = std.io.cursor(std.bytes.empty()?)
+    drop(p_def.write_svg(&mut svg_font_def, width=4.0, height=3.0, text=gg.Text.Font)?)
+    drop(p_bold.write_svg(&mut svg_font_bold, width=4.0, height=3.0, text=gg.Text.Font)?)
+    font_bold_txt = svg_font_bold.data.to_text()?
+    print("font-family=\"CustomBold\"" in font_bold_txt and font_bold_txt != svg_font_def.data.to_text()?)?
 
     mut png_def = std.io.cursor(std.bytes.empty()?)
     mut png_bold = std.io.cursor(std.bytes.empty()?)
@@ -6430,7 +6438,7 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
     ));
     assert_eq!(
         font_and_png_out.trim(),
-        "missing_font_io\ncorrupt_font_err\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n250\n200\nTrue\nTrue\nTrue\nTrue\nTrue\n0\n0"
+        "missing_font_io\ncorrupt_font_err\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n250\n200\nTrue\nTrue\nTrue\nTrue\nTrue\n0\n0"
     );
 }
 
@@ -6676,19 +6684,31 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
         case _:
             print("unexpected_mult_cap")?
 
-    # Composite glyph DAG bomb returns clean InvalidSetting instead of hanging.
+    # Composite glyph DAG bomb returns clean InvalidSetting with 0 bytes written (single & faceted).
     bomb_font = gg.font_file("{bomb_str}")?
     p_bomb = gg.ggplot(dens_tbl.share(), gg.aes("x", "x"), [
         gg.geom_point(),
         gg.labs(title="A"),
-        gg.use_font(bomb_font),
+        gg.use_font(bomb_font.share()),
     ]?)?
     mut o_bomb = std.io.cursor(std.bytes.empty()?)
     match p_bomb.write_svg(&mut o_bomb, width=4.0, height=3.0, text=gg.Text.Paths):
-        case Err(PlotError.InvalidSetting(_)):
-            print("bomb_blocked")?
+        case Err(PlotError.InvalidSetting(msg)):
+            print("composite" in msg and len(o_bomb.data) == 0)?
         case _:
             print("unexpected_bomb")?
+    p_bomb_fac = gg.ggplot(dens_tbl.share(), gg.aes("x", "x"), [
+        gg.geom_point(),
+        gg.facet_wrap("c"),
+        gg.labs(title="A"),
+        gg.use_font(bomb_font),
+    ]?)?
+    mut o_bomb_fac = std.io.cursor(std.bytes.empty()?)
+    match p_bomb_fac.write_svg(&mut o_bomb_fac, width=4.0, height=3.0, text=gg.Text.Paths):
+        case Err(PlotError.InvalidSetting(msg)):
+            print("composite" in msg and len(o_bomb_fac.data) == 0)?
+        case _:
+            print("unexpected_bomb_fac")?
 
     # Zoomed PNG with huge off-panel dashed segment finishes cleanly without hanging/OOM.
     huge_tbl = gg.table([("x", Column.Num([0.0, 1.0e10]?)), ("y", Column.Num([0.0, 1.0]?))]?)?
@@ -6729,7 +6749,7 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
     ));
     assert_eq!(
         out.trim(),
-        "True\ndate_rev_rejected\ndensity_conflict\nbw_cap\nadjust_cap\nmult_cap\nbomb_blocked\nTrue\nTrue"
+        "True\ndate_rev_rejected\ndensity_conflict\nbw_cap\nadjust_cap\nmult_cap\nTrue\nTrue\nTrue\nTrue"
     );
 
     // 2. geom_density under scale_y_log10() and positive scale_y_continuous(limits=(0.05, 1.0)) retains curves.
@@ -6876,5 +6896,54 @@ p = gg.ggplot(data, gg.aes("x", "y"), [
         ((by + bh) - py).abs() < 0.2,
         "vjust=0 label bottom={} != py={py}",
         by + bh
+    );
+
+    // 7. SVG/PNG parity for mapped alpha stroke-opacity on label, violin, col, summary(Col), and bar linetypes.
+    let svg_stroke_op = render(
+        r#"
+d_lbl = gg.table([("x", Column.Text(["A"]?)), ("y", Column.Num([1.0]?)), ("t", Column.Text(["hi"]?)), ("a", Column.Num([0.25]?))]?)?
+d_v = gg.table([
+    ("g", Column.Text(["A", "A", "A", "A"]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("a", Column.Num([0.25, 0.25, 0.25, 0.25]?)),
+    ("lt", Column.Text(["dashed", "dashed", "dashed", "dashed"]?)),
+]?)?
+d_bar = gg.table([
+    ("g", Column.Text(["A", "B"]?)),
+    ("y", Column.Num([2.0, 3.0]?)),
+    ("a", Column.Num([0.25, 0.5]?)),
+    ("lt", Column.Text(["dashed", "blank"]?)),
+]?)?
+p = gg.ggplot(d_bar, gg.aes("g", "y", alpha="a", linetype="lt"), [
+    gg.geom_col(colour="black"),
+    gg.geom_violin(data=d_v.share(), mapping=gg.aes("g", "y", alpha="a"), inherit_aes=False),
+    gg.stat_summary(data=d_v, mapping=gg.aes("g", "y", alpha="a", linetype="lt"), inherit_aes=False, geom=gg.SummaryGeom.Col, colour="black"),
+    gg.geom_label(data=d_lbl, mapping=gg.aes("x", "y", label="t", alpha="a"), inherit_aes=False),
+    gg.scale_alpha_identity(),
+    gg.scale_linetype_identity(),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_stroke_op);
+    assert!(
+        geom_section(&svg_stroke_op, "label").contains("stroke-opacity=\"0.25\""),
+        "mapped alpha geom_label border must emit stroke-opacity"
+    );
+    assert!(
+        geom_section(&svg_stroke_op, "violin").contains("stroke-opacity=\"0.25\""),
+        "mapped alpha geom_violin outline must emit stroke-opacity"
+    );
+    let col_sec = geom_section(&svg_stroke_op, "col");
+    assert!(
+        col_sec.contains("stroke-opacity=\"0.25\"")
+            && col_sec.contains("stroke-dasharray=")
+            && col_sec.contains("stroke=\"none\""),
+        "geom_col must honour stroke-opacity, dashed linetype, and blank linetype: {col_sec}"
+    );
+    let sum_col_sec = geom_section(&svg_stroke_op, "summary");
+    assert!(
+        sum_col_sec.contains("stroke-opacity=\"0.25\"")
+            && sum_col_sec.contains("stroke-dasharray="),
+        "stat_summary(Col) must honour stroke-opacity and linetype: {sum_col_sec}"
     );
 }

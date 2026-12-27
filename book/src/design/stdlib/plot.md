@@ -436,18 +436,16 @@ secondary-axis scales, and polar/radial/transformed coordinates.
   provide the modelled API names, layered composition, aesthetic mappings,
   grouping, and stacked-bar semantics; no ggplot2 R code or data ships.
 - [Liberation Sans](https://github.com/liberationfonts/liberation-fonts) 2.1.5
-  supplies the bundled advance-width and kerning tables in
-  `stdlib/internal/plot_metrics.plenty` and subset TrueType glyph outlines in
-  `stdlib/internal/plot_font_data.plenty`, under the SIL Open Font License 1.1.
+  supplies the bundled advance-width and kerning tables and subset TrueType
+  glyph outlines, under the SIL Open Font License 1.1.
 - [Viridis / matplotlib colormaps](https://bids.github.io/colormap/)
   (Nathaniel J. Smith, Stefan van der Walt, and Eric Firing) supply the bundled
-  RGB stops in `stdlib/internal/plot_colours.plenty`, under CC0 1.0 Public Domain.
+  RGB stops, under CC0 1.0 Public Domain.
 - [ColorBrewer 2.0](https://colorbrewer2.org/) by Cynthia Brewer, Mark Harrower,
   and The Pennsylvania State University supplies the bundled qualitative,
-  sequential, and diverging palettes in `stdlib/internal/plot_colours.plenty`,
-  under the Apache-2.0 licence.
+  sequential, and diverging palettes, under the Apache-2.0 licence.
 - R / X11 `rgb.txt` named colour definitions supply the 657 lowercase named
-  colours in `stdlib/internal/plot_colours.plenty`.
+  colours.
 - Justin Talbot, Sharon Lin, and Pat Hanrahan,
   ["An Extension of Wilkinson's Algorithm for Positioning Tick Labels on Axes"](https://vis.stanford.edu/papers/tick-labels)
   (IEEE TVCG, 2010), describes the published extended axis-labeling algorithm

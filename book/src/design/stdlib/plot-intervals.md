@@ -64,7 +64,8 @@ When starting from raw observations rather than precomputed bounds:
 - `geom_violin` draws mirrored Gaussian kernel density estimates of continuous
   `y` per `(x, group)` (with optional `x`), using R's `stats::bw.nrd0`
   bandwidth scaled by `adjust=1.0` (or explicit `bw`), `trim=True`, `width=0.9`,
-  `scale=ViolinScale.Area` (`Area`, `Count`, `Width`), and `position=Position.Dodge`.
+  `scale=ViolinScale.Area` (`Area`, `Count`, `Width`), and
+  `position=position_dodge2(padding=0.0)`.
 - `stat_summary` computes `(y, ymin, ymax)` from continuous `y` per `(x, group)`
   and renders the result using `geom=SummaryGeom.Pointrange` (`Pointrange`,
   `Point`, `Line`, `Col`, `Errorbar`, `Linerange`). Groups with no finite
