@@ -91,8 +91,8 @@ adapter):
   column names) rather than `Option[&[str]]` so callers can pass inline
   `fields=["wt", "mpg"]?` literals consistently with `rows` and `lims` (because
   anonymous sums cannot hold borrowed `&[str]` slices). Unselected fields—
-  including nested records, lists, dictionaries, tuples, and payload enums up
-  to nesting depth 256—are skipped without storing them in the table
+  including nested records, lists, sets, dictionaries, tuples, and payload
+  enums up to nesting depth 256—are skipped without storing them in the table
   (`std.serial.encode` still traverses skipped fields).
 - Non-record top-level values (scalars, arrays, tuples, dictionaries, or
   enums), nested records/collections/dictionaries/tuples/payload enums on
@@ -101,9 +101,10 @@ adapter):
   `record[0].meta`). Empty field names, unsigned values above `i64.MAX`, more
   than 4,096 fields, unselected nesting deeper than 256, and `std.serial`
   `StackLimit`/`OutOfRange` faults fail with `InvalidSetting`. Missing
-  requested fields fail with `UnknownColumn` and a did-you-mean hint; duplicate
-  field names fail with `DuplicateColumn`; missing or extra fields on later
-  rows of a handwritten encoder fail with `ShapeMismatch`.
+  requested fields fail with `UnknownColumn` (listing available fields and a
+  did-you-mean hint when a near match exists); duplicate field names fail with
+  `DuplicateColumn`; missing or extra fields on later rows of a handwritten
+  encoder fail with `ShapeMismatch`.
 - An empty input slice validates `fields` for empty names, duplicates, and the
   4,096-column limit and returns an empty table (height 0, 0 columns; unknown
   field names cannot be detected without at least one record, and unlike `rows`

@@ -7695,10 +7695,12 @@ class PromoRow:
     mut c_fac = std.io.cursor(std.bytes.empty()?)
     drop(p_fac.write_svg(&mut c_fac)?)
     svg_fac = c_fac.data.to_text()?
-    pos2 = svg_fac.find(">2<").unwrap_or(-1)
-    pos10 = svg_fac.find(">10<").unwrap_or(-1)
-    pos100 = svg_fac.find(">100<").unwrap_or(-1)
-    print("fac_order", pos2 >= 0 and pos2 < pos10 and pos10 < pos100)?
+    leg_at = svg_fac.find(">n_int<").unwrap_or(-1)
+    leg = svg_fac[leg_at:]? if leg_at >= 0 else ""
+    pos2 = leg.find(">2<").unwrap_or(-1)
+    pos10 = leg.find(">10<").unwrap_or(-1)
+    pos100 = leg.find(">100<").unwrap_or(-1)
+    print("fac_order", leg_at >= 0 and pos2 >= 0 and pos2 < pos10 and pos10 < pos100)?
 
     # MaybeBool in facet_wrap and facet_grid renders TRUE, FALSE, and (missing) strips.
     p_fw = gg.ggplot(t.share(), gg.aes("x", "v_num"), [
@@ -7769,7 +7771,7 @@ class PromoRow:
     notes_null = p_null.write_svg(&mut c_null)?
     print("all_null", len(notes_null) > 0, "<circle " not in c_null.data.to_text()?)?
 
-    # MaybeInt -> MaybeNum and MaybeNum -> MaybeInt promotions render exact expected values.
+    # MaybeInt -> MaybeNum and MaybeNum -> MaybeInt promotions drop row 1 and plot 2 valid points.
     promo = [PromoRow(0), PromoRow(1), PromoRow(2)]?
     tp = gg.records(&promo)?
     pp = gg.ggplot(tp, gg.aes("mi_to_mn", "mn_to_mi"), [
@@ -7927,10 +7929,11 @@ class WithTree:
     brows = [BoundaryRow(0u64, 9223372036854775807u64, -9223372036854775807 - 1, 18446744073709551615u64, raw)]?
     tb = gg.records(&brows, fields=["zero", "max_ok", "min_i64", "raw"]?)?
     tb_h = tb.height()
-    pb = gg.ggplot(tb, gg.aes("raw", "zero"), [gg.geom_point()]?)?
+    pb = gg.ggplot(tb, gg.aes("raw", "zero", colour=gg.factor("max_ok"), shape=gg.factor("min_i64")), [gg.geom_point()]?)?
     mut c_b = std.io.cursor(std.bytes.empty()?)
-    drop(pb.write_svg(&mut c_b)?)
-    print("bounds_bytes", tb_h == 1, "aGk=" in c_b.data.to_text()?)?
+    drop(pb.write_svg(&mut c_b, width=9.0)?)
+    svg_b = c_b.data.to_text()?
+    print("bounds_bytes", tb_h == 1, "aGk=" in svg_b, "9223372036854775807" in svg_b, "-9223372036854775808" in svg_b)?
 
     # fields=[]? still rejects non-records; empty slice still validates fields.
     scalars = [1, 2]?
@@ -8016,7 +8019,14 @@ class WithTree:
         case Err(err):
             print("unexpected err", err)?
 
-    # Field count caps: 4097 in fields= and 4097 in unfiltered record fail.
+    # Field count caps: 4096 succeeds and 4097 fails for both fields= and unfiltered records.
+    mut exact_max = list[str]()?
+    for i in range(4096):
+        exact_max.append(f"f{i}"?)?
+    ok_max_sel = gg.records(&[WideRecord(4096)]?, fields=exact_max)?
+    ok_max_wide = gg.records(&[WideRecord(4096)]?)?
+    print("cap_4096", ok_max_sel.height() == 1, len(ok_max_sel.names()?) == 4096, len(ok_max_wide.names()?) == 4096)?
+
     mut too_many = list[str]()?
     for i in range(4097):
         too_many.append(f"c{i}"?)?
@@ -8071,7 +8081,7 @@ class WithTree:
     );
     assert_eq!(
         output.trim(),
-        "poison_retry True\npoison_ok True\nbounds_bytes True True\nempty_fields_scalar True\nempty_fields_dict True\nempty_slice_empty_name True\nempty_slice_dup True\nzero_fields True\nfilt_missing True\nfilt_dup True\nskip_256 True True\nskip_257_arr True\nskip_257_obj True\ncap_fields True\ncap_wide True\nfault_range True\nfault_stack True\nfault_unrep True\nrecursive True True"
+        "poison_retry True\npoison_ok True\nbounds_bytes True True True True\nempty_fields_scalar True\nempty_fields_dict True\nempty_slice_empty_name True\nempty_slice_dup True\nzero_fields True\nfilt_missing True\nfilt_dup True\nskip_256 True True\nskip_257_arr True\nskip_257_obj True\ncap_4096 True True True\ncap_fields True\ncap_wide True\nfault_range True\nfault_stack True\nfault_unrep True\nrecursive True True"
     );
 }
 
