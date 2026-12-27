@@ -238,6 +238,8 @@ If the budget runs out before the Jacobian is complete, the solver returns
   `max_iterations = 100 * n` and `max_evaluations = 100 * (n + 1)`.
   `Fit.covariance` holds `Some((JᵀJ)⁻¹)` when the final Jacobian has full
   column rank `n` and finite entries, or `Nothing` otherwise.
+  The Jacobian uses finite differences, so tolerances near `1e-14` can be out
+  of reach and give `Unconverged` at the minimum.
 - `curve_fit` fits `y ≈ model(x, p)` with optional positive observation
   standard deviations `sigma` (minimizing `r_i = (model(x_i, p) - y_i) / sigma_i`,
   so larger `sigma_i` gives less weight) and box bounds; default iteration and
