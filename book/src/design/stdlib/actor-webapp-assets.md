@@ -48,7 +48,7 @@ Event values are objects of text:
 | Click | The `data-value-*` attributes |
 | Key | The same, and `key` |
 | Change or submit of a form | Fields by name. A repeated name gives a list; files are omitted; a submit includes the button used |
-| Change of a single control | Its `name`, or `value` if unnamed. An unchecked checkbox gives `""` |
+| Change of a single control | Its `name`, or `value` if unnamed. An unchecked checkbox gives `""`; several choices in a `<select multiple>` give a list |
 
 The live element has the class `live-connected`, `live-loading` (joining, or
 waiting for a reply) or `live-error`. A connected page that has become too
@@ -74,14 +74,20 @@ Put `notice` outside the live element, or updates may clear it.
 - Focus, selection and scroll positions survive an update.
 - A control's value changes only when the server's value for it changes. The
   new value waits while the control has the focus, or while an event from its
-  form is unanswered. A focused checkbox or radio button does not wait for the
-  focus. A focused control that the user has changed keeps its value for good
-  if no `data-live-change` reports it to the server.
+  form is unanswered; if the user enters something meanwhile, it is not shown.
+  A focused checkbox or radio button does not wait for the focus. A focused
+  control with input that was neither reported by `data-live-change` nor
+  submitted never shows it.
+- So a handler that corrects a field to the value it already had changes
+  nothing on the page. Show a message as well.
+- A control whose `name` changes is a new control. An editable element
+  (`contenteditable`) needs `data-live-ignore`, or updates undo the edits.
 - Events are dropped while the page is disconnected.
 - A hidden page that loses its connection reconnects when it is shown again.
 - After a reconnect the server starts a new page. What the user has entered is
   kept, and `data-live-change` forms with such input are sent again. That can
   overwrite a newer value, so save shared data on `submit`, not on `change`.
+  Submitted input is not kept if the answer rendered it as the field's value.
 - If the connection ends before a form sent again is answered, the next try
   waits 1 second, then 2, up to 30.
 - A second click on a submit button sends a second event, also before the first

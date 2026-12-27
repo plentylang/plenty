@@ -123,8 +123,12 @@
   const serverOpen = new WeakMap()
   // Controls that do not show the server's newest value yet.
   const stale = new WeakSet()
-  // Controls that show what the user entered, not what the server assigned.
-  const touched = new WeakSet()
+  // Controls that show what the user entered, not what the server assigned,
+  // with the number of that input.
+  const touched = new WeakMap()
+  let inputs = 0
+  // Controls with nothing newer than a submit that the server has accepted.
+  const submitted = new WeakSet()
 
   const CONTROLS = "input, textarea, select"
   const isElement = node => get(node, "nodeType") === Node.ELEMENT_NODE
@@ -132,7 +136,9 @@
   const checks = element => call(element, "matches", "input[type=checkbox], input[type=radio]")
   const hasControls = element =>
     call(element, "matches", CONTROLS) || call(element, "querySelector", CONTROLS) !== null
-  const kind = node => get(node, "nodeName")
+  // A control with another name is another field, and must not get the text.
+  const kind = node => get(node, "nodeName") +
+    (isElement(node) && call(node, "matches", CONTROLS) ? ` ${get(node, "name")}` : "")
   const next = node => get(node, "nextSibling")
   const noteOpen = scope => scope.querySelectorAll("details, dialog").forEach(element =>
     serverOpen.set(element, element.hasAttribute("open")))
@@ -166,10 +172,12 @@
     const focused = get(document, "activeElement")
     const selection = root.contains(focused) && typeof focused.selectionStart === "number" &&
       [focused.selectionStart, focused.selectionEnd, focused.selectionDirection]
-    const radios = [] // checked before, and not given up to the server
+    // Markup that checks a button unchecks the others of its group, which may
+    // not have been reached yet.
+    const chosen = new Set(call(root, "querySelectorAll", "input[type=radio]:checked"))
+    const radios = [] // chosen before, and not given up to the server
     const assigned = [] // checked by the server
     patchChildren(root, template.content)
-    // Markup that checks another button of the group has unchecked these.
     for(const radio of radios){
       if(!assigned.some(other => sameGroup(radio, other))){ radio.checked = true }
     }
@@ -308,7 +316,7 @@
     // Attributes only set a control's default once the user has touched it,
     // so a value the server changed must also be assigned.
     function controlBefore(element){
-      return {rendered: renderedValue(element), shown: shownValue(element)}
+      return {rendered: renderedValue(element), shown: element.type === "radio" ? chosen.has(element) : shownValue(element)}
     }
 
     function patchControl(element, wanted, before){
@@ -324,8 +332,8 @@
         showRendered(element, before.shown)
         if(radio && element.checked){ assigned.push(element) }
       } else if(element.localName === "select"){
-        const chosen = JSON.parse(before.shown)
-        choose(element, option => chosen.includes(option.value))
+        const values = JSON.parse(before.shown)
+        choose(element, option => values.includes(option.value))
       } else if(radio && before.shown){
         radios.push(element)
       }
@@ -379,8 +387,10 @@
     return checks(control) ? control.defaultChecked : control.defaultValue
   }
 
-  function edited(control){
-    if(!touched.has(control)){ return false }
+  // Whether the user entered something else than the server has.
+  const edited = control => touched.has(control) && differs(control)
+
+  function differs(control){
     if(control.localName === "select"){
       const untouched = !control.multiple && control.selectedIndex <= 0 &&
         ![...control.options].some(o => o.defaultSelected)
@@ -405,6 +415,7 @@
       this.failures = 0
       this.resent = new Set() // unanswered events that repeat a form
       this.lost = 0 // connections that ended before such an answer
+      this.retry = null // the timer to send forms again
       this.stopped = false // the server's page is too large to send
       noteOpen(root)
       this.callHooks(new Set())
@@ -439,6 +450,8 @@
       this.status = status
       if(status !== "connected"){
         this.pending.clear()
+        clearTimeout(this.retry)
+        this.retry = null
         if(this.resent.size){ this.lost++ }
         this.resent.clear()
       }
@@ -451,27 +464,29 @@
     // Every join starts a new page on the server. What the user has entered
     // is kept and sent again.
     joined(reply){
-      const again = this.tree !== null
       this.stopped = false
       this.setStatus("connected")
       if(!this.attempt(() => {
         const tree = checkValue(reply.rendered)
         check(isNode(tree), "the page is not a node")
         return tree
-      }, again)){ return }
-      if(!again){ return }
+      }, true)){ return }
       // A form that makes its handler trap would end every new connection.
       if(!this.lost){ return this.resend() }
-      const channel = this.channel
-      setTimeout(() => { if(channel === this.channel){ this.resend() } }, retryDelay(this.lost - 1))
+      this.retry = setTimeout(() => {
+        this.retry = null
+        this.resend()
+      }, retryDelay(this.lost - 1))
     }
 
     resend(){
-      if(this.status !== "connected"){ return }
       for(const target of this.root.querySelectorAll("[data-live-change]")){
+        // The chosen button of a group speaks for it.
+        if(get(target, "type") === "radio" && !target.checked){ continue }
         const controls = [...(get(target, "elements") ?? [target])]
         if(controls.some(edited)){ this.resent.add(this.push("change", target, changeValue(target, target))) }
       }
+      if(!this.resent.size){ this.lost = 0 }
     }
 
     // An expired token needs a new page. So does a page that worked until its
@@ -536,14 +551,14 @@
 
     held(control, keepInput){
       const mine = touched.has(control)
-      if(keepInput && mine){ return "keep" }
+      if(mine && (keepInput || this.retry !== null)){ return "keep" }
       if(control === get(document, "activeElement") && !checks(control)){
         // The server cannot answer input that it is never told of.
-        return mine && !reported(control) ? "keep" : "later"
+        return mine && !reporter(control) && !submitted.has(control) ? "keep" : "later"
       }
       const sources = [...this.pending.values()]
       if(waiting){ sources.push(waiting.target) }
-      return sources.some(source => call(source, "contains", control)) ? "later" : null
+      return sources.some(source => source === control.form || call(source, "contains", control)) ? "later" : null
     }
 
     // Shows the values that were held back and need not be any more.
@@ -570,17 +585,25 @@
       if(this.status !== "connected"){ return }
       const event = attribute(target, `data-live-${type}`)
       const push = this.channel.push("event", {type, event, value})
+      const sent = inputs
       this.pending.set(push, target)
       this.setStatus("connected")
       const settle = callback => reply => {
         if(!this.pending.delete(push)){ return }
-        if(this.resent.delete(push)){ this.lost = 0 }
+        if(this.resent.delete(push) && !this.resent.size){ this.lost = 0 }
         this.setStatus("connected")
         callback(reply)
         this.catchUp()
       }
       push.receive("ok", settle(reply => {
+        const saved = type === "submit" ? [...get(target, "elements")] : []
+        saved.filter(control => !(touched.get(control) > sent)).forEach(control => submitted.add(control))
         if(isObject(reply) && has(reply, "diff")){ this.change(reply) }
+        // What the server has is no longer the user's alone, so a newer value
+        // may replace it after a reconnect.
+        for(const control of saved){
+          if(!together(control).some(differs)){ touched.delete(control) }
+        }
         if(this.status === "connected"){ done() }
       }))
       push.receive("error", settle(reply => {
@@ -657,7 +680,8 @@
 
   // The view and element bound to this kind of event, or null.
   function binding(event, type){
-    const target = event.target instanceof Element && call(event.target, "closest", `[data-live-${type}]`)
+    const target = event.target instanceof Element &&
+      (type === "change" ? reporter(event.target) : call(event.target, "closest", `[data-live-${type}]`))
     const view = target && views.get(call(target, "closest", "[data-live]"))
     return view ? {view, target} : null
   }
@@ -681,7 +705,12 @@
 
   function changeValue(target, control){
     if(target instanceof HTMLFormElement){ return formValue(target, null) }
-    return {[control.name || "value"]: checks(control) && !control.checked ? "" : control.value ?? ""}
+    let value = checks(control) && !control.checked ? "" : control.value ?? ""
+    if(control.multiple && control.localName === "select"){
+      const all = [...control.selectedOptions].map(option => option.value)
+      if(all.length > 1){ value = all }
+    }
+    return {[control.name || "value"]: value}
   }
 
   // Sends the waiting change now, so that events arrive in the order they
@@ -704,12 +733,23 @@
     view.push("click", target, dataValues(target))
   }
 
-  const reported = control => call(control, "closest", "[data-live-change]") !== null
+  // The element that reports the control's edits, or null. A control with a
+  // `form` attribute belongs to that form, wherever it is.
+  function reporter(control){
+    const near = call(control, "closest", "[data-live-change]")
+    const form = get(control, "form") ?? null
+    if(near && (near === form || !(near instanceof HTMLFormElement))){ return near }
+    return form && hasAttribute(form, "data-live-change") ? form : null
+  }
 
   function onTouch({target}){
     if(!(target instanceof Element) || !call(target, "matches", CONTROLS)){ return }
-    together(target).forEach(one => touched.add(one))
-    if(!reported(target)){ stale.delete(target) }
+    inputs++
+    for(const control of together(target)){
+      touched.set(control, inputs)
+      submitted.delete(control)
+      stale.delete(control) // what the user enters now is newer
+    }
   }
 
   function onReset(event){

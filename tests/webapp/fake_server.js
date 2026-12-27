@@ -43,7 +43,7 @@ class FakeServer {
     this.connections = 0
     this.refuse = false // refuse new connections
     this.onJoin = () => ["ok", {rendered: this.tree}]
-    this.onEvent = () => ["ok", {}] // null: no reply
+    this.onEvent = () => ["ok", {}] // null: no reply; or a promise
   }
 
   async listen(){
@@ -99,7 +99,7 @@ class FakeServer {
   }
 
   receive(socket, [joinRef, ref, topic, event, payload]){
-    const reply = answer => answer &&
+    const reply = answer => answer instanceof Promise ? answer.then(reply) : answer &&
       this.send(socket, [joinRef, ref, topic, "phx_reply", {status: answer[0], response: answer[1]}])
     if(event === "phx_join"){
       socket.joinRef = joinRef
