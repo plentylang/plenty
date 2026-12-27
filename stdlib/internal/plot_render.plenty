@@ -185,13 +185,14 @@ def line_raw[W: Writer](writer: &mut W, x1: f64, y1: f64, x2: f64, y2: f64, colo
     op = allocated(f" stroke-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
     emit(writer, allocated(f"<line x1=\"{x1:.2f}\" y1=\"{y1:.2f}\" x2=\"{x2:.2f}\" y2=\"{y2:.2f}\" stroke=\"{colour}\" stroke-width=\"{width_pt:.2f}\"{dash}{op}/>\n")?)
 
-def rectangle[W: Writer](writer: &mut W, x: f64, y: f64, width: f64, height: f64, fill: str, stroke: str = "none", opacity: f64 = 1.0, lt: Linetype = Linetype.Solid) -> Result[(), PlotError]:
+def rectangle[W: Writer](writer: &mut W, x: f64, y: f64, width: f64, height: f64, fill: str, stroke: str = "none", opacity: f64 = 1.0, lt: Linetype = Linetype.Solid, stroke_pt: f64 = 1.0) -> Result[(), PlotError]:
     eff_stroke = "none" if lt == Linetype.Blank else stroke
     has_stroke = eff_stroke != "none" and eff_stroke != "" and eff_stroke != "transparent"
     op = allocated(f" fill-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
     sop = allocated(f" stroke-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 and has_stroke else ""
-    dash = linetype_dasharray(lt, 1.0)? if has_stroke else ""
-    emit(writer, allocated(f"<rect x=\"{x:.2f}\" y=\"{y:.2f}\" width=\"{width:.2f}\" height=\"{height:.2f}\" fill=\"{fill}\" stroke=\"{eff_stroke}\"{op}{sop}{dash}/>\n")?)
+    dash = linetype_dasharray(lt, stroke_pt)? if has_stroke else ""
+    sw = allocated(f" stroke-width=\"{stroke_pt:.2f}\"")? if has_stroke and stroke_pt != 1.0 else ""
+    emit(writer, allocated(f"<rect x=\"{x:.2f}\" y=\"{y:.2f}\" width=\"{width:.2f}\" height=\"{height:.2f}\" fill=\"{fill}\" stroke=\"{eff_stroke}\"{op}{sop}{sw}{dash}/>\n")?)
 
 def draw_shape_marker[W: Writer](writer: &mut W, shape: Shape, px: f64, py: f64, radius: f64, colour: str, solid: bool, opacity: f64) -> Result[(), PlotError]:
     op = allocated(f" opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
@@ -947,12 +948,9 @@ def prepare_scene(plot: &Plot, resolved: &ResolvedPlot) -> Result[Scene, PlotErr
                 if geom._kind == GEOM_SEGMENT() or geom._kind == GEOM_POINTRANGE() or (geom._kind == GEOM_SUMMARY() and (geom._m2.summary_geom == SummaryGeom.Pointrange or geom._m2.summary_geom == SummaryGeom.Errorbar or geom._m2.summary_geom == SummaryGeom.Linerange)):
                     ymin = std.math.min(ymin, row.yend)
                     ymax = std.math.max(ymax, row.yend)
-                if bars(geom._kind) or intervals(geom._kind) or geom._kind == GEOM_AREA() or geom._kind == GEOM_DENSITY() or rect_geom(geom._kind) or (geom._kind == GEOM_SUMMARY() and (geom._m2.summary_geom == SummaryGeom.Pointrange or geom._m2.summary_geom == SummaryGeom.Errorbar or geom._m2.summary_geom == SummaryGeom.Linerange)):
+                if bars(geom._kind) or (geom._kind == GEOM_SUMMARY() and geom._m2.summary_geom == SummaryGeom.Col) or intervals(geom._kind) or geom._kind == GEOM_AREA() or geom._kind == GEOM_DENSITY() or rect_geom(geom._kind) or (geom._kind == GEOM_SUMMARY() and (geom._m2.summary_geom == SummaryGeom.Pointrange or geom._m2.summary_geom == SummaryGeom.Errorbar or geom._m2.summary_geom == SummaryGeom.Linerange)):
                     ymin = std.math.min(ymin, row.bottom)
                     ymax = std.math.max(ymax, row.bottom)
-                if geom._kind == GEOM_SUMMARY() and geom._m2.summary_geom == SummaryGeom.Col:
-                    ymin = std.math.min(ymin, 0.0)
-                    ymax = std.math.max(ymax, 0.0)
                 if geom._kind == GEOM_BOXPLOT() and row.aux_kind == 0:
                     ymin = std.math.min(ymin, std.math.min(row.bottom, row.lower_w))
                     ymax = std.math.max(ymax, std.math.max(row.yend, row.upper_w))
@@ -1847,18 +1845,50 @@ def clip_line_to_box(slope: f64, intercept: f64, xlo: f64, xhi: f64, ylo: f64, y
         return Ok(Nothing)
     Ok(Some((pts[best_i][0], pts[best_i][1], pts[best_j][0], pts[best_j][1])))
 
+@copy
+class PanelBox:
+    xlo: f64
+    xhi: f64
+    ylo: f64
+    yhi: f64
+    left: f64
+    top: f64
+    width: f64
+    height: f64
+    flip: bool
+
+def pb_pt(pb: PanelBox, x_val: f64, y_val: f64) -> (f64, f64):
+    if pb.flip:
+        (coordinate(y_val, pb.ylo, pb.yhi, pb.left, pb.width), coordinate(x_val, pb.xlo, pb.xhi, pb.top + pb.height, -pb.height))
+    else:
+        (coordinate(x_val, pb.xlo, pb.xhi, pb.left, pb.width), coordinate(y_val, pb.ylo, pb.yhi, pb.top + pb.height, -pb.height))
+
+def pb_rect(pb: PanelBox, x0: f64, x1: f64, y0: f64, y1: f64) -> (f64, f64, f64, f64):
+    p0 = pb_pt(pb, x0, y0)
+    p1 = pb_pt(pb, x1, y1)
+    rx = std.math.min(p0[0], p1[0])
+    ry = std.math.min(p0[1], p1[1])
+    rw = std.math.abs_float(p1[0] - p0[0])
+    rh = std.math.abs_float(p1[1] - p0[1])
+    (rx, ry, rw, rh)
+
 def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, shape_cfg: &ShapeScaleConfig, theme: &ResolvedTheme, x_tr: Transform, y_tr: Transform, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
     geom = &layer.layer
     kind = geom._kind
+    name = geom_name(kind)
+    # SVG group opacity composites coincident markers only once.
+    points = kind == GEOM_POINT() or (kind == GEOM_SUMMARY() and geom._m2.summary_geom == SummaryGeom.Point)
+    group_alpha = 1.0 if points or kind == GEOM_SMOOTH() or kind == GEOM_BOXPLOT() or not geom._alpha_set else geom._alpha
+    emit(writer, allocated(f"<g data-geom=\"{name}\" opacity=\"{group_alpha:.2f}\">\n")?)?
+    if bars(kind):
+        draw_bars(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
+        return emit(writer, "</g>\n")
     sort_by_x = kind == GEOM_LINE() or kind == GEOM_RIBBON() or kind == GEOM_SMOOTH() or kind == GEOM_AREA() or kind == GEOM_DENSITY() or kind == GEOM_FREQPOLY() or kind == GEOM_STEP()
     mut order = allocated(list[(i64, f64, i64)]())?
     for index, row in enumerate(&layer.rows):
         allocated(order.append((row.group, row.x if sort_by_x else f64(index), index)))?
     if sort_by_x or kind == GEOM_PATH() or kind == GEOM_VIOLIN():
         order.sort()
-    name = geom_name(kind)
-    group_alpha = 1.0 if kind == GEOM_SMOOTH() or kind == GEOM_BOXPLOT() or not geom._alpha_set else geom._alpha
-    emit(writer, allocated(f"<g data-geom=\"{name}\" opacity=\"{group_alpha:.2f}\">\n")?)?
     if kind == GEOM_RIBBON():
         draw_ribbons(writer, layer, &order, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
         return emit(writer, "</g>\n")
@@ -1890,7 +1920,7 @@ def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64,
         draw_step(writer, layer, &order, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
         return emit(writer, "</g>\n")
     if kind == GEOM_SUMMARY():
-        draw_summary(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip, shape_cfg, y_tr)?
+        draw_summary(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip, shape_cfg)?
         return emit(writer, "</g>\n")
     if kind == GEOM_HLINE():
         for row in &layer.rows:
@@ -2004,7 +2034,7 @@ def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64,
         op = row.alpha if not geom._alpha_set else 1.0
         if kind == GEOM_POINT():
             radius = row.size * 72.0 / 25.4 / 2.0
-            draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, op)?
+            draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, row.alpha)?
         elif kind <= GEOM_PATH():
             if row.group == last_group:
                 line_raw(writer, last_x, last_y, px, py, last_colour, row.size * 72.0 / 25.4, last_lt, last_op)?
@@ -2030,20 +2060,21 @@ def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64,
                     cap = row.width / (xhi - xlo) * width / 2.0
                     line_raw(writer, px - cap, low, px + cap, low, row.colour, stroke, Linetype.Solid, op)?
                     line_raw(writer, px - cap, py, px + cap, py, row.colour, stroke, Linetype.Solid, op)?
-        else:
-            x1 = coordinate(row.x - row.width / 2.0, xlo, xhi, left, width)
-            x2 = coordinate(row.x + row.width / 2.0, xlo, xhi, left, width)
-            y1 = coordinate(row.y, ylo, yhi, top + height, -height)
-            y2 = coordinate(row.bottom, ylo, yhi, top + height, -height)
-            if flip:
-                fx1 = coordinate(row.y, ylo, yhi, left, width)
-                fx2 = coordinate(row.bottom, ylo, yhi, left, width)
-                fy1 = coordinate(row.x - row.width / 2.0, xlo, xhi, top + height, -height)
-                fy2 = coordinate(row.x + row.width / 2.0, xlo, xhi, top + height, -height)
-                rectangle(writer, std.math.min(fx1, fx2), std.math.min(fy1, fy2), std.math.abs_float(fx2 - fx1), std.math.abs_float(fy2 - fy1), row.fill, row.colour, op, row.linetype)?
-            else:
-                rectangle(writer, x1, std.math.min(y1, y2), x2 - x1, std.math.abs_float(y2 - y1), row.fill, row.colour, op, row.linetype)?
     emit(writer, "</g>\n")
+
+def bar_stroke_pt(geom: &Layer) -> f64:
+    geom._size * 72.0 / 25.4 if geom._kind == GEOM_SUMMARY() else 1.0
+
+def draw_bars[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
+    geom = &layer.layer
+    pb = PanelBox(xlo, xhi, ylo, yhi, left, top, width, height, flip)
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        x, y, w, h = pb_rect(pb, row.x - row.width / 2.0, row.x + row.width / 2.0, row.bottom, row.y)
+        op = row.alpha if not geom._alpha_set else 1.0
+        rectangle(writer, x, y, w, h, row.fill, row.colour, op, row.linetype, bar_stroke_pt(geom))?
+    Ok(())
 
 def draw_area_or_density[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64, f64, i64)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
     mut start = 0
@@ -2402,7 +2433,7 @@ def draw_step[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64, f
         last_op = op
     Ok(())
 
-def draw_summary[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, shape_cfg: &ShapeScaleConfig, y_tr: Transform) -> Result[(), PlotError]:
+def draw_summary[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
     geom = &layer.layer
     match geom._m2.summary_geom:
         case SummaryGeom.Pointrange:
@@ -2413,9 +2444,8 @@ def draw_summary[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f6
                     continue
                 px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
                 py = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
-                op = row.alpha if not geom._alpha_set else 1.0
                 radius = row.size * 72.0 / 25.4 / 2.0
-                draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, op)?
+                draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, row.alpha)?
             return Ok(())
         case SummaryGeom.Line:
             mut order = allocated(list[(i64, f64, i64)]())?
@@ -2446,26 +2476,7 @@ def draw_summary[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f6
                 last_op = op
             return Ok(())
         case SummaryGeom.Col:
-            base_y = transformed(0.0, y_tr).unwrap_or(0.0)
-            for row in &layer.rows:
-                if not row.valid:
-                    continue
-                op = row.alpha if not geom._alpha_set else 1.0
-                fill_col = row.fill if row.fill != "" and row.fill != "transparent" else "none"
-                stroke_col = row.colour if row.colour != "" and row.colour != "transparent" and row.linetype != Linetype.Blank else "none"
-                if flip:
-                    fx1 = coordinate(row.y, ylo, yhi, left, width)
-                    fx2 = coordinate(base_y, ylo, yhi, left, width)
-                    fy1 = coordinate(row.x - row.width / 2.0, xlo, xhi, top + height, -height)
-                    fy2 = coordinate(row.x + row.width / 2.0, xlo, xhi, top + height, -height)
-                    rectangle(writer, std.math.min(fx1, fx2), std.math.min(fy1, fy2), std.math.abs_float(fx2 - fx1), std.math.abs_float(fy2 - fy1), fill_col, stroke_col, op, row.linetype)?
-                else:
-                    x1 = coordinate(row.x - row.width / 2.0, xlo, xhi, left, width)
-                    x2 = coordinate(row.x + row.width / 2.0, xlo, xhi, left, width)
-                    y1 = coordinate(row.y, ylo, yhi, top + height, -height)
-                    y2 = coordinate(base_y, ylo, yhi, top + height, -height)
-                    rectangle(writer, std.math.min(x1, x2), std.math.min(y1, y2), std.math.abs_float(x2 - x1), std.math.abs_float(y2 - y1), fill_col, stroke_col, op, row.linetype)?
-            return Ok(())
+            return draw_bars(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip)
         case SummaryGeom.Errorbar | SummaryGeom.Linerange:
             with_caps = geom._m2.summary_geom == SummaryGeom.Errorbar
             for row in &layer.rows:

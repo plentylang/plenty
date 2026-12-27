@@ -155,6 +155,10 @@ inherited `colour` mapping for that layer, fitting one line across all points
 instead of one per cylinder count. To make the confidence band lighter while
 keeping the line opaque, pass `alpha=0.2` to `geom_smooth`.
 
+When observations overlap, try `gg.geom_point(size=3, alpha=0.5)`. Two points
+of the same colour at the same location give about 75% opacity, making dense
+clusters easier to spot in both SVG and PNG.
+
 Missing and non-finite mapped values are omitted, with a note returned by the
 renderer alongside statistical defaults such as the smoothing method. See the
 [`std.plot` reference](../../design/stdlib/plot.md),

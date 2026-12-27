@@ -70,6 +70,9 @@ When starting from raw observations rather than precomputed bounds:
   and renders the result using `geom=SummaryGeom.Pointrange` (`Pointrange`,
   `Point`, `Line`, `Col`, `Errorbar`, `Linerange`). Groups with no finite
   observations are skipped with a note.
+  `SummaryGeom.Col` uses each group's centre as the column height. Stacking
+  and normalization apply after aggregation. `linewidth` sets the outline
+  width in millimetres.
 
 | `SummaryFun` variant | Centre (`y`) | Interval (`ymin`, `ymax`) |
 | --- | --- | --- |

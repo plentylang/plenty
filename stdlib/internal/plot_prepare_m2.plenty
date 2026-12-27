@@ -256,7 +256,6 @@ def interp_series_y(xs: &list[f64], ys: &list[f64], target_x: f64) -> f64:
     ys[prev] + (ys[lo] - ys[prev]) * t
 
 class GroupSeries:
-    gid: i64
     xs: list[f64]
     ys: list[f64]
     colour: str
@@ -294,19 +293,30 @@ def stack_series_rows(source: &list[Row], group_count: i64, fill_mode: bool) -> 
         pts.sort()
         mut gxs = allocated(list[f64]())?
         mut gys = allocated(list[f64]())?
-        for pt in &pts:
+        for i, pt in enumerate(&pts):
             px = pt[0]
             py = pt[2]
+            # Sorted ties retain the last observation at each x.
+            next_i = unchecked:
+                i + 1
+            if next_i < len(pts) and pts[next_i][0] == px:
+                continue
             if len(gxs) > 0:
                 last_idx = unchecked:
                     len(gxs) - 1
-                if gxs[last_idx] == px:
-                    gys[last_idx] = py
-                    continue
+                x0 = gxs[last_idx]
+                y0 = gys[last_idx]
+                if (y0 < 0.0 and py > 0.0) or (y0 > 0.0 and py < 0.0):
+                    # Every layer needs a vertex where the supporting stack changes.
+                    cross = x0 + (px - x0) * (y0 / (y0 - py))
+                    if x0 < cross and cross < px:
+                        allocated(gxs.append(cross))?
+                        allocated(gys.append(0.0))?
+                        allocated(all_xs.append(cross))?
             allocated(gxs.append(px))?
             allocated(gys.append(py))?
             allocated(all_xs.append(px))?
-        allocated(series.append(GroupSeries(gid, gxs, gys, col, fl, sz, al, sh, lt)))?
+        allocated(series.append(GroupSeries(gxs, gys, col, fl, sz, al, sh, lt)))?
 
     if len(series) == 0 or len(all_xs) == 0:
         return Ok(allocated(list[Row]())?)
@@ -324,11 +334,11 @@ def stack_series_rows(source: &list[Row], group_count: i64, fill_mode: bool) -> 
 
     ng = len(series)
     nx = len(grid)
-    mut bots = allocated(list[list[f64]]())?
-    mut tops = allocated(list[list[f64]]())?
+    # At a crossing the outgoing and incoming polygons can have different
+    # baselines. Keep both until we know the signs on either side of zero.
+    mut stacks = allocated(list[list[(f64, f64, f64)]]())?
     for _ in range(ng):
-        allocated(bots.append(allocated(list[f64].with_capacity(nx))?))?
-        allocated(tops.append(allocated(list[f64].with_capacity(nx))?))?
+        allocated(stacks.append(allocated(list[(f64, f64, f64)].with_capacity(nx))?))?
 
     for xi in range(nx):
         gx = grid[xi]
@@ -350,29 +360,42 @@ def stack_series_rows(source: &list[Row], group_count: i64, fill_mode: bool) -> 
             si = unchecked:
                 ng - 1 - rev
             v = vals[si]
-            mut lo = 0.0
-            mut hi = 0.0
+            pos_base = pos_acc / pos_total if fill_mode and pos_total > 0.0 else pos_acc
+            neg_base = neg_acc / neg_total if fill_mode and neg_total > 0.0 else neg_acc
             if v >= 0.0:
-                lo = pos_acc
-                hi = pos_acc + v
-                pos_acc = hi
-                if fill_mode and pos_total > 0.0:
-                    lo /= pos_total
-                    hi /= pos_total
+                pos_acc += v
             else:
-                lo = neg_acc + v
-                hi = neg_acc
-                neg_acc = lo
-                if fill_mode and neg_total > 0.0:
-                    lo /= neg_total
-                    hi /= neg_total
-            allocated(bots[si].append(lo))?
-            allocated(tops[si].append(hi))?
+                neg_acc += v
+            total = pos_total if v >= 0.0 else neg_total
+            delta = v / total if fill_mode and total > 0.0 else v
+            allocated(stacks[si].append((pos_base, neg_base, delta)))?
 
     mut out = allocated(list[Row]())?
     for si, s in enumerate(&series):
-        for xi in range(nx):
-            allocated(out.append(make_row(grid[xi], tops[si][xi], bots[si][xi], grid[xi], tops[si][xi], 0.0, s.colour, s.fill, s.size, s.alpha, s.shape, s.linetype, "", s.gid, xi, True, False)))?
+        samples = &stacks[si]
+        mut negative = False
+        for sample in samples:
+            if sample[2] != 0.0:
+                negative = sample[2] < 0.0
+                break
+        mut run = len(out)
+        for xi, sample in enumerate(samples):
+            pos_base, neg_base, delta = *sample
+            if delta != 0.0:
+                negative = delta < 0.0
+            base = neg_base if negative else pos_base
+            edge = base + delta
+            x = grid[xi]
+            allocated(out.append(make_row(x, edge, base, x, edge, 0.0, s.colour, s.fill, s.size, s.alpha, s.shape, s.linetype, "", run, xi, True, False)))?
+            # xi < len(samples), so xi + 1 fits.
+            next_xi = unchecked:
+                xi + 1
+            if delta == 0.0 and next_xi < nx:
+                following = samples[next_xi][2]
+                if following != 0.0 and (following < 0.0) != negative:
+                    run = len(out)
+                    start = neg_base if following < 0.0 else pos_base
+                    allocated(out.append(make_row(x, start, start, x, start, 0.0, s.colour, s.fill, s.size, s.alpha, s.shape, s.linetype, "", run, xi, True, False)))?
     Ok(out)
 
 def prepare_area_rows(source: &list[Row], geom: &Layer, group_count: i64, ys: &PositionScale) -> Result[list[Row], PlotError]:
@@ -722,10 +745,14 @@ def prepare_summary_rows(source: &list[Row], geom: &Layer, x_discrete: bool, gro
         match compute_summary(&b.ys, geom._m2.summary_fun, geom._m2.summary_mult)?:
             case Some(triple):
                 mid, lo, hi = triple
-                allocated(out.append(make_row(b.x, mid, lo, b.x, hi, geom._width, b.colour, b.fill, row_size, b.alpha, b.shape, b.linetype, "", b.group, b.source, True, False)))?
+                base = 0.0 if geom._m2.summary_geom == SummaryGeom.Col else lo
+                allocated(out.append(make_row(b.x, mid, base, b.x, hi, geom._width, b.colour, b.fill, row_size, b.alpha, b.shape, b.linetype, "", b.group, b.source, True, False)))?
             case Nothing:
                 allocated(notes.append("`stat_summary()` skipped a group with no finite observations."))?
-    apply_horizontal_dodge(&mut out, geom._width, geom._position, group_count)?
+    if geom._m2.summary_geom == SummaryGeom.Col and (geom._position == Position.Stack or geom._position == Position.Fill):
+        apply_bar_positions(&mut out, geom._position, group_count)?
+    else:
+        apply_horizontal_dodge(&mut out, geom._width, geom._position, group_count)?
     Ok(out)
 
 def prepare_tile_raster_rows(rows: &mut list[Row], geom: &Layer, x_discrete: bool, y_discrete: bool) -> Result[(), PlotError]:

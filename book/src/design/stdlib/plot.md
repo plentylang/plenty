@@ -178,6 +178,8 @@ replaces this rule. Position adjustments use `Position` (`Identity`, `Stack`,
 - `position_identity()`, `position_stack()`, and `position_fill()` place layers
   directly, stack positive and negative values separately in reverse group order
   (matching the top-to-bottom legend), or normalize stacks to unit height.
+  Stacked areas split at interpolated zero crossings. Each outline follows
+  the edge away from its baseline, including below zero.
 - `position_dodge(width=Unset.Unset)` (`width` in `(0, 1e100]`) reserves one
   slot for every group at each `x`.
 - `position_dodge2(width=Unset.Unset, padding=0.1, preserve=Preserve.Total)`
@@ -188,6 +190,8 @@ replaces this rule. Position adjustments use `Position` (`Identity`, `Stack`,
   deterministic uniform noise via a seeded `std.random` generator (`width` and
   `height` in `[0, 1e100]`, defaulting to `0.4` times data resolution).
   `geom_jitter(...)` is shorthand for `geom_point(position=position_jitter(...))`.
+  SVG and PNG apply point opacity per marker, so overlapping points accumulate
+  opacity.
 
 Histogram and frequency-polygon bins span the finite `x` range (or the range
 aligned to `boundary` or `center`; setting both returns `Conflict`). Supply

@@ -6947,3 +6947,159 @@ p = gg.ggplot(d_bar, gg.aes("g", "y", alpha="a", linetype="lt"), [
         "stat_summary(Col) must honour stroke-opacity and linetype: {sum_col_sec}"
     );
 }
+
+// At 72 dpi SVG points and PNG pixels share a coordinate system. Sample inside
+// the marks so edge antialiasing and two-decimal SVG rounding don't matter.
+fn render_svg_and_png(body: &str) -> (String, impl Fn(f64, f64) -> [u8; 4]) {
+    let source = format!(
+        r#"import std.plot as gg
+import std.io
+import std.bytes
+import std.image
+import std.encoding
+from std.plot import Column, PlotError
+from std.bytes import BytesError
+from std.image import ImageError
+from std.encoding import EncodingError
+
+def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageError | EncodingError]:
+{}
+    mut svg = std.io.cursor(std.bytes.empty()?)
+    drop(p.write_svg(&mut svg, width=4, height=3)?)
+    print(svg.data.to_text()?)?
+    mut png = std.io.cursor(std.bytes.empty()?)
+    drop(p.write_png(&mut png, width=4, height=3, dpi=72)?)
+    image = std.image.decode(&png.data, &std.image.limits())?
+    print(std.encoding.hex_text(image.pixels())?)?
+    Ok(())
+"#,
+        body.lines()
+            .map(|line| format!("    {line}\n"))
+            .collect::<String>()
+    );
+    let out = support::run_file_stdout(&source);
+    let (svg, rgba) = out.rsplit_once('\n').unwrap();
+    assert_eq!(rgba.len(), 288 * 216 * 8);
+    let rgba = rgba.to_owned();
+    (svg.to_owned(), move |x: f64, y: f64| {
+        let start = (y as usize * 288 + x as usize) * 8;
+        u32::from_str_radix(&rgba[start..start + 8], 16)
+            .unwrap()
+            .to_be_bytes()
+    })
+}
+
+#[test]
+fn signed_area_splits_at_interpolated_crossing_on_both_baselines() {
+    // At x=1 A leaves the negative stack at 0 and joins the positive stack at 1.
+    let (svg, pixel) = render_svg_and_png(
+        r##"
+data = gg.table([("x", Column.Num([0.0, 4.0, 0.0, 4.0]?)),
+                 ("y", Column.Num([-1.0, 3.0, 1.0, 1.0]?)),
+                 ("g", Column.Text(["A", "A", "B", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", fill="g"), [
+    gg.geom_area(colour="black"),
+    gg.scale_fill_manual({"A": "#FF0000", "B": "#0000FF"}?),
+    gg.coord_cartesian(xlim=(0.0, 4.0), ylim=(-2.0, 5.0), expand=False),
+    gg.theme_void(),
+]?)?
+"##,
+    );
+    let (l, t, w, h) = parse_clip_rect(&svg, "panel");
+    let x = |v: f64| l + w * v / 4.;
+    let y = |v: f64| t + h * (5. - v) / 7.;
+    let area = geom_section(&svg, "area");
+    assert_eq!(area.matches("<polygon ").count(), 3);
+    let edges: Vec<_> = area
+        .split("<polyline ")
+        .skip(1)
+        .map(parse_points_attr)
+        .collect();
+    for (edge, expected) in edges
+        .iter()
+        .take(2)
+        .zip([[(0., -1.), (1., 0.)], [(1., 1.), (4., 4.)]])
+    {
+        assert_eq!(edge.len(), 2);
+        for (&(px, py), (vx, vy)) in edge.iter().zip(expected) {
+            assert!(
+                (px - x(vx)).abs() < 0.03 && (py - y(vy)).abs() < 0.03,
+                "{area}"
+            );
+        }
+    }
+    assert_eq!(edges.len(), 3);
+    assert_eq!(pixel(x(0.25), y(-0.4)), [255, 0, 0, 255]);
+    assert_eq!(pixel(x(0.9), y(-0.4))[3], 0);
+    assert_eq!(pixel(x(1.), y(0.5)), [0, 0, 255, 255]);
+}
+
+#[test]
+fn summary_columns_stack_group_means_and_scale_outlines() {
+    let body = r##"
+data = gg.table([("x", Column.Num([1.0, 1.0, 1.0]?)),
+                 ("y", Column.Num([2.0, 4.0, 1.0]?)),
+                 ("g", Column.Text(["A", "A", "B"]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y", fill="g"), [
+    gg.stat_summary(geom=gg.SummaryGeom.Col, width=1, linewidth=5, position=gg.position_stack()),
+    gg.scale_fill_manual({"A": "#FF0000", "B": "#0000FF"}?),
+    gg.coord_cartesian(xlim=(0.0, 2.0), ylim=(0.0, 5.0), expand=False),
+    gg.theme_void(),
+]?)?
+"##;
+    let (svg, pixel) = render_svg_and_png(body);
+    let (l, t, w, h) = parse_clip_rect(&svg, "panel");
+    let cols = geom_section(&svg, "summary");
+    let bars: Vec<_> = cols.split("<rect ").skip(1).collect();
+    assert_eq!(bars.len(), 2);
+    assert_eq!(parse_attr(bars[0], "stroke-width"), 14.17);
+    assert!((parse_attr(bars[0], "y") - (t + h * 0.2)).abs() < 0.03);
+    assert!((parse_attr(bars[0], "height") - h * 0.6).abs() < 0.03);
+    assert_eq!(pixel(l + w / 2., t + h * 0.3), [255, 0, 0, 255]);
+    assert_eq!(pixel(l + w / 2., t + h * 0.9), [0, 0, 255, 255]);
+    assert_eq!(pixel(l + w / 4. + 4., t + h / 2.), [0, 0, 0, 255]);
+
+    let flipped = body
+        .replace("position_stack", "position_fill")
+        .replace("coord_cartesian", "coord_flip")
+        .replace("ylim=(0.0, 5.0)", "ylim=(0.0, 1.0)");
+    let (svg, pixel) = render_svg_and_png(&flipped);
+    let (l, t, w, h) = parse_clip_rect(&svg, "panel");
+    let col = geom_section(&svg, "summary")
+        .split("<rect ")
+        .nth(1)
+        .unwrap();
+    assert!((parse_attr(col, "x") - (l + w * 0.25)).abs() < 0.03);
+    assert!((parse_attr(col, "width") - w * 0.75).abs() < 0.03);
+    assert_eq!(pixel(l + w * 0.125, t + h / 2.), [0, 0, 255, 255]);
+    assert_eq!(pixel(l + w * 0.6, t + h / 2.), [255, 0, 0, 255]);
+}
+
+#[test]
+fn point_alpha_accumulates_per_marker_in_svg_and_png() {
+    let (svg, pixel) = render_svg_and_png(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 1.0, 2.0]?)), ("y", Column.Num([1.0, 1.0, 1.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(alpha=0.5, size=6),
+    gg.coord_cartesian(xlim=(0.0, 3.0), ylim=(0.0, 2.0), expand=False),
+    gg.theme_void(),
+]?)?
+"#,
+    );
+    let points = geom_section(&svg, "point");
+    assert_eq!(parse_attr(points, "opacity"), 1.);
+    let circles: Vec<_> = points
+        .split("<circle ")
+        .skip(1)
+        .map(|s| s.split("/>").next().unwrap())
+        .collect();
+    assert_eq!(circles.len(), 3);
+    for (circle, alpha) in circles.iter().zip([192, 192, 128]) {
+        assert_eq!(parse_attr(circle, "opacity"), 0.5);
+        assert_eq!(
+            pixel(parse_attr(circle, "cx"), parse_attr(circle, "cy"))[3],
+            alpha
+        );
+    }
+}

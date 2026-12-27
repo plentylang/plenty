@@ -793,7 +793,8 @@ Milestones 1 and 2 of [`std.plot`](../design/stdlib/plot.md) deliver:
   `textLength` layout preflight, deterministic streaming SVG, and all six
   proposal gallery examples. [Draw a chart](../tutorial/07-modules/26-plotting.md)
   renders its SVG examples during the book build.
-- **Milestone 2:** 12 additional geoms plus `stat_summary` (`area`, `boxplot`,
+- **Milestone 2:** 12 additional geoms plus `stat_summary` (signed stacked areas,
+  stacked and normalized summary columns, `boxplot`,
   `violin`, `density`, `freqpoly`, `pointrange`, `tile`, `raster`, `rect`,
   `label`, `step`, seeded `jitter`, `SummaryFun`/`SummaryGeom`), default
   tricube-weighted loess smoothing (`Smooth.Loess` with interpolation above 250

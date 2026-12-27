@@ -88,33 +88,6 @@ def png_colour_visible(colour: str) -> bool:
 def png_row_alpha(geom: &Layer, row: &Row) -> f64:
     geom._alpha if geom._alpha_set else row.alpha
 
-@copy
-class PanelBox:
-    xlo: f64
-    xhi: f64
-    ylo: f64
-    yhi: f64
-    left: f64
-    top: f64
-    width: f64
-    height: f64
-    flip: bool
-
-def pb_pt(pb: PanelBox, x_val: f64, y_val: f64) -> (f64, f64):
-    if pb.flip:
-        (coordinate(y_val, pb.ylo, pb.yhi, pb.left, pb.width), coordinate(x_val, pb.xlo, pb.xhi, pb.top + pb.height, -pb.height))
-    else:
-        (coordinate(x_val, pb.xlo, pb.xhi, pb.left, pb.width), coordinate(y_val, pb.ylo, pb.yhi, pb.top + pb.height, -pb.height))
-
-def pb_rect(pb: PanelBox, x0: f64, x1: f64, y0: f64, y1: f64) -> (f64, f64, f64, f64):
-    p0 = pb_pt(pb, x0, y0)
-    p1 = pb_pt(pb, x1, y1)
-    rx = std.math.min(p0[0], p1[0])
-    ry = std.math.min(p0[1], p1[1])
-    rw = std.math.abs_float(p1[0] - p0[0])
-    rh = std.math.abs_float(p1[1] - p0[1])
-    (rx, ry, rw, rh)
-
 def png_draw_line_styled(c: &mut Canvas, x1: f64, y1: f64, x2: f64, y2: f64, style: &ConcreteLine) -> Result[(), PlotError]:
     if style.blank or style.linetype == Linetype.Blank or style.linewidth <= 0.0:
         return Ok(())
@@ -407,7 +380,7 @@ def png_draw_bars(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(),
         op = png_row_alpha(geom, row)
         canvas_fill_rect(c, rx, ry, rw, rh, row.fill, op)
         if png_colour_visible(row.colour) and row.linetype != Linetype.Blank:
-            canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, 1.0, row.linetype, op)?
+            canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, bar_stroke_pt(geom), row.linetype, op)?
     Ok(())
 
 def png_draw_intervals(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, with_caps: bool) -> Result[(), PlotError]:
@@ -759,7 +732,7 @@ def png_draw_label_geom(c: &mut Canvas, ctx: &mut PngFontCtx, layer: &LayerRows,
         png_draw_text_line(c, ctx, bx + bw / 2.0, by + bh / 2.0 + pt_size * 0.35, row.text, &style, "middle", op, 0.0)?
     Ok(())
 
-def png_draw_summary(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig, y_tr: Transform) -> Result[(), PlotError]:
+def png_draw_summary(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
     geom = &layer.layer
     match geom._m2.summary_geom:
         case SummaryGeom.Pointrange:
@@ -769,16 +742,7 @@ def png_draw_summary(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg:
         case SummaryGeom.Line:
             png_draw_lines(c, layer, pb, True)
         case SummaryGeom.Col:
-            base_y = transformed(0.0, y_tr).unwrap_or(0.0)
-            for row in &layer.rows:
-                if not row.valid:
-                    continue
-                rx, ry, rw, rh = pb_rect(pb, row.x - row.width / 2.0, row.x + row.width / 2.0, base_y, row.y)
-                op = png_row_alpha(geom, row)
-                canvas_fill_rect(c, rx, ry, rw, rh, row.fill, op)
-                if png_colour_visible(row.colour) and row.linetype != Linetype.Blank:
-                    canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, 1.0, row.linetype, op)?
-            Ok(())
+            png_draw_bars(c, layer, pb)
         case SummaryGeom.Errorbar | SummaryGeom.Linerange:
             with_caps = geom._m2.summary_geom == SummaryGeom.Errorbar
             for row in &layer.rows:
@@ -846,7 +810,7 @@ def png_draw_layer(c: &mut Canvas, ctx: &mut PngFontCtx, layer: &LayerRows, pb: 
     if kind == GEOM_LABEL():
         return png_draw_label_geom(c, ctx, layer, pb, theme)
     if kind == GEOM_SUMMARY():
-        return png_draw_summary(c, layer, pb, shape_cfg, y_tr)
+        return png_draw_summary(c, layer, pb, shape_cfg)
     Ok(())
 
 def png_draw_outer_chrome(c: &mut Canvas, ctx: &mut PngFontCtx, w: f64, h: f64, tag_blk: &TextBlock, title: &TextBlock, subtitle: &TextBlock, caption: &TextBlock, theme: &ResolvedTheme) -> Result[(), PlotError]:
