@@ -38,7 +38,8 @@ and exercised independently. Its jobs run in parallel:
 Optional-engine jobs use `runtime-checks` for both module tests and tutorial
 examples, reusing the compiler, embedded runtime and integration test binary.
 Cargo also builds the CLI for the integration target, so the sales-report
-application uses that binary without a separate compiler build.
+application uses that binary without a separate compiler build. The linalg jobs
+also run `test_std_numeric::`, whose engine tests return early elsewhere.
 `just ci dataframe linalg` follows the same rule locally. The
 `doctests` job still verifies a default-feature compiler build separately.
 

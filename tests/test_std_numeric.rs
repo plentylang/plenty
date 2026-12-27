@@ -1309,12 +1309,6 @@ match opt.minimize_bfgs(&rosen_fg, &[-1.2, 1.0]?, gtol=1e-12, max_iterations=1):
     case _:
         print("bfgs_wrong")?
 
-# 6. Pure-Plenty low-degree polynomial roots (degrees 0, 1, 2 + leading/trailing zeros)
-(r0_re, r0_im) = num.roots(&[5.0]?)?
-(r1_re, r1_im) = num.roots(&[0.0, 2.0, -6.0, 0.0]?)?
-(r2_re, r2_im) = num.roots(&[1.0, 0.0, 4.0]?)?
-print(len(r0_re) == 0, len(r1_re) == 2, close(r1_re[0], 3.0), r1_re[1] == 0.0)?
-print(len(r2_re) == 2, r2_re[0].fabs() < 1e-15, close(r2_im[0].fabs(), 2.0))?
 # Audit regressions: L-BFGS-B large-|x| proj_grad_inf (no x - g cancellation) & Wolfe long-step doubling
 big_x_fg = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:
     d = x[0] - 1000000000100.0
@@ -1330,7 +1324,7 @@ huber_fg = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:
 bfgs_h = opt.minimize_bfgs(&huber_fg, &[0.0]?, gtol=1e-6)?
 print(close(bfgs_h.x[0], 1e7, rel=1e-5))?
 "#,
-        "True True True\nTrue True True\nTrue True True\nTrue True True\nTrue True True\nTrue True True\nTrue True True True\nnm_prop\nTrue True\nTrue True True True\nTrue True True\nTrue\nTrue",
+        "True True True\nTrue True True\nTrue True True\nTrue True True\nTrue True True\nTrue True True\nTrue True True True\nnm_prop\nTrue True\nTrue\nTrue",
     );
 }
 
@@ -1420,15 +1414,7 @@ h_fail = def(v: &list[f64]) -> Result[f64, MathError]:
     math.log(-1.0)
 print(diff.jacobian(&j_fail, &[1.0]?, &mut j_err).is_err(), diff.hessian(&h_fail, &[1.0]?, &mut h_err).is_err())?
 
-# 3. Roots degree-2 extreme real_part & Kahan quadratic cancellation
-(k_re, k_im) = num.roots(&[94906265.625, -189812534.0, 94906268.375]?)?
-r_lo = math.min(k_re[0], k_re[1])
-r_hi = math.max(k_re[0], k_re[1])
-print(close(r_lo, 1.0, rel=1e-14), close(r_hi, 1.0000000289759583, rel=1e-14), k_im[0] == 0.0)?
-(cr_re, cr_im) = num.roots(&[1.0, 1e-200, 1e300]?)?
-print(close(cr_re[0], -5e-201, rel=1e-12, abs_tol=0.0), close(cr_im[0].fabs(), 1e150, rel=1e-12, abs_tol=0.0))?
-
-# 4. Minimization Round 2 regressions:
+# 3. Minimization Round 2 regressions:
 # - eval_fg resized g -> Domain
 shrink_g = def(x: &list[f64], g: &mut list[f64]) -> Result[f64, NumericError]:
     g.clear()
@@ -1496,7 +1482,7 @@ match opt.minimize_lbfgsb(&fail_fg, &[1.0]?, &[-5.0]?, &[5.0]?):
         prop2_ok = False
 print(prop2_ok, opt.minimize_lbfgsb(&steep_fg, &[1.0]?, &[5.0]?, &[-5.0]?).is_err(), opt.minimize_lbfgsb(&steep_fg, &[1.0]?, &[f64.INF]?, &[f64.INF]?).is_err())?
 "#,
-        "True True\nTrue True True\nTrue True\nTrue True True\nTrue True True\nTrue True True\nTrue True\nTrue True True\nTrue True\nbfgs_g_dom\nlbfgs_g_dom\nTrue True\nTrue True True\nTrue True True",
+        "True True\nTrue True True\nTrue True\nTrue True True\nTrue True True\nTrue True True\nTrue True\nbfgs_g_dom\nlbfgs_g_dom\nTrue True\nTrue True True\nTrue True True",
     );
 }
 
@@ -1535,6 +1521,30 @@ lin_uf_ex = ip.linear(&[0.0, 1e115]?, &[1e-200, 1e-200 + 1.450517638564143e-216]
 print(close(lin_q1.at(4.0)?, 1.5e308, rel=1e-12) and close(lin_q2.at(0.1e308)?, -1.3e308, rel=1e-12), close(lin_q3.at(1.2e308)?, 1.7e308, rel=1e-12), close(lin_uf_ex.at(1e135)?, 1.450517759929779e-196, rel=1e-12, abs_tol=0.0))?
 "#,
         "True True True\nTrue True True\nTrue True True\nTrue True True\nTrue True True",
+    );
+}
+
+/// Closed forms, but any use of `roots` links the engine for higher degrees.
+#[test]
+fn milestone2_low_degree_roots_with_linalg_engine() {
+    native_linalg(
+        r#"
+# 1. Degrees 0, 1, 2 + leading/trailing zeros
+(r0_re, r0_im) = num.roots(&[5.0]?)?
+(r1_re, r1_im) = num.roots(&[0.0, 2.0, -6.0, 0.0]?)?
+(r2_re, r2_im) = num.roots(&[1.0, 0.0, 4.0]?)?
+print(len(r0_re) == 0, len(r1_re) == 2, close(r1_re[0], 3.0), r1_re[1] == 0.0)?
+print(len(r2_re) == 2, r2_re[0].fabs() < 1e-15, close(r2_im[0].fabs(), 2.0))?
+
+# 2. Degree-2 extreme real_part & Kahan quadratic cancellation
+(k_re, k_im) = num.roots(&[94906265.625, -189812534.0, 94906268.375]?)?
+r_lo = math.min(k_re[0], k_re[1])
+r_hi = math.max(k_re[0], k_re[1])
+print(close(r_lo, 1.0, rel=1e-14), close(r_hi, 1.0000000289759583, rel=1e-14), k_im[0] == 0.0)?
+(cr_re, cr_im) = num.roots(&[1.0, 1e-200, 1e300]?)?
+print(close(cr_re[0], -5e-201, rel=1e-12, abs_tol=0.0), close(cr_im[0].fabs(), 1e150, rel=1e-12, abs_tol=0.0))?
+"#,
+        "True True True True\nTrue True True\nTrue True True\nTrue True",
     );
 }
 
