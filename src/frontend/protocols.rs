@@ -1144,14 +1144,15 @@ fn resolve_boxed_type(
         {
             return Err(invalid("uses the implementing type outside its receiver"));
         }
-        if output.as_ref().is_some_and(Ty::contains_reference) {
-            return Err(invalid("returns a reference or view"));
-        }
         if inputs.len() > 256 {
             return Err(invalid("exceeds the 255 argument limit"));
         }
         let signature = crate::op::CallableSig::new(inputs[1..].to_vec(), output);
-        callables::validate(&signature, &reference.at)?;
+        let owner = callables::Owner::Protocol {
+            protocol: protocol.name.clone(),
+            method: method.name.clone(),
+        };
+        aliases.check_signature(&signature, owner, &reference.at)?;
         methods.push(crate::boxed::ProtocolMethod {
             name: method.name.clone(),
             mutable: *mutable,

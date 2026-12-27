@@ -268,13 +268,9 @@ impl TypeRef {
                     .collect::<Result<_>>()?,
                 output.resolve(aliases)?,
             );
-            callables::validate(&signature, &self.at)?;
             let boxed = crate::op::BoxedMode::from_name(name);
-            if boxed.is_some() && signature.output.as_ref().is_some_and(Ty::carries_loan) {
-                return Err(self
-                    .at
-                    .error(format!("{name} callbacks cannot return references yet")));
-            }
+            let owner = boxed.map_or(callables::Owner::Callable, callables::Owner::Boxed);
+            aliases.check_signature(&signature, owner, &self.at)?;
             if matches!(name.as_str(), "Closure" | "OnceClosure") {
                 return Ok(Some(Ty::Closure(Arc::new(
                     crate::closure::ClosureType::new(
