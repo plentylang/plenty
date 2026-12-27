@@ -1,0 +1,786 @@
+
+# Part of std.plot: Milestone 2 layer preparation (loess/lm smooth, area,
+# boxplot, violin, density, freqpoly, summary, tile/raster, jitter, dodge2).
+
+def x_bucket_key(x: f64) -> Result[str, PlotError]:
+    allocated(str.from(x if x != 0.0 else 0.0))
+
+def infer_resolution(vals: &list[f64], discrete: bool) -> Result[f64, PlotError]:
+    if discrete or len(vals) < 2:
+        return Ok(1.0)
+    mut sorted = allocated(list[f64].with_capacity(len(vals)))?
+    for v in vals:
+        if finite(*v):
+            allocated(sorted.append(*v))?
+    if len(sorted) < 2:
+        return Ok(1.0)
+    sorted.sort()
+    mut min_diff = -1.0
+    for i in range(1, len(sorted)):
+        # i >= 1 proves i - 1 >= 0.
+        prev = unchecked:
+            i - 1
+        d = sorted[i] - sorted[prev]
+        if d > 0.0 and finite(d):
+            if min_diff < 0.0 or d < min_diff:
+                min_diff = d
+    if min_diff <= 0.0:
+        return Ok(1.0)
+    Ok(min_diff)
+
+def apply_jitter_position(rows: &mut list[Row], x_discrete: bool, y_discrete: bool, width: Option[f64], height: Option[f64], seed: u64, shift_interval: bool) -> Result[(), PlotError]:
+    mut xs = allocated(list[f64].with_capacity(len(rows)))?
+    mut ys = allocated(list[f64].with_capacity(len(rows)))?
+    for row in rows:
+        if row.valid:
+            allocated(xs.append(row.x))?
+            allocated(ys.append(row.y))?
+    jx = match width:
+        case Some(w):
+            w
+        case Nothing:
+            0.4 * infer_resolution(&xs, x_discrete)?
+    jy = match height:
+        case Some(h):
+            h
+        case Nothing:
+            0.4 * infer_resolution(&ys, y_discrete)?
+    mut rng = std.random.seeded(seed)
+    for row in rows:
+        if not row.valid:
+            continue
+        if jx > 0.0:
+            row.x += (rng.next_f64() * 2.0 - 1.0) * jx
+        if jy > 0.0:
+            dy = (rng.next_f64() * 2.0 - 1.0) * jy
+            row.y += dy
+            if shift_interval:
+                row.bottom += dy
+                row.yend += dy
+    Ok(())
+
+def apply_dodge2_position(rows: &mut list[Row], default_width: f64, opt_width: Option[f64], padding: f64, preserve: Preserve) -> Result[(), PlotError]:
+    mut bucket_keys = allocated(list[str]())?
+    mut bucket_map = allocated(dict[str, i64]())?
+    mut bucket_groups = allocated(list[list[i64]]())?
+    for row in rows:
+        if not row.valid or row.aux_kind != 0:
+            continue
+        xk = x_bucket_key(row.x)?
+        idx = match bucket_map.get(xk):
+            case Some(i):
+                i
+            case Nothing:
+                ni = len(bucket_keys)
+                allocated(bucket_map.insert(xk, ni))?
+                allocated(bucket_keys.append(xk))?
+                allocated(bucket_groups.append(allocated(list[i64]())?))?
+                ni
+        if row.group not in bucket_groups[idx]:
+            allocated(bucket_groups[idx].append(row.group))?
+
+    mut max_k = 1
+    for groups in &mut bucket_groups:
+        groups.sort()
+        if len(groups) > max_k:
+            max_k = len(groups)
+
+    total_w = opt_width.unwrap_or(default_width)
+    mut offsets = allocated(dict[(str, i64), (f64, f64)]())?
+    for bi, xk in enumerate(&bucket_keys):
+        groups = &bucket_groups[bi]
+        kx = len(groups)
+        if kx == 0:
+            continue
+        for gi, gid in enumerate(groups):
+            if max_k <= 1:
+                allocated(offsets.insert((*xk, *gid), (0.0, total_w)))?
+            elif preserve == Preserve.Single:
+                slot_w = total_w / f64(max_k)
+                elem_w = slot_w * (1.0 - padding)
+                used_w = f64(kx) * slot_w
+                dx = -used_w / 2.0 + (f64(gi) + 0.5) * slot_w
+                allocated(offsets.insert((*xk, *gid), (dx, elem_w)))?
+            else:
+                slot_w = total_w / f64(kx)
+                elem_w = slot_w * (1.0 - padding) if kx > 1 else total_w
+                dx = -total_w / 2.0 + (f64(gi) + 0.5) * slot_w
+                allocated(offsets.insert((*xk, *gid), (dx, elem_w)))?
+
+    for row in rows:
+        if not row.valid:
+            continue
+        xk = x_bucket_key(row.x)?
+        match offsets.get((xk, row.group)):
+            case Some(adj):
+                row.x += adj[0]
+                if row.aux_kind == 0:
+                    row.width = adj[1]
+            case Nothing:
+                pass
+    Ok(())
+
+def max_groups_per_x(rows: &list[Row]) -> Result[i64, PlotError]:
+    mut bucket_map = allocated(dict[str, i64]())?
+    mut bucket_groups = allocated(list[list[i64]]())?
+    for row in rows:
+        if not row.valid or row.aux_kind != 0:
+            continue
+        xk = x_bucket_key(row.x)?
+        idx = match bucket_map.get(xk):
+            case Some(i):
+                i
+            case Nothing:
+                ni = len(bucket_groups)
+                allocated(bucket_map.insert(xk, ni))?
+                allocated(bucket_groups.append(allocated(list[i64]())?))?
+                ni
+        if row.group not in bucket_groups[idx]:
+            allocated(bucket_groups[idx].append(row.group))?
+    mut max_k = 0
+    for groups in &bucket_groups:
+        if len(groups) > max_k:
+            max_k = len(groups)
+    Ok(max_k)
+
+def apply_horizontal_dodge(rows: &mut list[Row], default_width: f64, position: Position, num_groups: i64) -> Result[(), PlotError]:
+    match position:
+        case Position.Dodge2(w_opt, padding, preserve):
+            apply_dodge2_position(rows, default_width, w_opt, padding, preserve)
+        case Position.Dodge:
+            if max_groups_per_x(rows)? <= 1:
+                for row in rows:
+                    if row.valid and row.aux_kind == 0:
+                        row.width = default_width
+                return Ok(())
+            group_count = std.math.max(1, num_groups)
+            slot_w = default_width / f64(group_count)
+            for row in rows:
+                if not row.valid:
+                    continue
+                row.x += -default_width / 2.0 + (f64(row.group) + 0.5) * slot_w
+                if row.aux_kind == 0:
+                    row.width = slot_w
+            Ok(())
+        case Position.DodgeWidth(dw):
+            if max_groups_per_x(rows)? <= 1:
+                elem_w = std.math.min(default_width, dw)
+                for row in rows:
+                    if row.valid and row.aux_kind == 0:
+                        row.width = elem_w
+                return Ok(())
+            group_count = std.math.max(1, num_groups)
+            slot_w = dw / f64(group_count)
+            elem_w = std.math.min(default_width / f64(group_count), slot_w)
+            for row in rows:
+                if not row.valid:
+                    continue
+                row.x += -dw / 2.0 + (f64(row.group) + 0.5) * slot_w
+                if row.aux_kind == 0:
+                    row.width = elem_w
+            Ok(())
+        case _:
+            Ok(())
+
+def prepare_smooth_rows(result: &list[Row], geom: &Layer, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
+    is_loess = geom._smooth_method == Smooth.Loess
+    method_note = "`geom_smooth()` using method = 'loess'" if is_loess else "`geom_smooth()` using method = 'lm'"
+    mut emitted_notes = allocated(set[str]())?
+    allocated(emitted_notes.add(method_note))?
+    allocated(notes.append(method_note))?
+    mut smooth_rows = allocated(list[Row]())?
+    for gid in range(group_count):
+        mut gxs = allocated(list[f64]())?
+        mut gys = allocated(list[f64]())?
+        mut g_colour = svg_colour(geom._colour if geom._colour != "" else "#3366FF")?
+        mut g_fill = svg_colour(geom._fill if geom._fill != "" else "#999999")?
+        mut g_alpha = geom._alpha
+        mut g_lt = geom._linetype
+        mut has_style = False
+        for r in result:
+            if r.group == gid and r.valid:
+                allocated(gxs.append(r.x))?
+                allocated(gys.append(r.y))?
+                if not has_style:
+                    g_colour = r.colour
+                    g_fill = r.fill
+                    g_alpha = r.alpha
+                    g_lt = r.linetype
+                    has_style = True
+        fit_opt = if is_loess:
+            compute_smooth_loess(&gxs, &gys, geom._smooth_n, geom._level, geom._m2.smooth_span, geom._m2.smooth_degree, geom._se)?
+        else:
+            compute_smooth_lm(&gxs, &gys, geom._se, geom._level, geom._smooth_n)?
+        match fit_opt:
+            case Some(fit):
+                if fit.note != "" and fit.note not in emitted_notes:
+                    allocated(emitted_notes.add(fit.note))?
+                    allocated(notes.append(fit.note))?
+                for pt in &fit.points:
+                    allocated(smooth_rows.append(make_row(pt.x, pt.y, pt.ymin, pt.x, pt.ymax, 0.0, g_colour, g_fill, geom._size, g_alpha, Shape.Circle, g_lt, "", gid, 0, True, fit.has_se)))?
+            case Nothing:
+                allocated(notes.append("`geom_smooth()` skipped a group with fewer than 2 distinct x values."))?
+    Ok(smooth_rows)
+
+def interp_series_y(xs: &list[f64], ys: &list[f64], target_x: f64) -> f64:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    # n >= 1 proves n - 1 >= 0.
+    last = unchecked:
+        n - 1
+    if target_x < xs[0] or target_x > xs[last]:
+        return 0.0
+    if n == 1:
+        return ys[0]
+    mut lo = 0
+    mut hi = last
+    while lo < hi:
+        # 0 <= lo < hi <= last < i64.MAX.
+        mid = unchecked:
+            lo + (hi - lo) // 2
+        if xs[mid] < target_x:
+            lo = unchecked:
+                mid + 1
+        else:
+            hi = mid
+    if xs[lo] == target_x or lo == 0:
+        return ys[lo]
+    # lo >= 1 proves lo - 1 >= 0.
+    prev = unchecked:
+        lo - 1
+    dx = xs[lo] - xs[prev]
+    if dx <= 0.0 or not finite(dx):
+        return ys[lo]
+    t = (target_x - xs[prev]) / dx
+    ys[prev] + (ys[lo] - ys[prev]) * t
+
+class GroupSeries:
+    xs: list[f64]
+    ys: list[f64]
+    colour: str
+    fill: str
+    size: f64
+    alpha: f64
+    shape: Shape
+    linetype: Linetype
+
+def stack_series_rows(source: &list[Row], group_count: i64, fill_mode: bool) -> Result[list[Row], PlotError]:
+    mut series = allocated(list[GroupSeries]())?
+    mut all_xs = allocated(list[f64]())?
+    for gid in range(group_count):
+        mut pts = allocated(list[(f64, i64, f64)]())?
+        mut has_style = False
+        mut col = "black"
+        mut fl = "#595959"
+        mut sz = 0.5
+        mut al = 1.0
+        mut sh = Shape.Circle
+        mut lt = Linetype.Solid
+        for idx, r in enumerate(source):
+            if r.group == gid and r.valid:
+                allocated(pts.append((r.x, idx, r.y)))?
+                if not has_style:
+                    col = r.colour
+                    fl = r.fill
+                    sz = r.size
+                    al = r.alpha
+                    sh = r.shape
+                    lt = r.linetype
+                    has_style = True
+        if len(pts) == 0:
+            continue
+        pts.sort()
+        mut gxs = allocated(list[f64]())?
+        mut gys = allocated(list[f64]())?
+        for i, pt in enumerate(&pts):
+            px = pt[0]
+            py = pt[2]
+            # Sorted ties retain the last observation at each x.
+            next_i = unchecked:
+                i + 1
+            if next_i < len(pts) and pts[next_i][0] == px:
+                continue
+            if len(gxs) > 0:
+                last_idx = unchecked:
+                    len(gxs) - 1
+                x0 = gxs[last_idx]
+                y0 = gys[last_idx]
+                if (y0 < 0.0 and py > 0.0) or (y0 > 0.0 and py < 0.0):
+                    # Every layer needs a vertex where the supporting stack changes.
+                    cross = x0 + (px - x0) * (y0 / (y0 - py))
+                    if x0 < cross and cross < px:
+                        allocated(gxs.append(cross))?
+                        allocated(gys.append(0.0))?
+                        allocated(all_xs.append(cross))?
+            allocated(gxs.append(px))?
+            allocated(gys.append(py))?
+            allocated(all_xs.append(px))?
+        allocated(series.append(GroupSeries(gxs, gys, col, fl, sz, al, sh, lt)))?
+
+    if len(series) == 0 or len(all_xs) == 0:
+        return Ok(allocated(list[Row]())?)
+
+    all_xs.sort()
+    mut grid = allocated(list[f64]())?
+    for xv in &all_xs:
+        if len(grid) == 0:
+            allocated(grid.append(*xv))?
+        else:
+            last_g = unchecked:
+                len(grid) - 1
+            if grid[last_g] != *xv:
+                allocated(grid.append(*xv))?
+
+    ng = len(series)
+    nx = len(grid)
+    # At a crossing the outgoing and incoming polygons can have different
+    # baselines. Keep both until we know the signs on either side of zero.
+    mut stacks = allocated(list[list[(f64, f64, f64)]]())?
+    for _ in range(ng):
+        allocated(stacks.append(allocated(list[(f64, f64, f64)].with_capacity(nx))?))?
+
+    for xi in range(nx):
+        gx = grid[xi]
+        mut vals = allocated(list[f64].with_capacity(ng))?
+        mut pos_total = 0.0
+        mut neg_total = 0.0
+        for s in &series:
+            v = interp_series_y(&s.xs, &s.ys, gx)
+            allocated(vals.append(v))?
+            if v >= 0.0:
+                pos_total += v
+            else:
+                neg_total += -v
+        mut pos_acc = 0.0
+        mut neg_acc = 0.0
+        # Stack highest group index at bottom (ggplot2 stack order).
+        for rev in range(ng):
+            # 0 <= rev < ng proves ng - 1 - rev is in 0..ng - 1.
+            si = unchecked:
+                ng - 1 - rev
+            v = vals[si]
+            pos_base = pos_acc / pos_total if fill_mode and pos_total > 0.0 else pos_acc
+            neg_base = neg_acc / neg_total if fill_mode and neg_total > 0.0 else neg_acc
+            if v >= 0.0:
+                pos_acc += v
+            else:
+                neg_acc += v
+            total = pos_total if v >= 0.0 else neg_total
+            delta = v / total if fill_mode and total > 0.0 else v
+            allocated(stacks[si].append((pos_base, neg_base, delta)))?
+
+    mut out = allocated(list[Row]())?
+    for si, s in enumerate(&series):
+        samples = &stacks[si]
+        mut negative = False
+        for sample in samples:
+            if sample[2] != 0.0:
+                negative = sample[2] < 0.0
+                break
+        mut run = len(out)
+        for xi, sample in enumerate(samples):
+            pos_base, neg_base, delta = *sample
+            if delta != 0.0:
+                negative = delta < 0.0
+            base = neg_base if negative else pos_base
+            edge = base + delta
+            x = grid[xi]
+            allocated(out.append(make_row(x, edge, base, x, edge, 0.0, s.colour, s.fill, s.size, s.alpha, s.shape, s.linetype, "", run, xi, True, False)))?
+            # xi < len(samples), so xi + 1 fits.
+            next_xi = unchecked:
+                xi + 1
+            if delta == 0.0 and next_xi < nx:
+                following = samples[next_xi][2]
+                if following != 0.0 and (following < 0.0) != negative:
+                    run = len(out)
+                    start = neg_base if following < 0.0 else pos_base
+                    allocated(out.append(make_row(x, start, start, x, start, 0.0, s.colour, s.fill, s.size, s.alpha, s.shape, s.linetype, "", run, xi, True, False)))?
+    Ok(out)
+
+def prepare_area_rows(source: &list[Row], geom: &Layer, group_count: i64, ys: &PositionScale) -> Result[list[Row], PlotError]:
+    if geom._position == Position.Stack or geom._position == Position.Fill:
+        return stack_series_rows(source, group_count, geom._position == Position.Fill)
+    base_y = transformed(0.0, ys._transform).unwrap_or(0.0)
+    mut order = allocated(list[(i64, f64, i64)]())?
+    for idx, r in enumerate(source):
+        if r.valid:
+            allocated(order.append((r.group, r.x, idx)))?
+    order.sort()
+    mut out = allocated(list[Row]())?
+    for entry in &order:
+        r = &source[entry[2]]
+        allocated(out.append(make_row(r.x, r.y, base_y, r.x, r.y, r.width, r.colour, r.fill, r.size, r.alpha, r.shape, r.linetype, "", r.group, r.source, True, False)))?
+    Ok(out)
+
+class StatBucket:
+    x: f64
+    group: i64
+    ys: list[f64]
+    colour: str
+    fill: str
+    size: f64
+    alpha: f64
+    shape: Shape
+    linetype: Linetype
+    source: i64
+    min_x: f64
+    max_x: f64
+
+def collect_y_buckets(source: &list[Row], x_discrete: bool, explicit_group: bool) -> Result[list[StatBucket], PlotError]:
+    by_group_only = explicit_group and not x_discrete
+    mut index_map = allocated(dict[(str, i64), i64]())?
+    mut buckets = allocated(list[StatBucket]())?
+    for r in source:
+        if not r.valid:
+            continue
+        xk = "" if by_group_only else x_bucket_key(r.x)?
+        key = (xk, r.group)
+        match index_map.get(key):
+            case Some(idx):
+                allocated(buckets[idx].ys.append(r.y))?
+                if r.x < buckets[idx].min_x:
+                    buckets[idx].min_x = r.x
+                if r.x > buckets[idx].max_x:
+                    buckets[idx].max_x = r.x
+            case Nothing:
+                idx = len(buckets)
+                allocated(index_map.insert(key, idx))?
+                mut ys = allocated(list[f64]())?
+                allocated(ys.append(r.y))?
+                allocated(buckets.append(StatBucket(r.x, r.group, ys, r.colour, r.fill, r.size, r.alpha, r.shape, r.linetype, r.source, r.x, r.x)))?
+    for b in &mut buckets:
+        if by_group_only:
+            b.x = 0.5 * (b.min_x + b.max_x)
+    mut order = allocated(list[(f64, i64, i64)]())?
+    for idx, b in enumerate(&buckets):
+        allocated(order.append((b.x, b.group, idx)))?
+    order.sort()
+    mut sorted_buckets = allocated(list[StatBucket]())?
+    for entry in &order:
+        b = &buckets[entry[2]]
+        allocated(sorted_buckets.append(StatBucket(b.x, b.group, allocated(copy(&b.ys))?, b.colour, b.fill, b.size, b.alpha, b.shape, b.linetype, b.source, b.min_x, b.max_x)))?
+    Ok(sorted_buckets)
+
+def prepare_boxplot_rows(source: &list[Row], geom: &Layer, x_discrete: bool, explicit_group: bool, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
+    buckets = collect_y_buckets(source, x_discrete, explicit_group)?
+    mut out = allocated(list[Row]())?
+    for b in &buckets:
+        match compute_boxplot(&b.ys, geom._m2.boxplot_coef)?:
+            case Some(st):
+                allocated(out.append(Row(b.x, st.middle, st.lower, b.x, st.upper, geom._width, 0.0, st.lower_whisker, st.upper_whisker, 0, b.colour, b.fill, b.size, b.alpha, Shape.Circle, b.linetype, "", b.group, b.source, True, False)))?
+                out_col = svg_colour(geom._m2.outlier_colour)? if geom._m2.outlier_colour != "" else b.colour
+                for oy in &st.outliers:
+                    allocated(out.append(Row(b.x, *oy, *oy, b.x, *oy, geom._width, 0.0, 0.0, 0.0, 1, out_col, out_col, geom._m2.outlier_size, geom._m2.outlier_alpha, geom._m2.outlier_shape, Linetype.Solid, "", b.group, b.source, True, False)))?
+            case Nothing:
+                allocated(notes.append("`geom_boxplot()` skipped a group with no finite observations."))?
+    apply_horizontal_dodge(&mut out, geom._width, geom._position, group_count)?
+    Ok(out)
+
+def prepare_density_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, ys: &PositionScale, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
+    need_common_grid = geom._position == Position.Stack or geom._position == Position.Fill
+    mut from_opt: Option[f64] = Nothing
+    mut to_opt: Option[f64] = Nothing
+    if need_common_grid:
+        mut all_xs = allocated(list[f64]())?
+        for r in source:
+            if r.valid and finite(r.x):
+                allocated(all_xs.append(r.x))?
+        if len(all_xs) >= 2:
+            all_xs.sort()
+            last_x = unchecked:
+                len(all_xs) - 1
+            mut max_bw = 0.0
+            for gid in range(group_count):
+                mut gxs = allocated(list[f64]())?
+                for r in source:
+                    if r.group == gid and r.valid and finite(r.x):
+                        allocated(gxs.append(r.x))?
+                if len(gxs) >= 2:
+                    gxs.sort()
+                    base_bw = match geom._m2.density_bw:
+                        case Some(b):
+                            b
+                        case Nothing:
+                            bw_nrd0(&gxs)
+                    bw = base_bw * geom._m2.density_adjust
+                    if finite(bw) and bw > max_bw:
+                        max_bw = bw
+            if geom._m2.density_trim:
+                from_opt = Some(all_xs[0])
+                to_opt = Some(all_xs[last_x])
+            elif max_bw > 0.0:
+                lo = all_xs[0] - 3.0 * max_bw
+                hi = all_xs[last_x] + 3.0 * max_bw
+                if not finite(lo) or not finite(hi) or not finite(hi - lo):
+                    return Ok(allocated(list[Row]())?)
+                from_opt = Some(lo)
+                to_opt = Some(hi)
+
+    mut raw_rows = allocated(list[Row]())?
+    stat_var = mapping._y_stat
+    for gid in range(group_count):
+        mut gxs = allocated(list[f64]())?
+        mut col = svg_colour(geom._colour if geom._colour != "" else "black")?
+        mut fl = svg_colour(geom._fill if geom._fill != "" else "transparent")?
+        mut sz = geom._size
+        mut al = geom._alpha
+        mut lt = geom._linetype
+        mut has_style = False
+        for r in source:
+            if r.group == gid and r.valid:
+                allocated(gxs.append(r.x))?
+                if not has_style:
+                    col = r.colour
+                    fl = r.fill
+                    sz = r.size
+                    al = r.alpha
+                    lt = r.linetype
+                    has_style = True
+                elif col != r.colour or fl != r.fill:
+                    return Err(PlotError.Conflict("density group contains multiple colours; include them in grouping"))
+        match compute_density(&gxs, geom._m2.density_n, geom._m2.density_bw, geom._m2.density_adjust, geom._m2.density_trim, from_opt, to_opt)?:
+            case Some(fit):
+                for idx, pt in enumerate(&fit.points):
+                    val = stat_density_value(pt, stat_var)
+                    allocated(raw_rows.append(make_row(pt.x, val, 0.0, pt.x, val, 0.0, col, fl, sz, al, Shape.Circle, lt, "", gid, idx, True, False)))?
+            case Nothing:
+                allocated(notes.append("`geom_density()` skipped a group with fewer than 2 finite observations."))?
+
+    mut positioned = if need_common_grid:
+        stack_series_rows(&raw_rows, group_count, geom._position == Position.Fill)?
+    else:
+        raw_rows
+
+    mut zero_base_opt = transformed(0.0, ys._transform)
+    match ys._limits:
+        case Some(pair):
+            if pair[0] > 0.0:
+                match transformed(pair[0], ys._transform):
+                    case Some(tlo):
+                        zero_base_opt = Some(tlo)
+                    case Nothing:
+                        pass
+        case Nothing:
+            pass
+    if zero_base_opt.is_none():
+        mut min_ty = 0.0
+        mut has_ty = False
+        for r in &positioned:
+            mut keep = True
+            match ys._limits:
+                case Some(pair):
+                    keep = r.y >= pair[0] and r.y <= pair[1]
+                case Nothing:
+                    pass
+            if keep:
+                match transformed(r.y, ys._transform):
+                    case Some(v):
+                        if not has_ty or v < min_ty:
+                            min_ty = v
+                            has_ty = True
+                    case Nothing:
+                        pass
+        zero_base_opt = Some(min_ty)
+    zero_base = zero_base_opt.unwrap_or(0.0)
+
+    mut out = allocated(list[Row]())?
+    mut removed = 0
+    for r in positioned:
+        mut keep = True
+        match ys._limits:
+            case Some(pair):
+                keep = r.y >= pair[0] and r.y <= pair[1]
+                if keep and need_common_grid and r.bottom > 0.0:
+                    keep = r.bottom >= pair[0] and r.bottom <= pair[1]
+            case Nothing:
+                pass
+        if keep:
+            ty = transformed(r.y, ys._transform)
+            tb = Some(zero_base) if not need_common_grid or r.bottom == 0.0 else transformed(r.bottom, ys._transform)
+            if ty.is_some() and tb.is_some():
+                allocated(out.append(make_row(r.x, ty.unwrap(), tb.unwrap(), r.x, ty.unwrap(), r.width, r.colour, r.fill, r.size, r.alpha, r.shape, r.linetype, "", r.group, r.source, True, False)))?
+            else:
+                removed = diagnostic_increment(removed)
+        else:
+            removed = diagnostic_increment(removed)
+    if removed > 0 and not geom._na_rm:
+        allocated(notes.append(allocated(f"Removed {removed} density points outside scale limits or transform domain.")?))?
+    Ok(out)
+
+class ViolinItem:
+    orig_x: f64
+    orig_group: i64
+    fit: DensityFit
+    max_density: f64
+    colour: str
+    fill: str
+    size: f64
+    alpha: f64
+    linetype: Linetype
+    source: i64
+
+def prepare_violin_rows(source: &list[Row], geom: &Layer, x_discrete: bool, explicit_group: bool, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
+    buckets = collect_y_buckets(source, x_discrete, explicit_group)?
+    mut items = allocated(list[ViolinItem]())?
+    mut global_max_d = 0.0
+    mut global_max_c = 0.0
+    for b in &buckets:
+        match compute_density(&b.ys, geom._m2.density_n, geom._m2.density_bw, geom._m2.density_adjust, geom._m2.density_trim, Nothing, Nothing)?:
+            case Some(fit):
+                mut max_d = 0.0
+                for pt in &fit.points:
+                    if pt.density > max_d:
+                        max_d = pt.density
+                max_c = max_d * f64(fit.n_obs)
+                if max_d > global_max_d:
+                    global_max_d = max_d
+                if max_c > global_max_c:
+                    global_max_c = max_c
+                allocated(items.append(ViolinItem(b.x, b.group, fit, max_d, b.colour, b.fill, b.size, b.alpha, b.linetype, b.source)))?
+            case Nothing:
+                allocated(notes.append("`geom_violin()` skipped a group with fewer than 2 finite observations."))?
+
+    if len(items) == 0:
+        return Ok(allocated(list[Row]())?)
+
+    mut anchors = allocated(list[Row]())?
+    for it in &items:
+        allocated(anchors.append(make_row(it.orig_x, 0.0, 0.0, it.orig_x, 0.0, geom._width, it.colour, it.fill, it.size, it.alpha, Shape.Circle, it.linetype, "", it.orig_group, it.source, True, False)))?
+    apply_horizontal_dodge(&mut anchors, geom._width, geom._position, group_count)?
+
+    mut out = allocated(list[Row]())?
+    for vid, it in enumerate(&items):
+        final_x = anchors[vid].x
+        max_half_w = anchors[vid].width / 2.0
+        for idx, pt in enumerate(&it.fit.points):
+            norm_w = match geom._m2.violin_scale:
+                case ViolinScale.Area:
+                    pt.density / global_max_d if global_max_d > 0.0 else 0.0
+                case ViolinScale.Count:
+                    pt.count / global_max_c if global_max_c > 0.0 else 0.0
+                case ViolinScale.Width:
+                    pt.scaled
+            half_w = norm_w * max_half_w
+            allocated(out.append(make_row(final_x, pt.x, 0.0, final_x, pt.x, half_w, it.colour, it.fill, it.size, it.alpha, Shape.Circle, it.linetype, "", vid, idx, True, False)))?
+    Ok(out)
+
+def prepare_freqpoly_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, x: &Axis, ys: &PositionScale, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
+    if len(source) == 0:
+        return Ok(allocated(list[Row]())?)
+    hist_plan = plan_histogram_bins(x.low, x.high, geom._bins, geom._binwidth, geom._boundary, geom._center, geom._explicit_bins)?
+    if hist_plan.note != "":
+        allocated(notes.append(hist_plan.note))?
+    bin_count = hist_plan.bin_count
+    stat_var = mapping._y_stat
+    mut raw = allocated(list[Row]())?
+    for gid in range(group_count):
+        mut counts = allocated(list[f64].with_capacity(bin_count))?
+        for _ in range(bin_count):
+            allocated(counts.append(0.0))?
+        mut total = 0.0
+        mut col = "black"
+        mut fl = "transparent"
+        mut sz = geom._size
+        mut al = geom._alpha
+        mut lt = geom._linetype
+        mut seen = False
+        for r in source:
+            if r.group != gid or not r.valid:
+                continue
+            if not seen:
+                col = r.colour
+                fl = r.fill
+                sz = r.size
+                al = r.alpha
+                lt = r.linetype
+                seen = True
+            elif col != r.colour:
+                return Err(PlotError.Conflict("freqpoly group contains multiple colours; include them in grouping"))
+            b = histogram_bin_index(r.x, &hist_plan)
+            counts[b] += 1.0
+            total += 1.0
+        if not seen:
+            continue
+        mut max_c = 0.0
+        for c in &counts:
+            if *c > max_c:
+                max_c = *c
+        for b in range(bin_count):
+            cx = hist_plan.origin + (f64(b) + 0.5) * hist_plan.binwidth
+            val = stat_histogram_value(counts[b], total, max_c, hist_plan.binwidth, stat_var)
+            allocated(raw.append(make_row(cx, val, 0.0, cx, val, hist_plan.binwidth, col, fl, sz, al, Shape.Circle, lt, "", gid, b, True, False)))?
+
+    mut positioned = if geom._position == Position.Stack or geom._position == Position.Fill:
+        stack_series_rows(&raw, group_count, geom._position == Position.Fill)?
+    else:
+        raw
+
+    mut out = allocated(list[Row]())?
+    mut removed = 0
+    for r in positioned:
+        mut keep = True
+        match ys._limits:
+            case Some(pair):
+                keep = r.y >= pair[0] and r.y <= pair[1]
+            case Nothing:
+                pass
+        if keep:
+            match transformed(r.y, ys._transform):
+                case Some(tv):
+                    allocated(out.append(make_row(r.x, tv, 0.0, r.x, tv, r.width, r.colour, r.fill, r.size, r.alpha, r.shape, r.linetype, "", r.group, r.source, True, False)))?
+                case Nothing:
+                    removed = diagnostic_increment(removed)
+        else:
+            removed = diagnostic_increment(removed)
+    if removed > 0 and not geom._na_rm:
+        allocated(notes.append(allocated(f"Removed {removed} computed freqpoly points outside scale limits or transform domain.")?))?
+    Ok(out)
+
+def prepare_summary_rows(source: &list[Row], geom: &Layer, x_discrete: bool, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
+    buckets = collect_y_buckets(source, x_discrete, False)?
+    row_size = geom._m2.outlier_size if geom._m2.summary_geom == SummaryGeom.Point else geom._size
+    mut out = allocated(list[Row]())?
+    for b in &buckets:
+        match compute_summary(&b.ys, geom._m2.summary_fun, geom._m2.summary_mult)?:
+            case Some(triple):
+                mid, lo, hi = triple
+                base = 0.0 if geom._m2.summary_geom == SummaryGeom.Col else lo
+                allocated(out.append(make_row(b.x, mid, base, b.x, hi, geom._width, b.colour, b.fill, row_size, b.alpha, b.shape, b.linetype, "", b.group, b.source, True, False)))?
+            case Nothing:
+                allocated(notes.append("`stat_summary()` skipped a group with no finite observations."))?
+    if geom._m2.summary_geom == SummaryGeom.Col and (geom._position == Position.Stack or geom._position == Position.Fill):
+        apply_bar_positions(&mut out, geom._position, group_count)?
+    else:
+        apply_horizontal_dodge(&mut out, geom._width, geom._position, group_count)?
+    Ok(out)
+
+def prepare_tile_raster_rows(rows: &mut list[Row], geom: &Layer, x_discrete: bool, y_discrete: bool) -> Result[(), PlotError]:
+    mut xs = allocated(list[f64].with_capacity(len(rows)))?
+    mut ys = allocated(list[f64].with_capacity(len(rows)))?
+    for row in rows:
+        if row.valid:
+            allocated(xs.append(row.x))?
+            allocated(ys.append(row.y))?
+    tile_w = if geom._kind == GEOM_TILE() and geom._m2.tile_width_set:
+        geom._width
+    else:
+        infer_resolution(&xs, x_discrete)?
+    tile_h = if geom._kind == GEOM_TILE():
+        match geom._m2.tile_height:
+            case Some(h):
+                h
+            case Nothing:
+                infer_resolution(&ys, y_discrete)?
+    else:
+        infer_resolution(&ys, y_discrete)?
+    dx = (0.5 - geom._hjust) * tile_w if geom._kind == GEOM_RASTER() else 0.0
+    dy = (0.5 - geom._vjust) * tile_h if geom._kind == GEOM_RASTER() else 0.0
+    for row in rows:
+        if not row.valid:
+            continue
+        row.width = tile_w
+        row.height = tile_h
+        row.x += dx
+        row.y += dy
+    Ok(())

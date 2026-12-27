@@ -16,7 +16,7 @@ def dimensions(width: f64, height: f64, units: Units, dpi: f64) -> Result[(f64, 
     w = width * scale
     h = height * scale
     if not finite(w) or not finite(h) or w < 144.0 or h < 144.0 or w > 7200.0 or h > 7200.0:
-        return Err(PlotError.InvalidSetting("SVG dimensions must be between 2 and 100 inches"))
+        return Err(PlotError.InvalidSetting("plot dimensions must be between 2 and 100 inches"))
     Ok((w, h))
 
 # Each fragment is written immediately. A failing stream may already contain a
@@ -32,25 +32,132 @@ def emit[W: Writer](writer: &mut W, value: str) -> Result[(), PlotError]:
 def is_bold(face: Face) -> bool:
     face == Face.Bold or face == Face.BoldItalic
 
-def label_styled[W: Writer](writer: &mut W, x: f64, y: f64, text: str, style: &ConcreteText, anchor: str = "middle", base_family: str = "", local_y: f64 = 0.0) -> Result[(), PlotError]:
+def is_italic(face: Face) -> bool:
+    face == Face.Italic or face == Face.BoldItalic
+
+def text_width_for_font(text: str, size: f64, bold: bool, custom: &Option[Font]) -> f64:
+    match custom:
+        case Some(f):
+            font_text_width(f, text, size)
+        case Nothing:
+            text_width_styled(text, size, bold)
+
+def text_block_for_font(text: str, size: f64, limit: f64, bold: bool, custom: &Option[Font]) -> Result[TextBlock, PlotError]:
+    match custom:
+        case Nothing:
+            text_block_styled(text, size, limit, bold)
+        case Some(f):
+            mut lines = allocated(list[str]())?
+            if text == "":
+                return Ok(TextBlock(lines, size, 0.0, 0.0))
+            drop(escaped(text)?)
+            if limit < size:
+                return Err(PlotError.InvalidSetting("text has too little horizontal space; increase dimensions or use fewer breaks"))
+            for paragraph in allocated(text.split("\n"))?:
+                mut current = ""
+                for word in allocated(paragraph.split())?:
+                    candidate = word if current == "" else allocated(f"{current} {word}")?
+                    if font_text_width(f, candidate, size) <= limit:
+                        current = candidate
+                        continue
+                    if current != "":
+                        allocated(lines.append(current))?
+                        current = ""
+                    if font_text_width(f, word, size) <= limit:
+                        current = word
+                        continue
+                    for ch in &word:
+                        fragment = allocated(current + *ch)?
+                        if font_text_width(f, fragment, size) > limit and current != "":
+                            allocated(lines.append(current))?
+                            current = *ch
+                        else:
+                            current = fragment
+                allocated(lines.append(current))?
+            mut width = 0.0
+            for line in &lines:
+                width = std.math.max(width, font_text_width(f, *line, size))
+            height = f64(len(lines)) * size * 1.4
+            Ok(TextBlock(lines, size, width, height))
+
+class SvgTextCtx:
+    mode: Text
+    custom: Option[Font]
+    reg: Option[Font]
+    bold: Option[Font]
+    missing_glyph: bool
+
+def make_svg_text_ctx(mode: Text, custom: &Option[Font]) -> SvgTextCtx:
+    cf = match custom:
+        case Some(f):
+            Some(f.share())
+        case Nothing:
+            Nothing
+    SvgTextCtx(mode, cf, Nothing, Nothing, False)
+
+def svg_pick_font(ctx: &mut SvgTextCtx, bold: bool) -> Result[Font, PlotError]:
+    match &ctx.custom:
+        case Some(f):
+            return Ok(f.share())
+        case Nothing:
+            pass
+    if bold:
+        if ctx.bold.is_none():
+            ctx.bold = Some(builtin_font(True)?)
+        match &ctx.bold:
+            case Some(f):
+                return Ok(f.share())
+            case Nothing:
+                pass
+    else:
+        if ctx.reg.is_none():
+            ctx.reg = Some(builtin_font(False)?)
+        match &ctx.reg:
+            case Some(f):
+                return Ok(f.share())
+            case Nothing:
+                pass
+    builtin_font(bold)
+
+def label_styled_ctx[W: Writer](writer: &mut W, x: f64, y: f64, text: str, style: &ConcreteText, anchor: str, base_family: str, local_y: f64, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
     if style.blank or text == "":
         return Ok(())
-    safe = escaped(text)?
     bold = is_bold(style.face)
-    length = text_width_styled(text, style.size, bold)
-    face_attr = face_svg_attrs(style.face)
-    fam_attr = allocated(f" font-family=\"{escaped(style.family)?}\"")? if style.family != "" and style.family != base_family else ""
     fill_attr = allocated(f" fill=\"{style.colour}\"")? if style.colour != "" else ""
+    if ctx.mode == Text.Paths:
+        font = svg_pick_font(ctx, bold)?
+        italic = is_italic(style.face)
+        if std.math.abs_float(style.angle) > 1.0e-6 and std.math.abs_float(local_y) > 1.0e-6:
+            d = font_text_svg_path(&font, text, 0.0, local_y, style.size, anchor, italic, 0.0, &mut ctx.missing_glyph)?
+            if d == "":
+                return Ok(())
+            rot = -style.angle
+            emit(writer, allocated(f"<g transform=\"translate({x:.2f},{y:.2f}) rotate({rot:.2f})\">\n")?)?
+            emit(writer, allocated(f"<path d=\"{d}\"{fill_attr}/>\n")?)?
+            return emit(writer, "</g>\n")
+        d = font_text_svg_path(&font, text, x, y + local_y, style.size, anchor, italic, style.angle, &mut ctx.missing_glyph)?
+        if d == "":
+            return Ok(())
+        return emit(writer, allocated(f"<path d=\"{d}\"{fill_attr}/>\n")?)
+    safe = escaped(text)?
+    length = text_width_for_font(text, style.size, bold, &ctx.custom)
+    face_attr = face_svg_attrs(style.face)
+    eff_fam = match &ctx.custom:
+        case Some(f):
+            f.family() if f.family() != "" and style.family == base_family else style.family
+        case Nothing:
+            style.family
+    fam_attr = allocated(f" font-family=\"{escaped(eff_fam)?}\"")? if eff_fam != "" and eff_fam != base_family else ""
     if std.math.abs_float(style.angle) > 1.0e-6:
         rot = -style.angle
         return emit(writer, allocated(f"<text x=\"0.00\" y=\"{local_y:.2f}\" transform=\"translate({x:.2f},{y:.2f}) rotate({rot:.2f})\" font-size=\"{style.size:.2f}\" text-anchor=\"{anchor}\" textLength=\"{length:.2f}\" lengthAdjust=\"spacingAndGlyphs\"{fam_attr}{face_attr}{fill_attr}>{safe}</text>\n")?)
     emit(writer, allocated(f"<text x=\"{x:.2f}\" y=\"{y + local_y:.2f}\" font-size=\"{style.size:.2f}\" text-anchor=\"{anchor}\" textLength=\"{length:.2f}\" lengthAdjust=\"spacingAndGlyphs\"{fam_attr}{face_attr}{fill_attr}>{safe}</text>\n")?)
 
-def draw_text_styled[W: Writer](writer: &mut W, block: &TextBlock, x: f64, top: f64, style: &ConcreteText, anchor: str = "middle", base_family: str = "") -> Result[(), PlotError]:
+def draw_text_styled_ctx[W: Writer](writer: &mut W, block: &TextBlock, x: f64, top: f64, style: &ConcreteText, anchor: str, base_family: str, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
     if style.blank or len(block.lines) == 0:
         return Ok(())
     for index, txt in enumerate(&block.lines):
-        label_styled(writer, x, top + block.size + f64(index) * block.size * 1.4, *txt, style, anchor, base_family)?
+        label_styled_ctx(writer, x, top + block.size + f64(index) * block.size * 1.4, *txt, style, anchor, base_family, 0.0, ctx)?
     Ok(())
 
 def draw_line_styled[W: Writer](writer: &mut W, x1: f64, y1: f64, x2: f64, y2: f64, style: &ConcreteLine) -> Result[(), PlotError]:
@@ -78,9 +185,14 @@ def line_raw[W: Writer](writer: &mut W, x1: f64, y1: f64, x2: f64, y2: f64, colo
     op = allocated(f" stroke-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
     emit(writer, allocated(f"<line x1=\"{x1:.2f}\" y1=\"{y1:.2f}\" x2=\"{x2:.2f}\" y2=\"{y2:.2f}\" stroke=\"{colour}\" stroke-width=\"{width_pt:.2f}\"{dash}{op}/>\n")?)
 
-def rectangle[W: Writer](writer: &mut W, x: f64, y: f64, width: f64, height: f64, fill: str, stroke: str = "none", opacity: f64 = 1.0) -> Result[(), PlotError]:
+def rectangle[W: Writer](writer: &mut W, x: f64, y: f64, width: f64, height: f64, fill: str, stroke: str = "none", opacity: f64 = 1.0, lt: Linetype = Linetype.Solid, stroke_pt: f64 = 1.0) -> Result[(), PlotError]:
+    eff_stroke = "none" if lt == Linetype.Blank else stroke
+    has_stroke = eff_stroke != "none" and eff_stroke != "" and eff_stroke != "transparent"
     op = allocated(f" fill-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
-    emit(writer, allocated(f"<rect x=\"{x:.2f}\" y=\"{y:.2f}\" width=\"{width:.2f}\" height=\"{height:.2f}\" fill=\"{fill}\" stroke=\"{stroke}\"{op}/>\n")?)
+    sop = allocated(f" stroke-opacity=\"{opacity:.2f}\"")? if opacity < 0.999 and has_stroke else ""
+    dash = linetype_dasharray(lt, stroke_pt)? if has_stroke else ""
+    sw = allocated(f" stroke-width=\"{stroke_pt:.2f}\"")? if has_stroke and stroke_pt != 1.0 else ""
+    emit(writer, allocated(f"<rect x=\"{x:.2f}\" y=\"{y:.2f}\" width=\"{width:.2f}\" height=\"{height:.2f}\" fill=\"{fill}\" stroke=\"{eff_stroke}\"{op}{sop}{sw}{dash}/>\n")?)
 
 def draw_shape_marker[W: Writer](writer: &mut W, shape: Shape, px: f64, py: f64, radius: f64, colour: str, solid: bool, opacity: f64) -> Result[(), PlotError]:
     op = allocated(f" opacity=\"{opacity:.2f}\"")? if opacity < 0.999 else ""
@@ -151,7 +263,7 @@ def rotated_box(w: f64, h: f64, angle_deg: f64) -> (f64, f64):
     s = std.math.abs_float(std.math.sin(rad).unwrap_or(0.0))
     (w * c + h * s, w * s + h * c)
 
-def tick_boxes(ticks: &list[(f64, str)], style: &ConcreteText, limit: f64) -> Result[list[TickBox], PlotError]:
+def tick_boxes(ticks: &list[(f64, str)], style: &ConcreteText, limit: f64, custom: &Option[Font]) -> Result[list[TickBox], PlotError]:
     mut boxes = allocated(list[TickBox]())?
     if style.blank:
         for tick in ticks:
@@ -159,7 +271,7 @@ def tick_boxes(ticks: &list[(f64, str)], style: &ConcreteText, limit: f64) -> Re
         return Ok(boxes)
     bold = is_bold(style.face)
     for tick in ticks:
-        blk = text_block_styled(tick[1], style.size, limit, bold)?
+        blk = text_block_for_font(tick[1], style.size, limit, bold, custom)?
         bw, bh = rotated_box(blk.width, blk.height, style.angle)
         allocated(boxes.append(TickBox(tick[0], blk, bw, bh)))?
     Ok(boxes)
@@ -236,15 +348,129 @@ class LegendBox:
     cbar_id: str
     width: f64
     height: f64
+    ncol: i64
+    byrow: bool
+    col_width: f64
+    bar_w: f64
+    bar_h: f64
+    reverse_bar: bool
 
-def colour_legend_box(scale: &Axis, cfg: &ColourScaleConfig, title: str, title_style: &ConcreteText, text_style: &ConcreteText, max_width: f64, grad_id: str, merge_shape: bool, shape_ax: &Axis, shape_cfg: &ShapeScaleConfig) -> Result[LegendBox, PlotError]:
-    heading = text_block_styled(title, title_style.size, max_width, is_bold(title_style.face))? if not title_style.blank else text_block("", title_style.size, max_width)?
+def guide_shown(spec: GuideSpec, scale_show: bool) -> bool:
+    match spec:
+        case GuideSpec.Hidden:
+            False
+        case GuideSpec.Auto:
+            scale_show
+        case _:
+            True
+
+def guide_title_override(spec: GuideSpec, fallback: str) -> str:
+    match spec:
+        case GuideSpec.LegendGuide(gtitle, _, _, _, _, _, _):
+            gtitle if gtitle != "" else fallback
+        case GuideSpec.ColourbarGuide(gtitle, _, _, _, _):
+            gtitle if gtitle != "" else fallback
+        case _:
+            fallback
+
+def finalize_key_legend_box(kind: GuideKind, heading: TextBlock, keys_in: list[LegendKey], item_size: f64, spec: GuideSpec) -> Result[LegendBox, PlotError]:
+    mut keys = keys_in
+    mut nrow_req = 0
+    mut ncol_req = 0
+    mut byrow = False
+    mut reverse = False
+    mut ov_size: Option[f64] = Nothing
+    mut ov_alpha: Option[f64] = Nothing
+    match spec:
+        case GuideSpec.LegendGuide(_, nr, nc, br, rev, osz, oal):
+            nrow_req = nr
+            ncol_req = nc
+            byrow = br
+            reverse = rev
+            ov_size = osz
+            ov_alpha = oal
+        case _:
+            pass
+    if reverse:
+        keys.reverse()
+    if Some(sz) = ov_size:
+        r = sz * 72.0 / 25.4 / 2.0
+        for k in &mut keys:
+            k.radius = r
+            if kind == GuideKind.Swatch:
+                k.has_shape = True
+    if Some(al) = ov_alpha:
+        for k in &mut keys:
+            k.alpha = al
+    mut key_w = std.math.max(18.0, item_size * 1.6) if kind == GuideKind.LinetypeGuide else item_size
+    for k in &keys:
+        if kind == GuideKind.SizeGuide or k.has_shape:
+            key_w = std.math.max(key_w, k.radius * 2.0)
+    n = len(keys)
+    raw_ncol = if ncol_req > 0:
+        ncol_req
+    elif nrow_req > 0 and n > 0:
+        # n >= 1 and nrow_req in 1..=100, so ceil division stays in range.
+        unchecked:
+            (n + nrow_req - 1) // nrow_req
+    else:
+        1
+    eff_ncol = std.math.max(1, std.math.min(n, raw_ncol)) if n > 0 else 1
+    eff_nrow = if n == 0:
+        0
+    else:
+        # eff_ncol >= 1 and n >= 1, so ceil division cannot trap or overflow.
+        unchecked:
+            (n + eff_ncol - 1) // eff_ncol
+    mut col_width = 0.0
+    mut row_heights = allocated(list[f64]())?
+    for _ in range(eff_nrow):
+        allocated(row_heights.append(0.0))?
+    for idx, k in enumerate(&keys):
+        # eff_ncol >= 1, eff_nrow >= 1, 0 <= idx < n -> div/mod cannot trap.
+        row_idx = if byrow:
+            unchecked:
+                idx // eff_ncol
+        else:
+            unchecked:
+                idx % eff_nrow
+        slot = std.math.max(item_size, k.radius * 2.0) if (kind == GuideKind.SizeGuide or k.has_shape) else item_size
+        col_width = std.math.max(col_width, key_w + 6.0 + k.text.width)
+        row_heights[row_idx] = std.math.max(row_heights[row_idx], std.math.max(slot, k.text.height))
+    # eff_ncol >= 1, so eff_ncol - 1 >= 0.
+    gaps = unchecked:
+        eff_ncol - 1
+    grid_w = f64(eff_ncol) * col_width + f64(gaps) * 8.0 if n > 0 else 0.0
+    total_w = std.math.max(heading.width, grid_w)
+    mut total_h = heading.height + 4.0
+    for rh in &row_heights:
+        total_h += *rh + 4.0
+    Ok(LegendBox(kind, heading, keys, allocated(list[ColourbarStop]())?, allocated(list[ColourbarTick]())?, "", total_w, total_h, eff_ncol, byrow, col_width, 0.0, 0.0, False))
+
+def colour_legend_box(scale: &Axis, cfg: &ColourScaleConfig, title: str, title_style: &ConcreteText, text_style: &ConcreteText, max_width: f64, grad_id: str, merge_shape: bool, shape_ax: &Axis, shape_cfg: &ShapeScaleConfig, spec: GuideSpec, custom: &Option[Font]) -> Result[LegendBox, PlotError]:
+    eff_title = guide_title_override(spec, title)
+    heading = text_block_for_font(eff_title, title_style.size, max_width, is_bold(title_style.face), custom)? if not title_style.blank else text_block("", title_style.size, max_width)?
     item_size = text_style.size / 0.8 if text_style.size > 0.0 else 11.0
     # Continuous colourbar when continuous and non-constant.
     if not scale.discrete and scale.high > scale.low:
+        mut bw_opt: Option[f64] = Nothing
+        mut bh_opt: Option[f64] = Nothing
+        mut nbin = 9
+        mut reverse_bar = False
+        match spec:
+            case GuideSpec.ColourbarGuide(_, bw, bh, nb, rev):
+                bw_opt = bw
+                bh_opt = bh
+                nbin = nb
+                reverse_bar = rev
+            case _:
+                pass
+        n_stops = std.math.min(256, std.math.max(2, nbin))
+        # n_stops is in 2..=256, so n_stops - 1 is in 1..=255.
+        denom = f64(n_stops - 1)
         mut stops = allocated(list[ColourbarStop]())?
-        for i in range(9):
-            t = f64(i) / 8.0
+        for i in range(n_stops):
+            t = f64(i) / denom
             v = scale.low + (scale.high - scale.low) * t
             c = svg_colour(scale_paint_colour(&scale.paint, False, &scale.levels, 0, v, scale.low, scale.high)?)?
             allocated(stops.append(ColourbarStop(t, c)))?
@@ -265,8 +491,8 @@ def colour_legend_box(scale: &Axis, cfg: &ColourScaleConfig, title: str, title_s
                 allocated(pairs.append((*b, lbl_opt)))?
         if len(pairs) < 2 and cfg._breaks.is_none():
             pairs = allocated([(scale.low, Nothing), (scale.high, Nothing)])?
-        bar_w = std.math.max(10.0, item_size * 1.1)
-        bar_h = std.math.max(64.0, item_size * 6.0)
+        bar_w = bw_opt.unwrap_or(std.math.max(10.0, item_size * 1.1))
+        bar_h = bh_opt.unwrap_or(std.math.max(64.0, item_size * 6.0))
         step = (scale.high - scale.low) / f64(std.math.max(1, len(pairs) - 1))
         mut cticks = allocated(list[ColourbarTick]())?
         mut max_lbl_w = 0.0
@@ -278,17 +504,15 @@ def colour_legend_box(scale: &Axis, cfg: &ColourScaleConfig, title: str, title_s
                     s
                 case Nothing:
                     format_label(b, step, cfg._label_fmt)?
-            blk = text_block_styled(lbl, text_style.size, std.math.max(text_style.size * 2.0, max_width - bar_w - 8.0), is_bold(text_style.face))?
+            blk = text_block_for_font(lbl, text_style.size, std.math.max(text_style.size * 2.0, max_width - bar_w - 8.0), is_bold(text_style.face), custom)?
             max_lbl_w = std.math.max(max_lbl_w, blk.width)
             allocated(cticks.append(ColourbarTick(frac, blk)))?
         used_w = std.math.max(heading.width, bar_w + 6.0 + max_lbl_w)
         used_h = heading.height + 6.0 + bar_h + text_style.size * 0.6
         empty_keys = allocated(list[LegendKey]())?
-        return Ok(LegendBox(GuideKind.Colourbar, heading, empty_keys, stops, cticks, grad_id, used_w, used_h))
+        return Ok(LegendBox(GuideKind.Colourbar, heading, empty_keys, stops, cticks, grad_id, used_w, used_h, 1, False, used_w, bar_w, bar_h, reverse_bar))
 
     mut keys = allocated(list[LegendKey]())?
-    mut height = heading.height + 4.0
-    mut used_width = heading.width
     count = len(scale.levels) if scale.discrete else 1
     for index in range(count):
         v = scale.low if not scale.discrete else f64(index)
@@ -301,25 +525,27 @@ def colour_legend_box(scale: &Axis, cfg: &ColourScaleConfig, title: str, title_s
                     scale.levels[index]
         else:
             format_label(scale.low, 0.0, cfg._label_fmt)?
-        blk = text_block_styled(name, text_style.size, std.math.max(text_style.size * 2.0, max_width - item_size - 6.0), is_bold(text_style.face))?
-        used_width = std.math.max(used_width, blk.width + item_size + 6.0)
-        height += std.math.max(item_size, blk.height) + 4.0
+        blk = text_block_for_font(name, text_style.size, std.math.max(text_style.size * 2.0, max_width - item_size - 6.0), is_bold(text_style.face), custom)?
         mut sh = Shape.Circle
         mut solid = True
         mut has_sh = False
         if merge_shape:
-            sh = match &shape_cfg._manual:
-                case Some(tbl):
-                    tbl[shape_ax.levels[index]]
-                case Nothing:
-                    shape_default(index)
+            sh = if shape_cfg._identity:
+                parse_shape_name(shape_ax.levels[index])?.unwrap_or(Shape.Circle)
+            else:
+                match &shape_cfg._manual:
+                    case Some(tbl):
+                        tbl[shape_ax.levels[index]]
+                    case Nothing:
+                        shape_default(index)
             solid = shape_cfg._solid
             has_sh = True
         allocated(keys.append(LegendKey(c, sh, solid, Linetype.Solid, item_size * 0.35, 1.0, blk, has_sh)))?
-    Ok(LegendBox(GuideKind.Swatch, heading, keys, allocated(list[ColourbarStop]())?, allocated(list[ColourbarTick]())?, "", used_width, height))
+    finalize_key_legend_box(GuideKind.Swatch, heading, keys, item_size, spec)
 
-def continuous_guide_box(kind: GuideKind, scale: &Axis, cfg: &AestheticScale, title: str, title_style: &ConcreteText, text_style: &ConcreteText, max_width: f64, ink: str) -> Result[LegendBox, PlotError]:
-    heading = text_block_styled(title, title_style.size, max_width, is_bold(title_style.face))? if not title_style.blank else text_block("", title_style.size, max_width)?
+def continuous_guide_box(kind: GuideKind, scale: &Axis, cfg: &AestheticScale, title: str, title_style: &ConcreteText, text_style: &ConcreteText, max_width: f64, ink: str, spec: GuideSpec, custom: &Option[Font]) -> Result[LegendBox, PlotError]:
+    eff_title = guide_title_override(spec, title)
+    heading = text_block_for_font(eff_title, title_style.size, max_width, is_bold(title_style.face), custom)? if not title_style.blank else text_block("", title_style.size, max_width)?
     item_size = text_style.size / 0.8 if text_style.size > 0.0 else 11.0
     mut breaks = match &cfg._breaks:
         case Some(bs):
@@ -346,79 +572,81 @@ def continuous_guide_box(kind: GuideKind, scale: &Axis, cfg: &AestheticScale, ti
     if kind == GuideKind.SizeGuide:
         for pair in &pairs:
             b = pair[0]
-            t = (b - scale.low) / (scale.high - scale.low) if scale.high > scale.low else 0.5
-            clamped = std.math.max(0.0, std.math.min(1.0, t))
-            mapped = cfg._range[0] + (cfg._range[1] - cfg._range[0]) * clamped
-            max_slot = std.math.max(max_slot, mapped * 72.0 / 25.4)
+            mapped = if cfg._identity:
+                b
+            else:
+                t = (b - scale.low) / (scale.high - scale.low) if scale.high > scale.low else 0.5
+                clamped = std.math.max(0.0, std.math.min(1.0, t))
+                cfg._range[0] + (cfg._range[1] - cfg._range[0]) * clamped
+            eff_mm = std.math.max(0.0, std.math.min(100.0, mapped))
+            max_slot = std.math.max(max_slot, eff_mm * 72.0 / 25.4)
     mut keys = allocated(list[LegendKey]())?
-    mut height = heading.height + 4.0
-    mut used_width = heading.width
     for pair in &pairs:
         b = pair[0]
-        t = (b - scale.low) / (scale.high - scale.low) if scale.high > scale.low else 0.5
-        clamped = std.math.max(0.0, std.math.min(1.0, t))
-        mapped = cfg._range[0] + (cfg._range[1] - cfg._range[0]) * clamped
+        mapped = if cfg._identity:
+            b
+        else:
+            t = (b - scale.low) / (scale.high - scale.low) if scale.high > scale.low else 0.5
+            clamped = std.math.max(0.0, std.math.min(1.0, t))
+            cfg._range[0] + (cfg._range[1] - cfg._range[0]) * clamped
         lbl = match pair[1]:
             case Some(s):
                 s
             case Nothing:
                 format_label(b, step, cfg._label_fmt)?
-        slot = std.math.max(item_size, mapped * 72.0 / 25.4) if kind == GuideKind.SizeGuide else item_size
         col_w = max_slot if kind == GuideKind.SizeGuide else item_size
-        blk = text_block_styled(lbl, text_style.size, std.math.max(text_style.size * 2.0, max_width - col_w - 6.0), is_bold(text_style.face))?
-        used_width = std.math.max(used_width, blk.width + col_w + 6.0)
-        height += std.math.max(slot, blk.height) + 4.0
-        r = mapped * 72.0 / 25.4 / 2.0 if kind == GuideKind.SizeGuide else item_size * 0.35
-        al = mapped if kind == GuideKind.AlphaGuide else 1.0
+        blk = text_block_for_font(lbl, text_style.size, std.math.max(text_style.size * 2.0, max_width - col_w - 6.0), is_bold(text_style.face), custom)?
+        r = std.math.max(0.0, std.math.min(100.0, mapped)) * 72.0 / 25.4 / 2.0 if kind == GuideKind.SizeGuide else item_size * 0.35
+        al = std.math.max(0.0, std.math.min(1.0, mapped)) if kind == GuideKind.AlphaGuide else 1.0
         allocated(keys.append(LegendKey(ink, Shape.Circle, True, Linetype.Solid, r, al, blk, True)))?
-    Ok(LegendBox(kind, heading, keys, allocated(list[ColourbarStop]())?, allocated(list[ColourbarTick]())?, "", used_width, height))
+    finalize_key_legend_box(kind, heading, keys, item_size, spec)
 
-def shape_legend_box(scale: &Axis, cfg: &ShapeScaleConfig, title: str, title_style: &ConcreteText, text_style: &ConcreteText, max_width: f64, ink: str) -> Result[LegendBox, PlotError]:
-    heading = text_block_styled(title, title_style.size, max_width, is_bold(title_style.face))? if not title_style.blank else text_block("", title_style.size, max_width)?
+def shape_legend_box(scale: &Axis, cfg: &ShapeScaleConfig, title: str, title_style: &ConcreteText, text_style: &ConcreteText, max_width: f64, ink: str, spec: GuideSpec, custom: &Option[Font]) -> Result[LegendBox, PlotError]:
+    eff_title = guide_title_override(spec, title)
+    heading = text_block_for_font(eff_title, title_style.size, max_width, is_bold(title_style.face), custom)? if not title_style.blank else text_block("", title_style.size, max_width)?
     item_size = text_style.size / 0.8 if text_style.size > 0.0 else 11.0
     mut keys = allocated(list[LegendKey]())?
-    mut height = heading.height + 4.0
-    mut used_width = heading.width
     for idx, level in enumerate(&scale.levels):
         lbl = match &cfg._labels:
             case Some(ls):
                 ls[idx]
             case Nothing:
                 *level
-        sh = match &cfg._manual:
-            case Some(tbl):
-                tbl[*level]
-            case Nothing:
-                shape_default(idx)
-        blk = text_block_styled(lbl, text_style.size, std.math.max(text_style.size * 2.0, max_width - item_size - 6.0), is_bold(text_style.face))?
-        used_width = std.math.max(used_width, blk.width + item_size + 6.0)
-        height += std.math.max(item_size, blk.height) + 4.0
+        sh = if cfg._identity:
+            parse_shape_name(*level)?.unwrap_or(Shape.Circle)
+        else:
+            match &cfg._manual:
+                case Some(tbl):
+                    tbl[*level]
+                case Nothing:
+                    shape_default(idx)
+        blk = text_block_for_font(lbl, text_style.size, std.math.max(text_style.size * 2.0, max_width - item_size - 6.0), is_bold(text_style.face), custom)?
         allocated(keys.append(LegendKey(ink, sh, cfg._solid, Linetype.Solid, item_size * 0.35, 1.0, blk, True)))?
-    Ok(LegendBox(GuideKind.ShapeGuide, heading, keys, allocated(list[ColourbarStop]())?, allocated(list[ColourbarTick]())?, "", used_width, height))
+    finalize_key_legend_box(GuideKind.ShapeGuide, heading, keys, item_size, spec)
 
-def linetype_legend_box(scale: &Axis, cfg: &LinetypeScaleConfig, title: str, title_style: &ConcreteText, text_style: &ConcreteText, max_width: f64, ink: str) -> Result[LegendBox, PlotError]:
-    heading = text_block_styled(title, title_style.size, max_width, is_bold(title_style.face))? if not title_style.blank else text_block("", title_style.size, max_width)?
+def linetype_legend_box(scale: &Axis, cfg: &LinetypeScaleConfig, title: str, title_style: &ConcreteText, text_style: &ConcreteText, max_width: f64, ink: str, spec: GuideSpec, custom: &Option[Font]) -> Result[LegendBox, PlotError]:
+    eff_title = guide_title_override(spec, title)
+    heading = text_block_for_font(eff_title, title_style.size, max_width, is_bold(title_style.face), custom)? if not title_style.blank else text_block("", title_style.size, max_width)?
     item_size = text_style.size / 0.8 if text_style.size > 0.0 else 11.0
     key_w = std.math.max(18.0, item_size * 1.6)
     mut keys = allocated(list[LegendKey]())?
-    mut height = heading.height + 4.0
-    mut used_width = heading.width
     for idx, level in enumerate(&scale.levels):
         lbl = match &cfg._labels:
             case Some(ls):
                 ls[idx]
             case Nothing:
                 *level
-        lt = match &cfg._manual:
-            case Some(tbl):
-                tbl[*level]
-            case Nothing:
-                linetype_default(idx)
-        blk = text_block_styled(lbl, text_style.size, std.math.max(text_style.size * 2.0, max_width - key_w - 6.0), is_bold(text_style.face))?
-        used_width = std.math.max(used_width, blk.width + key_w + 6.0)
-        height += std.math.max(item_size, blk.height) + 4.0
+        lt = if cfg._identity:
+            parse_linetype_name(*level)?.unwrap_or(Linetype.Solid)
+        else:
+            match &cfg._manual:
+                case Some(tbl):
+                    tbl[*level]
+                case Nothing:
+                    linetype_default(idx)
+        blk = text_block_for_font(lbl, text_style.size, std.math.max(text_style.size * 2.0, max_width - key_w - 6.0), is_bold(text_style.face), custom)?
         allocated(keys.append(LegendKey(ink, Shape.Circle, True, lt, item_size * 0.35, 1.0, blk, False)))?
-    Ok(LegendBox(GuideKind.LinetypeGuide, heading, keys, allocated(list[ColourbarStop]())?, allocated(list[ColourbarTick]())?, "", used_width, height))
+    finalize_key_legend_box(GuideKind.LinetypeGuide, heading, keys, item_size, spec)
 
 class Layout:
     left: f64
@@ -466,19 +694,19 @@ def apply_fixed_aspect(left: f64, top: f64, pw: f64, ph: f64, ratio: Option[f64]
         case Nothing:
             Ok((left, top, pw, ph))
 
-def layout(w: f64, h: f64, labels: &Labels, theme: &ResolvedTheme, xticks: &list[(f64, str)], yticks: &list[(f64, str)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, legends: list[LegendBox], margins: (f64, f64, f64, f64), fixed_ratio: Option[f64], is_facet_panel: bool = False) -> Result[Layout, PlotError]:
+def layout(w: f64, h: f64, labels: &Labels, theme: &ResolvedTheme, xticks: &list[(f64, str)], yticks: &list[(f64, str)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, legends: list[LegendBox], margins: (f64, f64, f64, f64), fixed_ratio: Option[f64], custom: &Option[Font], is_facet_panel: bool = False) -> Result[Layout, PlotError]:
     pm = theme.plot_margin
     leg_edge = std.math.max(pm, 4.0)
-    tag_blk = text_block_styled(labels._tag, theme.plot_tag.size, std.math.max(theme.plot_tag.size * 2.0, w * 0.25), is_bold(theme.plot_tag.face))? if not is_facet_panel and not theme.plot_tag.blank else text_block("", theme.plot_tag.size, w)?
+    tag_blk = text_block_for_font(labels._tag, theme.plot_tag.size, std.math.max(theme.plot_tag.size * 2.0, w * 0.25), is_bold(theme.plot_tag.face), custom)? if not is_facet_panel and not theme.plot_tag.blank else text_block("", theme.plot_tag.size, w)?
     tag_pad = tag_blk.width + 6.0 if tag_blk.width > 0.0 else 0.0
     heading_style = &theme.strip_text_x if is_facet_panel else &theme.plot_title
-    mut title = text_block_styled(labels._title, heading_style.size, std.math.max(heading_style.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(heading_style.face))? if not is_facet_panel and not heading_style.blank else text_block("", heading_style.size, w)?
-    subtitle = text_block_styled(labels._subtitle, theme.plot_subtitle.size, std.math.max(theme.plot_subtitle.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_subtitle.face))? if not is_facet_panel and not theme.plot_subtitle.blank else text_block("", theme.plot_subtitle.size, w)?
-    caption = text_block_styled(labels._caption, theme.plot_caption.size, std.math.max(theme.plot_caption.size * 2.0, w - 2.0 * pm), is_bold(theme.plot_caption.face))? if not is_facet_panel and not theme.plot_caption.blank else text_block("", theme.plot_caption.size, w)?
+    mut title = text_block_for_font(labels._title, heading_style.size, std.math.max(heading_style.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(heading_style.face), custom)? if not is_facet_panel and not heading_style.blank else text_block("", heading_style.size, w)?
+    subtitle = text_block_for_font(labels._subtitle, theme.plot_subtitle.size, std.math.max(theme.plot_subtitle.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_subtitle.face), custom)? if not is_facet_panel and not theme.plot_subtitle.blank else text_block("", theme.plot_subtitle.size, w)?
+    caption = text_block_for_font(labels._caption, theme.plot_caption.size, std.math.max(theme.plot_caption.size * 2.0, w - 2.0 * pm), is_bold(theme.plot_caption.face), custom)? if not is_facet_panel and not theme.plot_caption.blank else text_block("", theme.plot_caption.size, w)?
     ytitle_wrap = std.math.max(theme.axis_title_y.size * 2.0, w * 0.35 if std.math.abs_float(theme.axis_title_y.angle) <= 45.0 else h * 0.5)
-    ytitle = text_block_styled(labels._y, theme.axis_title_y.size, ytitle_wrap, is_bold(theme.axis_title_y.face))? if not theme.axis_title_y.blank else text_block("", theme.axis_title_y.size, h)?
+    ytitle = text_block_for_font(labels._y, theme.axis_title_y.size, ytitle_wrap, is_bold(theme.axis_title_y.face), custom)? if not theme.axis_title_y.blank else text_block("", theme.axis_title_y.size, h)?
     yt_bw, yt_bh = rotated_box(ytitle.width, ytitle.height, theme.axis_title_y.angle) if ytitle.height > 0.0 else (0.0, 0.0)
-    yt = tick_boxes(yticks, &theme.axis_text_y, std.math.min(140.0, w * 0.25))?
+    yt = tick_boxes(yticks, &theme.axis_text_y, std.math.min(140.0, w * 0.25), custom)?
 
     leg_pos = theme.legend_position
     horizontal = leg_pos == Legend.Top or leg_pos == Legend.Bottom
@@ -513,15 +741,15 @@ def layout(w: f64, h: f64, labels: &Labels, theme: &ResolvedTheme, xticks: &list
         return Err(PlotError.InvalidSetting("plot too narrow for axes and legend; increase width or hide the legend"))
     if is_facet_panel and not heading_style.blank:
         strip_wrap = std.math.max(1.0, pw - 4.0)
-        title = text_block_styled(labels._title, heading_style.size, strip_wrap, is_bold(heading_style.face))?
+        title = text_block_for_font(labels._title, heading_style.size, strip_wrap, is_bold(heading_style.face), custom)?
         if title.width > pw + 0.01:
             return Err(PlotError.InvalidSetting("facet strip label does not fit panel width; increase width or shorten labels"))
     xt_limit = if std.math.abs_float(theme.axis_text_x.angle) > 15.0:
         std.math.min(140.0, std.math.max(theme.axis_text_x.size * 2.0, h * 0.25))
     else:
         std.math.max(theme.axis_text_x.size * 1.2, std.math.min(edge * 2.0, tick_room(xticks, xlo, xhi, pw)))
-    xt = tick_boxes(xticks, &theme.axis_text_x, xt_limit)?
-    mut xtitle = text_block_styled(labels._x, theme.axis_title_x.size, pw, is_bold(theme.axis_title_x.face))? if not theme.axis_title_x.blank else text_block("", theme.axis_title_x.size, pw)?
+    xt = tick_boxes(xticks, &theme.axis_text_x, xt_limit, custom)?
+    mut xtitle = text_block_for_font(labels._x, theme.axis_title_x.size, pw, is_bold(theme.axis_title_x.face), custom)? if not theme.axis_title_x.blank else text_block("", theme.axis_title_x.size, pw)?
 
     strip_pad = std.math.max(3.0, theme.strip_text_x.margin) if is_facet_panel else 0.0
     header_gap = std.math.max(8.0, theme.plot_title.margin)
@@ -560,9 +788,9 @@ def layout(w: f64, h: f64, labels: &Labels, theme: &ResolvedTheme, xticks: &list
         for _ in range(6):
             if adj[2] < pw:
                 if labels._x != "" and not theme.axis_title_x.blank:
-                    xtitle = text_block_styled(labels._x, theme.axis_title_x.size, std.math.max(theme.axis_title_x.size * 2.0, adj[2]), is_bold(theme.axis_title_x.face))?
+                    xtitle = text_block_for_font(labels._x, theme.axis_title_x.size, std.math.max(theme.axis_title_x.size * 2.0, adj[2]), is_bold(theme.axis_title_x.face), custom)?
                 if is_facet_panel and labels._title != "" and not heading_style.blank:
-                    title = text_block_styled(labels._title, heading_style.size, std.math.max(1.0, adj[2] - 4.0), is_bold(heading_style.face))?
+                    title = text_block_for_font(labels._title, heading_style.size, std.math.max(1.0, adj[2] - 4.0), is_bold(heading_style.face), custom)?
                     if title.width > adj[2] + 0.01:
                         return Err(PlotError.InvalidSetting("facet strip label does not fit fixed panel width; increase width or shorten labels"))
             need_below = pm + caption_h + bot_edge_extra + bot_leg_h + (xtitle.height + xtitle_gap + 2.0 if xtitle.height > 0.0 else 0.0) + tick_extent(&xt, True) + x_tick_len + tick_extent(&yt, True) / 2.0 + 6.0
@@ -643,6 +871,8 @@ class Scene:
     uses_alpha: bool
     uses_shape: bool
     uses_linetype: bool
+    guides: Guides
+    custom_font: Option[Font]
 
 def prepare_scene(plot: &Plot, resolved: &ResolvedPlot) -> Result[Scene, PlotError]:
     x = &resolved.x
@@ -675,21 +905,29 @@ def prepare_scene(plot: &Plot, resolved: &ResolvedPlot) -> Result[Scene, PlotErr
         geom = &item.geom
         mapping = &item.mapping
         uses_colour = uses_colour or (geom._colour == "" and mapping._colour != "")
-        uses_fill = uses_fill or ((bars(geom._kind) or geom._kind == GEOM_RIBBON() or geom._kind == GEOM_SMOOTH()) and geom._fill == "" and mapping._fill != "")
-        uses_size = uses_size or ((geom._kind == GEOM_POINT() or geom._kind == GEOM_TEXT()) and not geom._size_set and mapping._size != "")
+        uses_fill = uses_fill or (layer_uses_fill(geom) and geom._fill == "" and mapping._fill != "")
+        uses_size = uses_size or ((geom._kind == GEOM_POINT() or text_or_label(geom._kind)) and not geom._size_set and mapping._size != "")
         uses_alpha = uses_alpha or (not geom._alpha_set and mapping._alpha != "")
         uses_shape = uses_shape or (geom._shape.is_none() and mapping._shape != "")
         uses_linetype = uses_linetype or (not geom._linetype_set and mapping._linetype != "")
         prepared = prepare(&*item.data._data, mapping, geom, &item.x, &item.y, &item.lower, &item.xend, &item.yend, &item.colour, &item.fill, &item.size, &item.alpha, &item.shape, &item.linetype, &item.groups, &resolved.xs, &resolved.ys, &resolved.colour_cfg, &resolved.fill_cfg, &resolved.size_cfg, &resolved.alpha_cfg, &resolved.shape_cfg, &resolved.linetype_cfg, &mut notes)?
         if counting(geom._kind) and labels._y == "":
             labels._y = "count"
+        if density_geom(geom._kind) and labels._y == "":
+            labels._y = "density"
         if not reference_geom(geom._kind):
             for row in &prepared.rows:
                 if not row.valid:
                     continue
-                half = row.width / 2.0 if bars(geom._kind) or geom._kind == GEOM_ERRORBAR() else 0.0
-                rx = row.x + geom._nudge_x if geom._kind == GEOM_TEXT() else row.x
-                ry = row.y + geom._nudge_y if geom._kind == GEOM_TEXT() else row.y
+                half = if bars(geom._kind) or geom._kind == GEOM_ERRORBAR() or tile_geom(geom._kind) or (geom._kind == GEOM_BOXPLOT() and row.aux_kind == 0) or (geom._kind == GEOM_SUMMARY() and (geom._m2.summary_geom == SummaryGeom.Col or geom._m2.summary_geom == SummaryGeom.Errorbar)):
+                    row.width / 2.0
+                elif geom._kind == GEOM_VIOLIN():
+                    row.width
+                else:
+                    0.0
+                half_y = row.height / 2.0 if tile_geom(geom._kind) else 0.0
+                rx = row.x + geom._nudge_x if text_or_label(geom._kind) else row.x
+                ry = row.y + geom._nudge_y if text_or_label(geom._kind) else row.y
                 if not xtrained:
                     xmin = rx - half
                     xmax = rx + half
@@ -697,22 +935,25 @@ def prepare_scene(plot: &Plot, resolved: &ResolvedPlot) -> Result[Scene, PlotErr
                 else:
                     xmin = std.math.min(xmin, rx - half)
                     xmax = std.math.max(xmax, rx + half)
-                if geom._kind == GEOM_SEGMENT():
+                if geom._kind == GEOM_SEGMENT() or rect_geom(geom._kind):
                     xmin = std.math.min(xmin, row.xend)
                     xmax = std.math.max(xmax, row.xend)
                 if not ytrained:
-                    ymin = ry
-                    ymax = ry
+                    ymin = ry - half_y
+                    ymax = ry + half_y
                     ytrained = True
                 else:
-                    ymin = std.math.min(ymin, ry)
-                    ymax = std.math.max(ymax, ry)
-                if geom._kind == GEOM_SEGMENT():
+                    ymin = std.math.min(ymin, ry - half_y)
+                    ymax = std.math.max(ymax, ry + half_y)
+                if geom._kind == GEOM_SEGMENT() or geom._kind == GEOM_POINTRANGE() or (geom._kind == GEOM_SUMMARY() and (geom._m2.summary_geom == SummaryGeom.Pointrange or geom._m2.summary_geom == SummaryGeom.Errorbar or geom._m2.summary_geom == SummaryGeom.Linerange)):
                     ymin = std.math.min(ymin, row.yend)
                     ymax = std.math.max(ymax, row.yend)
-                if bars(geom._kind) or intervals(geom._kind):
+                if bars(geom._kind) or (geom._kind == GEOM_SUMMARY() and geom._m2.summary_geom == SummaryGeom.Col) or intervals(geom._kind) or geom._kind == GEOM_AREA() or geom._kind == GEOM_DENSITY() or rect_geom(geom._kind) or (geom._kind == GEOM_SUMMARY() and (geom._m2.summary_geom == SummaryGeom.Pointrange or geom._m2.summary_geom == SummaryGeom.Errorbar or geom._m2.summary_geom == SummaryGeom.Linerange)):
                     ymin = std.math.min(ymin, row.bottom)
                     ymax = std.math.max(ymax, row.bottom)
+                if geom._kind == GEOM_BOXPLOT() and row.aux_kind == 0:
+                    ymin = std.math.min(ymin, std.math.min(row.bottom, row.lower_w))
+                    ymax = std.math.max(ymax, std.math.max(row.yend, row.upper_w))
                 if geom._kind == GEOM_SMOOTH() and row.has_se:
                     ymin = std.math.min(ymin, row.bottom)
                     ymax = std.math.max(ymax, row.yend)
@@ -743,33 +984,42 @@ def prepare_scene(plot: &Plot, resolved: &ResolvedPlot) -> Result[Scene, PlotErr
             case _:
                 pass
     resolved_theme = resolve_theme(&base_theme, &theme_mods)?
+    guides = guides_setting(&plot._components)?
+    custom_font = font_setting(&plot._components)
     xlo, xhi = display_range(xlimits, &resolved.xs, xmin, xmax, x.discrete, coord_expand)?
     ylo, yhi = display_range(ylimits, &resolved.ys, ymin, ymax, y.discrete, coord_expand)?
-    Ok(Scene(layers, notes, labels, resolved_theme, flip, fixed_ratio, coord_expand, allocated(copy(x))?, allocated(copy(y))?, allocated(copy(colour))?, allocated(copy(fill))?, allocated(copy(resolved.size))?, allocated(copy(resolved.alpha))?, allocated(copy(resolved.shape))?, allocated(copy(resolved.linetype))?, allocated(copy(resolved.xs))?, allocated(copy(resolved.ys))?, allocated(copy(resolved.colour_cfg))?, allocated(copy(resolved.fill_cfg))?, allocated(copy(resolved.size_cfg))?, allocated(copy(resolved.alpha_cfg))?, allocated(copy(resolved.shape_cfg))?, allocated(copy(resolved.linetype_cfg))?, (xmin, xmax, ymin, ymax), xtrained, ytrained, xlimits, ylimits, xlo, xhi, ylo, yhi, uses_colour, uses_fill, uses_size, uses_alpha, uses_shape, uses_linetype))
+    Ok(Scene(layers, notes, labels, resolved_theme, flip, fixed_ratio, coord_expand, allocated(copy(x))?, allocated(copy(y))?, allocated(copy(colour))?, allocated(copy(fill))?, allocated(copy(resolved.size))?, allocated(copy(resolved.alpha))?, allocated(copy(resolved.shape))?, allocated(copy(resolved.linetype))?, allocated(copy(resolved.xs))?, allocated(copy(resolved.ys))?, allocated(copy(resolved.colour_cfg))?, allocated(copy(resolved.fill_cfg))?, allocated(copy(resolved.size_cfg))?, allocated(copy(resolved.alpha_cfg))?, allocated(copy(resolved.shape_cfg))?, allocated(copy(resolved.linetype_cfg))?, (xmin, xmax, ymin, ymax), xtrained, ytrained, xlimits, ylimits, xlo, xhi, ylo, yhi, uses_colour, uses_fill, uses_size, uses_alpha, uses_shape, uses_linetype, guides, custom_font))
 
 def scene_legends(scene: &Scene, w: f64, id_prefix: str) -> Result[list[LegendBox], PlotError]:
     theme = &scene.theme
     labels = &scene.labels
     colour = &scene.colour
     fill = &scene.fill
+    guides = &scene.guides
     mut legends = allocated(list[LegendBox]())?
     if theme.legend_position == Legend.Hidden:
         return Ok(legends)
     legend_width = std.math.min(160.0, w * 0.28)
+    colour_shown = scene.uses_colour and guide_shown(guides._colour, scene.colour_cfg._show_guide)
+    fill_shown = scene.uses_fill and guide_shown(guides._fill, scene.fill_cfg._show_guide)
+    shape_shown = scene.uses_shape and guide_shown(guides._shape, scene.shape_cfg._show_guide)
+    size_shown = scene.uses_size and guide_shown(guides._size, scene.size_cfg._show_guide)
+    alpha_shown = scene.uses_alpha and guide_shown(guides._alpha, scene.alpha_cfg._show_guide)
+    linetype_shown = scene.uses_linetype and guide_shown(guides._linetype, scene.linetype_cfg._show_guide)
     mut shape_merged = False
-    if scene.uses_colour:
-        shape_merged = scene.uses_shape and colour.discrete and labels._colour == labels._shape and colour.levels == scene.shape_ax.levels and scene.colour_cfg._labels == scene.shape_cfg._labels
-        allocated(legends.append(colour_legend_box(colour, &scene.colour_cfg, labels._colour, &theme.legend_title, &theme.legend_text, legend_width, allocated(f"{id_prefix}-cbar-c")?, shape_merged, &scene.shape_ax, &scene.shape_cfg)?))?
-    if scene.uses_fill and (not scene.uses_colour or labels._fill != labels._colour or colour.paint != fill.paint or colour.levels != fill.levels or colour.low != fill.low or colour.high != fill.high or scene.colour_cfg._labels != scene.fill_cfg._labels or scene.colour_cfg._breaks != scene.fill_cfg._breaks or scene.colour_cfg._label_fmt != scene.fill_cfg._label_fmt):
-        allocated(legends.append(colour_legend_box(fill, &scene.fill_cfg, labels._fill, &theme.legend_title, &theme.legend_text, legend_width, allocated(f"{id_prefix}-cbar-f")?, False, &scene.shape_ax, &scene.shape_cfg)?))?
-    if scene.uses_shape and not shape_merged:
-        allocated(legends.append(shape_legend_box(&scene.shape_ax, &scene.shape_cfg, labels._shape, &theme.legend_title, &theme.legend_text, legend_width, theme.ink)?))?
-    if scene.uses_size:
-        allocated(legends.append(continuous_guide_box(GuideKind.SizeGuide, &scene.size_ax, &scene.size_cfg, labels._size, &theme.legend_title, &theme.legend_text, legend_width, theme.ink)?))?
-    if scene.uses_alpha:
-        allocated(legends.append(continuous_guide_box(GuideKind.AlphaGuide, &scene.alpha_ax, &scene.alpha_cfg, labels._alpha, &theme.legend_title, &theme.legend_text, legend_width, theme.ink)?))?
-    if scene.uses_linetype:
-        allocated(legends.append(linetype_legend_box(&scene.linetype_ax, &scene.linetype_cfg, labels._linetype, &theme.legend_title, &theme.legend_text, legend_width, theme.ink)?))?
+    if colour_shown:
+        shape_merged = shape_shown and not guide_is_set(guides._shape) and colour.discrete and labels._colour == labels._shape and colour.levels == scene.shape_ax.levels and scene.colour_cfg._labels == scene.shape_cfg._labels
+        allocated(legends.append(colour_legend_box(colour, &scene.colour_cfg, labels._colour, &theme.legend_title, &theme.legend_text, legend_width, allocated(f"{id_prefix}-cbar-c")?, shape_merged, &scene.shape_ax, &scene.shape_cfg, guides._colour, &scene.custom_font)?))?
+    if fill_shown and (not colour_shown or guide_is_set(guides._fill) or guide_is_set(guides._colour) or labels._fill != labels._colour or colour.paint != fill.paint or colour.levels != fill.levels or colour.low != fill.low or colour.high != fill.high or scene.colour_cfg._labels != scene.fill_cfg._labels or scene.colour_cfg._breaks != scene.fill_cfg._breaks or scene.colour_cfg._label_fmt != scene.fill_cfg._label_fmt):
+        allocated(legends.append(colour_legend_box(fill, &scene.fill_cfg, labels._fill, &theme.legend_title, &theme.legend_text, legend_width, allocated(f"{id_prefix}-cbar-f")?, False, &scene.shape_ax, &scene.shape_cfg, guides._fill, &scene.custom_font)?))?
+    if shape_shown and not shape_merged:
+        allocated(legends.append(shape_legend_box(&scene.shape_ax, &scene.shape_cfg, labels._shape, &theme.legend_title, &theme.legend_text, legend_width, theme.ink, guides._shape, &scene.custom_font)?))?
+    if size_shown:
+        allocated(legends.append(continuous_guide_box(GuideKind.SizeGuide, &scene.size_ax, &scene.size_cfg, labels._size, &theme.legend_title, &theme.legend_text, legend_width, theme.ink, guides._size, &scene.custom_font)?))?
+    if alpha_shown:
+        allocated(legends.append(continuous_guide_box(GuideKind.AlphaGuide, &scene.alpha_ax, &scene.alpha_cfg, labels._alpha, &theme.legend_title, &theme.legend_text, legend_width, theme.ink, guides._alpha, &scene.custom_font)?))?
+    if linetype_shown:
+        allocated(legends.append(linetype_legend_box(&scene.linetype_ax, &scene.linetype_cfg, labels._linetype, &theme.legend_title, &theme.legend_text, legend_width, theme.ink, guides._linetype, &scene.custom_font)?))?
     Ok(legends)
 
 def preflight_scene_ribbons(scene: &Scene) -> Result[(), PlotError]:
@@ -823,8 +1073,13 @@ def preflight_scene_xml(scene: &Scene) -> Result[(), PlotError]:
     drop(escaped(theme.legend_text.family)?)
     drop(escaped(theme.strip_text_x.family)?)
     drop(escaped(theme.strip_text_y.family)?)
+    match &scene.custom_font:
+        case Some(f):
+            drop(escaped(f.family())?)
+        case Nothing:
+            pass
     for layer in &scene.layers:
-        if layer.layer._kind == GEOM_TEXT():
+        if text_or_label(layer.layer._kind):
             drop(escaped(layer.layer._family)?)
             for row in &layer.rows:
                 if row.valid and row.text != "":
@@ -857,12 +1112,12 @@ def scene_plan(scene: &Scene, w: f64, h: f64, margins: (f64, f64, f64, f64), id_
             Nothing
     plan = match flip:
         case True:
-            layout(w, h, &display_labels, theme, &yticks, &xticks, ylo, yhi, xlo, xhi, legends, margins, flipped_ratio, is_facet_panel)?
+            layout(w, h, &display_labels, theme, &yticks, &xticks, ylo, yhi, xlo, xhi, legends, margins, flipped_ratio, &scene.custom_font, is_facet_panel)?
         case False:
-            layout(w, h, &display_labels, theme, &xticks, &yticks, xlo, xhi, ylo, yhi, legends, margins, scene.fixed_ratio, is_facet_panel)?
+            layout(w, h, &display_labels, theme, &xticks, &yticks, xlo, xhi, ylo, yhi, legends, margins, scene.fixed_ratio, &scene.custom_font, is_facet_panel)?
     Ok(plan)
 
-def draw_strip[W: Writer](writer: &mut W, block: &TextBlock, left: f64, top: f64, pw: f64, theme: &ResolvedTheme) -> Result[(), PlotError]:
+def draw_strip[W: Writer](writer: &mut W, block: &TextBlock, left: f64, top: f64, pw: f64, theme: &ResolvedTheme, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
     if theme.strip_text_x.blank or len(block.lines) == 0:
         return Ok(())
     strip_pad = std.math.max(3.0, theme.strip_text_x.margin)
@@ -870,7 +1125,7 @@ def draw_strip[W: Writer](writer: &mut W, block: &TextBlock, left: f64, top: f64
     strip_y = top - strip_h
     draw_rect_styled(writer, left, strip_y, pw, strip_h, &theme.strip_background)?
     sx, sa = hjust_pos(theme.strip_text_x.hjust, left + 2.0, left + pw - 2.0)
-    draw_text_styled(writer, block, sx, strip_y + strip_pad, &theme.strip_text_x, sa, theme.base_family)?
+    draw_text_styled_ctx(writer, block, sx, strip_y + strip_pad, &theme.strip_text_x, sa, theme.base_family, ctx)?
     Ok(())
 
 def hjust_pos(hjust: f64, left: f64, right: f64) -> (f64, str):
@@ -881,7 +1136,7 @@ def hjust_pos(hjust: f64, left: f64, right: f64) -> (f64, str):
     else:
         (left, "start")
 
-def render_scene[W: Writer](writer: &mut W, scene: &Scene, plan: &Layout, w: f64, h: f64, identifier: str, is_facet_panel: bool = False) -> Result[(), PlotError]:
+def render_scene[W: Writer](writer: &mut W, scene: &Scene, plan: &Layout, w: f64, h: f64, identifier: str, is_facet_panel: bool, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
     xlo = scene.xlo
     xhi = scene.xhi
     ylo = scene.ylo
@@ -902,74 +1157,131 @@ def render_scene[W: Writer](writer: &mut W, scene: &Scene, plan: &Layout, w: f64
         draw_rect_styled(writer, 0.0, 0.0, w, h, &theme.plot_background)?
     draw_rect_styled(writer, left, top, pw, ph, &theme.panel_background)?
     if is_facet_panel:
-        draw_strip(writer, &plan.title, left, top, pw, theme)?
+        draw_strip(writer, &plan.title, left, top, pw, theme, ctx)?
     else:
         mut title_left = pm
         if plan.tag.width > 0.0:
-            draw_text_styled(writer, &plan.tag, pm, pm, &theme.plot_tag, "start", theme.base_family)?
+            draw_text_styled_ctx(writer, &plan.tag, pm, pm, &theme.plot_tag, "start", theme.base_family, ctx)?
             title_left = pm + plan.tag.width + 6.0
         tx, ta = hjust_pos(theme.plot_title.hjust, title_left, w - pm)
-        draw_text_styled(writer, &plan.title, tx, pm, &theme.plot_title, ta, theme.base_family)?
+        draw_text_styled_ctx(writer, &plan.title, tx, pm, &theme.plot_title, ta, theme.base_family, ctx)?
         if plan.subtitle.height > 0.0:
             subtitle_gap = std.math.max(4.0, theme.plot_subtitle.margin)
             sx, sa = hjust_pos(theme.plot_subtitle.hjust, title_left, w - pm)
-            draw_text_styled(writer, &plan.subtitle, sx, pm + plan.title.height + subtitle_gap, &theme.plot_subtitle, sa, theme.base_family)?
+            draw_text_styled_ctx(writer, &plan.subtitle, sx, pm + plan.title.height + subtitle_gap, &theme.plot_subtitle, sa, theme.base_family, ctx)?
         if plan.caption.height > 0.0:
             cx, ca = hjust_pos(theme.plot_caption.hjust, pm, w - pm)
-            draw_text_styled(writer, &plan.caption, cx, h - pm - plan.caption.height, &theme.plot_caption, ca, theme.base_family)?
+            draw_text_styled_ctx(writer, &plan.caption, cx, h - pm - plan.caption.height, &theme.plot_caption, ca, theme.base_family, ctx)?
     if flip:
-        draw_axis(writer, &plan.x_ticks, ylo, yhi, left, top, pw, ph, False, tick_top, theme)?
-        draw_axis(writer, &plan.y_ticks, xlo, xhi, left, top, pw, ph, True, tick_top, theme)?
+        draw_axis(writer, &plan.x_ticks, ylo, yhi, left, top, pw, ph, False, tick_top, theme, ctx)?
+        draw_axis(writer, &plan.y_ticks, xlo, xhi, left, top, pw, ph, True, tick_top, theme, ctx)?
     else:
-        draw_axis(writer, &plan.x_ticks, xlo, xhi, left, top, pw, ph, False, tick_top, theme)?
-        draw_axis(writer, &plan.y_ticks, ylo, yhi, left, top, pw, ph, True, tick_top, theme)?
+        draw_axis(writer, &plan.x_ticks, xlo, xhi, left, top, pw, ph, False, tick_top, theme, ctx)?
+        draw_axis(writer, &plan.y_ticks, ylo, yhi, left, top, pw, ph, True, tick_top, theme, ctx)?
     xtitle_gap = std.math.max(4.0, theme.axis_title_x.margin)
     xtx, xta = hjust_pos(theme.axis_title_x.hjust, left, left + pw)
-    draw_text_styled(writer, &plan.x_title, xtx, tick_top + tick_extent(&plan.x_ticks, True) + xtitle_gap, &theme.axis_title_x, xta, theme.base_family)?
+    draw_text_styled_ctx(writer, &plan.x_title, xtx, tick_top + tick_extent(&plan.x_ticks, True) + xtitle_gap, &theme.axis_title_x, xta, theme.base_family, ctx)?
     if plan.y_title.height > 0.0 and not theme.axis_title_y.blank:
         flat_y = ConcreteText(theme.axis_title_y.blank, theme.axis_title_y.family, theme.axis_title_y.face, theme.axis_title_y.colour, theme.axis_title_y.size, theme.axis_title_y.hjust, theme.axis_title_y.vjust, 0.0, theme.axis_title_y.margin)
         rot_y = -theme.axis_title_y.angle
         if std.math.abs_float(rot_y) > 1.0e-6:
             rot_str = "-90" if std.math.abs_float(rot_y + 90.0) < 1.0e-6 else allocated(f"{rot_y:.2f}")?
             emit(writer, allocated(f"<g transform=\"translate({plan.y_title_x:.2f},{top + ph / 2.0:.2f}) rotate({rot_str})\">\n")?)?
-            draw_text_styled(writer, &plan.y_title, 0.0, -plan.y_title.height / 2.0, &flat_y, "middle", theme.base_family)?
+            draw_text_styled_ctx(writer, &plan.y_title, 0.0, -plan.y_title.height / 2.0, &flat_y, "middle", theme.base_family, ctx)?
             emit(writer, "</g>\n")?
         else:
-            draw_text_styled(writer, &plan.y_title, plan.y_title_x, top + ph / 2.0 - plan.y_title.height / 2.0, &flat_y, "middle", theme.base_family)?
+            draw_text_styled_ctx(writer, &plan.y_title, plan.y_title_x, top + ph / 2.0 - plan.y_title.height / 2.0, &flat_y, "middle", theme.base_family, ctx)?
     emit(writer, allocated(f"<defs><clipPath id=\"{identifier}\"><rect x=\"{left:.2f}\" y=\"{top:.2f}\" width=\"{pw:.2f}\" height=\"{ph:.2f}\"/></clipPath></defs>\n<g clip-path=\"url(#{identifier})\">\n")?)?
     for layer in &layers:
-        draw_layer(writer, layer, xlo, xhi, ylo, yhi, left, top, pw, ph, flip, &scene.shape_cfg, theme, scene.xs._transform, scene.ys._transform)?
+        draw_layer(writer, layer, xlo, xhi, ylo, yhi, left, top, pw, ph, flip, &scene.shape_cfg, theme, scene.xs._transform, scene.ys._transform, ctx)?
     emit(writer, "</g>\n")?
     draw_rect_styled(writer, left, top, pw, ph, &theme.panel_border)?
     if len(plan.legends) > 0 and theme.legend_position != Legend.Hidden:
         mut lx = plan.legend_area_x
         mut ly = plan.legend_area_y
         for lg in &plan.legends:
-            draw_legend(writer, lg, lx, ly, &theme)?
+            draw_legend(writer, lg, lx, ly, &theme, ctx)?
             if plan.legend_horizontal:
                 lx += lg.width + 16.0
             else:
                 ly += lg.height + 12.0
     emit(writer, "</g>\n")
 
+def preflight_text_str_paths(font: &Font, text: str, checked: &mut dict[i64, bool]) -> Result[(), PlotError]:
+    for ch in &text:
+        code = ord(*ch).unwrap()
+        if code < 32u32:
+            continue
+        gid = font_glyph_id(font, code)
+        if gid == 0 and (code == 32u32 or code == 0x00A0u32):
+            continue
+        if not checked.get(gid, False):
+            drop(font_glyph_outline(font, gid)?)
+            allocated(checked.insert(gid, True))?
+    Ok(())
+
+def preflight_text_block_paths(font: &Font, block: &TextBlock, checked: &mut dict[i64, bool]) -> Result[(), PlotError]:
+    for line in &block.lines:
+        preflight_text_str_paths(font, *line, checked)?
+    Ok(())
+
+def preflight_legend_paths(font: &Font, lg: &LegendBox, checked: &mut dict[i64, bool]) -> Result[(), PlotError]:
+    preflight_text_block_paths(font, &lg.title, checked)?
+    for k in &lg.keys:
+        preflight_text_block_paths(font, &k.text, checked)?
+    for tk in &lg.cbar_ticks:
+        preflight_text_block_paths(font, &tk.text, checked)?
+    Ok(())
+
+def preflight_scene_text_paths(font: &Font, scene: &Scene, plan: &Layout, checked: &mut dict[i64, bool]) -> Result[(), PlotError]:
+    preflight_text_block_paths(font, &plan.title, checked)?
+    preflight_text_block_paths(font, &plan.subtitle, checked)?
+    preflight_text_block_paths(font, &plan.caption, checked)?
+    preflight_text_block_paths(font, &plan.tag, checked)?
+    preflight_text_block_paths(font, &plan.x_title, checked)?
+    preflight_text_block_paths(font, &plan.y_title, checked)?
+    for tk in &plan.x_ticks:
+        preflight_text_block_paths(font, &tk.text, checked)?
+    for tk in &plan.y_ticks:
+        preflight_text_block_paths(font, &tk.text, checked)?
+    for lg in &plan.legends:
+        preflight_legend_paths(font, lg, checked)?
+    for layer in &scene.layers:
+        if text_or_label(layer.layer._kind):
+            for row in &layer.rows:
+                if row.valid and row.text != "":
+                    preflight_text_str_paths(font, row.text, checked)?
+    Ok(())
+
 def svg_start[W: Writer](writer: &mut W, w: f64, h: f64) -> Result[(), PlotError]:
     emit(writer, allocated(f"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.2f}pt\" height=\"{h:.2f}pt\" viewBox=\"0 0 {w:.2f} {h:.2f}\">\n")?)?
     Ok(())
 
-def draw[W: Writer](plot: &Plot, writer: &mut W, width: f64, height: f64, units: Units, dpi: f64) -> Result[list[str], PlotError]:
+def draw[W: Writer](plot: &Plot, writer: &mut W, width: f64, height: f64, units: Units, dpi: f64, text: Text = Text.Font) -> Result[list[str], PlotError]:
     w, h = dimensions(width, height, units, dpi)?
     resolved = resolve(plot)?
     match facet_setting(&plot._components)?:
         case Some(facet):
-            draw_facets(plot, &resolved, &facet, writer, w, h)
+            draw_facets(plot, &resolved, &facet, writer, w, h, text)
         case Nothing:
             scene = prepare_scene(plot, &resolved)?
             plan = scene_plan(&scene, w, h, (0.0, 0.0, 0.0, 0.0), "panel")?
+            if text == Text.Paths:
+                match &scene.custom_font:
+                    case Some(f):
+                        mut checked = allocated(dict[i64, bool]())?
+                        preflight_scene_text_paths(f, &scene, &plan, &mut checked)?
+                    case Nothing:
+                        pass
+            mut text_ctx = make_svg_text_ctx(text, &scene.custom_font)
             svg_start(writer, w, h)?
-            render_scene(writer, &scene, &plan, w, h, "panel", False)?
+            render_scene(writer, &scene, &plan, w, h, "panel", False, &mut text_ctx)?
             emit(writer, "</svg>\n")?
             streamed(writer.flush())?
-            Ok(allocated(copy(scene.notes))?)
+            mut notes = allocated(copy(scene.notes))?
+            if text_ctx.missing_glyph:
+                allocated(notes.append("Missing glyph(s) rendered as .notdef."))?
+            Ok(notes)
 
 def same_scale_group(facet: &Facet, a: &PanelKey, b: &PanelKey, vertical: bool, flip: bool) -> bool:
     free = facet._scales == Scales.Free or (facet._scales == Scales.FreeY if vertical else facet._scales == Scales.FreeX)
@@ -1023,7 +1335,7 @@ def align_panel(panel: &mut ResolvedPlot, x: Axis, y: Axis, resolved: &ResolvedP
             align_axis(&mut item.colour, &resolved.colour)?
         if item.geom._fill == "":
             align_axis(&mut item.fill, &resolved.fill)?
-        if (item.geom._kind == GEOM_POINT() or item.geom._kind == GEOM_TEXT()) and not item.geom._size_set:
+        if (item.geom._kind == GEOM_POINT() or text_or_label(item.geom._kind)) and not item.geom._size_set:
             align_axis(&mut item.size, &resolved.size)?
         if not item.geom._alpha_set:
             align_axis(&mut item.alpha, &resolved.alpha)?
@@ -1131,7 +1443,7 @@ def facet_cell_sizes(count: i64, total: f64, weights: &list[f64], free_space: bo
         allocated(sizes.append(margin + s))?
     Ok(sizes)
 
-def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, writer: &mut W, w: f64, h: f64) -> Result[list[str], PlotError]:
+def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, writer: &mut W, w: f64, h: f64, text: Text) -> Result[list[str], PlotError]:
     keys = facet_keys(resolved, facet)?
     if w / f64(keys.ncol) < 40.0 or h / f64(keys.nrow) < 40.0:
         return Err(PlotError.InvalidSetting("facet panels are too small; increase dimensions or use fewer rows/columns"))
@@ -1141,11 +1453,11 @@ def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, 
     leg_edge = std.math.max(pm, 4.0)
     spacing = theme.panel_spacing
     legends = scene_legends(&scenes[0], w, "facet")?
-    tag_blk = text_block_styled(scenes[0].labels._tag, theme.plot_tag.size, std.math.max(theme.plot_tag.size * 2.0, w * 0.25), is_bold(theme.plot_tag.face))? if not theme.plot_tag.blank else text_block("", theme.plot_tag.size, w)?
+    tag_blk = text_block_for_font(scenes[0].labels._tag, theme.plot_tag.size, std.math.max(theme.plot_tag.size * 2.0, w * 0.25), is_bold(theme.plot_tag.face), &scenes[0].custom_font)? if not theme.plot_tag.blank else text_block("", theme.plot_tag.size, w)?
     tag_pad = tag_blk.width + 6.0 if tag_blk.width > 0.0 else 0.0
-    title = text_block_styled(scenes[0].labels._title, theme.plot_title.size, std.math.max(theme.plot_title.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_title.face))? if not theme.plot_title.blank else text_block("", theme.plot_title.size, w)?
-    subtitle = text_block_styled(scenes[0].labels._subtitle, theme.plot_subtitle.size, std.math.max(theme.plot_subtitle.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_subtitle.face))? if not theme.plot_subtitle.blank else text_block("", theme.plot_subtitle.size, w)?
-    caption = text_block_styled(scenes[0].labels._caption, theme.plot_caption.size, std.math.max(theme.plot_caption.size * 2.0, w - 2.0 * pm), is_bold(theme.plot_caption.face))? if not theme.plot_caption.blank else text_block("", theme.plot_caption.size, w)?
+    title = text_block_for_font(scenes[0].labels._title, theme.plot_title.size, std.math.max(theme.plot_title.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_title.face), &scenes[0].custom_font)? if not theme.plot_title.blank else text_block("", theme.plot_title.size, w)?
+    subtitle = text_block_for_font(scenes[0].labels._subtitle, theme.plot_subtitle.size, std.math.max(theme.plot_subtitle.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_subtitle.face), &scenes[0].custom_font)? if not theme.plot_subtitle.blank else text_block("", theme.plot_subtitle.size, w)?
+    caption = text_block_for_font(scenes[0].labels._caption, theme.plot_caption.size, std.math.max(theme.plot_caption.size * 2.0, w - 2.0 * pm), is_bold(theme.plot_caption.face), &scenes[0].custom_font)? if not theme.plot_caption.blank else text_block("", theme.plot_caption.size, w)?
     leg_pos = theme.legend_position
     horizontal = leg_pos == Legend.Top or leg_pos == Legend.Bottom
     mut legend_side_w = 0.0
@@ -1264,22 +1576,38 @@ def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, 
         allocated(row_offsets.append(acc_y))?
         acc_y += *ch + spacing
 
+    if text == Text.Paths:
+        match &scenes[0].custom_font:
+            case Some(f):
+                mut checked = allocated(dict[i64, bool]())?
+                preflight_text_block_paths(f, &tag_blk, &mut checked)?
+                preflight_text_block_paths(f, &title, &mut checked)?
+                preflight_text_block_paths(f, &subtitle, &mut checked)?
+                preflight_text_block_paths(f, &caption, &mut checked)?
+                for lg in &legends:
+                    preflight_legend_paths(f, lg, &mut checked)?
+                for index, scene in enumerate(&scenes):
+                    preflight_scene_text_paths(f, scene, &plans[index], &mut checked)?
+            case Nothing:
+                pass
+
+    mut text_ctx = make_svg_text_ctx(text, &scenes[0].custom_font)
     svg_start(writer, w, h)?
     fam = escaped(theme.base_family)?
     emit(writer, allocated(f"<g font-family=\"{fam}\" fill=\"{theme.ink}\">\n")?)?
     draw_rect_styled(writer, 0.0, 0.0, w, h, &theme.plot_background)?
     mut ftitle_left = pm
     if tag_blk.width > 0.0:
-        draw_text_styled(writer, &tag_blk, pm, pm, &theme.plot_tag, "start", theme.base_family)?
+        draw_text_styled_ctx(writer, &tag_blk, pm, pm, &theme.plot_tag, "start", theme.base_family, &mut text_ctx)?
         ftitle_left = pm + tag_blk.width + 6.0
     ftx, fta = hjust_pos(theme.plot_title.hjust, ftitle_left, w - pm)
-    draw_text_styled(writer, &title, ftx, pm, &theme.plot_title, fta, theme.base_family)?
+    draw_text_styled_ctx(writer, &title, ftx, pm, &theme.plot_title, fta, theme.base_family, &mut text_ctx)?
     if subtitle.height > 0.0:
         fsx, fsa = hjust_pos(theme.plot_subtitle.hjust, ftitle_left, w - pm)
-        draw_text_styled(writer, &subtitle, fsx, pm + title.height + subtitle_gap, &theme.plot_subtitle, fsa, theme.base_family)?
+        draw_text_styled_ctx(writer, &subtitle, fsx, pm + title.height + subtitle_gap, &theme.plot_subtitle, fsa, theme.base_family, &mut text_ctx)?
     if caption.height > 0.0:
         fcx, fca = hjust_pos(theme.plot_caption.hjust, pm, w - pm)
-        draw_text_styled(writer, &caption, fcx, h - pm - caption.height, &theme.plot_caption, fca, theme.base_family)?
+        draw_text_styled_ctx(writer, &caption, fcx, h - pm - caption.height, &theme.plot_caption, fca, theme.base_family, &mut text_ctx)?
     for index, scene in enumerate(&scenes):
         # keys.ncol >= 1 and 0 <= index < len(scenes) <= 1000, so div/mod cannot trap.
         position = unchecked:
@@ -1289,7 +1617,7 @@ def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, 
         py = row_offsets[row_i]
         identifier = allocated(f"panel-{index}")?
         emit(writer, allocated(f"<g data-panel=\"{index}\" transform=\"translate({px:.2f},{py:.2f})\">\n")?)?
-        render_scene(writer, scene, &plans[index], col_widths[col_i], row_heights[row_i], identifier, True)?
+        render_scene(writer, scene, &plans[index], col_widths[col_i], row_heights[row_i], identifier, True, &mut text_ctx)?
         emit(writer, "</g>\n")?
     if has_legends:
         mut lx = if leg_pos == Legend.Left:
@@ -1305,13 +1633,15 @@ def draw_facets[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, 
         else:
             std.math.max(min_side_ly, std.math.min(start_y + 12.0, max_side_bot - (legend_side_h - 8.0)))
         for lg in &legends:
-            draw_legend(writer, lg, lx, ly, &theme)?
+            draw_legend(writer, lg, lx, ly, &theme, &mut text_ctx)?
             if horizontal:
                 lx += lg.width + 16.0
             else:
                 ly += lg.height + 12.0
     emit(writer, "</g>\n</svg>\n")?
     streamed(writer.flush())?
+    if text_ctx.missing_glyph:
+        allocated(notes.append("Missing glyph(s) rendered as .notdef."))?
     Ok(notes)
 
 def display_range(zoom: Option[(f64, f64)], setting: &PositionScale, low: f64, high: f64, discrete: bool, coord_expand: bool) -> Result[(f64, f64), PlotError]:
@@ -1336,6 +1666,53 @@ def axis_ticks(scale: &Axis, setting: &PositionScale, low: f64, high: f64) -> Re
             if f64(index) >= low and f64(index) <= high:
                 allocated(ticks.append((f64(index), name)))?
         return Ok(ticks)
+    effective_temporal = setting._temporal if setting._temporal > 0 else scale.temporal
+    if effective_temporal == 1:
+        match &setting._breaks:
+            case Some(breaks):
+                fmt = setting._date_labels if setting._date_labels != "" else "%Y-%m-%d"
+                for index, value in enumerate(breaks):
+                    at = transformed(*value, setting._transform).unwrap()
+                    name = match &setting._labels:
+                        case Some(labels):
+                            labels[index]
+                        case _:
+                            format_date(*value, fmt)?
+                    if at >= low and at <= high:
+                        allocated(ticks.append((at, name)))?
+                ticks.sort()
+                return Ok(ticks)
+            case _:
+                breaks, auto_fmt = date_breaks_auto(low, high, 5, setting._date_breaks)?
+                fmt = setting._date_labels if setting._date_labels != "" else auto_fmt
+                eps = std.math.max(1.0e-9, (high - low) * 1.0e-9)
+                for b in &breaks:
+                    if *b >= low - eps and *b <= high + eps:
+                        allocated(ticks.append((*b, format_date(*b, fmt)?)))?
+                return Ok(ticks)
+    if effective_temporal == 2:
+        match &setting._breaks:
+            case Some(breaks):
+                fmt = setting._date_labels if setting._date_labels != "" else "%Y-%m-%d %H:%M:%S"
+                for index, value in enumerate(breaks):
+                    at = transformed(*value, setting._transform).unwrap()
+                    name = match &setting._labels:
+                        case Some(labels):
+                            labels[index]
+                        case _:
+                            format_datetime(*value, fmt)?
+                    if at >= low and at <= high:
+                        allocated(ticks.append((at, name)))?
+                ticks.sort()
+                return Ok(ticks)
+            case _:
+                breaks, auto_fmt = datetime_breaks_auto(low, high, 5, setting._date_breaks)?
+                fmt = setting._date_labels if setting._date_labels != "" else auto_fmt
+                eps = std.math.max(1.0e-9, (high - low) * 1.0e-9)
+                for b in &breaks:
+                    if *b >= low - eps and *b <= high + eps:
+                        allocated(ticks.append((*b, format_datetime(*b, fmt)?)))?
+                return Ok(ticks)
     match &setting._breaks:
         case Some(breaks):
             for index, value in enumerate(breaks):
@@ -1387,7 +1764,7 @@ def axis_ticks(scale: &Axis, setting: &PositionScale, low: f64, high: f64) -> Re
         allocated(ticks.append((value, name)))?
     Ok(ticks)
 
-def draw_axis[W: Writer](writer: &mut W, ticks: &list[TickBox], low: f64, high: f64, left: f64, top: f64, width: f64, height: f64, vertical: bool, tick_top: f64, theme: &ResolvedTheme) -> Result[(), PlotError]:
+def draw_axis[W: Writer](writer: &mut W, ticks: &list[TickBox], low: f64, high: f64, left: f64, top: f64, width: f64, height: f64, vertical: bool, tick_top: f64, theme: &ResolvedTheme, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
     major_style = &theme.panel_grid_major_y if vertical else &theme.panel_grid_major_x
     minor_style = &theme.panel_grid_minor_y if vertical else &theme.panel_grid_minor_x
     tick_style = &theme.axis_ticks_y if vertical else &theme.axis_ticks_x
@@ -1409,7 +1786,7 @@ def draw_axis[W: Writer](writer: &mut W, ticks: &list[TickBox], low: f64, high: 
             at = coordinate(value, low, high, top + height, -height)
             draw_line_styled(writer, left, at, left + width, at, major_style)?
             draw_line_styled(writer, left - 3.0, at, left, at, tick_style)?
-            draw_text_styled(writer, &tick.text, left - 6.0, at - tick.text.height / 2.0, text_style, "end", theme.base_family)?
+            draw_text_styled_ctx(writer, &tick.text, left - 6.0, at - tick.text.height / 2.0, text_style, "end", theme.base_family, ctx)?
         else:
             at = coordinate(value, low, high, left, width)
             draw_line_styled(writer, at, top, at, top + height, major_style)?
@@ -1426,7 +1803,7 @@ def draw_axis[W: Writer](writer: &mut W, ticks: &list[TickBox], low: f64, high: 
                 tick_top - tick.text.size * (1.0 - cos_pos)
             else:
                 tick_top
-            draw_text_styled(writer, &tick.text, at, tick_y_top, text_style, x_anchor, theme.base_family)?
+            draw_text_styled_ctx(writer, &tick.text, at, tick_y_top, text_style, x_anchor, theme.base_family, ctx)?
     if not vertical:
         draw_line_styled(writer, left, top + height, left + width, top + height, &theme.axis_line_x)?
     else:
@@ -1468,22 +1845,82 @@ def clip_line_to_box(slope: f64, intercept: f64, xlo: f64, xhi: f64, ylo: f64, y
         return Ok(Nothing)
     Ok(Some((pts[best_i][0], pts[best_i][1], pts[best_j][0], pts[best_j][1])))
 
-def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, shape_cfg: &ShapeScaleConfig, theme: &ResolvedTheme, x_tr: Transform, y_tr: Transform) -> Result[(), PlotError]:
+@copy
+class PanelBox:
+    xlo: f64
+    xhi: f64
+    ylo: f64
+    yhi: f64
+    left: f64
+    top: f64
+    width: f64
+    height: f64
+    flip: bool
+
+def pb_pt(pb: PanelBox, x_val: f64, y_val: f64) -> (f64, f64):
+    if pb.flip:
+        (coordinate(y_val, pb.ylo, pb.yhi, pb.left, pb.width), coordinate(x_val, pb.xlo, pb.xhi, pb.top + pb.height, -pb.height))
+    else:
+        (coordinate(x_val, pb.xlo, pb.xhi, pb.left, pb.width), coordinate(y_val, pb.ylo, pb.yhi, pb.top + pb.height, -pb.height))
+
+def pb_rect(pb: PanelBox, x0: f64, x1: f64, y0: f64, y1: f64) -> (f64, f64, f64, f64):
+    p0 = pb_pt(pb, x0, y0)
+    p1 = pb_pt(pb, x1, y1)
+    rx = std.math.min(p0[0], p1[0])
+    ry = std.math.min(p0[1], p1[1])
+    rw = std.math.abs_float(p1[0] - p0[0])
+    rh = std.math.abs_float(p1[1] - p0[1])
+    (rx, ry, rw, rh)
+
+def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, shape_cfg: &ShapeScaleConfig, theme: &ResolvedTheme, x_tr: Transform, y_tr: Transform, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
     geom = &layer.layer
     kind = geom._kind
+    name = geom_name(kind)
+    # SVG group opacity composites coincident markers only once.
+    points = kind == GEOM_POINT() or (kind == GEOM_SUMMARY() and geom._m2.summary_geom == SummaryGeom.Point)
+    group_alpha = 1.0 if points or kind == GEOM_SMOOTH() or kind == GEOM_BOXPLOT() or not geom._alpha_set else geom._alpha
+    emit(writer, allocated(f"<g data-geom=\"{name}\" opacity=\"{group_alpha:.2f}\">\n")?)?
+    if bars(kind):
+        draw_bars(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
+        return emit(writer, "</g>\n")
+    sort_by_x = kind == GEOM_LINE() or kind == GEOM_RIBBON() or kind == GEOM_SMOOTH() or kind == GEOM_AREA() or kind == GEOM_DENSITY() or kind == GEOM_FREQPOLY() or kind == GEOM_STEP()
     mut order = allocated(list[(i64, f64, i64)]())?
     for index, row in enumerate(&layer.rows):
-        allocated(order.append((row.group, row.x if kind == GEOM_LINE() or kind == GEOM_RIBBON() or kind == GEOM_SMOOTH() else f64(index), index)))?
-    if kind == GEOM_LINE() or kind == GEOM_PATH() or kind == GEOM_RIBBON() or kind == GEOM_SMOOTH():
+        allocated(order.append((row.group, row.x if sort_by_x else f64(index), index)))?
+    if sort_by_x or kind == GEOM_PATH() or kind == GEOM_VIOLIN():
         order.sort()
-    name = geom_name(kind)
-    group_alpha = 1.0 if kind == GEOM_SMOOTH() or not geom._alpha_set else geom._alpha
-    emit(writer, allocated(f"<g data-geom=\"{name}\" opacity=\"{group_alpha:.2f}\">\n")?)?
     if kind == GEOM_RIBBON():
         draw_ribbons(writer, layer, &order, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
         return emit(writer, "</g>\n")
     if kind == GEOM_SMOOTH():
         draw_smooth(writer, layer, &order, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
+        return emit(writer, "</g>\n")
+    if kind == GEOM_AREA() or kind == GEOM_DENSITY():
+        draw_area_or_density(writer, layer, &order, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
+        return emit(writer, "</g>\n")
+    if kind == GEOM_BOXPLOT():
+        draw_boxplot(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip, shape_cfg)?
+        return emit(writer, "</g>\n")
+    if kind == GEOM_VIOLIN():
+        draw_violin(writer, layer, &order, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
+        return emit(writer, "</g>\n")
+    if kind == GEOM_FREQPOLY():
+        draw_freqpoly(writer, layer, &order, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
+        return emit(writer, "</g>\n")
+    if kind == GEOM_POINTRANGE():
+        draw_pointrange(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip, shape_cfg)?
+        return emit(writer, "</g>\n")
+    if tile_geom(kind) or rect_geom(kind):
+        draw_tile_or_rect(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
+        return emit(writer, "</g>\n")
+    if kind == GEOM_LABEL():
+        draw_label(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip, theme, ctx)?
+        return emit(writer, "</g>\n")
+    if kind == GEOM_STEP():
+        draw_step(writer, layer, &order, xlo, xhi, ylo, yhi, left, top, width, height, flip)?
+        return emit(writer, "</g>\n")
+    if kind == GEOM_SUMMARY():
+        draw_summary(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip, shape_cfg)?
         return emit(writer, "</g>\n")
     if kind == GEOM_HLINE():
         for row in &layer.rows:
@@ -1575,10 +2012,10 @@ def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64,
             op = row.alpha if not geom._alpha_set else 1.0
             if op < 0.999:
                 emit(writer, allocated(f"<g opacity=\"{op:.2f}\">\n")?)?
-                label_styled(writer, px, py, row.text, &style, anchor, theme.base_family, pt_size * 0.35 + dy)?
+                label_styled_ctx(writer, px, py, row.text, &style, anchor, theme.base_family, pt_size * 0.35 + dy, ctx)?
                 emit(writer, "</g>\n")?
             else:
-                label_styled(writer, px, py, row.text, &style, anchor, theme.base_family, pt_size * 0.35 + dy)?
+                label_styled_ctx(writer, px, py, row.text, &style, anchor, theme.base_family, pt_size * 0.35 + dy, ctx)?
         return emit(writer, "</g>\n")
 
     mut last_group = -1
@@ -1597,7 +2034,7 @@ def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64,
         op = row.alpha if not geom._alpha_set else 1.0
         if kind == GEOM_POINT():
             radius = row.size * 72.0 / 25.4 / 2.0
-            draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, op)?
+            draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, row.alpha)?
         elif kind <= GEOM_PATH():
             if row.group == last_group:
                 line_raw(writer, last_x, last_y, px, py, last_colour, row.size * 72.0 / 25.4, last_lt, last_op)?
@@ -1623,20 +2060,449 @@ def draw_layer[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64,
                     cap = row.width / (xhi - xlo) * width / 2.0
                     line_raw(writer, px - cap, low, px + cap, low, row.colour, stroke, Linetype.Solid, op)?
                     line_raw(writer, px - cap, py, px + cap, py, row.colour, stroke, Linetype.Solid, op)?
-        else:
-            x1 = coordinate(row.x - row.width / 2.0, xlo, xhi, left, width)
-            x2 = coordinate(row.x + row.width / 2.0, xlo, xhi, left, width)
-            y1 = coordinate(row.y, ylo, yhi, top + height, -height)
-            y2 = coordinate(row.bottom, ylo, yhi, top + height, -height)
-            if flip:
-                fx1 = coordinate(row.y, ylo, yhi, left, width)
-                fx2 = coordinate(row.bottom, ylo, yhi, left, width)
-                fy1 = coordinate(row.x - row.width / 2.0, xlo, xhi, top + height, -height)
-                fy2 = coordinate(row.x + row.width / 2.0, xlo, xhi, top + height, -height)
-                rectangle(writer, std.math.min(fx1, fx2), std.math.min(fy1, fy2), std.math.abs_float(fx2 - fx1), std.math.abs_float(fy2 - fy1), row.fill, row.colour, op)?
-            else:
-                rectangle(writer, x1, std.math.min(y1, y2), x2 - x1, std.math.abs_float(y2 - y1), row.fill, row.colour, op)?
     emit(writer, "</g>\n")
+
+def bar_stroke_pt(geom: &Layer) -> f64:
+    geom._size * 72.0 / 25.4 if geom._kind == GEOM_SUMMARY() else 1.0
+
+def draw_bars[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
+    geom = &layer.layer
+    pb = PanelBox(xlo, xhi, ylo, yhi, left, top, width, height, flip)
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        x, y, w, h = pb_rect(pb, row.x - row.width / 2.0, row.x + row.width / 2.0, row.bottom, row.y)
+        op = row.alpha if not geom._alpha_set else 1.0
+        rectangle(writer, x, y, w, h, row.fill, row.colour, op, row.linetype, bar_stroke_pt(geom))?
+    Ok(())
+
+def draw_area_or_density[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64, f64, i64)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
+    mut start = 0
+    while start < len(order):
+        if not layer.rows[order[start][2]].valid:
+            # start < len(order) <= i64.MAX, so start + 1 cannot overflow.
+            unchecked:
+                start += 1
+            continue
+        first = &layer.rows[order[start][2]]
+        # start < len(order) <= i64.MAX, so start + 1 cannot overflow.
+        mut stop = unchecked:
+            start + 1
+        while stop < len(order):
+            row = &layer.rows[order[stop][2]]
+            if not row.valid or row.group != first.group:
+                break
+            # stop < len(order) <= i64.MAX, so stop + 1 cannot overflow.
+            unchecked:
+                stop += 1
+        # 0 <= start < stop <= len(order), so stop - start is in bounds.
+        length = unchecked:
+            stop - start
+        if length >= 2:
+            op = first.alpha if not layer.layer._alpha_set else 1.0
+            if first.fill != "" and first.fill != "transparent":
+                mut pts = allocated(list[str]())?
+                for idx in range(start, stop):
+                    row = &layer.rows[order[idx][2]]
+                    px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+                    py = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                    allocated(pts.append(allocated(f"{px:.2f},{py:.2f}")?))?
+                # stop >= start + 2 >= 2 and start >= 0, so both subtractions stay in range.
+                endpoints = unchecked:
+                    (stop - 1, start - 1)
+                last, before = endpoints
+                for idx in range(last, before, -1):
+                    row = &layer.rows[order[idx][2]]
+                    px = coordinate(row.bottom, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+                    py = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.bottom, ylo, yhi, top + height, -height)
+                    allocated(pts.append(allocated(f"{px:.2f},{py:.2f}")?))?
+                joined = allocated(" ".join(&pts))?
+                op_attr = allocated(f" fill-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+                emit(writer, allocated(f"<polygon points=\"{joined}\" fill=\"{first.fill}\"{op_attr} stroke=\"none\"/>\n")?)?
+            if first.colour != "" and first.colour != "transparent" and first.linetype != Linetype.Blank:
+                mut top_pts = allocated(list[str]())?
+                for idx in range(start, stop):
+                    row = &layer.rows[order[idx][2]]
+                    px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+                    py = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                    allocated(top_pts.append(allocated(f"{px:.2f},{py:.2f}")?))?
+                tjoined = allocated(" ".join(&top_pts))?
+                stroke = first.size * 72.0 / 25.4
+                dash = linetype_dasharray(first.linetype, stroke)?
+                sop = allocated(f" stroke-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+                emit(writer, allocated(f"<polyline points=\"{tjoined}\" fill=\"none\" stroke=\"{first.colour}\" stroke-width=\"{stroke:.2f}\"{dash}{sop}/>\n")?)?
+        start = stop
+    Ok(())
+
+def draw_boxplot[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        if row.aux_kind == 1:
+            px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+            py = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+            radius = row.size * 72.0 / 25.4 / 2.0
+            draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, row.alpha)?
+            continue
+        stroke = row.size * 72.0 / 25.4
+        med_stroke = stroke * 2.0
+        fill_col = row.fill if row.fill != "" and row.fill != "transparent" else "none"
+        has_stroke = row.colour != "" and row.colour != "transparent" and row.linetype != Linetype.Blank
+        fill_op = allocated(f" fill-opacity=\"{row.alpha:.2f}\"")? if row.alpha < 0.999 else ""
+        if flip:
+            cy = coordinate(row.x, xlo, xhi, top + height, -height)
+            by1 = coordinate(row.x - row.width / 2.0, xlo, xhi, top + height, -height)
+            by2 = coordinate(row.x + row.width / 2.0, xlo, xhi, top + height, -height)
+            ry = std.math.min(by1, by2)
+            rh = std.math.abs_float(by2 - by1)
+            x_lw = coordinate(row.lower_w, ylo, yhi, left, width)
+            x_q1 = coordinate(row.bottom, ylo, yhi, left, width)
+            x_med = coordinate(row.y, ylo, yhi, left, width)
+            x_q3 = coordinate(row.yend, ylo, yhi, left, width)
+            x_uw = coordinate(row.upper_w, ylo, yhi, left, width)
+            rx = std.math.min(x_q1, x_q3)
+            rw = std.math.abs_float(x_q3 - x_q1)
+            if has_stroke:
+                line_raw(writer, x_lw, cy, x_q1, cy, row.colour, stroke, row.linetype, 1.0)?
+                line_raw(writer, x_q3, cy, x_uw, cy, row.colour, stroke, row.linetype, 1.0)?
+                dash = linetype_dasharray(row.linetype, stroke)?
+                emit(writer, allocated(f"<rect x=\"{rx:.2f}\" y=\"{ry:.2f}\" width=\"{rw:.2f}\" height=\"{rh:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"{row.colour}\" stroke-width=\"{stroke:.2f}\"{dash}/>\n")?)?
+                line_raw(writer, x_med, ry, x_med, ry + rh, row.colour, med_stroke, row.linetype, 1.0)?
+            else:
+                emit(writer, allocated(f"<rect x=\"{rx:.2f}\" y=\"{ry:.2f}\" width=\"{rw:.2f}\" height=\"{rh:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"none\"/>\n")?)?
+        else:
+            cx = coordinate(row.x, xlo, xhi, left, width)
+            bx1 = coordinate(row.x - row.width / 2.0, xlo, xhi, left, width)
+            bx2 = coordinate(row.x + row.width / 2.0, xlo, xhi, left, width)
+            rx = std.math.min(bx1, bx2)
+            rw = std.math.abs_float(bx2 - bx1)
+            y_lw = coordinate(row.lower_w, ylo, yhi, top + height, -height)
+            y_q1 = coordinate(row.bottom, ylo, yhi, top + height, -height)
+            y_med = coordinate(row.y, ylo, yhi, top + height, -height)
+            y_q3 = coordinate(row.yend, ylo, yhi, top + height, -height)
+            y_uw = coordinate(row.upper_w, ylo, yhi, top + height, -height)
+            ry = std.math.min(y_q1, y_q3)
+            rh = std.math.abs_float(y_q3 - y_q1)
+            if has_stroke:
+                line_raw(writer, cx, y_lw, cx, y_q1, row.colour, stroke, row.linetype, 1.0)?
+                line_raw(writer, cx, y_q3, cx, y_uw, row.colour, stroke, row.linetype, 1.0)?
+                dash = linetype_dasharray(row.linetype, stroke)?
+                emit(writer, allocated(f"<rect x=\"{rx:.2f}\" y=\"{ry:.2f}\" width=\"{rw:.2f}\" height=\"{rh:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"{row.colour}\" stroke-width=\"{stroke:.2f}\"{dash}/>\n")?)?
+                line_raw(writer, rx, y_med, rx + rw, y_med, row.colour, med_stroke, row.linetype, 1.0)?
+            else:
+                emit(writer, allocated(f"<rect x=\"{rx:.2f}\" y=\"{ry:.2f}\" width=\"{rw:.2f}\" height=\"{rh:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"none\"/>\n")?)?
+    Ok(())
+
+def draw_violin[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64, f64, i64)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
+    mut start = 0
+    while start < len(order):
+        if not layer.rows[order[start][2]].valid:
+            # start < len(order) <= i64.MAX, so start + 1 cannot overflow.
+            unchecked:
+                start += 1
+            continue
+        first = &layer.rows[order[start][2]]
+        # start < len(order) <= i64.MAX, so start + 1 cannot overflow.
+        mut stop = unchecked:
+            start + 1
+        while stop < len(order):
+            row = &layer.rows[order[stop][2]]
+            if not row.valid or row.group != first.group:
+                break
+            # stop < len(order) <= i64.MAX, so stop + 1 cannot overflow.
+            unchecked:
+                stop += 1
+        # 0 <= start < stop <= len(order), so stop - start is in bounds.
+        length = unchecked:
+            stop - start
+        if length >= 2:
+            mut pts = allocated(list[str]())?
+            for idx in range(start, stop):
+                row = &layer.rows[order[idx][2]]
+                dx = row.x + row.width
+                px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(dx, xlo, xhi, left, width)
+                py = coordinate(dx, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                allocated(pts.append(allocated(f"{px:.2f},{py:.2f}")?))?
+            # stop >= start + 2 >= 2 and start >= 0, so both subtractions stay in range.
+            endpoints = unchecked:
+                (stop - 1, start - 1)
+            last, before = endpoints
+            for idx in range(last, before, -1):
+                row = &layer.rows[order[idx][2]]
+                dx = row.x - row.width
+                px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(dx, xlo, xhi, left, width)
+                py = coordinate(dx, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                allocated(pts.append(allocated(f"{px:.2f},{py:.2f}")?))?
+            joined = allocated(" ".join(&pts))?
+            op = first.alpha if not layer.layer._alpha_set else 1.0
+            op_attr = allocated(f" fill-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+            fill_col = first.fill if first.fill != "" and first.fill != "transparent" else "none"
+            has_stroke = first.colour != "" and first.colour != "transparent" and first.linetype != Linetype.Blank
+            if not has_stroke:
+                emit(writer, allocated(f"<polygon points=\"{joined}\" fill=\"{fill_col}\"{op_attr} stroke=\"none\"/>\n")?)?
+            else:
+                stroke = first.size * 72.0 / 25.4
+                dash = linetype_dasharray(first.linetype, stroke)?
+                sop = allocated(f" stroke-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+                emit(writer, allocated(f"<polygon points=\"{joined}\" fill=\"{fill_col}\"{op_attr} stroke=\"{first.colour}\" stroke-width=\"{stroke:.2f}\"{dash}{sop}/>\n")?)?
+        start = stop
+    Ok(())
+
+def draw_freqpoly[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64, f64, i64)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
+    mut start = 0
+    while start < len(order):
+        if not layer.rows[order[start][2]].valid:
+            # start < len(order) <= i64.MAX, so start + 1 cannot overflow.
+            unchecked:
+                start += 1
+            continue
+        first = &layer.rows[order[start][2]]
+        # start < len(order) <= i64.MAX, so start + 1 cannot overflow.
+        mut stop = unchecked:
+            start + 1
+        while stop < len(order):
+            row = &layer.rows[order[stop][2]]
+            if not row.valid or row.group != first.group:
+                break
+            # stop < len(order) <= i64.MAX, so stop + 1 cannot overflow.
+            unchecked:
+                stop += 1
+        # 0 <= start < stop <= len(order), so stop - start is in bounds.
+        length = unchecked:
+            stop - start
+        if length >= 2 and first.linetype != Linetype.Blank and first.colour != "" and first.colour != "transparent":
+            mut pts = allocated(list[str]())?
+            for idx in range(start, stop):
+                row = &layer.rows[order[idx][2]]
+                px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+                py = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                allocated(pts.append(allocated(f"{px:.2f},{py:.2f}")?))?
+            joined = allocated(" ".join(&pts))?
+            stroke = first.size * 72.0 / 25.4
+            dash = linetype_dasharray(first.linetype, stroke)?
+            op = first.alpha if not layer.layer._alpha_set else 1.0
+            sop = allocated(f" stroke-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+            emit(writer, allocated(f"<polyline points=\"{joined}\" fill=\"none\" stroke=\"{first.colour}\" stroke-width=\"{stroke:.2f}\"{dash}{sop}/>\n")?)?
+        start = stop
+    Ok(())
+
+def draw_pointrange[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
+    geom = &layer.layer
+    summary_explicit_pt = geom._kind == GEOM_SUMMARY() and geom._size_set
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        op = row.alpha if not geom._alpha_set else 1.0
+        stroke = row.size * 72.0 / 25.4
+        pt_mm = geom._m2.outlier_size if summary_explicit_pt else row.size * geom._m2.pointrange_fatten
+        radius = pt_mm * 72.0 / 25.4 / 2.0
+        if flip:
+            py = coordinate(row.x, xlo, xhi, top + height, -height)
+            x1 = coordinate(row.bottom, ylo, yhi, left, width)
+            x2 = coordinate(row.yend, ylo, yhi, left, width)
+            line_raw(writer, x1, py, x2, py, row.colour, stroke, row.linetype, op)?
+            px = coordinate(row.y, ylo, yhi, left, width)
+            draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, op)?
+        else:
+            px = coordinate(row.x, xlo, xhi, left, width)
+            y1 = coordinate(row.bottom, ylo, yhi, top + height, -height)
+            y2 = coordinate(row.yend, ylo, yhi, top + height, -height)
+            line_raw(writer, px, y1, px, y2, row.colour, stroke, row.linetype, op)?
+            py = coordinate(row.y, ylo, yhi, top + height, -height)
+            draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, op)?
+    Ok(())
+
+def draw_tile_or_rect[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
+    geom = &layer.layer
+    is_rect = rect_geom(geom._kind)
+    is_raster = geom._kind == GEOM_RASTER()
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        x1 = row.x if is_rect else row.x - row.width / 2.0
+        x2 = row.xend if is_rect else row.x + row.width / 2.0
+        y1 = row.bottom if is_rect else row.y - row.height / 2.0
+        y2 = row.y if is_rect else row.y + row.height / 2.0
+        sx1 = coordinate(y1, ylo, yhi, left, width) if flip else coordinate(x1, xlo, xhi, left, width)
+        sx2 = coordinate(y2, ylo, yhi, left, width) if flip else coordinate(x2, xlo, xhi, left, width)
+        sy1 = coordinate(x1, xlo, xhi, top + height, -height) if flip else coordinate(y1, ylo, yhi, top + height, -height)
+        sy2 = coordinate(x2, xlo, xhi, top + height, -height) if flip else coordinate(y2, ylo, yhi, top + height, -height)
+        rx = std.math.min(sx1, sx2)
+        ry = std.math.min(sy1, sy2)
+        rw = std.math.abs_float(sx2 - sx1)
+        rh = std.math.abs_float(sy2 - sy1)
+        fill_col = row.fill if row.fill != "" and row.fill != "transparent" else "none"
+        op = row.alpha if not geom._alpha_set else 1.0
+        fill_op = allocated(f" fill-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+        has_stroke = not is_raster and row.colour != "" and row.colour != "transparent" and row.linetype != Linetype.Blank
+        if not has_stroke:
+            emit(writer, allocated(f"<rect x=\"{rx:.2f}\" y=\"{ry:.2f}\" width=\"{rw:.2f}\" height=\"{rh:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"none\"/>\n")?)?
+        else:
+            stroke = row.size * 72.0 / 25.4
+            dash = linetype_dasharray(row.linetype, stroke)?
+            sop = allocated(f" stroke-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+            emit(writer, allocated(f"<rect x=\"{rx:.2f}\" y=\"{ry:.2f}\" width=\"{rw:.2f}\" height=\"{rh:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"{row.colour}\" stroke-width=\"{stroke:.2f}\"{dash}{sop}/>\n")?)?
+    Ok(())
+
+def draw_label[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, theme: &ResolvedTheme, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
+    geom = &layer.layer
+    bold = is_bold(geom._face)
+    border_pt = geom._m2.label_size * 72.0 / 25.4
+    for row in &layer.rows:
+        if not row.valid or row.text == "":
+            continue
+        rx = row.x + geom._nudge_x
+        ry = row.y + geom._nudge_y
+        px = coordinate(ry, ylo, yhi, left, width) if flip else coordinate(rx, xlo, xhi, left, width)
+        py = coordinate(rx, xlo, xhi, top + height, -height) if flip else coordinate(ry, ylo, yhi, top + height, -height)
+        pt_size = row.size * 72.0 / 25.4
+        tw = text_width_for_font(row.text, pt_size, bold, &ctx.custom)
+        pad = geom._m2.label_padding * pt_size
+        r = geom._m2.label_r * pt_size
+        bw = tw + 2.0 * pad
+        bh = pt_size + 2.0 * pad
+        bx = px - geom._hjust * bw
+        by = py - (1.0 - geom._vjust) * bh
+        op = row.alpha if not geom._alpha_set else 1.0
+        fill_col = row.fill if row.fill != "" and row.fill != "transparent" else "none"
+        stroke_col = row.colour if row.colour != "" and row.colour != "transparent" and border_pt > 0.0 else "none"
+        fill_op = allocated(f" fill-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+        if stroke_col == "none":
+            emit(writer, allocated(f"<rect x=\"{bx:.2f}\" y=\"{by:.2f}\" width=\"{bw:.2f}\" height=\"{bh:.2f}\" rx=\"{r:.2f}\" ry=\"{r:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"none\"/>\n")?)?
+        else:
+            sop = allocated(f" stroke-opacity=\"{op:.2f}\"")? if op < 0.999 else ""
+            emit(writer, allocated(f"<rect x=\"{bx:.2f}\" y=\"{by:.2f}\" width=\"{bw:.2f}\" height=\"{bh:.2f}\" rx=\"{r:.2f}\" ry=\"{r:.2f}\" fill=\"{fill_col}\"{fill_op} stroke=\"{stroke_col}\" stroke-width=\"{border_pt:.2f}\"{sop}/>\n")?)?
+        tx = bx + bw / 2.0
+        ty = by + bh / 2.0 + pt_size * 0.35
+        fam = geom._family if geom._family != "" else theme.base_family
+        style = ConcreteText(False, fam, geom._face, row.colour, pt_size, 0.5, 0.5, 0.0, 0.0)
+        if op < 0.999:
+            emit(writer, allocated(f"<g opacity=\"{op:.2f}\">\n")?)?
+            label_styled_ctx(writer, tx, ty, row.text, &style, "middle", theme.base_family, 0.0, ctx)?
+            emit(writer, "</g>\n")?
+        else:
+            label_styled_ctx(writer, tx, ty, row.text, &style, "middle", theme.base_family, 0.0, ctx)?
+    Ok(())
+
+def draw_step[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64, f64, i64)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
+    geom = &layer.layer
+    step_dir = geom._m2.step_dir
+    mut last_group = -1
+    mut last_dx = 0.0
+    mut last_dy = 0.0
+    mut last_colour = "black"
+    mut last_lt = Linetype.Solid
+    mut last_op = 1.0
+    for item in order:
+        row = &layer.rows[item[2]]
+        if not row.valid:
+            last_group = -1
+            continue
+        op = row.alpha if not geom._alpha_set else 1.0
+        if row.group == last_group:
+            stroke = row.size * 72.0 / 25.4
+            x0 = coordinate(last_dy, ylo, yhi, left, width) if flip else coordinate(last_dx, xlo, xhi, left, width)
+            y0 = coordinate(last_dx, xlo, xhi, top + height, -height) if flip else coordinate(last_dy, ylo, yhi, top + height, -height)
+            x1 = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+            y1 = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+            match step_dir:
+                case StepDirection.Hv:
+                    mx = coordinate(last_dy, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+                    my = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(last_dy, ylo, yhi, top + height, -height)
+                    line_raw(writer, x0, y0, mx, my, last_colour, stroke, last_lt, last_op)?
+                    line_raw(writer, mx, my, x1, y1, last_colour, stroke, last_lt, last_op)?
+                case StepDirection.Vh:
+                    mx = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(last_dx, xlo, xhi, left, width)
+                    my = coordinate(last_dx, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                    line_raw(writer, x0, y0, mx, my, last_colour, stroke, last_lt, last_op)?
+                    line_raw(writer, mx, my, x1, y1, last_colour, stroke, last_lt, last_op)?
+                case StepDirection.Mid:
+                    xm = (last_dx + row.x) / 2.0
+                    m1x = coordinate(last_dy, ylo, yhi, left, width) if flip else coordinate(xm, xlo, xhi, left, width)
+                    m1y = coordinate(xm, xlo, xhi, top + height, -height) if flip else coordinate(last_dy, ylo, yhi, top + height, -height)
+                    m2x = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(xm, xlo, xhi, left, width)
+                    m2y = coordinate(xm, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                    line_raw(writer, x0, y0, m1x, m1y, last_colour, stroke, last_lt, last_op)?
+                    line_raw(writer, m1x, m1y, m2x, m2y, last_colour, stroke, last_lt, last_op)?
+                    line_raw(writer, m2x, m2y, x1, y1, last_colour, stroke, last_lt, last_op)?
+        last_group = row.group
+        last_dx = row.x
+        last_dy = row.y
+        last_colour = row.colour
+        last_lt = row.linetype
+        last_op = op
+    Ok(())
+
+def draw_summary[W: Writer](writer: &mut W, layer: &LayerRows, xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
+    geom = &layer.layer
+    match geom._m2.summary_geom:
+        case SummaryGeom.Pointrange:
+            return draw_pointrange(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip, shape_cfg)
+        case SummaryGeom.Point:
+            for row in &layer.rows:
+                if not row.valid:
+                    continue
+                px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+                py = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                radius = row.size * 72.0 / 25.4 / 2.0
+                draw_shape_marker(writer, row.shape, px, py, radius, row.colour, shape_cfg._solid, row.alpha)?
+            return Ok(())
+        case SummaryGeom.Line:
+            mut order = allocated(list[(i64, f64, i64)]())?
+            for index, row in enumerate(&layer.rows):
+                allocated(order.append((row.group, row.x, index)))?
+            order.sort()
+            mut last_group = -1
+            mut last_x = 0.0
+            mut last_y = 0.0
+            mut last_colour = "black"
+            mut last_lt = Linetype.Solid
+            mut last_op = 1.0
+            for item in &order:
+                row = &layer.rows[item[2]]
+                if not row.valid:
+                    last_group = -1
+                    continue
+                px = coordinate(row.y, ylo, yhi, left, width) if flip else coordinate(row.x, xlo, xhi, left, width)
+                py = coordinate(row.x, xlo, xhi, top + height, -height) if flip else coordinate(row.y, ylo, yhi, top + height, -height)
+                op = row.alpha if not geom._alpha_set else 1.0
+                if row.group == last_group:
+                    line_raw(writer, last_x, last_y, px, py, last_colour, row.size * 72.0 / 25.4, last_lt, last_op)?
+                last_group = row.group
+                last_x = px
+                last_y = py
+                last_colour = row.colour
+                last_lt = row.linetype
+                last_op = op
+            return Ok(())
+        case SummaryGeom.Col:
+            return draw_bars(writer, layer, xlo, xhi, ylo, yhi, left, top, width, height, flip)
+        case SummaryGeom.Errorbar | SummaryGeom.Linerange:
+            with_caps = geom._m2.summary_geom == SummaryGeom.Errorbar
+            for row in &layer.rows:
+                if not row.valid:
+                    continue
+                op = row.alpha if not geom._alpha_set else 1.0
+                stroke = row.size * 72.0 / 25.4
+                if flip:
+                    py = coordinate(row.x, xlo, xhi, top + height, -height)
+                    x_lo = coordinate(row.bottom, ylo, yhi, left, width)
+                    x_hi = coordinate(row.yend, ylo, yhi, left, width)
+                    line_raw(writer, x_lo, py, x_hi, py, row.colour, stroke, row.linetype, op)?
+                    if with_caps and row.linetype != Linetype.Blank:
+                        cap = row.width / (xhi - xlo) * height / 2.0
+                        line_raw(writer, x_lo, py - cap, x_lo, py + cap, row.colour, stroke, Linetype.Solid, op)?
+                        line_raw(writer, x_hi, py - cap, x_hi, py + cap, row.colour, stroke, Linetype.Solid, op)?
+                else:
+                    px = coordinate(row.x, xlo, xhi, left, width)
+                    y_lo = coordinate(row.bottom, ylo, yhi, top + height, -height)
+                    y_hi = coordinate(row.yend, ylo, yhi, top + height, -height)
+                    line_raw(writer, px, y_lo, px, y_hi, row.colour, stroke, row.linetype, op)?
+                    if with_caps and row.linetype != Linetype.Blank:
+                        cap = row.width / (xhi - xlo) * width / 2.0
+                        line_raw(writer, px - cap, y_lo, px + cap, y_lo, row.colour, stroke, Linetype.Solid, op)?
+                        line_raw(writer, px - cap, y_hi, px + cap, y_hi, row.colour, stroke, Linetype.Solid, op)?
+            return Ok(())
 
 def draw_smooth[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64, f64, i64)], xlo: f64, xhi: f64, ylo: f64, yhi: f64, left: f64, top: f64, width: f64, height: f64, flip: bool) -> Result[(), PlotError]:
     mut start = 0
@@ -1745,39 +2611,80 @@ def draw_ribbons[W: Writer](writer: &mut W, layer: &LayerRows, order: &list[(i64
         start = stop
     Ok(())
 
-def draw_legend[W: Writer](writer: &mut W, legend: &LegendBox, x: f64, y: f64, theme: &ResolvedTheme) -> Result[(), PlotError]:
-    draw_rect_styled(writer, x - 4.0, y - 4.0, legend.width + 8.0, legend.height + 8.0, &theme.legend_background)?
-    draw_text_styled(writer, &legend.title, x, y, &theme.legend_title, "start", theme.base_family)?
-    item_size = theme.legend_text.size / 0.8 if theme.legend_text.size > 0.0 else 11.0
-    if legend.kind == GuideKind.Colourbar:
-        bar_w = std.math.max(10.0, item_size * 1.1)
-        bar_h = std.math.max(64.0, item_size * 6.0)
-        bar_y = y + legend.title.height + 6.0
+def draw_legend_colourbar[W: Writer](writer: &mut W, legend: &LegendBox, x: f64, y: f64, theme: &ResolvedTheme, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
+    bar_w = legend.bar_w
+    bar_h = legend.bar_h
+    bar_y = y + legend.title.height + 6.0
+    if legend.reverse_bar:
+        emit(writer, allocated(f"<defs><linearGradient id=\"{legend.cbar_id}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\n")?)?
+    else:
         emit(writer, allocated(f"<defs><linearGradient id=\"{legend.cbar_id}\" x1=\"0\" y1=\"1\" x2=\"0\" y2=\"0\">\n")?)?
-        for st in &legend.stops:
-            pct = st.offset * 100.0
-            emit(writer, allocated(f"<stop offset=\"{pct:.1f}%\" stop-color=\"{st.colour}\"/>\n")?)?
-        emit(writer, "</linearGradient></defs>\n")?
-        emit(writer, allocated(f"<rect x=\"{x:.2f}\" y=\"{bar_y:.2f}\" width=\"{bar_w:.2f}\" height=\"{bar_h:.2f}\" fill=\"url(#{legend.cbar_id})\" stroke=\"none\"/>\n")?)?
-        for tk in &legend.cbar_ticks:
-            ty = bar_y + bar_h * (1.0 - tk.fraction)
-            draw_text_styled(writer, &tk.text, x + bar_w + 6.0, ty - tk.text.height / 2.0, &theme.legend_text, "start", theme.base_family)?
-        return Ok(())
-    mut at = y + legend.title.height + 4.0
-    mut key_w = std.math.max(18.0, item_size * 1.6) if legend.kind == GuideKind.LinetypeGuide else item_size
-    if legend.kind == GuideKind.SizeGuide:
-        for key in &legend.keys:
-            key_w = std.math.max(key_w, key.radius * 2.0)
-    for key in &legend.keys:
-        slot = std.math.max(item_size, key.radius * 2.0) if legend.kind == GuideKind.SizeGuide else item_size
-        row_h = std.math.max(slot, key.text.height)
-        draw_rect_styled(writer, x, at, key_w, slot, &theme.legend_key)?
-        if legend.kind == GuideKind.LinetypeGuide:
-            line_raw(writer, x + 2.0, at + slot / 2.0, x + key_w - 2.0, at + slot / 2.0, key.colour, 1.2, key.linetype, 1.0)?
-        elif key.has_shape:
-            draw_shape_marker(writer, key.shape, x + key_w / 2.0, at + slot / 2.0, key.radius, key.colour, key.solid, key.alpha)?
-        else:
-            rectangle(writer, x, at, slot, slot, key.colour)?
-        draw_text_styled(writer, &key.text, x + key_w + 6.0, at, &theme.legend_text, "start", theme.base_family)?
-        at += row_h + 4.0
+    for st in &legend.stops:
+        pct = st.offset * 100.0
+        emit(writer, allocated(f"<stop offset=\"{pct:.1f}%\" stop-color=\"{st.colour}\"/>\n")?)?
+    emit(writer, "</linearGradient></defs>\n")?
+    emit(writer, allocated(f"<rect x=\"{x:.2f}\" y=\"{bar_y:.2f}\" width=\"{bar_w:.2f}\" height=\"{bar_h:.2f}\" fill=\"url(#{legend.cbar_id})\" stroke=\"none\"/>\n")?)?
+    for tk in &legend.cbar_ticks:
+        ty = bar_y + bar_h * tk.fraction if legend.reverse_bar else bar_y + bar_h * (1.0 - tk.fraction)
+        draw_text_styled_ctx(writer, &tk.text, x + bar_w + 6.0, ty - tk.text.height / 2.0, &theme.legend_text, "start", theme.base_family, ctx)?
     Ok(())
+
+def draw_legend_keys[W: Writer](writer: &mut W, legend: &LegendBox, x: f64, y: f64, theme: &ResolvedTheme, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
+    item_size = theme.legend_text.size / 0.8 if theme.legend_text.size > 0.0 else 11.0
+    n = len(legend.keys)
+    if n == 0:
+        return Ok(())
+    eff_ncol = std.math.max(1, legend.ncol)
+    # eff_ncol >= 1 and n >= 1, so ceil division cannot trap or overflow.
+    eff_nrow = unchecked:
+        (n + eff_ncol - 1) // eff_ncol
+    mut key_w = std.math.max(18.0, item_size * 1.6) if legend.kind == GuideKind.LinetypeGuide else item_size
+    for key in &legend.keys:
+        if legend.kind == GuideKind.SizeGuide or key.has_shape:
+            key_w = std.math.max(key_w, key.radius * 2.0)
+    mut row_heights = allocated(list[f64]())?
+    for _ in range(eff_nrow):
+        allocated(row_heights.append(0.0))?
+    for idx, key in enumerate(&legend.keys):
+        # eff_ncol >= 1, eff_nrow >= 1, 0 <= idx < n -> div/mod cannot trap.
+        row_idx = if legend.byrow:
+            unchecked:
+                idx // eff_ncol
+        else:
+            unchecked:
+                idx % eff_nrow
+        slot = std.math.max(item_size, key.radius * 2.0) if (legend.kind == GuideKind.SizeGuide or key.has_shape) else item_size
+        row_heights[row_idx] = std.math.max(row_heights[row_idx], std.math.max(slot, key.text.height))
+    mut row_ys = allocated(list[f64]())?
+    mut acc_y = y + legend.title.height + 4.0
+    for rh in &row_heights:
+        allocated(row_ys.append(acc_y))?
+        acc_y += *rh + 4.0
+    for idx, key in enumerate(&legend.keys):
+        # eff_ncol >= 1, eff_nrow >= 1, 0 <= idx < n -> div/mod cannot trap.
+        cell = if legend.byrow:
+            unchecked:
+                (idx % eff_ncol, idx // eff_ncol)
+        else:
+            unchecked:
+                (idx // eff_nrow, idx % eff_nrow)
+        col_idx, row_idx = cell
+        kx = x + f64(col_idx) * (legend.col_width + 8.0)
+        ky = row_ys[row_idx]
+        slot = std.math.max(item_size, key.radius * 2.0) if (legend.kind == GuideKind.SizeGuide or key.has_shape) else item_size
+        draw_rect_styled(writer, kx, ky, key_w, slot, &theme.legend_key)?
+        if legend.kind == GuideKind.LinetypeGuide:
+            line_raw(writer, kx + 2.0, ky + slot / 2.0, kx + key_w - 2.0, ky + slot / 2.0, key.colour, 1.2, key.linetype, key.alpha)?
+        elif key.has_shape:
+            draw_shape_marker(writer, key.shape, kx + key_w / 2.0, ky + slot / 2.0, key.radius, key.colour, key.solid, key.alpha)?
+        else:
+            rectangle(writer, kx, ky, slot, slot, key.colour, "none", key.alpha)?
+        draw_text_styled_ctx(writer, &key.text, kx + key_w + 6.0, ky, &theme.legend_text, "start", theme.base_family, ctx)?
+    Ok(())
+
+def draw_legend[W: Writer](writer: &mut W, legend: &LegendBox, x: f64, y: f64, theme: &ResolvedTheme, ctx: &mut SvgTextCtx) -> Result[(), PlotError]:
+    draw_rect_styled(writer, x - 4.0, y - 4.0, legend.width + 8.0, legend.height + 8.0, &theme.legend_background)?
+    draw_text_styled_ctx(writer, &legend.title, x, y, &theme.legend_title, "start", theme.base_family, ctx)?
+    if legend.kind == GuideKind.Colourbar:
+        return draw_legend_colourbar(writer, legend, x, y, theme, ctx)
+    draw_legend_keys(writer, legend, x, y, theme, ctx)

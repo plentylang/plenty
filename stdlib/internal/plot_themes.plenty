@@ -978,3 +978,118 @@ def face_svg_attrs(face: Face) -> str:
             " font-style=\"italic\""
         case Face.BoldItalic:
             " font-weight=\"bold\" font-style=\"italic\""
+
+@copy
+pub enum Labeller:
+    LabelBoth
+    LabelValue
+
+# Note: `None` is a reserved keyword in Plenty, so `GuideSpec.Hidden` represents
+# `guide_none()`, matching `Legend.Hidden`.
+@copy
+pub enum GuideSpec:
+    Auto
+    Hidden
+    LegendGuide(str, i64, i64, bool, bool, Option[f64], Option[f64])
+    ColourbarGuide(str, Option[f64], Option[f64], i64, bool)
+
+pub def guide_none() -> GuideSpec:
+    GuideSpec.Hidden
+
+pub def guide_legend(title: str = "", nrow: i64 = 0, ncol: i64 = 0, byrow: bool = False, reverse: bool = False, override_size: f64 | i64 | Unset = Unset.Unset, override_alpha: f64 | i64 | Unset = Unset.Unset) -> GuideSpec:
+    GuideSpec.LegendGuide(title, nrow, ncol, byrow, reverse, numeric_option(&override_size), numeric_option(&override_alpha))
+
+pub def guide_colourbar(title: str = "", barwidth: f64 | i64 | Unset = Unset.Unset, barheight: f64 | i64 | Unset = Unset.Unset, nbin: i64 = 9, reverse: bool = False) -> GuideSpec:
+    GuideSpec.ColourbarGuide(title, numeric_option(&barwidth), numeric_option(&barheight), nbin, reverse)
+
+pub def guide_colorbar(title: str = "", barwidth: f64 | i64 | Unset = Unset.Unset, barheight: f64 | i64 | Unset = Unset.Unset, nbin: i64 = 9, reverse: bool = False) -> GuideSpec:
+    guide_colourbar(title, barwidth, barheight, nbin, reverse)
+
+@copy
+pub class Guides:
+    _colour: GuideSpec
+    _fill: GuideSpec
+    _size: GuideSpec
+    _alpha: GuideSpec
+    _shape: GuideSpec
+    _linetype: GuideSpec
+    _conflict: bool
+
+def guide_is_set(spec: GuideSpec) -> bool:
+    match spec:
+        case GuideSpec.Auto:
+            False
+        case _:
+            True
+
+pub def guides(colour: GuideSpec = GuideSpec.Auto, color: GuideSpec = GuideSpec.Auto, fill: GuideSpec = GuideSpec.Auto, size: GuideSpec = GuideSpec.Auto, alpha: GuideSpec = GuideSpec.Auto, shape: GuideSpec = GuideSpec.Auto, linetype: GuideSpec = GuideSpec.Auto) -> Component:
+    has_colour = guide_is_set(colour)
+    has_color = guide_is_set(color)
+    Component.Guides(Guides(color if has_color else colour, fill, size, alpha, shape, linetype, has_colour and has_color))
+
+def default_guides() -> Guides:
+    Guides(GuideSpec.Auto, GuideSpec.Auto, GuideSpec.Auto, GuideSpec.Auto, GuideSpec.Auto, GuideSpec.Auto, False)
+
+def merge_guides(target: &mut Guides, src: &Guides) -> ():
+    if guide_is_set(src._colour):
+        target._colour = src._colour
+    if guide_is_set(src._fill):
+        target._fill = src._fill
+    if guide_is_set(src._size):
+        target._size = src._size
+    if guide_is_set(src._alpha):
+        target._alpha = src._alpha
+    if guide_is_set(src._shape):
+        target._shape = src._shape
+    if guide_is_set(src._linetype):
+        target._linetype = src._linetype
+    target._conflict = target._conflict or src._conflict
+
+def validate_guide_spec(spec: GuideSpec) -> Result[(), PlotError]:
+    match spec:
+        case GuideSpec.Auto | GuideSpec.Hidden:
+            pass
+        case GuideSpec.LegendGuide(_, nrow, ncol, _, _, override_size, override_alpha):
+            if nrow < 0 or nrow > 100:
+                return Err(PlotError.InvalidSetting("guide_legend nrow must be in [0, 100]"))
+            if ncol < 0 or ncol > 100:
+                return Err(PlotError.InvalidSetting("guide_legend ncol must be in [0, 100]"))
+            match override_size:
+                case Some(sz):
+                    if not finite(sz) or sz <= 0.0 or sz > 100.0:
+                        return Err(PlotError.InvalidSetting("guide_legend override_size must be finite and in (0, 100]"))
+                case Nothing:
+                    pass
+            match override_alpha:
+                case Some(al):
+                    if not finite(al) or al < 0.0 or al > 1.0:
+                        return Err(PlotError.InvalidSetting("guide_legend override_alpha must be finite and in [0, 1]"))
+                case Nothing:
+                    pass
+        case GuideSpec.ColourbarGuide(_, barwidth, barheight, nbin, _):
+            match barwidth:
+                case Some(w):
+                    if not finite(w) or w < 4.0 or w > 500.0:
+                        return Err(PlotError.InvalidSetting("guide_colourbar barwidth must be finite and in [4, 500]"))
+                case Nothing:
+                    pass
+            match barheight:
+                case Some(h):
+                    if not finite(h) or h < 4.0 or h > 500.0:
+                        return Err(PlotError.InvalidSetting("guide_colourbar barheight must be finite and in [4, 500]"))
+                case Nothing:
+                    pass
+            if nbin < 2 or nbin > 256:
+                return Err(PlotError.InvalidSetting("guide_colourbar nbin must be in [2, 256]"))
+    Ok(())
+
+def validate_guides(g: &Guides) -> Result[(), PlotError]:
+    if g._conflict:
+        return Err(PlotError.Conflict("guides: colour and color"))
+    validate_guide_spec(g._colour)?
+    validate_guide_spec(g._fill)?
+    validate_guide_spec(g._size)?
+    validate_guide_spec(g._alpha)?
+    validate_guide_spec(g._shape)?
+    validate_guide_spec(g._linetype)?
+    Ok(())

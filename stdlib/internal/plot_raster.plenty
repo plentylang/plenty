@@ -1,0 +1,1464 @@
+
+# Part of std.plot: pure-Plenty anti-aliased scanline rasteriser and PNG encoder bridge.
+# Uses signed-area analytical scanline coverage accumulation (font-rs / stb_truetype technique)
+# over an owned straight-alpha RGBA8 Bytes buffer, with direct analytic SDF loops for circles
+# and subpixel-exact span loops for rectangles.
+
+class Canvas:
+    width: i64
+    height: i64
+    pixels: std.bytes.Bytes
+    scale: f64
+    tx: f64
+    ty: f64
+    clip_x0: i64
+    clip_y0: i64
+    clip_x1: i64
+    clip_y1: i64
+    cov: list[f64]
+
+def raster_clamp_unit(v: f64) -> f64:
+    if not (v > 0.0):
+        return 0.0
+    if v >= 1.0:
+        return 1.0
+    v
+
+def raster_round_u8(v: f64) -> u8:
+    if not (v > 0.0):
+        return 0u8
+    if v >= 255.0:
+        return 255u8
+    u8(i64((v + 0.5).floor()))
+
+def raster_round_channel_i64(v: f64) -> i64:
+    if not (v > 0.0):
+        return 0
+    if v >= 255.0:
+        return 255
+    i64((v + 0.5).floor())
+
+def raster_clamp_u8(v: i64) -> u8:
+    if v <= 0:
+        return 0u8
+    if v >= 255:
+        return 255u8
+    u8(v)
+
+def raster_clamp_floor_i64(v: f64, lo: i64, hi: i64) -> i64:
+    if v == f64.INF:
+        return hi
+    if not finite(v):
+        return lo
+    flo = f64(lo)
+    fhi = f64(hi)
+    if v <= flo:
+        return lo
+    if v >= fhi:
+        return hi
+    i64(v.floor())
+
+def raster_clamp_ceil_i64(v: f64, lo: i64, hi: i64) -> i64:
+    if v == f64.INF:
+        return hi
+    if not finite(v):
+        return lo
+    flo = f64(lo)
+    fhi = f64(hi)
+    if v <= flo:
+        return lo
+    if v >= fhi:
+        return hi
+    i64(v.ceil())
+
+def raster_hypot(dx: f64, dy: f64) -> f64:
+    ax = std.math.abs_float(dx)
+    ay = std.math.abs_float(dy)
+    m = ax if ax >= ay else ay
+    if not finite(m) or m <= 0.0:
+        return m
+    rx = ax / m
+    ry = ay / m
+    m * (rx * rx + ry * ry).sqrt()
+
+def raster_hex_nibble(b: u8) -> i64:
+    if b >= 48u8 and b <= 57u8:
+        return i64(b - 48u8)
+    if b >= 65u8 and b <= 70u8:
+        return i64(b - 55u8)
+    if b >= 97u8 and b <= 102u8:
+        return i64(b - 87u8)
+    -1
+
+def raster_hex_pair(hi: u8, lo: u8) -> i64:
+    h = raster_hex_nibble(hi)
+    l = raster_hex_nibble(lo)
+    if h < 0 or l < 0:
+        return -1
+    # Both nibbles are in 0..15, so h * 16 + l is in 0..255.
+    unchecked:
+        h * 16 + l
+
+def raster_rgba(colour: str, opacity: f64) -> (u8, u8, u8, u8):
+    if colour == "" or colour == "none" or colour == "transparent":
+        return (0u8, 0u8, 0u8, 0u8)
+    op = raster_clamp_unit(opacity)
+    if op <= 0.0:
+        return (0u8, 0u8, 0u8, 0u8)
+    raw = colour.as_bytes()
+    n = len(raw)
+    if n == 9 and raw[0] == 35u8:
+        r = raster_hex_pair(raw[1], raw[2])
+        g = raster_hex_pair(raw[3], raw[4])
+        b = raster_hex_pair(raw[5], raw[6])
+        a = raster_hex_pair(raw[7], raw[8])
+        if r >= 0 and g >= 0 and b >= 0 and a >= 0:
+            return (u8(r), u8(g), u8(b), raster_round_u8(f64(a) * op))
+        return (0u8, 0u8, 0u8, 0u8)
+    if n == 7 and raw[0] == 35u8:
+        r = raster_hex_pair(raw[1], raw[2])
+        g = raster_hex_pair(raw[3], raw[4])
+        b = raster_hex_pair(raw[5], raw[6])
+        if r >= 0 and g >= 0 and b >= 0:
+            return (u8(r), u8(g), u8(b), raster_round_u8(255.0 * op))
+        return (0u8, 0u8, 0u8, 0u8)
+    match resolve_colour_rgb(colour):
+        case Some(rgb):
+            (raster_clamp_u8(rgb[0]), raster_clamp_u8(rgb[1]), raster_clamp_u8(rgb[2]), raster_round_u8(255.0 * op))
+        case Nothing:
+            (0u8, 0u8, 0u8, 0u8)
+
+# Straight-alpha Porter-Duff source-over composite at byte offset `off` (4 bytes).
+# Callers guarantee 0 <= off and off + 3 < pixels.len(), and 0 <= sa <= 255.
+def raster_blend_at(pixels: &mut std.bytes.Bytes, off: i64, sr: u8, sg: u8, sb: u8, sa: i64) -> ():
+    if sa <= 0:
+        return ()
+    # Callers guarantee off + 3 < pixels.len(). Channel arithmetic is bounded by
+    # 255 * 255 * 255 < 2^24, and out_a_scaled >= 255 > 0 on the translucent branch.
+    unchecked:
+        if sa >= 255:
+            pixels[off] = sr
+            pixels[off + 1] = sg
+            pixels[off + 2] = sb
+            pixels[off + 3] = 255u8
+            return ()
+        da = i64(pixels[off + 3])
+        if da == 0:
+            pixels[off] = sr
+            pixels[off + 1] = sg
+            pixels[off + 2] = sb
+            pixels[off + 3] = u8(sa)
+            return ()
+        dr = i64(pixels[off])
+        dg = i64(pixels[off + 1])
+        db = i64(pixels[off + 2])
+        inv = 255 - sa
+        if da == 255:
+            # For 0 <= x <= 65025, t = x + 128 satisfies (t + (t >> 8)) >> 8 == (x + 127) // 255.
+            tr = i64(sr) * sa + dr * inv + 128
+            tg = i64(sg) * sa + dg * inv + 128
+            tb = i64(sb) * sa + db * inv + 128
+            pixels[off] = u8((tr + (tr >> 8)) >> 8)
+            pixels[off + 1] = u8((tg + (tg >> 8)) >> 8)
+            pixels[off + 2] = u8((tb + (tb >> 8)) >> 8)
+            return ()
+        sa255 = sa * 255
+        da_inv = da * inv
+        out_a_scaled = sa255 + da_inv
+        half = out_a_scaled >> 1
+        pixels[off] = u8((i64(sr) * sa255 + dr * da_inv + half) // out_a_scaled)
+        pixels[off + 1] = u8((i64(sg) * sa255 + dg * da_inv + half) // out_a_scaled)
+        pixels[off + 2] = u8((i64(sb) * sa255 + db * da_inv + half) // out_a_scaled)
+        pixels[off + 3] = u8((out_a_scaled + 127) // 255)
+
+def canvas_new(width_pt: f64, height_pt: f64, dpi: f64) -> Result[Canvas, PlotError]:
+    if not finite(width_pt) or not finite(height_pt) or not finite(dpi) or width_pt <= 0.0 or height_pt <= 0.0 or dpi <= 0.0:
+        return Err(PlotError.InvalidSetting("PNG dimensions and dpi must be finite and positive"))
+    scale = dpi / 72.0
+    raw_w = (width_pt * scale).round()
+    raw_h = (height_pt * scale).round()
+    if not finite(raw_w) or not finite(raw_h) or raw_w > 16384.0 or raw_h > 16384.0:
+        return Err(PlotError.InvalidSetting("PNG dimensions exceed maximum 16384x16384 pixels"))
+    width_px = 1 if raw_w < 1.0 else i64(raw_w)
+    height_px = 1 if raw_h < 1.0 else i64(raw_h)
+    # width_px and height_px are in 1..16384, so width_px * height_px * 4 <= 1073741824.
+    total = unchecked:
+        width_px * height_px * 4
+    if total > 268435456:
+        return Err(PlotError.InvalidSetting("PNG pixel buffer exceeds maximum 256 MiB"))
+    mut pixels = allocated(std.bytes.with_capacity(total))?
+    allocated(pixels.resize(total, 0u8))?
+    # width_px <= 16384 so width_px + 2 <= 16386.
+    cov_len = unchecked:
+        width_px + 2
+    mut cov = allocated(list[f64].with_capacity(cov_len))?
+    for _ in range(cov_len):
+        allocated(cov.append(0.0))?
+    Ok(Canvas(width_px, height_px, pixels, scale, 0.0, 0.0, 0, 0, width_px, height_px, cov))
+
+def canvas_set_offset(c: &mut Canvas, tx: f64, ty: f64) -> ():
+    c.tx = tx
+    c.ty = ty
+
+def canvas_set_clip(c: &mut Canvas, x: f64, y: f64, w: f64, h: f64) -> ():
+    if not finite(x) or not finite(y) or not finite(w) or not finite(h) or w <= 0.0 or h <= 0.0:
+        c.clip_x0 = 0
+        c.clip_y0 = 0
+        c.clip_x1 = 0
+        c.clip_y1 = 0
+        return ()
+    px0 = (x + c.tx) * c.scale
+    py0 = (y + c.ty) * c.scale
+    px1 = (x + w + c.tx) * c.scale
+    py1 = (y + h + c.ty) * c.scale
+    x0 = raster_clamp_floor_i64(px0, 0, c.width)
+    y0 = raster_clamp_floor_i64(py0, 0, c.height)
+    x1 = raster_clamp_ceil_i64(px1, x0, c.width)
+    y1 = raster_clamp_ceil_i64(py1, y0, c.height)
+    c.clip_x0 = x0
+    c.clip_y0 = y0
+    c.clip_x1 = x1
+    c.clip_y1 = y1
+
+def canvas_clear_clip(c: &mut Canvas) -> ():
+    c.clip_x0 = 0
+    c.clip_y0 = 0
+    c.clip_x1 = c.width
+    c.clip_y1 = c.height
+
+def raster_fill_rect_px(c: &mut Canvas, px0: f64, py0: f64, px1: f64, py1: f64, sr: u8, sg: u8, sb: u8, sa: i64) -> ():
+    if sa <= 0 or not finite(px0) or not finite(py0) or not finite(px1) or not finite(py1):
+        return ()
+    fx0 = std.math.max(px0, f64(c.clip_x0))
+    fy0 = std.math.max(py0, f64(c.clip_y0))
+    fx1 = std.math.min(px1, f64(c.clip_x1))
+    fy1 = std.math.min(py1, f64(c.clip_y1))
+    if fx0 >= fx1 or fy0 >= fy1:
+        return ()
+    ix0 = raster_clamp_floor_i64(fx0, c.clip_x0, c.clip_x1)
+    iy0 = raster_clamp_floor_i64(fy0, c.clip_y0, c.clip_y1)
+    ix1 = raster_clamp_ceil_i64(fx1, ix0, c.clip_x1)
+    iy1 = raster_clamp_ceil_i64(fy1, iy0, c.clip_y1)
+    if ix0 >= ix1 or iy0 >= iy1:
+        return ()
+    inner_x0 = raster_clamp_ceil_i64(fx0, ix0, ix1)
+    inner_x1 = raster_clamp_floor_i64(fx1, inner_x0, ix1)
+    fa = f64(sa)
+    w = c.width
+    # All pixel coordinates satisfy 0 <= ix < w <= 16384 and 0 <= iy < c.height <= 16384;
+    # byte offsets (iy * w + ix) * 4 + 3 stay strictly below c.pixels.len().
+    unchecked:
+        single_col = ix0 + 1 == ix1
+        left_cx = f64(ix0 + 1) - fx0
+        right_cx = fx1 - f64(inner_x1)
+        single_cx = fx1 - fx0
+        for iy in range(iy0, iy1):
+            row_top = fy0 if fy0 > f64(iy) else f64(iy)
+            row_bot = fy1 if fy1 < f64(iy + 1) else f64(iy + 1)
+            cy = row_bot - row_top
+            if cy <= 0.0:
+                continue
+            row_base = iy * w * 4
+            if single_col:
+                ea = raster_round_channel_i64(fa * single_cx * cy)
+                raster_blend_at(&mut c.pixels, row_base + ix0 * 4, sr, sg, sb, ea)
+                continue
+            if ix0 < inner_x0:
+                ea = raster_round_channel_i64(fa * left_cx * cy)
+                raster_blend_at(&mut c.pixels, row_base + ix0 * 4, sr, sg, sb, ea)
+            span_a = raster_round_channel_i64(fa * cy)
+            if span_a == 255:
+                span_bytes = (inner_x1 - inner_x0) * 4
+                if span_bytes > 0:
+                    start_off = row_base + inner_x0 * 4
+                    if sr == 255u8 and sg == 255u8 and sb == 255u8:
+                        c.pixels.fill(start_off, start_off + span_bytes, 255u8)
+                    else:
+                        mut off = start_off
+                        for _ in range(inner_x0, inner_x1):
+                            c.pixels[off] = sr
+                            c.pixels[off + 1] = sg
+                            c.pixels[off + 2] = sb
+                            c.pixels[off + 3] = 255u8
+                            off += 4
+            elif span_a > 0:
+                mut off = row_base + inner_x0 * 4
+                for _ in range(inner_x0, inner_x1):
+                    raster_blend_at(&mut c.pixels, off, sr, sg, sb, span_a)
+                    off += 4
+            if inner_x1 < ix1:
+                ea = raster_round_channel_i64(fa * right_cx * cy)
+                raster_blend_at(&mut c.pixels, row_base + inner_x1 * 4, sr, sg, sb, ea)
+
+def canvas_fill_rect(c: &mut Canvas, x: f64, y: f64, w: f64, h: f64, colour: str, opacity: f64) -> ():
+    if not finite(x) or not finite(y) or not finite(w) or not finite(h) or w <= 0.0 or h <= 0.0:
+        return ()
+    sr, sg, sb, sa = raster_rgba(colour, opacity)
+    if sa == 0u8:
+        return ()
+    px0 = (x + c.tx) * c.scale
+    py0 = (y + c.ty) * c.scale
+    px1 = (x + w + c.tx) * c.scale
+    py1 = (y + h + c.ty) * c.scale
+    raster_fill_rect_px(c, px0, py0, px1, py1, sr, sg, sb, i64(sa))
+
+def canvas_fill_circle(c: &mut Canvas, cx: f64, cy: f64, radius: f64, colour: str, opacity: f64) -> ():
+    if not finite(cx) or not finite(cy) or not finite(radius) or radius <= 0.0:
+        return ()
+    sr, sg, sb, sa_u8 = raster_rgba(colour, opacity)
+    sa = i64(sa_u8)
+    if sa == 0:
+        return ()
+    pcx = (cx + c.tx) * c.scale
+    pcy = (cy + c.ty) * c.scale
+    pr = radius * c.scale
+    if not finite(pcx) or not finite(pcy) or not finite(pr):
+        return ()
+    r_outer = pr + 0.5
+    r_outer_sq = r_outer * r_outer
+    if not finite(r_outer_sq):
+        return ()
+    has_inner = pr > 0.5
+    r_inner = pr - 0.5 if has_inner else 0.0
+    r_inner_sq = r_inner * r_inner if has_inner else -1.0
+    y0 = raster_clamp_floor_i64(pcy - r_outer, c.clip_y0, c.clip_y1)
+    y1 = raster_clamp_ceil_i64(pcy + r_outer, y0, c.clip_y1)
+    x0 = raster_clamp_floor_i64(pcx - r_outer, c.clip_x0, c.clip_x1)
+    x1 = raster_clamp_ceil_i64(pcx + r_outer, x0, c.clip_x1)
+    if x0 >= x1 or y0 >= y1:
+        return ()
+    fa = f64(sa)
+    w = c.width
+    is_opaque = sa == 255
+    inv_sa = unchecked:
+        255 - sa
+    sr_sa = unchecked:
+        i64(sr) * sa + 128
+    sg_sa = unchecked:
+        i64(sg) * sa + 128
+    sb_sa = unchecked:
+        i64(sb) * sa + 128
+    # Every (ix, iy) is clamped inside [c.clip_x0, c.clip_x1) x [c.clip_y0, c.clip_y1)
+    # <= [0, w) x [0, c.height), so (iy * w + ix) * 4 + 3 < c.pixels.len().
+    unchecked:
+        for iy in range(y0, y1):
+            dy = f64(iy) + 0.5 - pcy
+            dy_sq = dy * dy
+            if dy_sq >= r_outer_sq:
+                continue
+            dx_max = (r_outer_sq - dy_sq).sqrt()
+            rx0 = raster_clamp_floor_i64(pcx - dx_max, x0, x1)
+            rx1 = raster_clamp_ceil_i64(pcx + dx_max, rx0, x1)
+            if rx0 >= rx1:
+                continue
+            row_base = iy * w * 4
+            if has_inner and dy_sq < r_inner_sq:
+                in_dx = (r_inner_sq - dy_sq).sqrt()
+                in_x0 = raster_clamp_ceil_i64(pcx - in_dx - 0.5, rx0, rx1)
+                in_x1 = raster_clamp_floor_i64(pcx + in_dx + 0.5, in_x0, rx1)
+                # Left AA rim.
+                mut off = row_base + rx0 * 4
+                for ix in range(rx0, in_x0):
+                    dx = f64(ix) + 0.5 - pcx
+                    d2 = dx * dx + dy_sq
+                    if d2 < r_outer_sq:
+                        cov = r_outer - d2.sqrt()
+                        if cov > 0.0:
+                            ea = sa if cov >= 1.0 else i64((fa * cov + 0.5).floor())
+                            raster_blend_at(&mut c.pixels, off, sr, sg, sb, ea)
+                    off += 4
+                # Solid interior chord: zero sqrt, zero per-pixel calls on opaque dst.
+                if is_opaque:
+                    for _ in range(in_x0, in_x1):
+                        c.pixels[off] = sr
+                        c.pixels[off + 1] = sg
+                        c.pixels[off + 2] = sb
+                        c.pixels[off + 3] = 255u8
+                        off += 4
+                else:
+                    for _ in range(in_x0, in_x1):
+                        da = i64(c.pixels[off + 3])
+                        if da == 255:
+                            tr = sr_sa + i64(c.pixels[off]) * inv_sa
+                            tg = sg_sa + i64(c.pixels[off + 1]) * inv_sa
+                            tb = sb_sa + i64(c.pixels[off + 2]) * inv_sa
+                            c.pixels[off] = u8((tr + (tr >> 8)) >> 8)
+                            c.pixels[off + 1] = u8((tg + (tg >> 8)) >> 8)
+                            c.pixels[off + 2] = u8((tb + (tb >> 8)) >> 8)
+                        else:
+                            raster_blend_at(&mut c.pixels, off, sr, sg, sb, sa)
+                        off += 4
+                # Right AA rim.
+                for ix in range(in_x1, rx1):
+                    dx = f64(ix) + 0.5 - pcx
+                    d2 = dx * dx + dy_sq
+                    if d2 < r_outer_sq:
+                        cov = r_outer - d2.sqrt()
+                        if cov > 0.0:
+                            ea = sa if cov >= 1.0 else i64((fa * cov + 0.5).floor())
+                            raster_blend_at(&mut c.pixels, off, sr, sg, sb, ea)
+                    off += 4
+            else:
+                mut off = row_base + rx0 * 4
+                for ix in range(rx0, rx1):
+                    dx = f64(ix) + 0.5 - pcx
+                    d2 = dx * dx + dy_sq
+                    if d2 < r_outer_sq:
+                        cov = r_outer - d2.sqrt()
+                        if cov > 0.0:
+                            ea = sa if cov >= 1.0 else i64((fa * cov + 0.5).floor())
+                            raster_blend_at(&mut c.pixels, off, sr, sg, sb, ea)
+                    off += 4
+
+def canvas_stroke_circle(c: &mut Canvas, cx: f64, cy: f64, radius: f64, stroke_pt: f64, colour: str, opacity: f64) -> ():
+    if not finite(cx) or not finite(cy) or not finite(radius) or not finite(stroke_pt) or radius < 0.0 or stroke_pt <= 0.0:
+        return ()
+    sr, sg, sb, sa_u8 = raster_rgba(colour, opacity)
+    sa = i64(sa_u8)
+    if sa == 0:
+        return ()
+    pcx = (cx + c.tx) * c.scale
+    pcy = (cy + c.ty) * c.scale
+    pr = radius * c.scale
+    hw = 0.5 * stroke_pt * c.scale
+    outer_r = pr + hw
+    inner_r = pr - hw
+    if inner_r <= 0.0:
+        canvas_fill_circle(c, cx, cy, radius + 0.5 * stroke_pt, colour, opacity)
+        return ()
+    out_aa = outer_r + 0.5
+    out_aa_sq = out_aa * out_aa
+    hole_r = inner_r - 0.5
+    has_hole = hole_r > 0.0
+    hole_sq = hole_r * hole_r if has_hole else -1.0
+    in_aa = inner_r + 0.5
+    y0 = raster_clamp_floor_i64(pcy - out_aa, c.clip_y0, c.clip_y1)
+    y1 = raster_clamp_ceil_i64(pcy + out_aa, y0, c.clip_y1)
+    x0 = raster_clamp_floor_i64(pcx - out_aa, c.clip_x0, c.clip_x1)
+    x1 = raster_clamp_ceil_i64(pcx + out_aa, x0, c.clip_x1)
+    if x0 >= x1 or y0 >= y1:
+        return ()
+    fa = f64(sa)
+    w = c.width
+    # Every (ix, iy) is clamped inside [c.clip_x0, c.clip_x1) x [c.clip_y0, c.clip_y1).
+    unchecked:
+        for iy in range(y0, y1):
+            dy = f64(iy) + 0.5 - pcy
+            dy_sq = dy * dy
+            if dy_sq >= out_aa_sq:
+                continue
+            dx_max = (out_aa_sq - dy_sq).sqrt()
+            rx0 = raster_clamp_floor_i64(pcx - dx_max, x0, x1)
+            rx1 = raster_clamp_ceil_i64(pcx + dx_max, rx0, x1)
+            if rx0 >= rx1:
+                continue
+            mut off = (iy * w + rx0) * 4
+            for ix in range(rx0, rx1):
+                dx = f64(ix) + 0.5 - pcx
+                d2 = dx * dx + dy_sq
+                if d2 < out_aa_sq and (not has_hole or d2 > hole_sq):
+                    dist = d2.sqrt()
+                    cov = raster_clamp_unit(out_aa - dist) - raster_clamp_unit(in_aa - dist)
+                    if cov > 0.0:
+                        raster_blend_at(&mut c.pixels, off, sr, sg, sb, raster_round_channel_i64(fa * cov))
+                off += 4
+
+# Accumulates one scanline-clipped edge segment spanning x in [xl, xr] with
+# signed vertical height `signed_dy` into prefix-sum delta array `cov`.
+# Callers guarantee 0 <= clip_x0 <= clip_x1 <= len(cov) - 2 and xl <= xr.
+def raster_accumulate_edge(cov: &mut list[f64], clip_x0: i64, clip_x1: i64, xl: f64, xr: f64, signed_dy: f64) -> ():
+    if not finite(xl) or not finite(xr) or not finite(signed_dy):
+        return ()
+    fclip0 = f64(clip_x0)
+    fclip1 = f64(clip_x1)
+    if xr <= fclip0:
+        cov[clip_x0] = cov[clip_x0] + signed_dy
+        return ()
+    if xl >= fclip1:
+        return ()
+    dx = xr - xl
+    # All cov indices stay in [clip_x0, clip_x1], which is <= len(cov) - 2.
+    unchecked:
+        if dx <= 1.0e-9:
+            xm = 0.5 * (xl + xr)
+            px = raster_clamp_floor_i64(xm, clip_x0, clip_x1 - 1)
+            trap = signed_dy * (f64(px + 1) - xm)
+            cov[px] = cov[px] + trap
+            cov[px + 1] = cov[px + 1] + (signed_dy - trap)
+            return ()
+        ix_l = raster_clamp_floor_i64(xl, clip_x0, clip_x1 - 1)
+        ix_r = raster_clamp_floor_i64(xr, clip_x0, clip_x1)
+        if xl >= fclip0 and xr <= fclip1 and ix_l == ix_r and ix_l < clip_x1:
+            xm = 0.5 * (xl + xr)
+            trap = signed_dy * (f64(ix_l + 1) - xm)
+            cov[ix_l] = cov[ix_l] + trap
+            cov[ix_l + 1] = cov[ix_l + 1] + (signed_dy - trap)
+            return ()
+        dy_per_dx = signed_dy / dx
+        mut cur_x = xl
+        if cur_x < fclip0:
+            cov[clip_x0] = cov[clip_x0] + (fclip0 - cur_x) * dy_per_dx
+            cur_x = fclip0
+        end_x = xr if xr < fclip1 else fclip1
+        mut px = raster_clamp_floor_i64(cur_x, clip_x0, clip_x1 - 1)
+        while cur_x < end_x and px < clip_x1:
+            cell_right = f64(px + 1)
+            next_x = end_x if end_x < cell_right else cell_right
+            sdy = (next_x - cur_x) * dy_per_dx
+            trap = sdy * (cell_right - 0.5 * (cur_x + next_x))
+            cov[px] = cov[px] + trap
+            cov[px + 1] = cov[px + 1] + (sdy - trap)
+            cur_x = next_x
+            px += 1
+
+def raster_fill_contours_rgba_px(c: &mut Canvas, contours: &list[list[(f64, f64)]], sr: u8, sg: u8, sb: u8, sa: i64) -> Result[(), PlotError]:
+    if sa <= 0 or c.clip_x0 >= c.clip_x1 or c.clip_y0 >= c.clip_y1:
+        return Ok(())
+    mut total_pts = 0
+    for contour in contours:
+        n = len(contour)
+        if n >= 3:
+            # Vertex counts are bounded by addressable memory.
+            unchecked:
+                total_pts += n
+    if total_pts == 0:
+        return Ok(())
+    mut edges = allocated(list[(f64, f64, f64, f64, f64)].with_capacity(total_pts))?
+    mut min_x = f64.INF
+    mut max_x = -f64.INF
+    mut min_y = f64.INF
+    mut max_y = -f64.INF
+    fclip_y0 = f64(c.clip_y0)
+    fclip_y1 = f64(c.clip_y1)
+    for contour in contours:
+        n = len(contour)
+        if n < 3:
+            continue
+        mut all_finite = True
+        for pt in contour:
+            if not finite(pt[0]) or not finite(pt[1]):
+                all_finite = False
+                break
+        if not all_finite:
+            continue
+        # n >= 3 guarantees n - 1 >= 2.
+        last_idx = unchecked:
+            n - 1
+        mut prev = contour[last_idx]
+        for pt in contour:
+            x0 = prev[0]
+            y0 = prev[1]
+            x1 = pt[0]
+            y1 = pt[1]
+            prev = *pt
+            if x0 < min_x:
+                min_x = x0
+            if x1 < min_x:
+                min_x = x1
+            if x0 > max_x:
+                max_x = x0
+            if x1 > max_x:
+                max_x = x1
+            if y0 < min_y:
+                min_y = y0
+            if y1 < min_y:
+                min_y = y1
+            if y0 > max_y:
+                max_y = y0
+            if y1 > max_y:
+                max_y = y1
+            if y0 == y1:
+                continue
+            dir = 1.0 if y0 < y1 else -1.0
+            ax = x0 if y0 < y1 else x1
+            ay = y0 if y0 < y1 else y1
+            bx = x1 if y0 < y1 else x0
+            by = y1 if y0 < y1 else y0
+            if by <= fclip_y0 or ay >= fclip_y1:
+                continue
+            inv_slope = (bx - ax) / (by - ay)
+            if not finite(inv_slope):
+                continue
+            allocated(edges.append((ay, by, ax, inv_slope, dir)))?
+    n_edges = len(&edges)
+    if n_edges == 0:
+        return Ok(())
+    y0 = raster_clamp_floor_i64(min_y, c.clip_y0, c.clip_y1)
+    y1 = raster_clamp_ceil_i64(max_y, y0, c.clip_y1)
+    x0 = raster_clamp_floor_i64(min_x, c.clip_x0, c.clip_x1)
+    x1 = raster_clamp_ceil_i64(max_x, x0, c.clip_x1)
+    if x0 >= x1 or y0 >= y1:
+        return Ok(())
+    sorted_edges = n_edges > 8
+    if sorted_edges:
+        edges.sort()
+    fa = f64(sa)
+    is_opaque = sa == 255
+    w = c.width
+    clip_x0 = x0
+    clip_x1 = x1
+    # x0..x1 <= c.clip_x1 <= w <= len(c.cov) - 2, so cov[x0..x1 + 1] and all pixel offsets fit.
+    unchecked:
+        mut edge_start = 0
+        for iy in range(y0, y1):
+            fy = f64(iy)
+            fy1 = fy + 1.0
+            for px in range(x0, x1 + 1):
+                c.cov[px] = 0.0
+            if sorted_edges:
+                while edge_start < n_edges and edges[edge_start][1] <= fy:
+                    edge_start += 1
+            for idx in range(edge_start, n_edges):
+                e = edges[idx]
+                ay = e[0]
+                if sorted_edges and ay >= fy1:
+                    break
+                by = e[1]
+                if by <= fy or ay >= fy1:
+                    continue
+                ax = e[2]
+                inv_slope = e[3]
+                dir = e[4]
+                y_top = ay if ay > fy else fy
+                y_bot = by if by < fy1 else fy1
+                dy = y_bot - y_top
+                if dy <= 0.0:
+                    continue
+                x_top = ax + (y_top - ay) * inv_slope
+                x_bot = ax + (y_bot - ay) * inv_slope
+                xl = x_top if x_top < x_bot else x_bot
+                xr = x_bot if x_top < x_bot else x_top
+                raster_accumulate_edge(&mut c.cov, clip_x0, clip_x1, xl, xr, dir * dy)
+            mut acc = 0.0
+            mut off = (iy * w + x0) * 4
+            for px in range(x0, x1):
+                acc += c.cov[px]
+                abs_acc = -acc if acc < 0.0 else acc
+                if abs_acc > 1.0e-4:
+                    if abs_acc >= 0.9999:
+                        if is_opaque:
+                            c.pixels[off] = sr
+                            c.pixels[off + 1] = sg
+                            c.pixels[off + 2] = sb
+                            c.pixels[off + 3] = 255u8
+                        else:
+                            raster_blend_at(&mut c.pixels, off, sr, sg, sb, sa)
+                    else:
+                        raster_blend_at(&mut c.pixels, off, sr, sg, sb, raster_round_channel_i64(fa * abs_acc))
+                off += 4
+    Ok(())
+
+def canvas_fill_contours_px(c: &mut Canvas, contours: &list[list[(f64, f64)]], colour: str, opacity: f64) -> Result[(), PlotError]:
+    sr, sg, sb, sa = raster_rgba(colour, opacity)
+    if sa == 0u8:
+        return Ok(())
+    raster_fill_contours_rgba_px(c, contours, sr, sg, sb, i64(sa))
+
+def canvas_fill_polygon_pt(c: &mut Canvas, pts: &list[(f64, f64)], colour: str, opacity: f64) -> Result[(), PlotError]:
+    if len(pts) < 3:
+        return Ok(())
+    sr, sg, sb, sa = raster_rgba(colour, opacity)
+    if sa == 0u8:
+        return Ok(())
+    mut px_pts = allocated(list[(f64, f64)].with_capacity(len(pts)))?
+    for pt in pts:
+        allocated(px_pts.append(((pt[0] + c.tx) * c.scale, (pt[1] + c.ty) * c.scale)))?
+    mut contours = allocated(list[list[(f64, f64)]].with_capacity(1))?
+    allocated(contours.append(px_pts))?
+    raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+
+def raster_linetype_pattern(lt: Linetype, stroke_pt: f64) -> Result[list[f64], PlotError]:
+    u = std.math.max(1.0, stroke_pt) if finite(stroke_pt) else 1.0
+    match lt:
+        case Linetype.Solid | Linetype.Blank:
+            allocated(list[f64]())
+        case Linetype.Dashed:
+            allocated([4.0 * u, 4.0 * u])
+        case Linetype.Dotted:
+            allocated([u, 3.0 * u])
+        case Linetype.Dotdash:
+            allocated([u, 3.0 * u, 4.0 * u, 3.0 * u])
+        case Linetype.Longdash:
+            allocated([7.0 * u, 3.0 * u])
+        case Linetype.Twodash:
+            allocated([2.0 * u, 2.0 * u, 6.0 * u, 2.0 * u])
+
+# Positively-oriented (winding +1) quad for a single line segment in pixel coords.
+def raster_segment_quad_px(x1: f64, y1: f64, x2: f64, y2: f64, hw: f64) -> Result[Option[list[(f64, f64)]], PlotError]:
+    dx = x2 - x1
+    dy = y2 - y1
+    seg_len = raster_hypot(dx, dy)
+    if not finite(seg_len) or seg_len <= 1.0e-9:
+        return Ok(Nothing)
+    nx = -dy / seg_len * hw
+    ny = dx / seg_len * hw
+    quad = allocated([
+        (x1 + nx, y1 + ny),
+        (x2 + nx, y2 + ny),
+        (x2 - nx, y2 - ny),
+        (x1 - nx, y1 - ny),
+    ])?
+    Ok(Some(quad))
+
+# Positively-oriented (winding +1) miter/bevel corner join (SVG miter-limit = 4.0).
+def raster_append_join_px(contours: &mut list[list[(f64, f64)]], vx: f64, vy: f64, tx0: f64, ty0: f64, tx1: f64, ty1: f64, hw: f64) -> Result[(), PlotError]:
+    cross = tx0 * ty1 - ty0 * tx1
+    if std.math.abs_float(cross) <= 1.0e-6:
+        return Ok(())
+    n0x = -ty0
+    n0y = tx0
+    n1x = -ty1
+    n1y = tx1
+    # Pick outer-side unit normals.
+    sign = -1.0 if cross > 0.0 else 1.0
+    o0x = n0x * sign
+    o0y = n0y * sign
+    o1x = n1x * sign
+    o1y = n1y * sign
+    ax = vx + o0x * hw
+    ay = vy + o0y * hw
+    bx = vx + o1x * hw
+    by = vy + o1y * hw
+    # Miter bisector; denom = 1 + dot(o0, o1) >= 0.125 corresponds to miter length <= 4 * hw.
+    bix = o0x + o1x
+    biy = o0y + o1y
+    denom = o0x * bix + o0y * biy
+    if denom >= 0.125:
+        ms = hw / denom
+        mx = vx + bix * ms
+        my = vy + biy * ms
+        poly = if cross > 0.0:
+            allocated([(vx, vy), (bx, by), (mx, my), (ax, ay)])?
+        else:
+            allocated([(vx, vy), (ax, ay), (mx, my), (bx, by)])?
+        allocated(contours.append(poly))?
+    else:
+        tri = if cross > 0.0:
+            allocated([(vx, vy), (bx, by), (ax, ay)])?
+        else:
+            allocated([(vx, vy), (ax, ay), (bx, by)])?
+        allocated(contours.append(tri))?
+    Ok(())
+
+# Expands a pixel-space polyline (open or closed) into positively-oriented quads and
+# corner joins so all pieces union cleanly under non-zero winding in a single pass.
+def raster_append_polyline_px(contours: &mut list[list[(f64, f64)]], pts: &list[(f64, f64)], hw: f64, closed: bool) -> Result[(), PlotError]:
+    mut clean = allocated(list[(f64, f64)].with_capacity(len(pts)))?
+    for pt in pts:
+        if not finite(pt[0]) or not finite(pt[1]):
+            continue
+        if len(&clean) > 0:
+            last_idx = unchecked:
+                len(&clean) - 1
+            last = clean[last_idx]
+            dx = pt[0] - last[0]
+            dy = pt[1] - last[1]
+            if dx * dx + dy * dy <= 1.0e-12:
+                continue
+        allocated(clean.append(*pt))?
+    if closed and len(&clean) > 1:
+        first = clean[0]
+        last_idx = unchecked:
+            len(&clean) - 1
+        last = clean[last_idx]
+        dx = first[0] - last[0]
+        dy = first[1] - last[1]
+        if dx * dx + dy * dy <= 1.0e-12:
+            drop(clean.pop())
+    n = len(&clean)
+    if n < 2:
+        return Ok(())
+    seg_count = if closed:
+        n
+    else:
+        unchecked:
+            n - 1
+    mut tx_list = allocated(list[f64].with_capacity(seg_count))?
+    mut ty_list = allocated(list[f64].with_capacity(seg_count))?
+    for i in range(seg_count):
+        j = unchecked:
+            0 if closed and i + 1 == n else i + 1
+        p0 = clean[i]
+        p1 = clean[j]
+        dx = p1[0] - p0[0]
+        dy = p1[1] - p0[1]
+        seg_len = raster_hypot(dx, dy)
+        if not finite(seg_len) or seg_len <= 1.0e-9:
+            allocated(tx_list.append(0.0))?
+            allocated(ty_list.append(0.0))?
+            continue
+        tx = dx / seg_len
+        ty = dy / seg_len
+        allocated(tx_list.append(tx))?
+        allocated(ty_list.append(ty))?
+        nx = -ty * hw
+        ny = tx * hw
+        quad = allocated([
+            (p0[0] + nx, p0[1] + ny),
+            (p1[0] + nx, p1[1] + ny),
+            (p1[0] - nx, p1[1] - ny),
+            (p0[0] - nx, p0[1] - ny),
+        ])?
+        allocated(contours.append(quad))?
+    join_start = 0 if closed else 1
+    join_end = if closed:
+        n
+    else:
+        unchecked:
+            n - 1
+    for i in range(join_start, join_end):
+        prev_seg = unchecked:
+            n - 1 if i == 0 else i - 1
+        tx0 = tx_list[prev_seg]
+        ty0 = ty_list[prev_seg]
+        tx1 = tx_list[i]
+        ty1 = ty_list[i]
+        if (tx0 != 0.0 or ty0 != 0.0) and (tx1 != 0.0 or ty1 != 0.0):
+            v = clean[i]
+            raster_append_join_px(contours, v[0], v[1], tx0, ty0, tx1, ty1, hw)?
+    Ok(())
+
+# Liang-Barsky clip of segment (x0, y0) + t * (dx, dy), t in [0, 1], against
+# [min_x, max_x] x [min_y, max_y]. Returns clipped parameter interval (t0, t1).
+def raster_clip_segment_rect(x0: f64, y0: f64, dx: f64, dy: f64, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Option[(f64, f64)]:
+    mut t0 = 0.0
+    mut t1 = 1.0
+    for edge in range(4):
+        p = if edge == 0:
+            -dx
+        elif edge == 1:
+            dx
+        elif edge == 2:
+            -dy
+        else:
+            dy
+        q = if edge == 0:
+            x0 - min_x
+        elif edge == 1:
+            max_x - x0
+        elif edge == 2:
+            y0 - min_y
+        else:
+            max_y - y0
+        if p == 0.0:
+            if not (q >= 0.0):
+                return Nothing
+        else:
+            r = q / p
+            if r != r:
+                return Nothing
+            if p < 0.0:
+                if r > t1:
+                    return Nothing
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return Nothing
+                if r < t1:
+                    t1 = r
+    if t0 < 0.0:
+        t0 = 0.0
+    if t1 > 1.0:
+        t1 = 1.0
+    if t0 > t1 or not finite(t0) or not finite(t1):
+        return Nothing
+    Some((t0, t1))
+
+# Advances dash state across `dist` in O(1) modulo `period`.
+def raster_advance_dash_phase(pattern: &list[f64], period: f64, dist: f64, pat_idx: &mut i64, pat_rem: &mut f64, is_on: &mut bool) -> ():
+    if not finite(dist) or dist <= 1.0e-9 or not finite(period) or period <= 1.0e-9:
+        return ()
+    pat_len = len(pattern)
+    if pat_len == 0:
+        return ()
+    cycle = period if pat_len % 2 == 0 else period * 2.0
+    if not finite(cycle) or cycle <= 1.0e-9:
+        return ()
+    mut rem = dist - (dist / cycle).floor() * cycle
+    if not finite(rem) or rem < 0.0:
+        rem = 0.0
+    elif rem >= cycle:
+        rem = rem - (rem / cycle).floor() * cycle
+        if not finite(rem) or rem < 0.0 or rem >= cycle:
+            rem = 0.0
+    # Bound iterations to two full pattern cycles so rounding can never loop.
+    max_steps = unchecked:
+        pat_len * 2 + 2
+    mut steps = 0
+    while rem > 1.0e-9 and steps < max_steps:
+        if rem < *pat_rem - 1.0e-9:
+            *pat_rem -= rem
+            return ()
+        rem -= *pat_rem
+        *is_on = not *is_on
+        # pat_len >= 1, so wrapping *pat_idx + 1 stays in 0..pat_len - 1.
+        unchecked:
+            *pat_idx += 1
+            if *pat_idx >= pat_len:
+                *pat_idx = 0
+        *pat_rem = pattern[*pat_idx]
+        unchecked:
+            steps += 1
+
+# Splits a polyline in points along a repeating [on, off, ...] dash pattern,
+# clipping each segment to the expanded point-space canvas rect so huge
+# off-canvas segments advance dash phase in O(1) without allocating runs.
+def raster_dash_polyline_pt(pts: &list[(f64, f64)], pattern: &list[f64], clip_min_x: f64, clip_min_y: f64, clip_max_x: f64, clip_max_y: f64) -> Result[list[list[(f64, f64)]], PlotError]:
+    mut runs = allocated(list[list[(f64, f64)]]())?
+    n = len(pts)
+    pat_len = len(pattern)
+    if n < 2 or pat_len == 0:
+        return Ok(runs)
+    if not finite(clip_min_x) or not finite(clip_min_y) or not finite(clip_max_x) or not finite(clip_max_y):
+        return Ok(runs)
+    if clip_min_x >= clip_max_x or clip_min_y >= clip_max_y:
+        return Ok(runs)
+    mut period = 0.0
+    for entry in pattern:
+        if not finite(*entry) or *entry <= 0.0:
+            return Ok(runs)
+        period += *entry
+    if not finite(period) or period <= 1.0e-9:
+        return Ok(runs)
+    mut pat_idx = 0
+    mut pat_rem = pattern[0]
+    mut is_on = True
+    mut current = allocated(list[(f64, f64)]())?
+    mut cur_started = False
+    n_segs = unchecked:
+        n - 1
+    for i in range(n_segs):
+        if len(&runs) > 200000:
+            break
+        p0 = pts[i]
+        next_i = unchecked:
+            i + 1
+        p1 = pts[next_i]
+        if not finite(p0[0]) or not finite(p0[1]) or not finite(p1[0]) or not finite(p1[1]):
+            if len(&current) >= 2:
+                allocated(runs.append(current))?
+                current = allocated(list[(f64, f64)]())?
+            else:
+                current.clear()
+            cur_started = False
+            continue
+        dx = p1[0] - p0[0]
+        dy = p1[1] - p0[1]
+        seg_len = raster_hypot(dx, dy)
+        if not finite(seg_len) or seg_len <= 1.0e-9:
+            continue
+        clipped = raster_clip_segment_rect(p0[0], p0[1], dx, dy, clip_min_x, clip_min_y, clip_max_x, clip_max_y)
+        match clipped:
+            case Nothing:
+                if is_on and len(&current) >= 2:
+                    allocated(runs.append(current))?
+                    current = allocated(list[(f64, f64)]())?
+                else:
+                    current.clear()
+                cur_started = False
+                raster_advance_dash_phase(pattern, period, seg_len, &mut pat_idx, &mut pat_rem, &mut is_on)
+            case Some(bounds):
+                clip_t0 = bounds[0]
+                clip_t1 = bounds[1]
+                if clip_t0 > 0.0:
+                    if is_on and len(&current) >= 2:
+                        allocated(runs.append(current))?
+                        current = allocated(list[(f64, f64)]())?
+                    else:
+                        current.clear()
+                    cur_started = False
+                    raster_advance_dash_phase(pattern, period, clip_t0 * seg_len, &mut pat_idx, &mut pat_rem, &mut is_on)
+                cx0 = p0[0] if clip_t0 == 0.0 else p0[0] + dx * clip_t0
+                cy0 = p0[1] if clip_t0 == 0.0 else p0[1] + dy * clip_t0
+                cx1 = p1[0] if clip_t1 == 1.0 else p0[0] + dx * clip_t1
+                cy1 = p1[1] if clip_t1 == 1.0 else p0[1] + dy * clip_t1
+                cdx = cx1 - cx0
+                cdy = cy1 - cy0
+                active_len = seg_len if (clip_t0 == 0.0 and clip_t1 == 1.0) else raster_hypot(cdx, cdy)
+                if finite(active_len) and active_len > 1.0e-9:
+                    mut pos = 0.0
+                    while pos < active_len - 1.0e-9:
+                        if len(&runs) > 200000:
+                            break
+                        step = active_len - pos
+                        take = pat_rem if pat_rem < step else step
+                        next_pos = pos + take
+                        if next_pos <= pos:
+                            break
+                        t0 = pos / active_len
+                        t1 = next_pos / active_len
+                        sx = cx0 + cdx * t0
+                        sy = cy0 + cdy * t0
+                        ex = cx0 + cdx * t1
+                        ey = cy0 + cdy * t1
+                        if is_on:
+                            if not cur_started:
+                                allocated(current.append((sx, sy)))?
+                                cur_started = True
+                            allocated(current.append((ex, ey)))?
+                        pos = next_pos
+                        pat_rem -= take
+                        if pat_rem <= 1.0e-9:
+                            if is_on and len(&current) >= 2:
+                                allocated(runs.append(current))?
+                                current = allocated(list[(f64, f64)]())?
+                            elif is_on:
+                                current.clear()
+                            cur_started = False
+                            is_on = not is_on
+                            # pat_len >= 2, so wrapping pat_idx + 1 stays in 0..pat_len - 1.
+                            unchecked:
+                                pat_idx += 1
+                                if pat_idx >= pat_len:
+                                    pat_idx = 0
+                            pat_rem = pattern[pat_idx]
+                if clip_t1 < 1.0:
+                    if is_on and len(&current) >= 2:
+                        allocated(runs.append(current))?
+                        current = allocated(list[(f64, f64)]())?
+                    else:
+                        current.clear()
+                    cur_started = False
+                    raster_advance_dash_phase(pattern, period, (1.0 - clip_t1) * seg_len, &mut pat_idx, &mut pat_rem, &mut is_on)
+    if is_on and len(&current) >= 2 and len(&runs) <= 200000:
+        allocated(runs.append(current))?
+    Ok(runs)
+
+def canvas_stroke_line(c: &mut Canvas, x1: f64, y1: f64, x2: f64, y2: f64, colour: str, stroke_pt: f64, lt: Linetype, opacity: f64) -> Result[(), PlotError]:
+    if lt == Linetype.Blank or not finite(stroke_pt) or stroke_pt <= 0.0:
+        return Ok(())
+    if not finite(x1) or not finite(y1) or not finite(x2) or not finite(y2):
+        return Ok(())
+    sr, sg, sb, sa = raster_rgba(colour, opacity)
+    if sa == 0u8:
+        return Ok(())
+    if lt == Linetype.Solid:
+        if std.math.abs_float(y1 - y2) <= 1.0e-9:
+            min_x = x1 if x1 < x2 else x2
+            max_x = x2 if x1 < x2 else x1
+            if max_x > min_x:
+                hs = 0.5 * stroke_pt
+                rx0 = (min_x + c.tx) * c.scale
+                ry0 = (y1 - hs + c.ty) * c.scale
+                rx1 = (max_x + c.tx) * c.scale
+                ry1 = (y1 + hs + c.ty) * c.scale
+                raster_fill_rect_px(c, rx0, ry0, rx1, ry1, sr, sg, sb, i64(sa))
+            return Ok(())
+        if std.math.abs_float(x1 - x2) <= 1.0e-9:
+            min_y = y1 if y1 < y2 else y2
+            max_y = y2 if y1 < y2 else y1
+            if max_y > min_y:
+                hs = 0.5 * stroke_pt
+                rx0 = (x1 - hs + c.tx) * c.scale
+                ry0 = (min_y + c.ty) * c.scale
+                rx1 = (x1 + hs + c.tx) * c.scale
+                ry1 = (max_y + c.ty) * c.scale
+                raster_fill_rect_px(c, rx0, ry0, rx1, ry1, sr, sg, sb, i64(sa))
+            return Ok(())
+        px1 = (x1 + c.tx) * c.scale
+        py1 = (y1 + c.ty) * c.scale
+        px2 = (x2 + c.tx) * c.scale
+        py2 = (y2 + c.ty) * c.scale
+        hw = 0.5 * stroke_pt * c.scale
+        match raster_segment_quad_px(px1, py1, px2, py2, hw)?:
+            case Some(quad):
+                mut contours = allocated(list[list[(f64, f64)]].with_capacity(1))?
+                allocated(contours.append(quad))?
+                return raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+            case Nothing:
+                return Ok(())
+    pts = allocated([(x1, y1), (x2, y2)])?
+    canvas_stroke_polyline(c, &pts, colour, stroke_pt, lt, opacity)
+
+def canvas_stroke_polyline(c: &mut Canvas, pts: &list[(f64, f64)], colour: str, stroke_pt: f64, lt: Linetype, opacity: f64) -> Result[(), PlotError]:
+    if len(pts) < 2 or lt == Linetype.Blank or not finite(stroke_pt) or stroke_pt <= 0.0:
+        return Ok(())
+    if c.clip_x0 >= c.clip_x1 or c.clip_y0 >= c.clip_y1:
+        return Ok(())
+    sr, sg, sb, sa = raster_rgba(colour, opacity)
+    if sa == 0u8:
+        return Ok(())
+    hw = 0.5 * stroke_pt * c.scale
+    mut contours = allocated(list[list[(f64, f64)]]())?
+    if lt == Linetype.Solid:
+        mut px_pts = allocated(list[(f64, f64)].with_capacity(len(pts)))?
+        for pt in pts:
+            allocated(px_pts.append(((pt[0] + c.tx) * c.scale, (pt[1] + c.ty) * c.scale)))?
+        raster_append_polyline_px(&mut contours, &px_pts, hw, False)?
+    else:
+        pattern = raster_linetype_pattern(lt, stroke_pt)?
+        pad = std.math.max(stroke_pt, 1.0) * 8.0 + 4.0
+        clip_min_x = f64(c.clip_x0) / c.scale - c.tx - pad
+        clip_min_y = f64(c.clip_y0) / c.scale - c.ty - pad
+        clip_max_x = f64(c.clip_x1) / c.scale - c.tx + pad
+        clip_max_y = f64(c.clip_y1) / c.scale - c.ty + pad
+        runs = raster_dash_polyline_pt(pts, &pattern, clip_min_x, clip_min_y, clip_max_x, clip_max_y)?
+        for run in &runs:
+            mut px_pts = allocated(list[(f64, f64)].with_capacity(len(run)))?
+            for pt in run:
+                allocated(px_pts.append(((pt[0] + c.tx) * c.scale, (pt[1] + c.ty) * c.scale)))?
+            raster_append_polyline_px(&mut contours, &px_pts, hw, False)?
+    raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+
+def canvas_stroke_rect(c: &mut Canvas, x: f64, y: f64, w: f64, h: f64, colour: str, stroke_pt: f64, lt: Linetype, opacity: f64) -> Result[(), PlotError]:
+    if lt == Linetype.Blank or not finite(x) or not finite(y) or not finite(w) or not finite(h) or not finite(stroke_pt):
+        return Ok(())
+    if w <= 0.0 or h <= 0.0 or stroke_pt <= 0.0:
+        return Ok(())
+    sr, sg, sb, sa = raster_rgba(colour, opacity)
+    if sa == 0u8:
+        return Ok(())
+    if lt == Linetype.Solid:
+        hs = 0.5 * stroke_pt
+        ox0 = (x - hs + c.tx) * c.scale
+        oy0 = (y - hs + c.ty) * c.scale
+        ox1 = (x + w + hs + c.tx) * c.scale
+        oy1 = (y + h + hs + c.ty) * c.scale
+        if w <= stroke_pt or h <= stroke_pt:
+            raster_fill_rect_px(c, ox0, oy0, ox1, oy1, sr, sg, sb, i64(sa))
+            return Ok(())
+        ix0 = (x + hs + c.tx) * c.scale
+        iy0 = (y + hs + c.ty) * c.scale
+        ix1 = (x + w - hs + c.tx) * c.scale
+        iy1 = (y + h - hs + c.ty) * c.scale
+        # Outer contour has winding +1; inner contour has winding -1, punching the hole in one pass.
+        outer = allocated([(ox0, oy0), (ox0, oy1), (ox1, oy1), (ox1, oy0)])?
+        inner = allocated([(ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1)])?
+        contours = allocated([outer, inner])?
+        return raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+    ring = allocated([(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)])?
+    canvas_stroke_polyline(c, &ring, colour, stroke_pt, lt, opacity)
+
+# Approximates a pixel-space rounded rectangle as a polygon.
+# `reverse == False` produces winding +1 (left edge down); `reverse == True` produces winding -1.
+def raster_rounded_rect_pts_px(px: f64, py: f64, pw: f64, ph: f64, pr: f64, reverse: bool) -> Result[list[(f64, f64)], PlotError]:
+    r = std.math.max(0.0, std.math.min(pr, std.math.min(pw * 0.5, ph * 0.5)))
+    if r <= 1.0e-6:
+        if reverse:
+            return allocated([(px, py), (px + pw, py), (px + pw, py + ph), (px, py + ph)])
+        return allocated([(px, py), (px, py + ph), (px + pw, py + ph), (px + pw, py)])
+    raw_seg = (r * 0.5).ceil()
+    seg = if raw_seg < 6.0:
+        6
+    elif raw_seg > 32.0:
+        32
+    else:
+        i64(raw_seg)
+    half_pi = 3.14159265358979323846 * 0.5
+    fseg = f64(seg)
+    # Build clockwise in screen coords (winding -1), then reverse if winding +1 is requested.
+    # seg is in 6..32, so 4 * (seg + 1) <= 132.
+    cap = unchecked:
+        4 * (seg + 1)
+    mut pts = allocated(list[(f64, f64)].with_capacity(cap))?
+    steps = unchecked:
+        seg + 1
+    # Top-right corner: center (px + pw - r, py + r), angle -pi/2 -> 0
+    cx_tr = px + pw - r
+    cy_tr = py + r
+    for i in range(steps):
+        ang = -half_pi + half_pi * (f64(i) / fseg)
+        allocated(pts.append((cx_tr + r * ang.cos(), cy_tr + r * ang.sin())))?
+    # Bottom-right corner: center (px + pw - r, py + ph - r), angle 0 -> pi/2
+    cx_br = px + pw - r
+    cy_br = py + ph - r
+    for i in range(steps):
+        ang = half_pi * (f64(i) / fseg)
+        allocated(pts.append((cx_br + r * ang.cos(), cy_br + r * ang.sin())))?
+    # Bottom-left corner: center (px + r, py + ph - r), angle pi/2 -> pi
+    cx_bl = px + r
+    cy_bl = py + ph - r
+    for i in range(steps):
+        ang = half_pi + half_pi * (f64(i) / fseg)
+        allocated(pts.append((cx_bl + r * ang.cos(), cy_bl + r * ang.sin())))?
+    # Top-left corner: center (px + r, py + r), angle pi -> 3*pi/2
+    cx_tl = px + r
+    cy_tl = py + r
+    for i in range(steps):
+        ang = 3.14159265358979323846 + half_pi * (f64(i) / fseg)
+        allocated(pts.append((cx_tl + r * ang.cos(), cy_tl + r * ang.sin())))?
+    if not reverse:
+        pts.reverse()
+    Ok(pts)
+
+def canvas_fill_rounded_rect(c: &mut Canvas, x: f64, y: f64, w: f64, h: f64, rx: f64, colour: str, opacity: f64) -> Result[(), PlotError]:
+    if not finite(x) or not finite(y) or not finite(w) or not finite(h) or not finite(rx):
+        return Ok(())
+    if w <= 0.0 or h <= 0.0:
+        return Ok(())
+    sr, sg, sb, sa = raster_rgba(colour, opacity)
+    if sa == 0u8:
+        return Ok(())
+    r = std.math.max(0.0, std.math.min(rx, std.math.min(w * 0.5, h * 0.5)))
+    if r <= 1.0e-6:
+        canvas_fill_rect(c, x, y, w, h, colour, opacity)
+        return Ok(())
+    pts = raster_rounded_rect_pts_px((x + c.tx) * c.scale, (y + c.ty) * c.scale, w * c.scale, h * c.scale, r * c.scale, False)?
+    contours = allocated([pts])?
+    raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+
+def canvas_stroke_rounded_rect(c: &mut Canvas, x: f64, y: f64, w: f64, h: f64, rx: f64, colour: str, stroke_pt: f64, lt: Linetype, opacity: f64) -> Result[(), PlotError]:
+    if lt == Linetype.Blank or not finite(x) or not finite(y) or not finite(w) or not finite(h) or not finite(rx) or not finite(stroke_pt):
+        return Ok(())
+    if w <= 0.0 or h <= 0.0 or stroke_pt <= 0.0:
+        return Ok(())
+    sr, sg, sb, sa = raster_rgba(colour, opacity)
+    if sa == 0u8:
+        return Ok(())
+    r = std.math.max(0.0, std.math.min(rx, std.math.min(w * 0.5, h * 0.5)))
+    if r <= 1.0e-6:
+        return canvas_stroke_rect(c, x, y, w, h, colour, stroke_pt, lt, opacity)
+    if lt == Linetype.Solid:
+        hs = 0.5 * stroke_pt
+        outer = raster_rounded_rect_pts_px((x - hs + c.tx) * c.scale, (y - hs + c.ty) * c.scale, (w + stroke_pt) * c.scale, (h + stroke_pt) * c.scale, (r + hs) * c.scale, False)?
+        if w <= stroke_pt or h <= stroke_pt:
+            contours = allocated([outer])?
+            return raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+        inner_r = std.math.max(0.0, r - hs)
+        inner = raster_rounded_rect_pts_px((x + hs + c.tx) * c.scale, (y + hs + c.ty) * c.scale, (w - stroke_pt) * c.scale, (h - stroke_pt) * c.scale, inner_r * c.scale, True)?
+        contours = allocated([outer, inner])?
+        return raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+    # Dashed rounded rectangle: build closed point-space ring and dash via canvas_stroke_polyline.
+    px_ring = raster_rounded_rect_pts_px(x, y, w, h, r, True)?
+    ring_cap = unchecked:
+        len(&px_ring) + 1
+    mut ring = allocated(list[(f64, f64)].with_capacity(ring_cap))?
+    for pt in &px_ring:
+        allocated(ring.append(*pt))?
+    if len(&px_ring) > 0:
+        allocated(ring.append(px_ring[0]))?
+    canvas_stroke_polyline(c, &ring, colour, stroke_pt, lt, opacity)
+
+def canvas_draw_shape(c: &mut Canvas, shape: Shape, px: f64, py: f64, radius: f64, colour: str, solid: bool, opacity: f64) -> Result[(), PlotError]:
+    if not finite(px) or not finite(py) or not finite(radius) or radius <= 0.0:
+        return Ok(())
+    match shape:
+        case Shape.Circle:
+            if solid:
+                canvas_fill_circle(c, px, py, radius, colour, opacity)
+            else:
+                canvas_stroke_circle(c, px, py, radius, 1.0, colour, opacity)
+            Ok(())
+        case Shape.Square:
+            d = radius * 2.0
+            if solid:
+                canvas_fill_rect(c, px - radius, py - radius, d, d, colour, opacity)
+                Ok(())
+            else:
+                canvas_stroke_rect(c, px - radius, py - radius, d, d, colour, 1.0, Linetype.Solid, opacity)
+        case Shape.Triangle:
+            h = radius * 1.15
+            dx = radius * 1.05
+            pts = allocated([
+                (px, py - h),
+                (px - dx, py + h * 0.75),
+                (px + dx, py + h * 0.75),
+            ])?
+            if solid:
+                canvas_fill_polygon_pt(c, &pts, colour, opacity)
+            else:
+                sr, sg, sb, sa = raster_rgba(colour, opacity)
+                if sa == 0u8:
+                    return Ok(())
+                mut px_pts = allocated(list[(f64, f64)].with_capacity(3))?
+                for pt in &pts:
+                    allocated(px_pts.append(((pt[0] + c.tx) * c.scale, (pt[1] + c.ty) * c.scale)))?
+                mut contours = allocated(list[list[(f64, f64)]]())?
+                raster_append_polyline_px(&mut contours, &px_pts, 0.5 * c.scale, True)?
+                raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+        case Shape.Diamond:
+            r = radius * 1.2
+            pts = allocated([
+                (px, py - r),
+                (px + r, py),
+                (px, py + r),
+                (px - r, py),
+            ])?
+            if solid:
+                canvas_fill_polygon_pt(c, &pts, colour, opacity)
+            else:
+                sr, sg, sb, sa = raster_rgba(colour, opacity)
+                if sa == 0u8:
+                    return Ok(())
+                mut px_pts = allocated(list[(f64, f64)].with_capacity(4))?
+                for pt in &pts:
+                    allocated(px_pts.append(((pt[0] + c.tx) * c.scale, (pt[1] + c.ty) * c.scale)))?
+                mut contours = allocated(list[list[(f64, f64)]]())?
+                raster_append_polyline_px(&mut contours, &px_pts, 0.5 * c.scale, True)?
+                raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+        case Shape.Plus:
+            sr, sg, sb, sa = raster_rgba(colour, opacity)
+            if sa == 0u8:
+                return Ok(())
+            r = radius * 1.1
+            hw = 0.6 * c.scale
+            sx = (px + c.tx) * c.scale
+            sy = (py + c.ty) * c.scale
+            sr_px = r * c.scale
+            # Two positively-oriented bars union cleanly in one pass with no double-blending at center.
+            mut contours = allocated(list[list[(f64, f64)]].with_capacity(2))?
+            match raster_segment_quad_px(sx - sr_px, sy, sx + sr_px, sy, hw)?:
+                case Some(q):
+                    allocated(contours.append(q))?
+                case Nothing:
+                    pass
+            match raster_segment_quad_px(sx, sy - sr_px, sx, sy + sr_px, hw)?:
+                case Some(q):
+                    allocated(contours.append(q))?
+                case Nothing:
+                    pass
+            raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+        case Shape.Cross:
+            sr, sg, sb, sa = raster_rgba(colour, opacity)
+            if sa == 0u8:
+                return Ok(())
+            r = radius * 0.85
+            hw = 0.6 * c.scale
+            sx = (px + c.tx) * c.scale
+            sy = (py + c.ty) * c.scale
+            sr_px = r * c.scale
+            mut contours = allocated(list[list[(f64, f64)]].with_capacity(2))?
+            match raster_segment_quad_px(sx - sr_px, sy - sr_px, sx + sr_px, sy + sr_px, hw)?:
+                case Some(q):
+                    allocated(contours.append(q))?
+                case Nothing:
+                    pass
+            match raster_segment_quad_px(sx - sr_px, sy + sr_px, sx + sr_px, sy - sr_px, hw)?:
+                case Some(q):
+                    allocated(contours.append(q))?
+                case Nothing:
+                    pass
+            raster_fill_contours_rgba_px(c, &contours, sr, sg, sb, i64(sa))
+
+def raster_gradient_colour(stops: &list[ColourbarStop], t: f64) -> (u8, u8, u8, u8):
+    n = len(stops)
+    if n == 0:
+        return (0u8, 0u8, 0u8, 0u8)
+    if n == 1 or t <= stops[0].offset:
+        return raster_rgba(stops[0].colour, 1.0)
+    last = unchecked:
+        n - 1
+    if t >= stops[last].offset:
+        return raster_rgba(stops[last].colour, 1.0)
+    # n >= 2 and stops[0].offset < t < stops[n - 1].offset; i + 1 < n throughout.
+    for i in range(last):
+        s0 = &stops[i]
+        next_i = unchecked:
+            i + 1
+        s1 = &stops[next_i]
+        if t <= s1.offset:
+            span = s1.offset - s0.offset
+            frac = raster_clamp_unit((t - s0.offset) / span) if span > 0.0 else 1.0
+            c0 = raster_rgba(s0.colour, 1.0)
+            c1 = raster_rgba(s1.colour, 1.0)
+            inv = 1.0 - frac
+            r = raster_round_u8(f64(c0[0]) * inv + f64(c1[0]) * frac)
+            g = raster_round_u8(f64(c0[1]) * inv + f64(c1[1]) * frac)
+            b = raster_round_u8(f64(c0[2]) * inv + f64(c1[2]) * frac)
+            a = raster_round_u8(f64(c0[3]) * inv + f64(c1[3]) * frac)
+            return (r, g, b, a)
+    raster_rgba(stops[last].colour, 1.0)
+
+# Bottom-to-top vertical linear gradient matching SVG linearGradient x1="0" y1="1" x2="0" y2="0".
+def canvas_fill_vgradient(c: &mut Canvas, x: f64, y: f64, w: f64, h: f64, stops: &list[ColourbarStop]) -> ():
+    if len(stops) == 0 or not finite(x) or not finite(y) or not finite(w) or not finite(h) or w <= 0.0 or h <= 0.0:
+        return ()
+    px0 = (x + c.tx) * c.scale
+    py0 = (y + c.ty) * c.scale
+    px1 = (x + w + c.tx) * c.scale
+    py1 = (y + h + c.ty) * c.scale
+    fx0 = std.math.max(px0, f64(c.clip_x0))
+    fy0 = std.math.max(py0, f64(c.clip_y0))
+    fx1 = std.math.min(px1, f64(c.clip_x1))
+    fy1 = std.math.min(py1, f64(c.clip_y1))
+    if fx0 >= fx1 or fy0 >= fy1:
+        return ()
+    ix0 = raster_clamp_floor_i64(fx0, c.clip_x0, c.clip_x1)
+    iy0 = raster_clamp_floor_i64(fy0, c.clip_y0, c.clip_y1)
+    ix1 = raster_clamp_ceil_i64(fx1, ix0, c.clip_x1)
+    iy1 = raster_clamp_ceil_i64(fy1, iy0, c.clip_y1)
+    if ix0 >= ix1 or iy0 >= iy1:
+        return ()
+    inner_x0 = raster_clamp_ceil_i64(fx0, ix0, ix1)
+    inner_x1 = raster_clamp_floor_i64(fx1, inner_x0, ix1)
+    span_y = py1 - py0
+    cw = c.width
+    # All pixel coordinates satisfy 0 <= ix < cw and 0 <= iy < c.height.
+    unchecked:
+        single_col = ix0 + 1 == ix1
+        left_cx = f64(ix0 + 1) - fx0
+        right_cx = fx1 - f64(inner_x1)
+        single_cx = fx1 - fx0
+        for iy in range(iy0, iy1):
+            row_top = fy0 if fy0 > f64(iy) else f64(iy)
+            row_bot = fy1 if fy1 < f64(iy + 1) else f64(iy + 1)
+            cy = row_bot - row_top
+            if cy <= 0.0:
+                continue
+            py_mid = f64(iy) + 0.5
+            t = raster_clamp_unit((py1 - py_mid) / span_y) if span_y > 0.0 else 0.5
+            sr, sg, sb, sa_u8 = raster_gradient_colour(stops, t)
+            sa = i64(sa_u8)
+            if sa == 0:
+                continue
+            fa = f64(sa)
+            row_base = iy * cw * 4
+            if single_col:
+                ea = raster_round_channel_i64(fa * single_cx * cy)
+                raster_blend_at(&mut c.pixels, row_base + ix0 * 4, sr, sg, sb, ea)
+                continue
+            if ix0 < inner_x0:
+                ea = raster_round_channel_i64(fa * left_cx * cy)
+                raster_blend_at(&mut c.pixels, row_base + ix0 * 4, sr, sg, sb, ea)
+            span_a = raster_round_channel_i64(fa * cy)
+            if span_a == 255:
+                span_bytes = (inner_x1 - inner_x0) * 4
+                if span_bytes > 0:
+                    start_off = row_base + inner_x0 * 4
+                    if sr == 255u8 and sg == 255u8 and sb == 255u8:
+                        c.pixels.fill(start_off, start_off + span_bytes, 255u8)
+                    else:
+                        mut off = start_off
+                        for _ in range(inner_x0, inner_x1):
+                            c.pixels[off] = sr
+                            c.pixels[off + 1] = sg
+                            c.pixels[off + 2] = sb
+                            c.pixels[off + 3] = 255u8
+                            off += 4
+            elif span_a > 0:
+                mut off = row_base + inner_x0 * 4
+                for _ in range(inner_x0, inner_x1):
+                    raster_blend_at(&mut c.pixels, off, sr, sg, sb, span_a)
+                    off += 4
+            if inner_x1 < ix1:
+                ea = raster_round_channel_i64(fa * right_cx * cy)
+                raster_blend_at(&mut c.pixels, row_base + inner_x1 * 4, sr, sg, sb, ea)
+
+def raster_image_error[T](result: Result[T, std.image.ImageError]) -> Result[T, PlotError]:
+    match result:
+        case Ok(v):
+            Ok(v)
+        case Err(err):
+            match err:
+                case std.image.ImageError.Allocation(cause):
+                    Err(PlotError.Allocation(cause))
+                case std.image.ImageError.LimitExceeded:
+                    Err(PlotError.InvalidSetting("PNG dimensions exceed image limits"))
+                case _:
+                    Err(PlotError.InvalidSetting("PNG encoding failed"))
+
+def canvas_encode_png(c: &Canvas) -> Result[std.bytes.Bytes, PlotError]:
+    pw = match Positive.try_from(c.width):
+        case Ok(v):
+            v
+        case Err(_):
+            return Err(PlotError.InvalidSetting("PNG width must be positive"))
+    ph = match Positive.try_from(c.height):
+        case Ok(v):
+            v
+        case Err(_):
+            return Err(PlotError.InvalidSetting("PNG height must be positive"))
+    buf = allocated(c.pixels.copy())?
+    img = raster_image_error(std.image.from_pixels(pw, ph, std.image.ColorType.Rgba, buf))?
+    raster_image_error(std.image.encode_png(&img, 6))

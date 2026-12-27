@@ -268,11 +268,13 @@ EMBEDDED = (
         "similar-3.2.1-LICENSE.txt",
     ),
     (
-        "Liberation Sans 2.1.5 (std.plot font advance and kerning metrics)",
+        "Liberation Sans 2.1.5 (std.plot font metrics and subset glyph outlines)",
         "OFL-1.1",
         "stdlib/internal/plot_metrics.plenty contains glyph advance widths and "
         "ASCII kerning pairs extracted from Liberation Sans by "
-        "scripts/gen_plot_metrics.py.",
+        "scripts/gen_plot_metrics.py. stdlib/internal/plot_font_data.plenty "
+        "embeds Regular and Bold TrueType subset glyph outlines extracted from "
+        "Liberation Sans by scripts/gen_plot_font.py.",
         "https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5",
         "liberation-sans-OFL-1.1.txt",
     ),
