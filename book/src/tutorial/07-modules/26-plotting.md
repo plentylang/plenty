@@ -47,24 +47,22 @@ uses one constant colour. Unknown column names fail when the plot is constructed
 
 ## Plot your own records
 
-Typed accessors turn lists of ordinary classes into columns. Compute derived
-values in these accessors, where Plenty can type-check them; `aes` does not
-evaluate strings as expressions.
+Mark a class `@serial` and pass a slice of records to `gg.records` to build a
+table directly from its scalar field names. Pass `fields=[...]?` to copy only a
+subset of fields (skipping any unselected fields, including nested collections).
 
 ```plenty
 import std.plot as gg
 from std.plot import PlotError
 
+@serial
 class Sale:
     region: str
     amount: f64
 
 def main() -> Result[(), AllocError | IoError | PlotError]:
     sales = [Sale("North", 12.0), Sale("South", 18.0), Sale("North", 5.0)]?
-    data = gg.rows(&sales, [
-        gg.text("region", def(s: &Sale) -> str: s.region)?,
-        gg.num("amount", def(s: &Sale) -> f64: s.amount)?,
-    ]?)?
+    data = gg.records(&sales)?
     base = gg.ggplot(data, gg.aes("region", "amount", fill="region"), [
         gg.geom_col(),
         gg.scale_fill_manual({"North": "navy", "South": "#D55E00"}?),
@@ -96,10 +94,12 @@ each with an automatic colourbar guide. See
 [colour and fill scales](../../design/stdlib/plot-scales.md#colour-and-fill-scales)
 for palettes, interpolation, identity scales, and guide customization.
 
-`plus` leaves the original plot intact and shares its immutable data. `rows`
-copies selected values (including `date` and `datetime` fields), so the original
-records remain usable. For columns you already own, `table` moves the lists
-without copying them.
+`plus` leaves the original plot intact and shares its immutable data. `records`
+copies field values from `@serial` classes while leaving the original records
+usable. When you need derived columns (since `aes` does not evaluate strings as
+expressions), non-`@serial` types, or `date`/`datetime` columns, use `rows` with
+typed accessors such as `gg.num("total", def(s: &Sale) -> f64: s.amount * 1.1)?`.
+For columns you already own, `table` moves the lists without copying them.
 
 ## Trend lines, palettes, and themes
 

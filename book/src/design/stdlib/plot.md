@@ -53,7 +53,9 @@ names; an empty table has height zero.
 | `Column.Text` | `list[str]` | Discrete |
 | `Column.Bool` | `list[bool]` | Discrete (`"TRUE"` / `"FALSE"`) |
 | `Column.MaybeNum` | `list[Option[f64]]` | Continuous (allows `Nothing`) |
+| `Column.MaybeInt` | `list[Option[i64]]` | Continuous (discrete with `factor`; allows `Nothing`) |
 | `Column.MaybeText` | `list[Option[str]]` | Discrete (allows `Nothing`) |
+| `Column.MaybeBool` | `list[Option[bool]]` | Discrete (`"TRUE"` / `"FALSE"`; allows `Nothing`) |
 | `Column.Date` | `list[i64]` | Continuous date (days since `1970-01-01`) |
 | `Column.MaybeDate` | `list[Option[i64]]` | Continuous date (allows `Nothing`) |
 | `Column.DateTime` | `list[std.time.Timestamp]` | Continuous UTC timestamp |
@@ -68,9 +70,37 @@ proleptic Gregorian calendar) or `parse_date(text: &strview) -> Result[i64, Plot
 `Result[list[str], PlotError]`. `Table.share()` returns another immutable owner
 of the same columns without allocating.
 
+`records(&[T], fields=Unset.Unset) -> Result[Table, PlotError]` is the
+recommended way to build a `Table` from a sequence of `@serial` classes (or
+types with a handwritten `std.serial` `__encode__` hook). It drives
+[`std.serial.encode`](serial.md) into `RecordEncoder` (an internal-state
+`std.serial.Encoder[PlotError]` adapter with no public constructor) directly
+into plot columns without building an intermediate tree:
+
+- Scalar fields become columns under their wire names (`f32`/`f64` → `Num`,
+  signed integers and `u8`/`u16`/`u32`/`u64` up to `i64.MAX` → `Int`, `str` and
+  nullary `@serial` enum variants → `Text`, `bool` → `Bool`; `Box[T]` is
+  transparent). `Option[T]` fields with any `Nothing` produce `MaybeNum`,
+  `MaybeInt`, `MaybeText`, or `MaybeBool`; a column where every row is `Nothing`
+  becomes `MaybeNum`.
+- Pass `fields: list[str] | Unset` (consumed) to select and order a subset of
+  fields (up to 4,096). Unselected fields—including nested records, lists,
+  dictionaries, tuples, and payload enums up to nesting depth 256—are skipped
+  without copying.
+- Nested records, lists, sets, tuples, dictionaries, and payload enums on
+  selected fields fail with `PlotError.WrongKind` naming the row and field path
+  (for example `record[0].meta`). Unsigned values above `i64.MAX` fail with
+  `InvalidSetting`; missing requested fields fail with `UnknownColumn` and a
+  did-you-mean hint; duplicate field names fail with `DuplicateColumn`; and
+  handwritten encoders with inconsistent schemas across rows fail with
+  `ShapeMismatch`.
+- An empty input slice (or an explicit empty `fields=[]?`) returns an empty
+  table (height 0, 0 columns) after validating any supplied `fields` names.
+
 `columns(&dict[str, list[f64]])` copies numeric columns in dictionary key order.
 `rows(&[T], list[Field[T]])` evaluates typed accessors over records or tuples
-and builds a `Table`. Construct `Field[T]` entries with `num`, `integer`,
+and builds a `Table`; use it for derived values, non-`@serial` types, or
+`date`/`datetime` columns. Construct `Field[T]` entries with `num`, `integer`,
 `text`, `flag`, `date`, and `datetime` (returning `Field.Num`, `Int`, `Text`,
 `Bool`, `Date`, `DateTime`); each takes a column name and an owned callback
 such as `def(r: &Row) -> f64: r.x`, allocates a boxed callback, and returns
@@ -420,18 +450,18 @@ allocations are fallible):
 
 ## Current scope
 
-Milestones 1 and 2 of the [plotting proposal](../../proposals/std-plot.md) are
-implemented: the core layered grammar, 27 geoms plus `stat_summary`, position,
-temporal, colour, identity, and aesthetic scales, `guides(...)`, 8 complete
-themes plus `theme(...)`, multi-variable facets with `Labeller` and `margins`,
-bundled Liberation Sans metrics and subset outlines, custom `.ttf` loading,
-deterministic streaming SVG (`Text.Font` and `Text.Paths`), and pure-Plenty PNG
-rendering.
+Phases 1–3 of the [plotting proposal](../../proposals/std-plot.md) are
+implemented: the core layered grammar, reflected `records()` over `@serial`,
+27 geoms plus `stat_summary`, position, temporal, colour, identity, and
+aesthetic scales, `guides(...)`, 8 complete themes plus `theme(...)`,
+multi-variable facets with `Labeller` and `margins`, bundled Liberation Sans
+metrics and subset outlines, custom `.ttf` loading, deterministic streaming SVG
+(`Text.Font` and `Text.Paths`), and pure-Plenty PNG rendering.
 
-Planned future work in the [backlog](../../backlog.md) covers reflected
-`records()`, a separate `std.dataframe` bridge, 2D and quantile geoms
-(`contour`, `density_2d`, `bin_2d`, `hex`, `polygon`, `quantile`), binned and
-secondary-axis scales, and polar/radial/transformed coordinates.
+Planned future work in the [backlog](../../backlog.md) covers a separate
+`std.dataframe` bridge, 2D and quantile geoms (`contour`, `density_2d`,
+`bin_2d`, `hex`, `polygon`, `quantile`), binned and secondary-axis scales, and
+polar/radial/transformed coordinates.
 
 ## Acknowledgements
 

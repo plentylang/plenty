@@ -775,7 +775,7 @@ targeting CommonMark 0.31.2 with events/HTML and input/depth/output limits
 
 ## B80: Plotting
 
-Milestones 1 and 2 of [`std.plot`](../design/stdlib/plot.md) deliver:
+Phases 1–3 of [`std.plot`](../design/stdlib/plot.md) deliver:
 
 - **Milestone 1:** owned tables and typed record accessors, layer-specific data
   and inherited mappings, `factor` with explicit levels, `after_stat`, 15 core
@@ -810,9 +810,15 @@ Milestones 1 and 2 of [`std.plot`](../design/stdlib/plot.md) deliver:
   `.ttf` loading (`font_file`/`use_font`), vector-outline SVG (`Text.Paths`),
   and deterministic pure-Plenty anti-aliased scanline PNG rendering
   (`write_png` and `.png` support in `save`).
+- **Phase 3 (`records`):** reflected `records(&[T], fields=...)` over
+  [`std.serial.Encoder`](../design/stdlib/serial.md) streaming `@serial`
+  records directly into plot columns without an intermediate tree, nullable
+  `Column.MaybeInt` and `Column.MaybeBool` support, optional `fields=` column
+  selection/ordering that skips unselected nested fields, and row/field-path
+  error diagnostics for unsupported nested records, collections, and payload
+  enums.
 
-Remaining Milestone 3+ scope (reflected `records()` after B77, a separate
-`std.dataframe` bridge, Milestone 3 geoms
+Remaining Phase 4–5 scope (a separate `std.dataframe` bridge, Milestone 3 geoms
 `contour`/`density_2d`/`bin_2d`/`hex`/`polygon`/`quantile`, binned/`sec_axis`
 scales, and `coord_polar`/`coord_radial`/`coord_trans`) stays tracked under
 **B80** in the [backlog](../backlog.md).

@@ -10,6 +10,7 @@ import std.stat
 import std.random
 import std.time
 import std.image
+import std.serial
 from std.io import Writer, StreamError
 
 @copy
@@ -119,7 +120,9 @@ pub enum Column:
     Text(list[str])
     Bool(list[bool])
     MaybeNum(list[Option[f64]])
+    MaybeInt(list[Option[i64]])
     MaybeText(list[Option[str]])
+    MaybeBool(list[Option[bool]])
     Date(list[i64])
     MaybeDate(list[Option[i64]])
     DateTime(list[std.time.Timestamp])
@@ -137,7 +140,11 @@ pub enum Column:
                 len(xs)
             case Column.MaybeNum(xs):
                 len(xs)
+            case Column.MaybeInt(xs):
+                len(xs)
             case Column.MaybeText(xs):
+                len(xs)
+            case Column.MaybeBool(xs):
                 len(xs)
             case Column.Date(xs):
                 len(xs)
@@ -150,7 +157,7 @@ pub enum Column:
 
     def discrete(self) -> bool:
         match self:
-            case Column.Text(_) | Column.Bool(_) | Column.MaybeText(_):
+            case Column.Text(_) | Column.Bool(_) | Column.MaybeText(_) | Column.MaybeBool(_):
                 True
             case _:
                 False
@@ -172,6 +179,12 @@ pub enum Column:
                 Some(f64(xs[row]))
             case Column.MaybeNum(xs):
                 xs[row]
+            case Column.MaybeInt(xs):
+                match xs[row]:
+                    case Some(v):
+                        Some(f64(v))
+                    case Nothing:
+                        Nothing
             case Column.Date(xs):
                 Some(f64(xs[row]))
             case Column.MaybeDate(xs):
@@ -200,8 +213,20 @@ pub enum Column:
                 Ok(Some("TRUE" if xs[row] else "FALSE"))
             case Column.MaybeText(xs):
                 Ok(xs[row])
+            case Column.MaybeBool(xs):
+                match xs[row]:
+                    case Some(v):
+                        Ok(Some("TRUE" if v else "FALSE"))
+                    case Nothing:
+                        Ok(Nothing)
             case Column.Int(xs):
                 Ok(Some(allocated(str.from(xs[row]))?))
+            case Column.MaybeInt(xs):
+                match xs[row]:
+                    case Some(v):
+                        Ok(Some(allocated(str.from(v))?))
+                    case Nothing:
+                        Ok(Nothing)
             case Column.Date(xs):
                 Ok(Some(format_date(f64(xs[row]), "%Y-%m-%d")?))
             case Column.MaybeDate(xs):
@@ -2775,11 +2800,21 @@ def panel_table(source: &Table, facet: &Facet, key: &PanelKey) -> Result[Table, 
                 for row in &selected:
                     allocated(numbers.append(values[*row]))?
                 allocated(cols.append((name, Column.MaybeNum(numbers))))?
+            case Column.MaybeInt(values):
+                mut mints = allocated(list[Option[i64]]())?
+                for row in &selected:
+                    allocated(mints.append(values[*row]))?
+                allocated(cols.append((name, Column.MaybeInt(mints))))?
             case Column.MaybeText(values):
                 mut texts_out = allocated(list[Option[str]]())?
                 for row in &selected:
                     allocated(texts_out.append(values[*row]))?
                 allocated(cols.append((name, Column.MaybeText(texts_out))))?
+            case Column.MaybeBool(values):
+                mut mflags = allocated(list[Option[bool]]())?
+                for row in &selected:
+                    allocated(mflags.append(values[*row]))?
+                allocated(cols.append((name, Column.MaybeBool(mflags))))?
             case Column.Date(values):
                 mut dates = allocated(list[i64]())?
                 for row in &selected:
@@ -2862,6 +2897,20 @@ def axis_with_levels(data: &TableData, name: str, factor: bool, explicit_levels:
                                 if previous != Some(*value):
                                     allocated(levels.append(allocated(str.from(*value))?))?
                                 previous = Some(*value)
+                        case Column.MaybeInt(numbers):
+                            mut sorted_values = allocated(list[i64]())?
+                            for item in numbers:
+                                match item:
+                                    case Some(v):
+                                        allocated(sorted_values.append(*v))?
+                                    case Nothing:
+                                        pass
+                            sorted_values.sort()
+                            mut previous: Option[i64] = Nothing
+                            for value in &sorted_values:
+                                if previous != Some(*value):
+                                    allocated(levels.append(allocated(str.from(*value))?))?
+                                previous = Some(*value)
                         case _:
                             mut ordered = allocated(list[f64]())?
                             for row in range(data.height):
@@ -2924,7 +2973,7 @@ def axis_with_levels(data: &TableData, name: str, factor: bool, explicit_levels:
         0
     else:
         match column:
-            case Column.Int(_):
+            case Column.Int(_) | Column.MaybeInt(_):
                 2
             case _:
                 0 if column.discrete() else 1
