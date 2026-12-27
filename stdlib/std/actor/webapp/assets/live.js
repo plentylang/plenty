@@ -391,9 +391,10 @@
     return checks(control) ? control.defaultChecked : control.defaultValue
   }
 
-  // Whether the user entered something else than the server has.
+  // Whether the user entered something else than the server has. A submitted
+  // value for which a newer one waits is about to go.
   function edited(control){
-    if(!touched.has(control) || submitted.has(control)){ return false }
+    if(!touched.has(control) || submitted.has(control) && stale.has(control)){ return false }
     if(control.localName === "select"){
       const untouched = !control.multiple && control.selectedIndex <= 0 &&
         ![...control.options].some(o => o.defaultSelected)

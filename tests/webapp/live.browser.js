@@ -909,6 +909,7 @@ describe("live page client", {skip: skipReason()}, () => {
   test("the submit button by keyboard sends what the user saw", async () => {
     await other()
     await tab()
+    await sleep(50) // what the move of the focus sets off
     assert.equal(await page.run("document.activeElement.localName"), "button")
     const shown = await page.run(`${X}.value`)
     await page.key("Enter", "Enter", "\r"); await event(1)
@@ -1033,6 +1034,27 @@ describe("live page client", {skip: skipReason()}, () => {
     await page.run(`${$("[name=y]")}.focus()`)
     await diff({p: {0: "other", 1: "1"}}, shows("1"))
     assert.equal(await page.run(`${X}.value`), "other")
+  })
+  for(const how of ["typed only", "typed and Enter"]) test(`a search is sent again after a reconnect; ${how}`, async () => {
+    expected = ["WebSocket"]
+    const t = r => node(["<form data-live-change=search data-live-submit=search><input name=x data-live-debounce=0></form><p>", "</p>"], r)
+    server.onEvent = ({value}) => ["ok", {diff: {p: {0: value.x ? "results for " + value.x : "all"}}}]
+    await open(t("all"))
+    await page.run(`${X}.focus()`); await page.type("foo"); await page.until(shows("results for foo")); await settled()
+    if(how !== "typed only"){ await page.key("Enter", "Enter", "\r"); await until("submit", () => server.events.some(e => e.type === "submit")); await settled() }
+    await rejoin(t("all")); await sleep(600); await settled()
+    assert.deepEqual(await page.run(`[${X}.value, ${$("p")}.textContent]`), ["foo", "results for foo"])
+  })
+  test("a search that is not a save keeps its text after a reconnect", async () => {
+    expected = ["WebSocket"]
+    const t = (v, r) => node([`<form data-live-reset=false data-live-change=search data-live-submit=search><input name=x data-live-debounce=0 value="`, "\"></form><p>", "</p>"], v, r)
+    server.onEvent = ({value}) => ["ok", {diff: {p: {0: value.x, 1: value.x ? "results for " + value.x : "all"}}}]
+    await open(t("", "all"))
+    await page.run(`${X}.focus()`); await page.type("foo"); await page.until(shows("results for foo")); await settled()
+    await page.key("Enter", "Enter", "\r"); await until("submit", () => server.events.some(e => e.type === "submit")); await settled()
+    await rejoin(t("", "all")); await sleep(600); await settled()
+    await page.run(`${X}.blur()`); await sleep(200)
+    assert.deepEqual(await page.run(`[${X}.value, ${$("p")}.textContent]`), ["foo", "results for foo"])
   })
   test("events are dropped while there is no connection", async () => {
     expected = ["WebSocket"]

@@ -94,7 +94,10 @@ Put `notice` outside the live element, or updates may clear it.
   overwrite a newer value, so save shared data on `submit`, not on `change`.
   Once a submit has been answered, the server's newer values replace its
   fields. If the handler rejected the input, set `data-live-reset="false"` in
-  the answer, or a reconnect can replace what the user entered.
+  the answer, or a reconnect can replace what the user entered. Set it also on a
+  form whose submit saves nothing, such as a search.
+- A script that changes a field must dispatch an `input` event on it. Otherwise
+  the change does not count as input.
 - If the connection ends before a form sent again is answered, the next try
   waits 1 second, then 2, up to 30.
 - A second click on a submit button sends a second event, also before the first
