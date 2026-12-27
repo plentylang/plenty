@@ -19,7 +19,19 @@ toolchain and locked native dependencies.
 | [`std.actor.net`](actor-net.md) | Actor-per-connection TCP with admission limits, backpressure, deadlines and nonblocking lookup | `NetError`, `TimerError`, `BytesError` |
 | [`std.actor.tls`](actor-tls.md) | TLS sessions in connection actors with plaintext backpressure | `TlsError`, `TimerError` |
 | [`std.actor.blocking`](actor-blocking.md) | Bounded offload workers with independent byte payloads, typed completions and cancellation | `BlockingError`, `BlockingSubmitError` |
-| [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, [WebSockets and event streams](actor-http-sockets.md), deadlines and draining | `ServerError` |
+| [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, [WebSockets and event streams](actor-http-sockets.md), [shared services](actor-http-services.md), deadlines and draining | `ServerError` |
+| [`std.actor.pubsub`](actor-pubsub.md) | Topics between the actors of a stage, over supervised shards with bounded mailboxes | `PubSubError`, `PublishError` |
+| [`std.actor.webapp`](actor-webapp.md) | Phoenix channels, [services](actor-webapp-services.md), presence and [logging out](actor-webapp-logout.md) beside the pages of one web application | `SocketError`, `ServerError` |
+| [`std.actor.webapp.assets`](actor-webapp-assets.md) | Browser scripts for live pages: Phoenix's channel client and the page patcher | — |
+| [`std.actor.webapp.live`](actor-webapp-live.md) | Pages whose state stays on the server and that send the browser only what changed | `LiveError[E]` |
+| [`std.actor.webapp.origin`](actor-webapp-origin.md) | Origin rules for WebSocket handshakes: same host, exact origins and subdomain wildcards | `OriginError` |
+| [`std.actor.webapp.page`](actor-webapp-page.md) | HTML document around a rendered page, security policy, and fixed assets with `ETag` | `PageError` |
+| [`std.actor.webapp.presence`](actor-webapp-presence.md) | Who is on a topic, in the messages of phoenix.js's `Presence` class | `PresenceError` |
+| [`std.actor.webapp.reply`](actor-webapp-reply.md) | Complete responses, redirects, and sending them while the client reads | `ServerError` |
+| [`std.actor.webapp.site`](actor-webapp-site.md) | Whole requests and small forms, with an origin check for methods that change something | The application's, usually `SiteError` |
+| [`std.actor.webapp.session`](actor-webapp-session.md) | Visitor sessions in signed, expiring cookies | `SessionError` |
+| [`std.actor.webapp.token`](actor-webapp-token.md) | Signed bytes or JSON claims with a purpose, an expiry and secret rotation | `TokenError` |
+| [`std.actor.webapp.wire`](actor-webapp-wire.md) | Phoenix channel frames: bounded JSON text and binary encoding, without I/O | `WireError` |
 | [`std.alloc`](alloc.md) | Explicit system and custom allocators, budgets and pools, fixed-capacity and inline static collections, growth protocols and safe byte blocks | `AllocError`, `BoxError[T]`, `CapacityError[T]`, `LayoutError`, `RegistrationError[P]` |
 | [`std.archive`](archive.md) | TAR and ZIP streams with bounded extraction and explicit link policies | `ArchiveError` |
 | [`std.atomic`](atomic.md) | Inline atomic integers and booleans with compile-time checked orderings, and fences | None |
@@ -65,6 +77,7 @@ toolchain and locked native dependencies.
 | [`std.http.files`](http-files.md) | Rooted static files with symlink protection, media types and conditional requests | `FilesError` |
 | [`std.http.https`](http-client.md#https) | `std.http.client` for `https` URLs through [`std.tls`](tls.md), verified by default, with `CONNECT` tunnels through a proxy | `ClientError` |
 | [`std.http.proxy`](http-proxy.md) | The client address and scheme behind explicitly trusted reverse proxies; deployment guidance | `ProxyError` |
+| [`std.http.routes`](http-routes.md) | Method and path patterns with captures, storable in an actor node | `RouteError` |
 | [`std.http.server`](http-server.md) | HTTP/1.1 routing, bounded workers and admission, parked idle connections, deadlines and graceful shutdown | `ServerError` |
 | [`std.http.sse`](sse.md) | Server-Sent Events with per-event flushing, retry hints and disconnect detection | `SseError` |
 | [`std.http.tls`](http-server.md#https) | `std.http.server` over [`std.tls`](tls.md), with handshake deadlines | `ServerError` |
@@ -80,7 +93,7 @@ toolchain and locked native dependencies.
 | [`std.jwt`](jwt.md) | Compact JWS signing and verification, key-bound algorithms and explicit-clock claim checks | `JwtError` |
 | [`std.log`](log.md) | Structured log events sent to logfmt, bounded memory or a nonblocking channel | `LogError` |
 | [`std.markdown`](markdown.md) | CommonMark 0.31.2 parsing into events and HTML rendering, under input, depth, and output limits | `MarkdownError` |
-| [`std.template`](template.md) | Bounded Jinja-style text templates with explicit JSON values, HTML escaping, conditions, loops and named inheritance | `TemplateError` |
+| [`std.template`](template.md) | Bounded Jinja-style text templates with explicit JSON values, HTML escaping, conditions, loops, named inheritance and [differences between renders](template-segments.md) | `TemplateError` |
 | [`std.math`](math.md) | Floating-point functions, checked rounding, integer algorithms, integer and float helpers, and constants | `MathError`, `OverflowError[T]` |
 | [`std.mime`](mime.md) | RFC 9110 media types, parameters, range matching and file extensions | `ParseError`, `AllocError` |
 | [`std.net`](net.md) | TCP listeners and streams, UDP sockets, IP addresses and name lookup, with deadlines and cancellation | `NetError` |

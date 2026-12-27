@@ -55,6 +55,8 @@ attributes are:
 id class title role lang dir name value type placeholder alt for tabindex width
 height disabled checked selected multiple required readonly hidden open method
 enctype autocomplete min max step rows cols colspan rowspan scope datetime rel target media
+maxlength minlength pattern size inputmode enterkeyhint list form accept autofocus
+autocapitalize spellcheck novalidate formnovalidate label low high optimum
 ```
 
 `data-` and `aria-` names with a nonempty suffix are also supported. In these
@@ -87,6 +89,10 @@ and loop `else` is checked independently, including branches that never execute.
 A balanced fragment can render inside an already open element. A fragment cannot
 open an element for its caller to close, or continue an attribute begun outside
 it. These restrictions make composition independent of runtime values.
+
+So a tag cannot contain `{% if %}`, and an attribute such as `disabled` cannot
+be added on a condition. Put the whole element in each branch, or, when only
+the appearance changes, interpolate a value: `class="{{ state }}"`.
 
 Preflight follows the effective inherited layout with isolated override sets and
 resolves literal includes, retaining their ordinary context/loop isolation.

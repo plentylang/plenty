@@ -35,12 +35,32 @@ impl Server {
     }
 
     pub(super) fn start_program(source: &str) -> Self {
-        let (dir, executable) = support::build_file(source);
+        Self::start_command(source, |executable, stderr| {
+            let mut command = Command::new(executable);
+            command.stderr(stderr);
+            command
+        })
+    }
+
+    /// `make` gets the executable and the file that `errors` reads.
+    pub(super) fn start_command(
+        source: &str,
+        make: impl FnOnce(&std::path::Path, std::fs::File) -> Command,
+    ) -> Self {
+        Self::start_in(tempfile::tempdir().unwrap(), source, make)
+    }
+
+    /// `dir` can hold modules that the program imports.
+    pub(super) fn start_in(
+        dir: tempfile::TempDir,
+        source: &str,
+        make: impl FnOnce(&std::path::Path, std::fs::File) -> Command,
+    ) -> Self {
+        let executable = support::compile_file(dir.path(), source);
         let stderr = dir.path().join("stderr");
-        let mut child = Command::new(executable)
+        let mut child = make(executable.as_ref(), std::fs::File::create(&stderr).unwrap())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(std::fs::File::create(&stderr).unwrap())
             .spawn()
             .unwrap();
         let output = child.stdout.take().unwrap();
@@ -96,14 +116,14 @@ impl Server {
         BufReader::new(stream)
     }
 
-    fn ask(&self, path: &str) -> Reply {
+    pub(super) fn ask(&self, path: &str) -> Reply {
         self.try_ask(path)
             .unwrap_or_else(|| panic!("connection refused: {}", self.errors()))
     }
 
     /// `None` when the server refuses the connection by closing it
     /// before any response.
-    fn try_ask(&self, path: &str) -> Option<Reply> {
+    pub(super) fn try_ask(&self, path: &str) -> Option<Reply> {
         let mut client = self.connect();
         // A refused connection may be reset before the request is written.
         write!(

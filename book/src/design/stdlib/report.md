@@ -87,7 +87,7 @@ and retry rules. In particular, finishing stderr is rejected by its type.
 
 For allocation-free stderr reports, use `text`, `integer`, `unsigned`, and
 `boolean`. Text writes use the native descriptor-2 operation directly, retry
-interruptions, and count successful short writes. A closed or read-only stderr
+interruptions, and count successful short writes. A read-only stderr
 returns `Output(StreamError.Io(IoError.System(9)))` (`EBADF`). On supported
 x86-64 Linux the write suppresses SIGPIPE for that operation, so a closed pipe
 returns an error and normal cleanup runs. Advanced formatting lazily acquires

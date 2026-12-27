@@ -252,6 +252,22 @@ unsafe extern "C" {
     fn plenty_main() -> i32;
 }
 
+/// Opens `/dev/null` as each standard descriptor the process started without.
+/// Otherwise the first files and sockets it opens take those numbers, and
+/// receive what is printed or logged.
+#[cfg(all(plenty_runtime_embedded, unix))]
+fn reserve_standard_descriptors() {
+    for descriptor in 0..3 {
+        // SAFETY: neither call has a memory argument besides the literal path.
+        // The lower descriptors are open, so `open` returns this one.
+        unsafe {
+            if libc::fcntl(descriptor, libc::F_GETFD) == -1 {
+                libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+            }
+        }
+    }
+}
+
 #[cfg(plenty_runtime_embedded)]
 #[cfg_attr(not(feature = "executable"), unsafe(no_mangle))]
 #[cfg_attr(feature = "executable", unsafe(export_name = "plenty_runtime_start"))]
@@ -261,6 +277,8 @@ unsafe extern "C" {
 /// The linked object must supply a valid `plenty_main` with the declared ABI.
 /// `argv` must contain `argc` valid process-lifetime, NUL-terminated arguments.
 pub unsafe extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
+    #[cfg(unix)]
+    reserve_standard_descriptors();
     // SAFETY: the system supplies process-lifetime argument pointers.
     unsafe {
         text_io::set_arguments(argc, argv);

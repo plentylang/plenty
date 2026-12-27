@@ -88,6 +88,7 @@ pool and can return `TimerError.Capacity`.
 | `space()` | Payload space presently available, after framing reserve |
 | `is_started()`, `is_done()`, `is_stopping()` | Whether framing began, finished, or shutdown was requested |
 | `close_after()` | Disable reuse after this response |
+| `hold(held: bool)` | Keep the handler alive without its client; see [Holding a response](#holding-a-response) |
 | `shutdown_server()` | Start server-wide draining; this response gets the shutdown grace period |
 
 All whole-response operations return `Result[(), ServerError]`. `start` and
@@ -125,3 +126,29 @@ bounded so that reads, writes and timers on the same connection can advance.
 
 To keep a connection open for messages, use a
 [WebSocket or event stream](actor-http-sockets.md).
+
+## Holding a response
+
+A connection normally ends as soon as its client is lost, and its handler with
+it. Work that must finish either way, such as retrying a message to another
+actor, calls `response.hold(True)`. While the response is held:
+
+- Timers and messages reach the handler after the client has gone. It gets no
+  event for the loss.
+- Nothing changes for a client that is still there. Requests that it has
+  already sent wait for this response.
+
+The hold applies once the request has been received whole and until the response
+starts. Release it with `hold(False)`, or start the response: if the client has
+gone, the connection then ends and counts as failed. The next request on the
+connection starts without a hold.
+
+| Limit | Effect on a held response |
+|---|---|
+| `response_timeout` | Ends the connection and its handler without an event. Zero means no limit |
+| `drain_timeout` | Does the same during shutdown, after `Event.Stopping` |
+| `write_timeout` | Does the same if an earlier `100 Continue` cannot be sent |
+| `capacity` | The connection keeps its place after its client has gone |
+
+Clients that leave can therefore occupy places for as long as the handler holds
+its responses. Hold for a short, fixed time.

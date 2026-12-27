@@ -261,7 +261,9 @@ declared `self: &mut N` is rejected with `cannot borrow shared reference as
 mutable` in the standard library's `run_spawn`.
 
 In the hook, `Context.spawn` and `Context.spawn_isolated` return
-`StartError.Capacity`, and `Context.stop` has no effect. With ordinary `spawn`,
+`StartError.Capacity`, and `Context.stop` has no effect. `Context.address`
+returns the child's address there, so a parent that gives its children its own
+address stores it first. With ordinary `spawn`,
 an error or trap in the hook ends the parent: the hook is the parent's code.
 An error is copied to the parent's heap before the child's heap is discarded.
 
@@ -311,6 +313,7 @@ continue to follow the configured restart policy.
 | `Context.increment(counter)` | Increments the counter up to `u64.MAX`. Returns `False` for a counter from another stage. |
 | `Stage.counter_value(counter)` | Returns `Option[u64]`. A published count is readable between runs, including when its writer is suspended or after shutdown. A counter from another stage returns `Nothing`. |
 | `Context.restart(child, limit, &window)` | `bool`: restarts the child when it fails or traps, at most `limit` times per `window`; see [Restart](#restart) |
+| `Context.resize_mailbox(child, capacity: Positive[i64])` | `Result[(), StartError]`: gives a child of the running actor another mailbox size; see [Mailbox size](#mailbox-size) |
 | `Context.after(&delay, tag)`, `every(&period, tag)` | `Result[Timer, TimerError]`: delivers `Mail.Timer` once after `delay`, or every `period` |
 | `Context.cancel(timer)` | `bool`: no `Mail.Timer` for it follows; `False` when it has already ended |
 | `Context.request(to, message, &timeout)` | `Result[Request, RequestError[M]]`: queues `Mail.Request`; exactly one `Mail.Reply` follows |
@@ -359,6 +362,20 @@ handler stops the actor and gives its parent `Exit.Failed(error)`, copied into
 the parent's heap; if that copy does not fit, the parent sees
 `Exit.Trapped(TrapKind.Memory)`.
 Destructors run for a stopped or failed actor's node.
+
+### Mailbox size
+
+A child starts with the stage's `mailbox` size. `Context.resize_mailbox(child,
+capacity)` replaces its mailbox while it is empty. Call it in the handler that
+spawned the child, before sending: after that, mail can arrive at any time.
+
+| Result | Reason |
+|---|---|
+| `Ok(())` | The mailbox now holds `capacity` messages. The size survives [restarts](#restart). A later child in the same slot starts with the stage's size again |
+| `Err(StartError.Capacity)` | `child` has queued mail, has stopped, or is not a child of the running actor. Queued messages stay where they are |
+| `Err(StartError.Mailbox)` | The new mailbox could not be allocated. The child keeps the one it had |
+
+The storage comes from the system allocator, not the child's heap limit.
 
 ### Supervision
 

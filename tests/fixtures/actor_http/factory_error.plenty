@@ -1,0 +1,44 @@
+# A factory that never makes a handler.
+from std.actor import Stats
+from std.actor.http.server import ServiceEvent, Services
+
+const workers: i64 = 0
+const services: bool = False
+
+pub class App:
+    pub def receive(self: &mut App, _event: Event[i64], _response: &mut Response, _context: &mut Context[Notice[i64], ServerError]) -> Result[(), HttpError]:
+        Ok(())
+
+pub class Idle:
+    pub def started(self: &mut Idle, _context: &mut Context[Notice[i64], ServerError]) -> Result[(), HttpError]:
+        Ok(())
+
+    pub def receive(self: &mut Idle, _event: ServiceEvent[i64], _context: &mut Context[Notice[i64], ServerError]) -> Result[(), HttpError]:
+        Ok(())
+
+def factory() -> Result[App, HttpError]:
+    Err(HttpError.Broken)
+
+def connected(_known: &Services) -> Result[App, HttpError]:
+    Err(HttpError.Broken)
+
+def service(_index: i64, _known: &Services) -> Result[Idle, HttpError]:
+    Ok(Idle())
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    settings = std.actor.http.server.service_config(1)
+    if workers == 0:
+        report = if services:
+            std.actor.http.server.serve_with_services(listener, Nothing, service, connected, &settings, config, stop, Nothing)
+        else:
+            std.actor.http.server.serve_events(listener, factory, config, stop)
+        observations.flush()
+        return report.unwrap()
+    ran = if services:
+        std.actor.http.server.serve_with_services_parallel(listener, Nothing, service, connected, &settings, config, stop, workers, Nothing)
+    else:
+        std.actor.http.server.serve_events_parallel(listener, factory, config, stop, workers)
+    served = ran.unwrap()
+    observations.record(&f"drained {served.drained}".unwrap())
+    observations.flush()
+    std.actor.http.server.Report(Stats(0, 0, i64(served.failed), 0, 0, 0, 0, 0, 0), served.requests, served.rejected, served.protocol_errors)

@@ -11,6 +11,10 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const SOCKETS: &str = include_str!("fixtures/actor_http/sockets.plenty");
+const WRITABLE: &str = include_str!("fixtures/actor_http/writable.plenty");
+const HOLD: &str = include_str!("fixtures/actor_http/hold.plenty");
+const HOLD_CLIENT: &str = include_str!("fixtures/actor_http/hold_client.py");
+const FACTORY_ERROR: &str = include_str!("fixtures/actor_http/factory_error.plenty");
 const TEXT: u8 = 1;
 const BINARY: u8 = 2;
 const CLOSE: u8 = 8;
@@ -662,4 +666,274 @@ fn streams_run_on_parallel_workers() {
         "report = server.serve_tls_events_parallel(listener, tls, factory, &config, &stop, 2).unwrap()",
         "True",
     );
+}
+
+/// A handler can ask for Writable though none of its output was refused.
+#[test]
+fn a_requested_writable_event_arrives_once_in_a_later_turn() {
+    for workers in ["0", "3"] {
+        let server = Server::start(WRITABLE, &[("workers", workers)]);
+        let mut client = open(&server, "/ws", b"");
+        let mut expect = |command: &str, answers: &[(u8, &[u8])]| {
+            send(&mut client, &masked(TEXT, command.as_bytes()));
+            for (opcode, payload) in answers {
+                assert_eq!(receive(&mut client), (*opcode, payload.to_vec()));
+            }
+        };
+        // Nothing is unsent, and each event asks for the next.
+        expect(
+            "ask",
+            &[
+                (TEXT, b"writable 2"),
+                (TEXT, b"writable 1"),
+                (TEXT, b"writable 0"),
+            ],
+        );
+        expect("writables", &[(TEXT, b"3")]);
+        expect(
+            "answer and ask",
+            &[(TEXT, b"answered"), (TEXT, b"writable 0")],
+        );
+        let block = [b'x'; 600];
+        let mut crowded = vec![(BINARY, &block[..]); 5];
+        crowded.push((TEXT, b"writable 0"));
+        expect("crowd and ask", &crowded);
+        expect("writables", &[(TEXT, b"5")]);
+
+        let mut client = get(&server, "GET", "/sseask");
+        assert_eq!(
+            response(&mut client, false).body,
+            b"data: writable 2\n\ndata: writable 1\n\ndata: writable 0\n\n"
+        );
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "requests"), 2, "{summary}");
+        assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+    }
+}
+
+/// The client is told nothing; the operator finds the connection in the report.
+#[test]
+fn a_connection_whose_handler_cannot_be_made_counts_as_failed() {
+    for workers in ["0", "3"] {
+        for services in ["False", "True"] {
+            let settings = [("workers", workers), ("services", services)];
+            let server = Server::start(FACTORY_ERROR, &settings);
+            for _ in 0..3 {
+                closed(&mut server.connect());
+            }
+            let summary = server.finish();
+            assert_eq!(counter(&summary, "failed"), 3, "{settings:?} {summary}");
+            for name in ["requests", "rejected", "protocol_errors"] {
+                assert_eq!(counter(&summary, name), 0, "{settings:?} {summary}");
+            }
+        }
+    }
+}
+
+const WRITABLE_CLIENT: &str = r#"import http.client, socket, ssl, struct, sys
+port, ctx = int(sys.argv[1]), ssl.create_default_context(cafile=sys.argv[2])
+s = ctx.wrap_socket(socket.create_connection(('127.0.0.1', port), 8), server_hostname='localhost')
+s.sendall(b'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+          b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+f = s.makefile('rb')
+assert b' 101 ' in f.readline()
+while f.readline() != b'\r\n':
+    pass
+def expect(command, *answers):
+    s.sendall(bytes([0x81, 0x80 | len(command)]) + bytes(4) + command)
+    for answer in answers:
+        _, size = f.read(2)
+        if size == 126: size, = struct.unpack('>H', f.read(2))
+        got = f.read(size)
+        assert got == answer, (command, got, answer)
+for turn in range(1, 21):
+    expect(b'ask', b'writable 2', b'writable 1', b'writable 0')
+    expect(b'answer and ask', b'answered', b'writable 0')
+    expect(b'crowd and ask', *[b'x' * 600] * 5, b'writable 0')
+    expect(b'writables', b'%d' % (5 * turn))
+s.close()
+c = http.client.HTTPSConnection('localhost', port, context=ctx, timeout=8)
+c.request('GET', '/sseask')
+assert c.getresponse().read() == b'data: writable 2\n\ndata: writable 1\n\ndata: writable 0\n\n'
+"#;
+
+/// Under TLS, encrypted output can wait behind an empty queue.
+#[test]
+fn requested_writable_events_arrive_over_tls() {
+    for workers in ["0", "3"] {
+        let server = Server::start(WRITABLE, &[("workers", workers), ("secure", "True")]);
+        let output = Command::new("python3")
+            .args([
+                "-c",
+                WRITABLE_CLIENT,
+                &server.port.to_string(),
+                &format!("{}/ca.pem", support::tls_fixtures()),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{workers} workers: {}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            server.errors()
+        );
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "requests"), 2, "{summary}");
+        assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+    }
+}
+
+const TRANSPORTS: [(&str, &str); 4] =
+    [("False", "0"), ("True", "0"), ("False", "3"), ("True", "3")];
+
+fn start_holding(secure: &str, workers: &str, more: &[(&str, &str)]) -> Server {
+    let mut settings = vec![
+        ("secure", secure),
+        ("workers", workers),
+        ("timeout_ms", "8000u32"),
+        // The client waits for less time than this.
+        ("response_timeout_ms", "20000u32"),
+    ];
+    settings.extend(more);
+    Server::start(HOLD, &settings)
+}
+
+/// Returns what the client printed.
+fn leave(server: &Server, secure: &str, scenario: &str) -> String {
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            HOLD_CLIENT,
+            &server.port.to_string(),
+            &format!("{}/ca.pem", support::tls_fixtures()),
+            secure,
+            scenario,
+        ])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{scenario}, TLS {secure}: {errors}{}",
+        server.errors()
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The handler goes on after its client has gone, and then ends as failed.
+#[test]
+fn a_held_response_outlasts_its_client() {
+    for (secure, workers) in TRANSPORTS {
+        let server = start_holding(secure, workers, &[]);
+        let lost = [
+            "/release",
+            "/answer",
+            "/let-go",
+            "pipelined reset",
+            "next request",
+        ];
+        for scenario in lost {
+            leave(&server, secure, scenario);
+        }
+        // The usual event tells of a stream without a client.
+        leave(&server, secure, "/stream");
+        leave(&server, secure, "pipelined");
+        let summary = server.finish();
+        let label = format!("TLS {secure}, {workers} workers: {summary}");
+        assert_eq!(counter(&summary, "failed"), lost.len() as i64, "{label}");
+        assert_eq!(counter(&summary, "trapped"), 0, "{label}");
+        assert!(summary.starts_with("events 2\n"), "{label}");
+    }
+}
+
+/// Holding a response before the request is complete does nothing yet.
+#[test]
+fn a_response_is_not_held_before_its_request_is_complete() {
+    for (secure, workers) in TRANSPORTS {
+        let server = start_holding(secure, workers, &[]);
+        leave(&server, secure, "early");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+    }
+}
+
+/// A client that breaks TLS is cut off at once, not when the handler ends.
+#[test]
+fn a_held_response_outlasts_broken_tls() {
+    for workers in ["0", "3"] {
+        let server = start_holding("True", workers, &[]);
+        leave(&server, "True", "garbage");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+    }
+}
+
+/// A client that closes in order may or may not have its response lost.
+#[test]
+fn a_held_response_outlasts_a_client_that_closes() {
+    for (secure, workers) in TRANSPORTS {
+        let server = start_holding(secure, workers, &[]);
+        leave(&server, secure, "close");
+        leave(&server, secure, "goodbye");
+        let summary = server.finish();
+        assert!(counter(&summary, "failed") <= 2, "{summary}");
+        assert_eq!(counter(&summary, "trapped"), 0, "{summary}");
+    }
+}
+
+/// Nothing wakes the connection but the handler's own timers and messages.
+#[test]
+fn a_held_response_does_not_spin() {
+    for secure in ["False", "True"] {
+        for scenario in ["pipelined", "pipelined reset", "close", "goodbye"] {
+            let server = start_holding(secure, "0", &[]);
+            let turns: i64 = leave(&server, secure, scenario).trim().parse().unwrap();
+            let summary = server.finish();
+            // Each turn takes a timer and a message, and the client asks for
+            // the turns on a new connection every 10 ms or more.
+            let delivered = counter(&summary, "delivered");
+            assert!(
+                delivered < 2000 + 30 * turns,
+                "{scenario}, TLS {secure}, {turns} turns: {summary}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_held_response_that_is_never_released_ends_at_its_timeout() {
+    for (secure, workers) in TRANSPORTS {
+        let timeout = [("response_timeout_ms", "1000u32")];
+        let server = start_holding(secure, workers, &timeout);
+        leave(&server, secure, "never");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+    }
+    // The client's place in `capacity` is taken until then.
+    for secure in ["False", "True"] {
+        let settings = [("response_timeout_ms", "5000u32"), ("capacity", "2")];
+        let server = start_holding(secure, "0", &settings);
+        leave(&server, secure, "full");
+        server.finish();
+    }
+}
+
+#[test]
+fn a_held_response_does_not_keep_a_server_running() {
+    for (secure, workers) in TRANSPORTS {
+        let slow = [("response_timeout_ms", "60000u32")];
+        let server = start_holding(secure, workers, &slow);
+        leave(&server, secure, "shutdown");
+        let summary = server.finish();
+        assert!(summary.starts_with("events 1\n"), "{summary}");
+        assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+
+        // Never released: only the drain, of 2 s, ends it.
+        let server = start_holding(secure, workers, &slow);
+        leave(&server, secure, "left");
+        let start = Instant::now();
+        let summary = server.finish();
+        assert!(start.elapsed() > Duration::from_secs(1), "{summary}");
+        assert!(summary.starts_with("events 1\n"), "{summary}");
+    }
 }

@@ -609,12 +609,34 @@ mod test_std_actor_http_corpus;
 mod test_std_actor_http_interop;
 #[path = "test_std_actor_http_server.rs"]
 mod test_std_actor_http_server;
+#[path = "test_std_actor_http_services.rs"]
+mod test_std_actor_http_services;
 #[path = "test_std_actor_http_sockets.rs"]
 mod test_std_actor_http_sockets;
 #[path = "test_std_actor_net.rs"]
 mod test_std_actor_net;
+#[path = "test_std_actor_pubsub.rs"]
+mod test_std_actor_pubsub;
 #[path = "test_std_actor_tls.rs"]
 mod test_std_actor_tls;
+#[path = "test_std_actor_webapp_assets.rs"]
+mod test_std_actor_webapp_assets;
+#[path = "test_std_actor_webapp_channels.rs"]
+mod test_std_actor_webapp_channels;
+#[path = "test_std_actor_webapp_live.rs"]
+mod test_std_actor_webapp_live;
+#[path = "test_std_actor_webapp_origin.rs"]
+mod test_std_actor_webapp_origin;
+#[path = "test_std_actor_webapp_presence.rs"]
+mod test_std_actor_webapp_presence;
+#[path = "test_std_actor_webapp_reply.rs"]
+mod test_std_actor_webapp_reply;
+#[path = "test_std_actor_webapp_session.rs"]
+mod test_std_actor_webapp_session;
+#[path = "test_std_actor_webapp_token.rs"]
+mod test_std_actor_webapp_token;
+#[path = "test_std_actor_webapp_wire.rs"]
+mod test_std_actor_webapp_wire;
 #[path = "test_std_archive.rs"]
 mod test_std_archive;
 #[path = "test_std_atomic.rs"]
@@ -672,6 +694,8 @@ mod test_std_http_files;
 mod test_std_http_helpers;
 #[path = "test_std_http_https.rs"]
 mod test_std_http_https;
+#[path = "test_std_http_routes.rs"]
+mod test_std_http_routes;
 #[path = "test_std_http_server.rs"]
 mod test_std_http_server;
 #[path = "test_std_http_server_proxy.rs"]
@@ -745,6 +769,8 @@ mod test_std_template_expressions;
 mod test_std_template_html;
 #[path = "test_std_template_schema.rs"]
 mod test_std_template_schema;
+#[path = "test_std_template_segments.rs"]
+mod test_std_template_segments;
 #[path = "test_std_template_whitespace.rs"]
 mod test_std_template_whitespace;
 #[path = "test_std_test.rs"]

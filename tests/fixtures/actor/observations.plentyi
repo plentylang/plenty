@@ -58,3 +58,34 @@ pub def mark(value: u64) -> ():
 
 pub def state() -> u64:
     read_word(flag(), 0)
+
+# Words that handlers on different workers share: a command for a handler that
+# another connection steers, how many turns that handler has had, and up to 19
+# digits that it notes. Aligned words are written whole, and each word has one
+# writer at a time.
+@thread_shareable
+opaque Words
+@thread_safe
+extern def shared() -> Words = storage 24
+@thread_safe
+extern def shared_word(words: Words, at: u64) -> u64 = intrinsic "load"
+@thread_safe
+extern def set_shared_word(words: Words, at: u64, value: u64) -> () = intrinsic "store"
+
+pub def order(value: u64) -> ():
+    set_shared_word(shared(), 0, value)
+
+pub def ordered() -> u64:
+    shared_word(shared(), 0)
+
+pub def count_turn() -> ():
+    set_shared_word(shared(), 8, turns().wrapping_add(1))
+
+pub def turns() -> u64:
+    shared_word(shared(), 8)
+
+pub def note(digit: u64) -> ():
+    set_shared_word(shared(), 16, notes().wrapping_mul(10).wrapping_add(digit))
+
+pub def notes() -> u64:
+    shared_word(shared(), 16)

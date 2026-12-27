@@ -1,0 +1,199 @@
+# An application with a budgeted pool, served by a framework with a native pool
+# of its own. The framework's jobs write to standard error, which budgeted jobs
+# may not do.
+import std.actor.http.server as server
+import std.bytes
+import std.io
+import std.fs
+import std.net
+import std.path
+import std.sync
+import std.time
+from std.actor import Address, Context, Mail, heap_bytes_used, heaps_live
+from std.actor.blocking import CloseMode, Job, JobId, Limits, NativeContext, NativeLimits, Pool, PoolKey, open_native_pool, open_pool
+from std.actor.http.server import Event, Notice, Response, ServerError, ServiceEvent, Services
+from std.bytes import Bytes
+from std.http import HttpError
+from std.sync import CancellationToken
+from std.thread import spawn
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+const workers: i64 = 0
+
+type AppError = ServerError | HttpError | AllocError | OverflowError[i64]
+
+enum Fault:
+    Failed
+
+def compute(input: Bytes, _deadline: &Deadline, _cancel: &CancellationToken) -> Result[Bytes, Fault]:
+    Ok(input)
+
+def warn(input: Bytes, _native: &NativeContext) -> Result[Bytes, Fault]:
+    mut errors = std.io.stderr()
+    match errors.write(b"warned\n"):
+        case Ok(_):
+            Ok(input)
+        case Err(_):
+            Err(Fault.Failed)
+
+# Ends only when it is cancelled, or after its deadline of a minute.
+def hang(input: Bytes, native: &NativeContext) -> Result[Bytes, Fault]:
+    mut errors = std.io.stderr()
+    drop(errors.write(b"hanging\n"))
+    never = CancellationToken().unwrap()
+    drop(std.sync.cancelled_before(&never, &native.deadline, &native.cancel))
+    Ok(input)
+
+# Ignores its cancellation and answers once the file RELEASE exists.
+def outlive(_input: Bytes, _native: &NativeContext) -> Result[Bytes, Fault]:
+    mut errors = std.io.stderr()
+    drop(errors.write(b"outliving\n"))
+    while std.fs.metadata(&std.path.from_text("RELEASE").unwrap()).is_err():
+        std.time.sleep(&std.time.milliseconds(2u32))
+    drop(errors.write(b"outlived\n"))
+    Ok(std.bytes.from_text("late").unwrap())
+
+@copy
+pub enum Ask:
+    Warn(Address)
+    Hang(Address)
+    Outlive(Address)
+    # Says how many answers came that this instance did not ask for, or -1
+    # from an instance that has a job.
+    Strays(Address)
+    Fail
+    Trap
+    Done
+    Count(i64)
+
+def minute() -> Deadline:
+    deadline_after(&monotonic_now(), &seconds(60u32)).unwrap()
+
+pub class Operator:
+    own: PoolKey
+    asked: Option[Address]
+    job: Option[Job[Fault]]
+    strays: i64
+
+    def answered(self: &mut Operator, id: JobId, context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
+        if Some(job) = &mut self.job:
+            if id == job.id():
+                if Some(Ok(bytes)) = context.take_blocking(job).unwrap():
+                    if bytes.to_text().unwrap() == "own":
+                        self.job = Nothing
+                        context.send(self.asked.unwrap(), Notice[Ask].Message(Ask.Done)).unwrap()
+                        return Ok(())
+        self.strays += 1
+        Ok(())
+
+    pub def started(self: &mut Operator, context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
+        Ok(())
+
+    pub def receive(self: &mut Operator, event: ServiceEvent[Ask], context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
+        match event:
+            case ServiceEvent.Message(Ask.Warn(sender)):
+                self.asked = Some(sender)
+                self.job = Some(context.submit_native_blocking(self.own, warn, std.bytes.from_text("own")?, &minute()).unwrap())
+            case ServiceEvent.Message(Ask.Hang(sender)):
+                self.job = Some(context.submit_native_blocking(self.own, hang, std.bytes.from_text("own")?, &minute()).unwrap())
+                context.send(sender, Notice[Ask].Message(Ask.Done)).unwrap()
+            case ServiceEvent.Message(Ask.Outlive(sender)):
+                self.job = Some(context.submit_native_blocking(self.own, outlive, std.bytes.from_text("own")?, &minute()).unwrap())
+                context.send(sender, Notice[Ask].Message(Ask.Done)).unwrap()
+            case ServiceEvent.Message(Ask.Strays(sender)):
+                context.send(sender, Notice[Ask].Message(Ask.Count(-1 if self.job.is_some() else self.strays))).unwrap()
+            case ServiceEvent.Message(Ask.Fail):
+                return Err(ServerError.InvalidConfig)
+            case ServiceEvent.Message(Ask.Trap):
+                drop([0]?[self.strays + 1])
+            case ServiceEvent.Actor(Mail.Blocking(id)):
+                self.answered(id, context)?
+            case _:
+                pass
+        Ok(())
+
+pub class Page:
+    operator: Address
+    pool: PoolKey
+    job: Option[Job[Fault]]
+
+    pub def receive(self: &mut Page, event: Event[Ask], response: &mut Response, context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(_, target):
+                me = context.address()
+                match target.path:
+                    case "/warn":
+                        context.send(self.operator, Notice[Ask].Message(Ask.Warn(me))).unwrap()
+                    case "/hang":
+                        context.send(self.operator, Notice[Ask].Message(Ask.Hang(me))).unwrap()
+                    case "/outlive":
+                        context.send(self.operator, Notice[Ask].Message(Ask.Outlive(me))).unwrap()
+                    case "/strays":
+                        # A service that ends loses the questions it has.
+                        drop(context.after(&std.time.milliseconds(200u32), 0).unwrap())
+                        drop(context.send(self.operator, Notice[Ask].Message(Ask.Strays(me))))
+                    case "/fail":
+                        context.send(self.operator, Notice[Ask].Message(Ask.Fail)).unwrap()
+                        response.send_text(200, "sent")?
+                    case "/trap":
+                        context.send(self.operator, Notice[Ask].Message(Ask.Trap)).unwrap()
+                        response.send_text(200, "sent")?
+                    case _:
+                        self.job = Some(context.submit_blocking(self.pool, compute, std.bytes.from_text("computed")?, &minute()).unwrap())
+            case Event.Message(Ask.Count(strays)):
+                response.send_text(200, &f"{strays}"?)?
+            case Event.Actor(Mail.Timer(_)):
+                if not response.is_started():
+                    response.send_text(200, "no answer")?
+            case Event.Message(_):
+                response.send_text(200, "done")?
+            case Event.Actor(Mail.Blocking(id)):
+                mut job = replace(self.job, Nothing).unwrap()
+                if id == job.id():
+                    match context.take_blocking(&mut job):
+                        case Ok(Some(Ok(bytes))):
+                            response.send(200, "text/plain", &bytes[:])?
+                        case _:
+                            response.send_text(500, "no result")?
+            case _:
+                pass
+        Ok(())
+
+pub class Framework:
+    pub def service(self, index: i64, known: &Services) -> Result[Operator, AppError]:
+        Ok(Operator(known.own_pool.unwrap(), Nothing, Nothing, 0))
+
+    pub def connection(self, known: &Services) -> Result[Page, AppError]:
+        Ok(Page(known.addresses[0], known.pool.unwrap(), Nothing))
+
+    pub def duplicate(self) -> Result[Framework, AllocError]:
+        Ok(Framework())
+
+def cancel_from_stdin(stop: CancellationToken) -> ():
+    mut byte = std.bytes.with_capacity(1).unwrap()
+    byte.resize(1, 0u8).unwrap()
+    drop(byte.read_stdin(0, 1))
+    stop.cancel()
+
+def finish(pool: &Pool) -> bool:
+    never = CancellationToken().unwrap()
+    pool.close(CloseMode.Drain).unwrap()
+    pool.wait(&deadline_after(&monotonic_now(), &seconds(5u32)).unwrap(), &never).is_ok()
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 16).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    stop = CancellationToken().unwrap()
+    with spawn(cancel_from_stdin, stop.share()).unwrap() as task:
+        pool = open_pool(&Limits(1, 4, 128, 128, 65536)).unwrap()
+        own = open_native_pool(&NativeLimits(1, 4, 128, 128)).unwrap()
+        settings = server.service_config(1)
+        config = server.config()
+        if workers == 0:
+            drop(server.serve_application(listener, Nothing, Framework(), &settings, &config, &stop, Some(&pool), Some(&own)).unwrap())
+        else:
+            drop(server.serve_application_parallel(listener, Nothing, Framework(), &settings, &config, &stop, workers, Some(&pool), Some(&own)).unwrap())
+        print("pool_idle", finish(&pool)).unwrap()
+        print("own_pool_idle", finish(&own)).unwrap()
+        print("heaps", heaps_live()).unwrap()
+        print("heap_bytes", heap_bytes_used()).unwrap()

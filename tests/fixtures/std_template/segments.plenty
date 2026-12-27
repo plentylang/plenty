@@ -1,0 +1,298 @@
+# Generated templates and contexts against the segmented rendering contract:
+# the tree joins to render_html's text, and each change applied to the old tree
+# gives the new one. `joined` and `applied` are written from the JSON forms in
+# the documentation, not from the library.
+import std.json
+import std.template
+import std.test
+from std.json import Json, JsonError, Member
+from std.template import Engine, TemplateError
+from std.test import TestError
+
+@copy
+class Malformed:
+    reason: str
+
+type GenError = Malformed | JsonError | AllocError | OverflowError[i64]
+type AppError = GenError | IoError | TemplateError | TestError
+
+class Random:
+    state: u64
+
+    def below(self: &mut Random, count: i64) -> i64:
+        self.state = self.state ^ (self.state << 13)
+        self.state = self.state ^ (self.state >> 7)
+        self.state = self.state ^ (self.state << 17)
+        # Every caller passes a positive count.
+        unchecked:
+            i64((self.state >> 1) % u64(count))
+
+    def pick(self: &mut Random, choices: &list[str]) -> str:
+        choices[self.below(len(choices))]
+
+def scalar(random: &mut Random, looping: i64) -> Result[str, GenError]:
+    if looping > 0 and random.below(2) == 0:
+        return Ok(random.pick(&["x", "x", "loop.index", "loop.index0", "loop.first", "loop.last", "loop.length", "x == t"]?))
+    Ok(random.pick(&["t", "t | upper", "t | trim", "t | length", "u", "u | lower", "n", "b", "z", "f", "xs | length", "t == u", "n != 1", "not b", "b and n", "o.t", "o.n", "xs.0 == 1 or b", "'lit <&>'", "-3", "2.5", "null", "(t | lower) == 'a'"]?))
+
+def piece(random: &mut Random, output: &mut list[str], depth: i64, looping: i64, fragments: bool) -> Result[(), GenError]:
+    choice = random.below(12 if depth > 0 else 6)
+    if choice == 0:
+        output.append(random.pick(&["plain ", "<i>it</i>", "\"q\" \\ ", "line\n\ttab", "<br>", "é&amp;", "<p class=\"c\"></p>"]?))?
+    elif choice < 4:
+        output.append("{{ ")?
+        output.append(scalar(random, looping)?)?
+        output.append(" }}")?
+    elif choice == 4:
+        output.append("<b title=\"a{{ ")?
+        output.append(scalar(random, looping)?)?
+        output.append(" }}\" data-v='{{ ")?
+        output.append(scalar(random, looping)?)?
+        output.append(" }}'>")?
+        body(random, output, 0, looping, fragments)?
+        output.append("</b>")?
+    elif choice == 5:
+        if fragments:
+            output.append(random.pick(&["{% include 'part' %}", "{% include 'part' with o %}"]?))?
+    elif choice < 9:
+        output.append("{% if ")?
+        output.append(scalar(random, looping)?)?
+        output.append(" %}")?
+        body(random, output, depth - 1, looping, fragments)?
+        for _ in range(random.below(3)):
+            output.append("{% elif ")?
+            output.append(scalar(random, looping)?)?
+            output.append(" %}")?
+            body(random, output, depth - 1, looping, fragments)?
+        if random.below(2) == 0:
+            output.append("{% else %}")?
+            body(random, output, depth - 1, looping, fragments)?
+        output.append("{% endif %}")?
+    else:
+        output.append("{% for x in ")?
+        output.append(random.pick(&["xs", "ys", "o.xs"]?))?
+        output.append(" %}")?
+        body(random, output, depth - 1, looping + 1, fragments)?
+        if random.below(2) == 0:
+            output.append("{% else %}")?
+            body(random, output, depth - 1, looping, fragments)?
+        output.append("{% endfor %}")?
+    Ok(())
+
+def body(random: &mut Random, output: &mut list[str], depth: i64, looping: i64, fragments: bool) -> Result[(), GenError]:
+    for _ in range(random.below(4)):
+        piece(random, output, depth, looping, fragments)?
+    Ok(())
+
+def source(random: &mut Random, depth: i64, fragments: bool) -> Result[str, GenError]:
+    mut output: list[str] = []?
+    body(random, &mut output, depth, 0, fragments)?
+    "".join(&output)
+
+def word(random: &mut Random) -> Result[Json, GenError]:
+    Ok(Json.Text(random.pick(&["", "a", "A", "<b>&\"'", "sixteen bytes ab", "seventeen bytes a", "seventeen bytes b", "long enough to be hashed <&>", "ctl\u{1}\u{1f}\n\r\t\\", "日本語日本語"]?)))
+
+def items(random: &mut Random) -> Result[Json, GenError]:
+    mut values: list[Json] = []?
+    for _ in range(random.below(5)):
+        values.append(Json.Int(random.below(3)) if random.below(2) == 0 else word(random)?)?
+    Ok(Json.Array(values))
+
+def full_items(random: &mut Random) -> Result[Json, GenError]:
+    mut values: list[Json] = [Json.Int(random.below(3))]?
+    for _ in range(random.below(3)):
+        values.append(word(random)?)?
+    Ok(Json.Array(values))
+
+def scope(random: &mut Random, inner: bool) -> Result[Json, GenError]:
+    mut members = [
+        Member("t", word(random)?),
+        Member("u", word(random)?),
+        Member("n", Json.Int(random.below(3) - 1)),
+        Member("b", Json.Bool(random.below(2) == 0)),
+        Member("z", Json.Null),
+        Member("f", Json.Float(1.5 if random.below(2) == 0 else -0.25)),
+        Member("xs", full_items(random)?),
+        Member("ys", items(random)?),
+    ]?
+    if inner:
+        members.append(Member("o", scope(random, False)?))?
+    else:
+        members.append(Member("o", Json.Object([Member("t", word(random)?), Member("n", Json.Int(4)), Member("xs", items(random)?)]?)))?
+    Ok(Json.Object(members))
+
+def field(value: &Json, name: &strview) -> Option[&Json]:
+    match value:
+        case Json.Object(members):
+            match std.json.find(members, name):
+                case Some(member):
+                    Some(&member.value)
+                case Nothing:
+                    Nothing
+        case _:
+            Nothing
+
+def elements(value: Option[&Json]) -> Result[&list[Json], Malformed]:
+    match value.ok_or(Malformed("missing member"))?:
+        case Json.Array(found):
+            Ok(found)
+        case _:
+            return Err(Malformed("not an array"))
+
+def text_of(value: &Json) -> Result[str, Malformed]:
+    match value:
+        case Json.Text(text):
+            Ok(*text)
+        case _:
+            return Err(Malformed("not a text"))
+
+def join_row(texts: &list[Json], values: &list[Json], output: &mut list[str]) -> Result[(), GenError]:
+    if len(texts) != len(values) + 1:
+        return Err(Malformed("texts and values do not interleave"))
+    output.append(text_of(&texts[0])?)?
+    for index in range(len(values)):
+        join(&values[index], output)?
+        output.append(text_of(&texts[index + 1])?)?
+    Ok(())
+
+def join(tree: &Json, output: &mut list[str]) -> Result[(), GenError]:
+    match tree:
+        case Json.Text(text):
+            output.append(*text)?
+        case _:
+            texts = elements(field(tree, "s"))?
+            if Some(rows) = field(tree, "e"):
+                match rows:
+                    case Json.Array(found):
+                        for row in found:
+                            match row:
+                                case Json.Array(values):
+                                    join_row(texts, values, output)?
+                                case _:
+                                    return Err(Malformed("a row is not an array"))
+                    case _:
+                        return Err(Malformed("rows are not an array"))
+            else:
+                join_row(texts, elements(field(tree, "d"))?, output)?
+    Ok(())
+
+def duplicate(value: &Json) -> Result[Json, GenError]:
+    match value:
+        case Json.Text(text):
+            Ok(Json.Text(*text))
+        case Json.Array(values):
+            mut result: list[Json] = []?
+            for item in values:
+                result.append(duplicate(item)?)?
+            Ok(Json.Array(result))
+        case Json.Object(members):
+            mut result: list[Member] = []?
+            for item in members:
+                result.append(Member(item.key, duplicate(&item.value)?))?
+            Ok(Json.Object(result))
+        case _:
+            Err(Malformed("unexpected value"))
+
+def patch_values(values: &list[Json], changes: &Json) -> Result[Json, GenError]:
+    mut result: list[Json] = []?
+    mut used = 0
+    for index in range(len(values)):
+        match field(changes, &str.from(index)?):
+            case Some(change):
+                used += 1
+                result.append(applied(&values[index], change)?)?
+            case Nothing:
+                result.append(duplicate(&values[index])?)?
+    match changes:
+        case Json.Object(members):
+            if used == 0 or used != len(members):
+                return Err(Malformed("empty or unknown change"))
+        case _:
+            return Err(Malformed("a change is not an object"))
+    Ok(Json.Array(result))
+
+def applied(old: &Json, change: &Json) -> Result[Json, GenError]:
+    if Some(values) = field(change, "p"):
+        return Ok(Json.Object([Member("s", duplicate(field(old, "s").unwrap())?), Member("d", patch_values(elements(field(old, "d"))?, values)?)]?))
+    if Some(length) = field(change, "n"):
+        count = match length:
+            case Json.Int(count):
+                *count
+            case _:
+                return Err(Malformed("length is not an integer"))
+        mut rows: list[Json] = []?
+        for index, row in enumerate(elements(field(old, "e"))?):
+            if index >= count:
+                break
+            mut next = duplicate(row)?
+            if Some(changes) = field(change, "r"):
+                if Some(found) = field(changes, &str.from(index)?):
+                    next = patch_values(elements(Some(row))?, found)?
+            rows.append(next)?
+        if Some(added) = field(change, "a"):
+            for row in elements(Some(added))?:
+                rows.append(duplicate(row)?)?
+        if len(rows) != count:
+            return Err(Malformed("the new length does not match"))
+        return Ok(Json.Object([Member("s", duplicate(field(old, "s").unwrap())?), Member("e", Json.Array(rows))]?))
+    duplicate(change)
+
+def same(left: &Json, right: &Json) -> Result[bool, JsonError]:
+    bounds = std.json.limits()
+    Ok(std.json.encode(left, &bounds)? == std.json.encode(right, &bounds)?)
+
+def one_template(random: &mut Random) -> Result[(i64, i64), AppError]:
+    bounds = std.template.limits()
+    parsing = std.json.limits()
+    mut pages = std.template.engine(&bounds)?
+    pages.add("part", &source(random, 1, False)?)?
+    pages.add("base", &f"<div>{source(random, 1, True)?}{{% block main %}}base{{% endblock %}}</div>{{% block tail %}}{source(random, 1, False)?}{{% endblock %}}"?)?
+    text = source(random, 3, True)?
+    page = f"{{% extends 'base' %}}{{% block main %}}{text}{{% endblock %}}"? if random.below(2) == 0 else text
+    pages.add("page", &page)?
+    compiled = pages.compile_html("page")?
+    mut old = Json.Null
+    mut before = std.template.snapshot()?
+    mut changes = 0
+    mut quiet = 0
+    mut context = scope(random, True)?
+    for round in range(5):
+        # A repeated context must yield no change.
+        if random.below(4) != 0:
+            context = scope(random, True)?
+        expected = pages.render_html("page", &context)?
+        std.test.check(compiled.render_html(&context)? == expected, &page)?
+        (encoded, whole) = compiled.render_tree(&context)?
+        tree = std.json.parse(&encoded, &parsing)?
+        mut pieces: list[str] = []?
+        join(&tree, &mut pieces)?
+        std.test.check("".join(&pieces)? == expected, &page)?
+        (change, after) = compiled.render_change(&context, &before)?
+        match &change:
+            case Some(found):
+                next = std.json.parse(found, &parsing)?
+                old = applied(&old, &next)?
+                changes += 1
+            case Nothing:
+                std.test.check(round > 0, "the first change is the tree")?
+                quiet += 1
+        std.test.check(same(&old, &tree)?, &page)?
+        # Both snapshots describe this render, so neither sees a change.
+        (none, _) = compiled.render_change(&context, &whole)?
+        std.test.check(none.is_none(), &page)?
+        (again, _) = compiled.render_change(&context, &after)?
+        std.test.check(again.is_none() and after.len() == whole.len(), &page)?
+        before = after
+    Ok((changes, quiet))
+
+def main() -> Result[(), AppError]:
+    mut random = Random(88172645463325252u64)
+    mut changes = 0
+    mut quiet = 0
+    for _ in range(400):
+        (some, none) = one_template(&mut random)?
+        changes += some
+        quiet += none
+    std.test.check(changes > 1000 and quiet > 50, &f"{changes} changes, {quiet} unchanged"?)?
+    print("ok")?
+    Ok(())

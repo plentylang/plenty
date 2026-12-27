@@ -1,0 +1,245 @@
+# Short signed tokens with a purpose and an expiry, for page sessions and
+# socket identities. The model is Phoenix.Token (MIT). Nothing here reads a
+# clock or entropy, so every call is valid in an actor callback.
+# See book/src/design/stdlib/actor-webapp-token.md.
+import std.bytes
+import std.crypto
+import std.encoding
+import std.env
+import std.json
+from std.bytes import Bytes
+from std.crypto import CryptoError, Mac
+from std.encoding import EncodingError, Endian
+from std.fmt import Formatter, FormatError
+from std.json import Json, JsonError, JsonFault
+from std.time import Duration, Timestamp
+
+pub const max_payload: i64 = 4096
+pub const max_purpose: i64 = 255
+pub const min_secret: i64 = 32
+
+# A token is base64url of: version byte, expiry (big-endian i64 seconds),
+# payload, HMAC-SHA-256 tag. The purpose is authenticated but not carried.
+const json_size: NonNegative[i64] = max_payload
+const version: u8 = 1u8
+const prefix_size: i64 = 9
+const tag_size: i64 = 32
+# Unpadded base64url of prefix + max_payload + tag: ceil(4137 * 4 / 3).
+const max_token: i64 = 5516
+
+@copy
+pub enum TokenError:
+    # A secret below min_secret bytes.
+    InvalidSecret
+    # The environment variable with the secret is unset.
+    MissingSecret
+    # An empty purpose, or one above max_purpose bytes.
+    InvalidPurpose
+    # A payload above max_payload bytes.
+    TooLarge
+    # A time before 1970, or an expiry past the representable range.
+    InvalidTime
+    # Not a token of this version, or authentic claims that are not JSON.
+    Malformed
+    # Altered, for another purpose, or signed with another secret.
+    Invalid
+    # Claims that JSON cannot hold, such as an infinite number.
+    InvalidClaims
+    # Authentic, but its expiry has passed.
+    Expired
+    Allocation(AllocError)
+
+    # The std.report message. None repeats token contents or key material.
+    pub def format[W](self, output: &mut Formatter[W]) -> Result[(), FormatError]:
+        message = match self:
+            case TokenError.InvalidSecret:
+                "a token secret needs at least 32 bytes"
+            case TokenError.MissingSecret:
+                "the environment variable for the token secret is not set"
+            case TokenError.InvalidPurpose:
+                "a token purpose needs 1 to 255 bytes"
+            case TokenError.TooLarge:
+                "token payload is longer than 4096 bytes"
+            case TokenError.InvalidTime:
+                "token time is out of range"
+            case TokenError.Malformed:
+                "token is malformed"
+            case TokenError.Invalid:
+                "token is altered, or for another purpose or secret"
+            case TokenError.InvalidClaims:
+                "token claims cannot be encoded as JSON"
+            case TokenError.Expired:
+                "token has expired"
+            case TokenError.Allocation(_):
+                "out of memory"
+        output.text(message)
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, TokenError]:
+    result.map_error(TokenError.Allocation)
+
+# The only failures a fresh HMAC can report are allocation failures.
+def hashed[T](result: Result[T, CryptoError]) -> Result[T, TokenError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(CryptoError.Allocation(cause)):
+            Err(TokenError.Allocation(cause))
+        case Err(_):
+            Err(TokenError.Invalid)
+
+def coded[T](result: Result[T, EncodingError]) -> Result[T, TokenError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(EncodingError.Allocation(cause)):
+            Err(TokenError.Allocation(cause))
+        case Err(_):
+            Err(TokenError.Malformed)
+
+# The domain string keeps these tags apart from other uses of the secret, and
+# the length byte keeps purpose and content apart.
+def authenticate(secret: &Bytes, purpose: &strview, content: &[u8]) -> Result[Mac, TokenError]:
+    size = purpose.byte_len()
+    if size == 0 or size > max_purpose:
+        return Err(TokenError.InvalidPurpose)
+    mut mac = hashed(std.crypto.hmac(std.crypto.Algorithm.Sha256, secret))?
+    hashed(mac.update(b"std.actor.webapp.token\x00"))?
+    length = allocated([u8(size)])?
+    hashed(mac.update(&length))?
+    hashed(mac.update_text(purpose))?
+    hashed(mac.update(content))?
+    Ok(mac)
+
+def checked_secret(secret: &[u8]) -> Result[Bytes, TokenError]:
+    if len(secret) < min_secret:
+        return Err(TokenError.InvalidSecret)
+    allocated(std.bytes.from_bytes(secret))
+
+# The signing secret, and optionally the one it replaced. A value can be
+# stored in an actor node.
+@redacted
+pub class Keys:
+    _current: Bytes
+    _previous: Option[Bytes]
+
+    # Also accept tokens signed with `secret`, which replaces any earlier
+    # previous secret. New tokens always use the current one.
+    pub def accept_previous(self: &mut Keys, secret: &[u8]) -> Result[(), TokenError]:
+        self._previous = Some(checked_secret(secret)?)
+        Ok(())
+
+    # Independent keys with the same secrets, such as for another actor.
+    pub def copy(self) -> Result[Keys, AllocError]:
+        mut previous: Option[Bytes] = Nothing
+        match &self._previous:
+            case Some(secret):
+                previous = Some(secret.copy()?)
+            case Nothing:
+                pass
+        Ok(Keys(self._current.copy()?, previous))
+
+    # Signs `payload` for `purpose`. The token is accepted before
+    # now + lifetime, rounded up to a whole second. The payload is readable
+    # by whoever holds the token. The result needs no escaping in a URL,
+    # an HTML attribute or JSON.
+    pub def sign(self, purpose: &strview, payload: &[u8], now: &Timestamp, lifetime: &Duration) -> Result[str, TokenError]:
+        if len(payload) > max_payload:
+            return Err(TokenError.TooLarge)
+        if now.seconds < 0:
+            return Err(TokenError.InvalidTime)
+        until = now.checked_add(lifetime).map_error(def(error: RangeError) -> TokenError: TokenError.InvalidTime)?
+        mut expiry = until.seconds
+        if until.nanoseconds > 0u32:
+            if expiry == i64.MAX:
+                return Err(TokenError.InvalidTime)
+            # Guarded above.
+            unchecked:
+                expiry += 1
+        # At most max_payload + 41.
+        size = unchecked:
+            prefix_size + len(payload) + tag_size
+        mut token = allocated(std.bytes.with_capacity(size))?
+        allocated(token.push(version))?
+        coded(std.encoding.append_i64(&mut token, expiry, Endian.Big))?
+        allocated(token.extend(payload))?
+        tag = hashed(authenticate(&self._current, purpose, &token)?.finish())?
+        allocated(token.extend(&tag))?
+        coded(std.encoding.base64url_text(&token))
+
+    # The payload of a token signed for `purpose` and not yet expired. The
+    # tag is checked first, so Expired is reported only for authentic tokens.
+    pub def verify(self, purpose: &strview, token: &strview, now: &Timestamp) -> Result[Bytes, TokenError]:
+        if now.seconds < 0:
+            return Err(TokenError.InvalidTime)
+        # Bounds the work before anything is decoded or hashed.
+        if token.byte_len() > max_token:
+            return Err(TokenError.Malformed)
+        raw = coded(std.encoding.base64url_from_text(token))?
+        if raw.len() < prefix_size + tag_size or raw[0] != version:
+            return Err(TokenError.Malformed)
+        # At least prefix_size.
+        split = unchecked:
+            raw.len() - tag_size
+        mut authentic = hashed(authenticate(&self._current, purpose, &raw[:split])?.verify(&raw[split:]))?
+        if not authentic:
+            match &self._previous:
+                case Some(previous):
+                    authentic = hashed(authenticate(previous, purpose, &raw[:split])?.verify(&raw[split:]))?
+                case Nothing:
+                    pass
+        if not authentic:
+            return Err(TokenError.Invalid)
+        if now.seconds >= std.encoding.unpack_i64(&raw, 1, Endian.Big):
+            return Err(TokenError.Expired)
+        allocated(raw.slice(prefix_size, split))
+
+    # `sign` with claims as compact JSON, at most max_payload bytes of it.
+    pub def sign_json(self, purpose: &strview, claims: &Json, now: &Timestamp, lifetime: &Duration) -> Result[str, TokenError]:
+        match std.json.encode(claims, &claims_limits()):
+            case Ok(payload):
+                self.sign(purpose, &payload, now, lifetime)
+            case Err(error):
+                match &error.fault:
+                    case JsonFault.OutputTooLarge:
+                        Err(TokenError.TooLarge)
+                    case JsonFault.Allocation(cause):
+                        Err(TokenError.Allocation(*cause))
+                    case _:
+                        Err(TokenError.InvalidClaims)
+
+    # The claims of a token that `verify` accepts, parsed only after that. An
+    # object with a repeated key signs but is Malformed here.
+    pub def verify_json(self, purpose: &strview, token: &strview, now: &Timestamp) -> Result[Json, TokenError]:
+        payload = self.verify(purpose, token, now)?
+        match std.json.parse(&payload, &claims_limits()):
+            case Ok(claims):
+                Ok(claims)
+            case Err(error):
+                match &error.fault:
+                    case JsonFault.Allocation(cause):
+                        Err(TokenError.Allocation(*cause))
+                    case _:
+                        Err(TokenError.Malformed)
+
+def claims_limits() -> std.json.Limits:
+    mut bounds = std.json.limits()
+    bounds.max_input = json_size
+    bounds.max_output = json_size
+    bounds
+
+# Use at least 32 random bytes, kept outside the source code and shared by
+# every server that must accept the tokens.
+pub def keys(secret: &[u8]) -> Result[Keys, TokenError]:
+    Ok(Keys(checked_secret(secret)?, Nothing))
+
+# The secret from the environment variable `name`. The value's bytes are the
+# secret; they are not decoded.
+pub def keys_from_env(name: &strview) -> Result[Keys, TokenError]:
+    match std.env.get_bytes(name.as_bytes()):
+        case Ok(Some(secret)):
+            keys(&secret)
+        case Err(IoError.Data(DataError.Allocation(cause))):
+            Err(TokenError.Allocation(cause))
+        # An error is a name that no variable can have.
+        case _:
+            Err(TokenError.MissingSecret)

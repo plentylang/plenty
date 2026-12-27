@@ -109,8 +109,48 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/actor/net.plenty"),
     ),
     (
+        "std.actor.pubsub",
+        include_str!("../../stdlib/std/actor/pubsub.plenty"),
+    ),
+    (
         "std.actor.tls",
         include_str!("../../stdlib/std/actor/tls.plenty"),
+    ),
+    (
+        "std.actor.webapp",
+        include_str!("../../stdlib/std/actor/webapp.plenty"),
+    ),
+    (
+        "std.actor.webapp.live",
+        include_str!("../../stdlib/std/actor/webapp/live.plenty"),
+    ),
+    (
+        "std.actor.webapp.origin",
+        include_str!("../../stdlib/std/actor/webapp/origin.plenty"),
+    ),
+    (
+        "std.actor.webapp.page",
+        include_str!("../../stdlib/std/actor/webapp/page.plenty"),
+    ),
+    (
+        "std.actor.webapp.presence",
+        include_str!("../../stdlib/std/actor/webapp/presence.plenty"),
+    ),
+    (
+        "std.actor.webapp.reply",
+        include_str!("../../stdlib/std/actor/webapp/reply.plenty"),
+    ),
+    (
+        "std.actor.webapp.site",
+        include_str!("../../stdlib/std/actor/webapp/site.plenty"),
+    ),
+    (
+        "std.actor.webapp.session",
+        include_str!("../../stdlib/std/actor/webapp/session.plenty"),
+    ),
+    (
+        "std.actor.webapp.token",
+        include_str!("../../stdlib/std/actor/webapp/token.plenty"),
     ),
     #[cfg(test)]
     (
@@ -130,8 +170,24 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         ),
     ),
     (
+        "std.actor.webapp.assets",
+        include_str!("../../stdlib/std/actor/webapp/assets.plenty"),
+    ),
+    (
         "std.actor.blocking",
         include_str!("../../stdlib/std/actor/blocking.plentyi"),
+    ),
+    (
+        "std.actor.webapp.operator",
+        include_str!("../../stdlib/std/actor/webapp/operator.plenty"),
+    ),
+    (
+        "std.actor.webapp.stderr",
+        include_str!("../../stdlib/std/actor/webapp/stderr.plentyi"),
+    ),
+    (
+        "std.actor.webapp.wire",
+        include_str!("../../stdlib/std/actor/webapp/wire.plenty"),
     ),
     ("std.simd", include_str!("../../stdlib/std/simd.plenty")),
     (
@@ -311,6 +367,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../../stdlib/std/http/cookie.plenty"),
     ),
     (
+        "std.http.routes",
+        include_str!("../../stdlib/std/http/routes.plenty"),
+    ),
+    (
         "std.http.proxy",
         include_str!("../../stdlib/std/http/proxy.plenty"),
     ),
@@ -363,6 +423,39 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Files that `include_str` and `include_bytes` read in standard modules:
+/// the module, the path as it writes it, and the contents.
+const STANDARD_FILES: &[(&str, &str, &[u8])] = &[
+    (
+        "std.actor.webapp.assets",
+        "assets/phoenix.min.js",
+        include_bytes!("../../stdlib/std/actor/webapp/assets/phoenix.min.js"),
+    ),
+    (
+        "std.actor.webapp.assets",
+        "assets/phoenix-LICENSE.md",
+        include_bytes!("../../stdlib/std/actor/webapp/assets/phoenix-LICENSE.md"),
+    ),
+    (
+        "std.actor.webapp.assets",
+        "assets/live.js",
+        include_bytes!("../../stdlib/std/actor/webapp/assets/live.js"),
+    ),
+];
+
+/// Parts of other standard modules that need a module of their own, such as
+/// for trusted C declarations. They have no reference page, so neither the
+/// editor's catalogue nor diagnostics offer them.
+const INTERNAL_MODULES: &[&str] = &["std.actor.webapp.operator", "std.actor.webapp.stderr"];
+
+/// The names of the standard modules that programs are meant to import.
+fn public_modules() -> impl Iterator<Item = &'static str> {
+    STANDARD_MODULES
+        .iter()
+        .map(|&(name, _)| name)
+        .filter(|name| !INTERNAL_MODULES.contains(name))
+}
+
 impl ModuleSource {
     fn path(&self) -> PathBuf {
         match self {
@@ -371,6 +464,7 @@ impl ModuleSource {
                 // Engine facades and the allocator experiment use trusted C
                 // declarations. The latter keeps raw storage private to std.
                 let extension = if *name == "std.actor.blocking"
+                    || *name == "std.actor.webapp.stderr"
                     || *name == "std.experimental.alloc"
                     || *name == "std.alloc"
                     || *name == "std.bigint"
@@ -421,12 +515,11 @@ impl ModuleSource {
     }
 }
 
-/// Every standard module's name, in diagnostic order, with the unqualified
+/// Every public standard module's name, in diagnostic order, with the unqualified
 /// names the compiler provides for it beside its Plenty source.
 pub(super) fn standard_modules() -> Vec<(&'static str, Vec<&'static str>)> {
-    STANDARD_MODULES
-        .iter()
-        .map(|&(name, _)| {
+    public_modules()
+        .map(|name| {
             let provided = facility_exports(name)
                 .iter()
                 .map(|export| export.rsplit('.').next().unwrap_or(export))
@@ -1760,25 +1853,24 @@ impl Loader {
     }
 
     /// Reads the files named by `include_str` and `include_bytes` in the
-    /// module at `path`, making each constant's initializer the literal it
-    /// denotes. Each file is a program input, so the program cache notices
-    /// an edit.
-    fn embed(&mut self, path: &Path, package: usize, module: &mut Module) -> Result<()> {
+    /// module, making each constant's initializer the literal it denotes.
+    /// Each file on disk is a program input, so the program cache notices an
+    /// edit; a standard module's files are part of the compiler.
+    fn embed(&mut self, source: &ModuleSource, package: usize, module: &mut Module) -> Result<()> {
         for embed in std::mem::take(&mut module.embeds) {
-            let relative = Path::new(&embed.path);
-            if relative.is_absolute() {
-                return Err(embed.at.error(format!(
-                    "included path `{}` must be relative to the source file",
-                    embed.path
-                )));
-            }
-            let joined = path.parent().unwrap_or(Path::new("")).join(relative);
-            let file = included_file(&self.packages, package, &joined, &embed.path)
-                .map_err(|message| embed.at.error(message))?;
-            let data = std::fs::read(&file)
-                .map_err(|e| embed.at.error(format!("reading `{}`: {e}", embed.path)))?;
-            self.inputs
-                .push(inputs::File::included(&joined, package, &data));
+            let data = match source {
+                ModuleSource::File(path) => self.included(path, package, &embed)?,
+                ModuleSource::Standard(name) => STANDARD_FILES
+                    .iter()
+                    .find(|(module, path, _)| module == name && *path == embed.path)
+                    .map(|(_, _, data)| data.to_vec())
+                    .ok_or_else(|| {
+                        embed.at.error(format!(
+                            "`{}` is not embedded with the standard library",
+                            embed.path
+                        ))
+                    })?,
+            };
             let kind = if embed.text {
                 Expression::Text(String::from_utf8(data).map_err(|e| {
                     embed.at.error(format!(
@@ -1796,6 +1888,25 @@ impl Loader {
             }];
         }
         Ok(())
+    }
+
+    /// The contents of the file that `embed` names in the module at `path`.
+    fn included(&mut self, path: &Path, package: usize, embed: &Embed) -> Result<Vec<u8>> {
+        let relative = Path::new(&embed.path);
+        if relative.is_absolute() {
+            return Err(embed.at.error(format!(
+                "included path `{}` must be relative to the source file",
+                embed.path
+            )));
+        }
+        let joined = path.parent().unwrap_or(Path::new("")).join(relative);
+        let file = included_file(&self.packages, package, &joined, &embed.path)
+            .map_err(|message| embed.at.error(message))?;
+        let data = std::fs::read(&file)
+            .map_err(|e| embed.at.error(format!("reading `{}`: {e}", embed.path)))?;
+        self.inputs
+            .push(inputs::File::included(&joined, package, &data));
+        Ok(data)
     }
 
     fn file(
@@ -1878,9 +1989,7 @@ impl Loader {
                 let (module, at) = parse_source(&source, &text, name)?;
                 (module, at, input, false)
             };
-        if let ModuleSource::File(path) = &source {
-            self.embed(path, package, &mut module)?;
-        }
+        self.embed(&source, package, &mut module)?;
         if !from_prefetch {
             self.prefetch_from(&module.imports, package);
         }
@@ -1995,7 +2104,7 @@ impl Loader {
                 .iter()
                 .find(|(name, _)| *name == import.module)
             else {
-                let available: Vec<_> = STANDARD_MODULES.iter().map(|(name, _)| *name).collect();
+                let available: Vec<_> = public_modules().collect();
                 return Err(import.at.error(format!(
                     "unknown standard library module `{}`; available modules: {}",
                     import.module,

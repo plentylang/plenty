@@ -1,0 +1,433 @@
+# Phoenix channel frames, serializer version 2: JSON text frames
+# `[join_ref, ref, topic, event, payload]` and binary frames with one-byte
+# field lengths. Pure functions over bytes, for std.actor.webapp and for
+# clients. Text and binary frames share one field limit, so every accepted
+# message can be answered in either form. The format is Phoenix's (MIT); see
+# book/src/design/stdlib/actor-webapp-wire.md.
+import std.bytes
+import std.json
+import std.math
+from std.bytes import Bytes, BytesError
+from std.json import Encoder, Json, JsonError, JsonFault
+
+# The largest topic, event, ref or status, in UTF-8 bytes: a binary frame
+# holds each length in one byte.
+pub const max_field: i64 = 255
+
+pub const event_join: str = "phx_join"
+pub const event_leave: str = "phx_leave"
+pub const event_reply: str = "phx_reply"
+pub const event_error: str = "phx_error"
+pub const event_close: str = "phx_close"
+pub const event_heartbeat: str = "heartbeat"
+# The topic of heartbeats, which no channel can join.
+pub const topic_control: str = "phoenix"
+
+const kind_push: u8 = 0
+const kind_reply: u8 = 1
+const kind_broadcast: u8 = 2
+
+pub enum WireError:
+    Allocation(AllocError)
+    # A text frame that is not one JSON document within Limits.
+    Json(JsonError)
+    # A text frame that is not `[join_ref, ref, topic, event, payload]`, with
+    # string or null refs and a string topic and event.
+    Shape
+    # A binary frame that ends inside its header.
+    Truncated
+    # A binary frame of a kind this decoder does not read.
+    UnknownKind(u8)
+    # A topic, event, ref or status that is not UTF-8.
+    InvalidText
+    # A topic, event, ref or status over `max_field` bytes. `decode_text` and
+    # a JSON `reply` take any topic that fits the frame.
+    FieldTooLong
+    # A frame over Limits.max_message.
+    TooLarge
+    # A text frame with more values, or deeper nesting, than Limits allows.
+    # `without_payload` reads the rest of it.
+    TooComplex
+
+# Bounds for one frame, received or sent.
+pub class Limits:
+    # The whole frame.
+    pub max_message: NonNegative[i64]
+    # Nesting inside the payload; at most 1023.
+    pub max_depth: NonNegative[i64]
+    # JSON values in a received payload, counting lists, objects and what they
+    # hold. Each can take hundreds of bytes once parsed, and two in the frame.
+    pub max_values: Positive[i64]
+
+pub enum Payload:
+    Json(Json)
+    Binary(Bytes)
+
+# One client message. A client sends an absent ref as null in text and as an
+# empty field in binary.
+pub class Message:
+    pub join_ref: Option[str]
+    pub ref: Option[str]
+    pub topic: str
+    pub event: str
+    pub payload: Payload
+
+# An encoded message and whether to send it as a binary or a text frame.
+pub class Frame:
+    pub binary: bool
+    pub data: Bytes
+
+# 64 KiB frames, 32 levels of nesting, 1024 values.
+pub def limits() -> Limits:
+    Limits(65536, 32, 1024)
+
+def json_limits(bounds: &Limits) -> std.json.Limits:
+    mut result = std.json.limits()
+    result.max_input = bounds.max_message
+    result.max_output = bounds.max_message
+    # One level more for the frame's own array.
+    result.max_depth = NonNegative.try_from(std.math.min(bounds.max_depth.get(), 1023) + 1).unwrap()
+    result
+
+def json_error(cause: JsonError) -> WireError:
+    match cause.fault:
+        case JsonFault.Allocation(error):
+            WireError.Allocation(error)
+        case JsonFault.InputTooLarge | JsonFault.OutputTooLarge:
+            WireError.TooLarge
+        case _:
+            WireError.Json(cause)
+
+def text_error(cause: BytesError) -> WireError:
+    match cause:
+        case BytesError.Allocation(error):
+            WireError.Allocation(error)
+        case _:
+            WireError.InvalidText
+
+def checked_field(value: &strview) -> Result[(), WireError]:
+    if value.byte_len() > max_field:
+        return Err(WireError.FieldTooLong)
+    Ok(())
+
+def text_field(value: Option[Json]) -> Result[str, WireError]:
+    match value:
+        case Some(Json.Text(text)):
+            checked_field(&text)?
+            Ok(text)
+        case _:
+            Err(WireError.Shape)
+
+def any_text(value: Option[Json]) -> Result[str, WireError]:
+    match value:
+        case Some(Json.Text(text)):
+            Ok(text)
+        case _:
+            Err(WireError.Shape)
+
+def ref_field(value: Option[Json]) -> Result[Option[str], WireError]:
+    match value:
+        case Some(Json.Null):
+            Ok(Nothing)
+        case _ as found:
+            Ok(Some(text_field(found)?))
+
+# Where a text frame first has more values or nesting than its limits allow.
+enum Excess:
+    Absent
+    # In the payload, which starts at this byte.
+    Payload(i64)
+    Elsewhere
+
+# Counts values without parsing, and so without allocating. The parser judges
+# whether the frame is JSON at all.
+def excess(source: &[u8], bounds: &Limits) -> Excess:
+    # The frame's own array, and its four other fields.
+    # The caps only keep the sums in range: no frame needs more.
+    most = unchecked:
+        std.math.min(bounds.max_values.get(), 1073741824) + 5
+    deepest = unchecked:
+        std.math.min(bounds.max_depth.get(), 1023) + 1
+    mut values = 0
+    mut depth = 0
+    # Commas between the frame's own fields.
+    mut fields = 0
+    mut payload = 0
+    mut quoted = False
+    mut escaped = False
+    # Inside a number or a literal.
+    mut bare = False
+    # Each count is at most the frame's length.
+    unchecked:
+        for at in range(len(source)):
+            byte = source[at]
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif byte == b"\\"[0]:
+                    escaped = True
+                elif byte == b"\""[0]:
+                    quoted = False
+                continue
+            mut plain = False
+            if byte == b"\""[0]:
+                quoted = True
+                values += 1
+            elif byte == b"["[0] or byte == b"{"[0]:
+                values += 1
+                depth += 1
+            elif byte == b"]"[0] or byte == b"}"[0]:
+                depth -= 1
+            elif byte == b":"[0]:
+                # The string before it was a key.
+                values -= 1
+            elif byte == b","[0]:
+                if depth == 1:
+                    fields += 1
+                    if fields == 4:
+                        payload = at + 1
+            elif byte > b" "[0]:
+                plain = True
+                if not bare:
+                    values += 1
+            bare = plain
+            if values > most or depth > deepest:
+                return Excess.Payload(payload) if fields == 4 else Excess.Elsewhere
+    Excess.Absent
+
+# The message of a frame that `decode_text` found TooComplex, with null for its
+# payload, so that a server can refuse it by its topic and ref. Fails with
+# TooComplex when the excess is not in the payload.
+pub def without_payload(source: &[u8], bounds: &Limits) -> Result[Message, WireError]:
+    if len(source) > bounds.max_message.get():
+        return Err(WireError.TooLarge)
+    match excess(source, bounds):
+        case Excess.Payload(start):
+            mut rest = std.bytes.from_bytes(&source[:start]).map_error(WireError.Allocation)?
+            rest.extend(b"null]").map_error(WireError.Allocation)?
+            message(&rest, bounds)
+        case Excess.Elsewhere:
+            Err(WireError.TooComplex)
+        case Excess.Absent:
+            message(source, bounds)
+
+# Decodes a text frame.
+pub def decode_text(source: &[u8], bounds: &Limits) -> Result[Message, WireError]:
+    if len(source) > bounds.max_message.get():
+        return Err(WireError.TooLarge)
+    match excess(source, bounds):
+        case Excess.Absent:
+            message(source, bounds)
+        case _:
+            Err(WireError.TooComplex)
+
+def message(source: &[u8], bounds: &Limits) -> Result[Message, WireError]:
+    match std.json.parse(source, &json_limits(bounds)).map_error(json_error)?:
+        case Json.Array(parsed):
+            mut items = parsed
+            if len(items) != 5:
+                return Err(WireError.Shape)
+            payload = items.pop().ok_or(WireError.Shape)?
+            event = text_field(items.pop())?
+            # A longer one is legal here, and `reply` can refuse it by name.
+            topic = any_text(items.pop())?
+            ref = ref_field(items.pop())?
+            join_ref = ref_field(items.pop())?
+            Ok(Message(join_ref, ref, topic, event, Payload.Json(payload)))
+        case _:
+            Err(WireError.Shape)
+
+# Decodes a client's binary push: kind 0, then the byte lengths of join_ref,
+# ref, topic and event, the four fields, and the payload.
+pub def decode_binary(source: &[u8], bounds: &Limits) -> Result[Message, WireError]:
+    if len(source) > bounds.max_message.get():
+        return Err(WireError.TooLarge)
+    if len(source) == 0:
+        return Err(WireError.Truncated)
+    if source[0] != kind_push:
+        return Err(WireError.UnknownKind(source[0]))
+    if len(source) < 5:
+        return Err(WireError.Truncated)
+    ref_at = 5 + i64(source[1])
+    topic_at = ref_at + i64(source[2])
+    event_at = topic_at + i64(source[3])
+    payload_at = event_at + i64(source[4])
+    if len(source) < payload_at:
+        return Err(WireError.Truncated)
+    join_ref = binary_ref(&source[5:ref_at])?
+    ref = binary_ref(&source[ref_at:topic_at])?
+    topic = std.bytes.to_text(&source[topic_at:event_at]).map_error(text_error)?
+    event = std.bytes.to_text(&source[event_at:payload_at]).map_error(text_error)?
+    payload = std.bytes.from_bytes(&source[payload_at:]).map_error(WireError.Allocation)?
+    Ok(Message(join_ref, ref, topic, event, Payload.Binary(payload)))
+
+def binary_ref(source: &[u8]) -> Result[Option[str], WireError]:
+    if len(source) == 0:
+        return Ok(Nothing)
+    Ok(Some(std.bytes.to_text(source).map_error(text_error)?))
+
+def checked_ref(value: Option[str]) -> Result[(), WireError]:
+    match value:
+        case Some(text):
+            checked_field(&text)
+        case Nothing:
+            Ok(())
+
+# A message to one client. `join_ref` names the join it belongs to; phoenix.js
+# drops a message from a join it has replaced.
+pub def push(join_ref: &str, topic: &str, event: &str, payload: &Payload, bounds: &Limits) -> Result[Frame, WireError]:
+    match payload:
+        case Payload.Json(value):
+            checked_field(topic)?
+            mut output = text_head(Some(*join_ref), Nothing, topic, event, bounds)?
+            output.value(value).map_error(json_error)?
+            text_frame(output)
+        case Payload.Binary(data):
+            mut output = binary_head(kind_push, 4, data, bounds)?
+            put_size(&mut output, join_ref)?
+            put_size(&mut output, topic)?
+            put_size(&mut output, event)?
+            put(&mut output, join_ref.as_bytes())?
+            put(&mut output, topic.as_bytes())?
+            put(&mut output, event.as_bytes())?
+            binary_frame(output, data, bounds)
+
+# The answer to the message `ref`. phoenix.js runs the callbacks registered
+# with `receive(status, callback)`; "ok" and "error" are the usual statuses.
+# A binary reply sends an absent ref as an empty field.
+pub def reply(join_ref: Option[str], ref: Option[str], topic: &str, status: &str, response: &Payload, bounds: &Limits) -> Result[Frame, WireError]:
+    checked_field(status)?
+    match response:
+        case Payload.Json(value):
+            mut output = text_head(join_ref, ref, topic, &event_reply, bounds)?
+            output.start_object().map_error(json_error)?
+            output.field("status").map_error(json_error)?
+            output.text(status).map_error(json_error)?
+            output.field("response").map_error(json_error)?
+            output.value(value).map_error(json_error)?
+            output.end_object().map_error(json_error)?
+            text_frame(output)
+        case Payload.Binary(data):
+            joined = join_ref.unwrap_or("")
+            asked = ref.unwrap_or("")
+            mut output = binary_head(kind_reply, 5, data, bounds)?
+            put_size(&mut output, &joined)?
+            put_size(&mut output, &asked)?
+            put_size(&mut output, topic)?
+            put_size(&mut output, status)?
+            put(&mut output, joined.as_bytes())?
+            put(&mut output, asked.as_bytes())?
+            put(&mut output, topic.as_bytes())?
+            put(&mut output, status.as_bytes())?
+            binary_frame(output, data, bounds)
+
+# A message to every client on `topic`, whichever join it made, so one frame
+# serves them all.
+pub def broadcast(topic: &str, event: &str, payload: &Payload, bounds: &Limits) -> Result[Frame, WireError]:
+    match payload:
+        case Payload.Json(value):
+            checked_field(topic)?
+            mut output = text_head(Nothing, Nothing, topic, event, bounds)?
+            output.value(value).map_error(json_error)?
+            text_frame(output)
+        case Payload.Binary(data):
+            mut output = binary_head(kind_broadcast, 3, data, bounds)?
+            put_size(&mut output, topic)?
+            put_size(&mut output, event)?
+            put(&mut output, topic.as_bytes())?
+            put(&mut output, event.as_bytes())?
+            binary_frame(output, data, bounds)
+
+# `push` for a payload that is already JSON. The caller guarantees that
+# `payload` is one valid JSON value: it is copied into the frame unread.
+pub def push_encoded(join_ref: &str, topic: &str, event: &str, payload: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    checked_field(topic)?
+    mut output = text_head(Some(*join_ref), Nothing, topic, event, bounds)?
+    encoded_frame(&mut output, b",", payload, b"]", bounds)
+
+# `reply` for a response that is already JSON, as for `push_encoded`.
+pub def reply_encoded(join_ref: Option[str], ref: Option[str], topic: &str, status: &str, response: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    checked_field(status)?
+    mut output = text_head(join_ref, ref, topic, &event_reply, bounds)?
+    output.start_object().map_error(json_error)?
+    output.field("status").map_error(json_error)?
+    output.text(status).map_error(json_error)?
+    encoded_frame(&mut output, b",\"response\":", response, b"}]", bounds)
+
+# `broadcast` for a payload that is already JSON, as for `push_encoded`.
+pub def broadcast_encoded(topic: &str, event: &str, payload: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    checked_field(topic)?
+    mut output = text_head(Nothing, Nothing, topic, event, bounds)?
+    encoded_frame(&mut output, b",", payload, b"]", bounds)
+
+# The open document in `output`, then the given bytes, which close it.
+def encoded_frame(output: &mut Encoder, before: &[u8], payload: &[u8], after: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    mut data = output.take().map_error(json_error)?
+    # Lengths are nonnegative; the fixed parts are far below i64.MAX.
+    unchecked:
+        fixed = data.len() + len(before) + len(after)
+        if len(payload) > bounds.max_message.get() - fixed:
+            return Err(WireError.TooLarge)
+        data.reserve(len(before) + len(payload) + len(after)).map_error(WireError.Allocation)?
+    put(&mut data, before)?
+    put(&mut data, payload)?
+    put(&mut data, after)?
+    Ok(Frame(False, data))
+
+# `[join_ref,ref,topic,event`, ready for the payload.
+def text_head(join_ref: Option[str], ref: Option[str], topic: &str, event: &str, bounds: &Limits) -> Result[Encoder, WireError]:
+    checked_ref(join_ref)?
+    checked_ref(ref)?
+    checked_field(event)?
+    mut output = std.json.encoder(&json_limits(bounds)).map_error(json_error)?
+    output.start_array().map_error(json_error)?
+    text_ref(&mut output, join_ref)?
+    text_ref(&mut output, ref)?
+    output.text(topic).map_error(json_error)?
+    output.text(event).map_error(json_error)?
+    Ok(output)
+
+def text_ref(output: &mut Encoder, ref: Option[str]) -> Result[(), WireError]:
+    match ref:
+        case Some(text):
+            output.text(&text).map_error(json_error)
+        case Nothing:
+            output.null().map_error(json_error)
+
+def text_frame(output: Encoder) -> Result[Frame, WireError]:
+    mut done = output
+    done.end_array().map_error(json_error)?
+    Ok(Frame(False, done.take().map_error(json_error)?))
+
+# The kind byte, with room for a header prefix of `sizes` bytes.
+def binary_head(kind: u8, sizes: i64, data: &Bytes, bounds: &Limits) -> Result[Bytes, WireError]:
+    if data.len() > bounds.max_message.get():
+        return Err(WireError.TooLarge)
+    mut output = std.bytes.with_capacity(sizes).map_error(WireError.Allocation)?
+    output.push(kind).map_error(WireError.Allocation)?
+    Ok(output)
+
+def put_size(output: &mut Bytes, field: &strview) -> Result[(), WireError]:
+    size = field.byte_len()
+    if size > max_field:
+        return Err(WireError.FieldTooLong)
+    output.push(u8(size)).map_error(WireError.Allocation)
+
+def put(output: &mut Bytes, source: &[u8]) -> Result[(), WireError]:
+    output.extend(source).map_error(WireError.Allocation)
+
+def binary_frame(output: Bytes, data: &Bytes, bounds: &Limits) -> Result[Frame, WireError]:
+    mut done = output
+    # Both operands are nonnegative.
+    unchecked:
+        if data.len() > bounds.max_message.get() - done.len():
+            return Err(WireError.TooLarge)
+    put(&mut done, data)?
+    Ok(Frame(True, done))
+
+# phx_close or phx_error for one join, whose ref Phoenix repeats as the
+# message's own.
+pub def ending(join_ref: &str, topic: &str, event: &str, payload: &[u8], bounds: &Limits) -> Result[Frame, WireError]:
+    checked_field(topic)?
+    mut output = text_head(Some(*join_ref), Some(*join_ref), topic, event, bounds)?
+    encoded_frame(&mut output, b",", payload, b"]", bounds)

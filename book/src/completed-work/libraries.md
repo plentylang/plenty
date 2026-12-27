@@ -871,6 +871,33 @@ over TCP and TLS, on one or several workers, and beside a blocking pool
 feed one wire corpus at every split point; server tests check bytes over real
 sockets. The actor client and measured load evidence stay in B94.
 
+### Live web applications
+
+A framework modelled on Phoenix (issue #1119;
+[design](../proposals/actor-webapp.md)). The published `phoenix.js` 1.8.19 is
+its channel client.
+
+- **Services and topics:** the actor HTTP server runs supervised
+  [services](../design/stdlib/actor-http-services.md) beside its connections,
+  and [`std.actor.pubsub`](../design/stdlib/actor-pubsub.md) shards topics over
+  them with bounded fan-out and reported losses.
+- **Channels:** [`std.actor.webapp`](../design/stdlib/actor-webapp.md) serves
+  Phoenix channels, [presence](../design/stdlib/actor-webapp-presence.md) and
+  ordinary pages over TCP and TLS, on one or several workers, with blocking
+  work for services.
+- **Live pages:** [`std.actor.webapp.live`](../design/stdlib/actor-webapp-live.md)
+  renders first in HTML and then sends differences, made by
+  [segmented templates](../design/stdlib/template-segments.md), to a small
+  bundled client.
+- **Security:** signed expiring tokens and session cookies, origin checks,
+  joins refused without an identity by default, bounded queues and rates, and a
+  [logout](../design/stdlib/actor-webapp-logout.md) that reports success only
+  when every open socket of the identity has its disconnect.
+- **Tests:** byte-level server tests, fault and overload tests, and the real
+  `phoenix.js` and live client in Node.js and a headless browser. Lessons:
+  [chat with channels](../tutorial/11-concurrency/chat-channels.md) and
+  [a live page](../tutorial/11-concurrency/live-pages.md).
+
 ### Budget checkpoints, socket waits and blocking offload
 
 - **Budget checkpoints:** ordinary handlers yield inside nested calls and loops

@@ -116,6 +116,14 @@ Returning `OutputFull` from the handler ends the connection. For a slow
 client, handle the error: keep the message and send it on `Writable`, drop it
 or close. Bound anything you keep.
 
+Call `request_writable()` when the handler has more to send but nothing was
+refused, for example to send a long list in parts. One `Event.Writable` follows
+in a later turn, once at most half of `pending_output` is unsent. That holds
+also when nothing is unsent. Several calls before the event count as one, and
+outside an open WebSocket or event stream the call does nothing. A handler that
+asks again on every `Writable` runs without pause while the client keeps up;
+to wait for something else, use a timer.
+
 While more than half of `pending_output` is unsent, the server stops
 delivering received messages. A client that sends without reading therefore
 fills its own socket buffers instead of the handler's queue.

@@ -1,0 +1,104 @@
+# Reads requests from standard input, one a line, and prints what
+# std.actor.webapp.presence sends, then a line `.` for each request. Fields
+# are separated by tabs.
+import std.actor.webapp.presence
+import std.bytes
+import std.time
+from std.actor import Address, Context, Mail, StageError, stage
+from std.actor.webapp.presence import Limits, Output, Presence, PresenceError, Refusal, Request
+
+type Fault = AllocError | IoError | StageError | ParseError | PresenceError
+
+# As a service keeps it.
+pub class Service:
+    pub presence: Presence
+
+    pub def started(self: &mut Service, context: &mut Context[Request, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def receive(self: &mut Service, mail: Mail[Request, AllocError], context: &mut Context[Request, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(request):
+                self.presence.receive(request)?
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[Request, AllocError]) -> Result[Option[Service], AllocError]:
+        Ok(Nothing)
+
+def owner_of(owner: Address, owners: &list[Address]) -> i64:
+    for index in range(len(owners)):
+        if owners[index].key() == owner.key():
+            return index
+    -1
+
+def text(value: &[u8]) -> Result[str, AllocError]:
+    Ok(std.bytes.to_text(value).unwrap())
+
+def show(output: Option[Output], owners: &list[Address]) -> Result[Option[list[u8]], Fault]:
+    match output:
+        case Some(Output.Push(owner, channel, event, json)):
+            print(f"push\t{owner_of(owner, owners)}\t{channel}\t{event}\t{text(&json)?}")?
+        case Some(Output.Broadcast(topic, event, json)):
+            print(f"broadcast\t{text(&topic)?}\t{event}\t{text(&json)?}")?
+            return Ok(Some(topic))
+        case Some(Output.Refused(owner, channel, topic, key, why)):
+            reason = "topic" if why == Refusal.TopicFull else "service"
+            print(f"refused\t{owner_of(owner, owners)}\t{channel}\t{text(&topic)?}\t{text(&key)?}\t{reason}")?
+        case Nothing:
+            pass
+    Ok(Nothing)
+
+def main() -> Result[(), Fault]:
+    mut actors = stage[Service, Request, AllocError](16, 4, 4)?
+    mut owners: list[Address] = []?
+    for _ in range(16):
+        node = Service(std.actor.webapp.presence.presence(std.actor.webapp.presence.limits())?)
+        owners.append(actors.start(node, 65536).unwrap())?
+    mut limits = std.actor.webapp.presence.limits()
+    mut presence = std.actor.webapp.presence.presence(std.actor.webapp.presence.limits())?
+    mut most = 1024
+    while Some(line) = input()?:
+        part = line.split("\t")?
+        name = part[0]
+        if name == "limits":
+            most = i64.parse(part[5])?
+            limits = Limits(i64.parse(part[1])?, i64.parse(part[2])?, i64.parse(part[3])?, i64.parse(part[4])?, std.time.seconds(30u32))
+        if name == "limits" or name == "restart":
+            presence = std.actor.webapp.presence.presence(Limits(limits.topics, limits.entries, limits.topic_bytes, limits.total_bytes, std.time.seconds(30u32)))?
+        elif name == "track" or name == "renew":
+            match std.actor.webapp.presence.track(owners[i64.parse(part[1])?], i64.parse(part[2])?, part[3].as_bytes(), part[4], part[5].as_bytes(), max_meta=NonNegative.try_from(most).unwrap()):
+                case Ok(item):
+                    sent = item.renewal()? if name == "renew" else item
+                    show(presence.receive(Request.Track(sent))?, &owners)?
+                case Err(error):
+                    print(f"error\t{error}")?
+        elif name == "untrack":
+            show(presence.receive(Request.Untrack(owners[i64.parse(part[1])?], i64.parse(part[2])?, list(part[3].as_bytes())?, list(part[4].as_bytes())?))?, &owners)?
+        elif name == "watch":
+            show(presence.receive(Request.Watch(owners[i64.parse(part[1])?], i64.parse(part[2])?, list(part[3].as_bytes())?))?, &owners)?
+        elif name == "leave":
+            show(presence.receive(Request.Leave(owners[i64.parse(part[1])?], i64.parse(part[2])?, list(part[3].as_bytes())?))?, &owners)?
+        elif name == "keep":
+            show(presence.receive(Request.Keep(owners[i64.parse(part[1])?], i64.parse(part[2])?, list(part[3].as_bytes())?))?, &owners)?
+        elif name == "gone":
+            show(presence.receive(Request.Gone(owners[i64.parse(part[1])?]))?, &owners)?
+        elif name == "count":
+            print(f"count\t{presence.topics()}\t{presence.entries()}")?
+        elif name == "tick" or name == "lossy":
+            presence.tick(&std.time.milliseconds(u32(i64.parse(part[1])?)))
+            while Some(output) = presence.next()?:
+                if name == "lossy":
+                    match output:
+                        case Output.Broadcast(topic, _, _):
+                            print(f"lost\t{text(&topic)?}")?
+                            presence.resync(&topic)?
+                        case _:
+                            pass
+                else:
+                    show(Some(output), &owners)?
+        else:
+            print("unknown", line)?
+        print(".")?
+    Ok(())

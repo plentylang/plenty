@@ -39,6 +39,28 @@ pub(super) fn from_slice(source: &[u8]) -> Result<u128, AllocError> {
     Ok(owner as u128)
 }
 
+/// `__bytes_to_static`: a copy in the layout of a `bytes` literal, which no
+/// owner releases. Values that outlive every actor cannot sit in an actor's
+/// heap, so the block comes from the system even when a handler is running.
+///
+/// It is never freed: a `bytes` value copies as an address and keeps no count,
+/// so nothing can tell when the last one has gone.
+fn to_static(source: &[u8]) -> Result<u128, AllocError> {
+    let layout = memory::object_layout::<strings::Text, u8>(source.len())?;
+    // SAFETY: the header gives the layout a nonzero size.
+    let allocate = || unsafe { std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout) };
+    #[cfg(feature = "allocation-checks")]
+    let block = crate::accounting::process_alloc(allocate);
+    #[cfg(not(feature = "allocation-checks"))]
+    let block = allocate();
+    if block.is_null() {
+        return Err(AllocError::OutOfMemory);
+    }
+    // SAFETY: a fresh block of the header followed by `source.len()` bytes.
+    unsafe { strings::write_literal(block.cast(), source) };
+    Ok(block as u128)
+}
+
 /// Content equality, so `==` on a `Bytes` never compares owner addresses.
 pub(super) unsafe fn equal(a: u128, b: u128) -> bool {
     // SAFETY: both operands are live storage owners.
@@ -271,6 +293,7 @@ pub(super) unsafe fn call(
                     .empty_like()
                     .map(|owner| owner as u128),
             ),
+            crate::collection_opcodes::BYTES_TO_STATIC => result(to_static(view_bytes(a))),
             170 => result(create(size(a)).map(|owner| owner as u128)),
             280 => crate::formatting::write_float(target(a), f64::from_bits(b as u64)) as u128,
             281 => crate::formatting::write_float_spec(
@@ -741,6 +764,24 @@ mod tests {
             assert_eq!(run(171, [owner.0, 0, 0, 0, 0]), 0);
             assert_eq!(run(172, [owner.0, 0, 0, 0, 0]), 64);
             assert_eq!(size_of::<Storage>(), size_of::<Header>() + 24);
+        }
+    }
+
+    #[test]
+    fn a_static_copy_is_a_literal_that_releases_never_touch() {
+        for length in [0usize, 1, 7, 8, 300] {
+            let source: Vec<u8> = (0..length).map(|index| index as u8).collect();
+            let text = to_static(&source).unwrap() as *mut strings::Text;
+            drop(source);
+            // SAFETY: the copy is never freed, so it outlives its source.
+            unsafe {
+                memory::plenty_retain(text.cast());
+                memory::plenty_release(text.cast());
+                memory::plenty_release(text.cast());
+                assert_eq!(strings::byte_len(text), length as u64);
+                let expected: Vec<u8> = (0..length).map(|index| index as u8).collect();
+                assert_eq!(strings::heap_bytes(text), expected);
+            }
         }
     }
 

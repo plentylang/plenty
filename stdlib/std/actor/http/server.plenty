@@ -48,6 +48,8 @@ pub enum ServerError:
     Unsupported
     WebSocket(SessionError)
     Sse(SseError)
+    # An application service exceeded its restart limit.
+    ServiceStopped
 
 pub type Message = std.http.websocket.session.Message
 
@@ -59,7 +61,7 @@ pub enum Notice[M]:
     Message(M)
     Drain
     Resume
-    # Reserved for source compatibility with completion-credit messages.
+    # To a server with services: the connections' time to finish is over.
     Completed
     CompletedBy(Address)
     Rejected
@@ -128,6 +130,9 @@ pub class ParallelReport:
     pub requests: u64
     pub rejected: u64
     pub protocol_errors: u64
+    # Connections that ended with an error or a trap, also when the factory
+    # could not make their handler. `Report` has these in `actors`.
+    pub failed: u64
     pub drained: bool
 
 pub protocol Handler[M, E]:
@@ -181,14 +186,36 @@ pub class Response:
     _socket: Option[Box[Socket]]
     # Output was refused, so the handler waits for Writable.
     _refused: bool
+    # The handler asked for Writable: 1 in this turn, 2 in an earlier one.
+    _requested: i64
     # The handler has received its last event, or failed on a WebSocket.
     _ended: bool
+    # The handler has work that must outlast its client.
+    _held: bool
 
     pub def is_stopping(self) -> bool:
         self._stopping
 
     pub def close_after(self: &mut Response) -> ():
         self._keep = False
+
+    # While `held`, losing the client does not end the handler of a request
+    # that has been received whole and has no response yet: messages and timers
+    # still arrive, so work that the response reports can finish. The handler
+    # is not told of the loss. Its connection ends once it starts the response
+    # or lets go, and at the latest after response_timeout, unless that is
+    # zero, or drain_timeout. A new request starts without a hold.
+    pub def hold(self: &mut Response, held: bool) -> ():
+        self._held = held
+
+    # Asks for one Event.Writable on an open WebSocket or event stream, for
+    # work that waits for something other than this connection's queue. It
+    # arrives in a later turn, once at most half the queue is unsent. Asking
+    # again from Writable runs the handler again at once: wait on a timer to
+    # retry something that needs time. Does nothing on any other connection.
+    pub def request_writable(self: &mut Response) -> ():
+        if self._requested == 0 and self.is_open():
+            self._requested = 1
 
     # Request server shutdown after this response, without a shared token in
     # the connection heap. Admission receives an ordinary copied message.
@@ -737,7 +764,7 @@ def lingering_after(current: i64, count: i64) -> i64:
         current + (count if count < remaining else remaining)
 
 def response(limit: i64) -> Result[Response, BytesError]:
-    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing, False, False, Nothing, False, False))
+    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing, False, False, Nothing, False, 0, False, False))
 
 # The same driver uses TCP or TLS. Both transports advance only on available
 # bytes and return back-pressure rather than waiting.
@@ -843,6 +870,19 @@ enum Wire:
             case Wire.Secure(connection):
                 network(connection.close(context))
 
+    # Takes in what the socket has received but the stage not yet reported.
+    # Only for a wire that is reading and has nothing pending: that is
+    # already watched for reading alone, so watching it again changes nothing.
+    pub def receive_now[M](self: &mut Wire, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        watch = match self:
+            case Wire.Plain(connection):
+                network(context.watch(connection.stream(), Interest.Read))?
+            case Wire.Secure(connection):
+                net = connection.connection()
+                network(context.watch(net.stream(), Interest.Read))?
+        drop(self.handle(&Mail[Notice[M], ServerError].Ready(watch, Readiness(True, False, False, False)), context)?)
+        Ok(())
+
     pub def read_within[M](self: &mut Wire, span: &Duration, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match self:
             case Wire.Plain(connection):
@@ -871,6 +911,7 @@ class AdmissionCounters:
     requests: StageCounter
     rejected: StageCounter
     protocol_errors: StageCounter
+    failed: StageCounter
     draining: StageCounter
     drained: StageCounter
 
@@ -878,7 +919,7 @@ class AdmissionCounters:
         return Report(actors.stats(), actors.counter_value(self.requests).unwrap(), actors.counter_value(self.rejected).unwrap(), actors.counter_value(self.protocol_errors).unwrap())
 
 def admission_counters[S](actors: &mut S) -> Result[AdmissionCounters, AllocError]:
-    Ok(AdmissionCounters(actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?))
+    Ok(AdmissionCounters(actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?))
 
 # A normal continuation respects mailbox order. When reservations fill its
 # ring a parallel home needs an independent wake if all those copies abort.
@@ -891,6 +932,8 @@ def schedule_resume[M](context: &mut Context[Notice[M], ServerError]) -> bool:
         case Err(std.actor.Undelivered.Gone(_)):
             False
 
+const connection_mail: i64 = 16
+
 class Acceptor[F]:
     socket: TcpListener
     factory: F
@@ -901,6 +944,36 @@ class Acceptor[F]:
     address: Option[Address]
     draining: bool
     counters: AdmissionCounters
+    # Services outlive the connections, so their supervisor publishes the
+    # end of the drain.
+    supervised: bool
+    mailbox: i64
+
+    def prepare[M](self: &mut Acceptor[F], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        self.address = Some(context.address())
+        self.children = Some(storage(list[Address].with_capacity(self.config.capacity))?)
+        Ok(())
+
+    def open[M](self: &mut Acceptor[F], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        self.watch = Some(network(context.watch(&self.socket, Interest.Read))?)
+        Ok(())
+
+    # The state of a new connection. TLS configs cannot be copied. The
+    # session is constructed in the child heap under isolated admission; any
+    # failure retires this child. User factory and socket buffers run in
+    # started.
+    def connection[H](self) -> Result[Client[F, H], ServerError]:
+        stream: Option[TcpStream] = match self.socket.accept_now():
+            case Ok(socket):
+                Some(socket)
+            case Err(_):
+                Nothing
+        session: Option[Session] = match &self.tls:
+            case Some(tls):
+                Some(network(server_session(tls))?)
+            case Nothing:
+                Nothing
+        Ok(Client[F, H](stream, storage(self.factory.duplicate())?, storage(copy(&self.config))?, session, self.address.unwrap(), self.counters.requests, Nothing, 0, 1, Nothing, 0u64, 0u64, False, 0, False, False, False, Nothing, Nothing, False))
 
     def receive[M](self: &mut Acceptor[F], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match mail:
@@ -912,6 +985,10 @@ class Acceptor[F]:
                                 match context.spawn_isolated(0, configured(self.config.heap_limit)?):
                                     case Ok(child):
                                         storage(children.append(child))?
+                                        if self.mailbox != connection_mail:
+                                            # Without memory for a larger one,
+                                            # the connection keeps the usual.
+                                            drop(context.resize_mailbox(child, configured(self.mailbox)?))
                                         return Ok(())
                                     case Err(_):
                                         pass
@@ -920,7 +997,12 @@ class Acceptor[F]:
                     # Refusing never blocks or constructs TLS state.
                     drop(self.socket.accept_now())
                     context.increment(self.counters.rejected)
-            case Mail.Down(child, _, _):
+            case Mail.Down(child, _, exit):
+                match exit:
+                    case std.actor.Exit.Stopped:
+                        pass
+                    case _:
+                        context.increment(self.counters.failed)
                 match &mut self.children:
                     case Some(children):
                         for index in range(len(children)):
@@ -956,7 +1038,8 @@ class Acceptor[F]:
                         # Releasing the empty admission list makes this a
                         # one-time publication, even on repeated drain mail.
                         self.children = Nothing
-                        context.increment(self.counters.drained)
+                        if not self.supervised:
+                            context.increment(self.counters.drained)
                 case Nothing:
                     pass
         Ok(())
@@ -993,6 +1076,31 @@ class Client[F, H]:
     # A WebSocket or event stream whose transport failed. Input that already
     # arrived is delivered before the handler hears of the loss.
     severed: bool
+
+    def begin[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        mut socket = match replace(self.socket, Nothing):
+            case Some(stream):
+                stream
+            case Nothing:
+                context.stop()
+                return Ok(())
+        drop(socket.set_no_delay(True))
+        limits = std.actor.net.Limits(configured(self.config.input_buffer)?, configured(self.config.output_buffer)?, seconds(0u32), nanoseconds(self.config.write_timeout.as_nanoseconds()))
+        net = network(std.actor.net.connection_with_initial_output(socket, &limits, 4096))?
+        mut wire = match replace(self.session, Nothing):
+            case Some(session):
+                Wire.Secure(network(std.actor.tls.over(net, session, configured(self.config.input_buffer)?))?)
+            case Nothing:
+                Wire.Plain(net)
+        wire.start(context)?
+        self.phase = 0 if not wire.established() else 1
+        handler = application(self.factory.create())?
+        decoder = storage(std.http.decoder.decoder(&self.config.limits))?
+        mut reply = storage(response(self.config.pending_output))?
+        reply._events = not self.factory.whole_request() and not self.factory.is_scoped()
+        self.active = Some(storage(Box(ActiveConnection[H](handler, wire, decoder, reply)))?)
+        self.set_deadline(context)?
+        Ok(())
 
     def set_deadline[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         span = match self.phase:
@@ -1112,7 +1220,7 @@ class Client[F, H]:
                 # Losing a long-lived connection is ordinary, also while it
                 # lingers after its last event.
                 if self.phase < 6 and not active.reply._ended:
-                    return Err(error)
+                    self.outlast(error, &mut active.wire, &active.reply, context)?
                 self.severed = True
                 std.actor.net.Events(True, 0, False, False, False, Nothing)
         if self.severed and self.phase == 5:
@@ -1146,8 +1254,12 @@ class Client[F, H]:
                                     self.set_deadline(context)?
                                 else:
                                     active.wire.close(context)?
-                                    self.stop(context)?
-                                    return Ok(())
+                                    match replace(self.failure, Nothing):
+                                        case Some(error):
+                                            return Err(error)
+                                        case Nothing:
+                                            self.stop(context)?
+                                            return Ok(())
                         case Nothing:
                             pass
                     if timer.tag() >= 0 and not events.mine:
@@ -1161,9 +1273,7 @@ class Client[F, H]:
                         self.draining = True
                         active.reply._stopping = True
                         active.reply._keep = False
-                        if self.phase <= 1:
-                            self.close_after_flush(&mut active.wire, context)?
-                        else:
+                        if not self.close_idle(&mut active.wire, context)?:
                             self.call(&mut active.handler, Event[M].Stopping, &mut active.reply, context)?
                             if self.phase == 6:
                                 active.reply.queue_close(1001, b"")?
@@ -1177,16 +1287,38 @@ class Client[F, H]:
                     return Ok(())
                 case _ as other:
                     self.call(&mut active.handler, Event[M].Actor(other), &mut active.reply, context)?
-            if not self.retiring:
+            if self.failure.is_some():
+                if self.phase >= 6:
+                    # The handler opened a long-lived connection to a client
+                    # that has gone, and hears so in the usual way.
+                    self.failure = Nothing
+                    return self.lost(&mut active.wire, &mut active.reply, &mut active.handler, context)
+                if not self.is_held(&active.reply):
+                    return Err(replace(self.failure, Nothing).unwrap())
+            elif not self.retiring:
                 match self.advance(&mut active.wire, &mut active.decoder, &mut active.reply, &mut active.handler, context):
                     case Ok(_):
                         pass
                     case Err(error):
-                        if self.phase != 5 or not active.reply._ended:
-                            return Err(error)
-                        drop(active.wire.close(context))
-                        return self.stop(context)
+                        if self.phase == 5 and active.reply._ended:
+                            drop(active.wire.close(context))
+                            return self.stop(context)
+                        self.outlast(error, &mut active.wire, &active.reply, context)?
         self.active = Some(active)
+        Ok(())
+
+    # Whether the handler goes on without its client.
+    def is_held(self, reply: &Response) -> bool:
+        self.phase == 4 and reply._held and not reply.is_started()
+
+    # A failed connection ends its actor with the error, at once or when the
+    # handler no longer holds the response.
+    def outlast[M](self: &mut Client[F, H], error: ServerError, wire: &mut Wire, reply: &Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if not self.is_held(reply):
+            return Err(error)
+        drop(wire.close(context))
+        if self.failure.is_none():
+            self.failure = Some(error)
         Ok(())
 
     def call[M](self: &mut Client[F, H], handler: &mut H, event: Event[M], reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
@@ -1295,6 +1427,27 @@ class Client[F, H]:
         else:
             self.resume(context)?
         Ok(())
+
+    # Ends a connection without a request when the drain starts, and returns
+    # False if there is a request to answer first. An idle client may keep
+    # its side open for as long as it likes, so this does not wait for it.
+    def close_idle[M](self: &mut Client[F, H], wire: &mut Wire, context: &mut Context[Notice[M], ServerError]) -> Result[bool, ServerError]:
+        if self.phase > 1:
+            return Ok(False)
+        # A request can have arrived without the stage having reported it.
+        # Closing with it unread would also reset the connection.
+        lost = wire.pending() == 0 and wire.available() == 0 and wire.reading() and wire.receive_now(context).is_err()
+        if not lost and wire.available() > 0:
+            self.phase = 2
+            self.set_deadline(context)?
+            return Ok(False)
+        # Over TLS this sends close_notify, which `close` alone would not.
+        if not lost and wire.shutdown_write(context).is_ok() and wire.pending() > 0:
+            self.close_after_flush(wire, context)?
+            return Ok(True)
+        drop(wire.close(context))
+        self.stop(context)?
+        Ok(True)
 
     def start_request[M](self: &mut Client[F, H], is_head: bool, minor: i64, persistent: bool, reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         # Only one head per request, reset only below max_requests.
@@ -1467,6 +1620,8 @@ class Client[F, H]:
             reply._remaining = 0
             reply._body_done = False
             reply._refused = False
+            reply._requested = 0
+            reply._held = False
             self.phase = 1
             self.set_deadline(context)?
             # Buffered input and an already observed EOF need no new socket edge.
@@ -1503,9 +1658,12 @@ class Client[F, H]:
             elif count > 0 and self.phase != 6:
                 # Output puts off the next comment, and extends a close.
                 self.set_deadline(context)?
-            if reply._refused and not reply.congested() and reply.is_open() and not self.severed:
+            if reply._refused and self.is_writable(reply):
                 reply._refused = False
                 self.call(handler, Event[M].Writable, reply, context)?
+        if reply._requested == 2 and self.is_writable(reply):
+            reply._requested = 0
+            self.call(handler, Event[M].Writable, reply, context)?
         finished = reply.is_done() if self.phase == 8 else reply.socket_finished()
         if finished:
             if wire.closed() or (reply.pending() == 0 and wire.pending() == 0):
@@ -1520,9 +1678,16 @@ class Client[F, H]:
                 return Ok(())
         elif (self.severed or not wire.reading()) and wire.available() == 0:
             return self.lost(wire, reply, handler, context)
-        if (not finished and wire.available() > 0 and not reply.congested()) or (reply.pending() > 0 and wire.pending() == 0):
+        # A full queue wakes this connection when the socket takes output.
+        requested = reply._requested == 1
+        if requested:
+            reply._requested = 2
+        if (not finished and wire.available() > 0 and not reply.congested()) or (reply.pending() > 0 and wire.pending() == 0) or (requested and self.is_writable(reply)):
             self.resume(context)?
         Ok(())
+
+    def is_writable(self, reply: &Response) -> bool:
+        not reply.congested() and reply.is_open() and not self.severed
 
     # Delivers received messages, a bounded number per turn.
     def receive_messages[M](self: &mut Client[F, H], wire: &mut Wire, reply: &mut Response, handler: &mut H, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
@@ -1585,33 +1750,10 @@ pub class Node[F, H]:
     pub def started[M](self: &mut Node[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match &mut self._state:
             case State.Accepting(acceptor):
-                acceptor.address = Some(context.address())
-                acceptor.children = Some(storage(list[Address].with_capacity(acceptor.config.capacity))?)
-                acceptor.watch = Some(network(context.watch(&acceptor.socket, Interest.Read))?)
+                acceptor.prepare(context)?
+                acceptor.open(context)
             case State.Serving(client):
-                mut socket = match replace(client.socket, Nothing):
-                    case Some(stream):
-                        stream
-                    case Nothing:
-                        context.stop()
-                        return Ok(())
-                drop(socket.set_no_delay(True))
-                limits = std.actor.net.Limits(configured(client.config.input_buffer)?, configured(client.config.output_buffer)?, seconds(0u32), nanoseconds(client.config.write_timeout.as_nanoseconds()))
-                net = network(std.actor.net.connection_with_initial_output(socket, &limits, 4096))?
-                mut wire = match replace(client.session, Nothing):
-                    case Some(session):
-                        Wire.Secure(network(std.actor.tls.over(net, session, configured(client.config.input_buffer)?))?)
-                    case Nothing:
-                        Wire.Plain(net)
-                wire.start(context)?
-                client.phase = 0 if not wire.established() else 1
-                handler = application(client.factory.create())?
-                decoder = storage(std.http.decoder.decoder(&client.config.limits))?
-                mut reply = storage(response(client.config.pending_output))?
-                reply._events = not client.factory.whole_request() and not client.factory.is_scoped()
-                client.active = Some(storage(Box(ActiveConnection[H](handler, wire, decoder, reply)))?)
-                client.set_deadline(context)?
-        Ok(())
+                client.begin(context)
 
     pub def receive[M](self: &mut Node[F, H], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match &mut self._state:
@@ -1623,20 +1765,7 @@ pub class Node[F, H]:
     pub def spawn[M](self, tag: i64, child: Address, context: &mut Context[Notice[M], ServerError]) -> Result[Option[Node[F, H]], ServerError]:
         match &self._state:
             case State.Accepting(acceptor):
-                stream: Option[TcpStream] = match acceptor.socket.accept_now():
-                    case Ok(socket):
-                        Some(socket)
-                    case Err(_):
-                        Nothing
-                session: Option[Session] = match &acceptor.tls:
-                    case Some(tls):
-                        Some(network(server_session(tls))?)
-                    case Nothing:
-                        Nothing
-                # TLS configs cannot be copied. The session is constructed in
-                # the child heap under isolated admission; any failure retires
-                # this child. User factory and socket buffers run in started.
-                Ok(Some(Node[F, H](State[F, H].Serving(Client[F, H](stream, storage(copy(&acceptor.factory))?, storage(copy(&acceptor.config))?, session, acceptor.address.unwrap(), acceptor.counters.requests, Nothing, 0, 1, Nothing, 0u64, 0u64, False, 0, False, False, False, Nothing, Nothing, False)))))
+                Ok(Some(Node[F, H](State[F, H].Serving(acceptor.connection[H]()?))))
             case State.Serving(_):
                 Ok(Nothing)
 
@@ -1682,6 +1811,9 @@ pub protocol RequestHandler[E]:
 class StreamingFactory[F, H, E]:
     pub factory: F
 
+    pub def duplicate(self) -> Result[StreamingFactory[F, H, E], AllocError]:
+        copy(self)
+
     pub def is_scoped(self) -> bool:
         False
 
@@ -1701,6 +1833,9 @@ class PoolFactory[F, H, E]:
     pub factory: F
     pub pool: PoolKey
 
+    pub def duplicate(self) -> Result[PoolFactory[F, H, E], AllocError]:
+        copy(self)
+
     pub def is_scoped(self) -> bool:
         False
 
@@ -1719,6 +1854,9 @@ class PoolFactory[F, H, E]:
 class SimpleFactory[F, H, FE, HE]:
     pub factory: F
     pub limits: Limits
+
+    pub def duplicate(self) -> Result[SimpleFactory[F, H, FE, HE], AllocError]:
+        copy(self)
 
     pub def is_scoped(self) -> bool:
         False
@@ -1810,6 +1948,9 @@ pub protocol ScopedHandler[E]:
 class ScopedFactory[F, H, FE, HE]:
     pub factory: F
     pub limits: Limits
+
+    pub def duplicate(self) -> Result[ScopedFactory[F, H, FE, HE], AllocError]:
+        copy(self)
 
     pub def is_scoped(self) -> bool:
         True
@@ -1907,7 +2048,7 @@ def run_serial[F, H, M](listener: TcpListener, factory: F, tls: Option[ServerCon
     counters = admission_counters(actors)?
     node = acceptor_node[F, H](listener, factory, tls, config, counters)?
     root = actors.start(node, 1048576)?
-    drop(drive[std.actor.Stage[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, serial_root_live[Node[F, H], M])?)
+    drop(drive[std.actor.Stage[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, serial_root_live[Node[F, H], M], False)?)
     actors.shutdown()
     Ok(counters.report(actors))
 
@@ -1924,22 +2065,28 @@ def server_sizes(config: &Config) -> Result[(i64, i64), ServerError]:
     Ok(sizes)
 
 def acceptor_node[F, H](socket: TcpListener, factory: F, tls: Option[ServerConfig], config: &Config, counters: AdmissionCounters) -> Result[Node[F, H], AllocError]:
-    acceptor = Acceptor(factory=factory, socket=socket, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters)
+    acceptor = Acceptor(factory=factory, socket=socket, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, supervised=False, mailbox=connection_mail)
     Ok(Node[F, H](State[F, H].Accepting(acceptor)))
 
 def serial_root_live[N, M](actors: &std.actor.Stage[N, Notice[M], ServerError], root: Address) -> bool:
     actors.heap_used(root).is_some()
 
-def drive[S, M](actors: &mut S, root: Address, counters: AdmissionCounters, config: &Config, stop: &CancellationToken, root_live: Callable[[&S, Address], bool]) -> Result[bool, ServerError | AllocError | WaitError | RangeError]:
+def drive[S, M](actors: &mut S, root: Address, counters: AdmissionCounters, config: &Config, stop: &CancellationToken, root_live: Callable[[&S, Address], bool], services: bool) -> Result[bool, ServerError | AllocError | WaitError | RangeError]:
     never = CancellationToken()?
     mut stopping = False
     mut drain_until: Option[Deadline] = Nothing
+    # Services get their own time to stop when connections used up theirs.
+    mut late = False
     while True:
         mut budget = milliseconds(100u32)
         match &drain_until:
             case Some(deadline):
                 if deadline.expired(&monotonic_now()):
-                    break
+                    if late or not services:
+                        break
+                    late = True
+                    drain_until = Some(deadline_after(&monotonic_now(), &config.drain_timeout)?)
+                    continue
                 remaining = deadline.remaining(&monotonic_now())
                 if remaining.as_nanoseconds() < budget.as_nanoseconds():
                     budget = remaining
@@ -1962,15 +2109,346 @@ def drive[S, M](actors: &mut S, root: Address, counters: AdmissionCounters, conf
                 return Err(error)
         stopping = stopping or actors.counter_value(counters.draining).unwrap() > 0u64
         if stopping:
-            drop(actors.send(root, Notice[M].Drain))
+            drop(actors.send(root, Notice[M].Completed if late else Notice[M].Drain))
         if not root_live(actors, root):
             return Err(ServerError.AdmissionStopped)
         if actors.counter_value(counters.drained).unwrap() > 0u64:
-            return Ok(True)
+            return Ok(not late)
         if stopping and drain_until.is_none():
             drain_until = Some(deadline_after(&monotonic_now(), &config.drain_timeout)?)
     Ok(False)
 
+
+# Application services: a fixed set of supervised actors beside the
+# connections. A separate node type keeps their state and factories out of
+# servers that have none.
+pub const max_services: i64 = std.actor.max_spawns
+
+pub class ServiceConfig:
+    # 0 to max_services.
+    pub count: i64
+    # Messages one service can have waiting, up to 65536.
+    pub mailbox: Positive[i64]
+    pub heap_limit: i64
+    # A service may restart this often within `window`; past that serving ends.
+    pub restarts: i64
+    pub window: Duration
+    # Timers and pending requests available to services and handlers together,
+    # beyond those the server reserves for itself.
+    pub timers: i64
+    # Messages one connection can have waiting, up to 65536. The room is
+    # allocated for every connection, whether used or not.
+    pub connection_mailbox: Positive[i64]
+
+pub def service_config(count: i64) -> ServiceConfig:
+    ServiceConfig(count, 1024, 16777216, 3, seconds(5u32), 64, 16)
+
+# What the server tells each service and connection factory. An address stays
+# valid when its service restarts.
+pub class Services:
+    pub addresses: list[Address]
+    # The attached blocking pool, for Context.submit_blocking.
+    pub pool: Option[PoolKey]
+    # A pool of the framework that wraps the application; Nothing otherwise.
+    pub own_pool: Option[PoolKey]
+    # For a service: whether an earlier run of it had finished starting and then
+    # failed, so that connections may have used that run. An earlier run that
+    # failed while it started does not count. Always False for a connection.
+    pub restarted: bool
+
+pub enum ServiceEvent[M]:
+    Message(M)
+    # A timer, a request, a reply, watched readiness or a blocking result.
+    Actor(Mail[Notice[M], ServerError])
+    # The server is shutting down and connections have ended, or used up
+    # their drain_timeout. The service stops after this event.
+    Stopping
+
+pub protocol Service[M, E]:
+    # Runs once per start and restart, before connections are admitted.
+    def started(self: &mut Service[M, E], context: &mut Context[Notice[M], ServerError]) -> Result[(), E]:
+        pass
+    def receive(self: &mut Service[M, E], event: ServiceEvent[M], context: &mut Context[Notice[M], ServerError]) -> Result[(), E]:
+        pass
+
+# What a server runs, with the settings its services and connections start
+# from. The value stays in the server; each service and connection reads its
+# own duplicate, so that no allocation is shared between actor heaps. Like
+# every actor value it can hold Bytes and functions, but not str or closures.
+pub protocol Application[M, S, H, SE, FE]:
+    # Service `index` of ServiceConfig.count, again after each restart.
+    def service(self, index: i64, known: &Services) -> Result[S, SE]:
+        pass
+    # The handler of one connection.
+    def connection(self, known: &Services) -> Result[H, FE]:
+        pass
+    # Runs for every admitted connection and every service start, so it costs
+    # each of them a copy of the settings. Keep the value small.
+    def duplicate(self) -> Result[Application, AllocError]:
+        pass
+
+# The application made of two functions.
+class Functions[G, F, S, H, SE, FE]:
+    create: G
+    connect: F
+
+    pub def service(self, index: i64, known: &Services) -> Result[S, SE]:
+        self.create(index, known)
+
+    pub def connection(self, known: &Services) -> Result[H, FE]:
+        self.connect(known)
+
+    pub def duplicate(self) -> Result[Functions[G, F, S, H, SE, FE], AllocError]:
+        copy(self)
+
+class ServicesFactory[A, H, E]:
+    pub application: A
+    pub services: Services
+
+    pub def duplicate(self) -> Result[ServicesFactory[A, H, E], AllocError]:
+        Ok(ServicesFactory[A, H, E](self.application.duplicate()?, copy(&self.services)?))
+
+    pub def is_scoped(self) -> bool:
+        False
+
+    pub def compact(self, handler: &mut H, head: CompactHead, body: Option[Bytes], reply: &mut Response) -> Result[(), ServerError]:
+        Err(ServerError.Handler)
+
+    pub def whole_request(self) -> bool:
+        False
+
+    pub def complete(self, handler: &mut H, head: RequestHead, target: RequestTarget, body: Bytes, reply: &mut Response) -> Result[(), ServerError]:
+        Err(ServerError.Handler)
+
+    pub def create(self) -> Result[H, E]:
+        self.application.connection(&self.services)
+
+class Supervisor[A, H, FE]:
+    acceptor: Acceptor[ServicesFactory[A, H, FE]]
+    settings: ServiceConfig
+    # One bit per service that has started.
+    ready: u64
+    live: i64
+    stopping: bool
+    failed: StageCounter
+
+    def start[M](self: &mut Supervisor[A, H, FE], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        self.acceptor.prepare(context)?
+        limit = configured(self.settings.heap_limit)?
+        # The hook that builds these children runs after this handler, so
+        # each of them receives the complete list.
+        for index in range(self.settings.count):
+            tag = unchecked:
+                index + 1
+            child = network(context.spawn_isolated(tag, limit))?
+            network(context.resize_mailbox(child, self.settings.mailbox))?
+            context.restart(child, self.settings.restarts, &self.settings.window)
+            storage(self.acceptor.factory.services.addresses.append(child))?
+        self.live = self.settings.count
+        self.admit(context)
+
+    # Admits connections once every service has started.
+    def admit[M](self: &mut Supervisor[A, H, FE], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if self.acceptor.draining or self.acceptor.watch.is_some():
+            return Ok(())
+        # count <= max_services, which is below the width.
+        all = unchecked:
+            (1u64 << u64(self.settings.count)) - 1u64
+        if self.ready == all:
+            return self.acceptor.open(context)
+        Ok(())
+
+    def receive[M](self: &mut Supervisor[A, H, FE], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        match &mail:
+            case Mail.Message(Notice.CompletedBy(service)):
+                for index, address in enumerate(&self.acceptor.factory.services.addresses):
+                    if address.key() == service.key():
+                        unchecked:
+                            self.ready |= 1u64 << u64(index)
+                return self.admit(context)
+            case Mail.Message(Notice.Completed):
+                if self.acceptor.draining:
+                    self.retire(context)
+                return Ok(())
+            case Mail.Down(_, tag, _):
+                if *tag > 0:
+                    if not self.stopping:
+                        context.increment(self.failed)
+                        return Err(ServerError.ServiceStopped)
+                    # One Down per service.
+                    unchecked:
+                        self.live -= 1
+                    if self.live == 0:
+                        context.increment(self.acceptor.counters.drained)
+                    return Ok(())
+            case _:
+                pass
+        self.acceptor.receive(mail, context)?
+        if self.acceptor.draining and self.acceptor.children.is_none():
+            self.retire(context)
+        Ok(())
+
+    # Repeated for each Drain, since a service's mailbox can be full.
+    def retire[M](self: &mut Supervisor[A, H, FE], context: &mut Context[Notice[M], ServerError]) -> ():
+        if not self.stopping:
+            self.stopping = True
+            if self.live == 0:
+                context.increment(self.acceptor.counters.drained)
+        for service in &self.acceptor.factory.services.addresses:
+            # A restart would lose the request to stop.
+            context.restart(*service, 0, &self.settings.window)
+            drop(context.stop_actor(*service))
+
+class ServiceActor[A, H, FE, S]:
+    # Released once the service exists.
+    origin: Option[ServicesFactory[A, H, FE]]
+    index: i64
+    parent: Address
+    service: Option[S]
+    # The acceptor's mailbox had no room for the announcement.
+    retry: Option[Timer]
+
+    def start[M](self: &mut ServiceActor[A, H, FE, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        # `started` runs once.
+        origin = replace(self.origin, Nothing).unwrap()
+        mut service = application(origin.application.service(self.index, &origin.services))?
+        application(service.started(context))?
+        self.service = Some(service)
+        self.announce(context)
+
+    def announce[M](self: &mut ServiceActor[A, H, FE, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if context.send(self.parent, Notice[M].CompletedBy(context.address())).is_err():
+            self.retry = Some(network(context.after(&milliseconds(1u32), -1))?)
+        Ok(())
+
+    def receive[M](self: &mut ServiceActor[A, H, FE, S], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        event = match mail:
+            case Mail.Message(Notice.Message(message)):
+                ServiceEvent[M].Message(message)
+            case Mail.Message(_):
+                return Ok(())
+            case Mail.Stop:
+                ServiceEvent[M].Stopping
+            case Mail.Timer(timer):
+                match self.retry:
+                    case Some(retry):
+                        if retry.key() == timer.key():
+                            self.retry = Nothing
+                            return self.announce(context)
+                    case Nothing:
+                        pass
+                ServiceEvent[M].Actor(Mail[Notice[M], ServerError].Timer(timer))
+            case _ as other:
+                ServiceEvent[M].Actor(other)
+        match &mut self.service:
+            case Some(service):
+                application(service.receive(event, context))
+            case Nothing:
+                Ok(())
+
+enum ServiceState[A, H, FE, S]:
+    Supervising(Supervisor[A, H, FE])
+    Serving(Client[ServicesFactory[A, H, FE], H])
+    Service(ServiceActor[A, H, FE, S])
+
+# Public for cross-module generic Stage dispatch; construction stays private.
+pub class ServiceNode[A, H, FE, S]:
+    _state: ServiceState[A, H, FE, S]
+
+    pub def started[M](self: &mut ServiceNode[A, H, FE, S], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        match &mut self._state:
+            case ServiceState.Supervising(supervisor):
+                supervisor.start(context)
+            case ServiceState.Serving(client):
+                client.begin(context)
+            case ServiceState.Service(service):
+                service.start(context)
+
+    pub def receive[M](self: &mut ServiceNode[A, H, FE, S], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        match &mut self._state:
+            case ServiceState.Supervising(supervisor):
+                supervisor.receive(mail, context)
+            case ServiceState.Serving(client):
+                client.receive(mail, context)
+            case ServiceState.Service(service):
+                service.receive(mail, context)
+
+    pub def spawn[M](self, tag: i64, child: Address, context: &mut Context[Notice[M], ServerError]) -> Result[Option[ServiceNode[A, H, FE, S]], ServerError]:
+        match &self._state:
+            case ServiceState.Supervising(supervisor):
+                if tag == 0:
+                    return Ok(Some(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Serving(supervisor.acceptor.connection[H]()?))))
+                # Tags of services are 1..count.
+                index = unchecked:
+                    tag - 1
+                mut origin = storage(supervisor.acceptor.factory.duplicate())?
+                # Bits are only ever set, and no connection is admitted before
+                # all of them are. Only this duplicate has the answer.
+                origin.services.restarted = unchecked:
+                    supervisor.ready & (1u64 << u64(index)) != 0u64
+                Ok(Some(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Service(ServiceActor[A, H, FE, S](Some(origin), index, supervisor.acceptor.address.unwrap(), Nothing, Nothing)))))
+            case _:
+                Ok(Nothing)
+
+def service_sizes(settings: &ServiceConfig, config: &Config) -> Result[(i64, i64), ServerError]:
+    slots, timers = server_sizes(config)?
+    if settings.count < 0 or settings.count > max_services or settings.mailbox.get() > 65536 or settings.connection_mailbox.get() > 65536 or settings.restarts < 0:
+        return Err(ServerError.InvalidConfig)
+    if settings.heap_limit < 262144 or settings.heap_limit > std.actor.max_heap_limit or settings.timers < 0 or settings.timers > 1000000:
+        return Err(ServerError.InvalidConfig)
+    # At most 1001 + 16 slots, and 5008 + 1000000 + 16 timers.
+    sizes = unchecked:
+        (slots + settings.count, timers + settings.timers + settings.count)
+    Ok(sizes)
+
+def supervisor_node[A, H, FE, S](listener: TcpListener, running: A, tls: Option[ServerConfig], settings: &ServiceConfig, config: &Config, counters: AdmissionCounters, failed: StageCounter, pool: Option[PoolKey], own_pool: Option[PoolKey]) -> Result[ServiceNode[A, H, FE, S], AllocError]:
+    connections = ServicesFactory[A, H, FE](running, Services([]?, pool, own_pool, False))
+    acceptor = Acceptor(factory=connections, socket=listener, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, supervised=True, mailbox=settings.connection_mailbox.get())
+    Ok(ServiceNode[A, H, FE, S](ServiceState[A, H, FE, S].Supervising(Supervisor[A, H, FE](acceptor, copy(settings)?, 0u64, 0, False, failed))))
+
+def service_result[T, S](ran: Result[T, ServerError], actors: &S, failed: StageCounter) -> Result[T, ServerError]:
+    match ran:
+        case Err(ServerError.AdmissionStopped):
+            if actors.counter_value(failed).unwrap() > 0u64:
+                return Err(ServerError.ServiceStopped)
+            Err(ServerError.AdmissionStopped)
+        case _ as other:
+            other
+
+# Serves connections beside `settings.count` services. `service(index,
+# services)` builds each service in its own heap, and again when it restarts.
+# Connections are admitted once every service has started. A drain ends the
+# connections first, then sends each service Stopping. Each of these steps
+# takes at most config.drain_timeout, also when a client or service does not
+# finish.
+pub def serve_with_services[G: Callable[[i64, &Services], Result[S, SE]], F: Callable[[&Services], Result[H, FE]], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], service: G, factory: F, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, pool: Option[&Pool]) -> Result[Report, ServerError]:
+    serve_application(listener, tls, Functions[G, F, S, H, SE, FE](service, factory), settings, config, stop, pool, Nothing)
+
+# As serve_with_services, for an application with settings of its own. A
+# framework that wraps an application passes the application's pool as `pool`
+# and one for its own jobs as `own_pool`.
+pub def serve_application[A: Application[M, S, H, SE, FE], S: Service[M, SF], H: Handler[M, HE], M, SE, SF, FE, HE](listener: TcpListener, tls: Option[ServerConfig], running: A, settings: &ServiceConfig, config: &Config, stop: &CancellationToken, pool: Option[&Pool], own_pool: Option[&Pool]) -> Result[Report, ServerError]:
+    slots, timers = service_sizes(settings, config)?
+    mut actors = network(std.actor.stage_with_budget[ServiceNode[A, H, FE, S], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget))?
+    key = match pool:
+        case Some(offered):
+            Some(actors.attach_blocking(offered).map_error(ServerError.Blocking)?)
+        case Nothing:
+            Nothing
+    own_key = match own_pool:
+        case Some(offered):
+            Some(actors.attach_blocking(offered).map_error(ServerError.Blocking)?)
+        case Nothing:
+            Nothing
+    storage(actors.add_timers(timers))?
+    counters = storage(admission_counters(&mut actors))?
+    failed = storage(actors.add_counter(0u64))?
+    node = storage(supervisor_node[A, H, FE, S](listener, running, tls, settings, config, counters, failed, key, own_key))?
+    root = network(actors.start(node, 1048576))?
+    ran = network(drive[std.actor.Stage[ServiceNode[A, H, FE, S], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, serial_root_live[ServiceNode[A, H, FE, S], M], True))
+    drop(service_result(ran, &actors, failed)?)
+    actors.shutdown()
+    Ok(counters.report(&actors))
 
 def application[T, E](result: Result[T, E]) -> Result[T, ServerError]:
     match result:

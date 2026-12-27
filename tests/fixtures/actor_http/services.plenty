@@ -1,0 +1,172 @@
+# Counters shared by every connection. `/add/<n>` adds one to service n.
+import std.actor.blocking
+from std.actor import Address, Stats
+from std.actor.http.server import ServiceEvent, Services
+
+const services: i64 = 3
+const restarts: i64 = 2
+const mailbox: Positive[i64] = 1024
+const connection_mailbox: Positive[i64] = 16
+const refuse: bool = False
+const pooled: bool = False
+const pause_ms: u32 = 0u32
+const stopping_ms: u32 = 0u32
+
+@copy
+pub enum Ask:
+    Add(Address)
+    Total(i64)
+    Fail
+    Trap
+    Flood(Address, i64)
+    Late(Address)
+    Watch(Address)
+    Restarted(Address)
+    Spin(Address)
+
+pub class Counter:
+    pub index: i64
+    pub total: i64
+    pub peers: i64
+    pub waiting: Option[Address]
+    pub restarted: bool
+
+    pub def started(self: &mut Counter, context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
+        note(&f"started {self.index} of {self.peers}"?)
+        if self.restarted:
+            note(&f"restarted {self.index}"?)
+        if refuse and self.index == services - 1:
+            return Err(HttpError.Broken)
+        if pause_ms > 0u32:
+            until = std.time.deadline_after(&std.time.monotonic_now(), &std.time.milliseconds(pause_ms)).unwrap()
+            while not until.expired(&std.time.monotonic_now()):
+                pass
+        Ok(())
+
+    pub def receive(self: &mut Counter, event: ServiceEvent[Ask], context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
+        match event:
+            case ServiceEvent.Message(Ask.Add(sender)):
+                self.total += 1
+                drop(context.send(sender, Notice[Ask].Message(Ask.Total(self.total))))
+            case ServiceEvent.Message(Ask.Restarted(sender)):
+                drop(context.send(sender, Notice[Ask].Message(Ask.Total(1 if self.restarted else 0))))
+            case ServiceEvent.Message(Ask.Fail):
+                return Err(HttpError.Broken)
+            case ServiceEvent.Message(Ask.Trap):
+                missing: Option[i64] = Nothing
+                self.total = missing.unwrap()
+            case ServiceEvent.Message(Ask.Late(sender)):
+                self.waiting = Some(sender)
+                drop(context.after(&std.time.milliseconds(20u32), 9).map_error(ServerError.Timer)?)
+            case ServiceEvent.Message(Ask.Flood(sender, count)):
+                mut accepted = 0
+                for _ in range(count):
+                    if context.send(sender, Notice[Ask].Message(Ask.Fail)).is_ok():
+                        accepted += 1
+                self.waiting = Some(sender)
+                drop(context.after(&std.time.milliseconds(20u32), accepted).map_error(ServerError.Timer)?)
+            case ServiceEvent.Message(Ask.Watch(sender)):
+                self.waiting = Some(sender)
+                drop(context.send(sender, Notice[Ask].Message(Ask.Total(-1))))
+            case ServiceEvent.Message(Ask.Spin(sender)):
+                drop(context.send(sender, Notice[Ask].Message(Ask.Total(0))))
+                while True:
+                    pass
+            case ServiceEvent.Actor(Mail.Timer(timer)):
+                match self.waiting:
+                    case Some(sender):
+                        # Tried again while a flood fills the mailbox.
+                        if context.send(sender, Notice[Ask].Message(Ask.Total(timer.tag()))).is_err():
+                            drop(context.after(&std.time.milliseconds(20u32), timer.tag()).map_error(ServerError.Timer)?)
+                    case Nothing:
+                        pass
+            case ServiceEvent.Stopping:
+                note(&f"stopping {self.index} at {self.total}"?)
+                match self.waiting:
+                    case Some(sender):
+                        drop(context.send(sender, Notice[Ask].Message(Ask.Total(-77))))
+                    case Nothing:
+                        pass
+                if stopping_ms > 0u32:
+                    until = std.time.deadline_after(&std.time.monotonic_now(), &std.time.milliseconds(stopping_ms)).unwrap()
+                    while not until.expired(&std.time.monotonic_now()):
+                        pass
+            case _:
+                pass
+        Ok(())
+
+pub class App:
+    pub targets: list[Address]
+    pub has_pool: bool
+    pub restarted: bool
+    pub accepted: i64
+    pub held: bool
+
+    pub def receive(self: &mut App, event: Event[Ask], response: &mut Response, context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(head, target):
+                parts = target.path.split("/")?
+                index = i64.parse(&parts[2]).unwrap() if len(parts) > 2 else 0
+                me = context.address()
+                service = self.targets[index] if index < len(self.targets) else me
+                match parts[1]:
+                    case "add":
+                        context.send(service, Notice[Ask].Message(Ask.Add(me))).unwrap()
+                    case "restarted":
+                        # Of a service, or without a number of this connection.
+                        if len(parts) > 2:
+                            context.send(service, Notice[Ask].Message(Ask.Restarted(me))).unwrap()
+                        else:
+                            response.send_text(200, &f"{self.restarted}"?)?
+                    case "late":
+                        context.send(service, Notice[Ask].Message(Ask.Late(me))).unwrap()
+                    case "fail":
+                        context.send(service, Notice[Ask].Message(Ask.Fail)).unwrap()
+                        response.send_text(200, "failed")?
+                    case "trap":
+                        context.send(service, Notice[Ask].Message(Ask.Trap)).unwrap()
+                        response.send_text(200, "trapped")?
+                    case "spin":
+                        # Answered before the service begins an endless loop.
+                        context.send(service, Notice[Ask].Message(Ask.Spin(me))).unwrap()
+                    case "stay":
+                        # Starts an answer that ends when the service stops.
+                        context.send(service, Notice[Ask].Message(Ask.Watch(me))).unwrap()
+                    case "hold":
+                        # Answered while the server drains; see Stopping.
+                        self.held = True
+                        context.send(service, Notice[Ask].Message(Ask.Add(me))).unwrap()
+                    case "flood":
+                        # The service answers with the number accepted here.
+                        context.send(service, Notice[Ask].Message(Ask.Flood(me, 2000))).unwrap()
+                    case "burst":
+                        # The service cannot run while this handler does on
+                        # one thread, so its mailbox holds what is accepted.
+                        for _ in range(2000):
+                            if context.send(service, Notice[Ask].Message(Ask.Total(0))).is_ok():
+                                self.accepted += 1
+                        response.send_text(200, &f"{self.accepted}"?)?
+                    case "pool":
+                        response.send_text(200, &f"{self.has_pool}"?)?
+                    case _:
+                        response.send_text(200, "ok")?
+            case Event.Message(Ask.Total(-1)):
+                response.start(ResponseHead(1, 200, "OK", []?))?
+            case Event.Message(Ask.Total(-77)):
+                drop(response.write(b"77")?)
+                response.finish()?
+            case Event.Message(Ask.Total(total)):
+                if not self.held or response.is_stopping():
+                    response.send_text(200, &f"{total}"?)?
+            case Event.Stopping:
+                if self.held:
+                    context.send(self.targets[0], Notice[Ask].Message(Ask.Add(context.address()))).unwrap()
+            case _:
+                pass
+        Ok(())
+
+def counter(index: i64, known: &Services) -> Result[Counter, AppError]:
+    Ok(Counter(index, 0, len(known.addresses), Nothing, known.restarted))
+
+def connect(known: &Services) -> Result[App, AppError]:
+    Ok(App(copy(&known.addresses)?, known.pool.is_some(), known.restarted, 0, False))

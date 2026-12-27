@@ -1,0 +1,87 @@
+# Runs one wire operation per line of the file `CASES`, whose tab-separated
+# fields are the operation, then hex fields with "-" for an absent one.
+import std.actor.webapp.wire
+import std.bytes
+import std.encoding
+import std.json
+from std.actor.webapp.wire import Frame, Limits, Message, Payload, WireError
+from std.bytes import Bytes, BytesError
+from std.encoding import EncodingError
+from std.json import JsonError
+
+type AppError = AllocError | IoError | BytesError | EncodingError | JsonError | WireError | ParseError
+
+def field(digits: &str) -> Result[str, AppError]:
+    Ok(std.encoding.hex_from_text(digits)?.to_text()?)
+
+def optional(digits: &str) -> Result[Option[str], AppError]:
+    if digits == "-":
+        return Ok(Nothing)
+    Ok(Some(field(digits)?))
+
+def payload(kind: &str, digits: &str) -> Result[Payload, AppError]:
+    data = std.encoding.hex_from_text(digits)?
+    if kind == "binary":
+        return Ok(Payload.Binary(data))
+    Ok(Payload.Json(std.json.parse(&data, &std.json.limits())?))
+
+def shown_ref(ref: &Option[str]) -> Result[str, AppError]:
+    match ref:
+        case Some(text):
+            Ok(std.encoding.hex_text(text.as_bytes())?)
+        case Nothing:
+            Ok("-")
+
+# The decoded message in the notation of the cases file.
+def show(result: Result[Message, WireError]) -> Result[(), AppError]:
+    match result:
+        case Ok(message):
+            tail: (str, Bytes) = match &message.payload:
+                case Payload.Json(value):
+                    ("json", std.json.encode(value, &std.json.limits())?)
+                case Payload.Binary(data):
+                    ("binary", data.copy()?)
+            kind, data = tail
+            print("\t".join(&[shown_ref(&message.join_ref)?, shown_ref(&message.ref)?, std.encoding.hex_text(message.topic.as_bytes())?, std.encoding.hex_text(message.event.as_bytes())?, kind, std.encoding.hex_text(&data)?]?)?)?
+        case Err(error):
+            print(f"error {error}")?
+    Ok(())
+
+def show_frame(result: Result[Frame, WireError]) -> Result[(), AppError]:
+    match result:
+        case Ok(frame):
+            kind = "binary" if frame.binary else "text"
+            print("\t".join(&[kind, std.encoding.hex_text(&frame.data)?]?)?)?
+        case Err(error):
+            print(f"error {error}")?
+    Ok(())
+
+def main() -> Result[(), AppError]:
+    for line in read_text(CASES)?.splitlines()?:
+        parts = line.split("\t")?
+        mut bounds = std.actor.webapp.wire.limits()
+        bounds.max_message = NonNegative.try_from(i64.parse(parts[1])?).unwrap()
+        operation = parts[0]
+        if operation == "decode_text":
+            show(std.actor.webapp.wire.decode_text(&std.encoding.hex_from_text(&parts[2])?, &bounds))?
+        elif operation == "without_payload":
+            show(std.actor.webapp.wire.without_payload(&std.encoding.hex_from_text(&parts[2])?, &bounds))?
+        elif operation == "decode_binary":
+            show(std.actor.webapp.wire.decode_binary(&std.encoding.hex_from_text(&parts[2])?, &bounds))?
+        elif operation == "push":
+            show_frame(std.actor.webapp.wire.push(&field(&parts[2])?, &field(&parts[4])?, &field(&parts[5])?, &payload(&parts[6], &parts[7])?, &bounds))?
+        elif operation == "push_encoded":
+            show_frame(std.actor.webapp.wire.push_encoded(&field(&parts[2])?, &field(&parts[4])?, &field(&parts[5])?, &std.encoding.hex_from_text(&parts[7])?, &bounds))?
+        elif operation == "reply":
+            show_frame(std.actor.webapp.wire.reply(optional(&parts[2])?, optional(&parts[3])?, &field(&parts[4])?, &field(&parts[5])?, &payload(&parts[6], &parts[7])?, &bounds))?
+        elif operation == "reply_encoded":
+            show_frame(std.actor.webapp.wire.reply_encoded(optional(&parts[2])?, optional(&parts[3])?, &field(&parts[4])?, &field(&parts[5])?, &std.encoding.hex_from_text(&parts[7])?, &bounds))?
+        elif operation == "ending":
+            show_frame(std.actor.webapp.wire.ending(&field(&parts[2])?, &field(&parts[4])?, &field(&parts[5])?, &std.encoding.hex_from_text(&parts[7])?, &bounds))?
+        elif operation == "broadcast":
+            show_frame(std.actor.webapp.wire.broadcast(&field(&parts[4])?, &field(&parts[5])?, &payload(&parts[6], &parts[7])?, &bounds))?
+        elif operation == "broadcast_encoded":
+            show_frame(std.actor.webapp.wire.broadcast_encoded(&field(&parts[4])?, &field(&parts[5])?, &std.encoding.hex_from_text(&parts[7])?, &bounds))?
+        else:
+            print("unknown operation")?
+    Ok(())

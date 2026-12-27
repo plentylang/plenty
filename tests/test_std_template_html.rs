@@ -74,6 +74,26 @@ pages.validate_html("trusted-url")?
 }
 
 #[test]
+fn strict_html_accepts_the_limits_and_hints_of_form_controls() {
+    check(
+        r#"
+bounds = std.template.limits()
+mut pages = std.template.engine(&bounds)?
+values = Json.Object([Member("value", Json.Text("\"><b onclick='x'>"))]?)
+for name in ["maxlength", "minlength", "pattern", "size", "inputmode", "enterkeyhint", "list", "form", "accept", "autofocus", "autocapitalize", "spellcheck", "novalidate", "formnovalidate", "label", "low", "high", "optimum", "min", "max", "step", "autocomplete"]?:
+    pages.add(name, &f"<input {name}=\"{{{{ value }}}}\">"?)?
+    std.test.check(pages.render_html(name, &values)? == f"<input {name}=\"&quot;><b onclick='x'>\">"?, name)?
+pages.add("bare", "<form novalidate><input maxlength='20' autofocus></form>")?
+std.test.check(pages.render_html("bare", &values)? == "<form novalidate><input maxlength='20' autofocus></form>", "literal values")?
+for name in ["onfocus", "oninput", "onsubmit", "oninvalid", "style", "srcdoc", "ping", "http-equiv", "content", "background", "manifest", "formmaxlength"]?:
+    mut candidate = std.template.engine(&bounds)?
+    candidate.add("bad", &f"<input {name}='x'>"?)?
+    std.test.check(candidate.render_html("bad", &values).is_err(), name)?
+"#,
+    );
+}
+
+#[test]
 fn strict_html_preflight_checks_unreached_branches_and_exact_scope_boundaries() {
     check(
         r#"

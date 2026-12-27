@@ -1,0 +1,31 @@
+# An application value whose settings reach each connection and service.
+pub class Settled:
+    greeting: Bytes
+
+    pub def service(self, index: i64, known: &Services) -> Result[Counter, AppError]:
+        if refuse:
+            return Err(HttpError.Broken)
+        Ok(Counter(index, self.greeting.len(), len(known.addresses), Nothing, known.restarted))
+
+    pub def connection(self, known: &Services) -> Result[Greeter, AppError]:
+        Ok(Greeter(connect(known)?, self.greeting.copy()?))
+
+    pub def duplicate(self) -> Result[Settled, AllocError]:
+        Ok(Settled(self.greeting.copy()?))
+
+pub class Greeter:
+    pub app: App
+    pub greeting: Bytes
+
+    pub def receive(self: &mut Greeter, event: Event[Ask], response: &mut Response, context: &mut Context[Notice[Ask], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(head, target):
+                if target.path == "/greeting":
+                    response.send(200, "text/plain", &self.greeting)?
+                    return Ok(())
+                self.app.receive(Event[Ask].Head(head, target), response, context)
+            case _ as other:
+                self.app.receive(other, response, context)
+
+def settled() -> Settled:
+    Settled(std.bytes.from_bytes(b"hello").unwrap())

@@ -1,0 +1,120 @@
+# Handlers that hold their response while the client goes away. Requests on
+# other connections steer the one that holds, and read how far it is.
+from std.actor import Stats
+
+const workers: i64 = 0
+const turns: u64 = 8
+const more: u64 = 9
+
+pub class App:
+    pub waiting: bool
+    # Turns until the response is released, after /shutdown.
+    pub left: i64
+    pub asked: u64
+
+    pub def begin(self: &mut App, context: &mut Context[Notice[i64], ServerError]) -> ():
+        self.waiting = True
+        self.left = 0
+        observations.order(0u64)
+        drop(context.after(&std.time.milliseconds(5u32), 1).unwrap())
+
+    pub def obey(self: &mut App, response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+        observations.count_turn()
+        mut order = observations.ordered()
+        if self.left > 0:
+            self.left -= 1
+            order = 1u64 if self.left == 0 else 0u64
+        observations.order(0u64)
+        if order == 1u64:
+            self.waiting = False
+            response.hold(False)
+            response.send_text(200, "released")?
+        elif order == 2u64:
+            self.waiting = False
+            response.send_text(200, "answered")?
+        elif order == 3u64:
+            self.waiting = False
+            response.hold(False)
+        elif order == 4u64:
+            self.waiting = False
+            drop(response.start_sse()?)
+        elif order == 5u64:
+            response.shutdown_server()
+            self.left = 20
+        if self.waiting:
+            drop(context.after(&std.time.milliseconds(5u32), 1).unwrap())
+        Ok(())
+
+    pub def receive(self: &mut App, event: Event[i64], response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(_, target):
+                path = &target.path
+                if path == "/hold" or path == "/wait":
+                    # The one after a held request starts without a hold.
+                    if path == "/hold":
+                        response.hold(True)
+                    self.begin(context)
+                    self.asked = 0u64
+                elif path == "/turns":
+                    self.asked = turns
+                else:
+                    self.asked = if path == "/release":
+                        1u64
+                    elif path == "/answer":
+                        2u64
+                    elif path == "/let-go":
+                        3u64
+                    elif path == "/stream":
+                        4u64
+                    elif path == "/shutdown":
+                        5u64
+                    else:
+                        more
+            case Event.End:
+                # An answer before End would close the connection.
+                if self.asked == turns:
+                    response.send_text(200, &f"{observations.turns()}"?)?
+                elif self.asked > 0u64:
+                    if self.asked != more:
+                        observations.order(self.asked)
+                    response.send_text(200, "ok")?
+            case Event.Actor(Mail.Timer(_)):
+                # Both timers and messages have to arrive.
+                context.send(context.address(), Notice[i64].Message(1)).unwrap()
+            case Event.Message(_):
+                self.obey(response, context)?
+            case Event.Stopping:
+                if self.waiting:
+                    observations.note(1u64)
+            case Event.Disconnected:
+                observations.note(2u64)
+            case _:
+                pass
+        Ok(())
+
+def factory() -> Result[App, AppError]:
+    Ok(App(False, 0, 0u64))
+
+# The digits say which events the holding handlers had: 1 is Stopping and 2 is
+# Disconnected.
+def show() -> ():
+    observations.record(&f"events {observations.notes()}".unwrap())
+    observations.flush()
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    if workers == 0:
+        report = if secure:
+            tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+            std.actor.http.server.serve_tls_events(listener, tls, factory, config, stop)
+        else:
+            std.actor.http.server.serve_events(listener, factory, config, stop)
+        show()
+        return report.unwrap()
+    ran = if secure:
+        tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+        std.actor.http.server.serve_tls_events_parallel(listener, tls, factory, config, stop, workers)
+    else:
+        std.actor.http.server.serve_events_parallel(listener, factory, config, stop, workers)
+    served = ran.unwrap()
+    show()
+    std.actor.http.server.Report(Stats(0, 0, i64(served.failed), 0, 0, 0, 0, 0, 0), served.requests, served.rejected, served.protocol_errors)

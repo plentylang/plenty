@@ -318,6 +318,7 @@ pub class Member:
 | `encode(value: &Json, bounds)` | `Result[Bytes, JsonError]` | Compact encoding |
 | `encode_text(value: &Json, bounds)` | `Result[str, JsonError]` | The same, as a `str` |
 | `write_value[W: Writer](writer: &mut W, value: &Json, bounds)` | `Result[(), JsonError]` | Encode the whole value, then write it; no flush |
+| `Json.get(key: &strview)` | `Option[&Json]` | Value of an object's first member named `key`; `Nothing` for any other kind of value |
 | `find(members: &[Member], key: &strview)` | `Option[&Member]` | First member named `key` |
 
 A number without a fraction or exponent becomes `Int` and must fit `i64`;

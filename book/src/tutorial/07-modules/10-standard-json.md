@@ -27,18 +27,14 @@ def main() -> Result[(), AllocError | IoError | std.json.JsonError]:
                         print(member.key, "has", len(items), "items")?
                     case _:
                         print(member.key, "is something else")?
-            match std.json.find(members, "age"):
-                case Some(member):
-                    match &member.value:
-                        case Json.Int(age):
-                            print("found age:", *age)?
-                        case _:
-                            pass
-                case Nothing:
-                    pass
-            print(std.json.find(members, "email").is_none())?
         case _:
             print("not an object")?
+    match value.get("age"):
+        case Some(Json.Int(age)):
+            print("found age:", *age)?
+        case _:
+            print("no whole-number age")?
+    print(value.get("email").is_none())?
     print(std.json.encode_text(&value, &bounds)?)?
     Ok(())
 ```
@@ -57,8 +53,9 @@ True
 fraction or exponent is `Json.Int`; any other number is `Json.Float`.
 
 An object is a `list[Member]` in source order, where each member has a `key` and
-a `value`. `find` borrows the first member with a key (`Option[&Member]`). Output is
-compact by default: no spaces or line breaks, and members stay in the order
+a `value`. When you want one member, `get` borrows its value, and one pattern
+checks both that it is there and what kind it is. `get` on anything but an object
+gives `Nothing`. Output is compact by default: no spaces or line breaks, and members stay in the order
 of the list. For readable exports, pass `indent=Some(2)`; indentation counts
 against the same output limit.
 

@@ -1,0 +1,220 @@
+# A chat room: visitors log in by form, and their browsers talk through a
+# Phoenix channel, with phoenix.js as the client.
+#
+#     cargo run --bin plenty -- examples/actor_chat.plenty
+#
+# Then open http://127.0.0.1:4000/ in two browsers. PORT chooses another port,
+# and SECRET (32 bytes or more) keeps visitors logged in across restarts.
+#
+# tests/webapp/chat.browser.js drives it with two browser pages.
+import std.actor.http.server
+import std.actor.webapp
+import std.actor.webapp.page
+import std.actor.webapp.reply
+import std.actor.webapp.session
+import std.actor.webapp.token
+import std.bytes
+import std.env
+import std.net
+import std.secrets
+import std.signal
+import std.time
+from std.actor.webapp import Event, Join, Socket, SocketError
+from std.actor.webapp.page import Assets, Shell
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.session import Sessions
+from std.actor.webapp.site import Request, SiteError
+from std.actor.webapp.wire import Payload
+from std.bytes import Bytes, BytesError
+from std.json import Json, Member
+from std.sync import CancellationToken
+from std.thread import spawn
+
+type RoomFailure = AllocError | BytesError | SocketError
+
+const script: bytes = include_bytes("actor_chat.js")
+const style: bytes = include_bytes("actor_chat.css")
+const longest_name: i64 = 20
+const longest_text: i64 = 500
+
+const login_page: str = """<main><h1>Chat</h1>
+<form action="/login" method="post">
+<label>Your name <input name="name" required maxlength="20"></label>
+<button>Log in</button>
+</form></main>"""
+
+# The page holds nothing about the visitor. The script asks the channel.
+const chat_page: str = """<main id="chat"><h1>Lobby</h1>
+<form id="leave" action="/logout" method="post"><span id="name"></span> <button>Log out</button></form>
+<p id="status" role="status">Connecting</p>
+<ul id="people" aria-label="Who is here"></ul>
+<ol id="messages" aria-live="polite"></ol>
+<p id="typing"></p>
+<form id="send"><label>Message <input name="text" autocomplete="off"></label> <button>Send</button></form>
+</main>"""
+
+def field(name: str, value: str) -> Result[Json, AllocError]:
+    Ok(Json.Object([Member(name, Json.Text(value))]?))
+
+# What all connections share. Each connection's actor has its own copy.
+pub class Chat:
+    pub shell: Shell
+    pub assets: Assets
+    pub sessions: Sessions
+
+    pub def answer(self: &mut Chat, request: &Request) -> Result[Reply, SiteError]:
+        if Some(reply) = self.assets.answer(&request.head, &request.target)?:
+            return Ok(reply)
+        get = request.head.method == "GET" or request.head.method == "HEAD"
+        post = request.head.method == "POST"
+        path = request.target.path
+        if get and path == "/":
+            return Ok(self.shell.reply(200, "Log in", login_page)?)
+        if get and path == "/chat":
+            # Without a session the page would connect and be refused.
+            if self.sessions.read(&request.head, &std.time.wall_now())?.is_none():
+                return Ok(std.actor.webapp.reply.see_other("/")?)
+            return Ok(self.shell.reply(200, "Lobby", chat_page)?)
+        if post and path == "/login":
+            return self.login(request)
+        if post and path == "/logout":
+            mut reply = std.actor.webapp.reply.see_other("/")?
+            reply.add("Set-Cookie", &self.sessions.end()?)?
+            # Closes the visitor's sockets in every tab. They connect again by
+            # themselves, and without the cookie they are refused.
+            if Some(session) = self.sessions.read(&request.head, &std.time.wall_now())?:
+                reply.disconnect(session.identity())?
+            return Ok(reply)
+        Ok(std.actor.webapp.reply.not_found()?)
+
+    # Anyone can take any name here. An application with accounts checks a
+    # password and uses the account's id as the identity.
+    def login(self, request: &Request) -> Result[Reply, SiteError]:
+        form = match request.form():
+            case Ok(form):
+                form
+            case Err(_):
+                return Ok(std.actor.webapp.reply.bad_request()?)
+        name = match form.get("name"):
+            case Some(name):
+                name.strip()?
+            case Nothing:
+                ""
+        if name == "" or len(name) > longest_name or not plain(&name):
+            return Ok(std.actor.webapp.reply.text(422, "A name has 1 to 20 Latin letters, digits, spaces or signs.\n")?)
+        mut reply = std.actor.webapp.reply.see_other("/chat")?
+        reply.add("Set-Cookie", &self.sessions.start(name.as_bytes(), &std.time.wall_now())?)?
+        Ok(reply)
+
+    pub def channel(self: &mut Chat, topic: str) -> Result[Option[Room], AllocError]:
+        Ok(Some(Room(std.bytes.empty()?)) if topic == "room:lobby" else Nothing)
+
+    pub def duplicate(self) -> Result[Chat, AllocError]:
+        Ok(Chat(self.shell.copy()?, self.assets.copy()?, self.sessions.copy()?))
+
+# One visitor in the room.
+pub class Room:
+    pub name: Bytes
+
+    # Only visitors with a session get here: the server refuses the others.
+    pub def join(self: &mut Room, payload: &Payload, socket: &mut Socket[()]) -> Result[Join, RoomFailure]:
+        match socket.identity():
+            case Some(name):
+                self.name = name.copy()?
+            case Nothing:
+                return Ok(Join.Refuse("unauthorized"))
+        # Everybody sees who is here. Ends with the channel.
+        socket.track(&self.name.to_text()?, &Json.Object([]?))?
+        Ok(Join.Reply(field("name", self.name.to_text()?)?))
+
+    pub def receive(self: &mut Room, event: Event[()], socket: &mut Socket[()]) -> Result[(), RoomFailure]:
+        match event:
+            case Event.Incoming("say", Payload.Json(body)):
+                match said(&body):
+                    case Some(text):
+                        name = self.name.to_text()?
+                        message = Json.Object([Member("from", Json.Text(name)), Member("text", Json.Text(text))]?)
+                        match socket.broadcast("said", &message):
+                            case Err(SocketError.Full):
+                                socket.reply_error("busy")?
+                            case Err(cause):
+                                return Err(cause)
+                            case Ok(_):
+                                socket.reply(&Json.Object([]?))?
+                    case Nothing:
+                        socket.reply_error("a message has 1 to 500 bytes")?
+            case Event.Incoming("typing", _):
+                # Not worth keeping when the server is busy.
+                drop(socket.broadcast_others("typing", &field("from", self.name.to_text()?)?))
+            case Event.Incoming(_, _):
+                socket.reply_error("unknown event")?
+            case _:
+                pass
+        Ok(())
+
+# Whether all characters can be seen: ASCII without controls, or a Latin letter
+# with an accent. Others can be invisible or reverse the text around them.
+def plain(name: &strview) -> bool:
+    for character in name:
+        ascii = character >= " " and character <= "~"
+        accented = character >= "\u{c0}" and character <= "\u{24f}"
+        if not (ascii or accented):
+            return False
+    True
+
+def said(body: &Json) -> Option[str]:
+    match body.get("text"):
+        case Some(Json.Text(text)):
+            if text.isspace() or text == "" or text.byte_len() > longest_text:
+                return Nothing
+            Some(*text)
+        case _:
+            Nothing
+
+type StartFailure = SiteError | IoError | std.actor.http.server.ServerError | std.net.NetError | std.secrets.SecretsError | std.signal.SignalError
+
+def secret() -> Result[Bytes, StartFailure]:
+    match std.env.get("SECRET")?:
+        case Some(text):
+            Ok(std.bytes.from_text(&text)?)
+        case Nothing:
+            Ok(std.secrets.token_bytes(32)?)
+
+def port() -> Result[u16, StartFailure]:
+    match std.env.get("PORT")?:
+        case Some(text):
+            match u16.parse(text):
+                case Ok(number):
+                    Ok(number)
+                case Err(_):
+                    Err(IoError.InvalidInput)
+        case Nothing:
+            Ok(4000u16)
+
+def main() -> Result[(), StartFailure | SpawnError[()]]:
+    keys = std.actor.webapp.token.keys(&secret()?)?
+    mut sessions = std.actor.webapp.session.sessions(keys.copy()?, "chat")?
+    # This server speaks plain HTTP, on this machine only. Behind TLS, leave
+    # this out and the cookie is for HTTPS alone.
+    sessions.allow_plain_http()
+
+    mut assets = std.actor.webapp.page.assets()?
+    assets.add("/chat.js", script)?
+    assets.add("/chat.css", style)?
+    mut shell = std.actor.webapp.page.shell("en")?
+    shell.add_client(&mut assets, "/socket")?
+    shell.add_style("/chat.css")?
+    shell.add_script("/chat.js")?
+
+    # The session cookie says who opens a socket.
+    mut settings = std.actor.webapp.config(keys, "socket")?
+    settings.sessions = Some(sessions.copy()?)
+
+    signals = std.signal.listen()?
+    listener = std.net.listen(&std.net.loopback_v4(port()?), 128)?
+    address = listener.local_address()?
+    print(f"http://127.0.0.1:{address.port}/")?
+    stop = CancellationToken()?
+    with spawn(std.signal.cancel_on, signals, stop.share()).drop_job()?, stop.cancel_on_exit():
+        std.actor.webapp.serve(listener, Nothing, Chat(shell, assets, sessions), settings, &stop)?
+    Ok(())

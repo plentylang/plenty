@@ -1,0 +1,581 @@
+# Who is on a topic, in the messages that phoenix.js's Presence class reads.
+# This module only keeps the record: requests and elapsed time go in, messages
+# to send come out. The service around it owns the actor, timer and mailbox.
+#
+# Every track is a lease that its connection renews by sending it again. That
+# removes the entries of a connection that died, repairs a lost request, and
+# rebuilds the record after a restart.
+# See book/src/design/stdlib/actor-webapp-presence.md.
+import std.bytes
+import std.crypto
+import std.encoding
+import std.json
+import std.math
+import std.time
+from std.actor import Address
+from std.bytes import Bytes
+from std.crypto import CryptoError
+from std.encoding import EncodingError
+from std.fmt import Formatter, FormatError
+from std.json import DuplicateKeys, Json, JsonError, JsonFault
+from std.time import Duration
+
+pub const state_event: str = "presence_state"
+pub const diff_event: str = "presence_diff"
+
+pub const max_key_bytes: i64 = 256
+pub const max_topic_bytes: i64 = 1024
+
+@copy
+pub enum PresenceError:
+    # Longer than max_topic_bytes.
+    InvalidTopic
+    # Empty or longer than max_key_bytes.
+    InvalidKey
+    # Not a JSON object, nested too deeply, or it has a phx_ref member.
+    InvalidMeta
+    # Longer than the limit when written without spaces.
+    MetaTooLarge
+    Allocation(AllocError)
+
+    pub def format[W](self, output: &mut Formatter[W]) -> Result[(), FormatError]:
+        message = match self:
+            case PresenceError.InvalidTopic:
+                "the presence topic is too long"
+            case PresenceError.InvalidKey:
+                "the presence key is empty or too long"
+            case PresenceError.InvalidMeta:
+                "the presence metadata is not a JSON object, or has a phx_ref member"
+            case PresenceError.MetaTooLarge:
+                "the presence metadata exceeds its byte limit"
+            case PresenceError.Allocation(_):
+                "out of memory"
+        output.text(message)
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, PresenceError]:
+    result.map_error(PresenceError.Allocation)
+
+# One presence of one channel: built by `track`, kept by the connection, and
+# sent again as `renewal()` until untracked. Texts are list[u8] because actor
+# messages are copied and nodes cannot hold str.
+pub class Track:
+    pub owner: Address
+    pub channel: i64
+    pub topic: list[u8]
+    pub key: list[u8]
+    # The key as JSON text, quotes included.
+    _name: list[u8]
+    # The metadata with its phx_ref.
+    _meta: list[u8]
+    _renewal: bool
+
+    pub def renewal(self) -> Result[Track, AllocError]:
+        Ok(Track(self.owner, self.channel, copy(self.topic)?, copy(self.key)?, copy(self._name)?, copy(self._meta)?, True))
+
+# Checks and encodes a presence. `meta` is a JSON object. A second track of
+# the same key by the same channel replaces the first one's metadata.
+pub def track(owner: Address, channel: i64, topic: &[u8], key: &strview, meta: &[u8], max_meta: NonNegative[i64] = 1024) -> Result[Track, PresenceError]:
+    if len(topic) > max_topic_bytes:
+        return Err(PresenceError.InvalidTopic)
+    if key.byte_len() == 0 or key.byte_len() > max_key_bytes:
+        return Err(PresenceError.InvalidKey)
+    name = encoded(&Json.Text(allocated(key[:])?), 8192)?
+    plain = checked_meta(meta, max_meta)?
+    tag = reference(owner, channel, &name, &plain)?
+    mut full = allocated(std.bytes.from_bytes(b"{\"phx_ref\":\""))?
+    allocated(full.extend(&tag[:]))?
+    allocated(full.extend(b"\""))?
+    if len(plain) > 2:
+        allocated(full.extend(b","))?
+    allocated(full.extend(&plain[1:]))?
+    Ok(Track(owner, channel, allocated(list(topic))?, allocated(list(key.as_bytes()))?, name, allocated(list(&full[:]))?, False))
+
+def checked_meta(meta: &[u8], most: NonNegative[i64]) -> Result[list[u8], PresenceError]:
+    if len(meta) > most.get():
+        return Err(PresenceError.MetaTooLarge)
+    value = match std.json.parse(meta, &std.json.Limits(16, most, most, DuplicateKeys.Reject)):
+        case Ok(value):
+            value
+        case Err(error):
+            return Err(json_error(&error, PresenceError.InvalidMeta))
+    match &value:
+        case Json.Object(members):
+            for index in range(len(members)):
+                if members[index].key == "phx_ref" or members[index].key == "phx_ref_prev":
+                    return Err(PresenceError.InvalidMeta)
+        case _:
+            return Err(PresenceError.InvalidMeta)
+    encoded(&value, most)
+
+def encoded(value: &Json, most: NonNegative[i64]) -> Result[list[u8], PresenceError]:
+    match std.json.encode(value, &std.json.Limits(16, most, most, DuplicateKeys.Reject)):
+        case Ok(text):
+            allocated(list(&text[:]))
+        case Err(error):
+            Err(json_error(&error, PresenceError.MetaTooLarge))
+
+def json_error(error: &JsonError, other: PresenceError) -> PresenceError:
+    match error.fault:
+        case JsonFault.Allocation(cause):
+            PresenceError.Allocation(cause)
+        case _:
+            other
+
+def put_number(out: &mut Bytes, value: u64) -> Result[(), PresenceError]:
+    mut rest = value
+    for _ in range(8):
+        allocated(out.push(u8(rest & 255u64)))?
+        rest = rest >> 8u64
+    Ok(())
+
+# The phx_ref tells the entries of one key apart. It is computed from the
+# entry itself, so a renewal after a restart has the reference that browsers
+# already know, and nobody is shown as having left and returned.
+def reference(owner: Address, channel: i64, name: &[u8], meta: &[u8]) -> Result[Bytes, PresenceError]:
+    mut source = allocated(std.bytes.empty())?
+    put_number(&mut source, owner.key())?
+    put_number(&mut source, u64(channel & i64.MAX))?
+    # The name is quoted, so it cannot run into the metadata.
+    allocated(source.extend(name))?
+    allocated(source.extend(meta))?
+    digest = match std.crypto.sha256(&source):
+        case Ok(digest):
+            digest
+        case Err(CryptoError.Allocation(cause)):
+            return Err(PresenceError.Allocation(cause))
+        case Err(_):
+            __trap("std.actor.webapp.presence: SHA-256 failed")
+    match std.encoding.hex_encode(&digest[:12]):
+        case Ok(text):
+            Ok(text)
+        case Err(EncodingError.Allocation(cause)):
+            Err(PresenceError.Allocation(cause))
+        case Err(_):
+            __trap("std.actor.webapp.presence: hexadecimal encoding failed")
+
+# From a connection to the service. The texts are topics, and in Untrack also
+# the key.
+pub enum Request:
+    Track(Track)
+    Untrack(Address, i64, list[u8], list[u8])
+    # Asks for presence_state, after the client has joined.
+    Watch(Address, i64, list[u8])
+    # Repeated for each watched topic, so that a restarted service corrects
+    # the clients of a topic on which nobody is left.
+    Keep(Address, i64, list[u8])
+    # The channel has ended.
+    Leave(Address, i64, list[u8])
+    # The connection has ended.
+    Gone(Address)
+
+@copy
+pub enum Refusal:
+    # Limits.entries or Limits.topic_bytes.
+    TopicFull
+    # Limits.topics or Limits.total_bytes.
+    ServiceFull
+
+# For the service to send: an event name and its JSON payload.
+pub enum Output:
+    # To one channel. Drop it if it cannot be queued at once: a state that
+    # arrives after a later diff would undo that diff.
+    Push(Address, i64, str, list[u8])
+    # To everybody on the topic. If it cannot be queued, call `resync`.
+    Broadcast(list[u8], str, list[u8])
+    # The topic and key of a Track that was not recorded.
+    Refused(Address, i64, list[u8], list[u8], Refusal)
+
+pub class Limits:
+    pub topics: i64
+    # Per topic.
+    pub entries: i64
+    # The encoded size of one topic's presence_state. It must fit in the
+    # output queue of a connection.
+    pub topic_bytes: i64
+    # Of all topics together.
+    pub total_bytes: i64
+    # Renew every third of it; call `tick` at least ten times in it.
+    pub lease: Duration
+
+pub def limits() -> Limits:
+    Limits(1024, 1024, 49152, 4194304, std.time.seconds(30u32))
+
+class Entry:
+    owner: Address
+    channel: i64
+    key: list[u8]
+    name: list[u8]
+    meta: list[u8]
+    # The metadata that the topic's clients have been sent.
+    announced: Option[list[u8]]
+    # Untracked, but its clients do not know yet.
+    gone: bool
+    expires: i64
+
+# Entries with the same key are neighbours, so a payload is written in one
+# pass.
+class Topic:
+    name: list[u8]
+    entries: list[Entry]
+    # Of the entries that are not gone.
+    live: i64
+    bytes: i64
+    dirty: bool
+    # Send the whole state instead of a diff.
+    full: bool
+
+def same(left: &[u8], right: &[u8]) -> bool:
+    len(left) == len(right) and std.bytes.starts_with(left, right)
+
+# The bytes that an entry adds to a state, at most: `"key":{"metas":[..]},`.
+def cost(name: &[u8], meta: &[u8]) -> i64:
+    # Both are far below i64.MAX.
+    unchecked:
+        len(name) + len(meta) + 16
+
+# Writes `{"key":{"metas":[..]}}` one entry at a time.
+class Group:
+    out: Bytes
+    last: Option[i64]
+
+    def add(self: &mut Group, entries: &list[Entry], index: i64, meta: &[u8]) -> Result[(), AllocError]:
+        name = &entries[index].name
+        joined = match self.last:
+            case Some(last):
+                same(&entries[last].name, name)
+            case Nothing:
+                False
+        if joined:
+            self.out.extend(b",")?
+        else:
+            self.out.extend(b"]}," if self.last.is_some() else b"{")?
+            self.out.extend(name)?
+            self.out.extend(b":{\"metas\":[")?
+        self.last = Some(index)
+        self.out.extend(meta)
+
+    def end(self: &mut Group) -> Result[(), AllocError]:
+        self.out.extend(b"]}}" if self.last.is_some() else b"{}")
+
+def group() -> Result[Group, AllocError]:
+    Ok(Group(std.bytes.empty()?, Nothing))
+
+# What clients have been told, or with `current` what they should know.
+def state_of(topic: &Topic, current: bool) -> Result[list[u8], AllocError]:
+    mut out = group()?
+    for index in range(len(topic.entries)):
+        entry = &topic.entries[index]
+        if current:
+            if not entry.gone:
+                out.add(&topic.entries, index, &entry.meta)?
+        else:
+            match &entry.announced:
+                case Some(meta):
+                    out.add(&topic.entries, index, meta)?
+                case Nothing:
+                    pass
+    out.end()?
+    list(&out.out[:])
+
+# Nothing when clients already know everything.
+def diff_of(topic: &Topic) -> Result[Option[list[u8]], AllocError]:
+    mut joins = group()?
+    mut leaves = group()?
+    for index in range(len(topic.entries)):
+        entry = &topic.entries[index]
+        match &entry.announced:
+            case Some(meta):
+                if entry.gone or not same(meta, &entry.meta):
+                    leaves.add(&topic.entries, index, meta)?
+                    if not entry.gone:
+                        joins.add(&topic.entries, index, &entry.meta)?
+            case Nothing:
+                if not entry.gone:
+                    joins.add(&topic.entries, index, &entry.meta)?
+    if joins.last.is_none() and leaves.last.is_none():
+        return Ok(Nothing)
+    joins.end()?
+    leaves.end()?
+    mut out = std.bytes.from_bytes(b"{\"joins\":")?
+    out.extend(&joins.out)?
+    out.extend(b",\"leaves\":")?
+    out.extend(&leaves.out)?
+    out.extend(b"}")?
+    Ok(Some(list(&out[:])?))
+
+# The record of one service. It can be stored in an actor node.
+pub class Presence:
+    _limits: Limits
+    _topics: list[Topic]
+    _bytes: i64
+    # Milliseconds of ticks since the start. A pause of the whole process
+    # hardly advances it, so nobody's lease ends for that.
+    _clock: i64
+    _lease: i64
+    _scanned: i64
+    # Until the record has had time to be rebuilt after a restart. Then every
+    # topic's state is sent, and `settling` covers the topics not in it.
+    _starting: bool
+    # Topics from here on are done. `next` goes down, so that a topic which
+    # `resync` adds at the end waits for the next tick.
+    _at: i64
+
+    pub def topics(self) -> i64:
+        len(self._topics)
+
+    # Presences on all topics.
+    pub def entries(self) -> i64:
+        mut count = 0
+        for index in range(len(self._topics)):
+            # At most Limits.topics times Limits.entries.
+            unchecked:
+                count += self._topics[index].live
+        count
+
+    # Whether clients may still show what an earlier record held. Until it
+    # ends, `tick` is needed even without topics.
+    pub def settling(self) -> bool:
+        # Room for three renewals after the start. The lease is at most a day.
+        unchecked:
+            self._clock < self._lease + self._lease // 2
+
+    pub def receive(self: &mut Presence, request: Request) -> Result[Option[Output], AllocError]:
+        match request:
+            case Request.Track(item):
+                return self.record(item)
+            case Request.Untrack(owner, channel, topic, key):
+                at = self.find(&topic)
+                if at >= 0:
+                    index = find_entry(&self._topics[at], owner, channel, &key)
+                    if index >= 0:
+                        self.remove(at, index)
+            case Request.Watch(owner, channel, topic):
+                at = self.find(&topic)
+                payload = if at >= 0:
+                    state_of(&self._topics[at], False)?
+                else:
+                    list(b"{}")?
+                return Ok(Some(Output.Push(owner, channel, state_event, payload)))
+            case Request.Keep(owner, channel, topic):
+                # Not recorded: watched topics are not bounded by the limits.
+                if self.settling() and not self._starting and self.find(&topic) < 0:
+                    return Ok(Some(Output.Push(owner, channel, state_event, list(b"{}")?)))
+            case Request.Leave(owner, channel, topic):
+                at = self.find(&topic)
+                if at >= 0:
+                    self.remove_all(at, owner, Some(channel))
+            case Request.Gone(owner):
+                for at in range(len(self._topics)):
+                    self.remove_all(at, owner, Nothing)
+        Ok(Nothing)
+
+    # Advances the leases by the time since the last tick. Then call `next`
+    # until it returns Nothing.
+    pub def tick(self: &mut Presence, elapsed: &Duration) -> ():
+        # The lease is below 2^32 ms, and the clock cannot reach i64.MAX.
+        unchecked:
+            step = std.math.max(self._lease // 10, 1)
+            passed = elapsed.as_milliseconds()
+            self._clock += step if passed > u64(step) else i64(passed)
+            self._at = len(self._topics)
+            if self._clock - self._scanned >= step:
+                self._scanned = self._clock
+                self.expire()
+            if self._starting and self._clock >= self._lease // 2:
+                self._starting = False
+                for index in range(len(self._topics)):
+                    topic = &mut self._topics[index]
+                    topic.full = True
+
+    # The next change to broadcast.
+    pub def next(self: &mut Presence) -> Result[Option[Output], AllocError]:
+        while self._at > 0:
+            unchecked:
+                self._at -= 1
+            at = self._at
+            found = self.changes(at)?
+            if self._topics[at].live == 0:
+                # Everybody's leaving is in `found`.
+                unchecked:
+                    self._topics.swap(at, len(self._topics) - 1)
+                self._topics.pop()
+            if found.is_some():
+                return Ok(found)
+        Ok(Nothing)
+
+    # The last broadcast to `topic` was not sent: its clients get the whole
+    # state after the next tick.
+    pub def resync(self: &mut Presence, topic: &[u8]) -> Result[(), AllocError]:
+        at = self.open(list(topic)?)?
+        if at >= 0:
+            found = &mut self._topics[at]
+            found.full = True
+        Ok(())
+
+    def find(self, name: &[u8]) -> i64:
+        for index in range(len(self._topics)):
+            if same(&self._topics[index].name, name):
+                return index
+        -1
+
+    # The topic's index, or -1 when there are too many.
+    def open(self: &mut Presence, name: list[u8]) -> Result[i64, AllocError]:
+        at = self.find(&name)
+        if at >= 0:
+            return Ok(at)
+        if len(self._topics) >= self._limits.topics or len(name) > max_topic_bytes:
+            return Ok(-1)
+        # Its clients may show presences that an earlier record held.
+        full = self.settling() and not self._starting
+        self._topics.append(Topic(name, []?, 0, 0, False, full))?
+        unchecked:
+            Ok(len(self._topics) - 1)
+
+    def record(self: &mut Presence, item: Track) -> Result[Option[Output], AllocError]:
+        # Sums of at most the limits and one entry.
+        unchecked:
+            expires = self._clock + self._lease
+            at = self.open(copy(item.topic)?)?
+            if at < 0:
+                return refused(item, Refusal.ServiceFull)
+            size = cost(&item._name, &item._meta)
+            topic = &mut self._topics[at]
+            index = find_entry(topic, item.owner, item.channel, &item.key)
+            mut old = 0
+            mut added = 1
+            if index >= 0:
+                entry = &mut topic.entries[index]
+                if not entry.gone:
+                    # Also when the new metadata is refused below: the
+                    # channel is alive.
+                    entry.expires = expires
+                    if same(&entry.meta, &item._meta):
+                        return Ok(Nothing)
+                    old = cost(&entry.name, &entry.meta)
+                    added = 0
+            # Entries that are gone wait for the next tick; the second limit
+            # bounds them.
+            if topic.live + added > self._limits.entries or topic.bytes - old + size + 2 > self._limits.topic_bytes or (index < 0 and len(topic.entries) // 2 >= self._limits.entries):
+                return refused(item, Refusal.TopicFull)
+            if self._bytes - old + size > self._limits.total_bytes:
+                return refused(item, Refusal.ServiceFull)
+            if index >= 0:
+                entry = &mut topic.entries[index]
+                entry.meta = item._meta
+                entry.gone = False
+                entry.expires = expires
+                topic.dirty = True
+            else:
+                # After a restart clients know a renewed entry already. If
+                # not, the state that ends the start tells them. In a topic
+                # with other changes, what has been announced could outgrow
+                # the limit; phoenix.js accepts a join that it knows.
+                known = if self._starting and item._renewal and not topic.dirty:
+                    Some(copy(item._meta)?)
+                else:
+                    topic.dirty = True
+                    Nothing
+                place = place_of(topic, &item.key)
+                topic.entries.append(Entry(item.owner, item.channel, item.key, item._name, item._meta, known, False, expires))?
+                mut last = len(topic.entries) - 1
+                while last > place:
+                    topic.entries.swap(last, last - 1)
+                    last -= 1
+            topic.live += added
+            topic.bytes += size - old
+            self._bytes += size - old
+        Ok(Nothing)
+
+    def remove(self: &mut Presence, at: i64, index: i64) -> ():
+        topic = &mut self._topics[at]
+        entry = &mut topic.entries[index]
+        if entry.gone:
+            return
+        size = cost(&entry.name, &entry.meta)
+        entry.gone = True
+        topic.dirty = True
+        # The entry was counted when it was recorded.
+        unchecked:
+            topic.live -= 1
+            topic.bytes -= size
+            self._bytes -= size
+
+    # The entries of one channel, or of all channels of a connection.
+    def remove_all(self: &mut Presence, at: i64, owner: Address, channel: Option[i64]) -> ():
+        for index in range(len(self._topics[at].entries)):
+            entry = &self._topics[at].entries[index]
+            if entry.owner.key() == owner.key() and (channel.is_none() or channel == Some(entry.channel)):
+                self.remove(at, index)
+
+    def expire(self: &mut Presence) -> ():
+        for at in range(len(self._topics)):
+            for index in range(len(self._topics[at].entries)):
+                if self._topics[at].entries[index].expires <= self._clock:
+                    self.remove(at, index)
+
+    # The broadcast that brings one topic's clients up to date, if they need
+    # one. Afterwards the record holds only entries they know.
+    def changes(self: &mut Presence, at: i64) -> Result[Option[Output], AllocError]:
+        topic = &mut self._topics[at]
+        if not topic.dirty and not topic.full:
+            return Ok(Nothing)
+        mut change: Option[list[u8]] = Nothing
+        if not topic.full:
+            change = diff_of(topic)?
+        # A diff names each change twice, so it can be larger than the state.
+        whole = topic.full or longer(&change, self._limits.topic_bytes)
+        # If an allocation fails below, the whole state is sent next time.
+        topic.full = True
+        output = if whole:
+            Some(Output.Broadcast(copy(topic.name)?, state_event, state_of(topic, True)?))
+        else:
+            match change:
+                case Some(payload):
+                    Some(Output.Broadcast(copy(topic.name)?, diff_event, payload))
+                case Nothing:
+                    Nothing
+        mut index = 0
+        while index < len(topic.entries):
+            entry = &mut topic.entries[index]
+            if entry.gone:
+                topic.entries.pop(index)
+                continue
+            entry.announced = Some(copy(entry.meta)?)
+            unchecked:
+                index += 1
+        topic.dirty = False
+        topic.full = False
+        Ok(output)
+
+def longer(text: &Option[list[u8]], most: i64) -> bool:
+    match text:
+        case Some(text):
+            len(text) > most
+        case Nothing:
+            False
+
+def refused(item: Track, why: Refusal) -> Result[Option[Output], AllocError]:
+    Ok(Some(Output.Refused(item.owner, item.channel, item.topic, item.key, why)))
+
+def find_entry(topic: &Topic, owner: Address, channel: i64, key: &[u8]) -> i64:
+    for index in range(len(topic.entries)):
+        entry = &topic.entries[index]
+        if entry.owner.key() == owner.key() and entry.channel == channel and same(&entry.key, key):
+            return index
+    -1
+
+# After the last entry with this key, or at the end.
+def place_of(topic: &Topic, key: &[u8]) -> i64:
+    mut place = len(topic.entries)
+    for index in range(len(topic.entries)):
+        if same(&topic.entries[index].key, key):
+            unchecked:
+                place = index + 1
+    place
+
+# An empty record. Create it when the service starts: for half a lease it
+# assumes that it replaces one that failed, and then sends every topic's state.
+pub def presence(limits: Limits) -> Result[Presence, AllocError]:
+    # From a second to a day, so that clock arithmetic cannot overflow.
+    lease = i64(std.math.max(std.math.min(limits.lease.as_milliseconds(), 86400000u64), 1000u64))
+    Ok(Presence(limits, []?, 0, 0, lease, 0, True, 0))

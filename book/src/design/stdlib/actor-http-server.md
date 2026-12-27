@@ -183,7 +183,7 @@ For an already borrowed payload, `send` and `respond` still accept a slice.
 | `response_timeout` | 60 s | Completing a response |
 | `handshake_timeout` | 10 s | Establishing TLS |
 | `heartbeat` | 30 s | Silence before the server [probes a WebSocket or event stream](actor-http-sockets.md#timeouts-and-shutdown). Set it after calling `config()` |
-| `drain_timeout` | 5 s | Grace period before forced stage shutdown |
+| `drain_timeout` | 5 s | Grace period before forced stage shutdown. A server with services takes at most twice this long: once for connections, then once for [services](actor-http-services.md#shutdown) |
 | `checkpoint_budget` | 1,024 | Checkpoints per actor turn in this server’s private stage, a `Positive[i64]`. Applies to the acceptor and all connection actors. |
 | `max_requests` | 1000 | Maximum requests per connection, a `Positive[i64]` |
 
@@ -228,8 +228,8 @@ code require [worker-safe declarations](../facilities/04-interop/trusted-declara
 as well as the actor blocking rules. Return `Err` from the handler for a
 recoverable application failure just as with `serve`.
 
-`ParallelReport` contains the stage-wide `requests`, `rejected` and
-`protocol_errors` counters, all `u64`, and `drained: bool`. A true
+`ParallelReport` contains the stage-wide `requests`, `rejected`,
+`protocol_errors` and `failed` counters, all `u64`, and `drained: bool`. A true
 `drained` means admission confirmed it had no connections left during drain. A false value means
 the grace period expired. In both cases each worker reclaims its actors and
 the controller joins all worker threads before returning. Setup failures and
@@ -283,6 +283,14 @@ parse failures. The counters saturate at `u64.MAX` and serving can continue
 at that limit. The serial report's `actors` field includes the acceptor and
 admitted construction attempts. A selector or setup failure returns `Err`.
 
+A connection whose actor ends with an error counts as failed: in
+`ParallelReport.failed`, which includes traps, and in the serial report's
+`actors.failed`, with traps in `actors.trapped`. This covers a `factory` that
+returns `Err`. The server then closes the connection without an answer, drops
+the error value and keeps serving.
+Connections still open when the drain deadline expires are not counted in
+`ParallelReport.failed`.
+
 The variants `Notice.CompletedBy(Address)` and `Notice.Completed` remain
 reserved for source compatibility. They have no effect on request accounting.
 Applications send `Notice.Message(value)`. The server uses `Resume`,
@@ -293,8 +301,12 @@ private continuation slot so that even a rolled-back mailbox reservation
 can leave a retry eligible. Live application mail and timers still run.
 
 Cancel the external stop token, or call `Response.shutdown_server()` from an
-authorized application route, to start draining. Admission stops, idle
-connections close, and active responses get the configured grace period.
+authorized application route, to start draining. Admission stops, and active
+responses get the configured grace period. An idle connection closes at once,
+without waiting for the client to close its side; a request it had already
+received is answered first. After a response, the server waits up to 2 seconds
+for the client to close, so that unread input cannot cost it the response.
+
 Admission publishes a stage-owned completion signal after its last child exits.
 The driver also checks that the admission actor still exists between runs.
 The external driver then calls [stage shutdown](actor.md#actors-and-stages),
@@ -322,6 +334,7 @@ see [TLS memory ownership](actor-tls.md#memory).
 [Event handlers](actor-http-streaming.md) can also use an explicit worker count
 and [offload blocking work](actor-blocking.md#http-event-handlers).
 They can also hold [WebSockets and event streams](actor-http-sockets.md) open.
+Connections can share state through [services](actor-http-services.md).
 
 ## Scheduler adapter
 

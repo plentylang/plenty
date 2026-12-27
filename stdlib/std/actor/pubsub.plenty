@@ -1,0 +1,1256 @@
+# Topics on one stage. A topic belongs to one of a fixed number of shard
+# actors, chosen by hashing its name. Publishers send to the shard, which
+# copies the message to each subscriber. The stage's message type carries
+# `Packet[P]`; `wrap` turns a packet into that type, so this module knows
+# nothing of the server it runs in. The stage copies messages between actors,
+# so P holds text as `str` or `list[u8]`, not `Bytes`.
+from std.actor import Address, Context, Timer, TimerError, Undelivered
+from std.time import Duration, Instant, instant_at, milliseconds, monotonic_now, nanoseconds, seconds
+
+pub enum PubSubError:
+    Allocation(AllocError)
+    # No timer is free. Raise the stage's timers.
+    Timer(TimerError)
+    # A name has 1 to Settings.topic_bytes bytes.
+    InvalidTopic
+    # Settings.per_client subscriptions exist.
+    TooMany
+    NoShards
+
+pub enum PublishError:
+    Allocation(AllocError)
+    InvalidTopic
+    # The shard's mailbox has no room. Nothing was sent.
+    Full
+    # The shard has stopped for good, or there is none. Nothing was sent.
+    Gone
+
+# A shard forgets a client that it has not heard from for this many checks, and
+# a client can rely on `Client.confirmed` for as long. See Settings.silence.
+const silent_checks: u64 = 4
+
+# Limits shared by the shards and the clients of one stage.
+pub class Settings:
+    # Per shard.
+    pub topics: i64
+    pub subscriptions: i64
+    pub topic_bytes: i64
+    # Topics one client may hold.
+    pub per_client: i64
+    # How often a client asks its shards whether they still know it.
+    pub check: Duration
+
+    # How long a shard remembers a client it does not hear from: four checks.
+    # The shard counts from when it receives a check and the client from when
+    # it sent it, which is earlier. So a client that gives up a subscription
+    # not confirmed for this long always does so before its shard forgets it.
+    pub def silence(self) -> Duration:
+        check = self.check.as_nanoseconds()
+        most = u64.MAX // silent_checks
+        nanoseconds((check if check < most else most).wrapping_mul(silent_checks))
+
+pub def settings() -> Settings:
+    Settings(16384, 65536, 256, 64, seconds(5u32))
+
+@copy
+pub class Subscription:
+    _ticket: u64
+
+    pub def key(self) -> u64:
+        self._ticket
+
+# Join and Except are public only as parts of `Packet`; nothing outside this
+# module can read or make one.
+pub class Join:
+    _topic: list[u8]
+    _ticket: u64
+
+# Who does not receive a publication: one subscription of an actor, or with
+# ticket 0 all of them.
+@copy
+pub class Except:
+    _address: Address
+    _ticket: u64
+
+# What travels between publishers, shards and subscribers. An application
+# reads and writes only Direct; `Client.receive` and `Shard.receive` handle
+# the others.
+pub enum Packet[P]:
+    # An application message to one actor.
+    Direct(P)
+    # To a shard. Attach carries the client's oldest valid ticket: what the
+    # actor subscribed to before, closed or restarted, has ended.
+    Attach(Address, u64, list[Join])
+    Detach(Address, u64)
+    Leave(Address)
+    # With the session, and when the client sent this.
+    Check(Address, u64, u64)
+    Publish(list[u8], P, Option[Except])
+    # From the shard with this address, or about the subscription with this
+    # ticket.
+    Attached(Address, u64, u64)
+    Refused(u64)
+    Deliver(u64, P)
+    Missed(u64, u64)
+    Lost(Address, u64)
+    # The answer to a check that the shard agrees to, with the time from it.
+    Agreed(Address, u64, u64)
+
+# What a client's packet means to the application.
+pub enum Event[P]:
+    Direct(P)
+    # Messages published from now on arrive.
+    Subscribed(Subscription)
+    # A shard is at its limits. The subscription has ended.
+    Refused(Subscription)
+    Message(Subscription, P)
+    # Messages were lost here: how many, or 0 when the shard restarted and
+    # the number is unknown.
+    Missed(Subscription, u64)
+
+const offset_basis: u64 = 14695981039346656037
+const prime: u64 = 1099511628211
+
+def hash(seed: u64, name: &[u8]) -> u64:
+    mut state = seed ^ offset_basis
+    for byte in name:
+        state = (state ^ u64(*byte)).wrapping_mul(prime)
+    mix(state)
+
+def mix(value: u64) -> u64:
+    mut z = value
+    z = (z ^ (z >> 30u64)).wrapping_mul(13787848793156543929u64)
+    z = (z ^ (z >> 27u64)).wrapping_mul(10723151780598845931u64)
+    z ^ (z >> 31u64)
+
+def now() -> u64:
+    monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
+
+def is_name(topic: &[u8], most: i64) -> bool:
+    len(topic) > 0 and len(topic) <= most
+
+# Which of `shards` shards a topic belongs to; `shards` is positive.
+def shard_of(topic: &[u8], shards: i64) -> i64:
+    unchecked:
+        i64(hash(0u64, topic) % u64(shards))
+
+@copy
+enum TableError:
+    Allocation(AllocError)
+    # Every topic, subscription or subscriber slot is in use.
+    Full
+
+@copy
+class Member:
+    pub subscriber: i64
+    pub ticket: u64
+
+@copy
+class Entry:
+    topic: i64
+    ticket: u64
+    # The client has not been told that this subscription is active.
+    unannounced: bool
+    # Messages lost since the client was last told.
+    missed: u64
+
+class Topic:
+    name: list[u8]
+    hash: u64
+    # The next topic in this bucket, or the next free one.
+    next: i64
+    members: list[Member]
+
+# One without entries is an unused slot.
+class Subscriber[A]:
+    address: A
+    key: u64
+    session: u64
+    seen: u64
+    owed: bool
+    entries: list[Entry]
+
+# What a client must be told about one subscription.
+@copy
+enum Notice:
+    Attached(u64)
+    Missed(u64, u64)
+
+# A process has at most 1,024 actor heaps, so no stage has more subscribers.
+const max_subscribers: i64 = 1024
+
+# One shard's topics and subscribers, without messages or time of its own.
+# Slots are stable until their topic or subscriber is removed.
+class Table[A]:
+    _seed: u64
+    _session: u64
+    _most_topics: i64
+    _most_subscriptions: i64
+    _subscriptions: i64
+    _buckets: list[i64]
+    _topics: list[Topic]
+    _free: i64
+    _live: i64
+    _index: dict[u64, i64]
+    _subscribers: list[Subscriber[A]]
+    # These have room for every slot, so appending never allocates.
+    _unused: list[i64]
+    # Subscribers with a notice to deliver.
+    _debtors: list[i64]
+
+    pub def topics(self) -> i64:
+        self._live
+
+    pub def subscriptions(self) -> i64:
+        self._subscriptions
+
+    pub def subscribers(self) -> i64:
+        len(self._index)
+
+    def bucket(self, code: u64) -> i64:
+        # The number of buckets is a power of two.
+        unchecked:
+            i64(code & u64(len(self._buckets) - 1))
+
+    # The slot of a topic that has members.
+    pub def find(self, name: &[u8]) -> Option[i64]:
+        self.lookup(name, hash(self._seed, name))
+
+    def lookup(self, name: &[u8], code: u64) -> Option[i64]:
+        mut at = self._buckets[self.bucket(code)]
+        while at >= 0:
+            topic = &self._topics[at]
+            if topic.hash == code and same(&topic.name, name):
+                return Some(at)
+            at = topic.next
+        Nothing
+
+    pub def members(self, topic: i64) -> i64:
+        len(self._topics[topic].members)
+
+    pub def member(self, topic: i64, index: i64) -> Member:
+        self._topics[topic].members[index]
+
+    pub def address(self, subscriber: i64) -> &A:
+        found = self.at(subscriber)
+        &found.address
+
+    pub def session(self, subscriber: i64) -> u64:
+        self.at(subscriber).session
+
+    # Whether a notice must go to this subscriber before a message does.
+    pub def is_owed(self, subscriber: i64) -> bool:
+        self.at(subscriber).owed
+
+    def at(self, subscriber: i64) -> &Subscriber[A]:
+        &self._subscribers[subscriber]
+
+    def at_mut(self: &mut Table[A], subscriber: i64) -> &mut Subscriber[A]:
+        &mut self._subscribers[subscriber]
+
+    # The slot of a subscriber, noting that it was heard from at `time`.
+    pub def touch(self: &mut Table[A], key: u64, time: u64) -> Option[i64]:
+        slot = self._index.get(key)?
+        record = self.at_mut(slot)
+        record.seen = time
+        Some(slot)
+
+    # Subscribes `address`, whose key is `key`, and owes it an Attached
+    # notice. A ticket the subscriber already has is only announced again. Two
+    # tickets for one topic are two subscriptions.
+    pub def subscribe(self: &mut Table[A], address: A, key: u64, name: list[u8], ticket: u64, time: u64) -> Result[i64, TableError]:
+        code = hash(self._seed, &name[:])
+        known = self.touch(key, time)
+        found = self.lookup(&name[:], code)
+        match known:
+            case Some(slot):
+                if self.renew(slot, ticket):
+                    return Ok(slot)
+            case Nothing:
+                if len(self._index) >= max_subscribers:
+                    return Err(TableError.Full)
+        if self._subscriptions >= self._most_subscriptions or (found.is_none() and self._live >= self._most_topics):
+            return Err(TableError.Full)
+        slot = match known:
+            case Some(slot):
+                slot
+            case Nothing:
+                self.admit(address, key, time).map_error(TableError.Allocation)?
+        topic = match found:
+            case Some(topic):
+                topic
+            case Nothing:
+                match self.create(name, code):
+                    case Ok(topic):
+                        topic
+                    case Err(error):
+                        self.forget_empty(slot)
+                        return Err(TableError.Allocation(error))
+        match self.link(slot, topic, ticket):
+            case Ok(_):
+                Ok(slot)
+            case Err(error):
+                self.release(topic)
+                self.forget_empty(slot)
+                Err(TableError.Allocation(error))
+
+    def renew(self: &mut Table[A], slot: i64, ticket: u64) -> bool:
+        match self.entry(slot, ticket):
+            case Some(index):
+                record = self.at_mut(slot)
+                record.entries[index].unannounced = True
+                self.owe(slot)
+                True
+            case Nothing:
+                False
+
+    def link(self: &mut Table[A], slot: i64, topic: i64, ticket: u64) -> Result[(), AllocError]:
+        # Reserving first means that a failure leaves neither link.
+        before = self.at_mut(slot)
+        before.entries.reserve(1)?
+        self._topics[topic].members.append(Member(slot, ticket))?
+        record = self.at_mut(slot)
+        record.entries.append(Entry(topic, ticket, True, 0u64))?
+        self.owe(slot)
+        # Below _most_subscriptions.
+        unchecked:
+            self._subscriptions += 1
+        Ok(())
+
+    # `subscribe` checked that a slot is unused.
+    def admit(self: &mut Table[A], address: A, key: u64, time: u64) -> Result[i64, AllocError]:
+        record = Subscriber[A](address, key, self._session.wrapping_add(1u64), time, False, list[Entry]()?)
+        slot = self._unused[-1] if len(self._unused) > 0 else len(self._subscribers)
+        self._index.insert(key, slot)?
+        self._session = record.session
+        if self._unused.pop().is_some():
+            self._subscribers[slot] = record
+        else:
+            self._subscribers.append(record).unwrap()
+        Ok(slot)
+
+    def create(self: &mut Table[A], name: list[u8], code: u64) -> Result[i64, AllocError]:
+        bucket = self.bucket(code)
+        head = self._buckets[bucket]
+        mut slot = self._free
+        if slot >= 0:
+            record = &mut self._topics[slot]
+            self._free = record.next
+            record.name = name
+            record.hash = code
+            record.next = head
+        else:
+            slot = len(self._topics)
+            self._topics.append(Topic(name, code, head, list[Member]()?))?
+        self._buckets[bucket] = slot
+        # Below _most_topics.
+        unchecked:
+            self._live += 1
+        Ok(slot)
+
+    # Ends one subscription. Returns whether it existed.
+    pub def unsubscribe(self: &mut Table[A], key: u64, ticket: u64) -> bool:
+        match self._index.get(key):
+            case Some(slot):
+                self.end(slot, ticket)
+            case Nothing:
+                False
+
+    # Among the topic's members, the last takes the place of the one ended.
+    pub def end(self: &mut Table[A], slot: i64, ticket: u64) -> bool:
+        match self.entry(slot, ticket):
+            case Some(index):
+                record = self.at_mut(slot)
+                topic = record.entries[index].topic
+                take_out(&mut record.entries, index)
+                self.unlink(topic, slot, ticket)
+                self.forget_empty(slot)
+                True
+            case Nothing:
+                False
+
+    # Ends the subscriptions of `key` that are older than `ticket`.
+    pub def end_before(self: &mut Table[A], key: u64, ticket: u64) -> ():
+        slot = match self._index.get(key):
+            case Some(slot):
+                slot
+            case Nothing:
+                return
+        # Ending one moves the last, already visited, to its place.
+        mut at = len(self.at(slot).entries)
+        while at > 0:
+            at = at.wrapping_sub(1)
+            found = self.at(slot).entries[at].ticket
+            if found < ticket:
+                drop(self.end(slot, found))
+
+    def entry(self, slot: i64, ticket: u64) -> Option[i64]:
+        record = self.at(slot)
+        for index, entry in enumerate(&record.entries):
+            if entry.ticket == ticket:
+                return Some(index)
+        Nothing
+
+    # Ends every subscription of the subscriber in this slot.
+    pub def remove(self: &mut Table[A], slot: i64) -> ():
+        while True:
+            record = self.at_mut(slot)
+            match record.entries.pop():
+                case Some(entry):
+                    self.unlink(entry.topic, slot, entry.ticket)
+                case Nothing:
+                    break
+        self.forget_empty(slot)
+
+    pub def slots(self) -> i64:
+        len(self._subscribers)
+
+    # Whether this is a subscriber last heard from before `time`.
+    pub def is_silent(self, slot: i64, time: u64) -> bool:
+        subscriber = self.at(slot)
+        len(subscriber.entries) > 0 and subscriber.seen < time
+
+    def unlink(self: &mut Table[A], topic: i64, slot: i64, ticket: u64) -> ():
+        members = &mut self._topics[topic].members
+        for index in range(len(members)):
+            if members[index].subscriber == slot and members[index].ticket == ticket:
+                take_out(members, index)
+                break
+        # One link was removed.
+        unchecked:
+            self._subscriptions -= 1
+        self.release(topic)
+
+    # Returns a topic without members to the free list.
+    def release(self: &mut Table[A], topic: i64) -> ():
+        if len(self._topics[topic].members) > 0:
+            return
+        bucket = self.bucket(self._topics[topic].hash)
+        after = self._topics[topic].next
+        mut at = self._buckets[bucket]
+        if at == topic:
+            self._buckets[bucket] = after
+        else:
+            while self._topics[at].next != topic:
+                at = self._topics[at].next
+            self._topics[at].next = after
+        # A once popular topic must not keep its memory.
+        match list[Member]():
+            case Ok(members):
+                self._topics[topic].members = members
+            case Err(_):
+                pass
+        self._topics[topic].next = self._free
+        self._free = topic
+        # The topic was live.
+        unchecked:
+            self._live -= 1
+
+    def forget_empty(self: &mut Table[A], slot: i64) -> ():
+        if len(self.at(slot).entries) > 0:
+            return
+        self.unowe(slot)
+        key = self.at(slot).key
+        drop(self._index.pop(key))
+        self._unused.append(slot).unwrap()
+
+    def owe(self: &mut Table[A], slot: i64) -> ():
+        if not self.at(slot).owed:
+            record = self.at_mut(slot)
+            record.owed = True
+            self._debtors.append(slot).unwrap()
+
+    def unowe(self: &mut Table[A], slot: i64) -> ():
+        if self.at(slot).owed:
+            record = self.at_mut(slot)
+            record.owed = False
+            for index in range(len(self._debtors)):
+                if self._debtors[index] == slot:
+                    take_out(&mut self._debtors, index)
+                    return
+
+    # Records that a message for this subscription was lost, and returns
+    # whether it exists. While Attached is owed, Missed follows it.
+    pub def miss(self: &mut Table[A], slot: i64, ticket: u64) -> bool:
+        match self.entry(slot, ticket):
+            case Some(index):
+                record = self.at_mut(slot)
+                entry = &mut record.entries[index]
+                entry.missed = entry.missed.wrapping_add(1u64)
+                self.owe(slot)
+                True
+            case Nothing:
+                False
+
+    pub def debtors(self) -> i64:
+        len(self._debtors)
+
+    pub def debtor(self, index: i64) -> i64:
+        self._debtors[index]
+
+    # Whether no subscription to `topic` waits for a notice.
+    pub def is_told(self, topic: i64) -> bool:
+        for member in &self._topics[topic].members:
+            if self.is_owed(member.subscriber):
+                if Some(index) = self.entry(member.subscriber, member.ticket):
+                    record = self.at(member.subscriber)
+                    entry = &record.entries[index]
+                    if entry.unannounced or entry.missed > 0u64:
+                        return False
+        True
+
+    # The next notice this subscriber must receive.
+    pub def notice(self, slot: i64) -> Option[Notice]:
+        record = self.at(slot)
+        for entry in &record.entries:
+            if entry.unannounced:
+                return Some(Notice.Attached(entry.ticket))
+            if entry.missed > 0u64:
+                return Some(Notice.Missed(entry.ticket, entry.missed))
+        Nothing
+
+    # That notice was delivered.
+    pub def settle(self: &mut Table[A], slot: i64, notice: Notice) -> ():
+        (ticket, attached) = match notice:
+            case Notice.Attached(ticket):
+                (ticket, True)
+            case Notice.Missed(ticket, _):
+                (ticket, False)
+        match self.entry(slot, ticket):
+            case Some(index):
+                record = self.at_mut(slot)
+                entry = &mut record.entries[index]
+                if attached:
+                    entry.unannounced = False
+                else:
+                    entry.missed = 0u64
+            case Nothing:
+                pass
+        if self.notice(slot).is_none():
+            self.unowe(slot)
+
+# Removes one element; the last takes its place.
+def take_out[T](items: &mut list[T], index: i64) -> ():
+    last = len(items) - 1
+    items.swap(index, last)
+    drop(items.pop())
+
+def same(name: &list[u8], other: &[u8]) -> bool:
+    if len(name) != len(other):
+        return False
+    for index in range(len(other)):
+        if name[index] != other[index]:
+            return False
+    True
+
+# `seed` scatters topics, and `session` must exceed every session of an
+# earlier table for the same subscribers.
+def table[A](limits: &Settings, seed: u64, session: u64) -> Result[Table[A], AllocError]:
+    mut size = 16
+    while size < limits.topics and size < 1048576:
+        size = size.wrapping_mul(2)
+    mut buckets = list[i64]()?
+    buckets.reserve(size)?
+    for _ in range(size):
+        buckets.append(-1)?
+    mut subscribers = list[Subscriber[A]]()?
+    subscribers.reserve(max_subscribers)?
+    mut unused = list[i64]()?
+    unused.reserve(max_subscribers)?
+    mut debtors = list[i64]()?
+    debtors.reserve(max_subscribers)?
+    Ok(Table[A](seed, session, limits.topics, limits.subscriptions, 0, buckets, list[Topic]()?, -1, 0, dict[u64, i64]()?, subscribers, unused, debtors))
+
+# One shard: a service, or an actor of a stage of its own. Its node calls
+# `started`, `receive` for each packet, and `timer` for each timer.
+pub class Shard[P, W]:
+    _wrap: W
+    _settings: Settings
+    _table: Option[Table[Address]]
+    _sweep: Option[Timer]
+    _retry: Option[Timer]
+    _dropped: u64
+
+    # Messages that a subscriber missed because its mailbox was full.
+    pub def dropped(self) -> u64:
+        self._dropped
+
+    pub def topics(self) -> i64:
+        match &self._table:
+            case Some(known):
+                known.topics()
+            case Nothing:
+                0
+
+    pub def subscriptions(self) -> i64:
+        match &self._table:
+            case Some(known):
+                known.subscriptions()
+            case Nothing:
+                0
+
+    # Whether every subscriber of `topic` that this run of the shard knows has
+    # in its mailbox each message handled so far, or a Missed that counts it.
+    pub def is_told(self, topic: &[u8]) -> bool:
+        match &self._table:
+            case Some(known):
+                match known.find(topic):
+                    case Some(at):
+                        known.is_told(at)
+                    case Nothing:
+                        True
+            case Nothing:
+                True
+
+    pub def started[M, E](self: &mut Shard[P, W], context: &mut Context[M, E]) -> Result[(), PubSubError]:
+        # A restart happens later than every session the last table made.
+        time = now()
+        seed = mix(time ^ context.address().key())
+        self._table = Some(table[Address](&self._settings, seed, time).map_error(PubSubError.Allocation)?)
+        self._retry = Nothing
+        self._sweep = Some(context.every(&self._settings.check, 0).map_error(PubSubError.Timer)?)
+        Ok(())
+
+    # Handles a packet for a shard, and ignores others. After an error the
+    # shard should restart.
+    pub def receive[M, E](self: &mut Shard[P, W], packet: Packet[P], context: &mut Context[M, E]) -> Result[(), PubSubError]:
+        match &mut self._table:
+            case Some(known):
+                dropped = handle[P, W, M, E](known, &self._wrap, packet, context)
+                self._dropped = self._dropped.wrapping_add(dropped)
+            case Nothing:
+                return Ok(())
+        self.arm(context)
+
+    # Whether `timer` was one of the shard's own.
+    pub def timer[M, E](self: &mut Shard[P, W], timer: Timer, context: &mut Context[M, E]) -> Result[bool, PubSubError]:
+        sweep = is_timer(&self._sweep, timer)
+        if not sweep and not is_timer(&self._retry, timer):
+            return Ok(False)
+        match &mut self._table:
+            case Some(known):
+                if sweep:
+                    silence = self._settings.silence().as_nanoseconds()
+                    time = now()
+                    # Unless that is before the clock began.
+                    if silence < time:
+                        for slot in range(known.slots()):
+                            if known.is_silent(slot, time.wrapping_sub(silence)):
+                                # One without room learns it from its own check.
+                                drop(context.send(*known.address(slot), self._wrap(Packet[P].Lost(context.address(), known.session(slot)))))
+                                known.remove(slot)
+                    return Ok(True)
+                # A debtor leaves the list by swapping with the last one, so
+                # walking down visits each once.
+                mut at = known.debtors()
+                while at > 0:
+                    at = at.wrapping_sub(1)
+                    if at < known.debtors():
+                        slot = known.debtor(at)
+                        settle_up[P, W, M, E](known, &self._wrap, slot, context)
+            case Nothing:
+                pass
+        self._retry = Nothing
+        self.arm(context)?
+        Ok(True)
+
+    # Tries again later to deliver the notices a full mailbox refused.
+    def arm[M, E](self: &mut Shard[P, W], context: &mut Context[M, E]) -> Result[(), PubSubError]:
+        owing = match &self._table:
+            case Some(known):
+                known.debtors() > 0
+            case Nothing:
+                False
+        if owing and self._retry.is_none():
+            self._retry = Some(context.after(&milliseconds(20u32), 0).map_error(PubSubError.Timer)?)
+        Ok(())
+
+# `wrap` must be a named function.
+pub def shard[P, W](wrap: W, settings: &Settings) -> Result[Shard[P, W], AllocError]:
+    Ok(Shard[P, W](wrap, copy(settings)?, Nothing, Nothing, Nothing, 0u64))
+
+def is_timer(held: &Option[Timer], timer: Timer) -> bool:
+    match held:
+        case Some(mine):
+            mine.key() == timer.key()
+        case Nothing:
+            False
+
+# Returns the messages lost.
+def handle[P, W, M, E](known: &mut Table[Address], wrap: &W, packet: Packet[P], context: &mut Context[M, E]) -> u64:
+    match packet:
+        case Packet.Publish(topic, message, exclude):
+            return fan_out[P, W, M, E](known, wrap, &topic[:], &message, exclude, context)
+        case Packet.Attach(client, first, joins):
+            time = now()
+            known.end_before(client.key(), first)
+            for join in joins:
+                ticket = join._ticket
+                match known.subscribe(client, client.key(), join._topic, ticket, time):
+                    case Ok(slot):
+                        settle_up[P, W, M, E](known, wrap, slot, context)
+                    case Err(_):
+                        # A client that misses this asks again.
+                        drop(context.send(client, wrap(Packet[P].Refused(ticket))))
+        case Packet.Detach(client, ticket):
+            drop(known.unsubscribe(client.key(), ticket))
+        case Packet.Leave(client):
+            match known.touch(client.key(), 0u64):
+                case Some(slot):
+                    known.remove(slot)
+                case Nothing:
+                    pass
+        case Packet.Check(client, session, sent):
+            mut answer = Packet[P].Lost(context.address(), session)
+            if Some(slot) = known.touch(client.key(), now()):
+                if known.session(slot) == session:
+                    # Agreeing would hide that messages were missed.
+                    if known.notice(slot).is_some():
+                        return 0u64
+                    answer = Packet[P].Agreed(context.address(), session, sent)
+            # A client that misses this asks again.
+            drop(context.send(client, wrap(answer)))
+        case _:
+            pass
+    0u64
+
+@copy
+enum Mailbox:
+    Open
+    Full
+    Gone
+
+# Delivers what a subscriber is owed until its mailbox is full.
+def notify[P, W, M, E](known: &mut Table[Address], wrap: &W, slot: i64, context: &mut Context[M, E]) -> Mailbox:
+    address = *known.address(slot)
+    while Some(notice) = known.notice(slot):
+        packet = match notice:
+            case Notice.Attached(ticket):
+                Packet[P].Attached(context.address(), known.session(slot), ticket)
+            case Notice.Missed(ticket, count):
+                Packet[P].Missed(ticket, count)
+        match context.send(address, wrap(packet)):
+            case Ok(_):
+                known.settle(slot, notice)
+            case Err(Undelivered.Full(_)):
+                return Mailbox.Full
+            case Err(Undelivered.Gone(_)):
+                return Mailbox.Gone
+    Mailbox.Open
+
+# Outside a fan-out, one that has gone is removed at once.
+def settle_up[P, W, M, E](known: &mut Table[Address], wrap: &W, slot: i64, context: &mut Context[M, E]) -> ():
+    match notify[P, W, M, E](known, wrap, slot, context):
+        case Mailbox.Gone:
+            known.remove(slot)
+        case _:
+            pass
+
+# Copies the message to each member and returns the copies lost. The stage
+# preempts a long fan-out at its checkpoints, so other actors run meanwhile,
+# and the shard's mailbox keeps later publications behind this one.
+def fan_out[P, W, M, E](known: &mut Table[Address], wrap: &W, name: &[u8], message: &P, exclude: Option[Except], context: &mut Context[M, E]) -> u64:
+    topic = match known.find(name):
+        case Some(topic):
+            topic
+        case Nothing:
+            return 0u64
+    mut dropped = 0u64
+    # Ending the subscription at `at` moves the last member, already visited,
+    # there, so walking down visits each once.
+    mut at = known.members(topic)
+    while at > 0:
+        at = at.wrapping_sub(1)
+        member = known.member(topic, at)
+        address = *known.address(member.subscriber)
+        excluded = match exclude:
+            case Some(other):
+                other._address.key() == address.key() and (other._ticket == 0u64 or other._ticket == member.ticket)
+            case Nothing:
+                False
+        if excluded:
+            continue
+        mut mailbox = Mailbox.Open
+        if known.is_owed(member.subscriber):
+            mailbox = notify[P, W, M, E](known, wrap, member.subscriber, context)
+        match mailbox:
+            case Mailbox.Open:
+                mailbox = match copy(message):
+                    case Ok(owned):
+                        match context.send(address, wrap(Packet[P].Deliver(member.ticket, owned))):
+                            case Ok(_):
+                                Mailbox.Open
+                            case Err(Undelivered.Full(_)):
+                                Mailbox.Full
+                            case Err(Undelivered.Gone(_)):
+                                Mailbox.Gone
+                    case Err(_):
+                        # Lost as if there were no room.
+                        Mailbox.Full
+            case _:
+                pass
+        match mailbox:
+            case Mailbox.Open:
+                pass
+            case Mailbox.Full:
+                if known.miss(member.subscriber, member.ticket):
+                    dropped = dropped.wrapping_add(1u64)
+            case Mailbox.Gone:
+                drop(known.end(member.subscriber, member.ticket))
+    dropped
+
+# Publishes a copy of `message` to every subscriber of `topic` but `exclude`.
+# Subscribers get one publisher's messages on a topic in the order it sent
+# them. An error means that nothing was sent.
+pub def publish[P, W: Callable[[Packet[P]], M], M, E](shards: &[Address], wrap: &W, topic: &[u8], message: &P, exclude: Option[Address], context: &mut Context[M, E]) -> Result[(), PublishError]:
+    skip = match exclude:
+        case Some(address):
+            Some(Except(address, 0u64))
+        case Nothing:
+            Nothing
+    offer(shards, wrap, topic, message, skip, context)
+
+def offer[P, W: Callable[[Packet[P]], M], M, E](shards: &[Address], wrap: &W, topic: &[u8], message: &P, exclude: Option[Except], context: &mut Context[M, E]) -> Result[(), PublishError]:
+    if len(topic) == 0:
+        return Err(PublishError.InvalidTopic)
+    if len(shards) == 0:
+        return Err(PublishError.Gone)
+    target = shards[shard_of(topic, len(shards))]
+    name = list(topic).map_error(PublishError.Allocation)?
+    owned = copy(message).map_error(PublishError.Allocation)?
+    match context.send(target, wrap(Packet[P].Publish(name, owned, exclude))):
+        case Ok(_):
+            Ok(())
+        case Err(Undelivered.Full(_)):
+            Err(PublishError.Full)
+        case Err(Undelivered.Gone(_)):
+            Err(PublishError.Gone)
+
+@copy
+enum Progress:
+    # The shard has yet to be told.
+    Unsent
+    Sent
+    # A check passed without an answer; at the next it is sent again.
+    Late
+    Active
+    # Ended by the application; the shard has yet to be told.
+    Leaving
+
+class Wanted:
+    name: list[u8]
+    ticket: u64
+    shard: i64
+    progress: Progress
+    # When its shard was first asked since it was last unknown there, or 0.
+    asked: u64
+    # It was active before its shard forgot it.
+    interrupted: bool
+    # Its shard was not asked at once, or had to be asked again.
+    delayed: bool
+
+    def is_unsent(self) -> bool:
+        match self.progress:
+            case Progress.Unsent:
+                True
+            case _:
+                False
+
+    def is_leaving(self) -> bool:
+        match self.progress:
+            case Progress.Leaving:
+                True
+            case _:
+                False
+
+    def is_active(self) -> bool:
+        match self.progress:
+            case Progress.Active:
+                True
+            case _:
+                False
+
+# One actor's subscriptions, kept in its node. The node passes it each packet
+# and each timer it receives.
+pub class Client[P, W]:
+    _wrap: W
+    _settings: Settings
+    _shards: list[Address]
+    # What each shard called this client, or 0.
+    _sessions: list[u64]
+    # When the last question was sent that each shard agreed to in this session,
+    # or 0.
+    _confirmed: list[u64]
+    # Shards that must still be asked whether they know this client.
+    _unasked: list[bool]
+    _wanted: list[Wanted]
+    # The last ticket given, and the oldest that is still valid. An actor
+    # keeps its address when it restarts, so tickets start at the clock and
+    # never repeat an earlier client's.
+    _tickets: u64
+    _oldest: u64
+    _timer: Option[Timer]
+    # The timer retries a send that a full mailbox refused.
+    _hurried: bool
+    # Tries refused in a row, and when the next check is due.
+    _refusals: u64
+    _due: u64
+    _random: u64
+
+    pub def subscriptions(self) -> i64:
+        mut count = 0
+        for wanted in &self._wanted:
+            if not wanted.is_leaving():
+                count = count.wrapping_add(1)
+        count
+
+    # The name of a current subscription.
+    pub def topic(self, subscription: Subscription) -> Option[&list[u8]]:
+        match self.position(subscription._ticket):
+            case Some(at):
+                Some(&self._wanted[at].name)
+            case Nothing:
+                Nothing
+
+    # Whether messages published between `subscribe` and the event Subscribed
+    # may be missing without a Missed event: the shard had no room for the
+    # request, or had to be asked again. The answer stays until the
+    # subscription ends.
+    pub def was_delayed(self, subscription: Subscription) -> bool:
+        match self.position(subscription._ticket):
+            case Some(at):
+                self._wanted[at].delayed
+            case Nothing:
+                False
+
+    # The shard that keeps `topic`. What an actor sends to it itself arrives
+    # after what it has published on the topic.
+    pub def shard_for(self, topic: &[u8]) -> Address:
+        self._shards[shard_of(topic, len(self._shards))]
+
+    # When this client sent the last request or check about a current
+    # subscription that its shard agreed to. The shard had the subscription
+    # then or later, so whatever was published before is delivered, was or will
+    # be reported as Missed, or was lost with a failure of the shard after that
+    # time. Nothing until the shard first agrees, and again from when the client
+    # learns that the shard forgot it until the shard agrees anew.
+    pub def confirmed(self, subscription: Subscription) -> Option[Instant]:
+        wanted = &self._wanted[self.position(subscription._ticket)?]
+        time = self._confirmed[wanted.shard]
+        Some(instant_at(time)) if wanted.is_active() and time > 0u64 else Nothing
+
+    def position(self, ticket: u64) -> Option[i64]:
+        for index, wanted in enumerate(&self._wanted):
+            if wanted.ticket == ticket and not wanted.is_leaving():
+                return Some(index)
+        Nothing
+
+    # Whether the ticket is current, or its end has yet to be sent.
+    def is_wanted(self, ticket: u64) -> bool:
+        for wanted in &self._wanted:
+            if wanted.ticket == ticket:
+                return True
+        False
+
+    # Asks for a topic's messages; the event Subscribed or Refused follows.
+    # Two subscriptions to one topic each receive its messages.
+    pub def subscribe[M, E](self: &mut Client[P, W], topic: &[u8], context: &mut Context[M, E]) -> Result[Subscription, PubSubError]:
+        if not is_name(topic, self._settings.topic_bytes):
+            return Err(PubSubError.InvalidTopic)
+        # Ended subscriptions count until their shard is told, so repeated
+        # changes cannot grow the list.
+        if len(self._wanted) >= self._settings.per_client:
+            return Err(PubSubError.TooMany)
+        name = list(topic).map_error(PubSubError.Allocation)?
+        # The timer comes first: without one nothing would notice a loss.
+        if self._timer.is_none():
+            self._due = now().wrapping_add(self.spread(self._settings.check.as_nanoseconds()))
+            self.arm(False, context)?
+        self._tickets = self._tickets.wrapping_add(1u64)
+        made = Subscription(self._tickets)
+        shard = shard_of(topic, len(self._shards))
+        self._wanted.append(Wanted(name, made._ticket, shard, Progress.Unsent, 0u64, False, False)).map_error(PubSubError.Allocation)?
+        self.flush(context)?
+        Ok(made)
+
+    # Ends a subscription; no event for it follows. Returns whether it was
+    # current.
+    pub def unsubscribe[M, E](self: &mut Client[P, W], subscription: Subscription, context: &mut Context[M, E]) -> Result[bool, PubSubError]:
+        match self.position(subscription._ticket):
+            case Some(at):
+                if self._wanted[at].is_unsent():
+                    take_out(&mut self._wanted, at)
+                else:
+                    self._wanted[at].progress = Progress.Leaving
+                self.flush(context)?
+                Ok(True)
+            case Nothing:
+                Ok(False)
+
+    # As the function `publish`, to this client's shards. `exclude` is
+    # a subscription of this client that does not receive the message.
+    pub def publish[M, E](self, topic: &[u8], message: &P, exclude: Option[Subscription], context: &mut Context[M, E]) -> Result[(), PublishError]:
+        if not is_name(topic, self._settings.topic_bytes):
+            return Err(PublishError.InvalidTopic)
+        skip = match exclude:
+            case Some(subscription):
+                Some(Except(context.address(), subscription._ticket))
+            case Nothing:
+                Nothing
+        offer(&self._shards, &self._wrap, topic, message, skip, context)
+
+    # Ends every subscription. A shard that cannot be told now forgets this
+    # client at its next delivery, or once it has not been heard from.
+    pub def close[M, E](self: &mut Client[P, W], context: &mut Context[M, E]) -> ():
+        for shard in range(len(self._shards)):
+            mut known = False
+            for wanted in &self._wanted:
+                if wanted.shard == shard and not wanted.is_unsent():
+                    known = True
+            if known:
+                drop(context.send(self._shards[shard], self._wrap(Packet[P].Leave(context.address()))))
+            self.renounce(shard)
+        self._wanted.clear()
+        self._oldest = self._tickets.wrapping_add(1u64)
+        self.disarm(context)
+
+    # What a received packet means to the application, if anything.
+    pub def receive[M, E](self: &mut Client[P, W], packet: Packet[P], context: &mut Context[M, E]) -> Result[Option[Event[P]], PubSubError]:
+        match packet:
+            case Packet.Direct(message):
+                return Ok(Some(Event[P].Direct(message)))
+            case Packet.Deliver(ticket, message):
+                if self.position(ticket).is_some():
+                    return Ok(Some(Event[P].Message(Subscription(ticket), message)))
+            case Packet.Missed(ticket, count):
+                if self.position(ticket).is_some():
+                    return Ok(Some(Event[P].Missed(Subscription(ticket), count)))
+            case Packet.Refused(ticket):
+                match self.position(ticket):
+                    case Some(at):
+                        take_out(&mut self._wanted, at)
+                        return Ok(Some(Event[P].Refused(Subscription(ticket))))
+                    case Nothing:
+                        pass
+            case Packet.Attached(sender, session, ticket):
+                return self.attached(sender, session, ticket, context)
+            case Packet.Lost(sender, session):
+                match self.shard_at(sender):
+                    case Some(shard):
+                        # An answer about an earlier session says nothing new.
+                        if self._sessions[shard] == session:
+                            self.renounce(shard)
+                            self.interrupt(shard, u64.MAX)
+                            self.flush(context)?
+                    case Nothing:
+                        pass
+            case Packet.Agreed(sender, session, sent):
+                if Some(shard) = self.shard_at(sender):
+                    if self._sessions[shard] == session and self._confirmed[shard] < sent:
+                        self._confirmed[shard] = sent
+            case _:
+                pass
+        Ok(Nothing)
+
+    # The shard does not know this client, or no longer needs to.
+    def renounce(self: &mut Client[P, W], shard: i64) -> ():
+        self._sessions[shard] = 0u64
+        self._confirmed[shard] = 0u64
+        self._unasked[shard] = False
+
+    def attached[M, E](self: &mut Client[P, W], sender: Address, session: u64, ticket: u64, context: &mut Context[M, E]) -> Result[Option[Event[P]], PubSubError]:
+        if ticket < self._oldest:
+            return Ok(Nothing)
+        match self.shard_at(sender):
+            case Some(shard):
+                if not self.is_wanted(ticket):
+                    # It ended while a repeated request was on its way.
+                    self._wanted.append(Wanted(list[u8]().map_error(PubSubError.Allocation)?, ticket, shard, Progress.Leaving, 0u64, False, False)).map_error(PubSubError.Allocation)?
+                before = self._sessions[shard]
+                if before != session:
+                    self.renounce(shard)
+                    self._sessions[shard] = session
+                    if before != 0u64:
+                        # The shard forgot this client before it handled this
+                        # subscription, and earlier ones with it.
+                        self.interrupt(shard, ticket)
+            case Nothing:
+                return Ok(Nothing)
+        mut event: Option[Event[P]] = Nothing
+        match self.position(ticket):
+            case Some(at):
+                wanted = &mut self._wanted[at]
+                if not wanted.is_active():
+                    event = Some(Event[P].Missed(Subscription(ticket), 0u64) if wanted.interrupted else Event[P].Subscribed(Subscription(ticket)))
+                    wanted.progress = Progress.Active
+                    wanted.interrupted = False
+                    # The answer may be to the first of several requests.
+                    if self._confirmed[wanted.shard] < wanted.asked:
+                        self._confirmed[wanted.shard] = wanted.asked
+            case Nothing:
+                pass
+        self.flush(context)?
+        Ok(event)
+
+    def shard_at(self, address: Address) -> Option[i64]:
+        for index, shard in enumerate(&self._shards):
+            if shard.key() == address.key():
+                return Some(index)
+        Nothing
+
+    # The shard no longer has the subscriptions older than `ticket`.
+    def interrupt(self: &mut Client[P, W], shard: i64, ticket: u64) -> ():
+        mut at = len(self._wanted)
+        while at > 0:
+            at = at.wrapping_sub(1)
+            if self._wanted[at].shard != shard or self._wanted[at].ticket >= ticket:
+                continue
+            if self._wanted[at].is_leaving():
+                take_out(&mut self._wanted, at)
+                continue
+            if self._wanted[at].is_active():
+                self._wanted[at].interrupted = True
+            self._wanted[at].progress = Progress.Unsent
+            self._wanted[at].asked = 0u64
+            self._wanted[at].delayed = True
+
+    # Whether `timer` was the client's own, which has tag 0. It keeps the
+    # client known to its shards, and finds out when one has restarted.
+    pub def timer[M, E](self: &mut Client[P, W], timer: Timer, context: &mut Context[M, E]) -> Result[bool, PubSubError]:
+        if not is_timer(&self._timer, timer):
+            return Ok(False)
+        self._timer = Nothing
+        time = now()
+        # Also while the timer hurries for a shard without room.
+        if time >= self._due:
+            self._due = time.wrapping_add(self.spread(self._settings.check.as_nanoseconds()))
+            for wanted in &mut self._wanted:
+                match wanted.progress:
+                    case Progress.Sent:
+                        wanted.progress = Progress.Late
+                    case Progress.Late:
+                        wanted.progress = Progress.Unsent
+                        wanted.delayed = True
+                    case _:
+                        pass
+            for shard in range(len(self._shards)):
+                self._unasked[shard] = self._sessions[shard] != 0u64
+        self._hurried = False
+        self.flush(context)?
+        Ok(True)
+
+    # Tells the shards what they have yet to hear, and keeps the timer that
+    # the rest needs.
+    def flush[M, E](self: &mut Client[P, W], context: &mut Context[M, E]) -> Result[(), PubSubError]:
+        mut waiting = False
+        for shard in range(len(self._shards)):
+            if self._unasked[shard]:
+                match context.send(self._shards[shard], self._wrap(Packet[P].Check(context.address(), self._sessions[shard], now()))):
+                    case Err(Undelivered.Full(_)):
+                        waiting = True
+                        # A request would find no room either.
+                        continue
+                    case _:
+                        self._unasked[shard] = False
+            if not self.tell(shard, context).map_error(PubSubError.Allocation)?:
+                waiting = True
+        if not waiting:
+            self._refusals = 0u64
+        for wanted in &mut self._wanted:
+            if wanted.is_unsent():
+                wanted.delayed = True
+        if len(self._wanted) == 0 or (waiting and not self._hurried):
+            self.disarm(context)
+        if self._timer.is_none() and len(self._wanted) > 0:
+            self.arm(waiting, context)?
+        Ok(())
+
+    def disarm[M, E](self: &mut Client[P, W], context: &mut Context[M, E]) -> ():
+        match self._timer:
+            case Some(timer):
+                drop(context.cancel(timer))
+            case Nothing:
+                pass
+        self._timer = Nothing
+        self._hurried = False
+
+    # Returns False when the shard has no room. One that has stopped is tried
+    # again at the next check.
+    def tell[M, E](self: &mut Client[P, W], shard: i64, context: &mut Context[M, E]) -> Result[bool, AllocError]:
+        target = self._shards[shard]
+        mut joins = list[Join]()?
+        mut at = len(self._wanted)
+        while at > 0:
+            at = at.wrapping_sub(1)
+            wanted = &self._wanted[at]
+            if wanted.shard != shard:
+                continue
+            if wanted.is_unsent():
+                joins.append(Join(copy(&wanted.name)?, wanted.ticket))?
+            elif wanted.is_leaving():
+                match context.send(target, self._wrap(Packet[P].Detach(context.address(), wanted.ticket))):
+                    case Err(Undelivered.Full(_)):
+                        return Ok(False)
+                    case _:
+                        take_out(&mut self._wanted, at)
+        if len(joins) == 0:
+            return Ok(True)
+        # `attached` relies on the shard handling them in ticket order.
+        joins.sort_by_key(def(join: &Join) -> u64: join._ticket)
+        time = now()
+        match context.send(target, self._wrap(Packet[P].Attach(context.address(), self._oldest, joins))):
+            case Ok(_):
+                for wanted in &mut self._wanted:
+                    if wanted.shard == shard and wanted.is_unsent():
+                        wanted.progress = Progress.Sent
+                        if wanted.asked == 0u64:
+                            wanted.asked = time
+                Ok(True)
+            case Err(Undelivered.Full(_)):
+                Ok(False)
+            case Err(Undelivered.Gone(_)):
+                Ok(True)
+
+    # Between a half and one and a half spans, so that clients do not all ask
+    # a restarted shard at once.
+    def spread(self: &mut Client[P, W], span: u64) -> u64:
+        self._random = mix(self._random.wrapping_add(11400714819323198485u64))
+        extra = unchecked:
+            # The divisor is odd.
+            self._random % (span | 1u64)
+        (span // 2u64).wrapping_add(extra)
+
+    # The timer runs until the next check, or sooner for a shard without room.
+    # The pause starts at 10 to 30 ms, doubles after every second try and stays
+    # below a second, so that many clients do not add to a full shard's load.
+    def arm[M, E](self: &mut Client[P, W], hurried: bool, context: &mut Context[M, E]) -> Result[(), PubSubError]:
+        time = now()
+        mut delay = self._due.wrapping_sub(time) if self._due > time else 0u64
+        if hurried:
+            # At most 640 ms.
+            span = unchecked:
+                20000000u64 << self._refusals // 2u64
+            pause = self.spread(span)
+            delay = pause if pause < delay else delay
+            if self._refusals < 11u64:
+                self._refusals = self._refusals.wrapping_add(1u64)
+        self._timer = Some(context.after(&nanoseconds(delay), 0).map_error(PubSubError.Timer)?)
+        self._hurried = hurried
+        Ok(())
+
+# `shards` are the addresses of every shard, in the same order for all clients
+# and publishers. `wrap` must be a named function. `seed` should differ
+# between clients: an actor's address key does. An actor has one client at a
+# time.
+pub def client[P, W](shards: &[Address], wrap: W, settings: &Settings, seed: u64) -> Result[Client[P, W], PubSubError]:
+    if len(shards) == 0:
+        return Err(PubSubError.NoShards)
+    mut known = list[Address]().map_error(PubSubError.Allocation)?
+    mut sessions = list[u64]().map_error(PubSubError.Allocation)?
+    mut unasked = list[bool]().map_error(PubSubError.Allocation)?
+    for shard in shards:
+        known.append(*shard).map_error(PubSubError.Allocation)?
+        sessions.append(0u64).map_error(PubSubError.Allocation)?
+        unasked.append(False).map_error(PubSubError.Allocation)?
+    time = now()
+    Ok(Client[P, W](wrap, copy(settings).map_error(PubSubError.Allocation)?, known, copy(sessions).map_error(PubSubError.Allocation)?, sessions, unasked, list[Wanted]().map_error(PubSubError.Allocation)?, time, time.wrapping_add(1u64), Nothing, False, 0u64, 0u64, mix(seed ^ time)))

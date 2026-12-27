@@ -1,0 +1,22 @@
+# The log has one writer, so only the serial server records from actors.
+def note(line: &strview) -> ():
+    observations.record(line)
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    mut settings = std.actor.http.server.service_config(services)
+    settings.restarts = restarts
+    settings.mailbox = mailbox
+    settings.connection_mailbox = connection_mailbox
+    mut tls: Option[std.tls.ServerConfig] = Nothing
+    if secure:
+        tls = Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
+    jobs = std.actor.blocking.open_pool(&std.actor.blocking.Limits(1, 4, 1024, 1024, 1048576)).unwrap()
+    attached = Some(&jobs) if pooled else Nothing
+    mut report = std.actor.http.server.Report(Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0u64, 0u64, 0u64)
+    match std.actor.http.server.serve_with_services(listener, tls, counter, connect, &settings, config, stop, attached):
+        case Ok(served):
+            report = served
+        case Err(error):
+            observations.record(&str.repr(&error).unwrap())
+    observations.flush()
+    report

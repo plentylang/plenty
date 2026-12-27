@@ -1,0 +1,360 @@
+# The HTML document around a rendered page, and fixed files from program
+# memory. Neither reads a file or a clock, so both are valid in an actor
+# callback, and their text is kept as bytes so that both fit an actor node.
+# See book/src/design/stdlib/actor-webapp-page.md.
+import std.actor.webapp.reply
+import std.bytes
+import std.crypto
+import std.encoding
+import std.http
+import std.mime
+import std.template
+from std.actor.http.server import ServerError
+from std.actor.webapp.assets import LIVE_JS, PHOENIX_JS
+from std.actor.webapp.reply import Reply
+from std.bytes import Bytes, BytesError
+from std.crypto import CryptoError
+from std.encoding import EncodingError
+from std.fmt import Formatter, FormatError
+from std.http import RequestHead, RequestTarget
+from std.template import HtmlContext, TemplateError
+
+@copy
+pub enum PageError:
+    # Neither a path on this server nor an https URL.
+    InvalidUrl
+    # A line break or other control character in the policy.
+    InvalidPolicy
+    # The document would exceed its byte limit.
+    TooLarge
+    # An asset with this path exists.
+    DuplicateAsset
+    Reply(ServerError)
+    Allocation(AllocError)
+
+    pub def format[W](self, output: &mut Formatter[W]) -> Result[(), FormatError]:
+        message = match self:
+            case PageError.InvalidUrl:
+                "neither a path on this server nor an https URL"
+            case PageError.InvalidPolicy:
+                "the policy contains a control character"
+            case PageError.TooLarge:
+                "the document exceeds its byte limit"
+            case PageError.DuplicateAsset:
+                "an asset with this path exists"
+            case PageError.Reply(_):
+                "the reply could not be built"
+            case PageError.Allocation(_):
+                "out of memory"
+        output.text(message)
+
+# Scripts, styles, images, frames and connections from this server only, and
+# no inline script or style. 'self' covers a WebSocket to the same host.
+pub const default_policy: str = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, PageError]:
+    result.map_error(PageError.Allocation)
+
+def replied[T](result: Result[T, ServerError]) -> Result[T, PageError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(ServerError.Allocation(cause)):
+            Err(PageError.Allocation(cause))
+        case Err(cause):
+            Err(PageError.Reply(cause))
+
+# Appends `source` within `limit` bytes.
+def put(out: &mut Bytes, source: &[u8], limit: i64) -> Result[(), PageError]:
+    # out.len() never exceeds limit.
+    room = unchecked:
+        limit - out.len()
+    if len(source) > room:
+        return Err(PageError.TooLarge)
+    allocated(out.extend(source))
+
+def put_escaped(out: &mut Bytes, source: &strview, context: HtmlContext, limit: i64) -> Result[(), PageError]:
+    room = unchecked:
+        limit - out.len()
+    match std.template.escape(source, context, NonNegative.try_from(room).unwrap()):
+        case Ok(text):
+            put(out, text.as_bytes(), limit)
+        case Err(TemplateError.Allocation(cause)):
+            Err(PageError.Allocation(cause))
+        case Err(_):
+            Err(PageError.TooLarge)
+
+# ` name="value"`
+def put_attribute(out: &mut Bytes, name: &strview, value: &strview, limit: i64) -> Result[(), PageError]:
+    put(out, b" ", limit)?
+    put(out, name.as_bytes(), limit)?
+    put(out, b"=\"", limit)?
+    put_escaped(out, value, HtmlContext.DoubleQuotedAttribute, limit)?
+    put(out, b"\"", limit)
+
+def valid_url(url: &strview) -> bool:
+    if std.actor.webapp.reply.is_local(url):
+        return True
+    raw = url.as_bytes()
+    # The rest, with one of the slashes, must look like a path.
+    std.bytes.starts_with(raw, b"https://") and len(raw) > 8 and std.actor.webapp.reply.is_local(&url[7:])
+
+# A live page's root element around `body`, which is trusted HTML such as the
+# output of std.template. The browser reads `session`: sign it, and keep
+# secrets out of it.
+pub def live_root(id: &strview, session: &strview, body: &strview, max_bytes: NonNegative[i64] = 1048576) -> Result[str, PageError]:
+    limit = max_bytes.get()
+    mut out = allocated(std.bytes.empty())?
+    put(&mut out, b"<div", limit)?
+    put_attribute(&mut out, "data-live", id, limit)?
+    put_attribute(&mut out, "data-session", session, limit)?
+    put(&mut out, b">", limit)?
+    put(&mut out, body.as_bytes(), limit)?
+    put(&mut out, b"</div>", limit)?
+    finished(&out)
+
+def finished(source: &Bytes) -> Result[str, PageError]:
+    match source.to_text():
+        case Ok(text):
+            Ok(text)
+        case Err(BytesError.Allocation(cause)):
+            Err(PageError.Allocation(cause))
+        case Err(_):
+            __trap("std.actor.webapp.page: joined text is not UTF-8")
+
+# Limit of all head links together; the application chooses them.
+const max_links: i64 = 65536
+
+# What an application's pages have in common: language, links and policy.
+pub class Shell:
+    _language: Bytes
+    _links: Bytes
+    _policy: Bytes
+
+    pub def add_style(self: &mut Shell, url: &strview) -> Result[(), PageError]:
+        self.add_link("<link rel=\"stylesheet\" href=\"", url, "\">\n")
+
+    pub def add_icon(self: &mut Shell, url: &strview) -> Result[(), PageError]:
+        self.add_link("<link rel=\"icon\" href=\"", url, "\">\n")
+
+    # Scripts run in the order added, after the document has been parsed.
+    pub def add_script(self: &mut Shell, url: &strview) -> Result[(), PageError]:
+        self.add_link("<script defer src=\"", url, "\"></script>\n")
+
+    # The script of live pages, told which path its socket connects to. Add
+    # the script of phoenix.js before it.
+    pub def add_live_script(self: &mut Shell, url: &strview, socket: &strview) -> Result[(), PageError]:
+        if not valid_url(url) or not std.actor.webapp.reply.is_local(socket):
+            return Err(PageError.InvalidUrl)
+        mut link = allocated(std.bytes.empty())?
+        put(&mut link, b"<script defer", max_links)?
+        put_attribute(&mut link, "src", url, max_links)?
+        put_attribute(&mut link, "data-socket", socket, max_links)?
+        put(&mut link, b"></script>\n", max_links)?
+        put(&mut self._links, &link, max_links)
+
+    # Serves phoenix.js and live.js from `assets` and adds both scripts, with
+    # `socket` as the path live pages connect to. Scripts that use them, such
+    # as hooks or an application's own channels, are added after this.
+    pub def add_client(self: &mut Shell, assets: &mut Assets, socket: &strview) -> Result[(), PageError]:
+        if not std.actor.webapp.reply.is_local(socket):
+            return Err(PageError.InvalidUrl)
+        assets.add("/phoenix.js", PHOENIX_JS)?
+        assets.add("/live.js", LIVE_JS)?
+        self.add_script("/phoenix.js")?
+        self.add_live_script("/live.js", socket)
+
+    def add_link(self: &mut Shell, before: &strview, url: &strview, after: &strview) -> Result[(), PageError]:
+        if not valid_url(url):
+            return Err(PageError.InvalidUrl)
+        mut link = allocated(std.bytes.empty())?
+        put(&mut link, before.as_bytes(), max_links)?
+        put_escaped(&mut link, url, HtmlContext.DoubleQuotedAttribute, max_links)?
+        put(&mut link, after.as_bytes(), max_links)?
+        put(&mut self._links, &link, max_links)
+
+    # Replaces the Content-Security-Policy; empty sends none.
+    pub def set_policy(self: &mut Shell, policy: &strview) -> Result[(), PageError]:
+        if not std.actor.webapp.reply.is_value(policy.as_bytes()):
+            return Err(PageError.InvalidPolicy)
+        self._policy = allocated(std.bytes.from_bytes(policy.as_bytes()))?
+        Ok(())
+
+    # An independent shell with the same settings, such as for another actor.
+    pub def copy(self) -> Result[Shell, AllocError]:
+        Ok(Shell(self._language.copy()?, self._links.copy()?, self._policy.copy()?))
+
+    # The whole document. `title` is text; `body` is trusted HTML, such as
+    # the output of std.template.
+    pub def render(self, title: &strview, body: &strview, max_bytes: NonNegative[i64] = 1048576) -> Result[Bytes, PageError]:
+        limit = max_bytes.get()
+        mut out = allocated(std.bytes.empty())?
+        put(&mut out, b"<!doctype html>\n<html lang=\"", limit)?
+        put(&mut out, &self._language, limit)?
+        put(&mut out, b"\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>", limit)?
+        put_escaped(&mut out, title, HtmlContext.Text, limit)?
+        put(&mut out, b"</title>\n", limit)?
+        put(&mut out, &self._links, limit)?
+        put(&mut out, b"</head>\n<body>\n", limit)?
+        put(&mut out, body.as_bytes(), limit)?
+        put(&mut out, b"\n</body>\n</html>\n", limit)?
+        Ok(out)
+
+    # `render` as a reply with the policy. It is not cached, because a page
+    # can hold a visitor's session.
+    pub def reply(self, status: i64, title: &strview, body: &strview, max_bytes: NonNegative[i64] = 1048576) -> Result[Reply, PageError]:
+        mut out = replied(std.actor.webapp.reply.reply(status, "text/html; charset=utf-8", self.render(title, body, max_bytes)?))?
+        if self._policy.len() > 0:
+            replied(out.add("Content-Security-Policy", &finished(&self._policy)?))?
+        replied(out.add("X-Content-Type-Options", "nosniff"))?
+        replied(out.add("Referrer-Policy", "strict-origin-when-cross-origin"))?
+        replied(out.add("Cache-Control", "no-store"))?
+        Ok(out)
+
+# `language` is the `lang` attribute, such as `en`.
+pub def shell(language: &strview) -> Result[Shell, PageError]:
+    mut escaped = allocated(std.bytes.empty())?
+    put_escaped(&mut escaped, language, HtmlContext.DoubleQuotedAttribute, 255)?
+    Ok(Shell(escaped, allocated(std.bytes.empty())?, allocated(std.bytes.from_text(default_policy))?))
+
+@copy
+pub enum Caching:
+    # The browser asks each time and normally gets 304.
+    Revalidate
+    # The browser does not ask again for a year. Only for a path that
+    # changes whenever the content does.
+    Immutable
+
+class Asset:
+    path: Bytes
+    content: bytes
+    caching: Caching
+    # The ETag, computed when the file is added: connections copy the list
+    # made at startup, so none of them has to hash a file.
+    tag: Bytes
+
+# Whether If-None-Match names `tag`, by weak comparison (RFC 9110 section
+# 13.1.2). `tag` contains no comma.
+def is_cached(head: &RequestHead, tag: &Bytes) -> bool:
+    for index in range(len(head.headers)):
+        field = &head.headers[index]
+        if not std.http.same_name(&field.name, "if-none-match"):
+            continue
+        source = field.value.as_bytes()
+        mut start = 0
+        while start <= len(source):
+            mut stop = len(source)
+            match std.bytes.find_byte(&source[start:], 44u8):
+                case Some(at):
+                    # Inside `source`.
+                    unchecked:
+                        stop = start + at
+                case Nothing:
+                    pass
+            if names(trimmed(&source[start:stop]), tag):
+                return True
+            unchecked:
+                start = stop + 1
+    False
+
+def names(item: &[u8], tag: &[u8]) -> bool:
+    if len(item) == 1 and item[0] == 42u8:
+        return True
+    if std.bytes.starts_with(item, b"W/"):
+        return equal(&item[2:], tag)
+    equal(item, tag)
+
+def equal(left: &[u8], right: &[u8]) -> bool:
+    len(left) == len(right) and std.bytes.starts_with(left, right)
+
+def trimmed(source: &[u8]) -> &[u8]:
+    mut start = 0
+    mut stop = len(source)
+    # 0 <= start <= stop <= len(source).
+    unchecked:
+        while start < stop and (source[start] == 32u8 or source[start] == 9u8):
+            start += 1
+        while stop > start and (source[stop - 1] == 32u8 or source[stop - 1] == 9u8):
+            stop -= 1
+    &source[start:stop]
+
+def tag_of(content: bytes) -> Result[Bytes, PageError]:
+    digest = match std.crypto.sha256(content):
+        case Ok(digest):
+            digest
+        case Err(CryptoError.Allocation(cause)):
+            return Err(PageError.Allocation(cause))
+        case Err(_):
+            __trap("std.actor.webapp.page: SHA-256 failed")
+    # 128 bits are enough to tell versions of a file apart.
+    mut out = allocated(std.bytes.from_text("\""))?
+    match std.encoding.hex_encode(&digest[:16]):
+        case Ok(text):
+            allocated(out.extend(&text))?
+        case Err(EncodingError.Allocation(cause)):
+            return Err(PageError.Allocation(cause))
+        case Err(_):
+            __trap("std.actor.webapp.page: hexadecimal encoding failed")
+    allocated(out.extend(b"\""))?
+    Ok(out)
+
+# Files compiled into the program, each at one exact path.
+pub class Assets:
+    _entries: list[Asset]
+
+    # `path` is the request path, compared byte for byte, and its extension
+    # decides the content type.
+    pub def add(self: &mut Assets, path: &strview, content: bytes, caching: Caching = Caching.Revalidate) -> Result[(), PageError]:
+        if not std.actor.webapp.reply.is_local(path):
+            return Err(PageError.InvalidUrl)
+        if self.find(path) >= 0:
+            return Err(PageError.DuplicateAsset)
+        name = allocated(std.bytes.from_bytes(path.as_bytes()))?
+        allocated(self._entries.append(Asset(name, content, caching, tag_of(content)?)))
+
+    # An independent list of the same files, such as for another actor. The
+    # files are neither copied nor hashed again.
+    pub def copy(self) -> Result[Assets, AllocError]:
+        mut entries = list[Asset].new()?
+        for index in range(len(self._entries)):
+            entry = &self._entries[index]
+            entries.append(Asset(entry.path.copy()?, entry.content, entry.caching, entry.tag.copy()?))?
+        Ok(Assets(entries))
+
+    def find(self, path: &strview) -> i64:
+        for index in range(len(self._entries)):
+            if equal(&self._entries[index].path, path.as_bytes()):
+                return index
+        -1
+
+    # The reply when the path is an asset's: the file, 304, or 405.
+    # Nothing leaves the request to the application's routes.
+    pub def answer(self, head: &RequestHead, target: &RequestTarget) -> Result[Option[Reply], PageError]:
+        index = self.find(&target.path)
+        if index < 0:
+            return Ok(Nothing)
+        if head.method != "GET" and head.method != "HEAD":
+            return Ok(Some(replied(std.actor.webapp.reply.method_not_allowed("GET, HEAD"))?))
+        entry = &self._entries[index]
+        Ok(Some(found(entry, is_cached(head, &entry.tag))?))
+
+def found(entry: &Asset, cached: bool) -> Result[Reply, PageError]:
+    mut out = if cached:
+        replied(std.actor.webapp.reply.empty(304))?
+    else:
+        media = media_type(&finished(&entry.path)?)?
+        replied(std.actor.webapp.reply.constant(200, &media, entry.content))?
+    replied(out.add("ETag", &finished(&entry.tag)?))?
+    replied(out.add("Cache-Control", "public, max-age=31536000, immutable" if entry.caching == Caching.Immutable else "no-cache"))?
+    replied(out.add("X-Content-Type-Options", "nosniff"))?
+    Ok(out)
+
+def media_type(path: &strview) -> Result[str, PageError]:
+    found = std.mime.from_file_name(path)
+    raw = found.as_bytes()
+    if std.bytes.starts_with(raw, b"text/") and std.bytes.find_byte(raw, 59u8).is_none():
+        return allocated(found.concat("; charset=utf-8"))
+    Ok(found)
+
+pub def assets() -> Result[Assets, PageError]:
+    Ok(Assets(allocated(list[Asset].new())?))

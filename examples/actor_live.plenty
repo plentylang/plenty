@@ -1,0 +1,311 @@
+# A poll that every visitor sees change as others vote. The page's state is on
+# the server, and the application has no JavaScript of its own.
+#
+#     cargo run --bin plenty -- examples/actor_live.plenty
+#
+# Then open http://127.0.0.1:4000/ in two windows. PORT chooses another port,
+# and SECRET (32 bytes or more) lets open pages continue after a restart. The
+# votes are kept in memory only.
+#
+# tests/webapp/poll.browser.js drives it with browser pages.
+import std.actor.webapp
+import std.actor.webapp.live
+import std.actor.webapp.page
+import std.actor.webapp.reply
+import std.actor.webapp.token
+import std.bytes
+import std.env
+import std.math
+import std.net
+import std.secrets
+import std.signal
+import std.template
+import std.time
+from std.actor.http.server import ServerError
+from std.actor.webapp import Bus, BusEvent, SocketError
+from std.actor.webapp.live import Live, LiveError, Pages, PagesError, View, ViewError
+from std.actor.webapp.page import Assets, PageError, Shell
+from std.actor.webapp.reply import Reply
+from std.actor.webapp.site import Request
+from std.actor.webapp.token import TokenError
+from std.bytes import Bytes, BytesError
+from std.json import Json, Member
+from std.sync import CancellationToken
+from std.template import TemplateError
+from std.thread import spawn
+
+const style: bytes = include_bytes("actor_live.css")
+const longest_name: i64 = 40
+const most_choices: i64 = 20
+
+const poll_page: str = """<main><h1>Where shall we eat?</h1>
+{% if loading %}<p role="status">Counting the votes</p>{% else %}<ol id="choices">
+{% for choice in choices %}<li id="choice-{{ choice.id }}">
+<span class="name">{{ choice.name }}</span>
+<meter min="0" max="{{ most }}" value="{{ choice.votes }}"></meter>
+<span class="votes">{{ choice.votes }}</span>
+<button data-live-click="vote" data-value-id="{{ choice.id }}" aria-label="Vote for {{ choice.name }}">Vote</button>
+<button data-live-click="remove" data-value-id="{{ choice.id }}" aria-label="Remove {{ choice.name }}">Remove</button>
+</li>{% else %}<li>Nothing to vote for yet</li>{% endfor %}
+</ol>{% endif %}
+<form data-live-change="edit" data-live-submit="add" data-live-reset="{{ added }}">
+<label>Somewhere else <input name="name" autocomplete="off"></label> <button>Add</button>
+{% if problem %}<p id="problem" role="alert">{{ problem }}</p>{% endif %}
+</form></main>"""
+
+# A message is copied to each page, so its text is a list of bytes.
+pub class Choice:
+    pub id: i64
+    pub name: list[u8]
+    pub votes: i64
+
+pub enum News:
+    # From a page to the ballot.
+    Ask
+    Vote(i64)
+    Remove(i64)
+    Add(list[u8])
+    # From the ballot to the pages: every choice, most votes first.
+    Choices(list[Choice])
+
+def find(choices: &list[Choice], id: i64) -> Option[i64]:
+    for index in range(len(choices)):
+        if choices[index].id == id:
+            return Some(index)
+    Nothing
+
+def is_listed(choices: &list[Choice], name: &[u8]) -> bool:
+    for choice in choices:
+        if len(&choice.name) == len(name) and std.bytes.starts_with(&choice.name, name):
+            return True
+    False
+
+# The one owner of the votes, an actor beside the connections. A real
+# application would also write them to a database here.
+pub class Ballot:
+    pub choices: list[Choice]
+    pub next_id: i64
+    pub is_waiting: bool
+
+    pub def started(self: &mut Ballot, bus: &mut Bus[News]) -> Result[(), BallotError]:
+        for name in ["Noodles", "Pizza", "Curry"]?:
+            self.add(name.as_bytes())?
+        self.changed(bus)
+
+    pub def receive(self: &mut Ballot, event: BusEvent[News], bus: &mut Bus[News]) -> Result[(), BallotError]:
+        match event:
+            case BusEvent.Message(News.Ask):
+                if Some(page) = bus.sender():
+                    if bus.send(page, News.Choices(copy(self.choices)?)).is_err():
+                        self.changed(bus)?
+            case BusEvent.Message(News.Vote(id)):
+                if Some(index) = find(&self.choices, id):
+                    unchecked:
+                        self.choices[index].votes += 1
+                    self.choices.sort_stable_by_key(def(choice: &Choice) -> i64: choice.votes, descending=True)?
+                    self.changed(bus)?
+            case BusEvent.Message(News.Remove(id)):
+                if Some(index) = find(&self.choices, id):
+                    drop(self.choices.pop(index))
+                    self.changed(bus)?
+            case BusEvent.Message(News.Add(name)):
+                # The page has checked this, but another may have been faster.
+                if len(&self.choices) < most_choices and not is_listed(&self.choices, &name):
+                    self.add(&name)?
+                    self.changed(bus)?
+            case BusEvent.Timer(_):
+                self.is_waiting = False
+                if bus.publish("poll", News.Choices(copy(self.choices)?)).is_err():
+                    self.changed(bus)?
+            case BusEvent.Unsent(_):
+                self.changed(bus)?
+            case _:
+                pass
+        Ok(())
+
+    def add(self: &mut Ballot, name: &[u8]) -> Result[(), AllocError]:
+        self.choices.append(Choice(self.next_id, list(name)?, 0))?
+        unchecked:
+            self.next_id += 1
+        Ok(())
+
+    # Tells every page soon: at most 20 times a second, however many people
+    # vote. Also the way to try again when the server was too busy, because an
+    # error returned from here would restart the ballot without its votes.
+    def changed(self: &mut Ballot, bus: &mut Bus[News]) -> Result[(), BallotError]:
+        if not self.is_waiting:
+            bus.after(&std.time.milliseconds(50u32), 0)?
+            self.is_waiting = True
+        Ok(())
+
+type BallotError = AllocError | SocketError
+
+type PollError = AllocError | BytesError | ViewError
+
+# What one browser page shows.
+pub class Poll:
+    pub is_loading: bool
+    pub choices: list[Choice]
+    # What is wrong with the name in the form; empty if nothing is.
+    pub problem: bytes
+    # The form was accepted, so the browser clears it.
+    pub is_added: bool
+
+    pub def mount(self: &mut Poll, session: &Json, view: &mut View[News]) -> Result[(), PollError]:
+        view.subscribe("poll")?
+        view.send("ballot", News.Ask)?
+        Ok(())
+
+    pub def event(self: &mut Poll, name: str, value: &Json, view: &mut View[News]) -> Result[(), PollError]:
+        self.is_added = False
+        match name:
+            case "vote":
+                if Some(id) = chosen(value):
+                    view.send("ballot", News.Vote(id))?
+            case "remove":
+                if Some(id) = chosen(value):
+                    view.send("ballot", News.Remove(id))?
+            case "edit":
+                place = written(value)?
+                # Not a mistake until it is submitted.
+                self.problem = b"" if place == "" else self.check(&place)
+            case "add":
+                place = written(value)?
+                self.problem = self.check(&place)
+                if len(self.problem) == 0:
+                    view.send("ballot", News.Add(list(place.as_bytes())?))?
+                    self.is_added = True
+            case _:
+                pass
+        Ok(())
+
+    def check(self, name: &str) -> bytes:
+        if name == "":
+            return b"Write a name first"
+        if len(name) > longest_name:
+            return b"A name has at most 40 characters"
+        if is_listed(&self.choices, name.as_bytes()):
+            return b"That is on the list already"
+        if len(&self.choices) >= most_choices:
+            return b"The list is full"
+        b""
+
+    pub def message(self: &mut Poll, message: News, view: &mut View[News]) -> Result[(), PollError]:
+        match message:
+            case News.Choices(choices):
+                self.choices = choices
+                self.is_loading = False
+            case _:
+                pass
+        Ok(())
+
+    pub def missed(self: &mut Poll, view: &mut View[News]) -> Result[(), PollError]:
+        view.send("ballot", News.Ask)?
+        Ok(())
+
+    pub def template(self) -> bytes:
+        b"poll"
+
+    pub def context(self) -> Result[Json, PollError]:
+        mut rows = list[Json]()?
+        mut most = 1
+        for choice in &self.choices:
+            most = std.math.max(most, choice.votes)
+            name = std.bytes.from_bytes(&choice.name)?.to_text()?
+            rows.append(Json.Object([Member("id", Json.Int(choice.id)), Member("name", Json.Text(name)), Member("votes", Json.Int(choice.votes))]?))?
+        problem = std.bytes.from_bytes(self.problem)?.to_text()?
+        Ok(Json.Object([Member("loading", Json.Bool(self.is_loading)), Member("choices", Json.Array(rows)), Member("most", Json.Int(most)), Member("problem", Json.Text(problem)), Member("added", Json.Bool(self.is_added))]?))
+
+# Events come from the browser, so any value is possible.
+def chosen(value: &Json) -> Option[i64]:
+    match value.get("id"):
+        case Some(Json.Text(text)):
+            match i64.parse(text):
+                case Ok(id):
+                    Some(id)
+                case Err(_):
+                    Nothing
+        case _:
+            Nothing
+
+def written(value: &Json) -> Result[str, AllocError]:
+    match value.get("name"):
+        case Some(Json.Text(text)):
+            text.strip()
+        case _:
+            Ok("")
+
+def blank() -> Result[Poll, AllocError]:
+    Ok(Poll(True, list[Choice]()?, b"", False))
+
+type SiteFailure = LiveError[PollError] | AllocError | PageError | ServerError
+
+# What all connections share. Each connection's actor has its own copy.
+pub class Site:
+    pub pages: Pages
+    pub shell: Shell
+    pub assets: Assets
+
+    pub def answer(self: &mut Site, request: &Request) -> Result[Reply, SiteFailure]:
+        if Some(reply) = self.assets.answer(&request.head, &request.target)?:
+            return Ok(reply)
+        if request.target.path == "/" and (request.head.method == "GET" or request.head.method == "HEAD"):
+            return Ok(self.pages.reply(&self.shell, "Poll", blank()?, Json.Null)?)
+        Ok(std.actor.webapp.reply.not_found()?)
+
+    pub def channel(self: &mut Site, topic: str) -> Result[Option[Live[Poll, News, PollError]], SiteFailure]:
+        Ok(self.pages.channel(&topic, blank()?)?)
+
+    pub def service(self, name: str) -> Result[Ballot, AllocError]:
+        Ok(Ballot(list[Choice]()?, 1, False))
+
+    pub def duplicate(self) -> Result[Site, AllocError]:
+        Ok(Site(self.pages.copy()?, self.shell.copy()?, self.assets.copy()?))
+
+type StartFailure = SiteFailure | IoError | BytesError | PagesError | TemplateError | TokenError | std.net.NetError | std.secrets.SecretsError | std.signal.SignalError
+
+def secret() -> Result[Bytes, StartFailure]:
+    match std.env.get("SECRET")?:
+        case Some(text):
+            Ok(std.bytes.from_text(&text)?)
+        case Nothing:
+            Ok(std.secrets.token_bytes(32)?)
+
+def port() -> Result[u16, StartFailure]:
+    match std.env.get("PORT")?:
+        case Some(text):
+            match u16.parse(text):
+                case Ok(number):
+                    Ok(number)
+                case Err(_):
+                    Err(IoError.InvalidInput)
+        case Nothing:
+            Ok(4000u16)
+
+def main() -> Result[(), StartFailure | SpawnError[()]]:
+    keys = std.actor.webapp.token.keys(&secret()?)?
+
+    mut templates = std.template.engine(&std.template.limits())?
+    templates.add("poll", poll_page)?
+    mut pages = std.actor.webapp.live.pages(keys.copy()?)?
+    pages.add(b"poll", templates.compile_html("poll")?)?
+
+    mut assets = std.actor.webapp.page.assets()?
+    assets.add("/poll.css", style)?
+    mut shell = std.actor.webapp.page.shell("en")?
+    shell.add_client(&mut assets, "/socket")?
+    shell.add_style("/poll.css")?
+
+    mut settings = std.actor.webapp.config(keys, "socket")?
+    # Anyone may vote. A live page's own token still decides who joins it.
+    pages.prepare(&mut settings)?
+    settings.add_service("ballot")?
+
+    signals = std.signal.listen()?
+    listener = std.net.listen(&std.net.loopback_v4(port()?), 128)?
+    address = listener.local_address()?
+    print(f"http://127.0.0.1:{address.port}/")?
+    stop = CancellationToken()?
+    with spawn(std.signal.cancel_on, signals, stop.share()).drop_job()?, stop.cancel_on_exit():
+        std.actor.webapp.serve_with_services(listener, Nothing, Site(pages, shell, assets), settings, &stop, Nothing)?
+    Ok(())

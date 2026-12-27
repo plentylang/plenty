@@ -1,0 +1,190 @@
+# Topics over WebSockets. Each text a client sends is a command, and each
+# subscription is named by its position in the order they were made.
+import std.actor.pubsub
+import std.http.websocket.session
+from std.actor import Address, Stats
+from std.actor.http.server import Kind, Message, ServiceEvent, Services
+from std.actor.pubsub import Client, Packet, PublishError, PubSubError, Shard, Subscription
+
+const workers: i64 = 0
+const shards: i64 = 3
+const check_ms: u32 = 250u32
+const connection_mailbox: Positive[i64] = 16
+
+type TopicError = AppError | PubSubError
+
+pub enum Post:
+    Room(Packet[str])
+    Trap
+    Freeze
+    Count(Address)
+    Total(i64)
+
+def wrap(packet: Packet[str]) -> Notice[Post]:
+    Notice[Post].Message(Post.Room(packet))
+
+pub class Rooms[W]:
+    pub shard: Shard[str, W]
+
+    pub def started(self: &mut Rooms[W], context: &mut Context[Notice[Post], ServerError]) -> Result[(), TopicError]:
+        self.shard.started(context)?
+        Ok(())
+
+    pub def receive(self: &mut Rooms[W], event: ServiceEvent[Post], context: &mut Context[Notice[Post], ServerError]) -> Result[(), TopicError]:
+        match event:
+            case ServiceEvent.Message(Post.Room(packet)):
+                self.shard.receive(packet, context)?
+            case ServiceEvent.Message(Post.Trap):
+                missing: Option[i64] = Nothing
+                drop(missing.unwrap())
+            case ServiceEvent.Message(Post.Count(asker)):
+                drop(context.send(asker, Notice[Post].Message(Post.Total(self.shard.subscriptions()))))
+            case ServiceEvent.Actor(Mail.Timer(timer)):
+                drop(self.shard.timer(timer, context)?)
+            case _:
+                pass
+        Ok(())
+
+pub class Guest[W]:
+    pub client: Client[str, W]
+    pub shards: list[Address]
+    pub wrap: W
+    pub mine: list[Subscription]
+    pub answers: i64
+    pub total: i64
+
+    def index(self, subscription: Subscription) -> i64:
+        for index, made in enumerate(&self.mine):
+            if made.key() == subscription.key():
+                return index
+        -1
+
+    def command(self: &mut Guest[W], text: &str, response: &mut Response, context: &mut Context[Notice[Post], ServerError]) -> Result[(), TopicError]:
+        words = text.split(" ")?
+        topic = words[1] if len(words) > 1 else ""
+        body = words[2] if len(words) > 2 else ""
+        match words[0]:
+            case "join":
+                self.mine.append(self.client.subscribe(topic.as_bytes(), context)?)?
+            case "leave":
+                index = i64.parse(&topic).unwrap()
+                left = self.client.unsubscribe(self.mine[index], context)?
+                response.send_message_text(&f"left {left}"?)?
+            case "say":
+                self.say(&topic, &body, Nothing, response, context)?
+            case "but":
+                self.say(&topic, &body, Some(self.mine[0]), response, context)?
+            case "raw":
+                said = f"{body} 0"?
+                drop(std.actor.pubsub.publish(&self.shards, &self.wrap, topic.as_bytes(), &said, Some(context.address()), context))
+            case "burst":
+                # Publishes numbers in one turn, and answers with how many
+                # the shard had room for.
+                mut sent = 0
+                count = words[3]
+                for number in range(i64.parse(&count).unwrap()):
+                    match self.client.publish(topic.as_bytes(), &f"{body} {number}"?, Nothing, context):
+                        case Ok(_):
+                            sent += 1
+                        case Err(PublishError.Full):
+                            pass
+                        case Err(error):
+                            response.send_message_text(&str.repr(&error)?)?
+                response.send_message_text(&f"sent {sent}"?)?
+            case "freeze":
+                # The answer leaves at the end of this turn.
+                response.send_message_text("frozen")?
+                drop(context.send(context.address(), Notice[Post].Message(Post.Freeze)))
+            case "trap":
+                for shard in &self.shards:
+                    drop(context.send(*shard, Notice[Post].Message(Post.Trap)))
+            case "count":
+                self.answers = 0
+                self.total = 0
+                for shard in &self.shards:
+                    drop(context.send(*shard, Notice[Post].Message(Post.Count(context.address()))))
+            case _:
+                response.send_message_text("unknown")?
+        Ok(())
+
+    def say(self, topic: &str, body: &str, exclude: Option[Subscription], response: &mut Response, context: &mut Context[Notice[Post], ServerError]) -> Result[(), TopicError]:
+        match self.client.publish(topic.as_bytes(), &f"{body} 0"?, exclude, context):
+            case Ok(_):
+                pass
+            case Err(error):
+                response.send_message_text(&str.repr(&error)?)?
+        Ok(())
+
+    pub def receive(self: &mut Guest[W], event: Event[Post], response: &mut Response, context: &mut Context[Notice[Post], ServerError]) -> Result[(), TopicError]:
+        match event:
+            case Event.Head(head, _):
+                drop(response.accept_websocket(&head, &std.http.websocket.session.config())?)
+            case Event.WebSocket(Message.Text, data):
+                text = data.to_text()?
+                self.command(&text, response, context)?
+            case Event.Message(Post.Room(packet)):
+                match self.client.receive(packet, context)?:
+                    case Some(std.actor.pubsub.Event.Subscribed(which)):
+                        response.send_message_text(&f"joined {self.index(which)}"?)?
+                    case Some(std.actor.pubsub.Event.Message(which, text)):
+                        response.send_message_text(&f"heard {self.index(which)} {text}"?)?
+                    case Some(std.actor.pubsub.Event.Missed(which, count)):
+                        response.send_message_text(&f"missed {self.index(which)} {count}"?)?
+                    case _:
+                        pass
+            case Event.Message(Post.Freeze):
+                # Reads no mail while other actors run.
+                until = std.time.deadline_after(&std.time.monotonic_now(), &std.time.milliseconds(1000u32)).unwrap()
+                while not until.expired(&std.time.monotonic_now()):
+                    pass
+            case Event.Message(Post.Total(count)):
+                self.answers += 1
+                self.total += count
+                if self.answers == len(self.shards):
+                    response.send_message_text(&f"total {self.total}"?)?
+            case Event.Actor(Mail.Timer(timer)):
+                drop(self.client.timer(timer, context)?)
+            case Event.WebSocket(Message.Close(_), _) | Event.Disconnected:
+                self.client.close(context)
+            case _:
+                pass
+        Ok(())
+
+def topics() -> std.actor.pubsub.Settings:
+    mut chosen = std.actor.pubsub.settings()
+    chosen.check = std.time.milliseconds(check_ms)
+    chosen
+
+pub class Rooming[W]:
+    pub wrap: W
+
+    pub def service(self, _index: i64, _known: &Services) -> Result[Rooms[W], TopicError]:
+        Ok(Rooms[W](std.actor.pubsub.shard[str, W](copy(&self.wrap)?, &topics())?))
+
+    pub def connection(self, known: &Services) -> Result[Guest[W], TopicError]:
+        client = std.actor.pubsub.client[str, W](&known.addresses, copy(&self.wrap)?, &topics(), 0u64)?
+        Ok(Guest[W](client, copy(&known.addresses)?, copy(&self.wrap)?, list[Subscription]()?, 0, 0))
+
+    pub def duplicate(self) -> Result[Rooming[W], AllocError]:
+        Ok(Rooming[W](copy(&self.wrap)?))
+
+def run(listener: std.net.TcpListener, shared: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    mut config = copy(shared).unwrap()
+    config.pending_output = 131072
+    mut settings = std.actor.http.server.service_config(shards)
+    settings.timers = 64
+    settings.connection_mailbox = connection_mailbox
+    settings.restarts = 20
+    mut tls: Option[std.tls.ServerConfig] = Nothing
+    if secure:
+        tls = Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
+    mut report = std.actor.http.server.Report(Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0u64, 0u64, 0u64)
+    if workers == 0:
+        report = std.actor.http.server.serve_application(listener, tls, Rooming(wrap), &settings, &config, stop, Nothing, Nothing).unwrap()
+    else:
+        served = std.actor.http.server.serve_application_parallel(listener, tls, Rooming(wrap), &settings, &config, stop, workers, Nothing, Nothing).unwrap()
+        report.requests = served.requests
+        report.protocol_errors = served.protocol_errors
+        observations.record(&f"drained {served.drained}".unwrap())
+    observations.flush()
+    report

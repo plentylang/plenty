@@ -1,0 +1,15 @@
+# Browser files for std.actor.webapp: Phoenix's channel client and the live
+# page client built on it. Each constant is read-only data that costs nothing
+# in a program that does not name it. std.actor.webapp serves the scripts.
+#
+# PHOENIX_JS is the unmodified priv/static/phoenix.min.js of the Phoenix
+# framework 1.8.19, commit 5cf7b8ec0c136204e287a5df77ca2878f9a8556b, under
+# the MIT licence, Copyright (c) 2014 Chris McCord. PHOENIX_LICENSE holds the
+# notice. LIVE_JS is part of Plenty.
+
+# Defines the global `Phoenix` with `Socket` and `Presence`.
+pub const PHOENIX_JS: bytes = include_bytes("assets/phoenix.min.js")
+# The notice to include wherever PHOENIX_JS is redistributed.
+pub const PHOENIX_LICENSE: bytes = include_bytes("assets/phoenix-LICENSE.md")
+# Runs live pages. Load it with `defer` after PHOENIX_JS.
+pub const LIVE_JS: bytes = include_bytes("assets/live.js")
