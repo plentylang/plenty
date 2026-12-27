@@ -743,7 +743,7 @@ def parse_ascii_digits(bs: &[u8], start: i64, count: i64) -> Option[i64]:
             acc = acc * 10 + i64(b - 48u8)
     Some(acc)
 
-pub def parse_date(text: str) -> Result[i64, PlotError]:
+pub def parse_date(text: &strview) -> Result[i64, PlotError]:
     bs = text.as_bytes()
     if len(bs) != 10 or bs[4] != 45u8 or bs[7] != 45u8:
         return Err(PlotError.InvalidSetting("expected date in YYYY-MM-DD format"))
@@ -1043,25 +1043,28 @@ def calendar_day_breaks(lo_days: f64, hi_days: f64, step: i64) -> Result[list[f6
     Ok(out)
 
 def nice_year_step(raw_years: f64) -> i64:
-    if raw_years <= 1.41:
+    if not finite(raw_years) or raw_years <= 1.41:
         return 1
-    if raw_years <= 3.16:
-        return 2
-    if raw_years <= 7.07:
-        return 5
-    if raw_years <= 14.1:
-        return 10
-    if raw_years <= 31.6:
-        return 20
-    if raw_years <= 70.7:
-        return 50
-    if raw_years <= 141.0:
-        return 100
-    if raw_years <= 316.0:
-        return 200
-    if raw_years <= 707.0:
-        return 500
-    1000
+    mut decade = 1
+    mut scale = 1.0
+    while raw_years > 7.07 * scale and decade < 1000000000:
+        # decade < 1e9 proves decade * 10 <= 1e10 fits easily in i64.
+        decade = unchecked:
+            decade * 10
+        scale *= 10.0
+    if raw_years <= 1.41 * scale:
+        return decade
+    if raw_years <= 3.16 * scale:
+        # decade <= 1e9 proves decade * 2 <= 2e9 fits easily in i64.
+        return unchecked:
+            decade * 2
+    if raw_years <= 7.07 * scale:
+        # decade <= 1e9 proves decade * 5 <= 5e9 fits easily in i64.
+        return unchecked:
+            decade * 5
+    # decade <= 1e9 proves decade * 10 <= 1e10 fits easily in i64.
+    unchecked:
+        decade * 10
 
 def date_breaks_auto(lo_days: f64, hi_days: f64, target_m: i64, custom_spec: str) -> Result[(list[f64], str), PlotError]:
     if not finite(lo_days) or not finite(hi_days) or std.math.abs_float(lo_days) > 1.0e9 or std.math.abs_float(hi_days) > 1.0e9:
@@ -1082,7 +1085,7 @@ def date_breaks_auto(lo_days: f64, hi_days: f64, target_m: i64, custom_spec: str
         return Err(PlotError.InvalidSetting("date_breaks unit must be day, week, month, or year for date scales"))
     if span <= 0.0:
         mut single = allocated(list[f64]())?
-        allocated(single.append(lo_days.floor()))?
+        allocated(single.append(lo_days))?
         return Ok((single, "%Y-%m-%d"))
     m = std.math.max(2, std.math.min(20, target_m))
     mut out = allocated(list[f64]())?
@@ -1118,7 +1121,7 @@ def date_breaks_auto(lo_days: f64, hi_days: f64, target_m: i64, custom_spec: str
         out = calendar_day_breaks(lo_days, hi_days, step)?
         fmt = "%b %d"
     if len(out) == 0:
-        allocated(out.append(lo_days.floor()))?
+        allocated(out.append(lo_days))?
     Ok((out, fmt))
 
 def uniform_sec_breaks(lo_secs: f64, hi_secs: f64, step_secs: i64) -> Result[list[f64], PlotError]:
@@ -1128,7 +1131,7 @@ def uniform_sec_breaks(lo_secs: f64, hi_secs: f64, step_secs: i64) -> Result[lis
     s0 = i64(lo_secs.ceil())
     s1 = i64(hi_secs.floor())
     rem = s0 % step_secs
-    # |s0|, |s1| <= 1e14, step_secs <= 3.6e9, loop capped at 500 breaks.
+    # |s0|, |s1| <= 8.64e13, step_secs <= 3.6e9, loop capped at 500 breaks.
     mut cur = unchecked:
         s0 if rem == 0 else s0 + (step_secs - rem)
     while cur <= s1 and len(out) < 500:
@@ -1138,7 +1141,7 @@ def uniform_sec_breaks(lo_secs: f64, hi_secs: f64, step_secs: i64) -> Result[lis
     Ok(out)
 
 def datetime_breaks_auto(lo_secs: f64, hi_secs: f64, target_m: i64, custom_spec: str) -> Result[(list[f64], str), PlotError]:
-    if not finite(lo_secs) or not finite(hi_secs) or std.math.abs_float(lo_secs) > 1.0e14 or std.math.abs_float(hi_secs) > 1.0e14:
+    if not finite(lo_secs) or not finite(hi_secs) or std.math.abs_float(lo_secs) > 8.64e13 or std.math.abs_float(hi_secs) > 8.64e13:
         return Err(PlotError.InvalidSetting("datetime axis limits must be finite and within calendar range"))
     if lo_secs > hi_secs:
         return Ok((allocated(list[f64]())?, "%Y-%m-%d %H:%M"))

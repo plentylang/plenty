@@ -61,7 +61,7 @@ names; an empty table has height zero.
 
 Construct calendar day counts for `Column.Date` and `Column.MaybeDate` with
 `ymd(year, month, day) -> Result[i64, PlotError]` (`year` in `[-9999, 9999]`,
-proleptic Gregorian calendar) or `parse_date(text) -> Result[i64, PlotError]`
+proleptic Gregorian calendar) or `parse_date(text: &strview) -> Result[i64, PlotError]`
 (`YYYY-MM-DD`).
 
 `Table.height()` returns the row count and `Table.names()` returns
@@ -146,7 +146,7 @@ other geoms default to `inherit_aes=True`.
 | `geom_freqpoly` | continuous `x` (omit `y` or `after_stat`) | `bins` (30, 1–10,000), `binwidth`, `boundary`, `center`, `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color`, `position` (`Identity`) |
 | `geom_density` | continuous `x` (omit `y` or `after_stat`) | `adjust=1.0`, `bw`, `n=512` (`[2, 2048]`), `trim=False`, `fill`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha`, `position` (`Identity`) |
 | `geom_boxplot` | optional `x`, continuous `y` | `width` (0.75), `coef=1.5`, `outlier_colour`/`outlier_color`, `outlier_size` (1.5), `outlier_shape=Shape.Circle`, `outlier_alpha` (1.0), `fill`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha`, `position` (`position_dodge2()`) |
-| `geom_violin` | optional `x`, continuous `y` | `width` (0.9), `scale=ViolinScale.Area` (`Area`, `Count`, `Width`), `trim=True`, `adjust=1.0`, `bw`, `fill`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha`, `position` (`Dodge`) |
+| `geom_violin` | optional `x`, continuous `y` | `width` (0.9), `scale=ViolinScale.Area` (`Area`, `Count`, `Width`), `trim=True`, `adjust=1.0`, `bw`, `fill`, `colour`/`color`, `linewidth` (0.5), `linetype`, `alpha`, `position` (`position_dodge2(padding=0.0)`) |
 | `geom_errorbar` | `x`, `ymin`, `ymax` | `width` (0.2), `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color` |
 | `geom_linerange` | `x`, `ymin`, `ymax` | `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color` |
 | `geom_pointrange` | `x`, continuous `y`, `ymin`, `ymax` | `fatten=4.0` (`(0, 100]`), `shape: Shape`, `linewidth` (0.5), `linetype`, `alpha`, `colour`/`color`, `position` (`Identity`) |
@@ -343,8 +343,8 @@ Construct element overrides with:
 Text measurement uses bundled Liberation Sans 2.1.5 advance widths and kerning
 pairs (Regular and Bold across ASCII, Latin-1, Latin Extended-A, Greek, and
 common plotting symbols, with fallback advances for wider scalars). Bundled
-Liberation Sans 2.1.5 subset TrueType outlines (`plot_font_data.plenty`,
-OFL-1.1) supply glyph curves for PNG rendering and for SVG with `text=Text.Paths`.
+Liberation Sans 2.1.5 subset TrueType outlines supply glyph curves for PNG
+rendering and for SVG with `text=Text.Paths`.
 
 To render with another TrueType (`.ttf`) font, load it with
 `font_file(path, family="") -> Result[Font, PlotError]` (up to 64 MiB; omitting

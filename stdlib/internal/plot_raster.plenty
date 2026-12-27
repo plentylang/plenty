@@ -46,6 +46,8 @@ def raster_clamp_u8(v: i64) -> u8:
     u8(v)
 
 def raster_clamp_floor_i64(v: f64, lo: i64, hi: i64) -> i64:
+    if v == f64.INF:
+        return hi
     if not finite(v):
         return lo
     flo = f64(lo)
@@ -57,6 +59,8 @@ def raster_clamp_floor_i64(v: f64, lo: i64, hi: i64) -> i64:
     i64(v.floor())
 
 def raster_clamp_ceil_i64(v: f64, lo: i64, hi: i64) -> i64:
+    if v == f64.INF:
+        return hi
     if not finite(v):
         return lo
     flo = f64(lo)
@@ -66,6 +70,16 @@ def raster_clamp_ceil_i64(v: f64, lo: i64, hi: i64) -> i64:
     if v >= fhi:
         return hi
     i64(v.ceil())
+
+def raster_hypot(dx: f64, dy: f64) -> f64:
+    ax = std.math.abs_float(dx)
+    ay = std.math.abs_float(dy)
+    m = ax if ax >= ay else ay
+    if not finite(m) or m <= 0.0:
+        return m
+    rx = ax / m
+    ry = ay / m
+    m * (rx * rx + ry * ry).sqrt()
 
 def raster_hex_nibble(b: u8) -> i64:
     if b >= 48u8 and b <= 57u8:
@@ -457,6 +471,8 @@ def canvas_stroke_circle(c: &mut Canvas, cx: f64, cy: f64, radius: f64, stroke_p
 # signed vertical height `signed_dy` into prefix-sum delta array `cov`.
 # Callers guarantee 0 <= clip_x0 <= clip_x1 <= len(cov) - 2 and xl <= xr.
 def raster_accumulate_edge(cov: &mut list[f64], clip_x0: i64, clip_x1: i64, xl: f64, xr: f64, signed_dy: f64) -> ():
+    if not finite(xl) or not finite(xr) or not finite(signed_dy):
+        return ()
     fclip0 = f64(clip_x0)
     fclip1 = f64(clip_x1)
     if xr <= fclip0:
@@ -565,6 +581,8 @@ def raster_fill_contours_rgba_px(c: &mut Canvas, contours: &list[list[(f64, f64)
             if by <= fclip_y0 or ay >= fclip_y1:
                 continue
             inv_slope = (bx - ax) / (by - ay)
+            if not finite(inv_slope):
+                continue
             allocated(edges.append((ay, by, ax, inv_slope, dir)))?
     n_edges = len(&edges)
     if n_edges == 0:
@@ -673,7 +691,7 @@ def raster_linetype_pattern(lt: Linetype, stroke_pt: f64) -> Result[list[f64], P
 def raster_segment_quad_px(x1: f64, y1: f64, x2: f64, y2: f64, hw: f64) -> Result[Option[list[(f64, f64)]], PlotError]:
     dx = x2 - x1
     dy = y2 - y1
-    seg_len = (dx * dx + dy * dy).sqrt()
+    seg_len = raster_hypot(dx, dy)
     if not finite(seg_len) or seg_len <= 1.0e-9:
         return Ok(Nothing)
     nx = -dy / seg_len * hw
@@ -768,8 +786,8 @@ def raster_append_polyline_px(contours: &mut list[list[(f64, f64)]], pts: &list[
         p1 = clean[j]
         dx = p1[0] - p0[0]
         dy = p1[1] - p0[1]
-        seg_len = (dx * dx + dy * dy).sqrt()
-        if seg_len <= 1.0e-9:
+        seg_len = raster_hypot(dx, dy)
+        if not finite(seg_len) or seg_len <= 1.0e-9:
             allocated(tx_list.append(0.0))?
             allocated(ty_list.append(0.0))?
             continue
@@ -804,12 +822,108 @@ def raster_append_polyline_px(contours: &mut list[list[(f64, f64)]], pts: &list[
             raster_append_join_px(contours, v[0], v[1], tx0, ty0, tx1, ty1, hw)?
     Ok(())
 
-# Splits a polyline in points along a repeating [on, off, ...] dash pattern.
-def raster_dash_polyline_pt(pts: &list[(f64, f64)], pattern: &list[f64]) -> Result[list[list[(f64, f64)]], PlotError]:
+# Liang-Barsky clip of segment (x0, y0) + t * (dx, dy), t in [0, 1], against
+# [min_x, max_x] x [min_y, max_y]. Returns clipped parameter interval (t0, t1).
+def raster_clip_segment_rect(x0: f64, y0: f64, dx: f64, dy: f64, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Option[(f64, f64)]:
+    mut t0 = 0.0
+    mut t1 = 1.0
+    for edge in range(4):
+        p = if edge == 0:
+            -dx
+        elif edge == 1:
+            dx
+        elif edge == 2:
+            -dy
+        else:
+            dy
+        q = if edge == 0:
+            x0 - min_x
+        elif edge == 1:
+            max_x - x0
+        elif edge == 2:
+            y0 - min_y
+        else:
+            max_y - y0
+        if p == 0.0:
+            if not (q >= 0.0):
+                return Nothing
+        else:
+            r = q / p
+            if r != r:
+                return Nothing
+            if p < 0.0:
+                if r > t1:
+                    return Nothing
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return Nothing
+                if r < t1:
+                    t1 = r
+    if t0 < 0.0:
+        t0 = 0.0
+    if t1 > 1.0:
+        t1 = 1.0
+    if t0 > t1 or not finite(t0) or not finite(t1):
+        return Nothing
+    Some((t0, t1))
+
+# Advances dash state across `dist` in O(1) modulo `period`.
+def raster_advance_dash_phase(pattern: &list[f64], period: f64, dist: f64, pat_idx: &mut i64, pat_rem: &mut f64, is_on: &mut bool) -> ():
+    if not finite(dist) or dist <= 1.0e-9 or not finite(period) or period <= 1.0e-9:
+        return ()
+    pat_len = len(pattern)
+    if pat_len == 0:
+        return ()
+    cycle = period if pat_len % 2 == 0 else period * 2.0
+    if not finite(cycle) or cycle <= 1.0e-9:
+        return ()
+    mut rem = dist - (dist / cycle).floor() * cycle
+    if not finite(rem) or rem < 0.0:
+        rem = 0.0
+    elif rem >= cycle:
+        rem = rem - (rem / cycle).floor() * cycle
+        if not finite(rem) or rem < 0.0 or rem >= cycle:
+            rem = 0.0
+    # Bound iterations to two full pattern cycles so rounding can never loop.
+    max_steps = unchecked:
+        pat_len * 2 + 2
+    mut steps = 0
+    while rem > 1.0e-9 and steps < max_steps:
+        if rem < *pat_rem - 1.0e-9:
+            *pat_rem -= rem
+            return ()
+        rem -= *pat_rem
+        *is_on = not *is_on
+        # pat_len >= 1, so wrapping *pat_idx + 1 stays in 0..pat_len - 1.
+        unchecked:
+            *pat_idx += 1
+            if *pat_idx >= pat_len:
+                *pat_idx = 0
+        *pat_rem = pattern[*pat_idx]
+        unchecked:
+            steps += 1
+
+# Splits a polyline in points along a repeating [on, off, ...] dash pattern,
+# clipping each segment to the expanded point-space canvas rect so huge
+# off-canvas segments advance dash phase in O(1) without allocating runs.
+def raster_dash_polyline_pt(pts: &list[(f64, f64)], pattern: &list[f64], clip_min_x: f64, clip_min_y: f64, clip_max_x: f64, clip_max_y: f64) -> Result[list[list[(f64, f64)]], PlotError]:
     mut runs = allocated(list[list[(f64, f64)]]())?
     n = len(pts)
     pat_len = len(pattern)
     if n < 2 or pat_len == 0:
+        return Ok(runs)
+    if not finite(clip_min_x) or not finite(clip_min_y) or not finite(clip_max_x) or not finite(clip_max_y):
+        return Ok(runs)
+    if clip_min_x >= clip_max_x or clip_min_y >= clip_max_y:
+        return Ok(runs)
+    mut period = 0.0
+    for entry in pattern:
+        if not finite(*entry) or *entry <= 0.0:
+            return Ok(runs)
+        period += *entry
+    if not finite(period) or period <= 1.0e-9:
         return Ok(runs)
     mut pat_idx = 0
     mut pat_rem = pattern[0]
@@ -819,6 +933,8 @@ def raster_dash_polyline_pt(pts: &list[(f64, f64)], pattern: &list[f64]) -> Resu
     n_segs = unchecked:
         n - 1
     for i in range(n_segs):
+        if len(&runs) > 200000:
+            break
         p0 = pts[i]
         next_i = unchecked:
             i + 1
@@ -833,41 +949,83 @@ def raster_dash_polyline_pt(pts: &list[(f64, f64)], pattern: &list[f64]) -> Resu
             continue
         dx = p1[0] - p0[0]
         dy = p1[1] - p0[1]
-        seg_len = (dx * dx + dy * dy).sqrt()
-        if seg_len <= 1.0e-9:
+        seg_len = raster_hypot(dx, dy)
+        if not finite(seg_len) or seg_len <= 1.0e-9:
             continue
-        mut pos = 0.0
-        while pos < seg_len - 1.0e-9:
-            step = seg_len - pos
-            take = pat_rem if pat_rem < step else step
-            t0 = pos / seg_len
-            t1 = (pos + take) / seg_len
-            sx = p0[0] + dx * t0
-            sy = p0[1] + dy * t0
-            ex = p0[0] + dx * t1
-            ey = p0[1] + dy * t1
-            if is_on:
-                if not cur_started:
-                    allocated(current.append((sx, sy)))?
-                    cur_started = True
-                allocated(current.append((ex, ey)))?
-            pos += take
-            pat_rem -= take
-            if pat_rem <= 1.0e-9:
+        clipped = raster_clip_segment_rect(p0[0], p0[1], dx, dy, clip_min_x, clip_min_y, clip_max_x, clip_max_y)
+        match clipped:
+            case Nothing:
                 if is_on and len(&current) >= 2:
                     allocated(runs.append(current))?
                     current = allocated(list[(f64, f64)]())?
-                elif is_on:
+                else:
                     current.clear()
                 cur_started = False
-                is_on = not is_on
-                # pat_len >= 2, so wrapping pat_idx + 1 stays in 0..pat_len - 1.
-                unchecked:
-                    pat_idx += 1
-                    if pat_idx >= pat_len:
-                        pat_idx = 0
-                pat_rem = pattern[pat_idx]
-    if is_on and len(&current) >= 2:
+                raster_advance_dash_phase(pattern, period, seg_len, &mut pat_idx, &mut pat_rem, &mut is_on)
+            case Some(bounds):
+                clip_t0 = bounds[0]
+                clip_t1 = bounds[1]
+                if clip_t0 > 0.0:
+                    if is_on and len(&current) >= 2:
+                        allocated(runs.append(current))?
+                        current = allocated(list[(f64, f64)]())?
+                    else:
+                        current.clear()
+                    cur_started = False
+                    raster_advance_dash_phase(pattern, period, clip_t0 * seg_len, &mut pat_idx, &mut pat_rem, &mut is_on)
+                cx0 = p0[0] if clip_t0 == 0.0 else p0[0] + dx * clip_t0
+                cy0 = p0[1] if clip_t0 == 0.0 else p0[1] + dy * clip_t0
+                cx1 = p1[0] if clip_t1 == 1.0 else p0[0] + dx * clip_t1
+                cy1 = p1[1] if clip_t1 == 1.0 else p0[1] + dy * clip_t1
+                cdx = cx1 - cx0
+                cdy = cy1 - cy0
+                active_len = seg_len if (clip_t0 == 0.0 and clip_t1 == 1.0) else raster_hypot(cdx, cdy)
+                if finite(active_len) and active_len > 1.0e-9:
+                    mut pos = 0.0
+                    while pos < active_len - 1.0e-9:
+                        if len(&runs) > 200000:
+                            break
+                        step = active_len - pos
+                        take = pat_rem if pat_rem < step else step
+                        next_pos = pos + take
+                        if next_pos <= pos:
+                            break
+                        t0 = pos / active_len
+                        t1 = next_pos / active_len
+                        sx = cx0 + cdx * t0
+                        sy = cy0 + cdy * t0
+                        ex = cx0 + cdx * t1
+                        ey = cy0 + cdy * t1
+                        if is_on:
+                            if not cur_started:
+                                allocated(current.append((sx, sy)))?
+                                cur_started = True
+                            allocated(current.append((ex, ey)))?
+                        pos = next_pos
+                        pat_rem -= take
+                        if pat_rem <= 1.0e-9:
+                            if is_on and len(&current) >= 2:
+                                allocated(runs.append(current))?
+                                current = allocated(list[(f64, f64)]())?
+                            elif is_on:
+                                current.clear()
+                            cur_started = False
+                            is_on = not is_on
+                            # pat_len >= 2, so wrapping pat_idx + 1 stays in 0..pat_len - 1.
+                            unchecked:
+                                pat_idx += 1
+                                if pat_idx >= pat_len:
+                                    pat_idx = 0
+                            pat_rem = pattern[pat_idx]
+                if clip_t1 < 1.0:
+                    if is_on and len(&current) >= 2:
+                        allocated(runs.append(current))?
+                        current = allocated(list[(f64, f64)]())?
+                    else:
+                        current.clear()
+                    cur_started = False
+                    raster_advance_dash_phase(pattern, period, (1.0 - clip_t1) * seg_len, &mut pat_idx, &mut pat_rem, &mut is_on)
+    if is_on and len(&current) >= 2 and len(&runs) <= 200000:
         allocated(runs.append(current))?
     Ok(runs)
 
@@ -920,6 +1078,8 @@ def canvas_stroke_line(c: &mut Canvas, x1: f64, y1: f64, x2: f64, y2: f64, colou
 def canvas_stroke_polyline(c: &mut Canvas, pts: &list[(f64, f64)], colour: str, stroke_pt: f64, lt: Linetype, opacity: f64) -> Result[(), PlotError]:
     if len(pts) < 2 or lt == Linetype.Blank or not finite(stroke_pt) or stroke_pt <= 0.0:
         return Ok(())
+    if c.clip_x0 >= c.clip_x1 or c.clip_y0 >= c.clip_y1:
+        return Ok(())
     sr, sg, sb, sa = raster_rgba(colour, opacity)
     if sa == 0u8:
         return Ok(())
@@ -932,7 +1092,12 @@ def canvas_stroke_polyline(c: &mut Canvas, pts: &list[(f64, f64)], colour: str, 
         raster_append_polyline_px(&mut contours, &px_pts, hw, False)?
     else:
         pattern = raster_linetype_pattern(lt, stroke_pt)?
-        runs = raster_dash_polyline_pt(pts, &pattern)?
+        pad = std.math.max(stroke_pt, 1.0) * 8.0 + 4.0
+        clip_min_x = f64(c.clip_x0) / c.scale - c.tx - pad
+        clip_min_y = f64(c.clip_y0) / c.scale - c.ty - pad
+        clip_max_x = f64(c.clip_x1) / c.scale - c.tx + pad
+        clip_max_y = f64(c.clip_y1) / c.scale - c.ty + pad
+        runs = raster_dash_polyline_pt(pts, &pattern, clip_min_x, clip_min_y, clip_max_x, clip_max_y)?
         for run in &runs:
             mut px_pts = allocated(list[(f64, f64)].with_capacity(len(run)))?
             for pt in run:

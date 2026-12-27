@@ -5913,14 +5913,14 @@ p = gg.ggplot(data, gg.aes("x", "y", fill="v"), [
             &format!(
                 r##"
 data = gg.table([
-    ("x", Column.Num([1.0, 2.0]?)),
-    ("y", Column.Num([2.0, 3.0]?)),
-    ("col", Column.Text(["#112233", "#445566"]?)),
-    ("fl", Column.Text(["#aabbcc", "#ddeeff"]?)),
-    ("sz", Column.Num([3.0, 6.0]?)),
-    ("al", Column.Num([0.35, 0.75]?)),
-    ("sh", Column.Text(["circle", "triangle"]?)),
-    ("lt", Column.Text(["dashed", "dashed"]?)),
+    ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+    ("y", Column.Num([2.0, 3.0, 2.5, 3.5]?)),
+    ("col", Column.Text(["#112233", "#112233", "#445566", "#445566"]?)),
+    ("fl", Column.Text(["#aabbcc", "#aabbcc", "#ddeeff", "#ddeeff"]?)),
+    ("sz", Column.Num([3.0, 3.0, 6.0, 6.0]?)),
+    ("al", Column.Num([0.35, 0.35, 0.75, 0.75]?)),
+    ("sh", Column.Text(["diamond", "diamond", "square", "square"]?)),
+    ("lt", Column.Text(["dotted", "dotted", "dashed", "dashed"]?)),
 ]?)?
 p = gg.ggplot(data, gg.aes("x", "y", colour="col", fill="fl", size="sz", alpha="al", shape="sh", linetype="lt"), [
     gg.geom_col(),
@@ -5956,17 +5956,40 @@ p = gg.ggplot(data, gg.aes("x", "y", colour="col", fill="fl", size="sz", alpha="
             && svg_id_on.contains(">LtId</text>"),
         "identity scales with guide=True must show legends"
     );
+    // Verify identity legend keys actually use the identity glyphs/dasharrays/sizes/alphas (not defaults).
+    let shape_leg = svg_id_on
+        .split(">ShapeId</text>")
+        .nth(1)
+        .unwrap()
+        .split(">SizeId</text>")
+        .next()
+        .unwrap();
+    assert!(
+        shape_leg.contains("<polygon ") && shape_leg.contains("fill=\"black\""),
+        "identity shape legend should render diamond polygon & square rect: {shape_leg}"
+    );
+    let lt_leg = svg_id_on.split(">LtId</text>").nth(1).unwrap();
+    assert!(
+        lt_leg.contains("stroke-dasharray=\"1.20,3.60\"")
+            && lt_leg.contains("stroke-dasharray=\"4.80,4.80\""),
+        "identity linetype legend should render dotted and dashed lines: {lt_leg}"
+    );
     assert!(geom_section(&svg_id_off, "col").contains("fill=\"#aabbcc\""));
     let pt_sec = geom_section(&svg_id_off, "point");
     assert!(pt_sec.contains("fill=\"#112233\"") && pt_sec.contains("<polygon "));
     assert!(pt_sec.contains("opacity=\"0.35\""));
-    let r_id = parse_attr(pt_sec.split("<circle ").nth(1).unwrap(), "r");
-    let exp_r_id = 3.0 * 72.0 / 25.4 / 2.0;
+    let sq_w = parse_attr(pt_sec.split("<rect ").nth(1).unwrap(), "width");
+    let exp_sq_w = 6.0 * 72.0 / 25.4;
     assert!(
-        (r_id - exp_r_id).abs() < 0.05,
-        "identity size r={r_id} != {exp_r_id}"
+        (sq_w - exp_sq_w).abs() < 0.05,
+        "identity size square width={sq_w} != {exp_sq_w}"
     );
-    assert!(geom_section(&svg_id_off, "line").contains("stroke-dasharray="));
+    let line_sec = geom_section(&svg_id_off, "line");
+    assert!(
+        line_sec.contains("stroke-dasharray=\"1.42,4.25\"")
+            && line_sec.contains("stroke-dasharray=\"5.67,5.67\""),
+        "identity linetype geom_line should render both dotted and dashed lines: {line_sec}"
+    );
 
     // Eager rejection of invalid identity values.
     let id_errs = support::run_file_stdout(&program(
@@ -6216,9 +6239,16 @@ for note in &notes:
     let tmp_dir = tempfile::tempdir().unwrap();
     let corrupt_font = tmp_dir.path().join("corrupt.ttf");
     std::fs::write(&corrupt_font, b"not a valid truetype font file at all").unwrap();
+    let bold_ttf = tmp_dir.path().join("bold_subset.ttf");
+    std::fs::write(
+        &bold_ttf,
+        extract_embedded_ttf_bytes("def liberation_sans_bold_ttf() -> bytes:"),
+    )
+    .unwrap();
     let saved_png = tmp_dir.path().join("saved.png");
     let saved_png_str = saved_png.to_string_lossy().replace('\\', "/");
     let corrupt_str = corrupt_font.to_string_lossy().replace('\\', "/");
+    let bold_ttf_str = bold_ttf.to_string_lossy().replace('\\', "/");
 
     let font_and_png_out = support::run_file_stdout(&format!(
         r##"
@@ -6230,6 +6260,18 @@ from std.plot import Column, PlotError
 from std.io import StreamError
 from std.bytes import BytesError
 from std.image import ImageError
+
+def has_non_white_pixels(img: &std.image.Image) -> Result[bool, ImageError]:
+    mut non_white = 0
+    for y in range(0, img.height(), 4):
+        for x in range(0, img.width(), 4):
+            r = img.get(x, y, 0)?
+            g = img.get(x, y, 1)?
+            b = img.get(x, y, 2)?
+            if r < 245u8 or g < 245u8 or b < 245u8:
+                unchecked:
+                    non_white += 1
+    Ok(non_white > 50)
 
 def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageError | StreamError]:
     # Missing & corrupt font files return clean PlotError.
@@ -6244,8 +6286,9 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
         case _:
             print("unexpected_corrupt")?
 
-    # Valid TTF font_file + use_font works in both Text.Paths and PNG, differing from default regular font.
-    bold_font = gg.font_file("/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf")?
+    # Valid portable TTF font_file + use_font works in both Text.Paths and PNG, differing from default regular font.
+    bold_font = gg.font_file("{bold_ttf_str}", family="CustomBold")?
+    print(bold_font.family() == "CustomBold")?
     data = gg.table([("x", Column.Num([1.0, 2.0]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
     p_def = gg.ggplot(data.share(), gg.aes("x", "y"), [
         gg.geom_point(),
@@ -6254,7 +6297,7 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
     p_bold = gg.ggplot(data.share(), gg.aes("x", "y"), [
         gg.geom_point(),
         gg.labs(title="Bold vs Regular"),
-        gg.use_font(bold_font),
+        gg.use_font(bold_font.share()),
     ]?)?
     mut svg_def = std.io.cursor(std.bytes.empty()?)
     mut svg_bold = std.io.cursor(std.bytes.empty()?)
@@ -6331,7 +6374,7 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
     mut b_fac = std.io.cursor(std.bytes.empty()?)
     drop(p_fac.write_png(&mut b_fac, width=6.0, height=4.0, dpi=72.0)?)
     img_fac = std.image.decode(&b_fac.data, &std.image.limits())?
-    print(img_fac.width() == 432 and img_fac.height() == 288)?
+    print(img_fac.width() == 432 and img_fac.height() == 288 and has_non_white_pixels(&img_fac)?)?
 
     # Rotated text/ticks PNG.
     rot_tbl = gg.table([
@@ -6346,7 +6389,7 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
     mut b_rot = std.io.cursor(std.bytes.empty()?)
     drop(p_rot.write_png(&mut b_rot, width=5.0, height=4.0, dpi=72.0)?)
     img_rot = std.image.decode(&b_rot.data, &std.image.limits())?
-    print(img_rot.width() == 360 and img_rot.height() == 288)?
+    print(img_rot.width() == 360 and img_rot.height() == 288 and has_non_white_pixels(&img_rot)?)?
 
     # M2 geoms PNG: boxplot + violin + label + smooth.
     m2_tbl = gg.table([
@@ -6364,7 +6407,7 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
     mut b_m2 = std.io.cursor(std.bytes.empty()?)
     drop(p_m2.write_png(&mut b_m2, width=6.0, height=4.0, dpi=72.0)?)
     img_m2 = std.image.decode(&b_m2.data, &std.image.limits())?
-    print(img_m2.width() == 432 and img_m2.height() == 288)?
+    print(img_m2.width() == 432 and img_m2.height() == 288 and has_non_white_pixels(&img_m2)?)?
 
     # Preflight error writes 0 bytes to writer.
     mut b_err = std.io.cursor(std.bytes.empty()?)
@@ -6387,6 +6430,451 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageEr
     ));
     assert_eq!(
         font_and_png_out.trim(),
-        "missing_font_io\ncorrupt_font_err\nTrue\nTrue\nTrue\nTrue\nTrue\n250\n200\nTrue\nTrue\nTrue\nTrue\nTrue\n0\n0"
+        "missing_font_io\ncorrupt_font_err\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n250\n200\nTrue\nTrue\nTrue\nTrue\nTrue\n0\n0"
+    );
+}
+
+fn extract_embedded_ttf_bytes(fn_header: &str) -> Vec<u8> {
+    let src = include_str!("../stdlib/internal/plot_font_data.plenty");
+    let after = src
+        .split_once(fn_header)
+        .expect("font data function not found")
+        .1;
+    let lit_start = after.find("b\"").expect("byte literal start") + 2;
+    let bytes = after.as_bytes();
+    let mut out = Vec::new();
+    let mut i = lit_start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            break;
+        }
+        if b == b'\\' {
+            i += 1;
+            match bytes[i] {
+                b'x' => {
+                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap();
+                    out.push(u8::from_str_radix(hex, 16).unwrap());
+                    i += 3;
+                }
+                b'n' => {
+                    out.push(b'\n');
+                    i += 1;
+                }
+                b'r' => {
+                    out.push(b'\r');
+                    i += 1;
+                }
+                b't' => {
+                    out.push(b'\t');
+                    i += 1;
+                }
+                b'\\' => {
+                    out.push(b'\\');
+                    i += 1;
+                }
+                b'"' => {
+                    out.push(b'"');
+                    i += 1;
+                }
+                b'0' => {
+                    out.push(0);
+                    i += 1;
+                }
+                other => panic!("unexpected escape: \\{}", other as char),
+            }
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn build_composite_bomb_ttf() -> Vec<u8> {
+    // 9-glyph valid-header TTF where glyphs 0..7 each reference glyph i+1 16 times -> 16^8 > 1024 budget.
+    let num_glyphs: u16 = 9;
+    let mut glyf = Vec::new();
+    let mut loca_offsets = Vec::new();
+    for gid in 0..8u16 {
+        loca_offsets.push(glyf.len() as u32);
+        glyf.extend_from_slice(&(-1i16).to_be_bytes()); // composite
+        glyf.extend_from_slice(&0i16.to_be_bytes());
+        glyf.extend_from_slice(&0i16.to_be_bytes());
+        glyf.extend_from_slice(&100i16.to_be_bytes());
+        glyf.extend_from_slice(&100i16.to_be_bytes());
+        for c in 0..16u16 {
+            let flags: u16 = 0x0002 | if c + 1 < 16 { 0x0020 } else { 0 };
+            glyf.extend_from_slice(&flags.to_be_bytes());
+            glyf.extend_from_slice(&(gid + 1).to_be_bytes());
+            glyf.push(0);
+            glyf.push(0);
+        }
+        while glyf.len() % 4 != 0 {
+            glyf.push(0);
+        }
+    }
+    // Glyph 8: empty glyph.
+    loca_offsets.push(glyf.len() as u32);
+    loca_offsets.push(glyf.len() as u32);
+
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm
+    head[50..52].copy_from_slice(&1i16.to_be_bytes()); // indexToLocFormat = 1 (32-bit)
+
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
+    hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+
+    let mut maxp = vec![0u8; 6];
+    maxp[0..4].copy_from_slice(&0x00005000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+
+    let mut hmtx = Vec::new();
+    for _ in 0..num_glyphs {
+        hmtx.extend_from_slice(&600u16.to_be_bytes());
+        hmtx.extend_from_slice(&0i16.to_be_bytes());
+    }
+
+    let mut loca = Vec::new();
+    for off in &loca_offsets {
+        loca.extend_from_slice(&off.to_be_bytes());
+    }
+
+    // cmap format 4 mapping 'A' (65) -> gid 0 (our composite bomb root)
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+    cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+    cmap.extend_from_slice(&3u16.to_be_bytes()); // platformID 3
+    cmap.extend_from_slice(&1u16.to_be_bytes()); // encodingID 1
+    cmap.extend_from_slice(&12u32.to_be_bytes()); // subtable offset
+    let seg_count: u16 = 2;
+    let sub_len: u16 = 14 + seg_count * 8 + 2;
+    cmap.extend_from_slice(&4u16.to_be_bytes()); // format 4
+    cmap.extend_from_slice(&sub_len.to_be_bytes());
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // language
+    cmap.extend_from_slice(&(seg_count * 2).to_be_bytes());
+    cmap.extend_from_slice(&4u16.to_be_bytes()); // searchRange
+    cmap.extend_from_slice(&1u16.to_be_bytes()); // entrySelector
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
+    // endCode: [65, 0xFFFF]
+    cmap.extend_from_slice(&65u16.to_be_bytes());
+    cmap.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
+    // startCode: [65, 0xFFFF]
+    cmap.extend_from_slice(&65u16.to_be_bytes());
+    cmap.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    // idDelta: [-65 (maps 65 -> 0), 1]
+    cmap.extend_from_slice(&(-65i16).to_be_bytes());
+    cmap.extend_from_slice(&1i16.to_be_bytes());
+    // idRangeOffset: [0, 0]
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+
+    let tables: [(&[u8; 4], Vec<u8>); 6] = [
+        (b"cmap", cmap),
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", hmtx),
+        (b"loca", loca),
+    ];
+    let mut all_tables: Vec<(&[u8; 4], Vec<u8>)> = tables.into_iter().collect();
+    all_tables.push((b"maxp", maxp));
+    all_tables.sort_by_key(|(tag, _)| **tag);
+
+    let num_tables = all_tables.len() as u16;
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x00010000u32.to_be_bytes());
+    out.extend_from_slice(&num_tables.to_be_bytes());
+    out.extend_from_slice(&64u16.to_be_bytes());
+    out.extend_from_slice(&2u16.to_be_bytes());
+    out.extend_from_slice(&48u16.to_be_bytes());
+
+    let mut offset = 12u32 + (num_tables as u32) * 16;
+    for (tag, data) in &all_tables {
+        out.extend_from_slice(*tag);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let padded = (data.len() + 3) & !3;
+        offset += padded as u32;
+    }
+    for (_, data) in &all_tables {
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[test]
+fn m2_round1_review_regressions() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let bomb_ttf = tmp_dir.path().join("bomb.ttf");
+    std::fs::write(&bomb_ttf, build_composite_bomb_ttf()).unwrap();
+    let bomb_str = bomb_ttf.to_string_lossy().replace('\\', "/");
+
+    // 1. parse_date accepts &strview slices; temporal axes reject continuous transforms;
+    //    density/violin extreme bw/adjust & stat_summary extreme mult rejected;
+    //    density explicit group colour conflict rejected; composite glyph DAG bomb rejected.
+    let out = support::run_file_stdout(&format!(
+        r##"
+import std.plot as gg
+import std.io
+import std.bytes
+import std.image
+from std.plot import Column, PlotError
+from std.io import StreamError
+from std.bytes import BytesError
+from std.image import ImageError
+
+def main() -> Result[(), AllocError | IoError | PlotError | BytesError | ImageError | StreamError]:
+    iso = "2024-02-29T12:00:00Z"
+    print(gg.parse_date(&iso[0:10])? == gg.ymd(2024, 2, 29)?)?
+
+    d_tbl = gg.table([("d", Column.Date([gg.ymd(2024, 1, 1)?, gg.ymd(2024, 6, 1)?]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+    match gg.ggplot(d_tbl, gg.aes("d", "y"), [gg.geom_point(), gg.scale_x_reverse()]?):
+        case Err(PlotError.WrongKind(_)):
+            print("date_rev_rejected")?
+        case _:
+            print("unexpected_date_rev")?
+
+    dens_tbl = gg.table([
+        ("x", Column.Num([1.0, 2.0, 3.0, 4.0]?)),
+        ("g", Column.Text(["all", "all", "all", "all"]?)),
+        ("c", Column.Text(["red", "blue", "red", "blue"]?)),
+    ]?)?
+    p_dconf = gg.ggplot(dens_tbl.share(), gg.aes("x", colour="c", group="g"), [gg.geom_density()]?)?
+    mut o_dc = std.io.cursor(std.bytes.empty()?)
+    match p_dconf.write_svg(&mut o_dc):
+        case Err(PlotError.Conflict(_)):
+            print("density_conflict")?
+        case _:
+            print("unexpected_density_conflict")?
+
+    match gg.ggplot(dens_tbl.share(), gg.aes("x"), [gg.geom_density(bw=1.0e308)]?):
+        case Err(PlotError.InvalidSetting(_)):
+            print("bw_cap")?
+        case _:
+            print("unexpected_bw_cap")?
+
+    match gg.ggplot(dens_tbl.share(), gg.aes("g", "x"), [gg.geom_violin(adjust=1.0e9)]?):
+        case Err(PlotError.InvalidSetting(_)):
+            print("adjust_cap")?
+        case _:
+            print("unexpected_adjust_cap")?
+
+    match gg.ggplot(dens_tbl.share(), gg.aes("g", "x"), [gg.stat_summary(mult=1.0e308)]?):
+        case Err(PlotError.InvalidSetting(_)):
+            print("mult_cap")?
+        case _:
+            print("unexpected_mult_cap")?
+
+    # Composite glyph DAG bomb returns clean InvalidSetting instead of hanging.
+    bomb_font = gg.font_file("{bomb_str}")?
+    p_bomb = gg.ggplot(dens_tbl.share(), gg.aes("x", "x"), [
+        gg.geom_point(),
+        gg.labs(title="A"),
+        gg.use_font(bomb_font),
+    ]?)?
+    mut o_bomb = std.io.cursor(std.bytes.empty()?)
+    match p_bomb.write_svg(&mut o_bomb, width=4.0, height=3.0, text=gg.Text.Paths):
+        case Err(PlotError.InvalidSetting(_)):
+            print("bomb_blocked")?
+        case _:
+            print("unexpected_bomb")?
+
+    # Zoomed PNG with huge off-panel dashed segment finishes cleanly without hanging/OOM.
+    huge_tbl = gg.table([("x", Column.Num([0.0, 1.0e10]?)), ("y", Column.Num([0.0, 1.0]?))]?)?
+    p_dash = gg.ggplot(huge_tbl, gg.aes("x", "y"), [
+        gg.geom_line(linetype=gg.Linetype.Dashed),
+        gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 2.0)),
+    ]?)?
+    mut o_dash = std.io.cursor(std.bytes.empty()?)
+    drop(p_dash.write_png(&mut o_dash, width=4.0, height=3.0, dpi=72.0)?)
+    img_dash = std.image.decode(&o_dash.data, &std.image.limits())?
+    print(img_dash.width() == 288 and img_dash.height() == 216)?
+
+    # Boxplot PNG with Linetype.Blank & alpha=0.25 renders filled box without median bar (pure fill colour in middle).
+    bp_tbl = gg.table([
+        ("g", Column.Text(["A", "A", "A", "A", "A", "A"]?)),
+        ("y", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0, 20.0]?)),
+    ]?)?
+    p_bp = gg.ggplot(bp_tbl, gg.aes("g", "y"), [
+        gg.geom_boxplot(fill="#ff0000", colour="#0000ff", linetype=gg.Linetype.Blank, alpha=0.25, outlier_alpha=1.0),
+    ]?)?
+    mut o_bp = std.io.cursor(std.bytes.empty()?)
+    drop(p_bp.write_png(&mut o_bp, width=4.0, height=3.0, dpi=72.0)?)
+    img_bp = std.image.decode(&o_bp.data, &std.image.limits())?
+    # Verify NO pure blue (#0000ff) border/median pixels were drawn since linetype=Blank (only red fill + outlier).
+    mut blue_px = 0
+    for y in range(0, img_bp.height()):
+        for x in range(0, img_bp.width()):
+            r = img_bp.get(x, y, 0)?
+            g = img_bp.get(x, y, 1)?
+            b = img_bp.get(x, y, 2)?
+            if b > 200u8 and r < 40u8 and g < 40u8:
+                unchecked:
+                    blue_px += 1
+    # Only the single outlier circle at y=20 is blue (~20-40 px), NOT a ~100+ px wide box+median+whisker.
+    print(blue_px > 0 and blue_px < 80)?
+    Ok(())
+"##
+    ));
+    assert_eq!(
+        out.trim(),
+        "True\ndate_rev_rejected\ndensity_conflict\nbw_cap\nadjust_cap\nmult_cap\nbomb_blocked\nTrue\nTrue"
+    );
+
+    // 2. geom_density under scale_y_log10() and positive scale_y_continuous(limits=(0.05, 1.0)) retains curves.
+    let svg_dlog = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 2.5, 3.0, 4.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x"), [gg.geom_density(fill="steelblue"), gg.scale_y_log10()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_dlog);
+    assert!(
+        geom_section(&svg_dlog, "density").contains("<polygon ")
+            && geom_section(&svg_dlog, "density").contains("<polyline "),
+        "density under scale_y_log10 must render filled curve"
+    );
+
+    let svg_dlim = render(
+        r#"
+data = gg.table([("x", Column.Num([1.0, 2.0, 2.5, 3.0, 4.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x"), [gg.geom_density(fill="steelblue"), gg.scale_y_continuous(limits=(0.05, 1.0))]?)?
+"#,
+    );
+    assert_valid_svg(&svg_dlim);
+    assert!(
+        geom_section(&svg_dlim, "density").contains("<polygon ")
+            && geom_section(&svg_dlim, "density").contains("<polyline "),
+        "density under positive y limits must render filled curve"
+    );
+
+    // 3. stat_summary(size=10.0, linewidth=1e-310) has finite radius, and continuous x + explicit group connects lines.
+    let svg_sum_fin = render(
+        r#"
+data = gg.table([("x", Column.Text(["a", "a"]?)), ("y", Column.Num([1.0, 2.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [gg.stat_summary(size=10.0, linewidth=1.0e-310)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_sum_fin);
+    assert!(!svg_sum_fin.contains("inf"), "{svg_sum_fin}");
+
+    let svg_sum_line = render(
+        r#"
+data = gg.table([
+    ("t", Column.Num([1.0, 1.0, 2.0, 2.0, 3.0, 3.0]?)),
+    ("y", Column.Num([1.0, 3.0, 2.0, 4.0, 5.0, 7.0]?)),
+    ("arm", Column.Text(["A", "A", "A", "A", "A", "A"]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("t", "y", group="arm"), [gg.stat_summary(geom=gg.SummaryGeom.Line)]?)?
+"#,
+    );
+    assert_valid_svg(&svg_sum_line);
+    assert_eq!(
+        geom_section(&svg_sum_line, "summary")
+            .matches("<line ")
+            .count(),
+        2,
+        "continuous x + explicit group stat_summary(Line) must connect t=1->2->3"
+    );
+
+    // 4. geom_violin default centers single-group violins squarely on their x ticks.
+    let svg_vc = render(
+        r#"
+data = gg.table([
+    ("g", Column.Text(["A", "A", "A", "B", "B", "B"]?)),
+    ("y", Column.Num([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("g", "y", fill="g"), [gg.geom_violin()]?)?
+"#,
+    );
+    assert_valid_svg(&svg_vc);
+    let tick_a_x = parse_attr(
+        svg_vc.lines().find(|l| l.contains(">A</text>")).unwrap(),
+        "x",
+    );
+    let vpoly = geom_section(&svg_vc, "violin")
+        .split("<polygon ")
+        .nth(1)
+        .unwrap();
+    let vpts = parse_points_attr(vpoly);
+    let min_vx = vpts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let max_vx = vpts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let mid_vx = 0.5 * (min_vx + max_vx);
+    assert!(
+        (mid_vx - tick_a_x).abs() < 1.0,
+        "violin A center ({mid_vx}) drifted off tick A ({tick_a_x})"
+    );
+
+    // 5. geom_pointrange with vertical jitter keeps point strictly inside its vertical segment.
+    let svg_prj = render(
+        r#"
+data = gg.table([
+    ("x", Column.Text(["a", "a", "a"]?)),
+    ("y", Column.Num([5.0, 5.0, 5.0]?)),
+    ("lo", Column.Num([4.9, 4.9, 4.9]?)),
+    ("hi", Column.Num([5.1, 5.1, 5.1]?)),
+]?)?
+p = gg.ggplot(data, gg.aes("x", "y", ymin="lo", ymax="hi"), [
+    gg.geom_pointrange(position=gg.position_jitter(width=0.2, height=0.5, seed=7u64)),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_prj);
+    let pr_sec = geom_section(&svg_prj, "pointrange");
+    let lines: Vec<_> = pr_sec.lines().filter(|l| l.contains("<line ")).collect();
+    let circles: Vec<_> = pr_sec.lines().filter(|l| l.contains("<circle ")).collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(circles.len(), 3);
+    for (ln, ci) in lines.iter().zip(circles.iter()) {
+        let y1 = parse_attr(ln, "y1");
+        let y2 = parse_attr(ln, "y2");
+        let cy = parse_attr(ci, "cy");
+        assert!(
+            cy >= y1.min(y2) - 0.5 && cy <= y1.max(y2) + 0.5,
+            "jittered pointrange circle cy={cy} detached from segment [{y1}, {y2}]"
+        );
+    }
+
+    // 6. geom_label(hjust=0.0, vjust=0.0) box left edge == px and bottom edge == py (SVG/PNG parity).
+    let svg_lbl0 = render(
+        r#"
+data = gg.table([("x", Column.Num([5.0]?)), ("y", Column.Num([5.0]?))]?)?
+p = gg.ggplot(data, gg.aes("x", "y"), [
+    gg.geom_point(),
+    gg.geom_label(label="Tag", hjust=0.0, vjust=0.0),
+    gg.coord_cartesian(xlim=(0.0, 10.0), ylim=(0.0, 10.0), expand=False),
+]?)?
+"#,
+    );
+    assert_valid_svg(&svg_lbl0);
+    let pt_tag = geom_section(&svg_lbl0, "point")
+        .lines()
+        .find(|l| l.contains("<circle "))
+        .unwrap();
+    let px = parse_attr(pt_tag, "cx");
+    let py = parse_attr(pt_tag, "cy");
+    let lbl_rect = geom_section(&svg_lbl0, "label")
+        .lines()
+        .find(|l| l.contains("<rect "))
+        .unwrap();
+    let bx = parse_attr(lbl_rect, "x");
+    let by = parse_attr(lbl_rect, "y");
+    let bh = parse_attr(lbl_rect, "height");
+    assert!((bx - px).abs() < 0.2, "hjust=0 label bx={bx} != px={px}");
+    assert!(
+        ((by + bh) - py).abs() < 0.2,
+        "vjust=0 label bottom={} != py={py}",
+        by + bh
     );
 }

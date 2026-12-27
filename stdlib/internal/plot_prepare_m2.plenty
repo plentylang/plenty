@@ -28,7 +28,7 @@ def infer_resolution(vals: &list[f64], discrete: bool) -> Result[f64, PlotError]
         return Ok(1.0)
     Ok(min_diff)
 
-def apply_jitter_position(rows: &mut list[Row], x_discrete: bool, y_discrete: bool, width: Option[f64], height: Option[f64], seed: u64) -> Result[(), PlotError]:
+def apply_jitter_position(rows: &mut list[Row], x_discrete: bool, y_discrete: bool, width: Option[f64], height: Option[f64], seed: u64, shift_interval: bool) -> Result[(), PlotError]:
     mut xs = allocated(list[f64].with_capacity(len(rows)))?
     mut ys = allocated(list[f64].with_capacity(len(rows)))?
     for row in rows:
@@ -52,7 +52,11 @@ def apply_jitter_position(rows: &mut list[Row], x_discrete: bool, y_discrete: bo
         if jx > 0.0:
             row.x += (rng.next_f64() * 2.0 - 1.0) * jx
         if jy > 0.0:
-            row.y += (rng.next_f64() * 2.0 - 1.0) * jy
+            dy = (rng.next_f64() * 2.0 - 1.0) * jy
+            row.y += dy
+            if shift_interval:
+                row.bottom += dy
+                row.yend += dy
     Ok(())
 
 def apply_dodge2_position(rows: &mut list[Row], default_width: f64, opt_width: Option[f64], padding: f64, preserve: Preserve) -> Result[(), PlotError]:
@@ -116,11 +120,39 @@ def apply_dodge2_position(rows: &mut list[Row], default_width: f64, opt_width: O
                 pass
     Ok(())
 
+def max_groups_per_x(rows: &list[Row]) -> Result[i64, PlotError]:
+    mut bucket_map = allocated(dict[str, i64]())?
+    mut bucket_groups = allocated(list[list[i64]]())?
+    for row in rows:
+        if not row.valid or row.aux_kind != 0:
+            continue
+        xk = x_bucket_key(row.x)?
+        idx = match bucket_map.get(xk):
+            case Some(i):
+                i
+            case Nothing:
+                ni = len(bucket_groups)
+                allocated(bucket_map.insert(xk, ni))?
+                allocated(bucket_groups.append(allocated(list[i64]())?))?
+                ni
+        if row.group not in bucket_groups[idx]:
+            allocated(bucket_groups[idx].append(row.group))?
+    mut max_k = 0
+    for groups in &bucket_groups:
+        if len(groups) > max_k:
+            max_k = len(groups)
+    Ok(max_k)
+
 def apply_horizontal_dodge(rows: &mut list[Row], default_width: f64, position: Position, num_groups: i64) -> Result[(), PlotError]:
     match position:
         case Position.Dodge2(w_opt, padding, preserve):
             apply_dodge2_position(rows, default_width, w_opt, padding, preserve)
         case Position.Dodge:
+            if max_groups_per_x(rows)? <= 1:
+                for row in rows:
+                    if row.valid and row.aux_kind == 0:
+                        row.width = default_width
+                return Ok(())
             group_count = std.math.max(1, num_groups)
             slot_w = default_width / f64(group_count)
             for row in rows:
@@ -131,6 +163,12 @@ def apply_horizontal_dodge(rows: &mut list[Row], default_width: f64, position: P
                     row.width = slot_w
             Ok(())
         case Position.DodgeWidth(dw):
+            if max_groups_per_x(rows)? <= 1:
+                elem_w = std.math.min(default_width, dw)
+                for row in rows:
+                    if row.valid and row.aux_kind == 0:
+                        row.width = elem_w
+                return Ok(())
             group_count = std.math.max(1, num_groups)
             slot_w = dw / f64(group_count)
             elem_w = std.math.min(default_width / f64(group_count), slot_w)
@@ -146,9 +184,10 @@ def apply_horizontal_dodge(rows: &mut list[Row], default_width: f64, position: P
 
 def prepare_smooth_rows(result: &list[Row], geom: &Layer, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
     is_loess = geom._smooth_method == Smooth.Loess
-    if not is_loess:
-        allocated(notes.append("`geom_smooth()` using method = 'lm'"))?
+    method_note = "`geom_smooth()` using method = 'loess'" if is_loess else "`geom_smooth()` using method = 'lm'"
     mut emitted_notes = allocated(set[str]())?
+    allocated(emitted_notes.add(method_note))?
+    allocated(notes.append(method_note))?
     mut smooth_rows = allocated(list[Row]())?
     for gid in range(group_count):
         mut gxs = allocated(list[f64]())?
@@ -181,8 +220,6 @@ def prepare_smooth_rows(result: &list[Row], geom: &Layer, group_count: i64, note
                     allocated(smooth_rows.append(make_row(pt.x, pt.y, pt.ymin, pt.x, pt.ymax, 0.0, g_colour, g_fill, geom._size, g_alpha, Shape.Circle, g_lt, "", gid, 0, True, fit.has_se)))?
             case Nothing:
                 allocated(notes.append("`geom_smooth()` skipped a group with fewer than 2 distinct x values."))?
-    if is_loess and len(emitted_notes) == 0 and len(smooth_rows) > 0:
-        allocated(notes.append("`geom_smooth()` using method = 'loess'"))?
     Ok(smooth_rows)
 
 def interp_series_y(xs: &list[f64], ys: &list[f64], target_x: f64) -> f64:
@@ -450,8 +487,12 @@ def prepare_density_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, ys
                 from_opt = Some(all_xs[0])
                 to_opt = Some(all_xs[last_x])
             elif max_bw > 0.0:
-                from_opt = Some(all_xs[0] - 3.0 * max_bw)
-                to_opt = Some(all_xs[last_x] + 3.0 * max_bw)
+                lo = all_xs[0] - 3.0 * max_bw
+                hi = all_xs[last_x] + 3.0 * max_bw
+                if not finite(lo) or not finite(hi) or not finite(hi - lo):
+                    return Ok(allocated(list[Row]())?)
+                from_opt = Some(lo)
+                to_opt = Some(hi)
 
     mut raw_rows = allocated(list[Row]())?
     stat_var = mapping._y_stat
@@ -473,6 +514,8 @@ def prepare_density_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, ys
                     al = r.alpha
                     lt = r.linetype
                     has_style = True
+                elif col != r.colour or fl != r.fill:
+                    return Err(PlotError.Conflict("density group contains multiple colours; include them in grouping"))
         match compute_density(&gxs, geom._m2.density_n, geom._m2.density_bw, geom._m2.density_adjust, geom._m2.density_trim, from_opt, to_opt)?:
             case Some(fit):
                 for idx, pt in enumerate(&fit.points):
@@ -486,18 +529,52 @@ def prepare_density_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, ys
     else:
         raw_rows
 
+    mut zero_base_opt = transformed(0.0, ys._transform)
+    match ys._limits:
+        case Some(pair):
+            if pair[0] > 0.0:
+                match transformed(pair[0], ys._transform):
+                    case Some(tlo):
+                        zero_base_opt = Some(tlo)
+                    case Nothing:
+                        pass
+        case Nothing:
+            pass
+    if zero_base_opt.is_none():
+        mut min_ty = 0.0
+        mut has_ty = False
+        for r in &positioned:
+            mut keep = True
+            match ys._limits:
+                case Some(pair):
+                    keep = r.y >= pair[0] and r.y <= pair[1]
+                case Nothing:
+                    pass
+            if keep:
+                match transformed(r.y, ys._transform):
+                    case Some(v):
+                        if not has_ty or v < min_ty:
+                            min_ty = v
+                            has_ty = True
+                    case Nothing:
+                        pass
+        zero_base_opt = Some(min_ty)
+    zero_base = zero_base_opt.unwrap_or(0.0)
+
     mut out = allocated(list[Row]())?
     mut removed = 0
     for r in positioned:
         mut keep = True
         match ys._limits:
             case Some(pair):
-                keep = r.y >= pair[0] and r.y <= pair[1] and r.bottom >= pair[0] and r.bottom <= pair[1]
+                keep = r.y >= pair[0] and r.y <= pair[1]
+                if keep and need_common_grid and r.bottom > 0.0:
+                    keep = r.bottom >= pair[0] and r.bottom <= pair[1]
             case Nothing:
                 pass
         if keep:
             ty = transformed(r.y, ys._transform)
-            tb = transformed(r.bottom, ys._transform)
+            tb = Some(zero_base) if not need_common_grid or r.bottom == 0.0 else transformed(r.bottom, ys._transform)
             if ty.is_some() and tb.is_some():
                 allocated(out.append(make_row(r.x, ty.unwrap(), tb.unwrap(), r.x, ty.unwrap(), r.width, r.colour, r.fill, r.size, r.alpha, r.shape, r.linetype, "", r.group, r.source, True, False)))?
             else:
@@ -637,14 +714,15 @@ def prepare_freqpoly_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, x
         allocated(notes.append(allocated(f"Removed {removed} computed freqpoly points outside scale limits or transform domain.")?))?
     Ok(out)
 
-def prepare_summary_rows(source: &list[Row], geom: &Layer, x_discrete: bool, explicit_group: bool, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
-    buckets = collect_y_buckets(source, x_discrete, explicit_group)?
+def prepare_summary_rows(source: &list[Row], geom: &Layer, x_discrete: bool, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
+    buckets = collect_y_buckets(source, x_discrete, False)?
+    row_size = geom._m2.outlier_size if geom._m2.summary_geom == SummaryGeom.Point else geom._size
     mut out = allocated(list[Row]())?
     for b in &buckets:
         match compute_summary(&b.ys, geom._m2.summary_fun, geom._m2.summary_mult)?:
             case Some(triple):
                 mid, lo, hi = triple
-                allocated(out.append(make_row(b.x, mid, lo, b.x, hi, geom._width, b.colour, b.fill, b.size, b.alpha, b.shape, b.linetype, "", b.group, b.source, True, False)))?
+                allocated(out.append(make_row(b.x, mid, lo, b.x, hi, geom._width, b.colour, b.fill, row_size, b.alpha, b.shape, b.linetype, "", b.group, b.source, True, False)))?
             case Nothing:
                 allocated(notes.append("`stat_summary()` skipped a group with no finite observations."))?
     apply_horizontal_dodge(&mut out, geom._width, geom._position, group_count)?

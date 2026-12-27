@@ -489,8 +489,8 @@ def subset_ttf(path: pathlib.Path) -> dict:
         for _ in range(num_kern_tables):
             _sver, sub_len, coverage = struct.unpack(">HHH", data[pos : pos + 6])
             fmt = coverage >> 8
-            is_horizontal = (coverage & 0x0001) != 0
-            if fmt == 0 and is_horizontal:
+            is_horiz_kern = (coverage & 0x0007) == 0x0001
+            if fmt == 0 and is_horiz_kern:
                 n_pairs = struct.unpack(">H", data[pos + 6 : pos + 8])[0]
                 pair_pos = pos + 14
                 for _ in range(n_pairs):

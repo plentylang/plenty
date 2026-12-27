@@ -30,11 +30,7 @@ def png_ensure_font(ctx: &mut PngFontCtx, bold: bool) -> Result[(), PlotError]:
     Ok(())
 
 def png_text_width(ctx: &PngFontCtx, text: str, size_pt: f64, bold: bool) -> f64:
-    match &ctx.custom:
-        case Some(f):
-            font_text_width(f, text, size_pt)
-        case Nothing:
-            text_width_styled(text, size_pt, bold)
+    text_width_for_font(text, size_pt, bold, &ctx.custom)
 
 def png_draw_text_line(c: &mut Canvas, ctx: &mut PngFontCtx, x: f64, y: f64, text: str, style: &ConcreteText, anchor: str, opacity: f64 = 1.0, local_y: f64 = 0.0) -> Result[(), PlotError]:
     if style.blank or text == "" or style.size <= 0.0 or opacity <= 0.0:
@@ -437,6 +433,7 @@ def png_draw_intervals(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, with_cap
 def png_draw_pointrange(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
     geom = &layer.layer
     fatten = geom._m2.pointrange_fatten
+    summary_explicit_pt = geom._kind == GEOM_SUMMARY() and geom._size_set
     for row in &layer.rows:
         if not row.valid:
             continue
@@ -446,7 +443,8 @@ def png_draw_pointrange(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_c
         p_hi = pb_pt(pb, row.x, row.yend)
         canvas_stroke_line(c, p_lo[0], p_lo[1], p_hi[0], p_hi[1], row.colour, stroke, row.linetype, op)?
         pm = pb_pt(pb, row.x, row.y)
-        radius = row.size * fatten * 72.0 / 25.4 / 2.0
+        pt_mm = geom._m2.outlier_size if summary_explicit_pt else row.size * fatten
+        radius = pt_mm * 72.0 / 25.4 / 2.0
         canvas_draw_shape(c, row.shape, pm[0], pm[1], radius, row.colour, shape_cfg._solid, op)?
     Ok(())
 
@@ -496,14 +494,14 @@ def png_draw_ribbons(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, close_outl
             fill_op = png_row_alpha(geom, first)
             canvas_fill_polygon_pt(c, &poly, first.fill, fill_op)?
             if first.linetype != Linetype.Blank and png_colour_visible(first.colour):
-                stroke = geom._size * 72.0 / 25.4
-                stroke_op = geom._alpha if geom._alpha_set else 1.0
+                stroke = (geom._size if close_outline else first.size) * 72.0 / 25.4
                 if close_outline:
+                    stroke_op = geom._alpha if geom._alpha_set else 1.0
                     first_pt = poly[0]
                     allocated(poly.append(first_pt))?
                     canvas_stroke_polyline(c, &poly, first.colour, stroke, first.linetype, stroke_op)?
                 else:
-                    canvas_stroke_polyline(c, &top_pts, first.colour, stroke, first.linetype, stroke_op)?
+                    canvas_stroke_polyline(c, &top_pts, first.colour, stroke, first.linetype, fill_op)?
         start = stop
     Ok(())
 
@@ -555,31 +553,32 @@ def png_draw_smooth(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(
 
 def png_draw_boxplot(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
     geom = &layer.layer
-    group_op = geom._alpha if geom._alpha_set else 1.0
     for row in &layer.rows:
         if not row.valid:
             continue
         if row.aux_kind == 1:
             px, py = pb_pt(pb, row.x, row.y)
             radius = row.size * 72.0 / 25.4 / 2.0
-            canvas_draw_shape(c, row.shape, px, py, radius, row.colour, shape_cfg._solid, row.alpha * group_op)?
+            canvas_draw_shape(c, row.shape, px, py, radius, row.colour, shape_cfg._solid, row.alpha)?
             continue
-        op = png_row_alpha(geom, row)
+        fill_op = png_row_alpha(geom, row)
         stroke = row.size * 72.0 / 25.4
-        lw0 = pb_pt(pb, row.x, row.lower_w)
-        lw1 = pb_pt(pb, row.x, row.bottom)
-        canvas_stroke_line(c, lw0[0], lw0[1], lw1[0], lw1[1], row.colour, stroke, row.linetype, op)?
-        uw0 = pb_pt(pb, row.x, row.yend)
-        uw1 = pb_pt(pb, row.x, row.upper_w)
-        canvas_stroke_line(c, uw0[0], uw0[1], uw1[0], uw1[1], row.colour, stroke, row.linetype, op)?
+        has_stroke = png_colour_visible(row.colour) and row.linetype != Linetype.Blank
         half = row.width / 2.0
         rx, ry, rw, rh = pb_rect(pb, row.x - half, row.x + half, row.bottom, row.yend)
-        canvas_fill_rect(c, rx, ry, rw, rh, row.fill, op)
-        if png_colour_visible(row.colour) and row.linetype != Linetype.Blank:
-            canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, stroke, row.linetype, op)?
-        m0 = pb_pt(pb, row.x - half, row.y)
-        m1 = pb_pt(pb, row.x + half, row.y)
-        canvas_stroke_line(c, m0[0], m0[1], m1[0], m1[1], row.colour, stroke * 2.0, Linetype.Solid, op)?
+        if has_stroke:
+            lw0 = pb_pt(pb, row.x, row.lower_w)
+            lw1 = pb_pt(pb, row.x, row.bottom)
+            canvas_stroke_line(c, lw0[0], lw0[1], lw1[0], lw1[1], row.colour, stroke, row.linetype, 1.0)?
+            uw0 = pb_pt(pb, row.x, row.yend)
+            uw1 = pb_pt(pb, row.x, row.upper_w)
+            canvas_stroke_line(c, uw0[0], uw0[1], uw1[0], uw1[1], row.colour, stroke, row.linetype, 1.0)?
+        canvas_fill_rect(c, rx, ry, rw, rh, row.fill, fill_op)
+        if has_stroke:
+            canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, stroke, row.linetype, 1.0)?
+            m0 = pb_pt(pb, row.x - half, row.y)
+            m1 = pb_pt(pb, row.x + half, row.y)
+            canvas_stroke_line(c, m0[0], m0[1], m1[0], m1[1], row.colour, stroke * 2.0, row.linetype, 1.0)?
     Ok(())
 
 def png_draw_violin(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
@@ -1014,11 +1013,11 @@ def draw_facets_png[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Fac
     leg_edge = std.math.max(pm, 4.0)
     spacing = theme.panel_spacing
     legends = scene_legends(&scenes[0], w, "facet")?
-    tag_blk = text_block_styled(scenes[0].labels._tag, theme.plot_tag.size, std.math.max(theme.plot_tag.size * 2.0, w * 0.25), is_bold(theme.plot_tag.face))? if not theme.plot_tag.blank else text_block("", theme.plot_tag.size, w)?
+    tag_blk = text_block_for_font(scenes[0].labels._tag, theme.plot_tag.size, std.math.max(theme.plot_tag.size * 2.0, w * 0.25), is_bold(theme.plot_tag.face), &scenes[0].custom_font)? if not theme.plot_tag.blank else text_block("", theme.plot_tag.size, w)?
     tag_pad = tag_blk.width + 6.0 if tag_blk.width > 0.0 else 0.0
-    title = text_block_styled(scenes[0].labels._title, theme.plot_title.size, std.math.max(theme.plot_title.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_title.face))? if not theme.plot_title.blank else text_block("", theme.plot_title.size, w)?
-    subtitle = text_block_styled(scenes[0].labels._subtitle, theme.plot_subtitle.size, std.math.max(theme.plot_subtitle.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_subtitle.face))? if not theme.plot_subtitle.blank else text_block("", theme.plot_subtitle.size, w)?
-    caption = text_block_styled(scenes[0].labels._caption, theme.plot_caption.size, std.math.max(theme.plot_caption.size * 2.0, w - 2.0 * pm), is_bold(theme.plot_caption.face))? if not theme.plot_caption.blank else text_block("", theme.plot_caption.size, w)?
+    title = text_block_for_font(scenes[0].labels._title, theme.plot_title.size, std.math.max(theme.plot_title.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_title.face), &scenes[0].custom_font)? if not theme.plot_title.blank else text_block("", theme.plot_title.size, w)?
+    subtitle = text_block_for_font(scenes[0].labels._subtitle, theme.plot_subtitle.size, std.math.max(theme.plot_subtitle.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_subtitle.face), &scenes[0].custom_font)? if not theme.plot_subtitle.blank else text_block("", theme.plot_subtitle.size, w)?
+    caption = text_block_for_font(scenes[0].labels._caption, theme.plot_caption.size, std.math.max(theme.plot_caption.size * 2.0, w - 2.0 * pm), is_bold(theme.plot_caption.face), &scenes[0].custom_font)? if not theme.plot_caption.blank else text_block("", theme.plot_caption.size, w)?
     leg_pos = theme.legend_position
     horizontal = leg_pos == Legend.Top or leg_pos == Legend.Bottom
     mut legend_side_w = 0.0

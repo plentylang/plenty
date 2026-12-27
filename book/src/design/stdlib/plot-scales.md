@@ -83,15 +83,21 @@ value for `labels=`:
 and `Column.DateTime` / `Column.MaybeDateTime` (`std.time.Timestamp` in UTC)
 select date or datetime axes automatically. Construct date day counts with
 `ymd(year, month, day) -> Result[i64, PlotError]` (`year` in `[-9999, 9999]`) or
-`parse_date(text) -> Result[i64, PlotError]` (`YYYY-MM-DD`).
+`parse_date(text: &strview) -> Result[i64, PlotError]` (`YYYY-MM-DD`).
 
 - `scale_x_date` and `scale_y_date` accept `name: str = ""`,
-  `limits: (i64, i64) | (f64, f64) | Unset = Unset.Unset`,
-  `breaks: Option[list[f64]] = Nothing`, `labels: Option[list[str]] = Nothing`,
-  `date_breaks: str = ""`, `date_labels: str = ""`, and
-  `expand: (f64, f64) | Unset = Unset.Unset`.
+  `limits: (i64, i64) | (f64, f64) | Unset = Unset.Unset` (proleptic Gregorian
+  days since `1970-01-01`, within `±1e9` days),
+  `breaks: Option[list[f64]] = Nothing` (days since `1970-01-01`),
+  `labels: Option[list[str]] = Nothing`, `date_breaks: str = ""`,
+  `date_labels: str = ""`, and `expand: (f64, f64) | Unset = Unset.Unset`.
 - `scale_x_datetime` and `scale_y_datetime` accept the same parameters, with
-  `limits` also accepting `(std.time.Timestamp, std.time.Timestamp)`.
+  `limits` preferring `(std.time.Timestamp, std.time.Timestamp)` and also
+  accepting numeric UTC Unix epoch seconds (within `±8.64e13` seconds) for
+  uniformity with `breaks: Option[list[f64]]`.
+- Date and datetime axes do not accept continuous transforms (`log10`, `sqrt`,
+  `reverse`); pairing a temporal column with a transformed scale returns
+  `PlotError.WrongKind`.
 
 When `breaks` is omitted, automatic calendar breaks choose clean year, month,
 week, day, hour, minute, or second steps based on the axis span (capped at 500

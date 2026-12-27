@@ -55,11 +55,6 @@ def ttf_range_ok(size: i64, offset: i64, length: i64) -> bool:
     unchecked:
         length <= size - offset
 
-def ttf_u8(data: &std.bytes.Bytes, pos: i64) -> Option[i64]:
-    if pos < 0 or pos >= data.len():
-        return Nothing
-    Some(i64(data.get(pos)))
-
 def ttf_u16(data: &std.bytes.Bytes, pos: i64) -> Option[i64]:
     if not ttf_range_ok(data.len(), pos, 2):
         return Nothing
@@ -139,16 +134,17 @@ def ttf_extract_family(data: &std.bytes.Bytes, name_off: i64, name_len: i64) -> 
         str_off = ttf_u16(data, name_off + 4).unwrap_or(0)
         if 6 + count * 12 > name_len or str_off > name_len:
             return Ok("")
+        scan_count = 256 if count > 256 else count
         mut mac_off = -1
         mut mac_len = 0
-        for i in range(count):
+        for i in range(scan_count):
             rec = name_off + 6 + i * 12
             pid = ttf_u16(data, rec).unwrap_or(-1)
             eid = ttf_u16(data, rec + 2).unwrap_or(-1)
             nid = ttf_u16(data, rec + 6).unwrap_or(-1)
             slen = ttf_u16(data, rec + 8).unwrap_or(0)
             soff = ttf_u16(data, rec + 10).unwrap_or(0)
-            if nid != 1 or slen <= 0:
+            if nid != 1 or slen <= 0 or slen > 512:
                 continue
             rel_start = str_off + soff
             if not ttf_range_ok(name_len, rel_start, slen):
@@ -240,7 +236,7 @@ def ttf_find_cmaps(data: &std.bytes.Bytes, cmap_off: i64, cmap_len: i64) -> Resu
                 if sub_len < 16 or not ttf_range_ok(cmap_len, rel_off, sub_len):
                     continue
                 groups = ttf_u32(data, sub_off + 12).unwrap_or(0)
-                if groups < 0 or groups > (sub_len - 16) // 12:
+                if groups <= 0 or groups > (sub_len - 16) // 12:
                     continue
                 c12_off = sub_off
                 c12_len = sub_len
@@ -385,7 +381,7 @@ def parse_ttf_bytes(data: std.bytes.Bytes, family: str) -> Result[Font, PlotErro
 def builtin_font(bold: bool) -> Result[Font, PlotError]:
     raw = liberation_sans_bold_ttf() if bold else liberation_sans_regular_ttf()
     data = allocated(std.bytes.from_bytes(raw))?
-    parse_ttf_bytes(data, "Liberation Sans")
+    parse_ttf_bytes(data, "")
 
 pub def font_file(path: &strview, family: str = "") -> Result[Font, PlotError]:
     mut stream = streamed(std.io.open_file(path, "r"))?
@@ -588,6 +584,8 @@ def ttf_append_contour(xs: &list[f64], ys: &list[f64], on_curve: &list[bool], st
             sy = 0.5 * (ys[end] + ys[start])
 
         allocated(out.append(OutlineCmd.Move(sx, sy)))?
+        if len(out) > 65536:
+            return Err(PlotError.InvalidSetting("font glyph outline exceeds command limit"))
         mut has_off = False
         mut off_x = 0.0
         mut off_y = 0.0
@@ -609,10 +607,15 @@ def ttf_append_contour(xs: &list[f64], ys: &list[f64], on_curve: &list[bool], st
                 off_x = px
                 off_y = py
                 has_off = True
+            if len(out) > 65536:
+                return Err(PlotError.InvalidSetting("font glyph outline exceeds command limit"))
             idx += 1
         if has_off:
             allocated(out.append(OutlineCmd.Quad(off_x, off_y, sx, sy)))?
-        allocated(out.append(OutlineCmd.Close))
+        allocated(out.append(OutlineCmd.Close))?
+        if len(out) > 65536:
+            return Err(PlotError.InvalidSetting("font glyph outline exceeds command limit"))
+        Ok(())
 
 def ttf_parse_simple_glyph(data: &std.bytes.Bytes, g_start: i64, g_end: i64, num_contours: i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
     if num_contours == 0:
@@ -704,7 +707,7 @@ def ttf_parse_simple_glyph(data: &std.bytes.Bytes, g_start: i64, g_end: i64, num
             contour_start = ep + 1
         Ok(())
 
-def ttf_parse_composite_glyph(fd: &FontData, g_start: i64, g_end: i64, depth: i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
+def ttf_parse_composite_glyph(fd: &FontData, g_start: i64, g_end: i64, depth: i64, budget: &mut i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
     if depth >= 8:
         return Err(PlotError.InvalidSetting("composite glyph nesting depth exceeds limit"))
     # g_start + 10 <= g_end <= fd.data.len(); depth < 8 and components <= 256,
@@ -713,6 +716,9 @@ def ttf_parse_composite_glyph(fd: &FontData, g_start: i64, g_end: i64, depth: i6
         mut pos = g_start + 10
         mut components = 0
         while True:
+            *budget -= 1
+            if *budget < 0:
+                return Err(PlotError.InvalidSetting("font glyph exceeds composite expansion budget"))
             if components >= 256:
                 return Err(PlotError.InvalidSetting("composite glyph component count exceeds limit"))
             if pos > g_end - 4:
@@ -779,7 +785,9 @@ def ttf_parse_composite_glyph(fd: &FontData, g_start: i64, g_end: i64, depth: i6
                 dy = sdy
 
             mut sub_cmds = allocated(list[OutlineCmd]())?
-            ttf_collect_outline(fd, comp_gid, depth + 1, &mut sub_cmds)?
+            ttf_collect_outline(fd, comp_gid, depth + 1, budget, &mut sub_cmds)?
+            if len(out) + len(&sub_cmds) > 65536:
+                return Err(PlotError.InvalidSetting("font glyph outline exceeds command limit"))
             for cmd in &sub_cmds:
                 match *cmd:
                     case OutlineCmd.Move(px, py):
@@ -795,7 +803,9 @@ def ttf_parse_composite_glyph(fd: &FontData, g_start: i64, g_end: i64, depth: i6
                 break
         Ok(())
 
-def ttf_collect_outline(fd: &FontData, gid: i64, depth: i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
+def ttf_collect_outline(fd: &FontData, gid: i64, depth: i64, budget: &mut i64, out: &mut list[OutlineCmd]) -> Result[(), PlotError]:
+    if len(out) > 65536:
+        return Err(PlotError.InvalidSetting("font glyph outline exceeds command limit"))
     g_start, g_end = ttf_glyph_range(fd, gid)?
     if g_start == g_end:
         return Ok(())
@@ -806,13 +816,17 @@ def ttf_collect_outline(fd: &FontData, gid: i64, depth: i64, out: &mut list[Outl
         return Err(PlotError.InvalidSetting("glyph record is shorter than 10-byte header"))
     num_contours = ttf_i16(&fd.data, g_start).unwrap_or(0)
     if num_contours >= 0:
-        ttf_parse_simple_glyph(&fd.data, g_start, g_end, num_contours, out)
+        ttf_parse_simple_glyph(&fd.data, g_start, g_end, num_contours, out)?
     else:
-        ttf_parse_composite_glyph(fd, g_start, g_end, depth, out)
+        ttf_parse_composite_glyph(fd, g_start, g_end, depth, budget, out)?
+    if len(out) > 65536:
+        return Err(PlotError.InvalidSetting("font glyph outline exceeds command limit"))
+    Ok(())
 
 def font_glyph_outline(font: &Font, gid: i64) -> Result[list[OutlineCmd], PlotError]:
     mut out = allocated(list[OutlineCmd]())?
-    ttf_collect_outline(&font._data, gid, 0, &mut out)?
+    mut budget = 1024
+    ttf_collect_outline(&font._data, gid, 0, &mut budget, &mut out)?
     Ok(out)
 
 class TextXform:
@@ -855,7 +869,7 @@ def clean_coord(value: f64) -> f64:
     0.0 if std.math.abs_float(value) < 1.0e-9 else value
 
 def font_text_svg_path(font: &Font, text: str, x: f64, baseline_y: f64, size_pt: f64, anchor: str, italic: bool, angle_deg: f64, missing: &mut bool) -> Result[str, PlotError]:
-    if text == "" or size_pt <= 0.0:
+    if text == "" or not finite(size_pt) or size_pt <= 0.0:
         return Ok("")
     xf = make_text_xform(font, x, baseline_y, size_pt, italic, angle_deg, 1.0)
     mut pen_x = text_anchor_offset(font, text, size_pt, anchor)
@@ -874,25 +888,27 @@ def font_text_svg_path(font: &Font, text: str, x: f64, baseline_y: f64, size_pt:
                 has_prev = True
             continue
         gid = font_glyph_id(font, code)
-        if gid == 0 and code != 32u32 and code != 0x00A0u32:
+        is_missing_space = gid == 0 and (code == 32u32 or code == 0x00A0u32)
+        if gid == 0 and not is_missing_space:
             *missing = True
         if has_prev:
             pen_x += font_kern_pt(font, prev_gid, gid, size_pt)
-        cmds = font_glyph_outline(font, gid)?
-        for cmd in &cmds:
-            match *cmd:
-                case OutlineCmd.Move(fx, fy):
-                    px, py = text_xform_point(&xf, pen_x, fx, fy)
-                    allocated(pieces.append(allocated(f"M {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
-                case OutlineCmd.Line(fx, fy):
-                    px, py = text_xform_point(&xf, pen_x, fx, fy)
-                    allocated(pieces.append(allocated(f"L {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
-                case OutlineCmd.Quad(fcx, fcy, fx, fy):
-                    cx, cy = text_xform_point(&xf, pen_x, fcx, fcy)
-                    px, py = text_xform_point(&xf, pen_x, fx, fy)
-                    allocated(pieces.append(allocated(f"Q {clean_coord(cx):.2f} {clean_coord(cy):.2f} {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
-                case OutlineCmd.Close:
-                    allocated(pieces.append("Z"))?
+        if not is_missing_space:
+            cmds = font_glyph_outline(font, gid)?
+            for cmd in &cmds:
+                match *cmd:
+                    case OutlineCmd.Move(fx, fy):
+                        px, py = text_xform_point(&xf, pen_x, fx, fy)
+                        allocated(pieces.append(allocated(f"M {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
+                    case OutlineCmd.Line(fx, fy):
+                        px, py = text_xform_point(&xf, pen_x, fx, fy)
+                        allocated(pieces.append(allocated(f"L {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
+                    case OutlineCmd.Quad(fcx, fcy, fx, fy):
+                        cx, cy = text_xform_point(&xf, pen_x, fcx, fcy)
+                        px, py = text_xform_point(&xf, pen_x, fx, fy)
+                        allocated(pieces.append(allocated(f"Q {clean_coord(cx):.2f} {clean_coord(cy):.2f} {clean_coord(px):.2f} {clean_coord(py):.2f}")?))?
+                    case OutlineCmd.Close:
+                        allocated(pieces.append("Z"))?
         pen_x += font_advance_pt(font, gid, size_pt)
         prev_gid = gid
         has_prev = True
@@ -936,7 +952,7 @@ def finish_polygon_contour(contour: &mut list[(f64, f64)], polygons: &mut list[l
 
 def font_text_polygons(font: &Font, text: str, x: f64, baseline_y: f64, size_pt: f64, anchor: str, italic: bool, angle_deg: f64, scale_px: f64, missing: &mut bool) -> Result[list[list[(f64, f64)]], PlotError]:
     mut polygons = allocated(list[list[(f64, f64)]]())?
-    if text == "" or size_pt <= 0.0 or scale_px <= 0.0:
+    if text == "" or not finite(size_pt) or size_pt <= 0.0 or not finite(scale_px) or scale_px <= 0.0:
         return Ok(polygons)
     xf = make_text_xform(font, x, baseline_y, size_pt, italic, angle_deg, scale_px)
     mut pen_x = text_anchor_offset(font, text, size_pt, anchor)
@@ -958,35 +974,37 @@ def font_text_polygons(font: &Font, text: str, x: f64, baseline_y: f64, size_pt:
                 has_prev = True
             continue
         gid = font_glyph_id(font, code)
-        if gid == 0 and code != 32u32 and code != 0x00A0u32:
+        is_missing_space = gid == 0 and (code == 32u32 or code == 0x00A0u32)
+        if gid == 0 and not is_missing_space:
             *missing = True
         if has_prev:
             pen_x += font_kern_pt(font, prev_gid, gid, size_pt)
-        cmds = font_glyph_outline(font, gid)?
-        for cmd in &cmds:
-            match *cmd:
-                case OutlineCmd.Move(fx, fy):
-                    if len(contour) > 0:
+        if not is_missing_space:
+            cmds = font_glyph_outline(font, gid)?
+            for cmd in &cmds:
+                match *cmd:
+                    case OutlineCmd.Move(fx, fy):
+                        if len(contour) > 0:
+                            finish_polygon_contour(&mut contour, &mut polygons)?
+                        px, py = text_xform_point(&xf, pen_x, fx, fy)
+                        allocated(contour.append((px, py)))?
+                        cur_x = px
+                        cur_y = py
+                    case OutlineCmd.Line(fx, fy):
+                        px, py = text_xform_point(&xf, pen_x, fx, fy)
+                        allocated(contour.append((px, py)))?
+                        cur_x = px
+                        cur_y = py
+                    case OutlineCmd.Quad(fcx, fcy, fx, fy):
+                        cx, cy = text_xform_point(&xf, pen_x, fcx, fcy)
+                        px, py = text_xform_point(&xf, pen_x, fx, fy)
+                        flatten_quad(cur_x, cur_y, cx, cy, px, py, tol_sq, 0, &mut contour)?
+                        cur_x = px
+                        cur_y = py
+                    case OutlineCmd.Close:
                         finish_polygon_contour(&mut contour, &mut polygons)?
-                    px, py = text_xform_point(&xf, pen_x, fx, fy)
-                    allocated(contour.append((px, py)))?
-                    cur_x = px
-                    cur_y = py
-                case OutlineCmd.Line(fx, fy):
-                    px, py = text_xform_point(&xf, pen_x, fx, fy)
-                    allocated(contour.append((px, py)))?
-                    cur_x = px
-                    cur_y = py
-                case OutlineCmd.Quad(fcx, fcy, fx, fy):
-                    cx, cy = text_xform_point(&xf, pen_x, fcx, fcy)
-                    px, py = text_xform_point(&xf, pen_x, fx, fy)
-                    flatten_quad(cur_x, cur_y, cx, cy, px, py, tol_sq, 0, &mut contour)?
-                    cur_x = px
-                    cur_y = py
-                case OutlineCmd.Close:
-                    finish_polygon_contour(&mut contour, &mut polygons)?
-        if len(contour) > 0:
-            finish_polygon_contour(&mut contour, &mut polygons)?
+            if len(contour) > 0:
+                finish_polygon_contour(&mut contour, &mut polygons)?
         pen_x += font_advance_pt(font, gid, size_pt)
         prev_gid = gid
         has_prev = True

@@ -1,7 +1,8 @@
 # A layered grammar of graphics, with API names modelled on ggplot2.
 # Follows Wickham's data/mapping/layer/scale/coordinate separation.
-# Liberation Sans 2.1.5 metrics (OFL-1.1), Viridis RGB tables (CC0-1.0), and
-# ColorBrewer 2.0 palettes (Apache-2.0) ship in companion internal files.
+# Liberation Sans 2.1.5 metrics and subset glyph outlines (OFL-1.1), Viridis RGB
+# tables (CC0-1.0), and ColorBrewer 2.0 palettes (Apache-2.0) ship in companion
+# internal files.
 import std.io
 import std.math
 import std.bytes
@@ -1034,6 +1035,25 @@ def check_expand(exp: Option[(f64, f64)]) -> Result[(), PlotError]:
             pass
     Ok(())
 
+def check_temporal_bounds(temporal: i64, limits: Option[(f64, f64)], breaks: &Option[list[f64]]) -> Result[(), PlotError]:
+    if temporal == 0:
+        return Ok(())
+    max_val = 1.0e9 if temporal == 1 else 8.64e13
+    match limits:
+        case Some(pair):
+            if std.math.abs_float(pair[0]) > max_val or std.math.abs_float(pair[1]) > max_val:
+                return Err(PlotError.InvalidSetting("date/datetime limits or breaks outside calendar range"))
+        case Nothing:
+            pass
+    match breaks:
+        case Some(values):
+            for value in values:
+                if std.math.abs_float(*value) > max_val:
+                    return Err(PlotError.InvalidSetting("date/datetime limits or breaks outside calendar range"))
+        case Nothing:
+            pass
+    Ok(())
+
 def position_scale(components: &list[Component], vertical: bool) -> Result[PositionScale, PlotError]:
     mut result = PositionScale(0, Transform.Identity, Nothing, Nothing, Nothing, LabelFormat.Default, Nothing, Nothing, "", 0, "", "")
     mut lims_cont: Option[(f64, f64)] = Nothing
@@ -1073,6 +1093,7 @@ def position_scale(components: &list[Component], vertical: bool) -> Result[Posit
     check_limits(result._limits)?
     check_expand(result._expand)?
     check_label_format(result._label_fmt)?
+    check_temporal_bounds(result._temporal, result._limits, &result._breaks)?
     if result._date_breaks != "":
         _, unit = parse_date_interval(result._date_breaks)?
         if result._temporal == 1 and (unit == "sec" or unit == "min" or unit == "hour"):
@@ -1403,7 +1424,7 @@ pub def geom_boxplot(colour: str = "", color: str = "", fill: str = "", width: f
     out_conflict = outlier_colour != "" and outlier_color != ""
     make_layer(GEOM_BOXPLOT(), colour, color, fill, numeric(&linewidth), al.unwrap_or(1.0), numeric(&width), 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some(), m2, out_conflict)
 
-pub def geom_violin(colour: str = "", color: str = "", fill: str = "", width: f64 | i64 = 0.9, linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, scale: ViolinScale = ViolinScale.Area, trim: bool = True, adjust: f64 | i64 = 1.0, bw: f64 | i64 | Unset = Unset.Unset, position: Position = Position.Dodge, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+pub def geom_violin(colour: str = "", color: str = "", fill: str = "", width: f64 | i64 = 0.9, linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, scale: ViolinScale = ViolinScale.Area, trim: bool = True, adjust: f64 | i64 = 1.0, bw: f64 | i64 | Unset = Unset.Unset, position: Position = Position.Dodge2(Nothing, 0.0, Preserve.Total), na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
     al = numeric_option(&alpha)
     lt = linetype_option(&linetype)
     mut m2 = default_m2_opts()
@@ -1490,12 +1511,8 @@ pub def stat_summary(fun: SummaryFun = SummaryFun.MeanSe, mult: f64 | i64 = 1.0,
     m2.summary_fun = fun
     m2.summary_mult = numeric(&mult)
     m2.summary_geom = geom
-    if Some(s) = sz:
-        m2.outlier_size = s
-        if lw > 0.0 and geom == SummaryGeom.Pointrange:
-            m2.pointrange_fatten = s / lw
-    eff_size = sz.unwrap_or(1.5) if geom == SummaryGeom.Point else lw
-    make_layer(GEOM_SUMMARY(), colour, color, fill, eff_size, al.unwrap_or(1.0), numeric(&width), 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, Nothing, Linetype.Solid, Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, sz.is_some() if geom == SummaryGeom.Point else False, al.is_some(), False, m2)
+    m2.outlier_size = sz.unwrap_or(1.5)
+    make_layer(GEOM_SUMMARY(), colour, color, fill, lw, al.unwrap_or(1.0), numeric(&width), 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, Nothing, Linetype.Solid, Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, sz.is_some(), al.is_some(), False, m2)
 
 pub def coord_cartesian(xlim: (f64, f64) | Unset = Unset.Unset, ylim: (f64, f64) | Unset = Unset.Unset, expand: bool = True) -> Component:
     Component.Cartesian(limits_option(&xlim), limits_option(&ylim), expand)
@@ -1764,12 +1781,12 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                     x_idx = column_index(data, mapping._x)?
                     if mapping._xfactor or data.columns[x_idx][1].discrete():
                         return Err(PlotError.WrongKind("geom_density requires continuous x"))
-                    if not finite(geom._m2.density_adjust) or geom._m2.density_adjust <= 0.0:
-                        return Err(PlotError.InvalidSetting("density adjust must be finite and positive"))
+                    if not finite(geom._m2.density_adjust) or geom._m2.density_adjust <= 0.0 or geom._m2.density_adjust > 1.0e6:
+                        return Err(PlotError.InvalidSetting("density adjust must be finite and in (0, 1e6]"))
                     match geom._m2.density_bw:
                         case Some(bw):
-                            if not finite(bw) or bw <= 0.0:
-                                return Err(PlotError.InvalidSetting("density bw must be finite and positive"))
+                            if not finite(bw) or bw <= 0.0 or bw > 1.0e100:
+                                return Err(PlotError.InvalidSetting("density bw must be finite and in (0, 1e100]"))
                         case Nothing:
                             pass
                     if geom._m2.density_n < 2 or geom._m2.density_n > 2048:
@@ -1777,10 +1794,11 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                 if kind == GEOM_COL() or kind == GEOM_AREA() or boxplot_or_violin(kind) or kind == GEOM_SUMMARY():
                     y_idx = column_index(data, mapping._y)?
                     if mapping._yfactor or data.columns[y_idx][1].discrete():
-                        return Err(PlotError.WrongKind(allocated(f"geom_{geom_name(kind)} requires continuous y")?))
+                        layer_name = "stat_summary" if kind == GEOM_SUMMARY() else allocated(f"geom_{geom_name(kind)}")?
+                        return Err(PlotError.WrongKind(allocated(f"{layer_name} requires continuous y")?))
                 if kind == GEOM_BOXPLOT():
-                    if not finite(geom._m2.boxplot_coef) or geom._m2.boxplot_coef < 0.0:
-                        return Err(PlotError.InvalidSetting("boxplot coef must be non-negative"))
+                    if not finite(geom._m2.boxplot_coef) or geom._m2.boxplot_coef < 0.0 or geom._m2.boxplot_coef > 1.0e100:
+                        return Err(PlotError.InvalidSetting("boxplot coef must be finite and in [0, 1e100]"))
                     if not valid_colour(geom._m2.outlier_colour):
                         return Err(PlotError.InvalidSetting("outlier_colour: use a supported R/X11 name or #RRGGBB/#RRGGBBAA"))
                     if not finite(geom._m2.outlier_size) or geom._m2.outlier_size <= 0.0 or geom._m2.outlier_size > 100.0:
@@ -1788,19 +1806,19 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                     if not finite(geom._m2.outlier_alpha) or geom._m2.outlier_alpha < 0.0 or geom._m2.outlier_alpha > 1.0:
                         return Err(PlotError.InvalidSetting("outlier_alpha must be in [0, 1]"))
                 if kind == GEOM_VIOLIN():
-                    if not finite(geom._m2.density_adjust) or geom._m2.density_adjust <= 0.0:
-                        return Err(PlotError.InvalidSetting("violin adjust must be finite and positive"))
+                    if not finite(geom._m2.density_adjust) or geom._m2.density_adjust <= 0.0 or geom._m2.density_adjust > 1.0e6:
+                        return Err(PlotError.InvalidSetting("violin adjust must be finite and in (0, 1e6]"))
                     match geom._m2.density_bw:
                         case Some(bw):
-                            if not finite(bw) or bw <= 0.0:
-                                return Err(PlotError.InvalidSetting("violin bw must be finite and positive"))
+                            if not finite(bw) or bw <= 0.0 or bw > 1.0e100:
+                                return Err(PlotError.InvalidSetting("violin bw must be finite and in (0, 1e100]"))
                         case Nothing:
                             pass
                     if geom._m2.density_n < 2 or geom._m2.density_n > 2048:
                         return Err(PlotError.InvalidSetting("violin n must be in [2, 2048]"))
                 if kind == GEOM_SUMMARY():
-                    if not finite(geom._m2.summary_mult) or geom._m2.summary_mult < 0.0:
-                        return Err(PlotError.InvalidSetting("stat_summary mult must be finite and non-negative"))
+                    if not finite(geom._m2.summary_mult) or geom._m2.summary_mult < 0.0 or geom._m2.summary_mult > 1.0e100:
+                        return Err(PlotError.InvalidSetting("stat_summary mult must be finite and in [0, 1e100]"))
                     if not finite(geom._m2.outlier_size) or geom._m2.outlier_size <= 0.0 or geom._m2.outlier_size > 100.0:
                         return Err(PlotError.InvalidSetting("stat_summary size must be in (0, 100] mm"))
                 if kind == GEOM_TILE():
@@ -2936,7 +2954,10 @@ def apply_position(scale: &mut Axis, setting: &PositionScale, present: bool) -> 
         return Err(PlotError.WrongKind("position scale does not match mapped data"))
     if setting._temporal != 0 and scale.temporal != setting._temporal:
         return Err(PlotError.WrongKind("date/datetime scale does not match mapped column type"))
+    if scale.temporal != 0 and setting._transform != Transform.Identity:
+        return Err(PlotError.WrongKind("date/datetime axes do not support continuous transforms"))
     if not scale.discrete:
+        check_temporal_bounds(scale.temporal, setting._limits, &setting._breaks)?
         for value in &mut scale.values:
             match *value:
                 case Some(number):
@@ -3534,7 +3555,7 @@ def prepare(data: &TableData, mapping: &Mapping, geom: &Layer, x: &Axis, y: &Axi
     if kind == GEOM_FREQPOLY():
         return Ok(LayerRows(prepare_freqpoly_rows(&result, mapping, geom, x, ys, num_groups, notes)?, copy_layer(geom)?))
     if kind == GEOM_SUMMARY():
-        return Ok(LayerRows(prepare_summary_rows(&result, geom, x.discrete, explicit_group, num_groups, notes)?, copy_layer(geom)?))
+        return Ok(LayerRows(prepare_summary_rows(&result, geom, x.discrete, num_groups, notes)?, copy_layer(geom)?))
     if kind == GEOM_BAR() or kind == GEOM_HISTOGRAM():
         result = prepare_count_bin_rows(&result, mapping, geom, x, ys, notes)?
     if bars(kind):
@@ -3544,7 +3565,7 @@ def prepare(data: &TableData, mapping: &Mapping, geom: &Layer, x: &Axis, y: &Axi
     if kind == GEOM_POINT() or kind == GEOM_POINTRANGE():
         match geom._position:
             case Position.Jitter(w_opt, h_opt, seed):
-                apply_jitter_position(&mut result, x.discrete, y.discrete, w_opt, h_opt, seed)?
+                apply_jitter_position(&mut result, x.discrete, y.discrete, w_opt, h_opt, seed, kind == GEOM_POINTRANGE())?
             case Position.Dodge | Position.DodgeWidth(_) | Position.Dodge2(_, _, _):
                 apply_horizontal_dodge(&mut result, geom._width, geom._position, num_groups)?
             case _:

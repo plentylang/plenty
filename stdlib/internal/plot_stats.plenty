@@ -581,15 +581,18 @@ def loess_window(xs: &list[f64], x0: f64, q: i64, span: f64) -> (i64, i64, f64):
 def loess_eval_point(xs: &list[f64], ys: &list[f64], x0: f64, q: i64, span: f64, degree: i64) -> (f64, f64, f64):
     n = len(xs)
     (win_lo, win_hi, d_max) = loess_window(xs, x0, q, span)
+    if not finite(d_max):
+        return (f64.NAN, f64.NAN, f64.NAN)
     if d_max <= 0.0:
-        mut sum_y = 0.0
+        y_ref = ys[win_lo]
+        mut sum_dy = 0.0
         for i in range(win_lo, win_hi):
-            sum_y += ys[i]
+            sum_dy += ys[i] - y_ref
         # win_hi > win_lo >= 0 for nonempty tied window.
         count = unchecked:
             win_hi - win_lo
         inv_c = 1.0 / f64(count)
-        return (sum_y * inv_c, inv_c, inv_c)
+        return (y_ref + sum_dy * inv_c, inv_c, inv_c)
 
     mut s0 = 0.0
     mut s1 = 0.0
@@ -627,13 +630,14 @@ def loess_eval_point(xs: &list[f64], ys: &list[f64], x0: f64, q: i64, span: f64,
         while hi < n and std.math.abs_float(xs[hi] - x0) <= d_max:
             hi = unchecked:
                 hi + 1
-        mut sum_y = 0.0
+        y_ref = ys[lo]
+        mut sum_dy = 0.0
         for i in range(lo, hi):
-            sum_y += ys[i]
+            sum_dy += ys[i] - y_ref
         count = unchecked:
             hi - lo
         inv_c = 1.0 / f64(count)
-        return (sum_y * inv_c, inv_c, inv_c)
+        return (y_ref + sum_dy * inv_c, inv_c, inv_c)
 
     a01 = s1 / s0
     a11 = s2 / s0
@@ -723,7 +727,7 @@ class LoessInterpGrid:
     rss: f64
     delta1: f64
 
-def loess_build_interp_grid(xs: &list[f64], ys: &list[f64], m: i64, q: i64, span: f64, degree: i64) -> Result[LoessInterpGrid, PlotError]:
+def loess_build_interp_grid(xs: &list[f64], ys: &list[f64], m: i64, q: i64, span: f64, degree: i64, compute_rss: bool) -> Result[Option[LoessInterpGrid], PlotError]:
     n = len(xs)
     # Caller guarantees n > 250 and m >= 2.
     last_x = unchecked:
@@ -733,6 +737,8 @@ def loess_build_interp_grid(xs: &list[f64], ys: &list[f64], m: i64, q: i64, span
     xmin = xs[0]
     xmax = xs[last_x]
     x_span = xmax - xmin
+    if not finite(x_span):
+        return Ok(Nothing)
 
     mut knots = allocated(list[f64].with_capacity(m))?
     mut knot_y = allocated(list[f64].with_capacity(m))?
@@ -748,16 +754,19 @@ def loess_build_interp_grid(xs: &list[f64], ys: &list[f64], m: i64, q: i64, span
             uk = xmin + x_span * p
             qk = quantile_type7(xs, p)
             0.5 * uk + 0.5 * qk
+        if not finite(xk):
+            return Ok(Nothing)
         (yk, l2k, _) = loess_eval_point(xs, ys, xk, q, span, degree)
         allocated(knots.append(xk))?
         allocated(knot_y.append(yk))?
         allocated(knot_l2.append(l2k))?
 
     mut rss = 0.0
-    for i in range(n):
-        yhat = loess_interp_at(&knots, &knot_y, xs[i])
-        resid = ys[i] - yhat
-        rss += resid * resid
+    if compute_rss:
+        for i in range(n):
+            yhat = loess_interp_at(&knots, &knot_y, xs[i])
+            resid = ys[i] - yhat
+            rss += resid * resid
 
     # degree is 1 or 2, so degree + 1 is 2 or 3.
     min_enp_i = unchecked:
@@ -767,7 +776,7 @@ def loess_build_interp_grid(xs: &list[f64], ys: &list[f64], m: i64, q: i64, span
     raw_enp = (1.25 / span) * min_enp
     enp = std.math.min(max_enp, std.math.max(min_enp, raw_enp))
     delta1 = f64(n) - enp
-    Ok(LoessInterpGrid(knots, knot_y, knot_l2, rss, delta1))
+    Ok(Some(LoessInterpGrid(knots, knot_y, knot_l2, rss, delta1)))
 
 def compute_smooth_loess(xs: &list[f64], ys: &list[f64], n_grid: i64, level: f64, span: f64, degree: i64, se: bool) -> Result[Option[SmoothFit], PlotError]:
     if len(xs) != len(ys):
@@ -820,21 +829,37 @@ def compute_smooth_loess(xs: &list[f64], ys: &list[f64], n_grid: i64, level: f64
     raw_q = i64((span * f64(n)).floor()) if span <= 1.0 else n
     q = std.math.min(n, std.math.max(min_q, raw_q))
 
+    # n >= 3 and n_grid >= 2 prove n - 1 and n_grid - 1 fit and are positive.
+    last_x = unchecked:
+        n - 1
+    last_grid = unchecked:
+        n_grid - 1
+    xmin = sxs[0]
+    xmax = sxs[last_x]
+    x_span = xmax - xmin
+    if not finite(x_span):
+        return Ok(Nothing)
+
     interpolated = n > 250
+    interp_eval = interpolated and n_grid > 80
     mut rss = 0.0
     mut delta1 = 0.0
     mut grid_opt: Option[LoessInterpGrid] = Nothing
 
     if not interpolated:
-        (r, d) = loess_exact_stats(&sxs, &sys, q, span, eff_degree)
-        rss = r
-        delta1 = d
-    else:
+        if se:
+            (r, d) = loess_exact_stats(&sxs, &sys, q, span, eff_degree)
+            rss = r
+            delta1 = d
+    elif se or interp_eval:
         m = std.math.min(std.math.max(n_grid, 40), 80)
-        grid = loess_build_interp_grid(&sxs, &sys, m, q, span, eff_degree)?
-        rss = grid.rss
-        delta1 = grid.delta1
-        grid_opt = Some(grid)
+        match loess_build_interp_grid(&sxs, &sys, m, q, span, eff_degree, se)?:
+            case Some(grid):
+                rss = grid.rss
+                delta1 = grid.delta1
+                grid_opt = Some(grid)
+            case Nothing:
+                return Ok(Nothing)
 
     use_se = se and finite(rss) and finite(delta1) and delta1 >= 1.0
     mut s = 0.0
@@ -851,16 +876,7 @@ def compute_smooth_loess(xs: &list[f64], ys: &list[f64], n_grid: i64, level: f64
         s = s2.sqrt()
         t_crit = tc
 
-    # n >= 3 and n_grid >= 2 prove n - 1 and n_grid - 1 fit and are positive.
-    last_x = unchecked:
-        n - 1
-    last_grid = unchecked:
-        n_grid - 1
-    xmin = sxs[0]
-    xmax = sxs[last_x]
-    x_span = xmax - xmin
     mut points = allocated(list[SmoothPoint].with_capacity(n_grid))?
-    interp_eval = interpolated and n_grid > 80
 
     for j in range(n_grid):
         x_j = if j == 0:
@@ -869,6 +885,8 @@ def compute_smooth_loess(xs: &list[f64], ys: &list[f64], n_grid: i64, level: f64
             xmax
         else:
             xmin + x_span * (f64(j) / f64(last_grid))
+        if not finite(x_j):
+            return Ok(Nothing)
 
         mut y_j = 0.0
         mut sum_l2 = 0.0
@@ -990,12 +1008,12 @@ def bw_nrd0(sorted: &list[f64]) -> f64:
 def compute_density(xs: &list[f64], n_grid: i64, bw_override: Option[f64], adjust: f64, trim: bool, from_x: Option[f64], to_x: Option[f64]) -> Result[Option[DensityFit], PlotError]:
     if n_grid < 2 or n_grid > 2048:
         return Err(PlotError.InvalidSetting("density n_grid must be in [2, 2048]"))
-    if not finite(adjust) or adjust <= 0.0:
-        return Err(PlotError.InvalidSetting("density adjust must be finite and positive"))
+    if not finite(adjust) or adjust <= 0.0 or adjust > 1.0e6:
+        return Err(PlotError.InvalidSetting("density adjust must be finite and in (0, 1e6]"))
     match bw_override:
         case Some(b):
-            if not finite(b) or b <= 0.0:
-                return Err(PlotError.InvalidSetting("density bw must be finite and positive"))
+            if not finite(b) or b <= 0.0 or b > 1.0e100:
+                return Err(PlotError.InvalidSetting("density bw must be finite and in (0, 1e100]"))
         case Nothing:
             pass
     match from_x:
@@ -1058,10 +1076,14 @@ def compute_density(xs: &list[f64], n_grid: i64, bw_override: Option[f64], adjus
 
     cutoff = 6.0 * bw
     inv_bw = 1.0 / bw
+    if not finite(inv_bw):
+        return Ok(Nothing)
     # n_grid >= 2 proves n_grid - 1 >= 1.
     last_grid = unchecked:
         n_grid - 1
     span = hi - lo
+    if not finite(span):
+        return Ok(Nothing)
 
     mut xs_grid = allocated(list[f64].with_capacity(n_grid))?
     mut densities = allocated(list[f64].with_capacity(n_grid))?
@@ -1076,6 +1098,8 @@ def compute_density(xs: &list[f64], n_grid: i64, bw_override: Option[f64], adjus
             hi
         else:
             lo + span * (f64(j) / f64(last_grid))
+        if not finite(g):
+            return Ok(Nothing)
         lo_cut = g - cutoff
         hi_cut = g + cutoff
         while win_lo < n and sorted[win_lo] < lo_cut:
@@ -1103,6 +1127,8 @@ def compute_density(xs: &list[f64], n_grid: i64, bw_override: Option[f64], adjus
         d = densities[j]
         scaled = d / max_d if max_d > 0.0 else 0.0
         count = d * nf
+        if not finite(count) or not finite(scaled):
+            return Ok(Nothing)
         allocated(points.append(DensityPoint(xs_grid[j], d, count, scaled)))?
 
     Ok(Some(DensityFit(points, bw, n)))
