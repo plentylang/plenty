@@ -2547,7 +2547,11 @@ def least_squares_impl[M, C, E, Eval: Callable[[&M, &C, &list[f64], &mut list[f6
                     delta = grown
                     tr_expanded = True
 
-            if not tr_expanded and actual >= 0.0 and pred_gn >= 0.0 and math.isfinite(pred_gn) and actual <= ftol * cost and pred_gn <= ftol * cost and ratio <= 2.0:
+            # At a minimum, rounding and finite differences can make the cost of a full
+            # Gauss-Newton step rise. MINPACK also compares |actual|. A step cut short by
+            # the trust region predicts little anywhere, so its rise proves nothing.
+            settled = actual.fabs() <= ftol * cost and (actual >= 0.0 or not on_boundary)
+            if not tr_expanded and settled and pred_gn >= 0.0 and math.isfinite(pred_gn) and pred_gn <= ftol * cost and ratio <= 2.0:
                 ftol_done = True
 
             if ratio > 1e-4 or (actual > 0.0 and ftol_done):

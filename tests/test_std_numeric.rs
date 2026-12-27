@@ -1524,6 +1524,28 @@ print(close(lin_q1.at(4.0)?, 1.5e308, rel=1e-12) and close(lin_q2.at(0.1e308)?, 
     );
 }
 
+/// Many starting points, as rounding decides whether the cost rises a little
+/// at the minimum. It did for more than half of these.
+#[test]
+fn a_fit_at_its_minimum_converges_with_linalg_engine() {
+    native_linalg(
+        r#"
+# NIST StRD Misra1a.
+xs = [77.6, 114.9, 141.1, 190.8, 239.9, 289.0, 332.8, 378.4, 434.8, 477.3, 536.8, 593.1, 689.1, 760.0]?
+ys = [10.07, 14.73, 17.94, 23.93, 29.61, 35.18, 40.02, 44.82, 50.76, 55.05, 61.01, 66.40, 75.47, 81.78]?
+model = def(x: f64, p: &list[f64]) -> Result[f64, MathError]:
+    Ok(p[0] * (1.0 - math.exp(-p[1] * x)?))
+for tol in [1e-10, 1e-12]?:
+    for i in range(100):
+        fit = opt.curve_fit(&model, &xs, &ys, &[500.0 + 0.01 * f64(i), 0.0001]?, ftol=tol, xtol=tol, gtol=tol)?
+        if not close(fit.x[0], 238.94212918, rel=1e-6) or not close(fit.x[1], 5.5015643181e-4, rel=1e-6):
+            print("inaccurate", i, fit.x[0], fit.x[1])?
+print("done")?
+"#,
+        "done",
+    );
+}
+
 /// Closed forms, but any use of `roots` links the engine for higher degrees.
 #[test]
 fn milestone2_low_degree_roots_with_linalg_engine() {
