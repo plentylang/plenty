@@ -775,25 +775,47 @@ targeting CommonMark 0.31.2 with events/HTML and input/depth/output limits
 
 ## B80: Plotting
 
-Milestone 1 of [`std.plot`](../design/stdlib/plot.md) delivers owned tables and
-typed record accessors, layer-specific data and inherited mappings, `factor`
-with explicit levels, `after_stat`, all 15 milestone-1 geoms (points, lines,
-paths, columns, bars, histograms with `binwidth`/`boundary`/`center`, supplied
-errorbars/lineranges/ribbons, OLS `geom_smooth` with Student-t confidence
-bands and per-group opacity, reference lines `hline`/`vline`/`abline`, segments, and text),
-continuous/discrete position scales with transforms, Wilkinson extended breaks,
-`LabelFormat`, `expand`, and `xlim`/`ylim`/`lims`, 657 R/X11 named colours with
-HCL hue, `gradient`/`gradient2`, Viridis, ColorBrewer 2.0, grey, and manual
-palettes plus continuous colourbars, size/alpha/shape/linetype scales,
-`coord_cartesian`/`coord_flip`/`coord_fixed`, multi-variable `facet_wrap` and
-`facet_grid` with proportional `space=`, all 8 complete themes plus `theme(...)`
-element inheritance, bundled Liberation Sans 2.1.5 metrics with `textLength`
-layout preflight, deterministic streaming SVG, and all six proposal gallery
-examples. [Draw a chart](../tutorial/07-modules/26-plotting.md) renders its SVG
-examples during the book build. Milestone 2+ scope (PNG rasteriser, loess,
-jitter, broader geoms, date scales, reflected `records()`, dataframe bridge, and
-polar coordinates) remains tracked under **B80** in the
-[backlog](../backlog.md).
+Milestones 1 and 2 of [`std.plot`](../design/stdlib/plot.md) deliver:
+
+- **Milestone 1:** owned tables and typed record accessors, layer-specific data
+  and inherited mappings, `factor` with explicit levels, `after_stat`, 15 core
+  geoms (points, lines, paths, columns, bars, histograms with
+  `binwidth`/`boundary`/`center`, supplied errorbars/lineranges/ribbons, OLS
+  `geom_smooth` with Student-t confidence bands and per-group opacity, reference
+  lines `hline`/`vline`/`abline`, segments, and text), continuous/discrete
+  position scales with transforms, Wilkinson extended breaks, `LabelFormat`,
+  `expand`, and `xlim`/`ylim`/`lims`, 657 R/X11 named colours with HCL hue,
+  `gradient`/`gradient2`, Viridis, ColorBrewer 2.0, grey, and manual palettes
+  plus continuous colourbars, size/alpha/shape/linetype scales,
+  `coord_cartesian`/`coord_flip`/`coord_fixed`, multi-variable `facet_wrap` and
+  `facet_grid` with proportional `space=`, all 8 complete themes plus
+  `theme(...)` element inheritance, bundled Liberation Sans 2.1.5 metrics with
+  `textLength` layout preflight, deterministic streaming SVG, and all six
+  proposal gallery examples. [Draw a chart](../tutorial/07-modules/26-plotting.md)
+  renders its SVG examples during the book build.
+- **Milestone 2:** 12 additional geoms plus `stat_summary` (signed stacked areas,
+  stacked and normalized summary columns, `boxplot`,
+  `violin`, `density`, `freqpoly`, `pointrange`, `tile`, `raster`, `rect`,
+  `label`, `step`, seeded `jitter`, `SummaryFun`/`SummaryGeom`), default
+  tricube-weighted loess smoothing (`Smooth.Loess` with interpolation above 250
+  observations), `position_jitter` and `position_dodge2` (`Preserve`), date and
+  datetime columns/accessors/scales (`Column.Date`/`MaybeDate`/`DateTime`/
+  `MaybeDateTime`, `ymd`, `parse_date`, `scale_{x,y}_{date,datetime}` with
+  automatic calendar breaks and `strftime` labels), continuous ColorBrewer
+  `_distiller`, multi-stop `_gradientn`, pass-through `_identity` colour and
+  aesthetic scales, `guides()` (`guide_none`, `guide_legend`,
+  `guide_colourbar`/`guide_colorbar`), facet `Labeller` (`LabelBoth`/
+  `LabelValue`) and `facet_grid(margins=True)`, bundled Liberation Sans 2.1.5
+  subset TrueType glyph outlines (`plot_font_data.plenty`, OFL-1.1), custom
+  `.ttf` loading (`font_file`/`use_font`), vector-outline SVG (`Text.Paths`),
+  and deterministic pure-Plenty anti-aliased scanline PNG rendering
+  (`write_png` and `.png` support in `save`).
+
+Remaining Milestone 3+ scope (reflected `records()` after B77, a separate
+`std.dataframe` bridge, Milestone 3 geoms
+`contour`/`density_2d`/`bin_2d`/`hex`/`polygon`/`quantile`, binned/`sec_axis`
+scales, and `coord_polar`/`coord_radial`/`coord_trans`) stays tracked under
+**B80** in the [backlog](../backlog.md).
 
 ## B81: LRU cache
 

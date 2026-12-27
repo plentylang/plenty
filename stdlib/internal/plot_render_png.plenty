@@ -1,0 +1,1076 @@
+
+# Part of std.plot: anti-aliased deterministic PNG rendering backend over
+# plot_raster and plot_font, covering all 27 geoms, guides, facets, themes,
+# and TrueType glyph outlines.
+
+class PngFontCtx:
+    custom: Option[Font]
+    reg: Option[Font]
+    bold: Option[Font]
+    missing_glyph: bool
+    ink: str
+
+def png_font_ctx_new(custom: &Option[Font], ink: str) -> PngFontCtx:
+    shared_custom: Option[Font] = match custom:
+        case Some(f):
+            Some(f.share())
+        case Nothing:
+            Nothing
+    PngFontCtx(shared_custom, Nothing, Nothing, False, ink)
+
+def png_ensure_font(ctx: &mut PngFontCtx, bold: bool) -> Result[(), PlotError]:
+    if ctx.custom.is_some():
+        return Ok(())
+    if bold:
+        if ctx.bold.is_none():
+            ctx.bold = Some(builtin_font(True)?)
+    else:
+        if ctx.reg.is_none():
+            ctx.reg = Some(builtin_font(False)?)
+    Ok(())
+
+def png_text_width(ctx: &PngFontCtx, text: str, size_pt: f64, bold: bool) -> f64:
+    text_width_for_font(text, size_pt, bold, &ctx.custom)
+
+def png_draw_text_line(c: &mut Canvas, ctx: &mut PngFontCtx, x: f64, y: f64, text: str, style: &ConcreteText, anchor: str, opacity: f64 = 1.0, local_y: f64 = 0.0) -> Result[(), PlotError]:
+    if style.blank or text == "" or style.size <= 0.0 or opacity <= 0.0:
+        return Ok(())
+    col = style.colour if style.colour != "" else ctx.ink
+    if col == "" or col == "none" or col == "transparent":
+        return Ok(())
+    bold = is_bold(style.face)
+    italic = is_italic(style.face)
+    png_ensure_font(ctx, bold)?
+    # font_text_polygons expects (x, baseline_y) in points and multiplies by scale_px;
+    # apply canvas point offset (tx, ty) and rotate local_y into the same frame as SVG.
+    mut pt_x = x + c.tx
+    mut pt_y = y + c.ty
+    if std.math.abs_float(style.angle) > 1.0e-6:
+        if std.math.abs_float(local_y) > 1.0e-9:
+            rad = -style.angle * 3.14159265358979323846 / 180.0
+            cos_a = std.math.cos(rad).unwrap_or(1.0)
+            sin_a = std.math.sin(rad).unwrap_or(0.0)
+            pt_x -= local_y * sin_a
+            pt_y += local_y * cos_a
+    else:
+        pt_y += local_y
+    mut missing = False
+    polys = match &ctx.custom:
+        case Some(f):
+            font_text_polygons(f, text, pt_x, pt_y, style.size, anchor, italic, style.angle, c.scale, &mut missing)?
+        case Nothing:
+            if bold:
+                match &ctx.bold:
+                    case Some(f):
+                        font_text_polygons(f, text, pt_x, pt_y, style.size, anchor, italic, style.angle, c.scale, &mut missing)?
+                    case Nothing:
+                        allocated(list[list[(f64, f64)]]())?
+            else:
+                match &ctx.reg:
+                    case Some(f):
+                        font_text_polygons(f, text, pt_x, pt_y, style.size, anchor, italic, style.angle, c.scale, &mut missing)?
+                    case Nothing:
+                        allocated(list[list[(f64, f64)]]())?
+    if missing:
+        ctx.missing_glyph = True
+    canvas_fill_contours_px(c, &polys, col, opacity)
+
+def png_draw_text_block(c: &mut Canvas, ctx: &mut PngFontCtx, block: &TextBlock, x: f64, top: f64, style: &ConcreteText, anchor: str) -> Result[(), PlotError]:
+    if style.blank or len(&block.lines) == 0:
+        return Ok(())
+    for index, txt in enumerate(&block.lines):
+        png_draw_text_line(c, ctx, x, top + block.size + f64(index) * block.size * 1.4, *txt, style, anchor)?
+    Ok(())
+
+def png_colour_visible(colour: str) -> bool:
+    colour != "" and colour != "none" and colour != "transparent"
+
+def png_row_alpha(geom: &Layer, row: &Row) -> f64:
+    geom._alpha if geom._alpha_set else row.alpha
+
+def png_draw_line_styled(c: &mut Canvas, x1: f64, y1: f64, x2: f64, y2: f64, style: &ConcreteLine) -> Result[(), PlotError]:
+    if style.blank or style.linetype == Linetype.Blank or style.linewidth <= 0.0:
+        return Ok(())
+    stroke_pt = style.linewidth * 72.0 / 25.4
+    canvas_stroke_line(c, x1, y1, x2, y2, style.colour, stroke_pt, style.linetype, 1.0)
+
+def png_draw_rect_styled(c: &mut Canvas, x: f64, y: f64, width: f64, height: f64, style: &ConcreteRect) -> Result[(), PlotError]:
+    if style.blank:
+        return Ok(())
+    if png_colour_visible(style.fill):
+        canvas_fill_rect(c, x, y, width, height, style.fill, 1.0)
+    if png_colour_visible(style.colour) and style.linetype != Linetype.Blank and style.linewidth > 0.0:
+        stroke_pt = style.linewidth * 72.0 / 25.4
+        canvas_stroke_rect(c, x, y, width, height, style.colour, stroke_pt, style.linetype, 1.0)?
+    Ok(())
+
+def png_draw_strip(c: &mut Canvas, ctx: &mut PngFontCtx, block: &TextBlock, left: f64, top: f64, pw: f64, theme: &ResolvedTheme) -> Result[(), PlotError]:
+    if theme.strip_text_x.blank or len(&block.lines) == 0:
+        return Ok(())
+    strip_pad = std.math.max(3.0, theme.strip_text_x.margin)
+    strip_h = block.height + 2.0 * strip_pad
+    strip_y = top - strip_h
+    png_draw_rect_styled(c, left, strip_y, pw, strip_h, &theme.strip_background)?
+    sx, sa = hjust_pos(theme.strip_text_x.hjust, left + 2.0, left + pw - 2.0)
+    png_draw_text_block(c, ctx, block, sx, strip_y + strip_pad, &theme.strip_text_x, sa)
+
+def png_draw_axis(c: &mut Canvas, ctx: &mut PngFontCtx, ticks: &list[TickBox], low: f64, high: f64, left: f64, top: f64, width: f64, height: f64, vertical: bool, tick_top: f64, theme: &ResolvedTheme) -> Result[(), PlotError]:
+    major_style = &theme.panel_grid_major_y if vertical else &theme.panel_grid_major_x
+    minor_style = &theme.panel_grid_minor_y if vertical else &theme.panel_grid_minor_x
+    tick_style = &theme.axis_ticks_y if vertical else &theme.axis_ticks_x
+    text_style = &theme.axis_text_y if vertical else &theme.axis_text_x
+    n_ticks = len(ticks)
+    if not minor_style.blank and n_ticks >= 2:
+        # n_ticks >= 2 proves n_ticks - 1 >= 1 and i + 1 < n_ticks.
+        minor_count = unchecked:
+            n_ticks - 1
+        for i in range(minor_count):
+            next_i = unchecked:
+                i + 1
+            mid = (ticks[i].value + ticks[next_i].value) / 2.0
+            if vertical:
+                at = coordinate(mid, low, high, top + height, -height)
+                png_draw_line_styled(c, left, at, left + width, at, minor_style)?
+            else:
+                at = coordinate(mid, low, high, left, width)
+                png_draw_line_styled(c, at, top, at, top + height, minor_style)?
+    for tick in ticks:
+        value = tick.value
+        if vertical:
+            at = coordinate(value, low, high, top + height, -height)
+            png_draw_line_styled(c, left, at, left + width, at, major_style)?
+            png_draw_line_styled(c, left - 3.0, at, left, at, tick_style)?
+            png_draw_text_block(c, ctx, &tick.text, left - 6.0, at - tick.text.height / 2.0, text_style, "end")?
+        else:
+            at = coordinate(value, low, high, left, width)
+            png_draw_line_styled(c, at, top, at, top + height, major_style)?
+            png_draw_line_styled(c, at, top + height, at, top + height + 3.0, tick_style)?
+            x_anchor = if text_style.angle > 1.0e-6:
+                "end"
+            elif text_style.angle < -1.0e-6:
+                "start"
+            else:
+                "middle"
+            tick_y_top = if std.math.abs_float(text_style.angle) > 1.0e-6:
+                rad = text_style.angle * 3.14159265358979323846 / 180.0
+                cos_pos = std.math.max(0.0, std.math.cos(rad).unwrap_or(1.0))
+                tick_top - tick.text.size * (1.0 - cos_pos)
+            else:
+                tick_top
+            png_draw_text_block(c, ctx, &tick.text, at, tick_y_top, text_style, x_anchor)?
+    if not vertical:
+        png_draw_line_styled(c, left, top + height, left + width, top + height, &theme.axis_line_x)?
+    else:
+        png_draw_line_styled(c, left, top, left, top + height, &theme.axis_line_y)?
+    Ok(())
+
+def png_draw_colourbar(c: &mut Canvas, ctx: &mut PngFontCtx, legend: &LegendBox, x: f64, y: f64, item_size: f64, theme: &ResolvedTheme) -> Result[(), PlotError]:
+    bar_w = legend.bar_w if legend.bar_w > 0.0 else std.math.max(10.0, item_size * 1.1)
+    bar_h = legend.bar_h if legend.bar_h > 0.0 else std.math.max(64.0, item_size * 6.0)
+    bar_y = y + legend.title.height + 6.0
+    if legend.reverse_bar:
+        n_stops = len(&legend.stops)
+        mut rev_stops = allocated(list[ColourbarStop].with_capacity(n_stops))?
+        for i in range(n_stops):
+            # 0 <= i < n_stops proves n_stops - 1 - i stays in 0..n_stops - 1.
+            src_idx = unchecked:
+                n_stops - 1 - i
+            st = &legend.stops[src_idx]
+            allocated(rev_stops.append(ColourbarStop(1.0 - st.offset, st.colour)))?
+        canvas_fill_vgradient(c, x, bar_y, bar_w, bar_h, &rev_stops)
+    else:
+        canvas_fill_vgradient(c, x, bar_y, bar_w, bar_h, &legend.stops)
+    for tk in &legend.cbar_ticks:
+        ty = bar_y + bar_h * tk.fraction if legend.reverse_bar else bar_y + bar_h * (1.0 - tk.fraction)
+        png_draw_text_block(c, ctx, &tk.text, x + bar_w + 6.0, ty - tk.text.height / 2.0, &theme.legend_text, "start")?
+    Ok(())
+
+def png_draw_legend_key(c: &mut Canvas, ctx: &mut PngFontCtx, kind: GuideKind, key: &LegendKey, kx: f64, ky: f64, key_w: f64, slot: f64, theme: &ResolvedTheme) -> Result[(), PlotError]:
+    png_draw_rect_styled(c, kx, ky, key_w, slot, &theme.legend_key)?
+    if kind == GuideKind.LinetypeGuide:
+        canvas_stroke_line(c, kx + 2.0, ky + slot / 2.0, kx + key_w - 2.0, ky + slot / 2.0, key.colour, 1.2, key.linetype, key.alpha)?
+    elif key.has_shape:
+        canvas_draw_shape(c, key.shape, kx + key_w / 2.0, ky + slot / 2.0, key.radius, key.colour, key.solid, key.alpha)?
+    else:
+        canvas_fill_rect(c, kx, ky, slot, slot, key.colour, key.alpha)
+    png_draw_text_block(c, ctx, &key.text, kx + key_w + 6.0, ky, &theme.legend_text, "start")
+
+def png_draw_legend(c: &mut Canvas, ctx: &mut PngFontCtx, legend: &LegendBox, x: f64, y: f64, theme: &ResolvedTheme) -> Result[(), PlotError]:
+    png_draw_rect_styled(c, x - 4.0, y - 4.0, legend.width + 8.0, legend.height + 8.0, &theme.legend_background)?
+    png_draw_text_block(c, ctx, &legend.title, x, y, &theme.legend_title, "start")?
+    item_size = theme.legend_text.size / 0.8 if theme.legend_text.size > 0.0 else 11.0
+    if legend.kind == GuideKind.Colourbar:
+        return png_draw_colourbar(c, ctx, legend, x, y, item_size, theme)
+    n_keys = len(&legend.keys)
+    if n_keys == 0:
+        return Ok(())
+    mut key_w = std.math.max(18.0, item_size * 1.6) if legend.kind == GuideKind.LinetypeGuide else item_size
+    for key in &legend.keys:
+        if legend.kind == GuideKind.SizeGuide or key.has_shape:
+            key_w = std.math.max(key_w, key.radius * 2.0)
+    raw_ncol = legend.ncol if legend.ncol > 1 else 1
+    eff_ncol = std.math.min(raw_ncol, n_keys)
+    if eff_ncol <= 1:
+        mut at = y + legend.title.height + 4.0
+        for key in &legend.keys:
+            slot = std.math.max(item_size, key.radius * 2.0) if (legend.kind == GuideKind.SizeGuide or key.has_shape) else item_size
+            row_h = std.math.max(slot, key.text.height)
+            png_draw_legend_key(c, ctx, legend.kind, key, x, at, key_w, slot, theme)?
+            at += row_h + 4.0
+        return Ok(())
+    # 1 < eff_ncol <= n_keys proves nrow >= 1 and division/mod cannot trap.
+    nrow = unchecked:
+        (n_keys + eff_ncol - 1) // eff_ncol
+    mut row_heights = allocated(list[f64].with_capacity(nrow))?
+    for _ in range(nrow):
+        allocated(row_heights.append(0.0))?
+    for idx, key in enumerate(&legend.keys):
+        row_i = unchecked:
+            idx // eff_ncol if legend.byrow else idx % nrow
+        slot = std.math.max(item_size, key.radius * 2.0) if (legend.kind == GuideKind.SizeGuide or key.has_shape) else item_size
+        row_h = std.math.max(slot, key.text.height)
+        if row_h > row_heights[row_i]:
+            row_heights[row_i] = row_h
+    mut row_ys = allocated(list[f64].with_capacity(nrow))?
+    mut acc_y = y + legend.title.height + 4.0
+    for rh in &row_heights:
+        allocated(row_ys.append(acc_y))?
+        acc_y += *rh + 4.0
+    col_step = (legend.col_width + 8.0) if legend.col_width > 0.0 else (legend.width / f64(eff_ncol))
+    for idx, key in enumerate(&legend.keys):
+        pos = unchecked:
+            (idx // eff_ncol, idx % eff_ncol) if legend.byrow else (idx % nrow, idx // nrow)
+        row_i, col_i = pos
+        slot = std.math.max(item_size, key.radius * 2.0) if (legend.kind == GuideKind.SizeGuide or key.has_shape) else item_size
+        kx = x + f64(col_i) * col_step
+        ky = row_ys[row_i]
+        png_draw_legend_key(c, ctx, legend.kind, key, kx, ky, key_w, slot, theme)?
+    Ok(())
+
+def png_draw_points(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        px, py = pb_pt(pb, row.x, row.y)
+        radius = row.size * 72.0 / 25.4 / 2.0
+        op = png_row_alpha(geom, row)
+        canvas_draw_shape(c, row.shape, px, py, radius, row.colour, shape_cfg._solid, op)?
+    Ok(())
+
+def png_draw_lines(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, sort_by_x: bool) -> Result[(), PlotError]:
+    geom = &layer.layer
+    mut order = allocated(list[(i64, f64, i64)]())?
+    for index, row in enumerate(&layer.rows):
+        allocated(order.append((row.group, row.x if sort_by_x else f64(index), index)))?
+    order.sort()
+    mut pts = allocated(list[(f64, f64)]())?
+    mut cur_group = -1
+    mut cur_col = "black"
+    mut cur_lt = Linetype.Solid
+    mut cur_stroke = 0.0
+    mut cur_op = 1.0
+    for item in &order:
+        row = &layer.rows[item[2]]
+        if not row.valid:
+            if len(&pts) >= 2:
+                canvas_stroke_polyline(c, &pts, cur_col, cur_stroke, cur_lt, cur_op)?
+            pts.clear()
+            cur_group = -1
+            continue
+        pt = pb_pt(pb, row.x, row.y)
+        stroke = row.size * 72.0 / 25.4
+        op = png_row_alpha(geom, row)
+        if row.group != cur_group:
+            if len(&pts) >= 2:
+                canvas_stroke_polyline(c, &pts, cur_col, cur_stroke, cur_lt, cur_op)?
+            pts.clear()
+            cur_group = row.group
+            cur_col = row.colour
+            cur_lt = row.linetype
+            cur_stroke = stroke
+            cur_op = op
+            allocated(pts.append(pt))?
+        elif row.colour != cur_col or row.linetype != cur_lt or stroke != cur_stroke or op != cur_op:
+            allocated(pts.append(pt))?
+            if len(&pts) >= 2:
+                canvas_stroke_polyline(c, &pts, cur_col, cur_stroke, cur_lt, cur_op)?
+            pts.clear()
+            cur_col = row.colour
+            cur_lt = row.linetype
+            cur_stroke = stroke
+            cur_op = op
+            allocated(pts.append(pt))?
+        else:
+            allocated(pts.append(pt))?
+    if len(&pts) >= 2:
+        canvas_stroke_polyline(c, &pts, cur_col, cur_stroke, cur_lt, cur_op)?
+    Ok(())
+
+def png_draw_step(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
+    geom = &layer.layer
+    step_dir = geom._m2.step_dir
+    mut order = allocated(list[(i64, f64, i64)]())?
+    for index, row in enumerate(&layer.rows):
+        allocated(order.append((row.group, row.x, index)))?
+    order.sort()
+    mut pts = allocated(list[(f64, f64)]())?
+    mut cur_group = -1
+    mut prev_dx = 0.0
+    mut prev_dy = 0.0
+    mut cur_col = "black"
+    mut cur_lt = Linetype.Solid
+    mut cur_stroke = 0.0
+    mut cur_op = 1.0
+    for item in &order:
+        row = &layer.rows[item[2]]
+        if not row.valid:
+            if len(&pts) >= 2:
+                canvas_stroke_polyline(c, &pts, cur_col, cur_stroke, cur_lt, cur_op)?
+            pts.clear()
+            cur_group = -1
+            continue
+        pt = pb_pt(pb, row.x, row.y)
+        stroke = row.size * 72.0 / 25.4
+        op = png_row_alpha(geom, row)
+        if row.group != cur_group:
+            if len(&pts) >= 2:
+                canvas_stroke_polyline(c, &pts, cur_col, cur_stroke, cur_lt, cur_op)?
+            pts.clear()
+            cur_group = row.group
+            prev_dx = row.x
+            prev_dy = row.y
+            cur_col = row.colour
+            cur_lt = row.linetype
+            cur_stroke = stroke
+            cur_op = op
+            allocated(pts.append(pt))?
+            continue
+        match step_dir:
+            case StepDirection.Hv:
+                allocated(pts.append(pb_pt(pb, row.x, prev_dy)))?
+            case StepDirection.Vh:
+                allocated(pts.append(pb_pt(pb, prev_dx, row.y)))?
+            case StepDirection.Mid:
+                xm = 0.5 * (prev_dx + row.x)
+                allocated(pts.append(pb_pt(pb, xm, prev_dy)))?
+                allocated(pts.append(pb_pt(pb, xm, row.y)))?
+        allocated(pts.append(pt))?
+        prev_dx = row.x
+        prev_dy = row.y
+        if row.colour != cur_col or row.linetype != cur_lt or stroke != cur_stroke or op != cur_op:
+            if len(&pts) >= 2:
+                canvas_stroke_polyline(c, &pts, cur_col, cur_stroke, cur_lt, cur_op)?
+            pts.clear()
+            cur_col = row.colour
+            cur_lt = row.linetype
+            cur_stroke = stroke
+            cur_op = op
+            allocated(pts.append(pt))?
+    if len(&pts) >= 2:
+        canvas_stroke_polyline(c, &pts, cur_col, cur_stroke, cur_lt, cur_op)?
+    Ok(())
+
+def png_draw_bars(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        rx, ry, rw, rh = pb_rect(pb, row.x - row.width / 2.0, row.x + row.width / 2.0, row.bottom, row.y)
+        op = png_row_alpha(geom, row)
+        canvas_fill_rect(c, rx, ry, rw, rh, row.fill, op)
+        if png_colour_visible(row.colour) and row.linetype != Linetype.Blank:
+            canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, bar_stroke_pt(geom), row.linetype, op)?
+    Ok(())
+
+def png_draw_intervals(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, with_caps: bool) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        stroke = row.size * 72.0 / 25.4
+        op = png_row_alpha(geom, row)
+        p_lo = pb_pt(pb, row.x, row.bottom)
+        p_hi = pb_pt(pb, row.x, row.y)
+        canvas_stroke_line(c, p_lo[0], p_lo[1], p_hi[0], p_hi[1], row.colour, stroke, row.linetype, op)?
+        if with_caps and row.linetype != Linetype.Blank:
+            half = row.width / 2.0
+            c0 = pb_pt(pb, row.x - half, row.bottom)
+            c1 = pb_pt(pb, row.x + half, row.bottom)
+            canvas_stroke_line(c, c0[0], c0[1], c1[0], c1[1], row.colour, stroke, Linetype.Solid, op)?
+            c2 = pb_pt(pb, row.x - half, row.y)
+            c3 = pb_pt(pb, row.x + half, row.y)
+            canvas_stroke_line(c, c2[0], c2[1], c3[0], c3[1], row.colour, stroke, Linetype.Solid, op)?
+    Ok(())
+
+def png_draw_pointrange(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
+    geom = &layer.layer
+    fatten = geom._m2.pointrange_fatten
+    summary_explicit_pt = geom._kind == GEOM_SUMMARY() and geom._size_set
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        stroke = row.size * 72.0 / 25.4
+        op = png_row_alpha(geom, row)
+        p_lo = pb_pt(pb, row.x, row.bottom)
+        p_hi = pb_pt(pb, row.x, row.yend)
+        canvas_stroke_line(c, p_lo[0], p_lo[1], p_hi[0], p_hi[1], row.colour, stroke, row.linetype, op)?
+        pm = pb_pt(pb, row.x, row.y)
+        pt_mm = geom._m2.outlier_size if summary_explicit_pt else row.size * fatten
+        radius = pt_mm * 72.0 / 25.4 / 2.0
+        canvas_draw_shape(c, row.shape, pm[0], pm[1], radius, row.colour, shape_cfg._solid, op)?
+    Ok(())
+
+def png_draw_ribbons(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, close_outline: bool) -> Result[(), PlotError]:
+    geom = &layer.layer
+    mut order = allocated(list[(i64, f64, i64)]())?
+    for index, row in enumerate(&layer.rows):
+        allocated(order.append((row.group, row.x, index)))?
+    order.sort()
+    n_order = len(&order)
+    mut start = 0
+    while start < n_order:
+        if not layer.rows[order[start][2]].valid:
+            # start < n_order <= i64.MAX, so start + 1 fits.
+            unchecked:
+                start += 1
+            continue
+        first = &layer.rows[order[start][2]]
+        mut stop = unchecked:
+            start + 1
+        while stop < n_order:
+            row = &layer.rows[order[stop][2]]
+            if not row.valid or row.group != first.group:
+                break
+            unchecked:
+                stop += 1
+        length = unchecked:
+            stop - start
+        if length >= 2:
+            mut top_pts = allocated(list[(f64, f64)].with_capacity(length))?
+            # 2 * length vertices fit in memory alongside layer.rows.
+            poly_cap = unchecked:
+                length * 2 + 1
+            mut poly = allocated(list[(f64, f64)].with_capacity(poly_cap))?
+            for idx in range(start, stop):
+                row = &layer.rows[order[idx][2]]
+                pt = pb_pt(pb, row.x, row.y)
+                allocated(top_pts.append(pt))?
+                allocated(poly.append(pt))?
+            # stop >= start + 2 >= 2 and start >= 0, so both subtractions stay in range.
+            endpoints = unchecked:
+                (stop - 1, start - 1)
+            last, before = endpoints
+            for idx in range(last, before, -1):
+                row = &layer.rows[order[idx][2]]
+                allocated(poly.append(pb_pt(pb, row.x, row.bottom)))?
+            fill_op = png_row_alpha(geom, first)
+            canvas_fill_polygon_pt(c, &poly, first.fill, fill_op)?
+            if first.linetype != Linetype.Blank and png_colour_visible(first.colour):
+                stroke = (geom._size if close_outline else first.size) * 72.0 / 25.4
+                if close_outline:
+                    stroke_op = geom._alpha if geom._alpha_set else 1.0
+                    first_pt = poly[0]
+                    allocated(poly.append(first_pt))?
+                    canvas_stroke_polyline(c, &poly, first.colour, stroke, first.linetype, stroke_op)?
+                else:
+                    canvas_stroke_polyline(c, &top_pts, first.colour, stroke, first.linetype, fill_op)?
+        start = stop
+    Ok(())
+
+def png_draw_smooth(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
+    mut order = allocated(list[(i64, f64, i64)]())?
+    for index, row in enumerate(&layer.rows):
+        allocated(order.append((row.group, row.x, index)))?
+    order.sort()
+    n_order = len(&order)
+    mut start = 0
+    while start < n_order:
+        first = &layer.rows[order[start][2]]
+        # start < n_order <= i64.MAX, so start + 1 fits.
+        mut stop = unchecked:
+            start + 1
+        while stop < n_order:
+            row = &layer.rows[order[stop][2]]
+            if row.group != first.group:
+                break
+            unchecked:
+                stop += 1
+        length = unchecked:
+            stop - start
+        if length >= 2:
+            if first.has_se:
+                band_cap = unchecked:
+                    length * 2
+                mut band = allocated(list[(f64, f64)].with_capacity(band_cap))?
+                for idx in range(start, stop):
+                    row = &layer.rows[order[idx][2]]
+                    allocated(band.append(pb_pt(pb, row.x, row.yend)))?
+                # stop >= start + 2 >= 2 and start >= 0, so both subtractions stay in range.
+                endpoints = unchecked:
+                    (stop - 1, start - 1)
+                last, before = endpoints
+                for idx in range(last, before, -1):
+                    row = &layer.rows[order[idx][2]]
+                    allocated(band.append(pb_pt(pb, row.x, row.bottom)))?
+                canvas_fill_polygon_pt(c, &band, first.fill, first.alpha)?
+            if first.linetype != Linetype.Blank:
+                mut line_pts = allocated(list[(f64, f64)].with_capacity(length))?
+                for idx in range(start, stop):
+                    row = &layer.rows[order[idx][2]]
+                    allocated(line_pts.append(pb_pt(pb, row.x, row.y)))?
+                stroke = first.size * 72.0 / 25.4
+                canvas_stroke_polyline(c, &line_pts, first.colour, stroke, first.linetype, 1.0)?
+        start = stop
+    Ok(())
+
+def png_draw_boxplot(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        if row.aux_kind == 1:
+            px, py = pb_pt(pb, row.x, row.y)
+            radius = row.size * 72.0 / 25.4 / 2.0
+            canvas_draw_shape(c, row.shape, px, py, radius, row.colour, shape_cfg._solid, row.alpha)?
+            continue
+        fill_op = png_row_alpha(geom, row)
+        stroke = row.size * 72.0 / 25.4
+        has_stroke = png_colour_visible(row.colour) and row.linetype != Linetype.Blank
+        half = row.width / 2.0
+        rx, ry, rw, rh = pb_rect(pb, row.x - half, row.x + half, row.bottom, row.yend)
+        if has_stroke:
+            lw0 = pb_pt(pb, row.x, row.lower_w)
+            lw1 = pb_pt(pb, row.x, row.bottom)
+            canvas_stroke_line(c, lw0[0], lw0[1], lw1[0], lw1[1], row.colour, stroke, row.linetype, 1.0)?
+            uw0 = pb_pt(pb, row.x, row.yend)
+            uw1 = pb_pt(pb, row.x, row.upper_w)
+            canvas_stroke_line(c, uw0[0], uw0[1], uw1[0], uw1[1], row.colour, stroke, row.linetype, 1.0)?
+        canvas_fill_rect(c, rx, ry, rw, rh, row.fill, fill_op)
+        if has_stroke:
+            canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, stroke, row.linetype, 1.0)?
+            m0 = pb_pt(pb, row.x - half, row.y)
+            m1 = pb_pt(pb, row.x + half, row.y)
+            canvas_stroke_line(c, m0[0], m0[1], m1[0], m1[1], row.colour, stroke * 2.0, row.linetype, 1.0)?
+    Ok(())
+
+def png_draw_violin(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
+    geom = &layer.layer
+    mut order = allocated(list[(i64, i64, i64)]())?
+    for index, row in enumerate(&layer.rows):
+        allocated(order.append((row.group, row.source, index)))?
+    order.sort()
+    n_order = len(&order)
+    mut start = 0
+    while start < n_order:
+        if not layer.rows[order[start][2]].valid:
+            # start < n_order <= i64.MAX, so start + 1 fits.
+            unchecked:
+                start += 1
+            continue
+        first = &layer.rows[order[start][2]]
+        mut stop = unchecked:
+            start + 1
+        while stop < n_order:
+            row = &layer.rows[order[stop][2]]
+            if not row.valid or row.group != first.group:
+                break
+            unchecked:
+                stop += 1
+        length = unchecked:
+            stop - start
+        if length >= 2:
+            poly_cap = unchecked:
+                length * 2 + 1
+            mut poly = allocated(list[(f64, f64)].with_capacity(poly_cap))?
+            for idx in range(start, stop):
+                row = &layer.rows[order[idx][2]]
+                allocated(poly.append(pb_pt(pb, row.x + row.width, row.y)))?
+            # stop >= start + 2 >= 2 and start >= 0, so both subtractions stay in range.
+            endpoints = unchecked:
+                (stop - 1, start - 1)
+            last, before = endpoints
+            for idx in range(last, before, -1):
+                row = &layer.rows[order[idx][2]]
+                allocated(poly.append(pb_pt(pb, row.x - row.width, row.y)))?
+            op = png_row_alpha(geom, first)
+            canvas_fill_polygon_pt(c, &poly, first.fill, op)?
+            if first.linetype != Linetype.Blank and png_colour_visible(first.colour):
+                stroke = first.size * 72.0 / 25.4
+                first_pt = poly[0]
+                allocated(poly.append(first_pt))?
+                canvas_stroke_polyline(c, &poly, first.colour, stroke, first.linetype, op)?
+        start = stop
+    Ok(())
+
+def png_draw_tiles(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, stroke_border: bool) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        hw = row.width / 2.0
+        hh = row.height / 2.0
+        rx, ry, rw, rh = pb_rect(pb, row.x - hw, row.x + hw, row.y - hh, row.y + hh)
+        op = png_row_alpha(geom, row)
+        canvas_fill_rect(c, rx, ry, rw, rh, row.fill, op)
+        if stroke_border and png_colour_visible(row.colour) and row.linetype != Linetype.Blank and row.size > 0.0:
+            canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, row.size * 72.0 / 25.4, row.linetype, op)?
+    Ok(())
+
+def png_draw_rects(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        rx, ry, rw, rh = pb_rect(pb, row.x, row.xend, row.bottom, row.y)
+        op = png_row_alpha(geom, row)
+        canvas_fill_rect(c, rx, ry, rw, rh, row.fill, op)
+        if png_colour_visible(row.colour) and row.linetype != Linetype.Blank and row.size > 0.0:
+            canvas_stroke_rect(c, rx, ry, rw, rh, row.colour, row.size * 72.0 / 25.4, row.linetype, op)?
+    Ok(())
+
+def png_draw_hline(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        stroke = row.size * 72.0 / 25.4
+        op = png_row_alpha(geom, row)
+        if pb.flip:
+            px = coordinate(row.y, pb.ylo, pb.yhi, pb.left, pb.width)
+            if finite(px) and std.math.abs_float(px) <= 1.0e7:
+                canvas_stroke_line(c, px, pb.top, px, pb.top + pb.height, row.colour, stroke, row.linetype, op)?
+        else:
+            py = coordinate(row.y, pb.ylo, pb.yhi, pb.top + pb.height, -pb.height)
+            if finite(py) and std.math.abs_float(py) <= 1.0e7:
+                canvas_stroke_line(c, pb.left, py, pb.left + pb.width, py, row.colour, stroke, row.linetype, op)?
+    Ok(())
+
+def png_draw_vline(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        stroke = row.size * 72.0 / 25.4
+        op = png_row_alpha(geom, row)
+        if pb.flip:
+            py = coordinate(row.x, pb.xlo, pb.xhi, pb.top + pb.height, -pb.height)
+            if finite(py) and std.math.abs_float(py) <= 1.0e7:
+                canvas_stroke_line(c, pb.left, py, pb.left + pb.width, py, row.colour, stroke, row.linetype, op)?
+        else:
+            px = coordinate(row.x, pb.xlo, pb.xhi, pb.left, pb.width)
+            if finite(px) and std.math.abs_float(px) <= 1.0e7:
+                canvas_stroke_line(c, px, pb.top, px, pb.top + pb.height, row.colour, stroke, row.linetype, op)?
+    Ok(())
+
+def png_draw_abline(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, x_tr: Transform, y_tr: Transform) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        mut slope = row.x
+        mut intercept = row.y
+        if x_tr == Transform.Reverse:
+            slope = -slope
+        if y_tr == Transform.Reverse:
+            slope = -slope
+            intercept = -intercept
+        stroke = row.size * 72.0 / 25.4
+        op = png_row_alpha(geom, row)
+        match clip_line_to_box(slope, intercept, pb.xlo, pb.xhi, pb.ylo, pb.yhi)?:
+            case Some(seg):
+                p1 = pb_pt(pb, seg[0], seg[1])
+                p2 = pb_pt(pb, seg[2], seg[3])
+                canvas_stroke_line(c, p1[0], p1[1], p2[0], p2[1], row.colour, stroke, row.linetype, op)?
+            case Nothing:
+                pass
+    Ok(())
+
+def png_draw_segment(c: &mut Canvas, layer: &LayerRows, pb: PanelBox) -> Result[(), PlotError]:
+    geom = &layer.layer
+    for row in &layer.rows:
+        if not row.valid:
+            continue
+        stroke = row.size * 72.0 / 25.4
+        op = png_row_alpha(geom, row)
+        p1 = pb_pt(pb, row.x, row.y)
+        p2 = pb_pt(pb, row.xend, row.yend)
+        canvas_stroke_line(c, p1[0], p1[1], p2[0], p2[1], row.colour, stroke, row.linetype, op)?
+    Ok(())
+
+def png_draw_text_geom(c: &mut Canvas, ctx: &mut PngFontCtx, layer: &LayerRows, pb: PanelBox, theme: &ResolvedTheme) -> Result[(), PlotError]:
+    geom = &layer.layer
+    anchor = "start" if geom._hjust <= 0.25 else ("end" if geom._hjust >= 0.75 else "middle")
+    fam = geom._family if geom._family != "" else theme.base_family
+    for row in &layer.rows:
+        if not row.valid or row.text == "":
+            continue
+        px, py = pb_pt(pb, row.x + geom._nudge_x, row.y + geom._nudge_y)
+        pt_size = row.size * 72.0 / 25.4
+        dy = (geom._vjust - 0.5) * pt_size * 0.7
+        style = ConcreteText(False, fam, geom._face, row.colour, pt_size, geom._hjust, geom._vjust, geom._angle, 0.0)
+        op = png_row_alpha(geom, row)
+        png_draw_text_line(c, ctx, px, py, row.text, &style, anchor, op, pt_size * 0.35 + dy)?
+    Ok(())
+
+def png_draw_label_geom(c: &mut Canvas, ctx: &mut PngFontCtx, layer: &LayerRows, pb: PanelBox, theme: &ResolvedTheme) -> Result[(), PlotError]:
+    geom = &layer.layer
+    fam = geom._family if geom._family != "" else theme.base_family
+    bold = is_bold(geom._face)
+    stroke_pt = geom._m2.label_size * 72.0 / 25.4
+    for row in &layer.rows:
+        if not row.valid or row.text == "":
+            continue
+        px, py = pb_pt(pb, row.x + geom._nudge_x, row.y + geom._nudge_y)
+        pt_size = row.size * 72.0 / 25.4
+        pad = geom._m2.label_padding * pt_size
+        rad = geom._m2.label_r * pt_size
+        tw = png_text_width(ctx, row.text, pt_size, bold)
+        bw = tw + 2.0 * pad
+        bh = pt_size + 2.0 * pad
+        bx = px - geom._hjust * bw
+        by = py - (1.0 - geom._vjust) * bh
+        op = png_row_alpha(geom, row)
+        canvas_fill_rounded_rect(c, bx, by, bw, bh, rad, row.fill, op)?
+        if stroke_pt > 0.0 and png_colour_visible(row.colour):
+            canvas_stroke_rounded_rect(c, bx, by, bw, bh, rad, row.colour, stroke_pt, Linetype.Solid, op)?
+        style = ConcreteText(False, fam, geom._face, row.colour, pt_size, 0.5, 0.5, 0.0, 0.0)
+        png_draw_text_line(c, ctx, bx + bw / 2.0, by + bh / 2.0 + pt_size * 0.35, row.text, &style, "middle", op, 0.0)?
+    Ok(())
+
+def png_draw_summary(c: &mut Canvas, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig) -> Result[(), PlotError]:
+    geom = &layer.layer
+    match geom._m2.summary_geom:
+        case SummaryGeom.Pointrange:
+            png_draw_pointrange(c, layer, pb, shape_cfg)
+        case SummaryGeom.Point:
+            png_draw_points(c, layer, pb, shape_cfg)
+        case SummaryGeom.Line:
+            png_draw_lines(c, layer, pb, True)
+        case SummaryGeom.Col:
+            png_draw_bars(c, layer, pb)
+        case SummaryGeom.Errorbar | SummaryGeom.Linerange:
+            with_caps = geom._m2.summary_geom == SummaryGeom.Errorbar
+            for row in &layer.rows:
+                if not row.valid:
+                    continue
+                stroke = row.size * 72.0 / 25.4
+                op = png_row_alpha(geom, row)
+                p_lo = pb_pt(pb, row.x, row.bottom)
+                p_hi = pb_pt(pb, row.x, row.yend)
+                canvas_stroke_line(c, p_lo[0], p_lo[1], p_hi[0], p_hi[1], row.colour, stroke, row.linetype, op)?
+                if with_caps and row.linetype != Linetype.Blank:
+                    half = row.width / 2.0
+                    c0 = pb_pt(pb, row.x - half, row.bottom)
+                    c1 = pb_pt(pb, row.x + half, row.bottom)
+                    canvas_stroke_line(c, c0[0], c0[1], c1[0], c1[1], row.colour, stroke, Linetype.Solid, op)?
+                    c2 = pb_pt(pb, row.x - half, row.yend)
+                    c3 = pb_pt(pb, row.x + half, row.yend)
+                    canvas_stroke_line(c, c2[0], c2[1], c3[0], c3[1], row.colour, stroke, Linetype.Solid, op)?
+            Ok(())
+
+def png_draw_layer(c: &mut Canvas, ctx: &mut PngFontCtx, layer: &LayerRows, pb: PanelBox, shape_cfg: &ShapeScaleConfig, theme: &ResolvedTheme, x_tr: Transform, y_tr: Transform) -> Result[(), PlotError]:
+    kind = layer.layer._kind
+    if kind == GEOM_POINT():
+        return png_draw_points(c, layer, pb, shape_cfg)
+    if kind == GEOM_LINE() or kind == GEOM_FREQPOLY():
+        return png_draw_lines(c, layer, pb, True)
+    if kind == GEOM_PATH():
+        return png_draw_lines(c, layer, pb, False)
+    if kind == GEOM_STEP():
+        return png_draw_step(c, layer, pb)
+    if bars(kind):
+        return png_draw_bars(c, layer, pb)
+    if kind == GEOM_ERRORBAR():
+        return png_draw_intervals(c, layer, pb, True)
+    if kind == GEOM_LINERANGE():
+        return png_draw_intervals(c, layer, pb, False)
+    if kind == GEOM_POINTRANGE():
+        return png_draw_pointrange(c, layer, pb, shape_cfg)
+    if kind == GEOM_RIBBON():
+        return png_draw_ribbons(c, layer, pb, True)
+    if kind == GEOM_AREA() or kind == GEOM_DENSITY():
+        return png_draw_ribbons(c, layer, pb, False)
+    if kind == GEOM_SMOOTH():
+        return png_draw_smooth(c, layer, pb)
+    if kind == GEOM_BOXPLOT():
+        return png_draw_boxplot(c, layer, pb, shape_cfg)
+    if kind == GEOM_VIOLIN():
+        return png_draw_violin(c, layer, pb)
+    if kind == GEOM_TILE():
+        return png_draw_tiles(c, layer, pb, True)
+    if kind == GEOM_RASTER():
+        return png_draw_tiles(c, layer, pb, False)
+    if kind == GEOM_RECT():
+        return png_draw_rects(c, layer, pb)
+    if kind == GEOM_HLINE():
+        return png_draw_hline(c, layer, pb)
+    if kind == GEOM_VLINE():
+        return png_draw_vline(c, layer, pb)
+    if kind == GEOM_ABLINE():
+        return png_draw_abline(c, layer, pb, x_tr, y_tr)
+    if kind == GEOM_SEGMENT():
+        return png_draw_segment(c, layer, pb)
+    if kind == GEOM_TEXT():
+        return png_draw_text_geom(c, ctx, layer, pb, theme)
+    if kind == GEOM_LABEL():
+        return png_draw_label_geom(c, ctx, layer, pb, theme)
+    if kind == GEOM_SUMMARY():
+        return png_draw_summary(c, layer, pb, shape_cfg)
+    Ok(())
+
+def png_draw_outer_chrome(c: &mut Canvas, ctx: &mut PngFontCtx, w: f64, h: f64, tag_blk: &TextBlock, title: &TextBlock, subtitle: &TextBlock, caption: &TextBlock, theme: &ResolvedTheme) -> Result[(), PlotError]:
+    pm = theme.plot_margin
+    png_draw_rect_styled(c, 0.0, 0.0, w, h, &theme.plot_background)?
+    mut title_left = pm
+    if tag_blk.width > 0.0:
+        png_draw_text_block(c, ctx, tag_blk, pm, pm, &theme.plot_tag, "start")?
+        title_left = pm + tag_blk.width + 6.0
+    tx, ta = hjust_pos(theme.plot_title.hjust, title_left, w - pm)
+    png_draw_text_block(c, ctx, title, tx, pm, &theme.plot_title, ta)?
+    if subtitle.height > 0.0:
+        subtitle_gap = std.math.max(4.0, theme.plot_subtitle.margin)
+        sx, sa = hjust_pos(theme.plot_subtitle.hjust, title_left, w - pm)
+        png_draw_text_block(c, ctx, subtitle, sx, pm + title.height + subtitle_gap, &theme.plot_subtitle, sa)?
+    if caption.height > 0.0:
+        cx, ca = hjust_pos(theme.plot_caption.hjust, pm, w - pm)
+        png_draw_text_block(c, ctx, caption, cx, h - pm - caption.height, &theme.plot_caption, ca)?
+    Ok(())
+
+def png_render_scene(c: &mut Canvas, ctx: &mut PngFontCtx, scene: &Scene, plan: &Layout, w: f64, h: f64, is_facet_panel: bool = False) -> Result[(), PlotError]:
+    theme = &scene.theme
+    left = plan.left
+    top = plan.top
+    pw = plan.width
+    ph = plan.height
+    x_tick_len = 3.0 if not theme.axis_ticks_x.blank else 0.0
+    tick_top = top + ph + x_tick_len + tick_extent(&plan.y_ticks, True) / 2.0 + 3.0
+    if not is_facet_panel:
+        png_draw_outer_chrome(c, ctx, w, h, &plan.tag, &plan.title, &plan.subtitle, &plan.caption, theme)?
+    png_draw_rect_styled(c, left, top, pw, ph, &theme.panel_background)?
+    if is_facet_panel:
+        png_draw_strip(c, ctx, &plan.title, left, top, pw, theme)?
+    if scene.flip:
+        png_draw_axis(c, ctx, &plan.x_ticks, scene.ylo, scene.yhi, left, top, pw, ph, False, tick_top, theme)?
+        png_draw_axis(c, ctx, &plan.y_ticks, scene.xlo, scene.xhi, left, top, pw, ph, True, tick_top, theme)?
+    else:
+        png_draw_axis(c, ctx, &plan.x_ticks, scene.xlo, scene.xhi, left, top, pw, ph, False, tick_top, theme)?
+        png_draw_axis(c, ctx, &plan.y_ticks, scene.ylo, scene.yhi, left, top, pw, ph, True, tick_top, theme)?
+    xtitle_gap = std.math.max(4.0, theme.axis_title_x.margin)
+    xtx, xta = hjust_pos(theme.axis_title_x.hjust, left, left + pw)
+    png_draw_text_block(c, ctx, &plan.x_title, xtx, tick_top + tick_extent(&plan.x_ticks, True) + xtitle_gap, &theme.axis_title_x, xta)?
+    if plan.y_title.height > 0.0 and not theme.axis_title_y.blank:
+        for index, txt in enumerate(&plan.y_title.lines):
+            ly = -plan.y_title.height / 2.0 + plan.y_title.size + f64(index) * plan.y_title.size * 1.4
+            png_draw_text_line(c, ctx, plan.y_title_x, top + ph / 2.0, *txt, &theme.axis_title_y, "middle", 1.0, ly)?
+    canvas_set_clip(c, left, top, pw, ph)
+    pb = PanelBox(scene.xlo, scene.xhi, scene.ylo, scene.yhi, left, top, pw, ph, scene.flip)
+    for layer in &scene.layers:
+        png_draw_layer(c, ctx, layer, pb, &scene.shape_cfg, theme, scene.xs._transform, scene.ys._transform)?
+    canvas_clear_clip(c)
+    png_draw_rect_styled(c, left, top, pw, ph, &theme.panel_border)?
+    if len(&plan.legends) > 0 and theme.legend_position != Legend.Hidden:
+        mut lx = plan.legend_area_x
+        mut ly = plan.legend_area_y
+        for lg in &plan.legends:
+            png_draw_legend(c, ctx, lg, lx, ly, theme)?
+            if plan.legend_horizontal:
+                lx += lg.width + 16.0
+            else:
+                ly += lg.height + 12.0
+    Ok(())
+
+def png_facet_weights(scenes: &list[Scene], keys: &FacetKeys) -> Result[(list[f64], list[f64]), PlotError]:
+    mut col_weights = allocated(list[f64]())?
+    for ci in range(keys.ncol):
+        mut span = 1.0
+        for idx, k in enumerate(&keys.keys):
+            if k.col_index == ci:
+                raw_span = (scenes[idx].yhi - scenes[idx].ylo) if scenes[idx].flip else (scenes[idx].xhi - scenes[idx].xlo)
+                span = raw_span if raw_span > 0.0 else 1.0
+                break
+        allocated(col_weights.append(span))?
+    mut row_weights = allocated(list[f64]())?
+    for ri in range(keys.nrow):
+        mut span = 1.0
+        for idx, k in enumerate(&keys.keys):
+            if k.row_index == ri:
+                raw_span = (scenes[idx].xhi - scenes[idx].xlo) if scenes[idx].flip else (scenes[idx].yhi - scenes[idx].ylo)
+                span = raw_span if raw_span > 0.0 else 1.0
+                break
+        allocated(row_weights.append(span))?
+    Ok((col_weights, row_weights))
+
+def png_facet_converge_plans(scenes: &list[Scene], keys: &FacetKeys, grid_w: f64, grid_h: f64, col_weights: &list[f64], row_weights: &list[f64], free_x_space: bool, free_y_space: bool) -> Result[(list[Layout], list[f64], list[f64]), PlotError]:
+    mut col_widths = allocated(list[f64]())?
+    mut row_heights = allocated(list[f64]())?
+    mut margins = (0.0, 0.0, 0.0, 0.0)
+    mut plans = allocated(list[Layout]())?
+    mut converged = False
+    for attempt in range(16):
+        col_widths = facet_cell_sizes(keys.ncol, grid_w, col_weights, free_x_space and attempt > 0, margins[0] + margins[1])?
+        row_heights = facet_cell_sizes(keys.nrow, grid_h, row_weights, free_y_space and attempt > 0, margins[2] + margins[3])?
+        plans = allocated(list[Layout]())?
+        mut left = margins[0]
+        mut right = margins[1]
+        mut top = margins[2]
+        mut bottom = margins[3]
+        for index, scene in enumerate(scenes):
+            # keys.ncol >= 1 and 0 <= index < len(scenes) <= 1000, so div/mod cannot trap.
+            pos = unchecked:
+                (index % keys.ncol, index // keys.ncol)
+            cw = col_widths[pos[0]]
+            ch = row_heights[pos[1]]
+            plan = scene_plan(scene, cw, ch, margins, allocated(f"panel-{index}")?, True)?
+            left = std.math.max(left, plan.raw_left)
+            right = std.math.max(right, plan.raw_right)
+            top = std.math.max(top, plan.raw_top)
+            bottom = std.math.max(bottom, plan.raw_bottom)
+            allocated(plans.append(plan))?
+        if std.math.abs_float(left - margins[0]) < 1.0e-7 and std.math.abs_float(right - margins[1]) < 1.0e-7 and std.math.abs_float(top - margins[2]) < 1.0e-7 and std.math.abs_float(bottom - margins[3]) < 1.0e-7:
+            converged = True
+            break
+        margins = (left, right, top, bottom)
+    if not converged:
+        return Err(PlotError.InvalidSetting("facet labels need more room; increase dimensions or shorten labels"))
+    Ok((plans, col_widths, row_heights))
+
+def png_facet_offsets(sizes: &list[f64], start: f64, spacing: f64) -> Result[list[f64], PlotError]:
+    mut offsets = allocated(list[f64].with_capacity(len(sizes)))?
+    mut acc = start
+    for sz in sizes:
+        allocated(offsets.append(acc))?
+        acc += *sz + spacing
+    Ok(offsets)
+
+def png_facet_draw_legends(c: &mut Canvas, ctx: &mut PngFontCtx, legends: &list[LegendBox], theme: &ResolvedTheme, w: f64, leg_edge: f64, top_leg_y: f64, start_y: f64, end_y: f64, min_side_ly: f64, max_side_bot: f64, legend_side_w: f64, legend_side_h: f64, legend_bar_w: f64) -> Result[(), PlotError]:
+    leg_pos = theme.legend_position
+    horizontal = leg_pos == Legend.Top or leg_pos == Legend.Bottom
+    mut lx = if leg_pos == Legend.Left:
+        leg_edge
+    elif leg_pos == Legend.Right:
+        w - leg_edge - (legend_side_w - 16.0 if legend_side_w > 16.0 else 0.0)
+    else:
+        std.math.max(leg_edge, (w - (legend_bar_w - 16.0 if legend_bar_w > 16.0 else 0.0)) / 2.0)
+    mut ly = if leg_pos == Legend.Top:
+        top_leg_y
+    elif leg_pos == Legend.Bottom:
+        end_y + 4.0
+    else:
+        std.math.max(min_side_ly, std.math.min(start_y + 12.0, max_side_bot - (legend_side_h - 8.0)))
+    for lg in legends:
+        png_draw_legend(c, ctx, lg, lx, ly, theme)?
+        if horizontal:
+            lx += lg.width + 16.0
+        else:
+            ly += lg.height + 12.0
+    Ok(())
+
+def png_write_bytes[W: Writer](writer: &mut W, data: &[u8]) -> Result[(), PlotError]:
+    match std.io.write_all(writer, data):
+        case Ok(_):
+            streamed(writer.flush())
+        case Err(error):
+            Err(PlotError.Write(error.completed, error.cause))
+
+def draw_facets_png[W: Writer](plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, writer: &mut W, w: f64, h: f64, dpi: f64) -> Result[list[str], PlotError]:
+    keys = facet_keys(resolved, facet)?
+    if w / f64(keys.ncol) < 40.0 or h / f64(keys.nrow) < 40.0:
+        return Err(PlotError.InvalidSetting("facet panels are too small; increase dimensions or use fewer rows/columns"))
+    mut scenes = facet_scenes(plot, resolved, facet, &keys)?
+    theme = scenes[0].theme
+    pm = theme.plot_margin
+    leg_edge = std.math.max(pm, 4.0)
+    spacing = theme.panel_spacing
+    legends = scene_legends(&scenes[0], w, "facet")?
+    tag_blk = text_block_for_font(scenes[0].labels._tag, theme.plot_tag.size, std.math.max(theme.plot_tag.size * 2.0, w * 0.25), is_bold(theme.plot_tag.face), &scenes[0].custom_font)? if not theme.plot_tag.blank else text_block("", theme.plot_tag.size, w)?
+    tag_pad = tag_blk.width + 6.0 if tag_blk.width > 0.0 else 0.0
+    title = text_block_for_font(scenes[0].labels._title, theme.plot_title.size, std.math.max(theme.plot_title.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_title.face), &scenes[0].custom_font)? if not theme.plot_title.blank else text_block("", theme.plot_title.size, w)?
+    subtitle = text_block_for_font(scenes[0].labels._subtitle, theme.plot_subtitle.size, std.math.max(theme.plot_subtitle.size * 2.0, w - 2.0 * pm - tag_pad), is_bold(theme.plot_subtitle.face), &scenes[0].custom_font)? if not theme.plot_subtitle.blank else text_block("", theme.plot_subtitle.size, w)?
+    caption = text_block_for_font(scenes[0].labels._caption, theme.plot_caption.size, std.math.max(theme.plot_caption.size * 2.0, w - 2.0 * pm), is_bold(theme.plot_caption.face), &scenes[0].custom_font)? if not theme.plot_caption.blank else text_block("", theme.plot_caption.size, w)?
+    leg_pos = theme.legend_position
+    horizontal = leg_pos == Legend.Top or leg_pos == Legend.Bottom
+    mut legend_side_w = 0.0
+    mut legend_side_h = 0.0
+    mut legend_bar_w = 0.0
+    mut legend_bar_h = 0.0
+    has_legends = leg_pos != Legend.Hidden and len(&legends) > 0
+    if has_legends:
+        for lg in &legends:
+            legend_side_w = std.math.max(legend_side_w, lg.width + 16.0)
+            legend_side_h += lg.height + 12.0
+            legend_bar_w += lg.width + 16.0
+            legend_bar_h = std.math.max(legend_bar_h, lg.height + 8.0)
+
+    subtitle_gap = std.math.max(4.0, theme.plot_subtitle.margin)
+    header_gap = std.math.max(8.0, theme.plot_title.margin)
+    header_h = std.math.max(tag_blk.height, title.height + (subtitle_gap + subtitle.height if subtitle.height > 0.0 else 0.0))
+    header_pad = pm + header_h + header_gap if header_h > 0.0 else (leg_edge if leg_pos == Legend.Top and has_legends else 0.0)
+    top_leg_y = std.math.max(4.0, header_pad) if leg_pos == Legend.Top and has_legends else header_pad
+    start_y = top_leg_y + (legend_bar_h if leg_pos == Legend.Top and has_legends else 0.0)
+    caption_h = caption.height + std.math.max(6.0, theme.plot_caption.margin) if caption.height > 0.0 else 0.0
+    bot_pad = std.math.max(4.0, pm + caption_h) if leg_pos == Legend.Bottom and has_legends else (pm + caption_h if caption_h > 0.0 else 0.0)
+    end_y = h - bot_pad - (legend_bar_h if leg_pos == Legend.Bottom and has_legends else 0.0)
+    side_leg_reserve = (leg_edge + legend_side_w - 4.0) if (leg_pos == Legend.Left or leg_pos == Legend.Right) and has_legends else 0.0
+    start_x = side_leg_reserve if leg_pos == Legend.Left else 0.0
+    grid_w = (w - side_leg_reserve) - (f64(keys.ncol) - 1.0) * spacing
+    grid_h = (end_y - start_y) - (f64(keys.nrow) - 1.0) * spacing
+    if grid_w / f64(keys.ncol) < 40.0 or grid_h / f64(keys.nrow) < 40.0:
+        return Err(PlotError.InvalidSetting("facet panels are too small; increase dimensions, reduce panel_spacing, or hide the legend"))
+    min_side_ly = std.math.max(4.0, start_y + 4.0)
+    max_side_bot = std.math.min(end_y, h - std.math.max(4.0, pm + caption_h))
+    if not horizontal and has_legends and legend_side_h - 8.0 > max_side_bot - min_side_ly:
+        return Err(PlotError.InvalidSetting("facet legend does not fit; increase height or hide it"))
+    if horizontal and has_legends and legend_bar_w - 8.0 > w - 2.0 * leg_edge + 8.0:
+        return Err(PlotError.InvalidSetting("facet legend does not fit; increase width or move legend"))
+
+    col_weights, row_weights = png_facet_weights(&scenes, &keys)?
+    flipped = scenes[0].flip
+    free_x_space = facet._grid and (facet._space == Scales.Free or (facet._space == Scales.FreeY if flipped else facet._space == Scales.FreeX))
+    free_y_space = facet._grid and (facet._space == Scales.Free or (facet._space == Scales.FreeX if flipped else facet._space == Scales.FreeY))
+
+    mut notes = allocated(list[str]())?
+    for index, scene in enumerate(&mut scenes):
+        scene.labels._title = keys.keys[index].title
+        scene.labels._subtitle = ""
+        scene.labels._caption = ""
+        scene.labels._tag = ""
+        scene.theme.legend_position = Legend.Hidden
+        for note in &scene.notes:
+            allocated(notes.append(allocated(f"Panel {keys.keys[index].title}: {note}")?))?
+
+    plans, col_widths, row_heights = png_facet_converge_plans(&scenes, &keys, grid_w, grid_h, &col_weights, &row_weights, free_x_space, free_y_space)?
+    col_offsets = png_facet_offsets(&col_widths, start_x, spacing)?
+    row_offsets = png_facet_offsets(&row_heights, start_y, spacing)?
+
+    mut canvas = canvas_new(w, h, dpi)?
+    mut ctx = png_font_ctx_new(&scenes[0].custom_font, theme.ink)
+    png_draw_outer_chrome(&mut canvas, &mut ctx, w, h, &tag_blk, &title, &subtitle, &caption, &theme)?
+    for index, scene in enumerate(&scenes):
+        # keys.ncol >= 1 and 0 <= index < len(scenes) <= 1000, so div/mod cannot trap.
+        pos = unchecked:
+            (index % keys.ncol, index // keys.ncol)
+        col_i, row_i = pos
+        canvas_set_offset(&mut canvas, col_offsets[col_i], row_offsets[row_i])
+        png_render_scene(&mut canvas, &mut ctx, scene, &plans[index], col_widths[col_i], row_heights[row_i], True)?
+    canvas_set_offset(&mut canvas, 0.0, 0.0)
+    if has_legends:
+        png_facet_draw_legends(&mut canvas, &mut ctx, &legends, &theme, w, leg_edge, top_leg_y, start_y, end_y, min_side_ly, max_side_bot, legend_side_w, legend_side_h, legend_bar_w)?
+    encoded = canvas_encode_png(&canvas)?
+    png_write_bytes(writer, &encoded)?
+    if ctx.missing_glyph:
+        allocated(notes.append("Missing glyph(s) rendered as .notdef."))?
+    Ok(notes)
+
+def draw_png[W: Writer](plot: &Plot, writer: &mut W, width: f64, height: f64, units: Units, dpi: f64) -> Result[list[str], PlotError]:
+    w, h = dimensions(width, height, units, dpi)?
+    resolved = resolve(plot)?
+    match facet_setting(&plot._components)?:
+        case Some(facet):
+            draw_facets_png(plot, &resolved, &facet, writer, w, h, dpi)
+        case Nothing:
+            scene = prepare_scene(plot, &resolved)?
+            plan = scene_plan(&scene, w, h, (0.0, 0.0, 0.0, 0.0), "panel")?
+            mut canvas = canvas_new(w, h, dpi)?
+            mut ctx = png_font_ctx_new(&scene.custom_font, scene.theme.ink)
+            png_render_scene(&mut canvas, &mut ctx, &scene, &plan, w, h, False)?
+            encoded = canvas_encode_png(&canvas)?
+            png_write_bytes(writer, &encoded)?
+            mut notes = allocated(copy(&scene.notes))?
+            if ctx.missing_glyph:
+                allocated(notes.append("Missing glyph(s) rendered as .notdef."))?
+            Ok(notes)

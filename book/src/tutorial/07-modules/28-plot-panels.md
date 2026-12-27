@@ -1,9 +1,9 @@
 # Compare panels and show ranges
 
-Use facets to compare the same measurements across groups. Add error bars or
-a ribbon when your data includes lower and upper bounds. The plot draws these
-supplied values; calculating a confidence interval or another statistical
-summary is a separate step.
+Use facets to compare the same measurements across groups. Add error bars,
+point ranges, or a ribbon when your data includes lower and upper bounds, or
+use `stat_summary`, `geom_boxplot`, and `geom_violin` to summarize raw
+observations directly.
 
 This example uses illustrative measurement bounds, not fitted confidence
 intervals:
@@ -45,7 +45,9 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError]:
 Fixed axes let you compare heights directly between sites. Choose
 `scales=gg.Scales.FreeY` when each panel needs its own vertical range, but then
 compare the axis values rather than the visual heights. With two grouping
-variables, use `gg.facet_grid(rows="region", cols="period")`.
+variables, use `gg.facet_grid(rows="region", cols="period")` (with optional
+`labeller=gg.Labeller.LabelValue` for value-only strip headings or
+`margins=True` for combined `(all)` panels).
 
 A reference layer whose table omits `site` appears in every panel. Give it its
 own mapping with `inherit_aes=False` when it should not inherit aesthetics
@@ -54,11 +56,12 @@ Histogram counts and bar stacks remain independent within each panel.
 
 Both interval endpoints contribute to the axes. Missing bounds omit an error
 bar and interrupt a ribbon at that x; inspect the returned notes with real data.
-`geom_linerange` draws the same interval without caps. To display horizontal
+`geom_linerange` draws the same interval without caps, and `geom_pointrange`
+combines the interval with a centre point at `y`. To display horizontal
 intervals, add `coord_flip`.
 
 The larger output size gives two panels room for their labels. All panels are
-checked before writing SVG, so a chart that cannot fit reports an error instead
-of hiding labels. See [facets](../../design/stdlib/plot-facets.md) and
-[uncertainty and intervals](../../design/stdlib/plot-intervals.md) for the full
-contracts and current limits.
+checked before writing output, so a chart that cannot fit reports an error
+instead of hiding labels. See [facets](../../design/stdlib/plot-facets.md) and
+[uncertainty, intervals, and distributions](../../design/stdlib/plot-intervals.md)
+for the full contracts and limits.

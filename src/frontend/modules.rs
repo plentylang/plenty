@@ -68,7 +68,12 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
             include_str!("../../stdlib/internal/plot_metrics.plenty"),
             include_str!("../../stdlib/internal/plot_stats.plenty"),
             include_str!("../../stdlib/internal/plot_themes.plenty"),
-            include_str!("../../stdlib/internal/plot_render.plenty")
+            include_str!("../../stdlib/internal/plot_font_data.plenty"),
+            include_str!("../../stdlib/internal/plot_font.plenty"),
+            include_str!("../../stdlib/internal/plot_raster.plenty"),
+            include_str!("../../stdlib/internal/plot_prepare_m2.plenty"),
+            include_str!("../../stdlib/internal/plot_render.plenty"),
+            include_str!("../../stdlib/internal/plot_render_png.plenty")
         ),
     ),
     #[cfg(test)]

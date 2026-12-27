@@ -1,9 +1,10 @@
 # Draw a chart
 
-[`std.plot`](../../design/stdlib/plot.md) turns data into SVG without an external
-plotting program. Its names follow [ggplot2](https://ggplot2.tidyverse.org/).
-A plot combines a table, mappings from column names to visual properties, and
-a list of layers and styling choices.
+[`std.plot`](../../design/stdlib/plot.md) turns data into SVG or PNG charts
+without an external plotting program. Its names follow
+[ggplot2](https://ggplot2.tidyverse.org/). A plot combines a table, mappings
+from column names to visual properties, and a list of layers and styling
+choices.
 
 Save the chart as an SVG and check the rendering notes:
 
@@ -33,9 +34,12 @@ def main() -> Result[(), AllocError | IoError | PlotError]:
 {{#chart temperatures.svg Line chart showing 16 °C at 09:00, 22 °C at noon, and 20 °C at 15:00.}}
 
 Open the file in a browser or include it in a document. Saving borrows the chart,
-so you can save it again at another size. The default is 6 by 4 inches. Set
-`width`, `height`, and `units` to change it. To stream SVG to a writer, use
-`chart.write_svg(&mut output)?`.
+so you can save it again at another size or format: pass a `.png` path (for
+example `chart.save("temperatures.png", dpi=150)?`) for a raster PNG, or
+`text=gg.Text.Paths` on SVG output to embed vector glyph outlines instead of
+viewer-dependent text. The default size is 6 by 4 inches. Set `width`,
+`height`, and `units` to change it. To stream output to a writer, use
+`chart.write_svg(&mut output)?` or `chart.write_png(&mut output)?`.
 
 The distinction between **mapping** and **setting** matters. `aes(colour="kind")`
 looks up a column and creates a colour scale and legend. `geom_point(colour="navy")`
@@ -78,27 +82,32 @@ def main() -> Result[(), AllocError | IoError | PlotError]:
 {{#chart sales-by-region.svg Sales by region. The North bar stacks 12 and 5 for a total of 17. The South bar reaches 18.}}
 
 `geom_col` uses supplied heights and stacks rows at the same x by default. Use
-`geom_bar` with no y mapping to count rows instead, or `geom_histogram(binwidth=5)`
-with a continuous x mapping to count numeric intervals. For grouped bars,
-`position=gg.position_dodge()` places groups side by side.
+`geom_bar` with no y mapping to count rows instead, `geom_histogram(binwidth=5)`
+or `geom_density()` to inspect a numeric distribution, or `geom_boxplot()` and
+`geom_violin()` to compare distributions across groups. For grouped bars,
+`position=gg.position_dodge()` places groups side by side; for overplotted
+points, `geom_jitter()` adds deterministic seeded jitter.
 
 The named palette keeps each region's colour stable even if the input order
 changes. Include every observed region; extra names are allowed. For numeric
-colour mappings, choose `scale_colour_gradient`, `scale_colour_gradient2`, or
-`scale_colour_viridis_c`, each with an automatic colourbar guide. See
+colour mappings, choose `scale_colour_gradient`, `scale_colour_gradient2`,
+`scale_colour_gradientn`, `scale_colour_distiller`, or `scale_colour_viridis_c`,
+each with an automatic colourbar guide. See
 [colour and fill scales](../../design/stdlib/plot-scales.md#colour-and-fill-scales)
-for palettes, interpolation, and validation rules.
+for palettes, interpolation, identity scales, and guide customization.
 
-`plus` leaves the original plot unchanged and shares its immutable data. `rows`
-copies selected values, so the original records also remain usable. For columns
-you already own, `table` moves the lists without copying them.
+`plus` leaves the original plot intact and shares its immutable data. `rows`
+copies selected values (including `date` and `datetime` fields), so the original
+records remain usable. For columns you already own, `table` moves the lists
+without copying them.
 
 ## Trend lines, palettes, and themes
 
-Layer a linear trend line over points with `geom_smooth(method=Smooth.Lm)`,
-pick a named palette with `scale_colour_brewer` (or `scale_colour_viridis_d`),
-add subtitle and caption text via `labs`, and adjust individual theme elements
-with `theme(...)`:
+Layer a trend line over points with `geom_smooth` (which defaults to local
+regression, `Smooth.Loess`, or accepts `method=Smooth.Lm` for ordinary least
+squares), pick a named palette with `scale_colour_brewer` (or
+`scale_colour_viridis_d`), add subtitle and caption text via `labs`, and adjust
+individual theme elements with `theme(...)`:
 
 ```plenty
 import std.bytes
@@ -145,6 +154,10 @@ a continuous gradient. Setting `colour="grey30"` on `geom_smooth` overrides the
 inherited `colour` mapping for that layer, fitting one line across all points
 instead of one per cylinder count. To make the confidence band lighter while
 keeping the line opaque, pass `alpha=0.2` to `geom_smooth`.
+
+When observations overlap, try `gg.geom_point(size=3, alpha=0.5)`. Two points
+of the same colour at the same location give about 75% opacity, making dense
+clusters easier to spot in both SVG and PNG.
 
 Missing and non-finite mapped values are omitted, with a note returned by the
 renderer alongside statistical defaults such as the smoothing method. See the

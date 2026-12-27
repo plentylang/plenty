@@ -1,11 +1,15 @@
 # A layered grammar of graphics, with API names modelled on ggplot2.
 # Follows Wickham's data/mapping/layer/scale/coordinate separation.
-# Liberation Sans 2.1.5 metrics (OFL-1.1), Viridis RGB tables (CC0-1.0), and
-# ColorBrewer 2.0 palettes (Apache-2.0) ship in companion internal files.
+# Liberation Sans 2.1.5 metrics and subset glyph outlines (OFL-1.1), Viridis RGB
+# tables (CC0-1.0), and ColorBrewer 2.0 palettes (Apache-2.0) ship in companion
+# internal files.
 import std.io
 import std.math
 import std.bytes
 import std.stat
+import std.random
+import std.time
+import std.image
 from std.io import Writer, StreamError
 
 @copy
@@ -87,6 +91,28 @@ def limits_option(value: &((f64, f64) | Unset)) -> Option[(f64, f64)]:
         case _:
             Nothing
 
+def date_limits_option(value: &((i64, i64) | (f64, f64) | Unset)) -> Option[(f64, f64)]:
+    match value:
+        case pair: (i64, i64):
+            Some((f64(pair[0]), f64(pair[1])))
+        case pair: (f64, f64):
+            Some(*pair)
+        case _:
+            Nothing
+
+def datetime_limits_option(value: &((std.time.Timestamp, std.time.Timestamp) | (i64, i64) | (f64, f64) | Unset)) -> Option[(f64, f64)]:
+    match value:
+        case pair: (std.time.Timestamp, std.time.Timestamp):
+            a = f64(pair[0].seconds) + f64(pair[0].nanoseconds) * 1.0e-9
+            b = f64(pair[1].seconds) + f64(pair[1].nanoseconds) * 1.0e-9
+            Some((a, b))
+        case pair: (i64, i64):
+            Some((f64(pair[0]), f64(pair[1])))
+        case pair: (f64, f64):
+            Some(*pair)
+        case _:
+            Nothing
+
 pub enum Column:
     Num(list[f64])
     Int(list[i64])
@@ -94,6 +120,10 @@ pub enum Column:
     Bool(list[bool])
     MaybeNum(list[Option[f64]])
     MaybeText(list[Option[str]])
+    Date(list[i64])
+    MaybeDate(list[Option[i64]])
+    DateTime(list[std.time.Timestamp])
+    MaybeDateTime(list[Option[std.time.Timestamp]])
 
     def length(self) -> i64:
         match self:
@@ -109,6 +139,14 @@ pub enum Column:
                 len(xs)
             case Column.MaybeText(xs):
                 len(xs)
+            case Column.Date(xs):
+                len(xs)
+            case Column.MaybeDate(xs):
+                len(xs)
+            case Column.DateTime(xs):
+                len(xs)
+            case Column.MaybeDateTime(xs):
+                len(xs)
 
     def discrete(self) -> bool:
         match self:
@@ -116,6 +154,15 @@ pub enum Column:
                 True
             case _:
                 False
+
+    def temporal(self) -> i64:
+        match self:
+            case Column.Date(_) | Column.MaybeDate(_):
+                1
+            case Column.DateTime(_) | Column.MaybeDateTime(_):
+                2
+            case _:
+                0
 
     def number(self, row: i64) -> Option[f64]:
         match self:
@@ -125,6 +172,23 @@ pub enum Column:
                 Some(f64(xs[row]))
             case Column.MaybeNum(xs):
                 xs[row]
+            case Column.Date(xs):
+                Some(f64(xs[row]))
+            case Column.MaybeDate(xs):
+                match xs[row]:
+                    case Some(d):
+                        Some(f64(d))
+                    case Nothing:
+                        Nothing
+            case Column.DateTime(xs):
+                ts = &xs[row]
+                Some(f64(ts.seconds) + f64(ts.nanoseconds) * 1.0e-9)
+            case Column.MaybeDateTime(xs):
+                match &xs[row]:
+                    case Some(ts):
+                        Some(f64(ts.seconds) + f64(ts.nanoseconds) * 1.0e-9)
+                    case Nothing:
+                        Nothing
             case _:
                 Nothing
 
@@ -138,6 +202,25 @@ pub enum Column:
                 Ok(xs[row])
             case Column.Int(xs):
                 Ok(Some(allocated(str.from(xs[row]))?))
+            case Column.Date(xs):
+                Ok(Some(format_date(f64(xs[row]), "%Y-%m-%d")?))
+            case Column.MaybeDate(xs):
+                match xs[row]:
+                    case Some(d):
+                        Ok(Some(format_date(f64(d), "%Y-%m-%d")?))
+                    case Nothing:
+                        Ok(Nothing)
+            case Column.DateTime(xs):
+                ts = &xs[row]
+                secs = f64(ts.seconds) + f64(ts.nanoseconds) * 1.0e-9
+                Ok(Some(format_datetime(secs, "%Y-%m-%d %H:%M:%S")?))
+            case Column.MaybeDateTime(xs):
+                match &xs[row]:
+                    case Some(ts):
+                        secs = f64(ts.seconds) + f64(ts.nanoseconds) * 1.0e-9
+                        Ok(Some(format_datetime(secs, "%Y-%m-%d %H:%M:%S")?))
+                    case Nothing:
+                        Ok(Nothing)
             case _:
                 match self.number(row):
                     case Some(value):
@@ -194,6 +277,8 @@ pub enum Field[T]:
     Int(str, BoxedCallable[[&T], i64])
     Text(str, BoxedCallable[[&T], str])
     Bool(str, BoxedCallable[[&T], bool])
+    Date(str, BoxedCallable[[&T], i64])
+    DateTime(str, BoxedCallable[[&T], std.time.Timestamp])
 
 pub def num[T, F: Callable[[&T], f64]](name: str, read: F) -> Result[Field[T], PlotError]:
     Ok(Field[T].Num(name, allocated(BoxedCallable(read))?))
@@ -206,6 +291,12 @@ pub def text[T, F: Callable[[&T], str]](name: str, read: F) -> Result[Field[T], 
 
 pub def flag[T, F: Callable[[&T], bool]](name: str, read: F) -> Result[Field[T], PlotError]:
     Ok(Field[T].Bool(name, allocated(BoxedCallable(read))?))
+
+pub def date[T, F: Callable[[&T], i64]](name: str, read: F) -> Result[Field[T], PlotError]:
+    Ok(Field[T].Date(name, allocated(BoxedCallable(read))?))
+
+pub def datetime[T, F: Callable[[&T], std.time.Timestamp]](name: str, read: F) -> Result[Field[T], PlotError]:
+    Ok(Field[T].DateTime(name, allocated(BoxedCallable(read))?))
 
 pub def rows[T](values: &[T], fields: list[Field[T]]) -> Result[Table, PlotError]:
     mut result = allocated(list[(str, Column)]())?
@@ -231,6 +322,16 @@ pub def rows[T](values: &[T], fields: list[Field[T]]) -> Result[Table, PlotError
                 for value in values:
                     allocated(xs.append(read(value)))?
                 allocated(result.append((*name, Column.Bool(xs))))?
+            case Field.Date(name, read):
+                mut xs = allocated(list[i64]())?
+                for value in values:
+                    allocated(xs.append(read(value)))?
+                allocated(result.append((*name, Column.Date(xs))))?
+            case Field.DateTime(name, read):
+                mut xs = allocated(list[std.time.Timestamp]())?
+                for value in values:
+                    allocated(xs.append(read(value)))?
+                allocated(result.append((*name, Column.DateTime(xs))))?
     table(result)
 
 pub class Factor:
@@ -310,10 +411,36 @@ pub def aes(x: Aes = "", y: Aes = "", colour: Aes = "", color: Aes = "", fill: A
     if yst and ys == "":
         bad = "after_stat name must not be empty"
     elif xst or cst1 or cst2 or fst or ast or szst or shst or ltst or lwst:
-        bad = "after_stat(...) is only supported on y for bar and histogram layers"
+        bad = "after_stat(...) is only supported on y for bar, histogram, freqpoly, and density layers"
     elif af or szf or lwf:
         bad = "alpha, size, and linewidth mappings require continuous columns (not factor)"
     Mapping(xn, yn, cn, fn, an, szn, shn, ltn, lwn, group, label, weight, xmin, xmax, ymin, ymax, xend, yend, xf, yf, cf, ff, shf, ltf, xl, yl, cl, fl, shl, ltl, xs, ys, cs, fs, bad, has_c1 and has_c2)
+
+@copy
+pub enum StepDirection:
+    Hv
+    Vh
+    Mid
+
+@copy
+pub enum ViolinScale:
+    Area
+    Count
+    Width
+
+@copy
+pub enum Preserve:
+    Total
+    Single
+
+@copy
+pub enum SummaryGeom:
+    Pointrange
+    Point
+    Line
+    Col
+    Errorbar
+    Linerange
 
 @copy
 pub enum Position:
@@ -322,6 +449,8 @@ pub enum Position:
     Dodge
     Fill
     DodgeWidth(f64)
+    Dodge2(Option[f64], f64, Preserve)
+    Jitter(Option[f64], Option[f64], u64)
 
 pub def position_identity() -> Position:
     Position.Identity
@@ -338,6 +467,12 @@ pub def position_dodge(width: f64 | i64 | Unset = Unset.Unset) -> Position:
 
 pub def position_fill() -> Position:
     Position.Fill
+
+pub def position_jitter(width: f64 | i64 | Unset = Unset.Unset, height: f64 | i64 | Unset = Unset.Unset, seed: u64 = 42u64) -> Position:
+    Position.Jitter(numeric_option(&width), numeric_option(&height), seed)
+
+pub def position_dodge2(width: f64 | i64 | Unset = Unset.Unset, padding: f64 | i64 = 0.1, preserve: Preserve = Preserve.Total) -> Position:
+    Position.Dodge2(numeric_option(&width), numeric(&padding), preserve)
 
 @copy
 pub enum Units:
@@ -432,17 +567,145 @@ def GEOM_SEGMENT() -> i64:
 def GEOM_TEXT() -> i64:
     14
 
+def GEOM_AREA() -> i64:
+    15
+
+def GEOM_BOXPLOT() -> i64:
+    16
+
+def GEOM_VIOLIN() -> i64:
+    17
+
+def GEOM_DENSITY() -> i64:
+    18
+
+def GEOM_FREQPOLY() -> i64:
+    19
+
+def GEOM_POINTRANGE() -> i64:
+    20
+
+def GEOM_TILE() -> i64:
+    21
+
+def GEOM_RASTER() -> i64:
+    22
+
+def GEOM_RECT() -> i64:
+    23
+
+def GEOM_LABEL() -> i64:
+    24
+
+def GEOM_STEP() -> i64:
+    25
+
+def GEOM_SUMMARY() -> i64:
+    26
+
 def counting(kind: i64) -> bool:
-    kind == 4 or kind == 5
+    kind == GEOM_BAR() or kind == GEOM_HISTOGRAM() or kind == GEOM_FREQPOLY()
 
 def bars(kind: i64) -> bool:
     kind >= 3 and kind <= 5
 
 def intervals(kind: i64) -> bool:
-    kind >= 6 and kind <= 8
+    (kind >= 6 and kind <= 8) or kind == GEOM_POINTRANGE()
 
 def reference_geom(kind: i64) -> bool:
     kind >= 10 and kind <= 12
+
+def density_geom(kind: i64) -> bool:
+    kind == GEOM_DENSITY()
+
+def freqpoly_geom(kind: i64) -> bool:
+    kind == GEOM_FREQPOLY()
+
+def binning(kind: i64) -> bool:
+    kind == GEOM_HISTOGRAM() or kind == GEOM_FREQPOLY()
+
+def stat_y_geom(kind: i64) -> bool:
+    kind == GEOM_BAR() or kind == GEOM_HISTOGRAM() or kind == GEOM_FREQPOLY() or kind == GEOM_DENSITY()
+
+def rect_geom(kind: i64) -> bool:
+    kind == GEOM_RECT()
+
+def tile_geom(kind: i64) -> bool:
+    kind == GEOM_TILE() or kind == GEOM_RASTER()
+
+def text_or_label(kind: i64) -> bool:
+    kind == GEOM_TEXT() or kind == GEOM_LABEL()
+
+def boxplot_or_violin(kind: i64) -> bool:
+    kind == GEOM_BOXPLOT() or kind == GEOM_VIOLIN()
+
+def layer_uses_fill(geom: &Layer) -> bool:
+    k = geom._kind
+    bars(k) or k == GEOM_RIBBON() or k == GEOM_SMOOTH() or k == GEOM_AREA() or k == GEOM_BOXPLOT() or k == GEOM_VIOLIN() or k == GEOM_DENSITY() or tile_geom(k) or k == GEOM_RECT() or k == GEOM_LABEL() or (k == GEOM_SUMMARY() and geom._m2.summary_geom == SummaryGeom.Col)
+
+def valid_after_stat_m2(kind: i64, name: str) -> bool:
+    if kind == GEOM_FREQPOLY():
+        return valid_after_stat(GEOM_HISTOGRAM(), name)
+    if kind == GEOM_DENSITY():
+        return match name:
+            case "density" | "count" | "scaled" | "ndensity":
+                True
+            case _:
+                False
+    valid_after_stat(kind, name)
+
+@copy
+class M2LayerOpts:
+    smooth_span: f64
+    smooth_degree: i64
+    step_dir: StepDirection
+    violin_scale: ViolinScale
+    density_adjust: f64
+    density_bw: Option[f64]
+    density_n: i64
+    density_trim: bool
+    boxplot_coef: f64
+    outlier_colour: str
+    outlier_size: f64
+    outlier_shape: Shape
+    outlier_alpha: f64
+    pointrange_fatten: f64
+    tile_height: Option[f64]
+    tile_width_set: bool
+    label_padding: f64
+    label_r: f64
+    label_size: f64
+    summary_fun: SummaryFun
+    summary_mult: f64
+    summary_geom: SummaryGeom
+    jitter_seed: u64
+
+def default_m2_opts() -> M2LayerOpts:
+    M2LayerOpts(
+        0.75,
+        2,
+        StepDirection.Hv,
+        ViolinScale.Area,
+        1.0,
+        Nothing,
+        512,
+        False,
+        1.5,
+        "",
+        1.5,
+        Shape.Circle,
+        1.0,
+        4.0,
+        Nothing,
+        False,
+        0.25,
+        0.15,
+        0.25,
+        SummaryFun.MeanSe,
+        1.0,
+        SummaryGeom.Pointrange,
+        42u64,
+    )
 
 pub class Layer:
     _kind: i64
@@ -483,6 +746,7 @@ pub class Layer:
     _size_set: bool
     _alpha_set: bool
     _linetype_set: bool
+    _m2: M2LayerOpts
 
 pub class AestheticScale:
     _name: str
@@ -491,6 +755,8 @@ pub class AestheticScale:
     _breaks: Option[list[f64]]
     _labels: Option[list[str]]
     _label_fmt: LabelFormat
+    _identity: bool
+    _show_guide: bool
 
 pub class ShapeScaleConfig:
     _name: str
@@ -498,12 +764,16 @@ pub class ShapeScaleConfig:
     _limits: Option[list[str]]
     _labels: Option[list[str]]
     _manual: Option[dict[str, Shape]]
+    _identity: bool
+    _show_guide: bool
 
 pub class LinetypeScaleConfig:
     _name: str
     _limits: Option[list[str]]
     _labels: Option[list[str]]
     _manual: Option[dict[str, Linetype]]
+    _identity: bool
+    _show_guide: bool
 
 pub enum Component:
     Layer(Layer)
@@ -521,6 +791,11 @@ pub enum Component:
     LinetypeScale(LinetypeScaleConfig)
     Lims(Option[(f64, f64)], Option[list[str]], Option[(f64, f64)], Option[list[str]])
     Facet(Facet)
+    Guides(Guides)
+    Font(Font)
+
+pub def use_font(font: Font) -> Component:
+    Component.Font(font)
 
 @copy
 pub enum Scales:
@@ -539,6 +814,8 @@ pub class Facet:
     _ncol: i64
     _scales: Scales
     _space: Scales
+    _labeller: Labeller
+    _margins: bool
 
 def facet_vars_split(value: str | list[str]) -> (str, Option[list[str]]):
     match value:
@@ -562,14 +839,14 @@ def facet_var_list(single: str, many: &Option[list[str]]) -> Result[list[str], P
                 allocated(out.append(single))?
             Ok(out)
 
-pub def facet_wrap(facets: str | list[str], nrow: i64 = 0, ncol: i64 = 0, scales: Scales = Scales.Fixed) -> Component:
+pub def facet_wrap(facets: str | list[str], nrow: i64 = 0, ncol: i64 = 0, scales: Scales = Scales.Fixed, labeller: Labeller = Labeller.LabelBoth) -> Component:
     cs, cm = facet_vars_split(facets)
-    Component.Facet(Facet("", Nothing, cs, cm, False, nrow, ncol, scales, Scales.Fixed))
+    Component.Facet(Facet("", Nothing, cs, cm, False, nrow, ncol, scales, Scales.Fixed, labeller, False))
 
-pub def facet_grid(rows: str | list[str] = "", cols: str | list[str] = "", scales: Scales = Scales.Fixed, space: Scales = Scales.Fixed) -> Component:
+pub def facet_grid(rows: str | list[str] = "", cols: str | list[str] = "", scales: Scales = Scales.Fixed, space: Scales = Scales.Fixed, labeller: Labeller = Labeller.LabelBoth, margins: bool = False) -> Component:
     rs, rm = facet_vars_split(rows)
     cs, cm = facet_vars_split(cols)
-    Component.Facet(Facet(rs, rm, cs, cm, True, 0, 0, scales, space))
+    Component.Facet(Facet(rs, rm, cs, cm, True, 0, 0, scales, space, labeller, margins))
 
 def facet_setting(components: &list[Component]) -> Result[Option[Facet], PlotError]:
     mut result: Option[Facet] = Nothing
@@ -621,6 +898,9 @@ pub class PositionScale:
     _levels: Option[list[str]]
     _expand: Option[(f64, f64)]
     _name: str
+    _temporal: i64
+    _date_breaks: str
+    _date_labels: str
 
 def expand_option(value: &((f64, f64) | Unset)) -> Option[(f64, f64)]:
     match value:
@@ -631,17 +911,29 @@ def expand_option(value: &((f64, f64) | Unset)) -> Option[(f64, f64)]:
 
 pub def scale_x_continuous(name: str = "", breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, limits: (f64, f64) | Unset = Unset.Unset, transform: Transform = Transform.Identity, expand: (f64, f64) | Unset = Unset.Unset) -> Component:
     lbls, fmt = colour_labels_opt(labels)
-    Component.PositionScale(False, PositionScale(1, transform, limits_option(&limits), breaks, lbls, fmt, Nothing, expand_option(&expand), name))
+    Component.PositionScale(False, PositionScale(1, transform, limits_option(&limits), breaks, lbls, fmt, Nothing, expand_option(&expand), name, 0, "", ""))
 
 pub def scale_y_continuous(name: str = "", breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, limits: (f64, f64) | Unset = Unset.Unset, transform: Transform = Transform.Identity, expand: (f64, f64) | Unset = Unset.Unset) -> Component:
     lbls, fmt = colour_labels_opt(labels)
-    Component.PositionScale(True, PositionScale(1, transform, limits_option(&limits), breaks, lbls, fmt, Nothing, expand_option(&expand), name))
+    Component.PositionScale(True, PositionScale(1, transform, limits_option(&limits), breaks, lbls, fmt, Nothing, expand_option(&expand), name, 0, "", ""))
 
 pub def scale_x_discrete(name: str = "", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing, expand: (f64, f64) | Unset = Unset.Unset) -> Component:
-    Component.PositionScale(False, PositionScale(2, Transform.Identity, Nothing, Nothing, labels, LabelFormat.Default, limits, expand_option(&expand), name))
+    Component.PositionScale(False, PositionScale(2, Transform.Identity, Nothing, Nothing, labels, LabelFormat.Default, limits, expand_option(&expand), name, 0, "", ""))
 
 pub def scale_y_discrete(name: str = "", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing, expand: (f64, f64) | Unset = Unset.Unset) -> Component:
-    Component.PositionScale(True, PositionScale(2, Transform.Identity, Nothing, Nothing, labels, LabelFormat.Default, limits, expand_option(&expand), name))
+    Component.PositionScale(True, PositionScale(2, Transform.Identity, Nothing, Nothing, labels, LabelFormat.Default, limits, expand_option(&expand), name, 0, "", ""))
+
+pub def scale_x_date(name: str = "", limits: (i64, i64) | (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] = Nothing, date_breaks: str = "", date_labels: str = "", expand: (f64, f64) | Unset = Unset.Unset) -> Component:
+    Component.PositionScale(False, PositionScale(1, Transform.Identity, date_limits_option(&limits), breaks, labels, LabelFormat.Default, Nothing, expand_option(&expand), name, 1, date_breaks, date_labels))
+
+pub def scale_y_date(name: str = "", limits: (i64, i64) | (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] = Nothing, date_breaks: str = "", date_labels: str = "", expand: (f64, f64) | Unset = Unset.Unset) -> Component:
+    Component.PositionScale(True, PositionScale(1, Transform.Identity, date_limits_option(&limits), breaks, labels, LabelFormat.Default, Nothing, expand_option(&expand), name, 1, date_breaks, date_labels))
+
+pub def scale_x_datetime(name: str = "", limits: (std.time.Timestamp, std.time.Timestamp) | (i64, i64) | (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] = Nothing, date_breaks: str = "", date_labels: str = "", expand: (f64, f64) | Unset = Unset.Unset) -> Component:
+    Component.PositionScale(False, PositionScale(1, Transform.Identity, datetime_limits_option(&limits), breaks, labels, LabelFormat.Default, Nothing, expand_option(&expand), name, 2, date_breaks, date_labels))
+
+pub def scale_y_datetime(name: str = "", limits: (std.time.Timestamp, std.time.Timestamp) | (i64, i64) | (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] = Nothing, date_breaks: str = "", date_labels: str = "", expand: (f64, f64) | Unset = Unset.Unset) -> Component:
+    Component.PositionScale(True, PositionScale(1, Transform.Identity, datetime_limits_option(&limits), breaks, labels, LabelFormat.Default, Nothing, expand_option(&expand), name, 2, date_breaks, date_labels))
 
 pub def scale_x_log10(name: str = "", breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, limits: (f64, f64) | Unset = Unset.Unset, expand: (f64, f64) | Unset = Unset.Unset) -> Component:
     scale_x_continuous(name, breaks, labels, limits, Transform.Log10, expand)
@@ -683,35 +975,47 @@ pub def lims(x: (f64, f64) | list[str] | Unset = Unset.Unset, y: (f64, f64) | li
 
 pub def scale_size(name: str = "", range: (f64, f64) = (1.0, 6.0), limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
     lbls, fmt = colour_labels_opt(labels)
-    Component.SizeScale(AestheticScale(name, range, limits_option(&limits), breaks, lbls, fmt))
+    Component.SizeScale(AestheticScale(name, range, limits_option(&limits), breaks, lbls, fmt, False, True))
 
 pub def scale_size_continuous(name: str = "", range: (f64, f64) = (1.0, 6.0), limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
     scale_size(name, range, limits, breaks, labels)
 
+pub def scale_size_identity(name: str = "", guide: bool = False) -> Component:
+    Component.SizeScale(AestheticScale(name, (1.0, 6.0), Nothing, Nothing, Nothing, LabelFormat.Default, True, guide))
+
 pub def scale_alpha(name: str = "", range: (f64, f64) = (0.1, 1.0), limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
     lbls, fmt = colour_labels_opt(labels)
-    Component.AlphaScale(AestheticScale(name, range, limits_option(&limits), breaks, lbls, fmt))
+    Component.AlphaScale(AestheticScale(name, range, limits_option(&limits), breaks, lbls, fmt, False, True))
 
 pub def scale_alpha_continuous(name: str = "", range: (f64, f64) = (0.1, 1.0), limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
     scale_alpha(name, range, limits, breaks, labels)
 
+pub def scale_alpha_identity(name: str = "", guide: bool = False) -> Component:
+    Component.AlphaScale(AestheticScale(name, (0.1, 1.0), Nothing, Nothing, Nothing, LabelFormat.Default, True, guide))
+
 pub def scale_shape(name: str = "", solid: bool = True, limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ShapeScale(ShapeScaleConfig(name, solid, limits, labels, Nothing))
+    Component.ShapeScale(ShapeScaleConfig(name, solid, limits, labels, Nothing, False, True))
 
 pub def scale_shape_discrete(name: str = "", solid: bool = True, limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
     scale_shape(name, solid, limits, labels)
 
 pub def scale_shape_manual(values: dict[str, Shape], name: str = "", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ShapeScale(ShapeScaleConfig(name, True, limits, labels, Some(values)))
+    Component.ShapeScale(ShapeScaleConfig(name, True, limits, labels, Some(values), False, True))
+
+pub def scale_shape_identity(name: str = "", solid: bool = True, guide: bool = False) -> Component:
+    Component.ShapeScale(ShapeScaleConfig(name, solid, Nothing, Nothing, Nothing, True, guide))
 
 pub def scale_linetype(name: str = "", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.LinetypeScale(LinetypeScaleConfig(name, limits, labels, Nothing))
+    Component.LinetypeScale(LinetypeScaleConfig(name, limits, labels, Nothing, False, True))
 
 pub def scale_linetype_discrete(name: str = "", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
     scale_linetype(name, limits, labels)
 
 pub def scale_linetype_manual(values: dict[str, Linetype], name: str = "", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.LinetypeScale(LinetypeScaleConfig(name, limits, labels, Some(values)))
+    Component.LinetypeScale(LinetypeScaleConfig(name, limits, labels, Some(values), False, True))
+
+pub def scale_linetype_identity(name: str = "", guide: bool = False) -> Component:
+    Component.LinetypeScale(LinetypeScaleConfig(name, Nothing, Nothing, Nothing, True, guide))
 
 def check_label_format(fmt: LabelFormat) -> Result[(), PlotError]:
     match fmt:
@@ -731,8 +1035,27 @@ def check_expand(exp: Option[(f64, f64)]) -> Result[(), PlotError]:
             pass
     Ok(())
 
+def check_temporal_bounds(temporal: i64, limits: Option[(f64, f64)], breaks: &Option[list[f64]]) -> Result[(), PlotError]:
+    if temporal == 0:
+        return Ok(())
+    max_val = 1.0e9 if temporal == 1 else 8.64e13
+    match limits:
+        case Some(pair):
+            if std.math.abs_float(pair[0]) > max_val or std.math.abs_float(pair[1]) > max_val:
+                return Err(PlotError.InvalidSetting("date/datetime limits or breaks outside calendar range"))
+        case Nothing:
+            pass
+    match breaks:
+        case Some(values):
+            for value in values:
+                if std.math.abs_float(*value) > max_val:
+                    return Err(PlotError.InvalidSetting("date/datetime limits or breaks outside calendar range"))
+        case Nothing:
+            pass
+    Ok(())
+
 def position_scale(components: &list[Component], vertical: bool) -> Result[PositionScale, PlotError]:
-    mut result = PositionScale(0, Transform.Identity, Nothing, Nothing, Nothing, LabelFormat.Default, Nothing, Nothing, "")
+    mut result = PositionScale(0, Transform.Identity, Nothing, Nothing, Nothing, LabelFormat.Default, Nothing, Nothing, "", 0, "", "")
     mut lims_cont: Option[(f64, f64)] = Nothing
     mut lims_disc: Option[list[str]] = Nothing
     for component in components:
@@ -759,17 +1082,22 @@ def position_scale(components: &list[Component], vertical: bool) -> Result[Posit
                     lims_cont = cont
                     lims_disc = Nothing
                     switched = result._kind == 2
-                    result = PositionScale(1, Transform.Identity if switched else result._transform, cont, Nothing if switched else result._breaks, Nothing if switched else result._labels, LabelFormat.Default if switched else result._label_fmt, Nothing, result._expand, result._name)
+                    result = PositionScale(1, Transform.Identity if switched else result._transform, cont, Nothing if switched else result._breaks, Nothing if switched else result._labels, LabelFormat.Default if switched else result._label_fmt, Nothing, result._expand, result._name, 0 if switched else result._temporal, "" if switched else result._date_breaks, "" if switched else result._date_labels)
                 elif disc.is_some():
                     lims_disc = allocated(copy(disc))?
                     lims_cont = Nothing
                     switched = result._kind == 1
-                    result = PositionScale(2, Transform.Identity, Nothing, Nothing, Nothing if switched else result._labels, LabelFormat.Default, allocated(copy(disc))?, result._expand, result._name)
+                    result = PositionScale(2, Transform.Identity, Nothing, Nothing, Nothing if switched else result._labels, LabelFormat.Default, allocated(copy(disc))?, result._expand, result._name, 0, "", "")
             case _:
                 pass
     check_limits(result._limits)?
     check_expand(result._expand)?
     check_label_format(result._label_fmt)?
+    check_temporal_bounds(result._temporal, result._limits, &result._breaks)?
+    if result._date_breaks != "":
+        _, unit = parse_date_interval(result._date_breaks)?
+        if result._temporal == 1 and (unit == "sec" or unit == "min" or unit == "hour"):
+            return Err(PlotError.InvalidSetting("date_breaks unit must be day, week, month, or year for date scales"))
     match result._limits:
         case Some(pair):
             if transformed(pair[0], result._transform).is_none() or transformed(pair[1], result._transform).is_none():
@@ -808,7 +1136,7 @@ def position_scale(components: &list[Component], vertical: bool) -> Result[Posit
     Ok(result)
 
 def size_scale_setting(components: &list[Component]) -> Result[AestheticScale, PlotError]:
-    mut result = AestheticScale("", (1.0, 6.0), Nothing, Nothing, Nothing, LabelFormat.Default)
+    mut result = AestheticScale("", (1.0, 6.0), Nothing, Nothing, Nothing, LabelFormat.Default, False, True)
     for component in components:
         match component:
             case Component.SizeScale(scale):
@@ -838,7 +1166,7 @@ def size_scale_setting(components: &list[Component]) -> Result[AestheticScale, P
     Ok(result)
 
 def alpha_scale_setting(components: &list[Component]) -> Result[AestheticScale, PlotError]:
-    mut result = AestheticScale("", (0.1, 1.0), Nothing, Nothing, Nothing, LabelFormat.Default)
+    mut result = AestheticScale("", (0.1, 1.0), Nothing, Nothing, Nothing, LabelFormat.Default, False, True)
     for component in components:
         match component:
             case Component.AlphaScale(scale):
@@ -868,7 +1196,7 @@ def alpha_scale_setting(components: &list[Component]) -> Result[AestheticScale, 
     Ok(result)
 
 def shape_scale_setting(components: &list[Component]) -> Result[ShapeScaleConfig, PlotError]:
-    mut result = ShapeScaleConfig("", True, Nothing, Nothing, Nothing)
+    mut result = ShapeScaleConfig("", True, Nothing, Nothing, Nothing, False, True)
     for component in components:
         match component:
             case Component.ShapeScale(scale):
@@ -887,7 +1215,7 @@ def shape_scale_setting(components: &list[Component]) -> Result[ShapeScaleConfig
     Ok(result)
 
 def linetype_scale_setting(components: &list[Component]) -> Result[LinetypeScaleConfig, PlotError]:
-    mut result = LinetypeScaleConfig("", Nothing, Nothing, Nothing)
+    mut result = LinetypeScaleConfig("", Nothing, Nothing, Nothing, False, True)
     for component in components:
         match component:
             case Component.LinetypeScale(scale):
@@ -904,6 +1232,27 @@ def linetype_scale_setting(components: &list[Component]) -> Result[LinetypeScale
         case Nothing:
             pass
     Ok(result)
+
+def guides_setting(components: &list[Component]) -> Result[Guides, PlotError]:
+    mut result = default_guides()
+    for component in components:
+        match component:
+            case Component.Guides(g):
+                merge_guides(&mut result, g)
+            case _:
+                pass
+    validate_guides(&result)?
+    Ok(result)
+
+def font_setting(components: &list[Component]) -> Option[Font]:
+    mut result: Option[Font] = Nothing
+    for component in components:
+        match component:
+            case Component.Font(f):
+                result = Some(f.share())
+            case _:
+                pass
+    result
 
 def transformed(value: f64, transform: Transform) -> Option[f64]:
     if not finite(value):
@@ -959,7 +1308,7 @@ def intercept_option(value: f64 | i64 | list[f64] | Unset) -> (Option[f64], Opti
         case _:
             (Nothing, Nothing)
 
-def make_layer(kind: i64, colour: str, color: str, fill: str, size: f64, alpha: f64, width: f64, bins: i64, explicit_bins: bool, binwidth: Option[f64], boundary: Option[f64], center: Option[f64], position: Position, na_rm: bool, data: Table | Unset, mapping: Mapping | Unset, inherit_aes: bool, shape: Option[Shape], linetype: Linetype, smooth_method: Smooth, se: bool, level: f64, smooth_n: i64, intercept_single: Option[f64], intercepts: Option[list[f64]], slope: f64, intercept: f64, text_label: str, hjust: f64, vjust: f64, nudge_x: f64, nudge_y: f64, angle: f64, family: str, face: Face, size_set: bool, alpha_set: bool, linetype_set: bool) -> Component:
+def make_layer(kind: i64, colour: str, color: str, fill: str, size: f64, alpha: f64, width: f64, bins: i64, explicit_bins: bool, binwidth: Option[f64], boundary: Option[f64], center: Option[f64], position: Position, na_rm: bool, data: Table | Unset, mapping: Mapping | Unset, inherit_aes: bool, shape: Option[Shape], linetype: Linetype, smooth_method: Smooth, se: bool, level: f64, smooth_n: i64, intercept_single: Option[f64], intercepts: Option[list[f64]], slope: f64, intercept: f64, text_label: str, hjust: f64, vjust: f64, nudge_x: f64, nudge_y: f64, angle: f64, family: str, face: Face, size_set: bool, alpha_set: bool, linetype_set: bool, m2: M2LayerOpts = default_m2_opts(), extra_conflict: bool = False) -> Component:
     source: Option[Table] = match data:
         case value: Table:
             Some(value)
@@ -970,12 +1319,12 @@ def make_layer(kind: i64, colour: str, color: str, fill: str, size: f64, alpha: 
             Some(value)
         case _:
             Nothing
-    Component.Layer(Layer(kind, color if color != "" else colour, fill, size, alpha, width, bins, explicit_bins, binwidth, boundary, center, position, na_rm, colour != "" and color != "", source, aesthetics, inherit_aes, shape, linetype, smooth_method, se, level, smooth_n, intercept_single, intercepts, slope, intercept, text_label, hjust, vjust, nudge_x, nudge_y, angle, family, face, size_set, alpha_set, linetype_set))
+    Component.Layer(Layer(kind, color if color != "" else colour, fill, size, alpha, width, bins, explicit_bins, binwidth, boundary, center, position, na_rm, (colour != "" and color != "") or extra_conflict, source, aesthetics, inherit_aes, shape, linetype, smooth_method, se, level, smooth_n, intercept_single, intercepts, slope, intercept, text_label, hjust, vjust, nudge_x, nudge_y, angle, family, face, size_set, alpha_set, linetype_set, m2))
 
-pub def geom_point(colour: str = "", color: str = "", size: f64 | i64 | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, shape: Shape | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+pub def geom_point(colour: str = "", color: str = "", size: f64 | i64 | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, shape: Shape | Unset = Unset.Unset, position: Position = Position.Identity, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
     sz = numeric_option(&size)
     al = numeric_option(&alpha)
-    make_layer(GEOM_POINT(), colour, color, "", sz.unwrap_or(1.5), al.unwrap_or(1.0), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, shape_option(&shape), Linetype.Solid, Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, sz.is_some(), al.is_some(), False)
+    make_layer(GEOM_POINT(), colour, color, "", sz.unwrap_or(1.5), al.unwrap_or(1.0), 0.9, 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, shape_option(&shape), Linetype.Solid, Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, sz.is_some(), al.is_some(), False)
 
 pub def geom_line(colour: str = "", color: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
     al = numeric_option(&alpha)
@@ -1024,10 +1373,13 @@ pub def geom_ribbon(colour: str = "", color: str = "", fill: str = "", linewidth
     lt = linetype_option(&linetype)
     make_layer(GEOM_RIBBON(), colour, color, fill, numeric(&linewidth), al.unwrap_or(0.3), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some())
 
-pub def geom_smooth(method: Smooth = Smooth.Lm, se: bool = True, level: f64 | i64 = 0.95, n: i64 = 80, colour: str = "", color: str = "", fill: str = "", linewidth: f64 | i64 = 1.0, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+pub def geom_smooth(method: Smooth = Smooth.Loess, se: bool = True, level: f64 | i64 = 0.95, n: i64 = 80, span: f64 | i64 = 0.75, degree: i64 = 2, colour: str = "", color: str = "", fill: str = "", linewidth: f64 | i64 = 1.0, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
     al = numeric_option(&alpha)
     lt = linetype_option(&linetype)
-    make_layer(GEOM_SMOOTH(), colour, color, fill, numeric(&linewidth), al.unwrap_or(0.4), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), method, se, numeric(&level), n, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some())
+    mut m2 = default_m2_opts()
+    m2.smooth_span = numeric(&span)
+    m2.smooth_degree = degree
+    make_layer(GEOM_SMOOTH(), colour, color, fill, numeric(&linewidth), al.unwrap_or(0.4), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), method, se, numeric(&level), n, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some(), m2)
 
 pub def geom_hline(yintercept: f64 | i64 | list[f64] | Unset = Unset.Unset, colour: str = "", color: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = False) -> Component:
     single, many = intercept_option(yintercept)
@@ -1054,6 +1406,113 @@ pub def geom_text(label: str = "", colour: str = "", color: str = "", size: f64 
     sz = numeric_option(&size)
     al = numeric_option(&alpha)
     make_layer(GEOM_TEXT(), colour, color, "", sz.unwrap_or(3.88), al.unwrap_or(1.0), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, Linetype.Solid, Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, label, numeric(&hjust), numeric(&vjust), numeric(&nudge_x), numeric(&nudge_y), numeric(&angle), family, face, sz.is_some(), al.is_some(), False)
+
+pub def geom_area(colour: str = "", color: str = "", fill: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, position: Position = Position.Stack, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    make_layer(GEOM_AREA(), colour, color, fill, numeric(&linewidth), al.unwrap_or(1.0), 0.9, 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some())
+
+pub def geom_boxplot(colour: str = "", color: str = "", fill: str = "", width: f64 | i64 = 0.75, linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, coef: f64 | i64 = 1.5, outlier_colour: str = "", outlier_color: str = "", outlier_size: f64 | i64 = 1.5, outlier_shape: Shape = Shape.Circle, outlier_alpha: f64 | i64 = 1.0, position: Position = Position.Dodge2(Nothing, 0.1, Preserve.Total), na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    mut m2 = default_m2_opts()
+    m2.boxplot_coef = numeric(&coef)
+    m2.outlier_colour = outlier_color if outlier_color != "" else outlier_colour
+    m2.outlier_size = numeric(&outlier_size)
+    m2.outlier_shape = outlier_shape
+    m2.outlier_alpha = numeric(&outlier_alpha)
+    out_conflict = outlier_colour != "" and outlier_color != ""
+    make_layer(GEOM_BOXPLOT(), colour, color, fill, numeric(&linewidth), al.unwrap_or(1.0), numeric(&width), 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some(), m2, out_conflict)
+
+pub def geom_violin(colour: str = "", color: str = "", fill: str = "", width: f64 | i64 = 0.9, linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, scale: ViolinScale = ViolinScale.Area, trim: bool = True, adjust: f64 | i64 = 1.0, bw: f64 | i64 | Unset = Unset.Unset, position: Position = Position.Dodge2(Nothing, 0.0, Preserve.Total), na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    mut m2 = default_m2_opts()
+    m2.violin_scale = scale
+    m2.density_trim = trim
+    m2.density_adjust = numeric(&adjust)
+    m2.density_bw = numeric_option(&bw)
+    make_layer(GEOM_VIOLIN(), colour, color, fill, numeric(&linewidth), al.unwrap_or(1.0), numeric(&width), 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some(), m2)
+
+pub def geom_density(colour: str = "", color: str = "", fill: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, adjust: f64 | i64 = 1.0, bw: f64 | i64 | Unset = Unset.Unset, n: i64 = 512, trim: bool = False, position: Position = Position.Identity, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    mut m2 = default_m2_opts()
+    m2.density_adjust = numeric(&adjust)
+    m2.density_bw = numeric_option(&bw)
+    m2.density_n = n
+    m2.density_trim = trim
+    make_layer(GEOM_DENSITY(), colour, color, fill, numeric(&linewidth), al.unwrap_or(1.0), 0.9, 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some(), m2)
+
+pub def geom_freqpoly(colour: str = "", color: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, bins: i64 | Unset = Unset.Unset, binwidth: f64 | i64 | Unset = Unset.Unset, boundary: f64 | i64 | Unset = Unset.Unset, center: f64 | i64 | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, position: Position = Position.Identity, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    explicit_bins = match &bins:
+        case ignored: i64:
+            True
+        case _:
+            False
+    bin_count = match &bins:
+        case n: i64:
+            *n
+        case _:
+            30
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    make_layer(GEOM_FREQPOLY(), colour, color, "", numeric(&linewidth), al.unwrap_or(1.0), 1.0, bin_count, explicit_bins, numeric_option(&binwidth), numeric_option(&boundary), numeric_option(&center), position, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some())
+
+pub def geom_pointrange(colour: str = "", color: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, shape: Shape | Unset = Unset.Unset, fatten: f64 | i64 = 4.0, alpha: f64 | i64 | Unset = Unset.Unset, position: Position = Position.Identity, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    mut m2 = default_m2_opts()
+    m2.pointrange_fatten = numeric(&fatten)
+    make_layer(GEOM_POINTRANGE(), colour, color, "", numeric(&linewidth), al.unwrap_or(1.0), 0.2, 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, shape_option(&shape), lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some(), m2)
+
+pub def geom_tile(colour: str = "", color: str = "", fill: str = "", width: f64 | i64 | Unset = Unset.Unset, height: f64 | i64 | Unset = Unset.Unset, linewidth: f64 | i64 = 0.1, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    w_opt = numeric_option(&width)
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    mut m2 = default_m2_opts()
+    m2.tile_width_set = w_opt.is_some()
+    m2.tile_height = numeric_option(&height)
+    make_layer(GEOM_TILE(), colour, color, fill, numeric(&linewidth), al.unwrap_or(1.0), w_opt.unwrap_or(1.0), 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some(), m2)
+
+pub def geom_raster(fill: str = "", hjust: f64 | i64 = 0.5, vjust: f64 | i64 = 0.5, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
+    make_layer(GEOM_RASTER(), "", "", fill, 0.1, al.unwrap_or(1.0), 1.0, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, Linetype.Solid, Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", numeric(&hjust), numeric(&vjust), 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), False)
+
+pub def geom_rect(colour: str = "", color: str = "", fill: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    make_layer(GEOM_RECT(), colour, color, fill, numeric(&linewidth), al.unwrap_or(1.0), 1.0, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some())
+
+pub def geom_label(label: str = "", colour: str = "", color: str = "", fill: str = "", size: f64 | i64 | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, hjust: f64 | i64 = 0.5, vjust: f64 | i64 = 0.5, nudge_x: f64 | i64 = 0.0, nudge_y: f64 | i64 = 0.0, label_padding: f64 | i64 = 0.25, label_r: f64 | i64 = 0.15, label_size: f64 | i64 = 0.25, family: str = "", face: Face = Face.Plain, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    sz = numeric_option(&size)
+    al = numeric_option(&alpha)
+    mut m2 = default_m2_opts()
+    m2.label_padding = numeric(&label_padding)
+    m2.label_r = numeric(&label_r)
+    m2.label_size = numeric(&label_size)
+    make_layer(GEOM_LABEL(), colour, color, fill, sz.unwrap_or(3.88), al.unwrap_or(1.0), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, Linetype.Solid, Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, label, numeric(&hjust), numeric(&vjust), numeric(&nudge_x), numeric(&nudge_y), 0.0, family, face, sz.is_some(), al.is_some(), False, m2)
+
+pub def geom_step(colour: str = "", color: str = "", linewidth: f64 | i64 = 0.5, linetype: Linetype | Unset = Unset.Unset, direction: StepDirection = StepDirection.Hv, alpha: f64 | i64 | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    al = numeric_option(&alpha)
+    lt = linetype_option(&linetype)
+    mut m2 = default_m2_opts()
+    m2.step_dir = direction
+    make_layer(GEOM_STEP(), colour, color, "", numeric(&linewidth), al.unwrap_or(1.0), 0.9, 30, False, Nothing, Nothing, Nothing, Position.Identity, na_rm, data, mapping, inherit_aes, Nothing, lt.unwrap_or(Linetype.Solid), Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, False, al.is_some(), lt.is_some(), m2)
+
+pub def geom_jitter(width: f64 | i64 | Unset = Unset.Unset, height: f64 | i64 | Unset = Unset.Unset, seed: u64 = 42u64, colour: str = "", color: str = "", size: f64 | i64 | Unset = Unset.Unset, alpha: f64 | i64 | Unset = Unset.Unset, shape: Shape | Unset = Unset.Unset, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    geom_point(colour, color, size, alpha, shape, position_jitter(width, height, seed), na_rm, data, mapping, inherit_aes)
+
+pub def stat_summary(fun: SummaryFun = SummaryFun.MeanSe, mult: f64 | i64 = 1.0, geom: SummaryGeom = SummaryGeom.Pointrange, colour: str = "", color: str = "", fill: str = "", size: f64 | i64 | Unset = Unset.Unset, linewidth: f64 | i64 = 0.5, width: f64 | i64 = 0.2, alpha: f64 | i64 | Unset = Unset.Unset, position: Position = Position.Identity, na_rm: bool = False, data: Table | Unset = Unset.Unset, mapping: Mapping | Unset = Unset.Unset, inherit_aes: bool = True) -> Component:
+    sz = numeric_option(&size)
+    al = numeric_option(&alpha)
+    lw = numeric(&linewidth)
+    mut m2 = default_m2_opts()
+    m2.summary_fun = fun
+    m2.summary_mult = numeric(&mult)
+    m2.summary_geom = geom
+    m2.outlier_size = sz.unwrap_or(1.5)
+    make_layer(GEOM_SUMMARY(), colour, color, fill, lw, al.unwrap_or(1.0), numeric(&width), 30, False, Nothing, Nothing, Nothing, position, na_rm, data, mapping, inherit_aes, Nothing, Linetype.Solid, Smooth.Lm, True, 0.95, 80, Nothing, Nothing, 1.0, 0.0, "", 0.5, 0.5, 0.0, 0.0, 0.0, "", Face.Plain, sz.is_some(), al.is_some(), False, m2)
 
 pub def coord_cartesian(xlim: (f64, f64) | Unset = Unset.Unset, ylim: (f64, f64) | Unset = Unset.Unset, expand: bool = True) -> Component:
     Component.Cartesian(limits_option(&xlim), limits_option(&ylim), expand)
@@ -1157,8 +1616,32 @@ def geom_name(kind: i64) -> str:
             "abline"
         case 13:
             "segment"
-        case _:
+        case 14:
             "text"
+        case 15:
+            "area"
+        case 16:
+            "boxplot"
+        case 17:
+            "violin"
+        case 18:
+            "density"
+        case 19:
+            "freqpoly"
+        case 20:
+            "pointrange"
+        case 21:
+            "tile"
+        case 22:
+            "raster"
+        case 23:
+            "rect"
+        case 24:
+            "label"
+        case 25:
+            "step"
+        case _:
+            "summary"
 
 def check_factor_levels(levels: &Option[list[str]]) -> Result[(), PlotError]:
     match levels:
@@ -1178,9 +1661,9 @@ def validate_mapping_structure(mapping: &Mapping) -> Result[(), PlotError]:
     if mapping._bad_aes != "":
         return Err(PlotError.InvalidSetting(mapping._bad_aes))
     if mapping._x_stat != "" or mapping._colour_stat != "" or mapping._fill_stat != "":
-        return Err(PlotError.InvalidSetting("after_stat(...) is only supported on y for bar and histogram layers"))
-    if mapping._linewidth != "" or mapping._weight != "" or mapping._xmin != "" or mapping._xmax != "":
-        return Err(PlotError.InvalidSetting("aes(linewidth/weight/xmin/xmax) are not yet supported"))
+        return Err(PlotError.InvalidSetting("after_stat(...) is only supported on y for bar, histogram, freqpoly, and density layers"))
+    if mapping._linewidth != "" or mapping._weight != "":
+        return Err(PlotError.InvalidSetting("aes(linewidth/weight) are not yet supported"))
     check_factor_levels(&mapping._xlevels)?
     check_factor_levels(&mapping._ylevels)?
     check_factor_levels(&mapping._clevels)?
@@ -1206,29 +1689,30 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
         match component:
             case Component.Layer(geom):
                 kind = geom._kind
-                if mapping._x_stat != "" and not valid_after_stat(kind, mapping._x_stat):
+                if mapping._x_stat != "" and not valid_after_stat_m2(kind, mapping._x_stat):
                     return Err(PlotError.InvalidSetting("unsupported after_stat variable for x"))
-                if mapping._y_stat != "" and not valid_after_stat(kind, mapping._y_stat):
+                if mapping._y_stat != "" and not valid_after_stat_m2(kind, mapping._y_stat):
                     return Err(PlotError.InvalidSetting("unsupported after_stat variable for y"))
-                if mapping._colour_stat != "" and not valid_after_stat(kind, mapping._colour_stat):
+                if mapping._colour_stat != "" and not valid_after_stat_m2(kind, mapping._colour_stat):
                     return Err(PlotError.InvalidSetting("unsupported after_stat variable for colour"))
-                if mapping._fill_stat != "" and not valid_after_stat(kind, mapping._fill_stat):
+                if mapping._fill_stat != "" and not valid_after_stat_m2(kind, mapping._fill_stat):
                     return Err(PlotError.InvalidSetting("unsupported after_stat variable for fill"))
-                if not reference_geom(kind) and mapping._x == "":
+                if not reference_geom(kind) and not rect_geom(kind) and not boxplot_or_violin(kind) and mapping._x == "":
                     return Err(PlotError.MissingAesthetic("x"))
-                if (kind < 4 or kind == GEOM_SMOOTH() or kind == GEOM_SEGMENT() or kind == GEOM_TEXT()) and mapping._y == "" and mapping._y_stat == "":
+                needs_y = kind < 4 or kind == GEOM_SMOOTH() or kind == GEOM_SEGMENT() or text_or_label(kind) or kind == GEOM_AREA() or boxplot_or_violin(kind) or kind == GEOM_POINTRANGE() or tile_geom(kind) or kind == GEOM_STEP() or kind == GEOM_SUMMARY()
+                if needs_y and mapping._y == "" and mapping._y_stat == "":
                     return Err(PlotError.MissingAesthetic("y"))
-                if counting(kind) and mapping._y != "":
-                    return Err(PlotError.Conflict("count/bin layers compute y; omit the y mapping or use after_stat(...)"))
-                if counting(kind):
+                if stat_y_geom(kind) and mapping._y != "":
+                    return Err(PlotError.Conflict("count/bin/density layers compute y; omit the y mapping or use after_stat(...)"))
+                if stat_y_geom(kind):
                     if mapping._colour != "" and geom._colour == "" and not mapping._cfactor:
                         colour_idx = column_index(data, mapping._colour)?
                         if not data.columns[colour_idx][1].discrete():
-                            return Err(PlotError.WrongKind("count/bin colour must be discrete; use factor"))
+                            return Err(PlotError.WrongKind("count/bin/density colour must be discrete; use factor"))
                     if mapping._fill != "" and geom._fill == "" and not mapping._ffactor:
                         fill_idx = column_index(data, mapping._fill)?
                         if not data.columns[fill_idx][1].discrete():
-                            return Err(PlotError.WrongKind("count/bin fill must be discrete; use factor"))
+                            return Err(PlotError.WrongKind("count/bin/density fill must be discrete; use factor"))
                 if intervals(kind):
                     if mapping._ymin == "" or mapping._ymax == "":
                         return Err(PlotError.MissingAesthetic("ymin and ymax"))
@@ -1245,10 +1729,34 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                     x_idx = column_index(data, mapping._x)?
                     if kind == GEOM_RIBBON() and (mapping._xfactor or data.columns[x_idx][1].discrete()):
                         return Err(PlotError.WrongKind("ribbon requires continuous x"))
-                if kind == GEOM_HISTOGRAM():
+                    if kind == GEOM_POINTRANGE():
+                        y_idx = column_index(data, mapping._y)?
+                        if mapping._yfactor or data.columns[y_idx][1].discrete():
+                            return Err(PlotError.WrongKind("geom_pointrange requires continuous y"))
+                        if not finite(geom._m2.pointrange_fatten) or geom._m2.pointrange_fatten <= 0.0 or geom._m2.pointrange_fatten > 100.0:
+                            return Err(PlotError.InvalidSetting("geom_pointrange fatten must be finite and in (0, 100]"))
+                if rect_geom(kind):
+                    if mapping._xmin == "" or mapping._xmax == "" or mapping._ymin == "" or mapping._ymax == "":
+                        return Err(PlotError.MissingAesthetic("xmin, xmax, ymin, and ymax"))
+                    xlo_i = column_index(data, mapping._xmin)?
+                    xhi_i = column_index(data, mapping._xmax)?
+                    ylo_i = column_index(data, mapping._ymin)?
+                    yhi_i = column_index(data, mapping._ymax)?
+                    if data.columns[xlo_i][1].discrete() or data.columns[xhi_i][1].discrete() or data.columns[ylo_i][1].discrete() or data.columns[yhi_i][1].discrete():
+                        return Err(PlotError.WrongKind("geom_rect bounds must be continuous"))
+                    for row in range(data.height):
+                        xlv = data.columns[xlo_i][1].number(row)
+                        xhv = data.columns[xhi_i][1].number(row)
+                        if xlv.is_some() and xhv.is_some() and finite(xlv.unwrap()) and finite(xhv.unwrap()) and xlv.unwrap() > xhv.unwrap():
+                            return Err(PlotError.InvalidSetting("xmin must not exceed xmax"))
+                        ylv = data.columns[ylo_i][1].number(row)
+                        yhv = data.columns[yhi_i][1].number(row)
+                        if ylv.is_some() and yhv.is_some() and finite(ylv.unwrap()) and finite(yhv.unwrap()) and ylv.unwrap() > yhv.unwrap():
+                            return Err(PlotError.InvalidSetting("ymin must not exceed ymax"))
+                if binning(kind):
                     x_idx = column_index(data, mapping._x)?
                     if mapping._xfactor or data.columns[x_idx][1].discrete():
-                        return Err(PlotError.WrongKind("histogram requires continuous x"))
+                        return Err(PlotError.WrongKind("histogram/freqpoly requires continuous x"))
                     if geom._boundary.is_some() and geom._center.is_some():
                         return Err(PlotError.Conflict("histogram cannot set both boundary and center"))
                     match geom._binwidth:
@@ -1269,10 +1777,60 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                                 return Err(PlotError.InvalidSetting("histogram center must be finite"))
                         case Nothing:
                             pass
-                if kind == GEOM_COL():
+                if kind == GEOM_DENSITY():
+                    x_idx = column_index(data, mapping._x)?
+                    if mapping._xfactor or data.columns[x_idx][1].discrete():
+                        return Err(PlotError.WrongKind("geom_density requires continuous x"))
+                    if not finite(geom._m2.density_adjust) or geom._m2.density_adjust <= 0.0 or geom._m2.density_adjust > 1.0e6:
+                        return Err(PlotError.InvalidSetting("density adjust must be finite and in (0, 1e6]"))
+                    match geom._m2.density_bw:
+                        case Some(bw):
+                            if not finite(bw) or bw <= 0.0 or bw > 1.0e100:
+                                return Err(PlotError.InvalidSetting("density bw must be finite and in (0, 1e100]"))
+                        case Nothing:
+                            pass
+                    if geom._m2.density_n < 2 or geom._m2.density_n > 2048:
+                        return Err(PlotError.InvalidSetting("density n must be in [2, 2048]"))
+                if kind == GEOM_COL() or kind == GEOM_AREA() or boxplot_or_violin(kind) or kind == GEOM_SUMMARY():
                     y_idx = column_index(data, mapping._y)?
                     if mapping._yfactor or data.columns[y_idx][1].discrete():
-                        return Err(PlotError.WrongKind("geom_col requires continuous y"))
+                        layer_name = "stat_summary" if kind == GEOM_SUMMARY() else allocated(f"geom_{geom_name(kind)}")?
+                        return Err(PlotError.WrongKind(allocated(f"{layer_name} requires continuous y")?))
+                if kind == GEOM_BOXPLOT():
+                    if not finite(geom._m2.boxplot_coef) or geom._m2.boxplot_coef < 0.0 or geom._m2.boxplot_coef > 1.0e100:
+                        return Err(PlotError.InvalidSetting("boxplot coef must be finite and in [0, 1e100]"))
+                    if not valid_colour(geom._m2.outlier_colour):
+                        return Err(PlotError.InvalidSetting("outlier_colour: use a supported R/X11 name or #RRGGBB/#RRGGBBAA"))
+                    if not finite(geom._m2.outlier_size) or geom._m2.outlier_size <= 0.0 or geom._m2.outlier_size > 100.0:
+                        return Err(PlotError.InvalidSetting("outlier_size must be in (0, 100] mm"))
+                    if not finite(geom._m2.outlier_alpha) or geom._m2.outlier_alpha < 0.0 or geom._m2.outlier_alpha > 1.0:
+                        return Err(PlotError.InvalidSetting("outlier_alpha must be in [0, 1]"))
+                if kind == GEOM_VIOLIN():
+                    if not finite(geom._m2.density_adjust) or geom._m2.density_adjust <= 0.0 or geom._m2.density_adjust > 1.0e6:
+                        return Err(PlotError.InvalidSetting("violin adjust must be finite and in (0, 1e6]"))
+                    match geom._m2.density_bw:
+                        case Some(bw):
+                            if not finite(bw) or bw <= 0.0 or bw > 1.0e100:
+                                return Err(PlotError.InvalidSetting("violin bw must be finite and in (0, 1e100]"))
+                        case Nothing:
+                            pass
+                    if geom._m2.density_n < 2 or geom._m2.density_n > 2048:
+                        return Err(PlotError.InvalidSetting("violin n must be in [2, 2048]"))
+                if kind == GEOM_SUMMARY():
+                    if not finite(geom._m2.summary_mult) or geom._m2.summary_mult < 0.0 or geom._m2.summary_mult > 1.0e100:
+                        return Err(PlotError.InvalidSetting("stat_summary mult must be finite and in [0, 1e100]"))
+                    if not finite(geom._m2.outlier_size) or geom._m2.outlier_size <= 0.0 or geom._m2.outlier_size > 100.0:
+                        return Err(PlotError.InvalidSetting("stat_summary size must be in (0, 100] mm"))
+                if kind == GEOM_TILE():
+                    match geom._m2.tile_height:
+                        case Some(h):
+                            if not finite(h) or h <= 0.0 or h > 1.0e100:
+                                return Err(PlotError.InvalidSetting("geom_tile height must be finite and positive"))
+                        case Nothing:
+                            pass
+                if kind == GEOM_RASTER():
+                    if not finite(geom._hjust) or not finite(geom._vjust) or std.math.abs_float(geom._hjust) > 1.0e6 or std.math.abs_float(geom._vjust) > 1.0e6:
+                        return Err(PlotError.InvalidSetting("geom_raster hjust and vjust must be finite and within +/-1e6"))
                 if kind == GEOM_SMOOTH():
                     x_idx = column_index(data, mapping._x)?
                     y_idx = column_index(data, mapping._y)?
@@ -1284,6 +1842,10 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                         return Err(PlotError.InvalidSetting("geom_smooth level must be finite and in (0, 1)"))
                     if geom._smooth_n < 2 or geom._smooth_n > 1000:
                         return Err(PlotError.InvalidSetting("geom_smooth n must be in [2, 1000]"))
+                    if not finite(geom._m2.smooth_span) or geom._m2.smooth_span <= 0.0 or geom._m2.smooth_span > 10.0:
+                        return Err(PlotError.InvalidSetting("geom_smooth span must be finite and in (0, 10]"))
+                    if geom._m2.smooth_degree != 1 and geom._m2.smooth_degree != 2:
+                        return Err(PlotError.InvalidSetting("geom_smooth degree must be 1 or 2"))
                 if kind == GEOM_HLINE():
                     if geom._intercept_single.is_none() and geom._intercepts.is_none():
                         if mapping._y == "":
@@ -1330,13 +1892,20 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                 if kind == GEOM_SEGMENT():
                     if mapping._xend == "" or mapping._yend == "":
                         return Err(PlotError.MissingAesthetic("geom_segment requires xend and yend"))
-                if kind == GEOM_TEXT():
+                if text_or_label(kind):
                     if mapping._label == "" and geom._label == "":
-                        return Err(PlotError.MissingAesthetic("geom_text requires a label mapping or constant label"))
+                        return Err(PlotError.MissingAesthetic("geom_text/geom_label requires a label mapping or constant label"))
                     if not finite(geom._hjust) or not finite(geom._vjust) or not finite(geom._angle) or std.math.abs_float(geom._hjust) > 1.0e6 or std.math.abs_float(geom._vjust) > 1.0e6 or std.math.abs_float(geom._angle) > 1.0e6:
                         return Err(PlotError.InvalidSetting("geom_text hjust, vjust, and angle must be finite and within +/-1e6"))
                     if not finite(geom._nudge_x) or not finite(geom._nudge_y) or std.math.abs_float(geom._nudge_x) > 1.0e100 or std.math.abs_float(geom._nudge_y) > 1.0e100:
                         return Err(PlotError.InvalidSetting("geom_text nudges must be finite and within +/-1e100"))
+                    if kind == GEOM_LABEL():
+                        if not finite(geom._m2.label_padding) or geom._m2.label_padding < 0.0 or geom._m2.label_padding > 10.0:
+                            return Err(PlotError.InvalidSetting("geom_label label_padding must be in [0, 10]"))
+                        if not finite(geom._m2.label_r) or geom._m2.label_r < 0.0 or geom._m2.label_r > 10.0:
+                            return Err(PlotError.InvalidSetting("geom_label label_r must be in [0, 10]"))
+                        if not finite(geom._m2.label_size) or geom._m2.label_size < 0.0 or geom._m2.label_size > 10.0:
+                            return Err(PlotError.InvalidSetting("geom_label label_size must be in [0, 10]"))
                 if mapping._size != "":
                     sz_idx = column_index(data, mapping._size)?
                     if data.columns[sz_idx][1].discrete():
@@ -1357,6 +1926,28 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                     case Position.DodgeWidth(w):
                         if not finite(w) or w <= 0.0 or w > 1.0e100:
                             return Err(PlotError.InvalidSetting("position_dodge width must be finite and positive"))
+                    case Position.Dodge2(w_opt, padding, _):
+                        match w_opt:
+                            case Some(w):
+                                if not finite(w) or w <= 0.0 or w > 1.0e100:
+                                    return Err(PlotError.InvalidSetting("position_dodge2 width must be finite and positive"))
+                            case Nothing:
+                                pass
+                        if not finite(padding) or padding < 0.0 or padding >= 1.0:
+                            return Err(PlotError.InvalidSetting("position_dodge2 padding must be finite and in [0, 1)"))
+                    case Position.Jitter(w_opt, h_opt, _):
+                        match w_opt:
+                            case Some(w):
+                                if not finite(w) or w < 0.0 or w > 1.0e100:
+                                    return Err(PlotError.InvalidSetting("position_jitter width must be finite and non-negative"))
+                            case Nothing:
+                                pass
+                        match h_opt:
+                            case Some(h):
+                                if not finite(h) or h < 0.0 or h > 1.0e100:
+                                    return Err(PlotError.InvalidSetting("position_jitter height must be finite and non-negative"))
+                            case Nothing:
+                                pass
                     case _:
                         pass
                 if geom._conflict:
@@ -1367,7 +1958,10 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                     return Err(PlotError.InvalidSetting("size/linewidth must be in (0, 100] mm"))
                 if not finite(geom._alpha) or geom._alpha < 0.0 or geom._alpha > 1.0:
                     return Err(PlotError.InvalidSetting("alpha must be in [0, 1]"))
-                if not finite(geom._width) or geom._width <= 0.0 or geom._width > 1.0:
+                if kind == GEOM_TILE() and geom._m2.tile_width_set:
+                    if not finite(geom._width) or geom._width <= 0.0 or geom._width > 1.0e100:
+                        return Err(PlotError.InvalidSetting("geom_tile width must be finite and positive"))
+                elif not finite(geom._width) or geom._width <= 0.0 or geom._width > 1.0:
                     return Err(PlotError.InvalidSetting("width must be in (0, 1]"))
                 if geom._bins <= 0 or geom._bins > 10000:
                     return Err(PlotError.InvalidSetting("bins must be in [1, 10000]"))
@@ -1378,6 +1972,8 @@ def validate(data: &TableData, mapping: &Mapping, components: &list[Component]) 
                 validate_theme(theme_val)?
             case Component.ThemeMod(mod_val):
                 validate_theme_mod(mod_val)?
+            case Component.Guides(g_val):
+                validate_guides(g_val)?
             case Component.Cartesian(x, y, _):
                 check_limits(*x)?
                 check_limits(*y)?
@@ -1414,19 +2010,27 @@ pub class Plot:
             allocated(all.append(component))?
         ggplot(self._data.share(), allocated(copy(self._mapping))?, all)
 
-    pub def write_svg[W: Writer](self, writer: &mut W, width: f64 | i64 = 6.0, height: f64 | i64 = 4.0, units: Units = Units.In, dpi: f64 | i64 = 300.0) -> Result[list[str], PlotError]:
-        draw(self, writer, numeric(&width), numeric(&height), units, numeric(&dpi))
+    pub def write_svg[W: Writer](self, writer: &mut W, width: f64 | i64 = 6.0, height: f64 | i64 = 4.0, units: Units = Units.In, dpi: f64 | i64 = 300.0, text: Text = Text.Font) -> Result[list[str], PlotError]:
+        draw(self, writer, numeric(&width), numeric(&height), units, numeric(&dpi), text)
 
-    pub def save(self, path: &strview, width: f64 | i64 = 6.0, height: f64 | i64 = 4.0, units: Units = Units.In, dpi: f64 | i64 = 300.0) -> Result[list[str], PlotError]:
-        if not path.endswith(".svg"):
-            return Err(PlotError.InvalidSetting("save supports .svg only"))
+    pub def write_png[W: Writer](self, writer: &mut W, width: f64 | i64 = 6.0, height: f64 | i64 = 4.0, units: Units = Units.In, dpi: f64 | i64 = 300.0) -> Result[list[str], PlotError]:
+        draw_png(self, writer, numeric(&width), numeric(&height), units, numeric(&dpi))
+
+    pub def save(self, path: &strview, width: f64 | i64 = 6.0, height: f64 | i64 = 4.0, units: Units = Units.In, dpi: f64 | i64 = 300.0, text: Text = Text.Font) -> Result[list[str], PlotError]:
+        is_svg = path.endswith(".svg")
+        is_png = path.endswith(".png")
+        if not is_svg and not is_png:
+            return Err(PlotError.InvalidSetting("save supports .svg and .png"))
         w = numeric(&width)
         h = numeric(&height)
         d = numeric(&dpi)
         drop(dimensions(w, h, units, d)?)
         file = streamed(std.io.open_file(path, "w"))?
         mut output = streamed(std.io.buffered_writer(file, 16384))?
-        notes = self.write_svg(&mut output, w, h, units, d)?
+        notes = if is_svg:
+            self.write_svg(&mut output, w, h, units, d, text)?
+        else:
+            self.write_png(&mut output, w, h, units, d)?
         streamed(output.inner.close())?
         Ok(notes)
 
@@ -1511,7 +2115,7 @@ def copy_layer(layer: &Layer) -> Result[Layer, PlotError]:
             Nothing
     mapping = allocated(copy(layer._mapping))?
     intercepts = allocated(copy(layer._intercepts))?
-    Ok(Layer(layer._kind, layer._colour, layer._fill, layer._size, layer._alpha, layer._width, layer._bins, layer._explicit_bins, layer._binwidth, layer._boundary, layer._center, layer._position, layer._na_rm, layer._conflict, data, mapping, layer._inherit_aes, layer._shape, layer._linetype, layer._smooth_method, layer._se, layer._level, layer._smooth_n, layer._intercept_single, intercepts, layer._slope, layer._intercept, layer._label, layer._hjust, layer._vjust, layer._nudge_x, layer._nudge_y, layer._angle, layer._family, layer._face, layer._size_set, layer._alpha_set, layer._linetype_set))
+    Ok(Layer(layer._kind, layer._colour, layer._fill, layer._size, layer._alpha, layer._width, layer._bins, layer._explicit_bins, layer._binwidth, layer._boundary, layer._center, layer._position, layer._na_rm, layer._conflict, data, mapping, layer._inherit_aes, layer._shape, layer._linetype, layer._smooth_method, layer._se, layer._level, layer._smooth_n, layer._intercept_single, intercepts, layer._slope, layer._intercept, layer._label, layer._hjust, layer._vjust, layer._nudge_x, layer._nudge_y, layer._angle, layer._family, layer._face, layer._size_set, layer._alpha_set, layer._linetype_set, layer._m2))
 
 def copy_component(component: &Component) -> Result[Component, PlotError]:
     match component:
@@ -1545,6 +2149,10 @@ def copy_component(component: &Component) -> Result[Component, PlotError]:
             Ok(Component.Lims(*xc, allocated(copy(xd))?, *yc, allocated(copy(yd))?))
         case Component.Facet(value):
             Ok(Component.Facet(allocated(copy(value))?))
+        case Component.Guides(value):
+            Ok(Component.Guides(*value))
+        case Component.Font(value):
+            Ok(Component.Font(value.share()))
 
 class Axis:
     values: list[Option[f64]]
@@ -1554,6 +2162,7 @@ class Axis:
     high: f64
     paint: ColourScale
     ordering: i64
+    temporal: i64
 
 class ResolvedLayer:
     data: Table
@@ -1650,6 +2259,10 @@ def resolve_inner(plot: &Plot, for_panel: bool) -> Result[ResolvedPlot, PlotErro
     mut labels = empty_labels()
     mut has_colour_map = False
     mut has_fill_map = False
+    mut has_size_map = False
+    mut has_alpha_map = False
+    mut has_shape_map = False
+    mut has_linetype_map = False
     for component in &plot._components:
         match component:
             case Component.Layer(geom):
@@ -1660,21 +2273,40 @@ def resolve_inner(plot: &Plot, for_panel: bool) -> Result[ResolvedPlot, PlotErro
                         plot._data.share()
                 mapping = layer_mapping(&plot._mapping, geom)?
                 validate(&*data._data, &mapping, &allocated([copy_component(component)?])?)?
-                mut x = axis_with_levels(&*data._data, mapping._x, mapping._xfactor, &mapping._xlevels)?
-                y_col = mapping._ymax if intervals(geom._kind) else mapping._y
-                y_fac = False if intervals(geom._kind) else mapping._yfactor
+                kind = geom._kind
                 no_levels: Option[list[str]] = Nothing
-                mut y = axis_with_levels(&*data._data, y_col, y_fac, &no_levels if intervals(geom._kind) else &mapping._ylevels)?
-                mut lower = axis(&*data._data, mapping._ymin if intervals(geom._kind) else "", False)?
-                mut xend = axis(&*data._data, mapping._xend if geom._kind == GEOM_SEGMENT() else "", mapping._xfactor)?
-                mut yend = axis(&*data._data, mapping._yend if geom._kind == GEOM_SEGMENT() else "", mapping._yfactor)?
-                has_x = mapping._x != "" and not reference_geom(geom._kind)
-                has_y = (mapping._y != "" or intervals(geom._kind)) and not reference_geom(geom._kind)
+                x_col = mapping._xmin if rect_geom(kind) else mapping._x
+                x_fac = False if rect_geom(kind) else mapping._xfactor
+                mut x = axis_with_levels(&*data._data, x_col, x_fac, &no_levels if rect_geom(kind) else &mapping._xlevels)?
+                y_uses_ymax = rect_geom(kind) or (intervals(kind) and kind != GEOM_POINTRANGE())
+                y_col = mapping._ymax if y_uses_ymax else mapping._y
+                y_fac = False if (rect_geom(kind) or intervals(kind)) else mapping._yfactor
+                mut y = axis_with_levels(&*data._data, y_col, y_fac, &no_levels if (rect_geom(kind) or intervals(kind)) else &mapping._ylevels)?
+                has_lower = intervals(kind) or rect_geom(kind)
+                mut lower = axis(&*data._data, mapping._ymin if has_lower else "", False)?
+                xend_col = if kind == GEOM_SEGMENT():
+                    mapping._xend
+                elif rect_geom(kind):
+                    mapping._xmax
+                else:
+                    ""
+                yend_col = if kind == GEOM_SEGMENT():
+                    mapping._yend
+                elif kind == GEOM_POINTRANGE():
+                    mapping._ymax
+                else:
+                    ""
+                mut xend = axis(&*data._data, xend_col, mapping._xfactor if kind == GEOM_SEGMENT() else False)?
+                mut yend = axis(&*data._data, yend_col, mapping._yfactor if kind == GEOM_SEGMENT() else False)?
+                has_x = x_col != "" and not reference_geom(kind)
+                has_xend = xend_col != ""
+                has_y = y_col != "" and not reference_geom(kind)
+                has_yend = yend_col != ""
                 apply_position(&mut x, &xs, has_x)?
                 apply_position(&mut y, &ys, has_y)?
-                apply_position(&mut lower, &ys, intervals(geom._kind))?
-                apply_position(&mut xend, &xs, geom._kind == GEOM_SEGMENT())?
-                apply_position(&mut yend, &ys, geom._kind == GEOM_SEGMENT())?
+                apply_position(&mut lower, &ys, has_lower)?
+                apply_position(&mut xend, &xs, has_xend)?
+                apply_position(&mut yend, &ys, has_yend)?
                 mut colour = axis_with_levels(&*data._data, mapping._colour, mapping._cfactor, &mapping._clevels)?
                 colour.paint = allocated(copy(colour_cfg._paint))?
                 mut fill = axis_with_levels(&*data._data, mapping._fill, mapping._ffactor, &mapping._flevels)?
@@ -1685,18 +2317,22 @@ def resolve_inner(plot: &Plot, for_panel: bool) -> Result[ResolvedPlot, PlotErro
                 linetype_ax = axis_with_levels(&*data._data, mapping._linetype, True, &mapping._ltlevels)?
                 groups = axis(&*data._data, mapping._group, True)?
                 train_axis(&mut tx, &x, has_x)?
-                train_axis(&mut tx, &xend, geom._kind == GEOM_SEGMENT())?
+                train_axis(&mut tx, &xend, has_xend)?
                 train_axis(&mut ty, &y, has_y)?
-                train_axis(&mut ty, &lower, intervals(geom._kind))?
-                train_axis(&mut ty, &yend, geom._kind == GEOM_SEGMENT())?
+                train_axis(&mut ty, &lower, has_lower)?
+                train_axis(&mut ty, &yend, has_yend)?
                 c_active = mapping._colour != "" and geom._colour == ""
                 f_active = mapping._fill != "" and geom._fill == ""
-                sz_active = (geom._kind == GEOM_POINT() or geom._kind == GEOM_TEXT()) and mapping._size != "" and not geom._size_set
+                sz_active = (kind == GEOM_POINT() or text_or_label(kind)) and mapping._size != "" and not geom._size_set
                 al_active = mapping._alpha != "" and not geom._alpha_set
                 sh_active = mapping._shape != "" and geom._shape.is_none()
                 lt_active = mapping._linetype != "" and not geom._linetype_set
                 has_colour_map = has_colour_map or c_active
                 has_fill_map = has_fill_map or f_active
+                has_size_map = has_size_map or sz_active
+                has_alpha_map = has_alpha_map or al_active
+                has_shape_map = has_shape_map or sh_active
+                has_linetype_map = has_linetype_map or lt_active
                 train_axis(&mut tc, &colour, c_active)?
                 train_axis(&mut tf, &fill, f_active)?
                 train_axis(&mut tsz, &size_ax, sz_active)?
@@ -1704,10 +2340,12 @@ def resolve_inner(plot: &Plot, for_panel: bool) -> Result[ResolvedPlot, PlotErro
                 train_axis(&mut tsh, &shape_ax, sh_active)?
                 train_axis(&mut tlt, &linetype_ax, lt_active)?
                 if labels._x == "" and has_x:
-                    labels._x = mapping._x
+                    labels._x = x_col
                 if labels._y == "":
                     if mapping._y_stat != "":
                         labels._y = after_stat_label(mapping._y_stat)
+                    elif rect_geom(kind):
+                        labels._y = mapping._ymin
                     elif has_y:
                         labels._y = mapping._y if mapping._y != "" else mapping._ymax
                 if labels._colour == "" and c_active:
@@ -1795,6 +2433,28 @@ def resolve_inner(plot: &Plot, for_panel: bool) -> Result[ResolvedPlot, PlotErro
                         return Err(PlotError.InvalidSetting("manual linetype palette must name every mapped level"))
             case Nothing:
                 pass
+    if shape_cfg._identity and has_shape_map:
+        for level in &shape_trained.levels:
+            if parse_shape_name(*level)?.is_none():
+                return Err(PlotError.InvalidSetting("scale_shape_identity data contains an unknown shape name"))
+    if linetype_cfg._identity and has_linetype_map:
+        for level in &linetype_trained.levels:
+            if parse_linetype_name(*level)?.is_none():
+                return Err(PlotError.InvalidSetting("scale_linetype_identity data contains an unknown linetype name"))
+    if size_cfg._identity and has_size_map:
+        for item in &layers:
+            if (item.geom._kind == GEOM_POINT() or text_or_label(item.geom._kind)) and not item.geom._size_set:
+                for v_opt in &item.size.values:
+                    if Some(v) = *v_opt:
+                        if not finite(v) or v <= 0.0 or v > 100.0:
+                            return Err(PlotError.InvalidSetting("scale_size_identity values must be in (0, 100]"))
+    if alpha_cfg._identity and has_alpha_map:
+        for item in &layers:
+            if not item.geom._alpha_set:
+                for v_opt in &item.alpha.values:
+                    if Some(v) = *v_opt:
+                        if not finite(v) or v < 0.0 or v > 1.0:
+                            return Err(PlotError.InvalidSetting("scale_alpha_identity values must be in [0, 1]"))
     # Apply explicit continuous colour/fill/size/alpha limits to trained ranges.
     match colour_cfg._limits:
         case Some(pair):
@@ -1834,7 +2494,7 @@ def resolve_inner(plot: &Plot, for_panel: bool) -> Result[ResolvedPlot, PlotErro
             align_axis(&mut item.colour, &colour)?
         if item.geom._fill == "":
             align_axis(&mut item.fill, &fill)?
-        if (item.geom._kind == GEOM_POINT() or item.geom._kind == GEOM_TEXT()) and not item.geom._size_set:
+        if (item.geom._kind == GEOM_POINT() or text_or_label(item.geom._kind)) and not item.geom._size_set:
             align_axis(&mut item.size, &size_trained)?
         if not item.geom._alpha_set:
             align_axis(&mut item.alpha, &alpha_trained)?
@@ -1842,8 +2502,8 @@ def resolve_inner(plot: &Plot, for_panel: bool) -> Result[ResolvedPlot, PlotErro
             align_axis(&mut item.shape, &shape_trained)?
         if not item.geom._linetype_set:
             align_axis(&mut item.linetype, &linetype_trained)?
-        if counting(item.geom._kind) and (y.discrete or ys._kind == 2):
-            return Err(PlotError.WrongKind("computed counts cannot share a discrete y axis"))
+        if stat_y_geom(item.geom._kind) and (y.discrete or ys._kind == 2):
+            return Err(PlotError.WrongKind("computed statistics cannot share a discrete y axis"))
     if xs._name != "":
         labels._x = xs._name
     if ys._name != "":
@@ -1882,6 +2542,8 @@ class PanelKey:
     title: str
     row_index: i64
     col_index: i64
+    is_all_row: bool
+    is_all_col: bool
 
 class FacetKeys:
     keys: list[PanelKey]
@@ -1983,11 +2645,20 @@ def wrap_combinations(resolved: &ResolvedPlot, names: &list[str]) -> Result[list
         allocated(ordered.append(allocated(copy(&combos[index]))?))?
     Ok(ordered)
 
-def facet_title_part(names: &list[str], values: &list[Option[str]]) -> Result[str, PlotError]:
+def facet_title_part(names: &list[str], values: &list[Option[str]], labeller: Labeller, is_all: bool) -> Result[str, PlotError]:
+    if len(names) == 0:
+        return Ok("")
+    if is_all:
+        return Ok("(all)")
     mut parts = allocated(list[str]())?
     for i in range(len(names)):
         lbl = values[i].unwrap_or("(missing)")
-        allocated(parts.append(allocated(f"{names[i]} = {lbl}")?))?
+        part = match labeller:
+            case Labeller.LabelBoth:
+                allocated(f"{names[i]} = {lbl}")?
+            case Labeller.LabelValue:
+                lbl
+        allocated(parts.append(part))?
     allocated(", ".join(&parts))
 
 def facet_keys(resolved: &ResolvedPlot, facet: &Facet) -> Result[FacetKeys, PlotError]:
@@ -1999,8 +2670,21 @@ def facet_keys(resolved: &ResolvedPlot, facet: &Facet) -> Result[FacetKeys, Plot
             complete = True
     if not complete:
         return Err(PlotError.InvalidSetting("at least one layer must contain all facet columns"))
-    row_combos = facet_combinations(resolved, &rnames)?
-    col_combos = wrap_combinations(resolved, &cnames)? if not facet._grid and len(cnames) > 1 else facet_combinations(resolved, &cnames)?
+    mut row_combos = facet_combinations(resolved, &rnames)?
+    mut col_combos = wrap_combinations(resolved, &cnames)? if not facet._grid and len(cnames) > 1 else facet_combinations(resolved, &cnames)?
+    mut row_is_all = allocated(list[bool]())?
+    for _ in &row_combos:
+        allocated(row_is_all.append(False))?
+    mut col_is_all = allocated(list[bool]())?
+    for _ in &col_combos:
+        allocated(col_is_all.append(False))?
+    if facet._grid and facet._margins:
+        if len(rnames) > 0:
+            allocated(row_combos.append(allocated(list[Option[str]]())?))?
+            allocated(row_is_all.append(True))?
+        if len(cnames) > 0:
+            allocated(col_combos.append(allocated(list[Option[str]]())?))?
+            allocated(col_is_all.append(True))?
     if len(row_combos) > 1000 or len(col_combos) > 1000:
         return Err(PlotError.InvalidSetting("at most 1000 facet panels are supported"))
     panels = unchecked:
@@ -2009,16 +2693,18 @@ def facet_keys(resolved: &ResolvedPlot, facet: &Facet) -> Result[FacetKeys, Plot
         return Err(PlotError.InvalidSetting("at most 1000 facet panels are supported"))
     mut keys = allocated(list[PanelKey]())?
     for ri, rv in enumerate(&row_combos):
+        r_all = row_is_all[ri]
         for ci, cv in enumerate(&col_combos):
-            rt = facet_title_part(&rnames, rv)?
-            ct = facet_title_part(&cnames, cv)?
+            c_all = col_is_all[ci]
+            rt = facet_title_part(&rnames, rv, facet._labeller, r_all)?
+            ct = facet_title_part(&cnames, cv, facet._labeller, c_all)?
             title = if rt != "" and ct != "":
                 allocated(f"{rt}\n{ct}")?
             elif rt != "":
                 rt
             else:
                 ct
-            allocated(keys.append(PanelKey(allocated(copy(rv))?, allocated(copy(cv))?, title, ri, ci)))?
+            allocated(keys.append(PanelKey(allocated(copy(rv))?, allocated(copy(cv))?, title, ri, ci, r_all, c_all)))?
     mut nrow = len(row_combos)
     mut ncol = len(col_combos)
     unchecked:
@@ -2054,7 +2740,9 @@ def panel_table(source: &Table, facet: &Facet, key: &PanelKey) -> Result[Table, 
     cnames = facet_var_list(facet._col_single, &facet._cols)?
     mut selected = allocated(list[i64]())?
     for row in range(data.height):
-        if panel_matches_all(data, row, &rnames, &key.rows)? and panel_matches_all(data, row, &cnames, &key.cols)?:
+        row_ok = True if key.is_all_row else panel_matches_all(data, row, &rnames, &key.rows)?
+        col_ok = True if key.is_all_col else panel_matches_all(data, row, &cnames, &key.cols)?
+        if row_ok and col_ok:
             allocated(selected.append(row))?
     if len(selected) == data.height:
         return Ok(source.share())
@@ -2092,6 +2780,31 @@ def panel_table(source: &Table, facet: &Facet, key: &PanelKey) -> Result[Table, 
                 for row in &selected:
                     allocated(texts_out.append(values[*row]))?
                 allocated(cols.append((name, Column.MaybeText(texts_out))))?
+            case Column.Date(values):
+                mut dates = allocated(list[i64]())?
+                for row in &selected:
+                    allocated(dates.append(values[*row]))?
+                allocated(cols.append((name, Column.Date(dates))))?
+            case Column.MaybeDate(values):
+                mut mdates = allocated(list[Option[i64]]())?
+                for row in &selected:
+                    allocated(mdates.append(values[*row]))?
+                allocated(cols.append((name, Column.MaybeDate(mdates))))?
+            case Column.DateTime(values):
+                mut dts = allocated(list[std.time.Timestamp]())?
+                for row in &selected:
+                    ts = &values[*row]
+                    allocated(dts.append(std.time.Timestamp(ts.seconds, ts.nanoseconds)))?
+                allocated(cols.append((name, Column.DateTime(dts))))?
+            case Column.MaybeDateTime(values):
+                mut mdts = allocated(list[Option[std.time.Timestamp]]())?
+                for row in &selected:
+                    match &values[*row]:
+                        case Some(ts):
+                            allocated(mdts.append(Some(std.time.Timestamp(ts.seconds, ts.nanoseconds))))?
+                        case Nothing:
+                            allocated(mdts.append(Nothing))?
+                allocated(cols.append((name, Column.MaybeDateTime(mdts))))?
     table(cols)
 
 def panel_resolved(plot: &Plot, resolved: &ResolvedPlot, facet: &Facet, key: &PanelKey) -> Result[ResolvedPlot, PlotError]:
@@ -2118,10 +2831,11 @@ def axis_with_levels(data: &TableData, name: str, factor: bool, explicit_levels:
     mut values = allocated(list[Option[f64]]())?
     mut levels = allocated(list[str]())?
     if name == "":
-        return Ok(Axis(values, levels, False, 0.0, 1.0, ColourScale.Default, 0))
+        return Ok(Axis(values, levels, False, 0.0, 1.0, ColourScale.Default, 0, 0))
     index = column_index(data, name)?
     column = &data.columns[index][1]
     discrete = factor or column.discrete()
+    col_temporal = column.temporal()
     if discrete:
         match explicit_levels:
             case Some(exp):
@@ -2137,7 +2851,7 @@ def axis_with_levels(data: &TableData, name: str, factor: bool, explicit_levels:
                         case Nothing:
                             pass
                 levels.sort()
-                if not column.discrete():
+                if not column.discrete() and col_temporal == 0:
                     levels = allocated(list[str]())?
                     match column:
                         case Column.Int(numbers):
@@ -2206,13 +2920,15 @@ def axis_with_levels(data: &TableData, name: str, factor: bool, explicit_levels:
                 pass
     ordering = if explicit_levels.is_some():
         3
+    elif col_temporal != 0:
+        0
     else:
         match column:
             case Column.Int(_):
                 2
             case _:
                 0 if column.discrete() else 1
-    Ok(Axis(values, levels, discrete, low, high, ColourScale.Default, ordering))
+    Ok(Axis(values, levels, discrete, low, high, ColourScale.Default, ordering, 0 if discrete else col_temporal))
 
 def axis_range(scale: &mut Axis) -> ():
     mut first = True
@@ -2236,7 +2952,12 @@ def apply_position(scale: &mut Axis, setting: &PositionScale, present: bool) -> 
         return Ok(())
     if (setting._kind == 1 and scale.discrete) or (setting._kind == 2 and not scale.discrete):
         return Err(PlotError.WrongKind("position scale does not match mapped data"))
+    if setting._temporal != 0 and scale.temporal != setting._temporal:
+        return Err(PlotError.WrongKind("date/datetime scale does not match mapped column type"))
+    if scale.temporal != 0 and setting._transform != Transform.Identity:
+        return Err(PlotError.WrongKind("date/datetime axes do not support continuous transforms"))
     if not scale.discrete:
+        check_temporal_bounds(scale.temporal, setting._limits, &setting._breaks)?
         for value in &mut scale.values:
             match *value:
                 case Some(number):
@@ -2293,7 +3014,7 @@ def training_axis(source: &Axis) -> Result[Axis, PlotError]:
     mut marker = allocated(list[Option[f64]]())?
     if observed_axis(source):
         allocated(marker.append(Some(source.low)))?
-    Ok(Axis(marker, allocated(copy(source.levels))?, source.discrete, source.low, source.high, allocated(copy(source.paint))?, source.ordering))
+    Ok(Axis(marker, allocated(copy(source.levels))?, source.discrete, source.low, source.high, allocated(copy(source.paint))?, source.ordering, source.temporal))
 
 def train_axis(target: &mut Option[Axis], source: &Axis, present: bool) -> Result[(), PlotError]:
     if not present:
@@ -2302,6 +3023,8 @@ def train_axis(target: &mut Option[Axis], source: &Axis, present: bool) -> Resul
         case Some(scale):
             if scale.discrete != source.discrete:
                 return Err(PlotError.WrongKind("layers cannot mix discrete and continuous mappings on one scale"))
+            if not scale.discrete and scale.temporal != source.temporal:
+                return Err(PlotError.WrongKind("layers cannot mix numeric, date, and datetime mappings on one scale"))
             if scale.discrete:
                 if scale.ordering != 3 and source.ordering == 3:
                     scale.ordering = 3
@@ -2363,6 +3086,7 @@ def align_axis(local: &mut Axis, trained: &Axis) -> Result[(), PlotError]:
         local.levels = allocated(copy(trained.levels))?
     local.low = trained.low
     local.high = trained.high
+    local.temporal = trained.temporal
     Ok(())
 
 def colour_at(scale: &Axis, cfg: &ColourScaleConfig, row: i64, setting: str, fallback: str) -> Result[Option[str], PlotError]:
@@ -2390,6 +3114,44 @@ def colour_at(scale: &Axis, cfg: &ColourScaleConfig, row: i64, setting: str, fal
             c = scale_paint_colour(&scale.paint, False, &scale.levels, 0, value, scale.low, scale.high)?
             Ok(Some(svg_colour(c)?))
 
+def parse_shape_name(name: str) -> Result[Option[Shape], PlotError]:
+    lowered = allocated(name.lower())?
+    match lowered:
+        case "circle":
+            Ok(Some(Shape.Circle))
+        case "triangle":
+            Ok(Some(Shape.Triangle))
+        case "square":
+            Ok(Some(Shape.Square))
+        case "plus":
+            Ok(Some(Shape.Plus))
+        case "cross":
+            Ok(Some(Shape.Cross))
+        case "diamond":
+            Ok(Some(Shape.Diamond))
+        case _:
+            Ok(Nothing)
+
+def parse_linetype_name(name: str) -> Result[Option[Linetype], PlotError]:
+    lowered = allocated(name.lower())?
+    match lowered:
+        case "solid":
+            Ok(Some(Linetype.Solid))
+        case "dashed":
+            Ok(Some(Linetype.Dashed))
+        case "dotted":
+            Ok(Some(Linetype.Dotted))
+        case "dotdash":
+            Ok(Some(Linetype.Dotdash))
+        case "longdash":
+            Ok(Some(Linetype.Longdash))
+        case "twodash":
+            Ok(Some(Linetype.Twodash))
+        case "blank":
+            Ok(Some(Linetype.Blank))
+        case _:
+            Ok(Nothing)
+
 def mapped_continuous(scale: &Axis, cfg: &AestheticScale, row: i64, constant_set: bool, constant_val: f64) -> Option[f64]:
     if constant_set or len(scale.values) == 0:
         return Some(constant_val)
@@ -2403,42 +3165,48 @@ def mapped_continuous(scale: &Axis, cfg: &AestheticScale, row: i64, constant_set
                         return Nothing
                 case Nothing:
                     pass
+            if cfg._identity:
+                return Some(v)
             t = (v - scale.low) / (scale.high - scale.low) if scale.high > scale.low else 0.5
             clamped = std.math.max(0.0, std.math.min(1.0, t))
             Some(cfg._range[0] + (cfg._range[1] - cfg._range[0]) * clamped)
 
-def mapped_shape(scale: &Axis, cfg: &ShapeScaleConfig, row: i64, constant: Option[Shape]) -> Option[Shape]:
+def mapped_shape(scale: &Axis, cfg: &ShapeScaleConfig, row: i64, constant: Option[Shape]) -> Result[Option[Shape], PlotError]:
     match constant:
         case Some(s):
-            return Some(s)
+            return Ok(Some(s))
         case Nothing:
             pass
     if len(scale.values) == 0:
-        return Some(Shape.Circle)
+        return Ok(Some(Shape.Circle))
     match scale.values[row]:
         case Nothing:
-            Nothing
+            Ok(Nothing)
         case Some(v):
             idx = i64(v)
+            if cfg._identity:
+                return parse_shape_name(scale.levels[idx])
             match &cfg._manual:
                 case Some(tbl):
-                    Some(tbl[scale.levels[idx]])
+                    Ok(Some(tbl[scale.levels[idx]]))
                 case Nothing:
-                    Some(shape_default(idx))
+                    Ok(Some(shape_default(idx)))
 
-def mapped_linetype(scale: &Axis, cfg: &LinetypeScaleConfig, row: i64, constant_set: bool, constant: Linetype) -> Option[Linetype]:
+def mapped_linetype(scale: &Axis, cfg: &LinetypeScaleConfig, row: i64, constant_set: bool, constant: Linetype) -> Result[Option[Linetype], PlotError]:
     if constant_set or len(scale.values) == 0:
-        return Some(constant)
+        return Ok(Some(constant))
     match scale.values[row]:
         case Nothing:
-            Nothing
+            Ok(Nothing)
         case Some(v):
             idx = i64(v)
+            if cfg._identity:
+                return parse_linetype_name(scale.levels[idx])
             match &cfg._manual:
                 case Some(tbl):
-                    Some(tbl[scale.levels[idx]])
+                    Ok(Some(tbl[scale.levels[idx]]))
                 case Nothing:
-                    Some(linetype_default(idx))
+                    Ok(Some(linetype_default(idx)))
 
 class Row:
     x: f64
@@ -2447,6 +3215,10 @@ class Row:
     xend: f64
     yend: f64
     width: f64
+    height: f64
+    lower_w: f64
+    upper_w: f64
+    aux_kind: i64
     colour: str
     fill: str
     size: f64
@@ -2458,6 +3230,9 @@ class Row:
     source: i64
     valid: bool
     has_se: bool
+
+def make_row(x: f64, y: f64, bottom: f64, xend: f64, yend: f64, width: f64, colour: str, fill: str, size: f64, alpha: f64, shape: Shape, linetype: Linetype, text: str, group: i64, source: i64, valid: bool, has_se: bool) -> Row:
+    Row(x, y, bottom, xend, yend, width, 0.0, 0.0, 0.0, 0, colour, fill, size, alpha, shape, linetype, text, group, source, valid, has_se)
 
 class LayerRows:
     rows: list[Row]
@@ -2480,7 +3255,7 @@ def prepare_hline(data: &TableData, mapping: &Mapping, geom: &Layer, colour: &Ax
         case Some(v):
             match transformed(v, ys._transform):
                 case Some(tv):
-                    allocated(result.append(Row(0.0, tv, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, 0, True, False)))?
+                    allocated(result.append(make_row(0.0, tv, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, 0, True, False)))?
                 case Nothing:
                     dropped = diagnostic_increment(dropped)
         case Nothing:
@@ -2489,7 +3264,7 @@ def prepare_hline(data: &TableData, mapping: &Mapping, geom: &Layer, colour: &Ax
                     for idx, v in enumerate(vals):
                         match transformed(*v, ys._transform):
                             case Some(tv):
-                                allocated(result.append(Row(0.0, tv, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, idx, True, False)))?
+                                allocated(result.append(make_row(0.0, tv, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, idx, True, False)))?
                             case Nothing:
                                 dropped = diagnostic_increment(dropped)
                 case Nothing:
@@ -2510,9 +3285,9 @@ def prepare_hline(data: &TableData, mapping: &Mapping, geom: &Layer, colour: &Ax
                                     case Some(tv):
                                         cv = colour_at(colour, colour_cfg, row, geom._colour, "black")?
                                         alv = mapped_continuous(alpha_ax, alpha_cfg, row, geom._alpha_set, geom._alpha)
-                                        ltv = mapped_linetype(linetype_ax, linetype_cfg, row, geom._linetype_set, geom._linetype)
+                                        ltv = mapped_linetype(linetype_ax, linetype_cfg, row, geom._linetype_set, geom._linetype)?
                                         if cv.is_some() and alv.is_some() and ltv.is_some():
-                                            allocated(result.append(Row(0.0, tv, 0.0, 0.0, 0.0, 0.0, cv.unwrap(), "transparent", geom._size, alv.unwrap(), Shape.Circle, ltv.unwrap(), "", 0, row, True, False)))?
+                                            allocated(result.append(make_row(0.0, tv, 0.0, 0.0, 0.0, 0.0, cv.unwrap(), "transparent", geom._size, alv.unwrap(), Shape.Circle, ltv.unwrap(), "", 0, row, True, False)))?
                                         else:
                                             dropped = diagnostic_increment(dropped)
                                     case Nothing:
@@ -2531,7 +3306,7 @@ def prepare_vline(data: &TableData, mapping: &Mapping, geom: &Layer, colour: &Ax
         case Some(v):
             match transformed(v, xs._transform):
                 case Some(tv):
-                    allocated(result.append(Row(tv, 0.0, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, 0, True, False)))?
+                    allocated(result.append(make_row(tv, 0.0, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, 0, True, False)))?
                 case Nothing:
                     dropped = diagnostic_increment(dropped)
         case Nothing:
@@ -2540,7 +3315,7 @@ def prepare_vline(data: &TableData, mapping: &Mapping, geom: &Layer, colour: &Ax
                     for idx, v in enumerate(vals):
                         match transformed(*v, xs._transform):
                             case Some(tv):
-                                allocated(result.append(Row(tv, 0.0, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, idx, True, False)))?
+                                allocated(result.append(make_row(tv, 0.0, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, idx, True, False)))?
                             case Nothing:
                                 dropped = diagnostic_increment(dropped)
                 case Nothing:
@@ -2561,9 +3336,9 @@ def prepare_vline(data: &TableData, mapping: &Mapping, geom: &Layer, colour: &Ax
                                     case Some(tv):
                                         cv = colour_at(colour, colour_cfg, row, geom._colour, "black")?
                                         alv = mapped_continuous(alpha_ax, alpha_cfg, row, geom._alpha_set, geom._alpha)
-                                        ltv = mapped_linetype(linetype_ax, linetype_cfg, row, geom._linetype_set, geom._linetype)
+                                        ltv = mapped_linetype(linetype_ax, linetype_cfg, row, geom._linetype_set, geom._linetype)?
                                         if cv.is_some() and alv.is_some() and ltv.is_some():
-                                            allocated(result.append(Row(tv, 0.0, 0.0, 0.0, 0.0, 0.0, cv.unwrap(), "transparent", geom._size, alv.unwrap(), Shape.Circle, ltv.unwrap(), "", 0, row, True, False)))?
+                                            allocated(result.append(make_row(tv, 0.0, 0.0, 0.0, 0.0, 0.0, cv.unwrap(), "transparent", geom._size, alv.unwrap(), Shape.Circle, ltv.unwrap(), "", 0, row, True, False)))?
                                         else:
                                             dropped = diagnostic_increment(dropped)
                                     case Nothing:
@@ -2573,37 +3348,6 @@ def prepare_vline(data: &TableData, mapping: &Mapping, geom: &Layer, colour: &Ax
     if dropped > 0 and not geom._na_rm:
         allocated(notes.append(allocated(f"Removed {dropped} vline intercepts outside transform domain or missing.")?))?
     Ok(LayerRows(result, copy_layer(geom)?))
-
-def prepare_smooth_rows(result: &list[Row], geom: &Layer, group_count: i64, notes: &mut list[str]) -> Result[list[Row], PlotError]:
-    allocated(notes.append("`geom_smooth()` using method = 'lm'"))?
-    mut smooth_rows = allocated(list[Row]())?
-    for gid in range(group_count):
-        mut gxs = allocated(list[f64]())?
-        mut gys = allocated(list[f64]())?
-        mut g_colour = svg_colour(geom._colour if geom._colour != "" else "#3366FF")?
-        mut g_fill = svg_colour(geom._fill if geom._fill != "" else "#999999")?
-        mut g_alpha = geom._alpha
-        mut g_lt = geom._linetype
-        mut has_style = False
-        for r in result:
-            if r.group == gid and r.valid:
-                allocated(gxs.append(r.x))?
-                allocated(gys.append(r.y))?
-                if not has_style:
-                    g_colour = r.colour
-                    g_fill = r.fill
-                    g_alpha = r.alpha
-                    g_lt = r.linetype
-                    has_style = True
-        match compute_smooth_lm(&gxs, &gys, geom._se, geom._level, geom._smooth_n)?:
-            case Some(fit):
-                if fit.note != "":
-                    allocated(notes.append(fit.note))?
-                for pt in &fit.points:
-                    allocated(smooth_rows.append(Row(pt.x, pt.y, pt.ymin, pt.x, pt.ymax, 0.0, g_colour, g_fill, geom._size, g_alpha, Shape.Circle, g_lt, "", gid, 0, True, fit.has_se)))?
-            case Nothing:
-                allocated(notes.append("`geom_smooth()` skipped a group with fewer than 2 distinct x values."))?
-    Ok(smooth_rows)
 
 def prepare_count_bin_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, x: &Axis, ys: &PositionScale, notes: &mut list[str]) -> Result[list[Row], PlotError]:
     mut counts = allocated(list[Row]())?
@@ -2634,7 +3378,7 @@ def prepare_count_bin_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, 
                 counts[index].y += 1.0
             case Nothing:
                 allocated(by_key.insert(key, len(counts)))?
-                allocated(counts.append(Row(position, 1.0, 0.0, 0.0, 0.0, width, row.colour, row.fill, row.size, row.alpha, row.shape, row.linetype, "", row.group, row.source, True, False)))?
+                allocated(counts.append(make_row(position, 1.0, 0.0, 0.0, 0.0, width, row.colour, row.fill, row.size, row.alpha, row.shape, row.linetype, "", row.group, row.source, True, False)))?
     mut group_max = allocated(dict[i64, f64]())?
     for row in &counts:
         allocated(group_max.insert(row.group, std.math.max(group_max.get(row.group, 0.0), row.y)))?
@@ -2655,7 +3399,7 @@ def prepare_count_bin_rows(source: &list[Row], mapping: &Mapping, geom: &Layer, 
         if keep:
             match transformed(val, ys._transform):
                 case Some(tv):
-                    allocated(out.append(Row(row.x, tv, 0.0, 0.0, 0.0, row.width, row.colour, row.fill, row.size, row.alpha, row.shape, row.linetype, "", row.group, row.source, row.valid, False)))?
+                    allocated(out.append(make_row(row.x, tv, 0.0, 0.0, 0.0, row.width, row.colour, row.fill, row.size, row.alpha, row.shape, row.linetype, "", row.group, row.source, row.valid, False)))?
                 case Nothing:
                     # removed <= len(counts) <= i64.MAX, so increment cannot overflow.
                     unchecked:
@@ -2708,52 +3452,70 @@ def apply_bar_positions(result: &mut list[Row], position: Position, num_groups: 
                     bar_w = dw / f64(group_count)
                     row.x += -dw / 2.0 + (f64(row.group) + 0.5) * bar_w
                     row.width = std.math.min(row.width / f64(group_count), bar_w)
+            case Position.Dodge2(w_opt, padding, preserve):
+                base_w = result[0].width if len(result) > 0 else 0.9
+                apply_dodge2_position(result, base_w, w_opt, padding, preserve)?
             case _:
                 pass
     Ok(())
 
 def prepare(data: &TableData, mapping: &Mapping, geom: &Layer, x: &Axis, y: &Axis, lower: &Axis, xend: &Axis, yend: &Axis, colour: &Axis, fill: &Axis, size_ax: &Axis, alpha_ax: &Axis, shape_ax: &Axis, linetype_ax: &Axis, groups: &Axis, xs: &PositionScale, ys: &PositionScale, colour_cfg: &ColourScaleConfig, fill_cfg: &ColourScaleConfig, size_cfg: &AestheticScale, alpha_cfg: &AestheticScale, shape_cfg: &ShapeScaleConfig, linetype_cfg: &LinetypeScaleConfig, notes: &mut list[str]) -> Result[LayerRows, PlotError]:
-    if geom._kind == GEOM_HLINE():
+    kind = geom._kind
+    if kind == GEOM_HLINE():
         return prepare_hline(data, mapping, geom, colour, alpha_ax, linetype_ax, ys, colour_cfg, alpha_cfg, linetype_cfg, notes)
-    if geom._kind == GEOM_VLINE():
+    if kind == GEOM_VLINE():
         return prepare_vline(data, mapping, geom, colour, alpha_ax, linetype_ax, xs, colour_cfg, alpha_cfg, linetype_cfg, notes)
-    if geom._kind == GEOM_ABLINE():
+    if kind == GEOM_ABLINE():
         mut out = allocated(list[Row]())?
         c = svg_colour(geom._colour if geom._colour != "" else "black")?
-        allocated(out.append(Row(geom._slope, geom._intercept, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, 0, True, False)))?
+        allocated(out.append(make_row(geom._slope, geom._intercept, 0.0, 0.0, 0.0, 0.0, c, "transparent", geom._size, geom._alpha, Shape.Circle, geom._linetype, "", 0, 0, True, False)))?
         return Ok(LayerRows(out, copy_layer(geom)?))
 
     mut result = allocated(list[Row]())?
     mut identities = allocated(dict[(i64, i64, i64, i64, i64, i64, i64), i64]())?
     mut dropped = 0
-    label_col = column_index(data, mapping._label)? if geom._kind == GEOM_TEXT() and geom._label == "" and mapping._label != "" else -1
-    uses_size_map = geom._kind == GEOM_POINT() or geom._kind == GEOM_TEXT()
+    label_col = column_index(data, mapping._label)? if text_or_label(kind) and geom._label == "" and mapping._label != "" else -1
+    uses_size_map = kind == GEOM_POINT() or text_or_label(kind)
+    default_col = if kind == GEOM_SMOOTH():
+        "#3366FF"
+    elif bars(kind) or kind == GEOM_RIBBON() or kind == GEOM_AREA() or tile_geom(kind) or rect_geom(kind):
+        "transparent"
+    elif boxplot_or_violin(kind):
+        "grey20"
+    else:
+        "black"
+    default_fill = if kind == GEOM_SMOOTH():
+        "#999999"
+    elif boxplot_or_violin(kind) or kind == GEOM_LABEL():
+        "white"
+    elif kind == GEOM_DENSITY():
+        "transparent"
+    else:
+        "#595959"
     for row in range(data.height):
-        xv = x.values[row]
-        yv = Some(1.0) if counting(geom._kind) else y.values[row]
-        bottom = lower.values[row] if intervals(geom._kind) else Some(0.0)
-        xev = xend.values[row] if geom._kind == GEOM_SEGMENT() else Some(0.0)
-        yev = yend.values[row] if geom._kind == GEOM_SEGMENT() else Some(0.0)
-        default_col = if geom._kind == GEOM_SMOOTH():
-            "#3366FF"
-        elif bars(geom._kind) or geom._kind == GEOM_RIBBON():
-            "transparent"
+        xv = Some(0.0) if boxplot_or_violin(kind) and len(x.values) == 0 else x.values[row]
+        yv = Some(1.0) if stat_y_geom(kind) else y.values[row]
+        bottom = lower.values[row] if intervals(kind) or rect_geom(kind) else Some(0.0)
+        xev = xend.values[row] if kind == GEOM_SEGMENT() or rect_geom(kind) else Some(0.0)
+        yev = if kind == GEOM_SEGMENT() or kind == GEOM_POINTRANGE():
+            yend.values[row]
+        elif rect_geom(kind):
+            y.values[row]
         else:
-            "black"
-        default_fill = "#999999" if geom._kind == GEOM_SMOOTH() else "#595959"
+            Some(0.0)
         cv = colour_at(colour, colour_cfg, row, geom._colour, default_col)?
         fv = colour_at(fill, fill_cfg, row, geom._fill, default_fill)?
         szv = mapped_continuous(size_ax, size_cfg, row, geom._size_set, geom._size) if uses_size_map else Some(geom._size)
         alv = mapped_continuous(alpha_ax, alpha_cfg, row, geom._alpha_set, geom._alpha)
-        shv = mapped_shape(shape_ax, shape_cfg, row, geom._shape)
-        ltv = mapped_linetype(linetype_ax, linetype_cfg, row, geom._linetype_set, geom._linetype)
+        shv = mapped_shape(shape_ax, shape_cfg, row, geom._shape)?
+        ltv = mapped_linetype(linetype_ax, linetype_cfg, row, geom._linetype_set, geom._linetype)?
         mut txt: Option[str] = Some(geom._label)
-        if geom._kind == GEOM_TEXT() and geom._label == "" and label_col >= 0:
+        if text_or_label(kind) and geom._label == "" and label_col >= 0:
             txt = data.columns[label_col][1].label(row)?
         valid = xv.is_some() and yv.is_some() and bottom.is_some() and xev.is_some() and yev.is_some() and cv.is_some() and fv.is_some() and szv.is_some() and alv.is_some() and shv.is_some() and ltv.is_some() and txt.is_some()
         if not valid:
             dropped = diagnostic_increment(dropped)
-            if geom._kind != GEOM_LINE() and geom._kind != GEOM_PATH() and geom._kind != GEOM_RIBBON():
+            if kind != GEOM_LINE() and kind != GEOM_PATH() and kind != GEOM_RIBBON() and kind != GEOM_STEP():
                 continue
         if len(groups.values) > 0 and groups.values[row].is_none():
             dropped = diagnostic_increment(dropped)
@@ -2763,10 +3525,10 @@ def prepare(data: &TableData, mapping: &Mapping, geom: &Layer, x: &Axis, y: &Axi
         f_grp = -1 if explicit or geom._fill != "" else group_value(fill, row)
         sh_grp = -1 if explicit or geom._shape.is_some() else group_value(shape_ax, row)
         lt_grp = -1 if explicit or geom._linetype_set else group_value(linetype_ax, row)
-        identity = (group_value(groups, row), -1 if explicit or geom._kind >= 3 else group_value(x, row), -1 if explicit or geom._kind >= 3 else group_value(y, row), c_grp, f_grp, sh_grp, lt_grp)
+        identity = (group_value(groups, row), -1 if explicit or kind >= 3 else group_value(x, row), -1 if explicit or kind >= 3 else group_value(y, row), c_grp, f_grp, sh_grp, lt_grp)
         if identity not in identities:
             allocated(identities.insert(identity, len(identities)))?
-        allocated(result.append(Row(xv.unwrap_or(0.0), yv.unwrap_or(0.0), bottom.unwrap_or(0.0), xev.unwrap_or(0.0), yev.unwrap_or(0.0), geom._width, cv.unwrap_or("black"), fv.unwrap_or("#595959"), szv.unwrap_or(geom._size), alv.unwrap_or(geom._alpha), shv.unwrap_or(Shape.Circle), ltv.unwrap_or(geom._linetype), txt.unwrap_or(""), identities[identity], row, valid, False)))?
+        allocated(result.append(make_row(xv.unwrap_or(0.0), yv.unwrap_or(0.0), bottom.unwrap_or(0.0), xev.unwrap_or(0.0), yev.unwrap_or(0.0), geom._width, cv.unwrap_or("black"), fv.unwrap_or("#595959"), szv.unwrap_or(geom._size), alv.unwrap_or(geom._alpha), shv.unwrap_or(Shape.Circle), ltv.unwrap_or(geom._linetype), txt.unwrap_or(""), identities[identity], row, valid, False)))?
     mut ordered_groups = allocated(list[(i64, i64, i64, i64, i64, i64, i64)]())?
     for key in identities.keys():
         allocated(ordered_groups.append(*key))?
@@ -2778,10 +3540,34 @@ def prepare(data: &TableData, mapping: &Mapping, geom: &Layer, x: &Axis, y: &Axi
         row.group = remap[row.group]
     if dropped > 0 and not geom._na_rm:
         allocated(notes.append(allocated(f"Removed {dropped} rows with missing, non-finite, or scale-excluded mapped values.")?))?
-    if geom._kind == GEOM_SMOOTH():
-        return Ok(LayerRows(prepare_smooth_rows(&result, geom, len(ordered_groups), notes)?, copy_layer(geom)?))
-    if geom._kind == GEOM_BAR() or geom._kind == GEOM_HISTOGRAM():
+    num_groups = len(ordered_groups)
+    explicit_group = len(groups.values) > 0
+    if kind == GEOM_SMOOTH():
+        return Ok(LayerRows(prepare_smooth_rows(&result, geom, num_groups, notes)?, copy_layer(geom)?))
+    if kind == GEOM_AREA():
+        return Ok(LayerRows(prepare_area_rows(&result, geom, num_groups, ys)?, copy_layer(geom)?))
+    if kind == GEOM_BOXPLOT():
+        return Ok(LayerRows(prepare_boxplot_rows(&result, geom, x.discrete, explicit_group, num_groups, notes)?, copy_layer(geom)?))
+    if kind == GEOM_VIOLIN():
+        return Ok(LayerRows(prepare_violin_rows(&result, geom, x.discrete, explicit_group, num_groups, notes)?, copy_layer(geom)?))
+    if kind == GEOM_DENSITY():
+        return Ok(LayerRows(prepare_density_rows(&result, mapping, geom, ys, num_groups, notes)?, copy_layer(geom)?))
+    if kind == GEOM_FREQPOLY():
+        return Ok(LayerRows(prepare_freqpoly_rows(&result, mapping, geom, x, ys, num_groups, notes)?, copy_layer(geom)?))
+    if kind == GEOM_SUMMARY():
+        return Ok(LayerRows(prepare_summary_rows(&result, geom, x.discrete, num_groups, notes)?, copy_layer(geom)?))
+    if kind == GEOM_BAR() or kind == GEOM_HISTOGRAM():
         result = prepare_count_bin_rows(&result, mapping, geom, x, ys, notes)?
-    if bars(geom._kind):
-        apply_bar_positions(&mut result, geom._position, len(identities))?
+    if bars(kind):
+        apply_bar_positions(&mut result, geom._position, num_groups)?
+    if tile_geom(kind):
+        prepare_tile_raster_rows(&mut result, geom, x.discrete, y.discrete)?
+    if kind == GEOM_POINT() or kind == GEOM_POINTRANGE():
+        match geom._position:
+            case Position.Jitter(w_opt, h_opt, seed):
+                apply_jitter_position(&mut result, x.discrete, y.discrete, w_opt, h_opt, seed, kind == GEOM_POINTRANGE())?
+            case Position.Dodge | Position.DodgeWidth(_) | Position.Dodge2(_, _, _):
+                apply_horizontal_dodge(&mut result, geom._width, geom._position, num_groups)?
+            case _:
+                pass
     Ok(LayerRows(result, copy_layer(geom)?))

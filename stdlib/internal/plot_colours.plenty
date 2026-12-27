@@ -52,6 +52,9 @@ enum ColourScale:
     ViridisC(Viridis, f64, f64, i64)
     Grey(f64, f64)
     Brewer(Brewer, i64)
+    Distiller(Brewer, i64)
+    GradientN(list[str], Option[list[f64]])
+    Identity
 
 pub class ColourScaleConfig:
     _paint: ColourScale
@@ -62,6 +65,7 @@ pub class ColourScaleConfig:
     _breaks: Option[list[f64]]
     _labels: Option[list[str]]
     _label_fmt: LabelFormat
+    _show_guide: bool
 
 def colour_labels_opt(value: Option[list[str]] | LabelFormat) -> (Option[list[str]], LabelFormat):
     match value:
@@ -71,83 +75,83 @@ def colour_labels_opt(value: Option[list[str]] | LabelFormat) -> (Option[list[st
             (Nothing, fmt)
 
 def colour_scale_default_config() -> ColourScaleConfig:
-    ColourScaleConfig(ColourScale.Default, "", "grey50", Nothing, Nothing, Nothing, Nothing, LabelFormat.Default)
+    ColourScaleConfig(ColourScale.Default, "", "grey50", Nothing, Nothing, Nothing, Nothing, LabelFormat.Default, True)
 
 def colour_scale_is_continuous(paint: &ColourScale) -> bool:
     match paint:
-        case ColourScale.Gradient(_, _) | ColourScale.Gradient2(_, _, _, _) | ColourScale.ViridisC(_, _, _, _):
+        case ColourScale.Gradient(_, _) | ColourScale.Gradient2(_, _, _, _) | ColourScale.ViridisC(_, _, _, _) | ColourScale.Distiller(_, _) | ColourScale.GradientN(_, _):
             True
         case _:
             False
 
 pub def scale_colour_hue(name: str = "", h: (f64, f64) = (15.0, 375.0), c: f64 | i64 = 100.0, l: f64 | i64 = 65.0, direction: i64 = 1, na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(False, ColourScaleConfig(ColourScale.Hue(h[0], h[1], numeric(&c), numeric(&l), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Hue(h[0], h[1], numeric(&c), numeric(&l), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_color_hue(name: str = "", h: (f64, f64) = (15.0, 375.0), c: f64 | i64 = 100.0, l: f64 | i64 = 65.0, direction: i64 = 1, na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
     scale_colour_hue(name, h, c, l, direction, na_value, limits, labels)
 
 pub def scale_fill_hue(name: str = "", h: (f64, f64) = (15.0, 375.0), c: f64 | i64 = 100.0, l: f64 | i64 = 65.0, direction: i64 = 1, na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(True, ColourScaleConfig(ColourScale.Hue(h[0], h[1], numeric(&c), numeric(&l), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Hue(h[0], h[1], numeric(&c), numeric(&l), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_colour_manual(values: dict[str, str], name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(False, ColourScaleConfig(ColourScale.Manual(values), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Manual(values), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_color_manual(values: dict[str, str], name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
     scale_colour_manual(values, name, na_value, limits, labels)
 
 pub def scale_fill_manual(values: dict[str, str], name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(True, ColourScaleConfig(ColourScale.Manual(values), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Manual(values), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_colour_gradient(low: str = "#132B43", high: str = "#56B1F7", name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     lbl, fmt = colour_labels_opt(labels)
-    Component.ColourScale(False, ColourScaleConfig(ColourScale.Gradient(low, high), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Gradient(low, high), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
 
 pub def scale_color_gradient(low: str = "#132B43", high: str = "#56B1F7", name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     scale_colour_gradient(low, high, name, limits, breaks, labels, na_value)
 
 pub def scale_fill_gradient(low: str = "#132B43", high: str = "#56B1F7", name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     lbl, fmt = colour_labels_opt(labels)
-    Component.ColourScale(True, ColourScaleConfig(ColourScale.Gradient(low, high), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Gradient(low, high), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
 
 pub def scale_colour_gradient2(low: str = "#832424", mid: str = "white", high: str = "#3A3A98", midpoint: f64 | i64 = 0.0, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     lbl, fmt = colour_labels_opt(labels)
-    Component.ColourScale(False, ColourScaleConfig(ColourScale.Gradient2(low, mid, high, numeric(&midpoint)), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Gradient2(low, mid, high, numeric(&midpoint)), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
 
 pub def scale_color_gradient2(low: str = "#832424", mid: str = "white", high: str = "#3A3A98", midpoint: f64 | i64 = 0.0, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     scale_colour_gradient2(low, mid, high, midpoint, name, limits, breaks, labels, na_value)
 
 pub def scale_fill_gradient2(low: str = "#832424", mid: str = "white", high: str = "#3A3A98", midpoint: f64 | i64 = 0.0, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     lbl, fmt = colour_labels_opt(labels)
-    Component.ColourScale(True, ColourScaleConfig(ColourScale.Gradient2(low, mid, high, numeric(&midpoint)), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Gradient2(low, mid, high, numeric(&midpoint)), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
 
 pub def scale_colour_viridis_d(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(False, ColourScaleConfig(ColourScale.ViridisD(option, numeric(&begin), numeric(&end), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.ViridisD(option, numeric(&begin), numeric(&end), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_color_viridis_d(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
     scale_colour_viridis_d(option, begin, end, direction, name, na_value, limits, labels)
 
 pub def scale_fill_viridis_d(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(True, ColourScaleConfig(ColourScale.ViridisD(option, numeric(&begin), numeric(&end), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.ViridisD(option, numeric(&begin), numeric(&end), direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_colour_viridis_c(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     lbl, fmt = colour_labels_opt(labels)
-    Component.ColourScale(False, ColourScaleConfig(ColourScale.ViridisC(option, numeric(&begin), numeric(&end), direction), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.ViridisC(option, numeric(&begin), numeric(&end), direction), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
 
 pub def scale_color_viridis_c(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     scale_colour_viridis_c(option, begin, end, direction, name, limits, breaks, labels, na_value)
 
 pub def scale_fill_viridis_c(option: Viridis = Viridis.Viridis, begin: f64 | i64 = 0.0, end: f64 | i64 = 1.0, direction: i64 = 1, name: str = "", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing, na_value: str = "grey50") -> Component:
     lbl, fmt = colour_labels_opt(labels)
-    Component.ColourScale(True, ColourScaleConfig(ColourScale.ViridisC(option, numeric(&begin), numeric(&end), direction), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt))
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.ViridisC(option, numeric(&begin), numeric(&end), direction), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
 
 pub def scale_colour_grey(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(False, ColourScaleConfig(ColourScale.Grey(numeric(&start), numeric(&end)), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Grey(numeric(&start), numeric(&end)), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_color_grey(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
     scale_colour_grey(start, end, name, na_value, limits, labels)
 
 pub def scale_fill_grey(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(True, ColourScaleConfig(ColourScale.Grey(numeric(&start), numeric(&end)), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Grey(numeric(&start), numeric(&end)), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_colour_gray(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str = "", na_value: str = "red", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
     scale_colour_grey(start, end, name, na_value, limits, labels)
@@ -159,13 +163,44 @@ pub def scale_fill_gray(start: f64 | i64 = 0.2, end: f64 | i64 = 0.8, name: str 
     scale_fill_grey(start, end, name, na_value, limits, labels)
 
 pub def scale_colour_brewer(palette: Brewer = Brewer.Set1, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(False, ColourScaleConfig(ColourScale.Brewer(palette, direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Brewer(palette, direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
 
 pub def scale_color_brewer(palette: Brewer = Brewer.Set1, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
     scale_colour_brewer(palette, direction, name, na_value, limits, labels)
 
 pub def scale_fill_brewer(palette: Brewer = Brewer.Set1, direction: i64 = 1, name: str = "", na_value: str = "grey50", limits: Option[list[str]] = Nothing, labels: Option[list[str]] = Nothing) -> Component:
-    Component.ColourScale(True, ColourScaleConfig(ColourScale.Brewer(palette, direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default))
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Brewer(palette, direction), name, na_value, Nothing, limits, Nothing, labels, LabelFormat.Default, True))
+
+pub def scale_colour_distiller(palette: Brewer = Brewer.Blues, direction: i64 = -1, name: str = "", na_value: str = "grey50", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Distiller(palette, direction), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
+
+pub def scale_color_distiller(palette: Brewer = Brewer.Blues, direction: i64 = -1, name: str = "", na_value: str = "grey50", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
+    scale_colour_distiller(palette, direction, name, na_value, limits, breaks, labels)
+
+pub def scale_fill_distiller(palette: Brewer = Brewer.Blues, direction: i64 = -1, name: str = "", na_value: str = "grey50", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Distiller(palette, direction), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
+
+pub def scale_colour_gradientn(colours: list[str], values: Option[list[f64]] = Nothing, name: str = "", na_value: str = "grey50", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.GradientN(colours, values), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
+
+pub def scale_color_gradientn(colours: list[str], values: Option[list[f64]] = Nothing, name: str = "", na_value: str = "grey50", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
+    scale_colour_gradientn(colours, values, name, na_value, limits, breaks, labels)
+
+pub def scale_fill_gradientn(colours: list[str], values: Option[list[f64]] = Nothing, name: str = "", na_value: str = "grey50", limits: (f64, f64) | Unset = Unset.Unset, breaks: Option[list[f64]] = Nothing, labels: Option[list[str]] | LabelFormat = Nothing) -> Component:
+    lbl, fmt = colour_labels_opt(labels)
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.GradientN(colours, values), name, na_value, limits_option(&limits), Nothing, breaks, lbl, fmt, True))
+
+pub def scale_colour_identity(name: str = "", na_value: str = "grey50", guide: bool = False) -> Component:
+    Component.ColourScale(False, ColourScaleConfig(ColourScale.Identity, name, na_value, Nothing, Nothing, Nothing, Nothing, LabelFormat.Default, guide))
+
+pub def scale_color_identity(name: str = "", na_value: str = "grey50", guide: bool = False) -> Component:
+    scale_colour_identity(name, na_value, guide)
+
+pub def scale_fill_identity(name: str = "", na_value: str = "grey50", guide: bool = False) -> Component:
+    Component.ColourScale(True, ColourScaleConfig(ColourScale.Identity, name, na_value, Nothing, Nothing, Nothing, Nothing, LabelFormat.Default, guide))
 
 def clamp_channel(value: i64) -> i64:
     if value < 0:
@@ -2272,6 +2307,58 @@ def gradient2_colour(low: str, mid: str, high: str, midpoint: f64, value: f64, d
         return gradient_colour(low, mid, t * 2.0)
     gradient_colour(mid, high, (t - 0.5) * 2.0)
 
+def distiller_colour(palette: Brewer, direction: i64, t: f64) -> Result[str, PlotError]:
+    clamped = clamp_unit(t)
+    eff_t = 1.0 - clamped if direction < 0 else clamped
+    n = brewer_stop_count(palette)
+    # brewer_stop_count is always in 8..12, so max_idx is in 7..11.
+    max_idx = unchecked:
+        n - 1
+    scaled = eff_t * f64(max_idx)
+    lo = i64(scaled.floor())
+    if lo >= max_idx:
+        stop = brewer_stop(palette, max_idx)
+        return gradient_colour(stop, stop, 0.0)
+    hi = unchecked:
+        lo + 1
+    frac = scaled - f64(lo)
+    gradient_colour(brewer_stop(palette, lo), brewer_stop(palette, hi), frac)
+
+def gradientn_colour(stops: &list[str], values: &Option[list[f64]], t: f64) -> Result[str, PlotError]:
+    clamped = clamp_unit(t)
+    n = len(stops)
+    if n < 2:
+        return Err(PlotError.InvalidSetting("gradientn requires at least 2 colours"))
+    # n >= 2 ensures last >= 1.
+    last = unchecked:
+        n - 1
+    match values:
+        case Nothing:
+            scaled = clamped * f64(last)
+            lo = i64(scaled.floor())
+            if lo >= last:
+                return gradient_colour(stops[last], stops[last], 0.0)
+            hi = unchecked:
+                lo + 1
+            frac = scaled - f64(lo)
+            gradient_colour(stops[lo], stops[hi], frac)
+        case Some(vs):
+            if len(vs) != n:
+                return Err(PlotError.ShapeMismatch("gradientn values and colours must have equal lengths"))
+            if clamped <= vs[0]:
+                return gradient_colour(stops[0], stops[0], 0.0)
+            if clamped >= vs[last]:
+                return gradient_colour(stops[last], stops[last], 0.0)
+            for i in range(last):
+                # i < last = n - 1, so i + 1 < n.
+                next_i = unchecked:
+                    i + 1
+                if clamped >= vs[i] and clamped <= vs[next_i]:
+                    span = vs[next_i] - vs[i]
+                    frac = (clamped - vs[i]) / span if span > 0.0 else 0.0
+                    return gradient_colour(stops[i], stops[next_i], frac)
+            gradient_colour(stops[last], stops[last], 0.0)
+
 def validate_colour_scale(config: &ColourScaleConfig, has_mapping: bool, discrete: bool, levels: &list[str], check_level_counts: bool = True) -> Result[(), PlotError]:
     if config._na_value != "" and not valid_colour(config._na_value):
         return Err(PlotError.InvalidSetting("na_value must be empty or a valid colour"))
@@ -2391,6 +2478,44 @@ def validate_colour_scale(config: &ColourScaleConfig, has_mapping: bool, discret
                 return Err(PlotError.WrongKind("brewer colour scales require discrete data; use factor"))
             if *direction != 1 and *direction != -1:
                 return Err(PlotError.InvalidSetting("direction must be 1 or -1"))
+        case ColourScale.Distiller(palette, direction):
+            if has_mapping and discrete:
+                return Err(PlotError.WrongKind("distiller colour scales require continuous data"))
+            if *direction != 1 and *direction != -1:
+                return Err(PlotError.InvalidSetting("direction must be 1 or -1"))
+        case ColourScale.GradientN(stops, values):
+            if has_mapping and discrete:
+                return Err(PlotError.WrongKind("gradientn colour scales require continuous data"))
+            if len(stops) < 2:
+                return Err(PlotError.InvalidSetting("gradientn requires at least 2 colours"))
+            for stop in stops:
+                if resolve_colour_rgb(*stop).is_none():
+                    return Err(PlotError.InvalidSetting("gradientn colours must be valid named colours or #RRGGBB"))
+            match values:
+                case Some(vs):
+                    if len(vs) != len(stops):
+                        return Err(PlotError.ShapeMismatch("gradientn values and colours must have equal lengths"))
+                    mut prev = -1.0
+                    for v in vs:
+                        if not finite(*v) or *v < 0.0 or *v > 1.0 or *v < prev:
+                            return Err(PlotError.InvalidSetting("gradientn values must be finite, non-decreasing, and in [0, 1]"))
+                        prev = *v
+                case Nothing:
+                    pass
+        case ColourScale.Identity:
+            if has_mapping and not discrete:
+                return Err(PlotError.WrongKind("identity colour scales require discrete colour values"))
+            if has_mapping:
+                for level in levels:
+                    if *level == "" or not valid_colour(*level):
+                        return Err(PlotError.InvalidSetting("identity colour scale data contains an invalid colour"))
+                match &config._dlimits:
+                    case Some(dlimits):
+                        for level in dlimits:
+                            if *level == "" or not valid_colour(*level):
+                                return Err(PlotError.InvalidSetting("identity colour scale limits contain an invalid colour"))
+                    case Nothing:
+                        pass
     Ok(())
 
 def scale_paint_colour(paint: &ColourScale, discrete: bool, levels: &list[str], index: i64, value: f64, low: f64, high: f64) -> Result[str, PlotError]:
@@ -2428,3 +2553,9 @@ def scale_paint_colour(paint: &ColourScale, discrete: bool, levels: &list[str], 
             grey_colour(index, len(levels), *start, *end)
         case ColourScale.Brewer(palette, direction):
             brewer_colour(*palette, index, len(levels), *direction)
+        case ColourScale.Distiller(palette, direction):
+            distiller_colour(*palette, *direction, t)
+        case ColourScale.GradientN(stops, values):
+            gradientn_colour(stops, values, t)
+        case ColourScale.Identity:
+            svg_colour(levels[index])
