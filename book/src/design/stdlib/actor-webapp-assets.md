@@ -96,6 +96,8 @@ Put `notice` outside the live element, or updates may clear it.
   fields. If the handler rejected the input, set `data-live-reset="false"` in
   the answer, or a reconnect can replace what the user entered. Set it also on a
   form whose submit saves nothing, such as a search.
+- Give a `data-live-click` button inside a form `type="button"`. Otherwise Enter
+  in a field presses it if it comes before the submit button.
 - A script that changes a field must dispatch an `input` event on it. Otherwise
   the change does not count as input.
 - If the connection ends before a form sent again is answered, the next try
