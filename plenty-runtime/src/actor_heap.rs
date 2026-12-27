@@ -123,6 +123,18 @@ pub(crate) fn recover(kind: TrapKind) {
     native::recover(kind);
 }
 
+/// Writes the report of a trap.
+pub(crate) type Report = fn(&dyn std::fmt::Display);
+
+/// How to report a trap when `recover` ends the running actor. Nothing when
+/// `recover` returns and the process ends.
+pub(crate) fn contained_report() -> Option<Report> {
+    if crate::allocator::callback_active() {
+        return None;
+    }
+    native::contained_report()
+}
+
 /// Arena exhaustion also abandons frames. During a provider callback it must
 /// fall through to the ordinary allocation-failure report and process exit.
 pub(crate) fn abandon_arena_call() {
@@ -271,6 +283,9 @@ mod native {
         static WORKER: Cell<bool> = const { Cell::new(false) };
         /// The register save area of the running `plenty_actor_run`, or null.
         static RECOVERY: Cell<*mut Resume> = const { Cell::new(std::ptr::null_mut()) };
+        /// `trap_report::contained` once an actor has run. Naming it only in
+        /// `plenty_actor_run` keeps it out of programs without actors.
+        static REPORT: Cell<Option<Report>> = const { Cell::new(None) };
         /// This thread's unique nonzero token, or 0 before its first use.
         static TOKEN: Cell<usize> = const { Cell::new(0) };
         /// The `TrapKind` of the last contained trap, or 0 before the first.
@@ -1153,14 +1168,13 @@ mod native {
         ".size plenty_actor_resume, . - plenty_actor_resume",
     );
 
-    /// Called after a trap's message is printed. Returns only when no handler
+    /// Called after a trap is reported. Returns only when no handler
     /// is running on this thread, and the process then exits as before.
     pub(crate) fn recover(kind: TrapKind) {
         let resume = RECOVERY.with(Cell::get);
         if resume.is_null() {
             return;
         }
-        outside(|| eprintln!("note: contained in an actor; its heap is discarded"));
         // SAFETY: `resume` was filled by the enter call that is still on this
         // thread's stack, below every frame being abandoned.
         unsafe { plenty_actor_resume(resume, kind as u64) }
@@ -1207,6 +1221,7 @@ mod native {
         let mut resume = Resume([0; RESUME_WORDS]);
         CURRENT.with(|current| current.set(index + 1));
         RECOVERY.with(|recovery| recovery.set(&mut resume));
+        REPORT.with(|report| report.set(Some(crate::trap_report::contained)));
         // SAFETY: the adapter reads its arguments from `storage` and writes
         // the result there; `resume` outlives the call.
         let status = unsafe { plenty_actor_enter(&mut resume, entry, storage) };
@@ -1231,6 +1246,14 @@ mod native {
 
     pub(crate) fn running() -> bool {
         !RECOVERY.with(Cell::get).is_null()
+    }
+
+    pub(crate) fn contained_report() -> Option<Report> {
+        if running() {
+            REPORT.with(Cell::get)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn allocator_registration_allowed() -> bool {
@@ -1779,6 +1802,9 @@ mod native {
     pub(crate) fn untrack_token(_: *mut crate::control::Token) {}
     pub(crate) fn running() -> bool {
         false
+    }
+    pub(crate) fn contained_report() -> Option<Report> {
+        None
     }
 
     /// Never reached: no heap can be created on this target.

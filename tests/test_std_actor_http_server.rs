@@ -510,6 +510,63 @@ fn actor_http_longest_handshake_timeout_never_expires() {
     assert_eq!(counter(&summary, "trapped"), 8, "{summary}");
 }
 
+/// A pipe nobody reads fills up. A trap must then neither stop the other
+/// connections nor end the server, and reports resume once the pipe is read.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_http_traps_do_not_wait_for_a_full_standard_error() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // A second description of the pipe, so the server's stays blocking.
+    let mut filler = std::fs::File::options()
+        .write(true)
+        .custom_flags(O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+        .unwrap();
+    let mut filled = 0;
+    while let Ok(count) = filler.write(&[b'x'; 4096]) {
+        filled += count;
+    }
+    drop(filler);
+    let server = Server::start_command(&format!("{COMMON}\n{SIMPLE}"), |executable, _| {
+        let mut command = Command::new(executable);
+        command.stderr(writer);
+        command
+    });
+    for path in ["/trap", "/oom", "/trap"] {
+        assert!(server.try_ask(path).is_none());
+        assert_eq!(server.ask("/").body, b"home");
+    }
+    reader.read_exact(&mut vec![0; filled]).unwrap();
+    for path in ["/trap", "/oom"] {
+        assert!(server.try_ask(path).is_none());
+    }
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "trapped"), 5, "{summary}");
+    let mut reports = String::new();
+    reader.read_to_string(&mut reports).unwrap();
+    let lines: Vec<_> = reports.lines().collect();
+    let contained = "note: contained in an actor; its heap is discarded";
+    assert_eq!(lines.len(), 5, "{reports}");
+    assert_eq!(
+        lines[0],
+        "note: 3 earlier trap reports are missing or cut short; standard error was full"
+    );
+    assert!(
+        lines[1].starts_with("error: ") && lines[1].ends_with(": unwrap on Nothing"),
+        "{reports}"
+    );
+    assert_eq!(lines[2], contained);
+    assert!(lines[3].starts_with("error: "), "{reports}");
+    assert_eq!(lines[4], contained);
+}
+
 #[test]
 fn actor_http_many_keepalive_requests_reuse_bounded_connection_state() {
     let server = Server::start(SIMPLE, &[]);

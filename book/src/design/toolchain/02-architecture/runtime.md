@@ -236,6 +236,25 @@ passing path:
 - **Constant checks:** When a check's condition folds to constant false (such as the zero test in `x // 10` or shift count in `x >> 13`), no branch or trap is emitted in debug or release builds.
 - **Collection helpers:** Helpers that check an index, key, range parameter, or separator receive the site pointer as an argument (operations write their result at a fixed offset in the argument block to free an argument slot). Non-trapping operations and iteration reads pass null. The runtime reads the site record only when a trap fires and formats directly to stderr.
 
+### Contained reports
+
+A trap that ends the process writes its report with ordinary blocking writes.
+One that an [actor](../../stdlib/actor.md#traps) contains must not wait, since
+the worker runs other actors. `plenty-runtime/src/trap_report.rs` formats it
+into a stack buffer and takes no lock:
+
+| Standard error | Write |
+|---|---|
+| Regular file | `write` |
+| Socket | `send` with `MSG_DONTWAIT` |
+| Pipe or terminal | `pwritev2` with `RWF_NOWAIT` |
+| Pipe or terminal without `RWF_NOWAIT` support | A nonblocking reopen through `/proc/self/fd`, else `poll` then `write` |
+
+`O_NONBLOCK` is not set on the descriptor itself because other processes can
+share it. Only the last fallback can wait, when another writer fills the pipe
+between the two calls. A reporting thread would need a stack and a queue, and
+would lose reports at exit.
+
 ### Std caller context
 
 When an object embeds `std` functions, user calls into `std` save and restore a

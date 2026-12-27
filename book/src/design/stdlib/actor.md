@@ -733,7 +733,18 @@ A trap in a handler, including an allocation failure that cannot be returned:
 | `Other` | Any other runtime error, such as a failed assertion |
 
 The message appears on standard error only; reporting the kind allocates
-nothing. These are not contained and still end the process:
+nothing. Writing it never waits, so a pipe nobody reads cannot stop the
+stage. A message that does not fit is cut short or dropped, and the next one
+that fits starts with a count:
+
+```text
+note: 3 earlier trap reports are missing or cut short; standard error was full
+```
+
+A trap flushes standard output first, which waits when a handler has printed
+to a full pipe.
+
+These are not contained and end the process:
 
 - stack overflow;
 - internal runtime panics;
