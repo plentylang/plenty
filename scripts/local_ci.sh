@@ -61,6 +61,9 @@ step_engine() {
     local -x "PLENTY_${upper}_TESTS=1" "PLENTY_${upper}_ENGINE=$repo/target/engine/libplenty_${engine}_v1.so"
     cargo test --locked --features runtime-checks --test integration "test_std_${engine}::" &&
         cargo test --locked --features runtime-checks --test integration "test_tutorial::${engine}_examples_with_optional_engine" || return
+    if [ "$engine" = linalg ]; then
+        cargo test --locked --features runtime-checks --test integration test_std_numeric:: || return
+    fi
     if [ "$engine" = dataframe ]; then
         # Cargo builds the CLI when it builds the integration test target.
         python3 -B examples/sales_report/check.py --plenty target/debug/plenty -v

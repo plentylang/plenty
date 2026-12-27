@@ -87,6 +87,9 @@ jobs:
           cache-bin: "false"
       - run: python3 -B scripts/build_native_engine.py ${{ matrix.engine }} --out target/engine --target-dir plenty-${{ matrix.engine }}/target --jobs 2 --validate
       - run: "cargo test --locked --features runtime-checks --test integration test_std_${{ matrix.engine }}::"
+      - name: Test the numeric functions that use the engine
+        if: matrix.engine == 'linalg'
+        run: "cargo test --locked --features runtime-checks --test integration test_std_numeric::"
       - run: cargo test --locked --features runtime-checks --test integration test_tutorial::${{ matrix.engine }}_examples_with_optional_engine
       - name: Check the sales report application
         if: matrix.engine == 'dataframe'

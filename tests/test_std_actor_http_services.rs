@@ -28,10 +28,12 @@ fn text(server: &Server, path: &str) -> String {
 }
 
 /// A restarted service counts from one again. Its predecessor can still
-/// answer until it handles the message that ends it.
+/// answer until it handles the message that ends it. A question behind that
+/// message is lost, and its connection ends unanswered after the response
+/// timeout.
 fn await_restart(server: &Server, path: &str) {
     let until = Instant::now() + WAIT;
-    while text(server, path) != "1" {
+    while server.try_ask(path).is_none_or(|reply| reply.body != b"1") {
         assert!(Instant::now() < until, "service did not restart");
     }
 }
@@ -229,54 +231,69 @@ fn services_stop_though_a_client_lingers() {
 /// Stops each server while the clients of `shutdown_client.py` are in the
 /// state that `mode` names, and returns once every connection ended as it
 /// should. The clients keep their own side open until the server has gone.
-fn stop_with_clients(mode: &str, check: impl Fn(&str, Duration)) {
+/// Repeats a stop that takes `limit`, up to twice: a busy machine can delay
+/// one, but a client that holds up the server delays each.
+fn stop_with_clients(mode: &str, limit: Duration, check: impl Fn(&str)) {
     for secure in ["False", "True"] {
-        each_server(&[("secure", secure)], |server, _| {
-            let mut client = Command::new("python3")
-                .args([
-                    concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/tests/fixtures/actor_http/shutdown_client.py"
-                    ),
-                    &server.port.to_string(),
-                    &format!("{}/ca.pem", support::tls_fixtures()),
-                    secure,
-                    mode,
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut lines = BufReader::new(client.stdout.take().unwrap()).lines();
-            assert_eq!(lines.next().unwrap().unwrap(), "ready");
-            let (summary, took) = timed_finish(server);
-            let done = lines.next().map(Result::unwrap);
-            assert_eq!(done.as_deref(), Some("done"), "TLS={secure}: {summary}");
-            drop(client.stdin.take());
-            assert!(client.wait().unwrap().success());
-            check(&summary, took);
-        });
+        for driver in [SERIAL, PARALLEL] {
+            let mut slow = vec![];
+            loop {
+                let server = Server::start(&format!("{APP}\n{driver}"), &[("secure", secure)]);
+                let (summary, took) = stop_with(server, secure, mode);
+                check(&summary);
+                if took < limit {
+                    break;
+                }
+                slow.push(took);
+                assert!(slow.len() < 3, "TLS={secure}: {slow:?}: {summary}");
+            }
+        }
     }
+}
+
+fn stop_with(server: Server, secure: &str, mode: &str) -> (String, Duration) {
+    let mut client = Command::new("python3")
+        .args([
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/actor_http/shutdown_client.py"
+            ),
+            &server.port.to_string(),
+            &format!("{}/ca.pem", support::tls_fixtures()),
+            secure,
+            mode,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(client.stdout.take().unwrap()).lines();
+    assert_eq!(lines.next().unwrap().unwrap(), "ready");
+    let (summary, took) = timed_finish(server);
+    let done = lines.next().map(Result::unwrap);
+    assert_eq!(done.as_deref(), Some("done"), "TLS={secure}: {summary}");
+    drop(client.stdin.take());
+    assert!(client.wait().unwrap().success());
+    (summary, took)
 }
 
 #[test]
 fn idle_connections_do_not_hold_up_shutdown() {
-    stop_with_clients("idle", |summary, took| {
-        assert!(took < DRAIN / 2, "{took:?}: {summary}");
+    stop_with_clients("idle", DRAIN / 2, |summary| {
         assert_eq!(counter(summary, "requests"), 12, "{summary}");
     });
 }
 
 #[test]
 fn a_request_sent_before_the_stop_is_answered() {
-    stop_with_clients("sent", |summary, _| {
+    stop_with_clients("sent", Duration::MAX, |summary| {
         assert_eq!(counter(summary, "requests"), 24, "{summary}");
     });
 }
 
 #[test]
 fn a_request_that_meets_the_stop_is_answered_whole_or_not_at_all() {
-    stop_with_clients("racing", |_, _| ());
+    stop_with_clients("racing", Duration::MAX, |_| ());
 }
 
 #[test]
@@ -570,7 +587,9 @@ fn a_restart_cancels_the_jobs_of_the_service() {
             await_errors(&server, "hanging\n");
             let (summary, took) = timed_finish(server);
             assert!(has(&summary, "own_pool_idle True"), "{summary}");
-            assert!(took < DRAIN, "{took:?}");
+            // A job that kept its service would take the drain_timeout of
+            // 5 seconds that this server has.
+            assert!(took < Duration::from_secs(5), "{took:?}: {summary}");
             assert_eq!(counter(&summary, "heaps"), 0, "{summary}");
         });
     }

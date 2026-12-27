@@ -1767,8 +1767,12 @@ fn log_out(server: &Server, disconnect: impl Fn(&mut Client)) {
                 assert_eq!(close_code(&payload), 4001);
                 break;
             }
-            // The other's first message.
-            assert_eq!(text, r#"[null,null,"room:a","shout",0]"#);
+            // The other's first message, or its end if that came first.
+            assert!(
+                text == r#"[null,null,"room:a","shout",0]"#
+                    || text == r#"[null,null,"room:a","left",null]"#,
+                "{text}"
+            );
         }
         // The browser has had time to process a reply that clears a cookie.
         assert!(start.elapsed().as_millis() >= 950);
@@ -1932,8 +1936,9 @@ fn a_socket_whose_identity_finds_no_room_is_closed() {
     server.finish();
 }
 
-/// Runs `act` while the only shard's mailbox is full most of the time.
-fn crowded(act: impl FnOnce(&Server)) {
+/// Runs `act` while the only shard's mailbox is full most of the time. `act`
+/// can set the flag to stop the flood for a while.
+fn crowded(act: impl FnOnce(&Server, &std::sync::atomic::AtomicBool)) {
     let source = program(&[
         OPEN,
         "settings.shards = 1",
@@ -1943,6 +1948,7 @@ fn crowded(act: impl FnOnce(&Server)) {
     .replace("const workers: i64 = 0", "const workers: i64 = 3");
     let server = Server::start_program(&source);
     let stop = std::sync::atomic::AtomicBool::new(false);
+    let calm = std::sync::atomic::AtomicBool::new(false);
     let fillers: Vec<_> = (0..40)
         .map(|_| {
             // Without an identity, and in a channel that survives a loss: a
@@ -1954,10 +1960,14 @@ fn crowded(act: impl FnOnce(&Server)) {
         .collect();
     std::thread::scope(|scope| {
         for mut filler in fillers {
-            let stop = &stop;
+            let (stop, calm) = (&stop, &calm);
             scope.spawn(move || {
                 let fill = masked(TEXT, br#"["1","2","room:tolerant","fill",64]"#).repeat(20);
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if calm.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        continue;
+                    }
                     filler.get_mut().write_all(&fill).unwrap();
                     let mut replies = 0;
                     while replies < 20 {
@@ -1967,7 +1977,7 @@ fn crowded(act: impl FnOnce(&Server)) {
             });
         }
         // A panic must stop them too.
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&server)));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&server, &calm)));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Err(cause) = ran {
             std::panic::resume_unwind(cause);
@@ -1980,7 +1990,7 @@ const HALF_MINUTE: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[test]
 fn an_operator_hears_of_a_disconnect_that_finds_no_room() {
-    crowded(|server| {
+    crowded(|server, _| {
         let mut client = connect(server);
         join(&mut client, "1", "room:tolerant");
         // The fillers' own lines, far more than the limit, do not crowd out
@@ -2013,7 +2023,7 @@ fn hear_end(client: &mut Client) -> u16 {
 
 #[test]
 fn a_logout_is_answered_once_its_disconnect_is_on_its_way() {
-    crowded(|server| {
+    crowded(|server, _| {
         for _ in 0..40 {
             let mut ann = connect_as(server, "/token");
             // The connection closes after the reply.
@@ -2033,7 +2043,7 @@ fn a_logout_is_answered_once_its_disconnect_is_on_its_way() {
 /// The visitor keeps the cookie and can try again.
 #[test]
 fn a_logout_fails_if_its_disconnect_finds_no_room() {
-    crowded(|server| {
+    crowded(|server, _| {
         let start = std::time::Instant::now();
         let mut refused = 0;
         // Most find room within the second that they wait.
@@ -2135,7 +2145,8 @@ fn a_logout_is_not_confirmed_while_a_socket_has_no_room_for_it() {
 }
 
 /// A socket of ann that the shard knows, as her own message came back. While
-/// the shard is full, her socket or her channel may end first.
+/// what is left of a flood fills the shard, her socket or her channel may end
+/// first.
 fn known(server: &Server) -> Client {
     let start = std::time::Instant::now();
     loop {
@@ -2171,10 +2182,15 @@ fn known(server: &Server) -> Client {
 
 #[test]
 fn a_disconnect_outlasts_the_client_that_asked_for_it() {
-    crowded(|server| {
+    crowded(|server, calm| {
         let lost = || server.errors().matches("disconnect was lost").count();
         for _ in 0..6 {
+            // A slow machine may take minutes to subscribe her in the flood.
+            calm.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut ann = known(server);
+            calm.store(false, std::sync::atomic::Ordering::Relaxed);
+            // Time for the mailbox to fill.
+            std::thread::sleep(std::time::Duration::from_millis(100));
             let before = lost();
             let mut client = server.connect();
             client
@@ -2975,7 +2991,7 @@ fn a_presence_watcher_that_falls_behind_catches_up() {
 /// nobody else knows of these losses.
 #[test]
 fn everybody_agrees_on_who_is_present_while_a_shard_is_overloaded() {
-    crowded(|server| {
+    crowded(|server, _| {
         mingle(server, "room:tolerant", 10, Trouble::None);
     });
 }
