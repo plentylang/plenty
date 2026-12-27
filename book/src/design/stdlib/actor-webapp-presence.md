@@ -43,7 +43,8 @@ room:1 presence_state {}
 3. The service gives each request to `Presence.receive`, and sends the output if
    there is one.
 4. The service calls `Presence.tick` regularly, then `Presence.next` until it
-   returns `Nothing`, and broadcasts each output.
+   returns `Nothing`, and broadcasts each output. It can pause while there are
+   no `topics()` and `settling()` is false.
 
 Changes between two ticks are combined. A presence that is untracked and
 tracked again in that time causes no message, and changed metadata causes one
@@ -60,6 +61,7 @@ unnoticeable.
 | `Presence.tick(elapsed: &Duration)` | `()` | Advance the leases |
 | `Presence.next()` | `Result[Option[Output], AllocError]` | The next message to broadcast after a tick |
 | `Presence.resync(topic: &[u8])` | `Result[(), AllocError]` | Send the topic's whole state after the next tick |
+| `Presence.settling()` | `bool` | Whether clients may still show what an earlier record held |
 | `Presence.topics()`, `Presence.entries()` | `i64` | Topics in the record, and presences on all of them |
 
 A presence is identified by its owner, channel, topic and key. Tracking it again
@@ -70,7 +72,7 @@ replaces its metadata.
 | `Track(Track)` | Add, change or renew a presence |
 | `Untrack(owner, channel, topic, key)` | Remove one presence |
 | `Watch(owner, channel, topic)` | Send this channel the topic's state |
-| `Keep(topic)` | The topic has clients. Repeat it like a renewal for every channel that sent `Watch` |
+| `Keep(owner, channel, topic)` | This channel still shows the topic. Repeat it like a renewal after `Watch` |
 | `Leave(owner, channel, topic)` | Remove the presences of a channel that ended |
 | `Gone(owner)` | Remove the presences of a connection that ended |
 
@@ -114,8 +116,9 @@ renewed. Clients then miss them until the period ends. It is sent:
 - after `resync`, when a broadcast could not be queued
 - in place of a diff over `topic_bytes`
 
-`Keep` matters for a topic whose presences all ended with the old record: without
-it nothing would tell that topic's clients.
+A topic whose presences all ended with the old record is not in the new one. From
+half a lease to one and a half leases after the start, `Keep` for such a topic is
+answered with an empty state, so clients see the change at their next renewal.
 
 ## Limits
 

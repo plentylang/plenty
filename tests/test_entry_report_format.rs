@@ -211,13 +211,13 @@ fn human_reporting_does_not_need_allocations() {
 
 #[cfg(unix)]
 #[test]
-fn closed_stderr_and_broken_pipe_preserve_cleanup_and_status() {
+fn read_only_stderr_and_broken_pipe_preserve_cleanup_and_status() {
     let source =
         format!("{TYPES}\ndef main() -> Result[(), Problem]:\n    Err(Problem('input'))\n");
     let (_directory, commands) = both(&source);
     for mut command in commands {
         let output = Command::new("sh")
-            .args(["-c", "exec \"$@\" 2>&-", "sh"])
+            .args(["-c", "exec \"$@\" 2</dev/null", "sh"])
             .arg(command.get_program())
             .args(command.get_args())
             .output()

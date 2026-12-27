@@ -306,7 +306,7 @@ fn an_unwritable_stderr_still_runs_cleanup_and_exits_with_one() {
     let source =
         format!("{RESOURCE}def main() -> Result[(), Resource]:\n    Err(Resource('payload'))\n");
     for mut command in both(&source).1 {
-        let closed = redirected(&command, "2>&-");
+        let closed = redirected(&command, "2</dev/null");
         assert_eq!(closed.status.code(), Some(1));
         assert_eq!(closed.stdout, b"payload\n");
 

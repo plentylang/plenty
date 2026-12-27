@@ -1874,7 +1874,7 @@ pub class Connection[H, C, P, W]:
                         self._socket._roster.told = True
                 case Watch.Stale:
                     topic = kept(list(&seat.topic[:]))?
-                    if not told[P](keeper, std.actor.webapp.presence.Request.Keep(topic), context):
+                    if not told[P](keeper, std.actor.webapp.presence.Request.Keep(address, seat.id, topic), context):
                         return Ok(False)
                     seat.watch = Watch.Shown
                 case _:
@@ -2662,7 +2662,7 @@ class Keeper[P, W]:
     client: Client[Post[P], W]
     bounds: std.actor.webapp.wire.Limits
     pause: Duration
-    # Runs while anyone is present.
+    # Runs while anyone is present, and after a start.
     timer: Option[Timer]
     last: std.time.Instant
 
@@ -2680,7 +2680,7 @@ class Keeper[P, W]:
                     self.give(output, context)?
             case _:
                 return Ok(())
-        if self.timer.is_none() and self.record.topics() > 0:
+        if self.timer.is_none() and (self.record.topics() > 0 or self.record.settling()):
             self.last = std.time.monotonic_now()
             self.timer = Some(context.after(&self.pause, 0).map_error(ServerError.Timer)?)
         Ok(())

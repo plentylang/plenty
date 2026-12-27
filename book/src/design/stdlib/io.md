@@ -254,8 +254,14 @@ Dropping an unclosed `FileStream` closes the file and discards any close error.
 descriptors. `Stdin.read` makes one native read. `Stdout` and `Stderr` share the
 process streams used by `print` and the text writers, so output keeps its order
 across both; `flush` delivers buffered stdout. Stderr is unbuffered: each
-`Stderr.write` makes one native write on descriptor 2, so a closed or read-only
+`Stderr.write` makes one native write on descriptor 2, so a read-only
 stderr is `Io(IoError.System(9))` (`EBADF`).
+
+### Closed standard streams
+
+On Unix, a program that starts with a standard stream closed gets `/dev/null` in
+its place: input ends at once, and output is discarded without an error. So a
+file that the program opens never receives what it prints.
 
 Each process stream has `is_terminal() -> bool`. It asks the OS on each call and
 returns false for redirected, closed or undetectable streams. This query neither
@@ -301,7 +307,7 @@ per call. Seeking a `BufReader` discards up to `capacity` bytes already read.
 - The full module targets x86-64 Linux GNU. Native file opens also support 64-bit macOS. Nonblocking descriptors are not handled:
   `EAGAIN` arrives as `Io(IoError.System(11))`.
 - Stdout writes pass through the Rust standard library's buffered stdout,
-  which reports `EBADF` as success: writes to a closed or read-only stdout
+  which reports `EBADF` as success: writes to a read-only stdout
   succeed and discard their bytes.
 - Streams are bytes only. Text decoding, line iteration over streams, and
   formatted writes are not provided; use `read_until` and `Bytes.to_text`.

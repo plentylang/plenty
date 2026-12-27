@@ -373,8 +373,8 @@ fn a_restarted_service_rebuilds_without_false_changes() {
          track 2 1 empty eve {}
          tick 100
          restart
-         keep room
-         keep empty
+         keep 0 1 room
+         keep 0 2 empty
          renew 0 1 room ann {}
          tick 3000
          renew 1 1 room bob {}
@@ -383,7 +383,7 @@ fn a_restarted_service_rebuilds_without_false_changes() {
          tick 3000
          tick 3000\n",
     );
-    script += "tick 3000\ntick 3000\ncount\n";
+    script += "tick 3000\nkeep 0 1 room\nkeep 0 2 empty\ntick 3000\ncount\n";
     let replies = play(&script);
     let room = |replies: &[String]| -> Vec<String> {
         let lines = replies.iter().flat_map(|reply| reply.split('/'));
@@ -410,9 +410,50 @@ fn a_restarted_service_rebuilds_without_false_changes() {
         assert_eq!(client.state[&key], metas);
     }
     // Eve died with the service. Only `keep` knows that her topic has clients.
-    let all = replies[6..].join("/");
-    assert!(all.contains("broadcast empty presence_state {}"), "{all}");
+    let kept = replies.len() - 4;
+    assert_eq!(replies[kept], "", "the room's state was broadcast");
+    assert_eq!(replies[kept + 1], "push 0 2 presence_state {}");
     assert_eq!(replies.last().unwrap(), "count 1 3");
+}
+
+#[test]
+fn watched_topics_without_presences_take_no_room() {
+    let keep = "keep 0 1 a\nkeep 0 2 b\nkeep 0 3 c\n";
+    let grace = "tick 3000\n".repeat(5);
+    let replies = play(&format!(
+        "limits 1 3 200 300 100\n{keep}track 1 1 d ann {{}}\n{grace}{keep}count"
+    ));
+    assert!(replies[..5].iter().all(String::is_empty), "{replies:?}");
+    for (at, topic) in [(10, 1), (11, 2), (12, 3)] {
+        assert_eq!(replies[at], format!("push 0 {topic} presence_state {{}}"));
+    }
+    assert_eq!(replies[13], "count 1 1");
+}
+
+#[test]
+fn a_topic_that_returns_after_a_restart_replaces_what_clients_show() {
+    let grace = "tick 3000\n".repeat(5);
+    let replies = play(&format!(
+        "watch 0 1 room
+         track 1 1 room eve {{}}
+         tick 100
+         restart
+         {grace}track 2 1 room ann {{}}
+         tick 100
+         keep 0 1 room"
+    ));
+    let mut client = Client::joined();
+    assert_eq!(follow(&mut client, &replies[..3]), shows(&[("eve", "{}")]));
+    // Ann came before the client's renewal could ask.
+    assert_eq!(follow(&mut client, &replies[3..]), shows(&[("ann", "{}")]));
+}
+
+#[test]
+fn clients_are_corrected_only_for_a_while_after_a_start() {
+    let ticks = "tick 3000\n".repeat(14);
+    let replies = play(&format!("{ticks}keep 0 1 room\ntick 3000\nkeep 0 1 room"));
+    assert_eq!(replies[14], "push 0 1 presence_state {}");
+    assert_eq!(replies[16], "");
 }
 
 #[test]
@@ -597,7 +638,6 @@ fn random_script(random: &mut Random, limits: &str) -> Vec<String> {
             15 | 16 => script.push(format!("watch\t{owner}\t{channel}\t{topic}")),
             17 if random.below(4) == 0 => {
                 script.push("restart".into());
-                script.extend(topics.map(|topic| format!("keep\t{topic}")));
                 let mut left: Vec<_> = tracked.iter().collect();
                 for tick in 1..=GRACE_TICKS {
                     while !left.is_empty() && (tick == GRACE_TICKS || random.below(5) > 0) {
@@ -607,6 +647,7 @@ fn random_script(random: &mut Random, limits: &str) -> Vec<String> {
                     }
                     script.push("tick\t3000".into());
                 }
+                script.extend(topics.map(|topic| format!("keep\t0\t0\t{topic}")));
             }
             17..=20 => script.push("tick\t0".into()),
             _ => script.push("tick\t3000".into()),
@@ -635,6 +676,14 @@ fn check(script: &[String], topic_bytes: usize) {
             let payload = fields.last().unwrap();
             assert!(payload.len() <= topic_bytes, "{}", context());
             match fields[0].as_str() {
+                // Every client of the topic asks and is told.
+                "push" if part[0] == "keep" => {
+                    for (topic, client) in &mut clients {
+                        if topic == part[3] {
+                            client.receive(&fields[3], payload);
+                        }
+                    }
+                }
                 "push" => {
                     // One client that joined now, and one that joined some
                     // broadcasts ago and has held them since.
@@ -674,6 +723,11 @@ fn check(script: &[String], topic_bytes: usize) {
                     entry.1 = now + 30000;
                 }
             }
+            // By now a client that joined before the restart has its state,
+            // because it repeats an unanswered `watch` within seconds.
+            "keep" => {
+                heard.remove(part[3]);
+            }
             "untrack" => {
                 present.remove(&(part[3].into(), number(1), number(2), part[4].into()));
             }
@@ -683,7 +737,8 @@ fn check(script: &[String], topic_bytes: usize) {
             "gone" => present.retain(|slot, _| slot.1 != number(1)),
             "restart" => {
                 present.clear();
-                settled = now + 15000;
+                // Corrected by the `keep` after the last tick of the start.
+                settled = now + 15001;
             }
             "tick" => {
                 now += number(1);
@@ -720,8 +775,9 @@ fn random_sequences_show_every_client_who_is_present() {
 #[test]
 fn random_sequences_stay_within_tight_limits() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
-    for _ in 0..60 {
-        let script = random_script(&mut random, "limits 2 6 320 500 1024");
+    for round in 0..120 {
+        let topics = 1 + round % 2;
+        let script = random_script(&mut random, &format!("limits {topics} 6 320 500 1024"));
         check(&script, 320);
     }
 }

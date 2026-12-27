@@ -162,7 +162,7 @@ pub enum Request:
     Watch(Address, i64, list[u8])
     # Repeated for each watched topic, so that a restarted service corrects
     # the clients of a topic on which nobody is left.
-    Keep(list[u8])
+    Keep(Address, i64, list[u8])
     # The channel has ended.
     Leave(Address, i64, list[u8])
     # The connection has ended.
@@ -313,7 +313,8 @@ pub class Presence:
     _clock: i64
     _lease: i64
     _scanned: i64
-    # Until the record has had time to be rebuilt after a restart.
+    # Until the record has had time to be rebuilt after a restart. Then every
+    # topic's state is sent, and `settling` covers the topics not in it.
     _starting: bool
     # Topics from here on are done. `next` goes down, so that a topic which
     # `resync` adds at the end waits for the next tick.
@@ -330,6 +331,13 @@ pub class Presence:
             unchecked:
                 count += self._topics[index].live
         count
+
+    # Whether clients may still show what an earlier record held. Until it
+    # ends, `tick` is needed even without topics.
+    pub def settling(self) -> bool:
+        # Room for three renewals after the start. The lease is at most a day.
+        unchecked:
+            self._clock < self._lease + self._lease // 2
 
     pub def receive(self: &mut Presence, request: Request) -> Result[Option[Output], AllocError]:
         match request:
@@ -348,9 +356,10 @@ pub class Presence:
                 else:
                     list(b"{}")?
                 return Ok(Some(Output.Push(owner, channel, state_event, payload)))
-            case Request.Keep(topic):
-                if self._starting:
-                    self.open(topic)?
+            case Request.Keep(owner, channel, topic):
+                # Not recorded: watched topics are not bounded by the limits.
+                if self.settling() and not self._starting and self.find(&topic) < 0:
+                    return Ok(Some(Output.Push(owner, channel, state_event, list(b"{}")?)))
             case Request.Leave(owner, channel, topic):
                 at = self.find(&topic)
                 if at >= 0:
@@ -385,7 +394,7 @@ pub class Presence:
                 self._at -= 1
             at = self._at
             found = self.changes(at)?
-            if self._topics[at].live == 0 and not self._starting:
+            if self._topics[at].live == 0:
                 # Everybody's leaving is in `found`.
                 unchecked:
                     self._topics.swap(at, len(self._topics) - 1)
@@ -416,7 +425,9 @@ pub class Presence:
             return Ok(at)
         if len(self._topics) >= self._limits.topics or len(name) > max_topic_bytes:
             return Ok(-1)
-        self._topics.append(Topic(name, []?, 0, 0, False, False))?
+        # Its clients may show presences that an earlier record held.
+        full = self.settling() and not self._starting
+        self._topics.append(Topic(name, []?, 0, 0, False, full))?
         unchecked:
             Ok(len(self._topics) - 1)
 

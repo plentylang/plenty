@@ -391,7 +391,7 @@ def main() -> i32:
 
 #[cfg(unix)]
 #[test]
-fn report_survives_a_closed_stderr() {
+fn report_survives_a_read_only_stderr() {
     let workspace = tempfile::tempdir().unwrap();
     let file = workspace.path().join("entry.plenty");
     std::fs::write(
@@ -401,7 +401,7 @@ fn report_survives_a_closed_stderr() {
     .unwrap();
     let output = Command::new("sh")
         .arg("-c")
-        .arg("exec \"$@\" 2>&-")
+        .arg("exec \"$@\" 2</dev/null")
         .arg("sh")
         .arg(env!("CARGO_BIN_EXE_plenty"))
         .arg(&file)

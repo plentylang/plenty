@@ -81,7 +81,7 @@ def main() -> Result[(), Fault]:
         elif name == "leave":
             show(presence.receive(Request.Leave(owners[i64.parse(part[1])?], i64.parse(part[2])?, list(part[3].as_bytes())?))?, &owners)?
         elif name == "keep":
-            show(presence.receive(Request.Keep(list(part[1].as_bytes())?))?, &owners)?
+            show(presence.receive(Request.Keep(owners[i64.parse(part[1])?], i64.parse(part[2])?, list(part[3].as_bytes())?))?, &owners)?
         elif name == "gone":
             show(presence.receive(Request.Gone(owners[i64.parse(part[1])?]))?, &owners)?
         elif name == "count":
