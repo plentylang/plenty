@@ -2466,8 +2466,8 @@ def skip_text(previous: &[u8], at: &mut i64) -> ():
         *at += size if size <= digest_size else digest_size
 
 # Changes that each fit must not build a tree that does not, because the whole
-# tree is what a new or reconnecting reader needs. A snapshot has no more bytes
-# than its tree, so this bounds both.
+# tree is what a new or reconnecting reader needs. The snapshot can be larger
+# than a small tree, so both are checked.
 def check_tree(walk: &Walk, bounds: &Limits) -> Result[(), TemplateError]:
     if std.math.max(walk.tree, walk.next.len()) > bounds.max_output.get():
         return Err(TemplateError.LimitExceeded)

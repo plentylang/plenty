@@ -19,8 +19,8 @@ pub enum Unwritten:
     Gone
 
 # Writes one line of at most 4096 bytes if standard error can take it now. A
-# pipe that can has room for such a write. Only another process that fills the
-# same pipe just after poll can make it wait.
+# pipe that can has room for such a write, unless another process fills it just
+# after poll. A terminal can have less room, and then the write waits.
 pub def write_line(line: Bytes, native: &NativeContext) -> Result[Bytes, Unwritten]:
     if const target.os == "linux":
         # struct pollfd { int fd = 2; short events = POLLOUT; short revents; }

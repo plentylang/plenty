@@ -130,7 +130,7 @@ it can hold `Bytes` and named functions, but not `str` or closures.
 | `heap_limit` | 16 MiB | Budget per service; accepted range 256 KiB–64 MiB |
 | `restarts` | 3 | Restarts allowed to one service within `window` |
 | `window` | 5 s | |
-| `timers` | 64 | Timers and pending requests that services and handlers together can have running, up to 1,000,000. The server reserves its own separately |
+| `timers` | 64 | Timers and pending requests that services and handlers together can have running, up to 1,000,000. The server adds what it needs itself, but all share one pool: services that use more than `timers` can make the server refuse connections |
 | `connection_mailbox` | 16 | Messages one connection can have waiting, up to 65,536 |
 
 A value outside its range returns `ServerError.InvalidConfig`.
@@ -164,7 +164,7 @@ pool thread until it ends. Connections are not told.
 A service that needs more than `restarts` restarts within `window` ends the
 **whole server**: open connections are dropped without a drain, and the entry
 point returns `ServerError.ServiceStopped`. The same happens when a service can
-never be built. Run the server under a process manager, or call the entry point
+never be built, or stops itself with `context.stop()`. Run the server under a process manager, or call the entry point
 again with a new listener.
 
 ## Shutdown

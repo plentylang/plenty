@@ -53,6 +53,8 @@ pub class App:
     pub def receive(self: &mut App, event: Event[i64], response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
         match event:
             case Event.Head(head, target):
+                # Too early: nothing is open, so this asks for nothing.
+                response.request_writable()
                 if target.path == "/ws":
                     self.websocket = True
                     drop(response.accept_websocket(&head, &std.http.websocket.session.config())?)

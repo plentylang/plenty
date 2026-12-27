@@ -276,6 +276,30 @@ fn a_report_that_cannot_allocate_uses_the_fixed_message() {
     );
 }
 
+/// What a program writes to a closed standard stream does not reach the files
+/// that it opens.
+#[cfg(unix)]
+#[test]
+fn a_file_never_takes_the_place_of_a_closed_standard_stream() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("data");
+    let source = format!(
+        "import std.io\n\ndef main() -> Result[(), std.io.StreamError | std.io.Partial]:\n    \
+         mut file = std.io.open_file({:?}, 'w')?\n    \
+         mut out = std.io.stdout()\n    mut err = std.io.stderr()\n    \
+         drop(out.write(b'out'))\n    drop(err.write(b'err'))\n    \
+         std.io.write_all(&mut file, b'kept')?\n    Ok(())\n",
+        path.to_str().unwrap()
+    );
+    for command in both(&source).1 {
+        for closed in ["2>&-", ">&-", ">&- 2>&-", "<&- >&- 2>&-"] {
+            let output = redirected(&command, closed);
+            assert_eq!(output.status.code(), Some(0), "{closed}: {output:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"kept", "{closed}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unwritable_stderr_still_runs_cleanup_and_exits_with_one() {

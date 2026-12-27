@@ -72,13 +72,20 @@ Put `notice` outside the live element, or updates may clear it.
 ## Updates
 
 - Focus, selection and scroll positions survive an update.
-- A control's value changes only when the server's value for it changes, and
-  never while it has the focus. A focused checkbox or radio button does follow
-  the server.
+- A control's value changes only when the server's value for it changes. The
+  new value waits while the control has the focus, or while an event from its
+  form is unanswered. A focused checkbox or radio button does not wait for the
+  focus. A focused control that the user has changed keeps its value for good
+  if no `data-live-change` reports it to the server.
 - Events are dropped while the page is disconnected.
 - A hidden page that loses its connection reconnects when it is shown again.
-- After a reconnect the server starts a new page. Text the user has typed is
-  kept, and edited `data-live-change` forms are sent again.
+- After a reconnect the server starts a new page. What the user has entered is
+  kept, and `data-live-change` forms with such input are sent again. That can
+  overwrite a newer value, so save shared data on `submit`, not on `change`.
+- If the connection ends before a form sent again is answered, the next try
+  waits 1 second, then 2, up to 30.
+- A second click on a submit button sends a second event, also before the first
+  is answered. Handlers must expect it.
 - An update that does not fit the page changes nothing; the client joins again
   for a complete page. It does the same if an event has no reply in 10 seconds.
 - Redirects are followed only to paths on the same origin.

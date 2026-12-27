@@ -96,6 +96,9 @@ settings that contradict each other.
 Cancelling `stop` closes sockets with 1001 and ends the server within twice
 `server.drain_timeout`. The server runs on Linux.
 
+For a site served over HTTPS, here or by a proxy, also refuse its `http` pages
+with [`SameHost.HttpsOnly`](actor-webapp-origin.md#the-requests-own-host).
+
 | `Application` method | Purpose |
 |---|---|
 | `answer(self: &mut, request: &Request) -> Result[Reply, PE]` | Every request but the socket's, as in [`Site`](actor-webapp-site.md) |
@@ -338,9 +341,10 @@ thread until somebody reads it. A file has no such problem.
 
 - Lines that wait at shutdown can be lost, and a failure of the service that
   writes them is not reported.
-- If the pipe is full, the server's own lines are dropped. Another
-  process that fills the same pipe at the wrong moment can block this service
-  and shutdown until someone reads it.
+- If the pipe is full, the server's own lines are dropped. Two things can block
+  this service and shutdown until someone reads: another process that fills the
+  same pipe at the wrong moment, and a terminal that nobody reads, such as that
+  of a lost `ssh` session.
 - The server also runs without a standard error; lines are then dropped.
 
 ## Differences from Phoenix

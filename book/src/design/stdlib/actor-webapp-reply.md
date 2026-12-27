@@ -24,12 +24,15 @@ out.add("Set-Cookie", &cookie)?
 | `is_local(url)` | Whether a redirect to `url` stays on this server |
 | `is_value(source: &[u8])` | Whether the bytes are allowed in a field value |
 
-Constructors and `add` fail with `ServerError`. The server sets
-`Content-Length`, `Connection` and `Transfer-Encoding` itself.
+Constructors and `add` fail with `ServerError`. `add` refuses these with
+`HttpError.InvalidHeader`:
 
-A line break or other control character in a field name or value fails with
-`HttpError.InvalidHeader`, so text from a visitor cannot add a field. The
-encoded head must fit in the server's `pending_output`.
+- a line break or other control character in the name or value, so text from a
+  visitor cannot add a field
+- `Content-Length`, `Connection` and `Transfer-Encoding`, which the server sets
+- a second `Content-Type`; give the type to the constructor
+
+The encoded head must fit in the server's `pending_output`.
 
 ## Disconnecting an identity
 

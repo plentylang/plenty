@@ -419,6 +419,133 @@ describe("live page client", {skip: skipReason()}, () => {
     assert.ok((await page.run("states")).includes("live-loading"))
   })
 
+  // A select, a checkbox and a text field, drawn from the server's state.
+  const settings = (choice, on, text, seen = "0") => node(["<form data-live-change=c><select name=s>" +
+    ["a", "b", "c"].map(o => `<option ${o === choice ? "selected" : ""}>${o}</option>`).join("") +
+    `</select><input type=checkbox name=k ${on ? "checked" : ""}>` +
+    "<input name=x data-live-debounce=0 value=\"", "\"></form><p>", "</p>"], text, seen)
+  const shown = `[${$("select")}.value, ${$("[name=k]")}.checked, ${$("[name=x]")}.value]`
+  // As the browser does when the user picks an option.
+  const pick = value => page.run(`${$("select")}.focus(); ${$("select")}.value = '${value}';
+    ${$("select")}.dispatchEvent(new Event("input", {bubbles: true}))`)
+  const rejoin = async tree => {
+    const joins = server.joins.length
+    server.onJoin = () => ["ok", {rendered: tree}]
+    server.drop()
+    await until("another join", () => server.joins.length > joins)
+  }
+
+  test("a reconnect shows the server's values where the user entered nothing", async () => {
+    expected = ["WebSocket"]
+    await open(settings("a", false, "one"))
+    await rejoin(settings("b", true, "two", "1"))
+    await page.until(`${$("p")}.textContent === '1'`)
+    assert.deepEqual(await page.run(shown), ["b", true, "two"])
+    // Also where an update has assigned the values before.
+    await diff(settings("c", false, "three", "2"), `${$("p")}.textContent === '2'`)
+    await rejoin(settings("a", true, "four", "3"))
+    await page.until(`${$("p")}.textContent === '3'`)
+    assert.deepEqual(await page.run(shown), ["a", true, "four"])
+    await sleep(200)
+    assert.deepEqual(server.events, [])
+  })
+
+  test("a reconnect keeps only what the user entered", async () => {
+    expected = ["WebSocket"]
+    await open(settings("a", false, "one"))
+    await pick("c")
+    await event(0)
+    await rejoin(settings("b", true, "two", "1"))
+    assert.deepEqual((await event(1)).value, {s: "c", k: "on", x: "two"})
+    // A value the server assigns since is no longer the user's.
+    await page.run(`${$("select")}.blur()`)
+    await diff(settings("a", true, "two", "2"), `${$("p")}.textContent === '2' && ${$("select")}.value === 'a'`)
+    await rejoin(settings("b", true, "two", "3"))
+    await page.until(`${$("p")}.textContent === '3'`)
+    assert.deepEqual(await page.run(shown), ["b", true, "two"])
+    await sleep(200)
+    assert.equal(server.events.length, 2)
+  })
+
+  test("a reconnect keeps the chosen radio button", async () => {
+    expected = ["WebSocket"]
+    const radios = on => html("<form data-live-change=c>" + ["a", "b", "c"].map(v =>
+      `<input type=radio name=r value=${v} ${v === on ? "checked" : ""}>`).join("") + "</form>")
+    await open(radios("a"))
+    await page.click("[value=b]")
+    await event(0)
+    await rejoin(radios("c"))
+    assert.deepEqual((await event(1)).value, {r: "b"})
+    assert.equal(await page.run(`${$(":checked")}.value`), "b")
+    // Until the server chooses another; then the whole group is its own.
+    await diff(radios("a"), `${$(":checked")}?.value === 'a'`)
+    for(const value of ["b", "c", "a"]){
+      await rejoin(radios(value))
+      await page.until(`${$(":checked")}?.value === '${value}'`)
+    }
+    assert.equal(server.events.length, 2)
+  })
+
+  for(const [name, reply] of [["no difference", ["ok", {}]], ["a refusal", ["error", {reason: "rate"}]]]){
+    test(`a value held back during an event is shown after ${name}`, async () => {
+      expected = ["live event c failed"]
+      await open(settings("a", false, "one"))
+      await page.run(`${$("[name=x]")}.focus()`)
+      server.onEvent = () => {
+        server.push("diff", {diff: settings("b", true, "one", "1")})
+        return reply
+      }
+      await page.type("!")
+      await event(0)
+      await page.until(`${$("p")}.textContent === '1' && ${ROOT}.className === 'live-connected'`)
+      assert.deepEqual(await page.run(shown), ["b", true, "!one"])
+      assert.equal(server.joins.length, 1)
+    })
+  }
+
+  test("a focused field takes the server's value when it loses the focus", async () => {
+    await open(node(["<form data-live-change=c><input name=x data-live-debounce=0 value=\"", "\"></form>" +
+      "<input id=free value=\"", "\"><p>", "</p>"], "", "", "0"))
+    const [bound, free] = [$("[name=x]"), $("#free")]
+    // Assigned by a script, not typed in.
+    await page.run(`${free}.value = ""; ${free}.focus()`)
+    await diff({p: {1: "s", 2: "1"}}, `${$("p")}.textContent === '1'`)
+    assert.equal(await page.run(`${free}.value`), "")
+    await page.run(`${free}.blur()`)
+    await page.until(`${free}.value === 's'`)
+    // Typed in, and the server has answered it.
+    server.onEvent = ({value}) => ["ok", {diff: {p: {0: value.x.toUpperCase()}}}]
+    await page.run(`${bound}.focus()`)
+    await page.type("q")
+    await page.until(`${bound}.defaultValue === 'Q'`)
+    assert.equal(await page.run(`${bound}.value`), "q")
+    await page.run(`${bound}.blur()`)
+    await page.until(`${bound}.value === 'Q'`)
+    // Typed in, and the server does not know of it.
+    await page.run(`${free}.focus()`)
+    await page.type("mine")
+    await diff({p: {1: "t", 2: "2"}}, `${$("p")}.textContent === '2'`)
+    await page.run(`${free}.blur()`)
+    await sleep(50)
+    assert.match(await page.run(`${free}.value`), /mine/)
+  })
+
+  test("a form that ends every connection is sent again more and more slowly", async () => {
+    expected = ["WebSocket"]
+    server.onEvent = () => { server.drop(); return null }
+    await open(html("<form data-live-change=c><input name=x data-live-debounce=0></form>"))
+    await page.run(`${$("input")}.focus()`)
+    await page.type("v")
+    await event(1)
+    await sleep(2500)
+    // The first, its repeat, and one more after a second.
+    assert.equal(server.events.length, 3)
+    server.onEvent = () => ["ok", {}]
+    await event(3)
+    await page.until(`${ROOT}.className === 'live-connected'`)
+    assert.equal(await page.run(`${$("input")}.value`), "v")
+  })
+
   test("events are dropped while there is no connection", async () => {
     expected = ["WebSocket"]
     await open(html("<button data-live-click=k>x</button>"))

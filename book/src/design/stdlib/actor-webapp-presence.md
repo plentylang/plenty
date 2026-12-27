@@ -105,8 +105,14 @@ A new record assumes for half a lease that it replaces one that failed. During
 that time a renewal is recorded without a message, since clients already know the
 presence. Then every topic's whole state is sent. Presences that were renewed
 keep their `phx_ref`, so clients see no change; those that ended with the old
-record disappear. A client that sends `Watch` in this period can receive a state
-that is still incomplete.
+record disappear.
+
+A state sent earlier in this period can lack presences that are not yet
+renewed. Clients then miss them until the period ends. It is sent:
+
+- in answer to `Watch`
+- after `resync`, when a broadcast could not be queued
+- in place of a diff over `topic_bytes`
 
 `Keep` matters for a topic whose presences all ended with the old record: without
 it nothing would tell that topic's clients.

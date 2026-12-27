@@ -9,7 +9,7 @@ import std.http
 import std.http.server
 from std.actor.http.server import Event, Response, ServerError
 from std.bytes import Bytes
-from std.http import Framing, HttpError, RequestHead
+from std.http import Framing, HttpError, RequestHead, same_name
 
 # Identities that one reply can disconnect.
 pub const max_disconnects: i64 = 16
@@ -56,14 +56,26 @@ pub class Reply:
     # Nothing until `disconnect` is called.
     _leaving: Option[list[Bytes]]
 
-    # Adds a response field. The server sets Content-Length, Connection and
-    # Transfer-Encoding. A character that could end the field, such as a line
-    # break, fails with HttpError.InvalidHeader and adds nothing.
+    # Adds a response field. Fails with HttpError.InvalidHeader and adds
+    # nothing for a character that could end the field, such as a line break,
+    # for Content-Length, Connection and Transfer-Encoding, which the server
+    # sets, and for a second Content-Type.
     pub def add(self: &mut Reply, name: &strview, value: &strview) -> Result[(), ServerError]:
         if not is_name(name.as_bytes()) or not is_value(value.as_bytes()):
             return Err(ServerError.Http(HttpError.InvalidHeader))
+        if not self._accepts(name)?:
+            return Err(ServerError.Http(HttpError.InvalidHeader))
         field = Field(allocated(std.bytes.from_bytes(name.as_bytes()))?, allocated(std.bytes.from_bytes(value.as_bytes()))?)
         allocated(self._fields.append(field))
+
+    def _accepts(self, name: &strview) -> Result[bool, ServerError]:
+        if same_name(name, "Content-Length") or same_name(name, "Connection") or same_name(name, "Transfer-Encoding"):
+            return Ok(False)
+        if same_name(name, "Content-Type"):
+            for index in range(len(self._fields)):
+                if same_name(text_of(&self._fields[index].name)?, name):
+                    return Ok(False)
+        Ok(True)
 
     # Closes every channel socket of `identity`, as Socket.identity gives it,
     # on all workers: for a logout, or a user who is blocked. It revokes

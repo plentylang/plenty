@@ -337,6 +337,10 @@ def main() -> Result[(), Fault]:
         print(shell.set_policy(&bad).is_err())?
     mut reply = std.actor.webapp.reply.empty(200)?
     print(refused(reply.add("", "x")), refused(reply.add("a b", "x")), refused(reply.add("a:", "x")), refused(reply.add("X-Test", "")), refused(reply.add("x_1", "caf\u{e9}\t1")))?
+    for name in ["Content-Length", "content-length", "CONNECTION", "Transfer-Encoding", "content-type"]?:
+        print(refused(std.actor.webapp.reply.text(200, "x")?.add(&name, "1")))?
+    mut typed = std.actor.webapp.reply.empty(200)?
+    print(refused(typed.add("content-type", "a/b")), refused(typed.add("Content-Type", "a/b")), refused(typed.add("Content-Types", "a/b")))?
     for url in ["/", "/a?next=//b", "//b", "/\\b", "/\t/b", "https://b", "", "b"]?:
         print(std.actor.webapp.reply.is_local(&url))?
     Ok(())
@@ -344,6 +348,7 @@ def main() -> Result[(), Fault]:
     );
     let expected = "True True True True\nTrue True\nTrue\n".repeat(5)
         + "True True True False False\n"
+        + "True\nTrue\nTrue\nTrue\nTrue\nFalse True False\n"
         + "True\nTrue\nFalse\nFalse\nFalse\nFalse\nFalse\nFalse";
     assert_eq!(output.trim_end(), expected);
 }

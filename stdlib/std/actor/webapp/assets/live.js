@@ -121,8 +121,10 @@
   const policy = globalThis.trustedTypes?.createPolicy("plenty-live", {createHTML: html => html})
   // `open` as the server last rendered it; the user may have toggled it since.
   const serverOpen = new WeakMap()
-  // Controls whose new value was held back while an event was on its way.
+  // Controls that do not show the server's newest value yet.
   const stale = new WeakSet()
+  // Controls that show what the user entered, not what the server assigned.
+  const touched = new WeakSet()
 
   const CONTROLS = "input, textarea, select"
   const isElement = node => get(node, "nodeType") === Node.ELEMENT_NODE
@@ -156,7 +158,7 @@
 
   // Makes the children of `root` match `html`, reusing the nodes that match.
   // `held(control)` is "keep" for a control whose input must stay as it is,
-  // and "later" if the server's value may replace it in a later patch.
+  // and "later" if the server's value may replace it afterwards.
   function patch(root, html, {held = () => null, updated = () => {}} = {}){
     const template = call(document, "createElement", "template")
     template.innerHTML = policy ? policy.createHTML(html) : html
@@ -164,7 +166,13 @@
     const focused = get(document, "activeElement")
     const selection = root.contains(focused) && typeof focused.selectionStart === "number" &&
       [focused.selectionStart, focused.selectionEnd, focused.selectionDirection]
+    const radios = [] // checked before, and not given up to the server
+    const assigned = [] // checked by the server
     patchChildren(root, template.content)
+    // Markup that checks another button of the group has unchecked these.
+    for(const radio of radios){
+      if(!assigned.some(other => sameGroup(radio, other))){ radio.checked = true }
+    }
     if(root.contains(focused) && focused !== get(document, "activeElement")){
       call(focused, "focus", {preventScroll: true})
       if(selection){ focused.setSelectionRange(...selection) }
@@ -300,7 +308,7 @@
     // Attributes only set a control's default once the user has touched it,
     // so a value the server changed must also be assigned.
     function controlBefore(element){
-      return {rendered: renderedValue(element), chosen: element.localName === "select" && selected(element)}
+      return {rendered: renderedValue(element), shown: shownValue(element)}
     }
 
     function patchControl(element, wanted, before){
@@ -311,20 +319,57 @@
         if(hold){ assign = false }
         if(hold === "later"){ stale.add(element) }
       }
-      if(before.chosen){
-        const chosen = assign ? selected(wanted) : before.chosen
-        for(const option of element.options){
-          if(option.selected !== chosen.includes(option.value)){ option.selected = !option.selected }
-        }
-      } else if(assign && checks(element)){
-        element.checked = wanted.checked
-      } else if(assign && element.type !== "file" && element.value !== wanted.value){
-        element.value = wanted.value
+      const radio = element.type === "radio"
+      if(assign){
+        showRendered(element, before.shown)
+        if(radio && element.checked){ assigned.push(element) }
+      } else if(element.localName === "select"){
+        const chosen = JSON.parse(before.shown)
+        choose(element, option => chosen.includes(option.value))
+      } else if(radio && before.shown){
+        radios.push(element)
       }
     }
   }
 
-  const selected = select => [...select.options].filter(o => o.selected).map(o => o.value)
+  // What the user sees in a control now.
+  function shownValue(control){
+    if(control.localName === "select"){
+      return JSON.stringify([...control.options].filter(o => o.selected).map(o => o.value))
+    }
+    return checks(control) ? control.checked : control.value
+  }
+
+  function choose(select, wanted){
+    for(const option of select.options){
+      if(option.selected !== wanted(option)){ option.selected = !option.selected }
+    }
+  }
+
+  const sameGroup = (radio, other) => radio === other ||
+    radio.name !== "" && other.type === "radio" && other.name === radio.name && other.form === radio.form
+  // A choice among radio buttons is made for the whole group.
+  const together = control => control.type !== "radio" ? [control] :
+    [...call(document, "querySelectorAll", "input[type=radio]")].filter(other => sameGroup(control, other))
+
+  // Gives a control the value in its markup, as a new page would. If that
+  // replaces what it showed `before`, it no longer has the user's input.
+  function showRendered(control, before = shownValue(control)){
+    if(control.localName === "select"){
+      const options = [...control.options]
+      let marked = options.filter(o => o.defaultSelected)
+      if(!control.multiple){
+        marked = marked.slice(-1)
+        if(!marked.length && control.size <= 1){ marked = options.filter(o => !o.matches(":disabled")).slice(0, 1) }
+      }
+      choose(control, option => marked.includes(option))
+    } else if(checks(control)){
+      control.checked = control.defaultChecked
+    } else if(control.type !== "file" && control.value !== control.defaultValue){
+      control.value = control.defaultValue
+    }
+    if(shownValue(control) !== before){ together(control).forEach(one => touched.delete(one)) }
+  }
 
   // What the server's markup says about a control, whatever the user did.
   function renderedValue(control){
@@ -335,6 +380,7 @@
   }
 
   function edited(control){
+    if(!touched.has(control)){ return false }
     if(control.localName === "select"){
       const untouched = !control.multiple && control.selectedIndex <= 0 &&
         ![...control.options].some(o => o.defaultSelected)
@@ -357,6 +403,8 @@
       this.pending = new Map() // push -> the element that caused it
       this.hooked = new Map() // element -> its hook
       this.failures = 0
+      this.resent = new Set() // unanswered events that repeat a form
+      this.lost = 0 // connections that ended before such an answer
       this.stopped = false // the server's page is too large to send
       noteOpen(root)
       this.callHooks(new Set())
@@ -389,15 +437,19 @@
 
     setStatus(status){
       this.status = status
-      if(status !== "connected"){ this.pending.clear() }
+      if(status !== "connected"){
+        this.pending.clear()
+        if(this.resent.size){ this.lost++ }
+        this.resent.clear()
+      }
       const classes = this.root.classList
       classes.toggle("live-connected", status === "connected")
       classes.toggle("live-loading", status === "loading" || this.pending.size > 0)
       classes.toggle("live-error", status === "error" || this.stopped)
     }
 
-    // Every join starts a new page on the server. What the user has typed
-    // since the last one is kept and sent again.
+    // Every join starts a new page on the server. What the user has entered
+    // is kept and sent again.
     joined(reply){
       const again = this.tree !== null
       this.stopped = false
@@ -408,9 +460,17 @@
         return tree
       }, again)){ return }
       if(!again){ return }
+      // A form that makes its handler trap would end every new connection.
+      if(!this.lost){ return this.resend() }
+      const channel = this.channel
+      setTimeout(() => { if(channel === this.channel){ this.resend() } }, retryDelay(this.lost - 1))
+    }
+
+    resend(){
+      if(this.status !== "connected"){ return }
       for(const target of this.root.querySelectorAll("[data-live-change]")){
         const controls = [...(get(target, "elements") ?? [target])]
-        if(controls.some(edited)){ this.push("change", target, changeValue(target, target)) }
+        if(controls.some(edited)){ this.resent.add(this.push("change", target, changeValue(target, target))) }
       }
     }
 
@@ -455,6 +515,7 @@
     }
 
     // Shows the tree `next` returns. If it throws, the page stays as it is.
+    // `keepInput` keeps what the user has entered.
     attempt(next, keepInput){
       try {
         const tree = next()
@@ -474,10 +535,26 @@
     }
 
     held(control, keepInput){
-      if(keepInput || (control === get(document, "activeElement") && !checks(control))){ return "keep" }
+      const mine = touched.has(control)
+      if(keepInput && mine){ return "keep" }
+      if(control === get(document, "activeElement") && !checks(control)){
+        // The server cannot answer input that it is never told of.
+        return mine && !reported(control) ? "keep" : "later"
+      }
       const sources = [...this.pending.values()]
       if(waiting){ sources.push(waiting.target) }
       return sources.some(source => call(source, "contains", control)) ? "later" : null
+    }
+
+    // Shows the values that were held back and need not be any more.
+    catchUp(){
+      if(this.status !== "connected"){ return }
+      for(const control of this.root.querySelectorAll(CONTROLS)){
+        if(stale.has(control) && !this.held(control, false)){
+          stale.delete(control)
+          showRendered(control)
+        }
+      }
     }
 
     // The page and the server disagree: join again for a complete page.
@@ -485,7 +562,7 @@
       console.error("live page out of step; joining again", error)
       this.leave()
       this.setStatus("error")
-      setTimeout(() => this.join(), Math.min(1000 * 2 ** this.failures++, MAX_RETRY_MS))
+      setTimeout(() => this.join(), retryDelay(this.failures++))
     }
 
     // Sends an event, or drops it if the page is not connected.
@@ -497,8 +574,10 @@
       this.setStatus("connected")
       const settle = callback => reply => {
         if(!this.pending.delete(push)){ return }
+        if(this.resent.delete(push)){ this.lost = 0 }
         this.setStatus("connected")
         callback(reply)
+        this.catchUp()
       }
       push.receive("ok", settle(reply => {
         if(isObject(reply) && has(reply, "diff")){ this.change(reply) }
@@ -513,6 +592,7 @@
       }))
       // The reply may have carried a difference that is now lost.
       push.receive("timeout", settle(() => this.fail(new Error(`no reply to ${event}`))))
+      return push
     }
 
     callHooks(updated){
@@ -571,6 +651,7 @@
 
   // --- Events ----------------------------------------------------------------
 
+  const retryDelay = failures => Math.min(1000 * 2 ** failures, MAX_RETRY_MS)
   const views = new Map()
   let waiting = null // the change event being debounced
 
@@ -623,6 +704,22 @@
     view.push("click", target, dataValues(target))
   }
 
+  const reported = control => call(control, "closest", "[data-live-change]") !== null
+
+  function onTouch({target}){
+    if(!(target instanceof Element) || !call(target, "matches", CONTROLS)){ return }
+    together(target).forEach(one => touched.add(one))
+    if(!reported(target)){ stale.delete(target) }
+  }
+
+  function onReset(event){
+    if(event.defaultPrevented){ return }
+    for(const control of get(event.target, "elements") ?? []){ touched.delete(control) }
+  }
+
+  // Once the focus has moved, or has come back within the same task.
+  const onLeave = () => queueMicrotask(() => views.forEach(view => view.catchUp()))
+
   function onInput(event){
     const bound = binding(event, "change")
     if(!bound){ return }
@@ -668,7 +765,10 @@
     if(views.size || !roots.length){ return }
     takeReloaded()
     call(document, "addEventListener", "click", onClick)
+    call(document, "addEventListener", "input", onTouch, true)
     call(document, "addEventListener", "input", onInput)
+    call(document, "addEventListener", "reset", onReset)
+    call(document, "addEventListener", "focusout", onLeave)
     call(document, "addEventListener", "submit", onSubmit)
     call(document, "addEventListener", "keydown", onKey)
     const socket = new globalThis.Phoenix.Socket(endpoint)

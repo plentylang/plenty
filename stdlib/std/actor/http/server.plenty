@@ -212,9 +212,9 @@ pub class Response:
     # work that waits for something other than this connection's queue. It
     # arrives in a later turn, once at most half the queue is unsent. Asking
     # again from Writable runs the handler again at once: wait on a timer to
-    # retry something that needs time.
+    # retry something that needs time. Does nothing on any other connection.
     pub def request_writable(self: &mut Response) -> ():
-        if self._requested == 0:
+        if self._requested == 0 and self.is_open():
             self._requested = 1
 
     # Request server shutdown after this response, without a shared token in
