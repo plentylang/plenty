@@ -2,14 +2,18 @@
 
 Plenty and [Blood](https://blood-lang.org/) both compile to native code, check
 borrows without lifetime parameters and let a caller propagate typed errors
-with `?`. The differences become clearer when something goes wrong. If a
-list cannot grow, Plenty lets the caller handle the allocation error. If a
-randomized test fails once in a thousand runs, both languages can help
-find a smaller failing input and play it back.
+with `?`. Both can parse fields without copying their text, shrink a failing
+randomized test and show where a program allocates.
+
+The differences become clearer when something goes wrong. If a list cannot
+grow, Plenty lets the caller handle the allocation error. When several
+replicas race to answer a request, Blood can wait for the first success
+even after an early error, then cancel and join the remaining tasks.
 
 This comparison describes Plenty as documented in this book. The Blood
-side uses Anomaly's `dev` guides and selected sources reviewed on 28 December 2026. The Plenty examples run
-with the book tests. The Blood examples illustrate its documented behavior.
+side uses Anomaly's `dev` guides and selected sources reviewed on
+28 December 2026. The Plenty examples run with the book tests. The Blood
+examples illustrate its documented behavior.
 Blood describes itself as early pre-alpha. Its safety statement records
 known gaps in the ownership checker and warns against production use of its
 unaudited cryptography and TLS. Neither language's design alone establishes
@@ -17,20 +21,39 @@ the safety of a particular compiler build.
 
 ## Which would you choose?
 
-| If the job is to… | Advantage | Deciding factor |
+### Working with data and resources
+
+| If the job is to… | Good fit | Deciding factor |
 |---|---|---|
-| Turn a short script into a native program | Plenty | Run one file directly, with familiar imports, comprehensions and named arguments |
-| Keep fields from one source without copying their text | Both | Plenty indexes one source. Blood can also store views with different origins |
+| [Borrow a result from either input](#borrowing-a-result-from-either-input) | Both | Plenty checks two shared views at direct calls. Blood can describe a larger set of possible sources |
+| Keep fields from one buffer without copying their text | Both | Plenty indexes field boundaries. Blood stores views and can also mix sources in one collection |
+| [Store many labels](#the-cost-of-text) | Depends | Blood fits 23 bytes inline on 64-bit targets. Plenty fits seven and shares long text when copied |
 | Keep serving requests after an allocation fails | Plenty | Recoverable growth errors, allocator selection and bounded storage |
 | Require a resource to be explicitly consumed | Blood | Linear types and checked obligations on exit |
 | Make overflow recoverable or rule it out by construction | Plenty | Typed arithmetic errors and compiler-proved integer intervals |
 | Express a predicate beyond an integer range | Blood | Refinements and function contracts |
 | Store different implementations behind one interface | Plenty | Structural protocols and explicit boxed dispatch |
+
+### Testing and running services
+
+| If the job is to… | Good fit | Deciding factor |
+|---|---|---|
+| [Shrink and replay a failing input](#reproducing-a-failure) | Both | Plenty replays bounded integer draws in native tests. Blood can replay recorded choices in its VM |
 | Run a request against a simulated host | Blood | Statically selected services, failure simulation and deterministic task tests |
-| Race two replicas and join the loser | Blood | Structured tasks with cancellation and timeout operations |
+| [React to the first completion](#concurrency-and-failure-isolation) | Both | Any finished job can wake Plenty's collector. Blood's `race` also cancels and joins the rest |
+| Wait for the first successful replica and join the loser | Blood | `race_ok` handles an early error and manages cancellation and cleanup |
 | Restart one failed component of a Linux service | Plenty | Supervised actors with separate heaps and bounded mailboxes |
+
+### Building and measuring applications
+
+| If the job is to… | Good fit | Deciding factor |
+|---|---|---|
+| Turn a short script into a native program | Plenty | Run one file directly, with familiar imports, comprehensions and named arguments |
+| [Look up a standard library signature offline](#from-an-edit-to-a-measurement) | Both | `plenty help std.text.join` shows one declaration. `blood guide std` lists common signatures |
+| Compare allocation and copy counts across runs | Both | Plenty tracks allocation requests and text copies on Linux. Blood also compares instruction counts |
+| Inspect the live heap | Blood | Its profiler can show which allocations remain live at exit |
+| Find tests that reach a changed function | Blood | The compiler tracks dependencies between definitions |
 | Check physical units in calculations and plot a report | Plenty | Quantities in typed code, dataframes for queries and a plotting library |
-| Measure live heap or rerun affected tests | Blood | Live heap profiling and compiler dependency information |
 | Distribute to browsers and mobile hosts | Blood | WebAssembly and more cross-compilation targets |
 
 These judgments concern the work a programmer has to do. Runtime speed,
@@ -168,10 +191,14 @@ True
 The first call can report refusal to its caller. Leaving the block restores
 the previous allocator. [`std.alloc`](../stdlib/alloc.md) also offers pools,
 custom providers, fixed-capacity collections and isolated scratch storage.
-A budget counts live bytes granted through that provider. Other allocations
-can occur, including in native libraries. Allocator selection has incomplete
-coverage, and retained allocators and actor execution cannot currently
-coexist in the same lowered program.
+A budget counts live bytes granted through that provider. For example,
+[`std.text.join`](../stdlib/text.md#builder-storage) uses the selected
+allocator for both its temporary buffer and its result. Even a result
+that fits inline can need temporary storage.
+
+Some allocations, including those in native libraries, can fall outside
+the budget. Plenty also prevents a program from combining retained
+allocators with actor execution.
 
 Blood's `@budget` answers a different question. A test can set a maximum
 number of allocations, buffer copies or steps. Exceeding a runtime budget
@@ -424,9 +451,10 @@ and Blood's `docs/targets.md`.
 
 ## From an edit to a measurement
 
-Blood ships short guides with its compiler. They work offline, even outside
-a project. Inside a project the same command-line tool can trace a call,
-find tests and profile the result.
+Both compilers ship offline help that works outside a project. Plenty draws
+its short guides from the book and tests the word counter in its README.
+Inside a project, Blood can also trace callers and find the tests that
+reach a definition.
 
 | Question | Blood | Plenty |
 |---|---|---|
@@ -451,7 +479,10 @@ from measuring the application it produced. Blood's `--self-profile`
 measures the tool itself. `blood profile ENTRY --alloc` measures the program.
 On Linux, `plenty profile parser.plenty -o run.json` attributes allocation
 requests and copied text bytes to source positions. Compare totals with
-`--baseline` and time the ordinary executable separately.
+`--baseline` and time the ordinary executable separately. A parser that
+frees each buffer before requesting the next can have a high allocation
+count and a small live heap. Blood's `--heap-live` shows what remains
+allocated at exit.
 
 ## Measuring performance
 
@@ -480,24 +511,32 @@ gives an example of checking output equivalence across edits.
 
 ## What Plenty can learn
 
-Three lessons apply across these workloads.
+A parser can index two records with `std.text.fields` and pass
+`defaults.get(i)` and `overrides.get(i)` directly to a function that
+[chooses a label](#borrowing-a-result-from-either-input). The indexes
+take space, but neither lookup copies the field text. Both records and
+their indexes must stay alive through the last use of the chosen label.
 
-1. **Keep the right owners borrowed.** A parser can return a shared view
-   from either of two buffers and release an unrelated key after the call.
-   Preserve that distinction when extending borrowing to other results.
-2. **Make allocation costs observable.** Use application profiles to locate
-   unexpected allocation or copying. Measure a representative workload
-   before changing record or string layout.
-3. **Make failures reproducible.** Native tests can shrink bounded integer
-   draws and replay the failing case. Replaceable clocks and explicit
-   inputs help isolate other sources of variation.
+On Linux, an [application profile](../toolchain/01-building/commands.md#application-profiles)
+can show where the parser allocates and how many text bytes it copies.
+If a [randomized test](#reproducing-a-failure) finds a bad field selection,
+Plenty can shrink the integer draws and replay the failing case.
 
-The same principle applies to discovery. Plenty tests its README example
-and ships short guides drawn from the book. A diagnostic could point
-directly to the relevant guide. The [follow-up work](../../backlog.md#lessons-from-the-blood-comparison)
-includes service substitution and task composition. Both can start with
-small library experiments that preserve native execution and visible
-dependencies.
+Three questions remain for the [follow-up experiments](../../backlog.md#lessons-from-the-blood-comparison).
+
+1. **[How should a test substitute services?](#substituting-services-in-tests)**
+   Give a cache a fake clock and an in-memory filesystem. Compare passing
+   both explicitly with selecting them at compile time. Can readers tell
+   which helpers use each service? Measure build time and allocations.
+2. **[What should a replica race guarantee?](#concurrency-and-failure-isolation)**
+   Try a scoped operation that waits for the first success even if the
+   first reply is an error. Can the scope cancel the other read during
+   I/O and join the losing task before returning?
+3. **[Which tests can safely be skipped?](#from-an-edit-to-a-measurement)**
+   Use dependencies to predict which tests a change to a body, signature,
+   generic definition or worker effect could break. Compare each selection
+   with a full run. Include tests that read files outside the compiler's
+   dependency graph.
 
 ## Reading the Blood sources
 
