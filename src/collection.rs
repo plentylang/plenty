@@ -717,31 +717,25 @@ impl Ty {
             && !matches!(self, Self::Class(t) if t.name.as_ref() == crate::record::DURATION_CLASS)
     }
 
+    /// Whether a value can be a dict key or a set member. A recursive or
+    /// unfinished declaration cannot establish a finite key.
     pub fn hashable(&self) -> bool {
-        if let Self::Enum(t) = self {
-            // A recursive or unfinished declaration cannot establish a finite key.
-            let facts = self.facts();
-            return facts.complete
-                && !facts.recursive
-                && !self.replaces_equality()
-                && t.get()
-                    .variants
-                    .iter()
-                    .all(|variant| variant.fields.iter().all(Self::hashable));
-        }
-        if let Self::Class(t) = self {
-            let facts = self.facts();
-            if !facts.complete || facts.recursive {
-                return false;
+        self.facts().hashable
+    }
+
+    /// Whether this type, taken without its fields, allows hashing. A type is
+    /// hashable when every type it stores allows it.
+    pub(crate) fn hashes_itself(&self) -> bool {
+        match self {
+            Self::Class(t) => {
+                !self.replaces_equality()
+                    // A `Decimal` key hashes its numeric value.
+                    && (t.name.as_ref() == crate::record::DECIMAL_CLASS
+                        || t.try_get().is_none_or(|class| !class.no_equality))
             }
-            let class = t.get();
-            return !self.replaces_equality()
-                && (t.name.as_ref() == crate::record::DECIMAL_CLASS
-                    || (!class.no_equality && class.fields.iter().all(|(_, ty)| ty.hashable())));
+            Self::Enum(_) => !self.replaces_equality(),
+            _ => self.is_int() || matches!(self, Self::Bool | Self::Str | Self::ByteStr),
         }
-        self.is_int()
-            || matches!(self, Self::Bool | Self::Str | Self::ByteStr)
-            || self.domain_element().is_some()
     }
 }
 
