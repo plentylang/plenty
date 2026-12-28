@@ -10,8 +10,10 @@ server, or external shared library. Import it with `import std.plot as gg` or
 `from std.plot import ...`.
 
 See the [plotting tutorial](../../tutorial/07-modules/26-plotting.md) for
-walkthroughs, [scales and guides](plot-scales.md) for axes, palettes, and
-guides, [facets](plot-facets.md) for multi-panel layouts, and
+walkthroughs, [`std.plot.dataframe`](plot-dataframe.md) for plotting
+[`std.dataframe`](dataframe.md) frames and `Expr` aesthetics without coupling
+`std.plot` to Polars, [scales and guides](plot-scales.md) for axes, palettes,
+and guides, [facets](plot-facets.md) for multi-panel layouts, and
 [uncertainty and intervals](plot-intervals.md) for bounds, distributions, and
 summaries.
 
@@ -124,6 +126,21 @@ and builds a `Table`; use it for derived values, non-`@serial` types, or
 such as `def(r: &Row) -> f64: r.x`, allocates a boxed callback, and returns
 `Result[Field[T], PlotError]`. `rows` consumes the field list and retains
 neither callbacks nor borrowed records.
+
+`required_columns(mapping: &Mapping, components: &[Component]) -> Result[list[str], PlotError]`
+validates the mapping and active facet structure (reporting `Conflict` or
+`InvalidSetting` on invalid mappings or facets) and returns the deduplicated
+list of column names strictly required from the root plot table (covering root
+mappings, layers without their own `data=`, and the active facet when no layer
+with its own `data=` already supplies all facet columns; `after_stat(...)`
+entries are excluded).
+`optional_columns(mapping: &Mapping, components: &[Component]) -> Result[list[str], PlotError]`
+returns facet columns that a root-data layer uses when present in the root
+table, but that are not mandatory because another layer with its own `data=`
+already supplies all facet columns (returning `[]` otherwise). Pass these to
+`records(&xs, fields=...)` or custom data adapters to copy only the columns a
+chart uses; [`std.plot.dataframe`](plot-dataframe.md) uses both to extract only
+needed columns from a Polars frame while preserving mixed-data faceting.
 
 `ggplot(data, mapping, components) -> Result[Plot, PlotError]` consumes `data`
 and eagerly validates column names, required aesthetics, column kinds, and
@@ -469,18 +486,19 @@ allocations are fallible):
 
 ## Current scope
 
-Phases 1–3 of the [plotting proposal](../../proposals/std-plot.md) are
-implemented: the core layered grammar, `@serial` `records()`, 27 geoms plus
-`stat_summary`, position, temporal, colour, identity, and aesthetic scales,
-`guides(...)`, 8 complete themes plus `theme(...)`, multi-variable facets with
-`Labeller` and `margins`, bundled Liberation Sans metrics and subset outlines,
-custom `.ttf` loading, deterministic streaming SVG (`Text.Font` and
-`Text.Paths`), and pure-Plenty PNG rendering.
+Phases 1–4 of the [plotting proposal](../../proposals/std-plot.md) are
+implemented: the core layered grammar, `@serial` `records()`,
+`required_columns`, the separate [`std.plot.dataframe`](plot-dataframe.md)
+bridge with `Expr` aesthetics, 27 geoms plus `stat_summary`, position,
+temporal, colour, identity, and aesthetic scales, `guides(...)`, 8 complete
+themes plus `theme(...)`, multi-variable facets with `Labeller` and `margins`,
+bundled Liberation Sans metrics and subset outlines, custom `.ttf` loading,
+deterministic streaming SVG (`Text.Font` and `Text.Paths`), and pure-Plenty PNG
+rendering.
 
-Planned future work in the [backlog](../../backlog.md) covers a separate
-`std.dataframe` bridge, 2D and quantile geoms (`contour`, `density_2d`,
-`bin_2d`, `hex`, `polygon`, `quantile`), binned and secondary-axis scales, and
-polar/radial/transformed coordinates.
+Planned future work in the [backlog](../../backlog.md) covers 2D and quantile
+geoms (`contour`, `density_2d`, `bin_2d`, `hex`, `polygon`, `quantile`), binned
+and secondary-axis scales, and polar/radial/transformed coordinates.
 
 ## Acknowledgements
 

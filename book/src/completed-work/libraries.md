@@ -775,7 +775,7 @@ targeting CommonMark 0.31.2 with events/HTML and input/depth/output limits
 
 ## B80: Plotting
 
-Phases 1–3 of [`std.plot`](../design/stdlib/plot.md) deliver:
+Phases 1–4 of [`std.plot`](../design/stdlib/plot.md) deliver:
 
 - **Milestone 1:** owned tables and typed record accessors, layer-specific data
   and inherited mappings, `factor` with explicit levels, `after_stat`, 15 core
@@ -817,10 +817,18 @@ Phases 1–3 of [`std.plot`](../design/stdlib/plot.md) deliver:
   that skips unselected nested fields, and row/field-path error diagnostics for
   unsupported nested records, collections, and payload enums.
 
-Remaining Phase 4–5 scope (a separate `std.dataframe` bridge, Milestone 3 geoms
+- **Phase 4 (`std.plot.dataframe`):** [`std.plot.required_columns`](../design/stdlib/plot.md#data-and-ownership)
+  and `std.plot.optional_columns`, plus the separate [`std.plot.dataframe`](../design/stdlib/plot-dataframe.md)
+  bridge submodule (`from_frame`, `ggplot_frame`, `aes`/`factor` supporting
+  `std.dataframe.Expr` aesthetics evaluated in one Polars `select`, schema
+  pre-validation and required-column extraction across numeric, decimal,
+  string, boolean, date, and naive/UTC datetime columns with `FramePlotError`)
+  so `std.plot` never links the optional Polars engine.
+
+Remaining Phase 5 scope (Milestone 3 geoms
 `contour`/`density_2d`/`bin_2d`/`hex`/`polygon`/`quantile`, binned/`sec_axis`
-scales, and `coord_polar`/`coord_radial`/`coord_trans`) stays tracked under
-**B80** in the [backlog](../backlog.md).
+scales, `coord_polar`/`coord_radial`/`coord_trans`, and optional Polars stat
+push-down) stays tracked under **B80** in the [backlog](../backlog.md).
 
 ## B81: LRU cache
 

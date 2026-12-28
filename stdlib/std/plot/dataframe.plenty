@@ -1,0 +1,792 @@
+# Bridge between std.dataframe and std.plot.
+# Kept in a separate submodule so std.plot never depends on or links the
+# optional Polars dataframe engine, and std.dataframe never depends on std.plot.
+import std.dataframe as df
+import std.plot as gg
+import std.time
+
+const MAX_COLUMNS: i64 = 4096
+const MAX_DIAG_COLUMNS: i64 = 16
+const MAX_DIAG_BYTES: i64 = 512
+const MAX_DIAG_NAME_BYTES: i64 = 128
+
+@copy
+pub enum FramePlotError:
+    Plot(gg.PlotError)
+    DataFrame(df.DataFrameError)
+    Allocation(AllocError)
+
+def allocated[T](result: Result[T, AllocError]) -> Result[T, FramePlotError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(error):
+            Err(FramePlotError.Allocation(error))
+
+def plotted[T](result: Result[T, gg.PlotError]) -> Result[T, FramePlotError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(error):
+            Err(FramePlotError.Plot(error))
+
+def framed[T](result: Result[T, df.DataFrameError]) -> Result[T, FramePlotError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(error):
+            Err(FramePlotError.DataFrame(error))
+
+# Levenshtein distance over Unicode scalars for did-you-mean column hints.
+def edit_distance(left: str, right: str) -> Result[i64, FramePlotError]:
+    if left.byte_len() > 256 or right.byte_len() > 256:
+        return Ok(99)
+    a = allocated([ch for ch in left])?
+    b = allocated([ch for ch in right])?
+    n = len(a)
+    m = len(b)
+    if n == 0:
+        return Ok(m)
+    if m == 0:
+        return Ok(n)
+    if n > 64 or m > 64:
+        return Ok(99)
+    mut prev = allocated(list[i64]())?
+    # m <= 64, so m + 1 fits cleanly.
+    m_plus = unchecked:
+        m + 1
+    for j in range(m_plus):
+        allocated(prev.append(j))?
+    mut curr = allocated([0 for _ in range(m_plus)])?
+    for i in range(n):
+        curr[0] = unchecked:
+            i + 1
+        for j in range(m):
+            cost = 0 if a[i] == b[j] else 1
+            # prev/curr entries are bounded by n + m <= 128.
+            unchecked:
+                del_cost = prev[j + 1] + 1
+                ins_cost = curr[j] + 1
+                sub_cost = prev[j] + cost
+                mut best = del_cost if del_cost < ins_cost else ins_cost
+                if sub_cost < best:
+                    best = sub_cost
+                curr[j + 1] = best
+        for j in range(m_plus):
+            prev[j] = curr[j]
+    Ok(prev[m])
+
+def truncate_diag_name(name: str, limit: i64) -> Result[str, FramePlotError]:
+    if name.byte_len() <= limit:
+        return Ok(name)
+    mut parts = allocated(list[str]())?
+    mut used = 0
+    for ch in name:
+        step = ch.byte_len()
+        # used <= limit <= 128 and step <= 4, so used + step fits cleanly.
+        next = unchecked:
+            used + step
+        if next > limit:
+            break
+        allocated(parts.append(ch))?
+        used = next
+    prefix = allocated("".join(&parts))?
+    allocated(f"{prefix}...")
+
+def unknown_column_error(name: str, schema: &list[df.Field]) -> Result[FramePlotError, FramePlotError]:
+    mut avail = allocated(list[str]())?
+    mut avail_bytes = 0
+    mut shown = 0
+    mut display_full = False
+    mut best_name = ""
+    mut best_dist = 999
+    mut scanned = MAX_COLUMNS if name.byte_len() > 256 else 0
+    for field in schema:
+        if display_full and scanned >= MAX_COLUMNS:
+            break
+        if not display_full:
+            display = truncate_diag_name(field.name, MAX_DIAG_NAME_BYTES)?
+            sep = 2 if shown > 0 else 0
+            # avail_bytes <= MAX_DIAG_BYTES (512), sep <= 2, display <= 131.
+            next_bytes = unchecked:
+                avail_bytes + sep + display.byte_len()
+            if shown == 0 or next_bytes <= MAX_DIAG_BYTES:
+                allocated(avail.append(display))?
+                avail_bytes = next_bytes
+                shown = unchecked:
+                    shown + 1
+                if shown >= MAX_DIAG_COLUMNS:
+                    display_full = True
+            else:
+                display_full = True
+        if scanned < MAX_COLUMNS:
+            d = edit_distance(name, field.name)?
+            if d < best_dist:
+                best_dist = d
+                best_name = field.name
+            scanned = unchecked:
+                scanned + 1
+    mut joined = allocated(", ".join(&avail))?
+    if len(schema) > shown:
+        # len(schema) > shown >= 0, so subtraction cannot underflow.
+        omitted = unchecked:
+            len(schema) - shown
+        joined = allocated(f"{joined}, ... ({omitted} more)")? if shown > 0 else allocated(f"... ({omitted} more)")?
+    shown_name = truncate_diag_name(name, MAX_DIAG_NAME_BYTES)?
+    mut msg = allocated(f"dataframe: unknown column \"{shown_name}\" (available: {joined})")?
+    if best_name != "" and best_dist <= 2:
+        shown_best = truncate_diag_name(best_name, MAX_DIAG_NAME_BYTES)?
+        msg = allocated(f"{msg}; did you mean \"{shown_best}\"?")?
+    Ok(FramePlotError.Plot(gg.PlotError.UnknownColumn(msg)))
+
+def check_dtype(name: &str, dtype: &df.DType) -> Result[(), FramePlotError]:
+    match dtype:
+        case df.DType.I8 | df.DType.I16 | df.DType.I32 | df.DType.I64 | df.DType.U8 | df.DType.U16 | df.DType.U32 | df.DType.U64 | df.DType.F32 | df.DType.F64 | df.DType.Bool | df.DType.String | df.DType.Date | df.DType.Decimal(_, _):
+            Ok(())
+        case df.DType.Datetime(_, tz):
+            match tz:
+                case Nothing:
+                    Ok(())
+                case Some(zone):
+                    if *zone == "UTC":
+                        return Ok(())
+                    Err(FramePlotError.Plot(gg.PlotError.WrongKind(allocated(f"column \"{*name}\" has unsupported Datetime timezone \"{*zone}\"; normalize to naive or UTC before importing into std.dataframe")?)))
+        case df.DType.Binary:
+            Err(FramePlotError.Plot(gg.PlotError.WrongKind(allocated(f"column \"{*name}\" has unsupported Binary dtype; cast or format it in std.dataframe first")?)))
+        case df.DType.List:
+            Err(FramePlotError.Plot(gg.PlotError.WrongKind(allocated(f"column \"{*name}\" has unsupported List dtype")?)))
+        case df.DType.Struct:
+            Err(FramePlotError.Plot(gg.PlotError.WrongKind(allocated(f"column \"{*name}\" has unsupported Struct dtype")?)))
+        case df.DType.Other(desc):
+            Err(FramePlotError.Plot(gg.PlotError.WrongKind(allocated(f"column \"{*name}\" has unsupported dtype \"{*desc}\"")?)))
+
+# Floor division by a positive literal keeps rem in [0, divisor - 1] even for
+# negative pre-epoch ticks, matching std.time.Timestamp's floor-seconds model.
+def ticks_to_timestamp(ticks: i64, unit: df.TimeUnit) -> std.time.Timestamp:
+    match unit:
+        case df.TimeUnit.Milliseconds:
+            secs = ticks // 1000
+            rem = ticks % 1000
+            # rem is in [0, 999], so rem * 1_000_000 fits in [0, 999_000_000].
+            nanos = unchecked:
+                u32(rem * 1000000)
+            std.time.Timestamp(secs, nanos)
+        case df.TimeUnit.Microseconds:
+            secs = ticks // 1000000
+            rem = ticks % 1000000
+            # rem is in [0, 999_999], so rem * 1_000 fits in [0, 999_999_000].
+            nanos = unchecked:
+                u32(rem * 1000)
+            std.time.Timestamp(secs, nanos)
+        case df.TimeUnit.Nanoseconds:
+            secs = ticks // 1000000000
+            rem = ticks % 1000000000
+            std.time.Timestamp(secs, u32(rem))
+
+def extract_column(frame: &df.DataFrame, name: &str, dtype: &df.DType) -> Result[gg.Column, FramePlotError]:
+    match dtype:
+        case df.DType.F64:
+            Ok(gg.Column.MaybeNum(framed(frame.values_f64_nullable(name))?))
+        case df.DType.F32:
+            raw = framed(frame.values_f32_nullable(name))?
+            mut out = allocated(list[Option[f64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(v):
+                        allocated(out.append(Some(f64(v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeNum(out))
+        case df.DType.I64:
+            Ok(gg.Column.MaybeInt(framed(frame.values_i64_nullable(name))?))
+        case df.DType.I8:
+            raw = framed(frame.values_i8_nullable(name))?
+            mut out = allocated(list[Option[i64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(v):
+                        allocated(out.append(Some(i64(v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeInt(out))
+        case df.DType.I16:
+            raw = framed(frame.values_i16_nullable(name))?
+            mut out = allocated(list[Option[i64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(v):
+                        allocated(out.append(Some(i64(v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeInt(out))
+        case df.DType.I32:
+            raw = framed(frame.values_i32_nullable(name))?
+            mut out = allocated(list[Option[i64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(v):
+                        allocated(out.append(Some(i64(v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeInt(out))
+        case df.DType.U8:
+            raw = framed(frame.values_u8_nullable(name))?
+            mut out = allocated(list[Option[i64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(v):
+                        allocated(out.append(Some(i64(v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeInt(out))
+        case df.DType.U16:
+            raw = framed(frame.values_u16_nullable(name))?
+            mut out = allocated(list[Option[i64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(v):
+                        allocated(out.append(Some(i64(v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeInt(out))
+        case df.DType.U32:
+            raw = framed(frame.values_u32_nullable(name))?
+            mut out = allocated(list[Option[i64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(v):
+                        allocated(out.append(Some(i64(v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeInt(out))
+        case df.DType.U64:
+            raw = framed(frame.values_u64_nullable(name))?
+            mut out = allocated(list[Option[i64]].with_capacity(len(raw)))?
+            max_i64 = u64(i64.MAX)
+            for item in &raw:
+                match *item:
+                    case Some(v):
+                        if v > max_i64:
+                            return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting(allocated(f"column \"{*name}\" contains u64 value exceeding i64.MAX; cast to f64 in std.dataframe first")?)))
+                        allocated(out.append(Some(i64(v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeInt(out))
+        case df.DType.Decimal(_, _):
+            raw = framed(frame.values_decimal_nullable(name))?
+            mut out = allocated(list[Option[f64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match item:
+                    case Some(v):
+                        allocated(out.append(Some(v.to_f64())))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeNum(out))
+        case df.DType.Bool:
+            Ok(gg.Column.MaybeBool(framed(frame.values_bool_nullable(name))?))
+        case df.DType.String:
+            Ok(gg.Column.MaybeText(framed(frame.values_str_nullable(name))?))
+        case df.DType.Date:
+            raw = framed(frame.values_date_days_nullable(name))?
+            mut out = allocated(list[Option[i64]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(days):
+                        allocated(out.append(Some(i64(days))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeDate(out))
+        case df.DType.Datetime(unit, tz):
+            utc = match tz:
+                case Nothing:
+                    False
+                case Some(zone):
+                    if *zone != "UTC":
+                        return Err(FramePlotError.Plot(gg.PlotError.WrongKind(allocated(f"column \"{*name}\" has unsupported Datetime timezone \"{*zone}\"; normalize to naive or UTC before importing into std.dataframe")?)))
+                    True
+            raw = framed(frame.values_datetime_ticks_nullable(name, *unit, utc))?
+            mut out = allocated(list[Option[std.time.Timestamp]].with_capacity(len(raw)))?
+            for item in &raw:
+                match *item:
+                    case Some(ticks):
+                        allocated(out.append(Some(ticks_to_timestamp(ticks, *unit))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeDateTime(out))
+        case _:
+            check_dtype(name, dtype)?
+            Err(FramePlotError.Plot(gg.PlotError.WrongKind(allocated(f"column \"{*name}\" has unsupported dtype")?)))
+
+def extract_selected(frame: &df.DataFrame, schema: &list[df.Field], names: &[str]) -> Result[gg.Table, FramePlotError]:
+    if len(names) > MAX_COLUMNS:
+        return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("at most 4096 columns can be extracted from a dataframe")))
+    mut by_name = allocated(dict[str, i64]())?
+    for index, field in enumerate(schema):
+        allocated(by_name.insert(field.name, index))?
+    mut seen = allocated(set[str]())?
+    mut indices = allocated(list[i64].with_capacity(len(names)))?
+    for name in names:
+        if *name == "":
+            return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("column names must not be empty")))
+        if *name in seen:
+            return Err(FramePlotError.Plot(gg.PlotError.DuplicateColumn(*name)))
+        allocated(seen.add(*name))?
+        match by_name.get(*name):
+            case Some(idx):
+                check_dtype(name, &schema[idx].dtype)?
+                allocated(indices.append(idx))?
+            case Nothing:
+                return Err(unknown_column_error(*name, schema)?)
+    mut cols = allocated(list[(str, gg.Column)].with_capacity(len(indices)))?
+    for idx in &indices:
+        field = &schema[*idx]
+        col = extract_column(frame, &field.name, &field.dtype)?
+        allocated(cols.append((field.name, col)))?
+    plotted(gg.table(cols))
+
+pub def from_frame(frame: &df.DataFrame, columns: list[str] | gg.Unset = gg.Unset.Unset) -> Result[gg.Table, FramePlotError]:
+    schema = framed(frame.schema())?
+    match columns:
+        case selected: list[str]:
+            extract_selected(frame, &schema, &selected)
+        case _:
+            if len(schema) > MAX_COLUMNS:
+                return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("at most 4096 columns can be extracted from a dataframe")))
+            mut names = allocated(list[str].with_capacity(len(schema)))?
+            for field in &schema:
+                allocated(names.append(field.name))?
+            extract_selected(frame, &schema, &names)
+
+pub class FrameFactor:
+    _name: str
+    _expr: Option[df.Expr]
+    _levels: Option[list[str]]
+
+pub def factor(value: str | df.Expr, levels: Option[list[str]] = Nothing) -> FrameFactor:
+    match value:
+        case name: str:
+            FrameFactor(name, Nothing, levels)
+        case expr: df.Expr:
+            FrameFactor("", Some(expr), levels)
+
+pub type FrameAes = str | gg.Factor | gg.AfterStat | df.Expr | FrameFactor
+pub type FrameCol = str | df.Expr
+
+enum Slot:
+    Plain(gg.Aes)
+    Expr(df.Expr, bool, Option[list[str]])
+
+enum ColSlot:
+    Plain(str)
+    Expr(df.Expr)
+
+pub class FrameMapping:
+    _x: Slot
+    _y: Slot
+    _colour: Slot
+    _fill: Slot
+    _alpha: Slot
+    _size: Slot
+    _shape: Slot
+    _linetype: Slot
+    _linewidth: Slot
+    _group: ColSlot
+    _label: ColSlot
+    _weight: ColSlot
+    _xmin: ColSlot
+    _xmax: ColSlot
+    _ymin: ColSlot
+    _ymax: ColSlot
+    _xend: ColSlot
+    _yend: ColSlot
+    _bad_aes: str
+    _conflict: bool
+
+def unpack_slot(value: FrameAes) -> (Slot, bool, bool):
+    match value:
+        case name: str:
+            (Slot.Plain(name), name != "", False)
+        case fac: gg.Factor:
+            (Slot.Plain(fac), True, True)
+        case stat: gg.AfterStat:
+            (Slot.Plain(stat), True, False)
+        case expr: df.Expr:
+            (Slot.Expr(expr, False, Nothing), True, False)
+        case ff: FrameFactor:
+            match ff._expr:
+                case Some(expr):
+                    (Slot.Expr(expr, True, ff._levels), True, True)
+                case Nothing:
+                    (Slot.Plain(gg.factor(ff._name, ff._levels)), True, True)
+
+def unpack_col_slot(value: FrameCol) -> ColSlot:
+    match value:
+        case name: str:
+            ColSlot.Plain(name)
+        case expr: df.Expr:
+            ColSlot.Expr(expr)
+
+pub def aes(x: FrameAes = "", y: FrameAes = "", colour: FrameAes = "", color: FrameAes = "", fill: FrameAes = "", alpha: FrameAes = "", size: FrameAes = "", shape: FrameAes = "", linetype: FrameAes = "", linewidth: FrameAes = "", group: FrameCol = "", label: FrameCol = "", weight: FrameCol = "", xmin: FrameCol = "", xmax: FrameCol = "", ymin: FrameCol = "", ymax: FrameCol = "", xend: FrameCol = "", yend: FrameCol = "") -> FrameMapping:
+    xs, _, _ = unpack_slot(x)
+    ys, _, _ = unpack_slot(y)
+    cs1, has_c1, _ = unpack_slot(colour)
+    cs2, has_c2, _ = unpack_slot(color)
+    cs = cs2 if has_c2 else cs1
+    fs, _, _ = unpack_slot(fill)
+    als, _, alf = unpack_slot(alpha)
+    szs, _, szf = unpack_slot(size)
+    shs, _, _ = unpack_slot(shape)
+    lts, _, _ = unpack_slot(linetype)
+    lws, _, lwf = unpack_slot(linewidth)
+    mut bad = ""
+    if alf or szf or lwf:
+        bad = "alpha, size, and linewidth mappings require continuous columns (not factor)"
+    FrameMapping(
+        xs,
+        ys,
+        cs,
+        fs,
+        als,
+        szs,
+        shs,
+        lts,
+        lws,
+        unpack_col_slot(group),
+        unpack_col_slot(label),
+        unpack_col_slot(weight),
+        unpack_col_slot(xmin),
+        unpack_col_slot(xmax),
+        unpack_col_slot(ymin),
+        unpack_col_slot(ymax),
+        unpack_col_slot(xend),
+        unpack_col_slot(yend),
+        bad,
+        has_c1 and has_c2,
+    )
+
+def slot_has_expr(slot: &Slot) -> bool:
+    match slot:
+        case Slot.Expr(_, _, _):
+            True
+        case Slot.Plain(_):
+            False
+
+def col_slot_has_expr(slot: &ColSlot) -> bool:
+    match slot:
+        case ColSlot.Expr(_):
+            True
+        case ColSlot.Plain(_):
+            False
+
+def mapping_has_expr(mapping: &FrameMapping) -> bool:
+    slot_has_expr(&mapping._x) or slot_has_expr(&mapping._y) or slot_has_expr(&mapping._colour) or slot_has_expr(&mapping._fill) or slot_has_expr(&mapping._alpha) or slot_has_expr(&mapping._size) or slot_has_expr(&mapping._shape) or slot_has_expr(&mapping._linetype) or slot_has_expr(&mapping._linewidth) or col_slot_has_expr(&mapping._group) or col_slot_has_expr(&mapping._label) or col_slot_has_expr(&mapping._weight) or col_slot_has_expr(&mapping._xmin) or col_slot_has_expr(&mapping._xmax) or col_slot_has_expr(&mapping._ymin) or col_slot_has_expr(&mapping._ymax) or col_slot_has_expr(&mapping._xend) or col_slot_has_expr(&mapping._yend)
+
+def copy_slot_plain(slot: &Slot) -> Result[gg.Aes, FramePlotError]:
+    match slot:
+        case Slot.Plain(value):
+            allocated(copy(value))
+        case Slot.Expr(_, _, _):
+            Ok("")
+
+def copy_col_plain(slot: &ColSlot) -> str:
+    match slot:
+        case ColSlot.Plain(name):
+            *name
+        case ColSlot.Expr(_):
+            ""
+
+def check_levels(levels: &Option[list[str]]) -> Result[(), FramePlotError]:
+    match levels:
+        case Some(xs):
+            mut seen = allocated(set[str]())?
+            for item in xs:
+                if *item in seen:
+                    return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("factor levels must be distinct")))
+                allocated(seen.add(*item))?
+        case Nothing:
+            pass
+    Ok(())
+
+def check_slot_levels(slot: &Slot) -> Result[(), FramePlotError]:
+    match slot:
+        case Slot.Expr(_, _, levels):
+            check_levels(levels)
+        case Slot.Plain(_):
+            Ok(())
+
+def plain_gg_mapping(mapping: &FrameMapping) -> Result[gg.Mapping, FramePlotError]:
+    Ok(gg.aes(
+        x=copy_slot_plain(&mapping._x)?,
+        y=copy_slot_plain(&mapping._y)?,
+        colour=copy_slot_plain(&mapping._colour)?,
+        fill=copy_slot_plain(&mapping._fill)?,
+        alpha=copy_slot_plain(&mapping._alpha)?,
+        size=copy_slot_plain(&mapping._size)?,
+        shape=copy_slot_plain(&mapping._shape)?,
+        linetype=copy_slot_plain(&mapping._linetype)?,
+        linewidth=copy_slot_plain(&mapping._linewidth)?,
+        group=copy_col_plain(&mapping._group),
+        label=copy_col_plain(&mapping._label),
+        weight=copy_col_plain(&mapping._weight),
+        xmin=copy_col_plain(&mapping._xmin),
+        xmax=copy_col_plain(&mapping._xmax),
+        ymin=copy_col_plain(&mapping._ymin),
+        ymax=copy_col_plain(&mapping._ymax),
+        xend=copy_col_plain(&mapping._xend),
+        yend=copy_col_plain(&mapping._yend),
+    ))
+
+def fresh_expr_name(base: str, aes_name: str, used: &mut set[str]) -> Result[str, FramePlotError]:
+    if base != "" and base not in used:
+        allocated(used.add(base))?
+        return Ok(base)
+    candidate = allocated(f"{base} ({aes_name})")? if base != "" else aes_name
+    if candidate not in used:
+        allocated(used.add(candidate))?
+        return Ok(candidate)
+    mut suffix = 2
+    while True:
+        numbered = allocated(f"{candidate} {suffix}")?
+        if numbered not in used:
+            allocated(used.add(numbered))?
+            return Ok(numbered)
+        next_suffix = checked:
+            suffix + 1
+        match next_suffix:
+            case Ok(value):
+                suffix = value
+            case Err(_):
+                return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("could not allocate unique expression column name")))
+
+def resolve_expr_slot(frame: &df.DataFrame, aes_name: str, slot: Slot, used: &mut set[str], select_exprs: &mut list[df.Expr], out_names: &mut list[str]) -> Result[gg.Aes, FramePlotError]:
+    match slot:
+        case Slot.Plain(value):
+            Ok(value)
+        case Slot.Expr(expr, is_fac, levels):
+            single = allocated([expr])?
+            lazy_q = framed(frame.lazy())?
+            sel_q = framed(lazy_q.select(&single))?
+            expr_schema = framed(sel_q.schema())?
+            if len(expr_schema) != 1:
+                return Err(FramePlotError.Plot(gg.PlotError.ShapeMismatch("aesthetic expression must produce exactly one column")))
+            col_name = fresh_expr_name(expr_schema[0].name, aes_name, used)?
+            check_dtype(&col_name, &expr_schema[0].dtype)?
+            allocated(select_exprs.append(framed(single[0].alias(&col_name))?))?
+            allocated(out_names.append(col_name))?
+            if is_fac:
+                return Ok(gg.factor(col_name, levels))
+            Ok(col_name)
+
+def resolve_col_expr_slot(frame: &df.DataFrame, aes_name: str, slot: ColSlot, used: &mut set[str], select_exprs: &mut list[df.Expr], out_names: &mut list[str]) -> Result[str, FramePlotError]:
+    match slot:
+        case ColSlot.Plain(name):
+            Ok(name)
+        case ColSlot.Expr(expr):
+            single = allocated([expr])?
+            lazy_q = framed(frame.lazy())?
+            sel_q = framed(lazy_q.select(&single))?
+            expr_schema = framed(sel_q.schema())?
+            if len(expr_schema) != 1:
+                return Err(FramePlotError.Plot(gg.PlotError.ShapeMismatch("aesthetic expression must produce exactly one column")))
+            col_name = fresh_expr_name(expr_schema[0].name, aes_name, used)?
+            check_dtype(&col_name, &expr_schema[0].dtype)?
+            allocated(select_exprs.append(framed(single[0].alias(&col_name))?))?
+            allocated(out_names.append(col_name))?
+            Ok(col_name)
+
+def broadcast_column(col: gg.Column, target_height: i64) -> Result[gg.Column, FramePlotError]:
+    match col:
+        case gg.Column.MaybeNum(xs):
+            mut out = allocated(list[Option[f64]].with_capacity(target_height))?
+            if target_height > 0:
+                val = xs[0]
+                for _ in range(target_height):
+                    allocated(out.append(val))?
+            Ok(gg.Column.MaybeNum(out))
+        case gg.Column.MaybeInt(xs):
+            mut out = allocated(list[Option[i64]].with_capacity(target_height))?
+            if target_height > 0:
+                val = xs[0]
+                for _ in range(target_height):
+                    allocated(out.append(val))?
+            Ok(gg.Column.MaybeInt(out))
+        case gg.Column.MaybeText(xs):
+            mut out = allocated(list[Option[str]].with_capacity(target_height))?
+            if target_height > 0:
+                val = xs[0]
+                for _ in range(target_height):
+                    allocated(out.append(val))?
+            Ok(gg.Column.MaybeText(out))
+        case gg.Column.MaybeBool(xs):
+            mut out = allocated(list[Option[bool]].with_capacity(target_height))?
+            if target_height > 0:
+                val = xs[0]
+                for _ in range(target_height):
+                    allocated(out.append(val))?
+            Ok(gg.Column.MaybeBool(out))
+        case gg.Column.MaybeDate(xs):
+            mut out = allocated(list[Option[i64]].with_capacity(target_height))?
+            if target_height > 0:
+                val = xs[0]
+                for _ in range(target_height):
+                    allocated(out.append(val))?
+            Ok(gg.Column.MaybeDate(out))
+        case gg.Column.MaybeDateTime(xs):
+            mut out = allocated(list[Option[std.time.Timestamp]].with_capacity(target_height))?
+            if target_height > 0:
+                match &xs[0]:
+                    case Some(ts):
+                        for _ in range(target_height):
+                            allocated(out.append(Some(std.time.Timestamp(ts.seconds, ts.nanoseconds))))?
+                    case Nothing:
+                        for _ in range(target_height):
+                            allocated(out.append(Nothing))?
+            Ok(gg.Column.MaybeDateTime(out))
+        case _ as other:
+            Ok(other)
+
+def collect_present_optional(schema: &list[df.Field], required: &list[str], optional: &list[str]) -> Result[list[str], FramePlotError]:
+    mut present = allocated(set[str]())?
+    for field in schema:
+        allocated(present.add(field.name))?
+    mut all = allocated(list[str].with_capacity(len(required)))?
+    mut seen = allocated(set[str]())?
+    for name in required:
+        allocated(seen.add(*name))?
+        allocated(all.append(*name))?
+    for name in optional:
+        if *name in present and *name not in seen:
+            allocated(seen.add(*name))?
+            allocated(all.append(*name))?
+    Ok(all)
+
+def ggplot_plain(frame: &df.DataFrame, mapping: gg.Mapping, components: list[gg.Component]) -> Result[gg.Plot, FramePlotError]:
+    needed = plotted(gg.required_columns(&mapping, &components))?
+    optional = plotted(gg.optional_columns(&mapping, &components))?
+    schema = framed(frame.schema())?
+    selected = collect_present_optional(&schema, &needed, &optional)?
+    tbl = extract_selected(frame, &schema, &selected)?
+    plotted(gg.ggplot(tbl, mapping, components))
+
+def ggplot_expr_mapping(frame: &df.DataFrame, mapping_in: FrameMapping, components: list[gg.Component]) -> Result[gg.Plot, FramePlotError]:
+    mut mapping = mapping_in
+    if mapping._conflict:
+        return Err(FramePlotError.Plot(gg.PlotError.Conflict("aes: colour and color")))
+    if mapping._bad_aes != "":
+        return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting(mapping._bad_aes)))
+    if slot_has_expr(&mapping._linewidth) or col_slot_has_expr(&mapping._weight):
+        return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("aes(linewidth/weight) are not yet supported")))
+    check_slot_levels(&mapping._x)?
+    check_slot_levels(&mapping._y)?
+    check_slot_levels(&mapping._colour)?
+    check_slot_levels(&mapping._fill)?
+    check_slot_levels(&mapping._shape)?
+    check_slot_levels(&mapping._linetype)?
+    if not mapping_has_expr(&mapping):
+        plain = plain_gg_mapping(&mapping)?
+        return ggplot_plain(frame, plain, components)
+    plain_probe = plain_gg_mapping(&mapping)?
+    req_plain = plotted(gg.required_columns(&plain_probe, &components))?
+    opt_plain = plotted(gg.optional_columns(&plain_probe, &components))?
+    schema = framed(frame.schema())?
+    plain_cols = collect_present_optional(&schema, &req_plain, &opt_plain)?
+    if len(plain_cols) > MAX_COLUMNS:
+        return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("at most 4096 columns can be extracted from a dataframe")))
+    mut by_name = allocated(dict[str, i64]())?
+    for index, field in enumerate(&schema):
+        allocated(by_name.insert(field.name, index))?
+    mut used = allocated(set[str]())?
+    mut plain_indices = allocated(list[i64].with_capacity(len(plain_cols)))?
+    for col_name in &plain_cols:
+        match by_name.get(*col_name):
+            case Some(idx):
+                check_dtype(col_name, &schema[idx].dtype)?
+                allocated(used.add(*col_name))?
+                allocated(plain_indices.append(idx))?
+            case Nothing:
+                return Err(unknown_column_error(*col_name, &schema)?)
+    # Reserve all optional facet names (including ones absent from frame.schema())
+    # so generated expression names cannot accidentally create a missing facet column.
+    for opt_name in &opt_plain:
+        allocated(used.add(*opt_name))?
+    mut select_exprs = allocated(list[df.Expr]())?
+    mut expr_names = allocated(list[str]())?
+    rx = resolve_expr_slot(frame, "x", replace(mapping._x, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    ry = resolve_expr_slot(frame, "y", replace(mapping._y, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rc = resolve_expr_slot(frame, "colour", replace(mapping._colour, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rf = resolve_expr_slot(frame, "fill", replace(mapping._fill, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    ra = resolve_expr_slot(frame, "alpha", replace(mapping._alpha, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rsz = resolve_expr_slot(frame, "size", replace(mapping._size, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rsh = resolve_expr_slot(frame, "shape", replace(mapping._shape, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rlt = resolve_expr_slot(frame, "linetype", replace(mapping._linetype, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rlw = resolve_expr_slot(frame, "linewidth", replace(mapping._linewidth, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rg = resolve_col_expr_slot(frame, "group", replace(mapping._group, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rl = resolve_col_expr_slot(frame, "label", replace(mapping._label, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rw = resolve_col_expr_slot(frame, "weight", replace(mapping._weight, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rxmin = resolve_col_expr_slot(frame, "xmin", replace(mapping._xmin, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rxmax = resolve_col_expr_slot(frame, "xmax", replace(mapping._xmax, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rymin = resolve_col_expr_slot(frame, "ymin", replace(mapping._ymin, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rymax = resolve_col_expr_slot(frame, "ymax", replace(mapping._ymax, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    rxend = resolve_col_expr_slot(frame, "xend", replace(mapping._xend, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    ryend = resolve_col_expr_slot(frame, "yend", replace(mapping._yend, ColSlot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?
+    # len(plain_indices) <= MAX_COLUMNS (4096) and len(expr_names) <= 18, so sum cannot overflow.
+    total_cols = unchecked:
+        len(plain_indices) + len(expr_names)
+    if total_cols > MAX_COLUMNS:
+        return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("at most 4096 columns can be extracted from a dataframe")))
+    # Evaluate only user-supplied Expr aesthetics in Polars so literal plain column names
+    # such as "*" or "^x$" are never interpreted as Polars wildcard/regex selectors.
+    lazy_q = framed(frame.lazy())?
+    sel_q = framed(lazy_q.select(&select_exprs))?
+    projected = framed(sel_q.collect())?
+    proj_schema = framed(projected.schema())?
+    proj_height = framed(projected.height())?
+    frame_height = framed(frame.height())?
+    mut proj_by_name = allocated(dict[str, i64]())?
+    for index, field in enumerate(&proj_schema):
+        allocated(proj_by_name.insert(field.name, index))?
+    mut cols = allocated(list[(str, gg.Column)].with_capacity(total_cols))?
+    for idx in &plain_indices:
+        field = &schema[*idx]
+        col = extract_column(frame, &field.name, &field.dtype)?
+        allocated(cols.append((field.name, col)))?
+    broadcast_scalars = len(plain_indices) > 0 and proj_height == 1 and frame_height != 1
+    for ename in &expr_names:
+        match proj_by_name.get(*ename):
+            case Some(idx):
+                field = &proj_schema[idx]
+                check_dtype(&field.name, &field.dtype)?
+                raw_col = extract_column(&projected, &field.name, &field.dtype)?
+                final_col = broadcast_column(raw_col, frame_height)? if broadcast_scalars else raw_col
+                allocated(cols.append((field.name, final_col)))?
+            case Nothing:
+                return Err(unknown_column_error(*ename, &proj_schema)?)
+    tbl = plotted(gg.table(cols))?
+    resolved = gg.aes(
+        x=rx,
+        y=ry,
+        colour=rc,
+        fill=rf,
+        alpha=ra,
+        size=rsz,
+        shape=rsh,
+        linetype=rlt,
+        linewidth=rlw,
+        group=rg,
+        label=rl,
+        weight=rw,
+        xmin=rxmin,
+        xmax=rxmax,
+        ymin=rymin,
+        ymax=rymax,
+        xend=rxend,
+        yend=ryend,
+    )
+    plotted(gg.ggplot(tbl, resolved, components))
+
+pub def ggplot_frame(frame: &df.DataFrame, mapping: gg.Mapping | FrameMapping, components: list[gg.Component]) -> Result[gg.Plot, FramePlotError]:
+    match mapping:
+        case plain: gg.Mapping:
+            ggplot_plain(frame, plain, components)
+        case expr_map: FrameMapping:
+            ggplot_expr_mapping(frame, expr_map, components)

@@ -8238,3 +8238,206 @@ def rec_check{budget}(items: &[RecItem], orders: &[RecOrder]) -> Result[(), Allo
         "{output}"
     );
 }
+
+#[test]
+fn required_columns_covers_mappings_layers_facets_and_errors() {
+    let header = "@serial\nclass Row:\n    x: f64\n    y: f64\n    cyl: i64\n    lbl: str\n    grp: str\n    unused: list[i64]\n";
+    let body = r#"m1 = gg.aes("x", "y", colour=gg.factor("cyl"), fill="cyl")
+c1 = gg.required_columns(&m1, &[gg.geom_point()]?)?
+print("c1", c1)?
+
+# Layer overrides and after_stat; layer-local data= columns are excluded.
+other = gg.table([("ox", Column.Num([1.0]?)), ("oy", Column.Num([2.0]?))]?)?
+m2 = gg.aes("x", y=gg.after_stat("density"))
+c2 = gg.required_columns(&m2, &[
+    gg.geom_histogram(),
+    gg.geom_text(mapping=gg.aes(y="y", label="lbl")),
+    gg.geom_line(data=other, mapping=gg.aes("ox", "oy"), inherit_aes=False),
+    gg.facet_grid(rows=["grp", "cyl"]?, cols="x"),
+]?)?
+print("c2", c2)?
+
+# Multiple facets: last facet wins.
+c3 = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.facet_wrap("old_facet"),
+    gg.facet_wrap("grp"),
+]?)?
+print("c3", c3)?
+
+# When every layer provides its own data=, facet columns are not demanded from root.
+other2 = gg.table([("ox", Column.Num([1.0]?)), ("oy", Column.Num([2.0]?)), ("grp", Column.Text(["a"]?))]?)?
+c4 = gg.required_columns(&gg.aes(), &[
+    gg.geom_point(data=other2, mapping=gg.aes("ox", "oy"), inherit_aes=False),
+    gg.facet_wrap("grp"),
+]?)?
+print("c4", c4)?
+
+# With zero layers, required_columns still reports facet columns (no layer table supplies them).
+c5 = gg.required_columns(&gg.aes("x", "y"), &[gg.facet_wrap("grp")]?)?
+print("c5", c5)?
+
+# Mixed-data facets: when a layer's data= supplies all facet columns, they move to optional_columns.
+other_fac = gg.table([
+    ("ox", Column.Num([1.0]?)),
+    ("oy", Column.Num([2.0]?)),
+    ("r", Column.Text(["R1"]?)),
+    ("c", Column.Text(["C1"]?)),
+]?)?
+c_mix_req = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.geom_point(data=other_fac.share()),
+    gg.facet_grid(rows="r", cols="c"),
+]?)?
+c_mix_opt = gg.optional_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.geom_point(data=other_fac.share()),
+    gg.facet_grid(rows="r", cols="c"),
+]?)?
+print("c_mix", c_mix_req, c_mix_opt)?
+
+# Partial layer data (only "r", missing "c") cannot satisfy all facet columns, so both stay required.
+other_part = gg.table([("ox", Column.Num([1.0]?)), ("r", Column.Text(["R1"]?))]?)?
+c_part_req = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.geom_point(data=other_part.share()),
+    gg.facet_grid(rows="r", cols="c"),
+]?)?
+c_part_opt = gg.optional_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.geom_point(data=other_part.share()),
+    gg.facet_grid(rows="r", cols="c"),
+]?)?
+print("c_part", c_part_req, c_part_opt)?
+
+# Root-data layer with inherit_aes=False still includes root mapping (for plus) plus layer mapping.
+c6 = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(mapping=gg.aes("cyl", "lbl"), inherit_aes=False),
+]?)?
+print("c6", c6)?
+
+# Layer with data=other and default inherit_aes=True excludes layer-local mapping columns.
+other3 = gg.table([("ox", Column.Num([1.0]?)), ("oy", Column.Num([2.0]?))]?)?
+c7 = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(data=other3, mapping=gg.aes(colour="ox")),
+]?)?
+print("c7", c7)?
+
+# Explicit factor("") on colour alongside color is a conflict in gg.aes.
+match gg.required_columns(&gg.aes("x", "y", colour=gg.factor(""), color="cyl"), &[gg.geom_point()]?):
+    case Err(PlotError.Conflict(_)):
+        print("err_empty_fac_conflict", True)?
+    case Ok(xs):
+        print("err_empty_fac_conflict_ok", xs)?
+    case Err(e):
+        print("err_empty_fac_conflict_bad", e)?
+
+# Composability with gg.records(..., fields=required_columns(...)): skips nested `unused`.
+items = [Row(1.0, 2.0, 4, "a", "n", [10, 20]?), Row(2.0, 4.0, 6, "b", "s", [30]?)]?
+sel = gg.required_columns(&gg.aes("x", "y", colour=gg.factor("cyl")), &[gg.geom_point(), gg.facet_wrap("grp")]?)?
+tbl = gg.records(&items, fields=sel)?
+print("records_sel", tbl.names()?, tbl.height())?
+
+# Error cases: colour+color conflict, formula facet, duplicate factor levels, linewidth.
+match gg.required_columns(&gg.aes("x", "y", colour="cyl", color="grp"), &[gg.geom_point()]?):
+    case Err(PlotError.Conflict(_)):
+        print("err_conflict", True)?
+    case Ok(xs):
+        print("err_conflict_ok", xs)?
+    case Err(e):
+        print("err_conflict_bad", e)?
+
+match gg.required_columns(&gg.aes("x", "y"), &[gg.geom_point(mapping=gg.aes(colour="a", color="b"))]?) :
+    case Err(PlotError.Conflict(_)):
+        print("err_layer_conflict", True)?
+    case Ok(xs):
+        print("err_layer_conflict_ok", xs)?
+    case Err(e):
+        print("err_layer_conflict_bad", e)?
+
+match gg.required_columns(&gg.aes("x", "y"), &[gg.geom_point(), gg.facet_wrap("a ~ b")]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("err_formula", True)?
+    case Ok(xs):
+        print("err_formula_ok", xs)?
+    case Err(e):
+        print("err_formula_bad", e)?
+
+match gg.required_columns(&gg.aes("x", "y", colour=gg.factor("cyl", levels=Some(["4", "4"]?))), &[gg.geom_point()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("err_dup_levels", True)?
+    case Ok(xs):
+        print("err_dup_levels_ok", xs)?
+    case Err(e):
+        print("err_dup_levels_bad", e)?
+
+match gg.required_columns(&gg.aes("x", "y", linewidth="cyl"), &[gg.geom_point()]?):
+    case Err(PlotError.InvalidSetting(_)):
+        print("err_lw", True)?
+    case Ok(xs):
+        print("err_lw_ok", xs)?
+    case Err(e):
+        print("err_lw_bad", e)?
+"#;
+    let output = support::run_file_stdout(&program_with(header, body));
+    assert_eq!(
+        output,
+        concat!(
+            "c1 [\"x\", \"y\", \"cyl\"]\n",
+            "c2 [\"x\", \"y\", \"lbl\", \"grp\", \"cyl\"]\n",
+            "c3 [\"x\", \"y\", \"grp\"]\n",
+            "c4 []\n",
+            "c5 [\"x\", \"y\", \"grp\"]\n",
+            "c_mix [\"x\", \"y\"] [\"r\", \"c\"]\n",
+            "c_part [\"x\", \"y\", \"r\", \"c\"] []\n",
+            "c6 [\"x\", \"y\", \"cyl\", \"lbl\"]\n",
+            "c7 [\"x\", \"y\"]\n",
+            "err_empty_fac_conflict True\n",
+            "records_sel [\"x\", \"y\", \"cyl\", \"grp\"] 2\n",
+            "err_conflict True\n",
+            "err_layer_conflict True\n",
+            "err_formula True\n",
+            "err_dup_levels True\n",
+            "err_lw True",
+        )
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn required_columns_allocation_failure_preserves_retry() {
+    let budgets = [0, 1, 2, 3, 5, 8, 12, 20, 40, 80];
+    let mut body = String::from(
+        "m = gg.aes(\"x\", \"y\", colour=gg.factor(\"cyl\"))\n\
+         comps = [gg.geom_point(), gg.geom_text(mapping=gg.aes(label=\"lbl\")), gg.facet_wrap(\"grp\")]?\n",
+    );
+    for budget in budgets {
+        body.push_str(&format!(
+            r#"
+print("__test_fail_allocations_after_{budget}__")?
+r_{budget} = gg.required_columns(&m, &comps)
+print("__test_restore_allocations__")?
+match r_{budget}:
+    case Ok(cols):
+        print("ok", len(cols))?
+    case Err(PlotError.Allocation(AllocError.OutOfMemory)):
+        print("oom")?
+    case Err(e):
+        print("bad", e)?
+retry_{budget} = gg.required_columns(&m, &comps)?
+if len(retry_{budget}) != 5:
+    print("retry_bad")?
+"#
+        ));
+    }
+    let output = support::run_file_stdout(&program(&body));
+    assert_eq!(output.lines().count(), budgets.len());
+    assert!(
+        output.contains("oom") && output.contains("ok 5"),
+        "{output}"
+    );
+    assert!(
+        output.lines().all(|line| matches!(line, "oom" | "ok 5")),
+        "{output}"
+    );
+}

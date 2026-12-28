@@ -599,3 +599,356 @@ fn dataframe_values_move_share_and_drop_on_workers_with_real_engine() {
         "4\n168.0\n3\n[\"north\", \"south\", \"north\", \"south\"]\n85.0\n4\n84.0\ndataframe workers ok\n"
     );
 }
+
+#[test]
+fn plot_dataframe_unused_does_not_need_or_link_engine() {
+    for source in [
+        "import std.plot as gg\nfrom std.plot import Column, PlotError\ndef main() -> Result[(), PlotError | AllocError]:\n    t = gg.table([(\"x\", Column.Num([1.0, 2.0]?)), (\"y\", Column.Num([3.0, 4.0]?))]?)?\n    p = gg.ggplot(t, gg.aes(\"x\", \"y\"), [gg.geom_point()]?)?\n    drop(p)\n    Ok(())\n",
+        "import std.plot.dataframe\ndef main() -> ():\n    pass\n",
+        "import std.dataframe as df\nimport std.plot as gg\nimport std.plot.dataframe as ggdf\ndef unused(frame: &df.DataFrame) -> Result[gg.Table, ggdf.FramePlotError]:\n    ggdf.from_frame(frame)\ndef main() -> ():\n    pass\n",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = compile(temp.path(), source, Some(temp.path().join("missing.so"))).unwrap();
+        assert!(!dynamic(&binary).contains("plenty_dataframe"));
+        assert_success(Command::new(binary).output().unwrap());
+    }
+}
+
+#[test]
+fn plot_dataframe_use_reports_missing_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = concat!(
+        "import std.dataframe as df\n",
+        "import std.plot as gg\n",
+        "import std.plot.dataframe as ggdf\n",
+        "def main() -> Result[(), df.DataFrameError | ggdf.FramePlotError | AllocError]:\n",
+        "    f = df.frame([df.column_f64(\"x\", [1.0, 2.0]?)?]?)?\n",
+        "    t = ggdf.from_frame(&f)?\n",
+        "    drop(t)\n",
+        "    Ok(())\n",
+    );
+    let error = compile(temp.path(), source, Some(temp.path().join("missing.so"))).unwrap_err();
+    assert!(
+        error.contains("std.dataframe requires the optional Polars engine"),
+        "{error}"
+    );
+    assert!(error.contains("PLENTY_DATAFRAME_ENGINE"), "{error}");
+}
+
+#[test]
+fn plot_dataframe_from_frame_with_real_engine() {
+    if std::env::var_os("PLENTY_DATAFRAME_TESTS").is_none() {
+        eprintln!("plot dataframe bridge execution requires PLENTY_DATAFRAME_TESTS=1");
+        return;
+    }
+    let engine = engine_under_test();
+    let temp = tempfile::tempdir().unwrap();
+    let binary = compile(
+        temp.path(),
+        include_str!("fixtures/dataframe_plot_from_frame.plenty"),
+        Some(engine.clone()),
+    )
+    .unwrap();
+    let output = assert_success(
+        Command::new(binary)
+            .current_dir(temp.path())
+            .env("LD_LIBRARY_PATH", engine.parent().unwrap())
+            .env("POLARS_MAX_THREADS", "2")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        concat!(
+            "height 3 cols 17\n",
+            "reorder_ok True\n",
+            "date_exact True True\n",
+            "dt_ms_exact True\n",
+            "dt_us_exact True\n",
+            "dt_ns_exact True\n",
+            "dec_and_scalars_exact True\n",
+            "u64_exact True\n",
+            "u64_overflow_ok True\n",
+            "unknown_hint_ok True\n",
+            "dup_ok True\n",
+            "empty_name_ok True\n",
+            "empty_sel 0 0\n",
+            "zero_cols 0 0\n",
+            "zero_rows 0 [\"x\", \"g\"]\n",
+            "cap_ok True\n",
+            "wide_diag_ok True True\n",
+            "long_name_diag_ok True True\n",
+            "frame_still_usable 3\n",
+            "dataframe plot from_frame ok\n",
+        )
+    );
+}
+
+#[test]
+fn plot_dataframe_ggplot_and_exprs_with_real_engine() {
+    if std::env::var_os("PLENTY_DATAFRAME_TESTS").is_none() {
+        eprintln!("plot dataframe ggplot execution requires PLENTY_DATAFRAME_TESTS=1");
+        return;
+    }
+    let engine = engine_under_test();
+    let temp = tempfile::tempdir().unwrap();
+    let binary = compile(
+        temp.path(),
+        include_str!("fixtures/dataframe_plot_ggplot.plenty"),
+        Some(engine.clone()),
+    )
+    .unwrap();
+    let output = assert_success(
+        Command::new(binary)
+            .current_dir(temp.path())
+            .env("LD_LIBRARY_PATH", engine.parent().unwrap())
+            .env("POLARS_MAX_THREADS", "2")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        concat!(
+            "plain_svg True True True\n",
+            "plain_png True\n",
+            "zero_expr_fast_path True\n",
+            "expr_svg True True True\n",
+            "collide_default True\n",
+            "collide_scale_name True\n",
+            "collide_numbered True\n",
+            "colslot_expr True True\n",
+            "hist_expr True True\n",
+            "layer_data True\n",
+            "empty_plus True\n",
+            "special_star_ok True True\n",
+            "special_regex_ok True\n",
+            "scalar_bcast_ok True\n",
+            "mixed_wrap_ok True True\n",
+            "mixed_grid_ok True True\n",
+            "mixed_wrap_reserved_ok True\n",
+            "mixed_grid_reserved_ok True\n",
+            "err_conflict True\n",
+            "err_alpha_fac True\n",
+            "err_lw True\n",
+            "err_weight True\n",
+            "err_after_stat_expr True\n",
+            "err_after_stat_plain True\n",
+            "err_empty_fac_gg True\n",
+            "err_empty_fac_ggdf True\n",
+            "err_dup_levels True\n",
+            "err_unknown True\n",
+            "err_expr_missing True\n",
+            "err_expr_dtype True\n",
+            "err_expr_wildcard True\n",
+            "err_expr_zero_cols True\n",
+            "err_expr_wildcard_alias True\n",
+            "dataframe plot ggplot ok\n",
+        )
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn plot_dataframe_allocation_failure_preserves_retry_with_real_engine() {
+    if std::env::var_os("PLENTY_DATAFRAME_TESTS").is_none() {
+        eprintln!("plot dataframe OOM execution requires PLENTY_DATAFRAME_TESTS=1");
+        return;
+    }
+    let engine = engine_under_test();
+    let temp = tempfile::tempdir().unwrap();
+    let budgets = [0, 1, 2, 3, 5, 8, 14, 24, 28, 32, 36, 42, 60, 100, 150, 300];
+    let mut source = String::from(
+        r#"import std.dataframe as df
+import std.plot as gg
+import std.plot.dataframe as ggdf
+from std.plot import PlotError
+from std.plot.dataframe import FramePlotError
+
+"#,
+    );
+    let mut calls = String::new();
+    for budget in budgets {
+        calls.push_str(&format!("    probe_{budget}(&cars)?\n"));
+        source.push_str(&format!(
+            r#"def probe_{budget}(cars: &df.DataFrame) -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError]:
+    sel = ["wt", "mpg"]?
+    print("__test_fail_allocations_after_{budget}__")?
+    r1 = ggdf.from_frame(cars, columns=sel)
+    print("__test_restore_allocations__")?
+    match r1:
+        case Ok(t):
+            print("ok1", t.height())?
+        case Err(FramePlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom1_bridge")?
+        case Err(FramePlotError.Plot(PlotError.Allocation(AllocError.OutOfMemory))):
+            print("oom1_plot")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Allocation(AllocError.OutOfMemory))):
+            print("oom1_df")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Message(IoError.Data(DataError.Allocation(AllocError.OutOfMemory))))):
+            print("oom1_df")?
+        case Err(e):
+            print("bad1", e)?
+    expr = df.col("mpg")?.mul(df.lit(0.425)?)?.alias("kpl")?
+    comps = [gg.geom_point()]?
+    print("__test_fail_allocations_after_{budget}__")?
+    r2 = ggdf.ggplot_frame(cars, ggdf.aes("wt", expr), comps)
+    print("__test_restore_allocations__")?
+    match r2:
+        case Ok(_):
+            print("ok2")?
+        case Err(FramePlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom2_bridge")?
+        case Err(FramePlotError.Plot(PlotError.Allocation(AllocError.OutOfMemory))):
+            print("oom2_plot")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Allocation(AllocError.OutOfMemory))):
+            print("oom2_df")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Message(IoError.Data(DataError.Allocation(AllocError.OutOfMemory))))):
+            print("oom2_df")?
+        case Err(e):
+            print("bad2", e)?
+    bad_sel = ["mpgg"]?
+    print("__test_fail_allocations_after_{budget}__")?
+    r3 = ggdf.from_frame(cars, columns=bad_sel)
+    print("__test_restore_allocations__")?
+    match r3:
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(_))):
+            print("err3_unknown")?
+        case Err(FramePlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom3_bridge")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Allocation(AllocError.OutOfMemory))):
+            print("oom3_df")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Message(IoError.Data(DataError.Allocation(AllocError.OutOfMemory))))):
+            print("oom3_df")?
+        case Ok(_):
+            print("bad3_ok")?
+        case Err(e):
+            print("bad3", e)?
+    ok_retry = ggdf.from_frame(cars, columns=["wt"]?)?
+    if ok_retry.height() != 3:
+        print("retry_bad")?
+    Ok(())
+
+"#
+        ));
+    }
+    source.push_str(&format!(
+        r#"def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError]:
+    cars = df.frame([
+        df.column_f64("wt", [2.5, 3.0, 3.5]?)?,
+        df.column_f64("mpg", [25.0, 20.0, 16.0]?)?,
+        df.column_i64("cyl", [4, 6, 8]?)?,
+    ]?)?
+{calls}    Ok(())
+"#
+    ));
+    let binary = compile(temp.path(), &source, Some(engine.clone())).unwrap();
+    let output = assert_success(
+        Command::new(binary)
+            .current_dir(temp.path())
+            .env("LD_LIBRARY_PATH", engine.parent().unwrap())
+            .env("POLARS_MAX_THREADS", "2")
+            .output()
+            .unwrap(),
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| !line.starts_with("__test_"))
+        .collect();
+    assert_eq!(lines.len(), budgets.len() * 3, "{stdout}");
+    assert!(
+        lines.contains(&"oom1_bridge") && lines.contains(&"oom1_df") && lines.contains(&"ok1 3"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"oom2_bridge")
+            && lines.contains(&"oom2_plot")
+            && lines.contains(&"oom2_df")
+            && lines.contains(&"ok2"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"oom3_bridge")
+            && lines.contains(&"oom3_df")
+            && lines.contains(&"err3_unknown"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| matches!(
+            *line,
+            "ok1 3"
+                | "oom1_bridge"
+                | "oom1_plot"
+                | "oom1_df"
+                | "ok2"
+                | "oom2_bridge"
+                | "oom2_plot"
+                | "oom2_df"
+                | "err3_unknown"
+                | "oom3_bridge"
+                | "oom3_df"
+        )),
+        "{lines:?}"
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn plot_dataframe_wide_long_name_diagnostic_is_bounded_with_real_engine() {
+    if std::env::var_os("PLENTY_DATAFRAME_TESTS").is_none() {
+        eprintln!("plot dataframe wide diagnostic execution requires PLENTY_DATAFRAME_TESTS=1");
+        return;
+    }
+    let engine = engine_under_test();
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"import std.dataframe as df
+import std.plot as gg
+import std.plot.dataframe as ggdf
+from std.plot import PlotError
+from std.plot.dataframe import FramePlotError
+
+def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError]:
+    mut prefix_parts = list[str]()?
+    for _ in range(29):
+        prefix_parts.append("0123456789")?
+    prefix = "".join(&prefix_parts)?
+    mut cols = list[df.Column]()?
+    for i in range(4100):
+        name = f"{prefix}_{i}"?
+        cols.append(df.column_f64(&name, []?)?)?
+    for i in range(16):
+        sname = f"short_{i}"?
+        cols.append(df.column_f64(&sname, []?)?)?
+    wide = df.frame(&cols)?
+    # Before stopping display truncation at MAX_DIAG_BYTES, 4,100 long names required >90,000
+    # allocations; with display_full + early break, frame.schema() (~29k) + bounded diagnostic
+    # fits comfortably within 40,000 allocations.
+    sel = ["missing"]?
+    print("__test_fail_allocations_after_40000__")?
+    res = ggdf.from_frame(&wide, columns=sel)
+    print("__test_restore_allocations__")?
+    match res:
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("bounded_long_ok", msg.byte_len() <= 1024, "more)" in msg)?
+        case Ok(_):
+            print("bounded_long_bad_ok")?
+        case Err(other):
+            print("bounded_long_bad", other)?
+    Ok(())
+"#;
+    let binary = compile(temp.path(), source, Some(engine.clone())).unwrap();
+    let output = assert_success(
+        Command::new(binary)
+            .current_dir(temp.path())
+            .env("LD_LIBRARY_PATH", engine.parent().unwrap())
+            .env("POLARS_MAX_THREADS", "2")
+            .output()
+            .unwrap(),
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| !line.starts_with("__test_"))
+        .collect();
+    assert_eq!(lines, vec!["bounded_long_ok True True"], "{stdout}");
+}

@@ -1,0 +1,272 @@
+import std.bytes
+import std.dataframe as df
+import std.decimal as dec
+import std.io
+import std.plot as gg
+import std.plot.dataframe as ggdf
+import std.time
+from std.bytes import BytesError
+from std.plot import Column, PlotError
+from std.plot.dataframe import FramePlotError
+
+def svg_of(plot: &gg.Plot, w: f64 = 7.0, h: f64 = 4.0) -> Result[str, gg.PlotError | AllocError | BytesError]:
+    mut buf = std.io.cursor(std.bytes.empty()?)
+    drop(plot.write_svg(&mut buf, width=w, height=h)?)
+    buf.data.to_text()
+
+def expect_wrong_kind(result: Result[gg.Table, FramePlotError], needle: &str) -> Result[(), IoError]:
+    match result:
+        case Err(FramePlotError.Plot(PlotError.WrongKind(msg))):
+            if *needle not in msg:
+                print("wrong_kind_missing", *needle, msg)?
+        case Ok(_):
+            print("expected_wrong_kind_got_ok", *needle)?
+        case Err(other):
+            print("expected_wrong_kind_got", *needle, other)?
+    Ok(())
+
+def dt_limits() -> (std.time.Timestamp, std.time.Timestamp):
+    (std.time.Timestamp(-2, 0u32), std.time.Timestamp(2, 0u32))
+
+def check_temporal(tbl: &gg.Table) -> Result[(), gg.PlotError | AllocError | IoError | BytesError]:
+    ref_date = gg.table([
+        ("c_date", Column.MaybeDate([Some(0), Some(19782), Nothing]?)),
+        ("c_f32", Column.MaybeNum([Some(1.5), Some(2.5), Some(3.5)]?)),
+    ]?)?
+    p_date_actual = gg.ggplot(tbl.share(), gg.aes("c_date", "c_f32"), [
+        gg.geom_point(na_rm=True),
+        gg.scale_x_date(breaks=Some([0.0, 19782.0]?), date_labels="%Y-%m-%d"),
+    ]?)?
+    p_date_expected = gg.ggplot(ref_date, gg.aes("c_date", "c_f32"), [
+        gg.geom_point(na_rm=True),
+        gg.scale_x_date(breaks=Some([0.0, 19782.0]?), date_labels="%Y-%m-%d"),
+    ]?)?
+    svg_date = svg_of(&p_date_actual)?
+    print("date_exact", svg_date == svg_of(&p_date_expected)?, "1970-01-01" in svg_date and "2024-02-29" in svg_date)?
+
+    ref_ms = gg.table([
+        ("c_dt_ms", Column.MaybeDateTime([
+            Some(std.time.Timestamp(-2, 500000000u32)),
+            Some(std.time.Timestamp(-1, 999000000u32)),
+            Some(std.time.Timestamp(1, 500000000u32)),
+        ]?)),
+        ("c_f32", Column.MaybeNum([Some(1.5), Some(2.5), Some(3.5)]?)),
+    ]?)?
+    p_ms_a = gg.ggplot(tbl.share(), gg.aes("c_dt_ms", "c_f32"), [
+        gg.geom_point(),
+        gg.scale_x_datetime(limits=dt_limits(), date_labels="%Y-%m-%d %H:%M:%S"),
+    ]?)?
+    p_ms_e = gg.ggplot(ref_ms, gg.aes("c_dt_ms", "c_f32"), [
+        gg.geom_point(),
+        gg.scale_x_datetime(limits=dt_limits(), date_labels="%Y-%m-%d %H:%M:%S"),
+    ]?)?
+    print("dt_ms_exact", svg_of(&p_ms_a)? == svg_of(&p_ms_e)?)?
+
+    ref_us = gg.table([
+        ("c_dt_us", Column.MaybeDateTime([
+            Some(std.time.Timestamp(-2, 500000000u32)),
+            Some(std.time.Timestamp(-1, 999999000u32)),
+            Some(std.time.Timestamp(1, 500000000u32)),
+        ]?)),
+        ("c_f32", Column.MaybeNum([Some(1.5), Some(2.5), Some(3.5)]?)),
+    ]?)?
+    p_us_a = gg.ggplot(tbl.share(), gg.aes("c_dt_us", "c_f32"), [
+        gg.geom_point(),
+        gg.scale_x_datetime(limits=dt_limits(), date_labels="%Y-%m-%d %H:%M:%S"),
+    ]?)?
+    p_us_e = gg.ggplot(ref_us, gg.aes("c_dt_us", "c_f32"), [
+        gg.geom_point(),
+        gg.scale_x_datetime(limits=dt_limits(), date_labels="%Y-%m-%d %H:%M:%S"),
+    ]?)?
+    print("dt_us_exact", svg_of(&p_us_a)? == svg_of(&p_us_e)?)?
+
+    ref_ns = gg.table([
+        ("c_dt_ns", Column.MaybeDateTime([
+            Some(std.time.Timestamp(-2, 500000000u32)),
+            Some(std.time.Timestamp(-1, 999999999u32)),
+            Nothing,
+        ]?)),
+        ("c_f32", Column.MaybeNum([Some(1.5), Some(2.5), Some(3.5)]?)),
+    ]?)?
+    p_ns_a = gg.ggplot(tbl.share(), gg.aes("c_dt_ns", "c_f32"), [
+        gg.geom_point(na_rm=True),
+        gg.scale_x_datetime(limits=dt_limits(), date_labels="%Y-%m-%d %H:%M:%S"),
+    ]?)?
+    p_ns_e = gg.ggplot(ref_ns, gg.aes("c_dt_ns", "c_f32"), [
+        gg.geom_point(na_rm=True),
+        gg.scale_x_datetime(limits=dt_limits(), date_labels="%Y-%m-%d %H:%M:%S"),
+    ]?)?
+    print("dt_ns_exact", svg_of(&p_ns_a)? == svg_of(&p_ns_e)?)?
+    Ok(())
+
+def check_scalars(tbl: &gg.Table) -> Result[(), gg.PlotError | AllocError | IoError | BytesError]:
+    ref_dec = gg.table([
+        ("c_i8", Column.MaybeInt([Some(-5), Some(10), Nothing]?)),
+        ("c_dec", Column.MaybeNum([Some(12.5), Some(-3.25), Nothing]?)),
+        ("c_bool", Column.MaybeBool([Some(True), Some(False), Nothing]?)),
+        ("c_str", Column.MaybeText([Some("alpha"), Some("beta"), Nothing]?)),
+    ]?)?
+    p_dec_a = gg.ggplot(tbl.share(), gg.aes("c_i8", "c_dec", colour="c_bool", label="c_str"), [
+        gg.geom_point(na_rm=True),
+        gg.geom_text(na_rm=True),
+    ]?)?
+    p_dec_e = gg.ggplot(ref_dec, gg.aes("c_i8", "c_dec", colour="c_bool", label="c_str"), [
+        gg.geom_point(na_rm=True),
+        gg.geom_text(na_rm=True),
+    ]?)?
+    print("dec_and_scalars_exact", svg_of(&p_dec_a)? == svg_of(&p_dec_e)?)?
+
+    ref_u64 = gg.table([
+        ("c_u32", Column.MaybeInt([Some(70000), Some(0), Some(10)]?)),
+        ("c_u16", Column.MaybeInt([Some(500), Some(1000), Nothing]?)),
+        ("c_u64", Column.MaybeInt([Some(i64.MAX), Some(12), Nothing]?)),
+    ]?)?
+    p_u64_a = gg.ggplot(tbl.share(), gg.aes("c_u32", "c_u16", colour=gg.factor("c_u64")), [gg.geom_point(na_rm=True)]?)?
+    p_u64_e = gg.ggplot(ref_u64, gg.aes("c_u32", "c_u16", colour=gg.factor("c_u64")), [gg.geom_point(na_rm=True)]?)?
+    print("u64_exact", svg_of(&p_u64_a)? == svg_of(&p_u64_e)?)?
+    Ok(())
+
+def check_errors(f: &df.DataFrame) -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError]:
+    expect_wrong_kind(ggdf.from_frame(f), "Binary")?
+    expect_wrong_kind(ggdf.from_frame(f, columns=["raw_bytes"]?), "Binary")?
+    expect_wrong_kind(ggdf.from_frame(f, columns=["items"]?), "List")?
+    expect_wrong_kind(ggdf.from_frame(f, columns=["nested"]?), "Struct")?
+
+    big_u64 = df.frame([df.column_u64("big", [u64(i64.MAX) + 1u64]?)?]?)?
+    match ggdf.from_frame(&big_u64):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(msg))):
+            print("u64_overflow_ok", "i64.MAX" in msg)?
+        case Ok(_):
+            print("u64_overflow_bad_ok")?
+        case Err(other):
+            print("u64_overflow_bad", other)?
+
+    match ggdf.from_frame(f, columns=["c_f65"]?):
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("unknown_hint_ok", "did you mean \"c_f64\"" in msg)?
+        case Ok(_):
+            print("unknown_hint_bad_ok")?
+        case Err(other):
+            print("unknown_hint_bad", other)?
+
+    match ggdf.from_frame(f, columns=["c_i64", "c_i64"]?):
+        case Err(FramePlotError.Plot(PlotError.DuplicateColumn(name))):
+            print("dup_ok", name == "c_i64")?
+        case Ok(_):
+            print("dup_bad_ok")?
+        case Err(other):
+            print("dup_bad", other)?
+
+    match ggdf.from_frame(f, columns=[""]?):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("empty_name_ok", True)?
+        case Ok(_):
+            print("empty_name_bad_ok")?
+        case Err(other):
+            print("empty_name_bad", other)?
+
+    empty_sel = ggdf.from_frame(f, columns=[]?)?
+    print("empty_sel", empty_sel.height(), len(empty_sel.names()?))?
+
+    zero_cols = df.frame([]?)?
+    t_zc = ggdf.from_frame(&zero_cols)?
+    print("zero_cols", t_zc.height(), len(t_zc.names()?))?
+
+    zero_rows = df.frame([
+        df.column_f64("x", []?)?,
+        df.column_str("g", []?)?,
+    ]?)?
+    t_zr = ggdf.from_frame(&zero_rows)?
+    print("zero_rows", t_zr.height(), t_zr.names()?)?
+
+    mut too_many = list[str]()?
+    for _ in range(4097):
+        too_many.append("c_i64")?
+    match ggdf.from_frame(f, columns=too_many):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("cap_ok", True)?
+        case Ok(_):
+            print("cap_bad_ok")?
+        case Err(other):
+            print("cap_bad", other)?
+
+    # Wide-schema diagnostic bound (4,100 columns + long unknown column name).
+    mut wide_cols = list[df.Column]()?
+    for i in range(4100):
+        col_name = f"c_{i}"?
+        wide_cols.append(df.column_f64(&col_name, []?)?)?
+    wide = df.frame(&wide_cols)?
+    match ggdf.from_frame(&wide, columns=["missing"]?):
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("wide_diag_ok", msg.byte_len() <= 1024, "more)" in msg)?
+        case Ok(_):
+            print("wide_diag_bad_ok")?
+        case Err(other):
+            print("wide_diag_bad", other)?
+
+    mut long_parts = list[str]()?
+    for _ in range(30):
+        long_parts.append("abcdefghij")?
+    long_name = "".join(&long_parts)?
+    match ggdf.from_frame(&wide, columns=[long_name]?):
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("long_name_diag_ok", msg.byte_len() <= 1024, "..." in msg)?
+        case Ok(_):
+            print("long_name_diag_bad_ok")?
+        case Err(other):
+            print("long_name_diag_bad", other)?
+    Ok(())
+
+def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError | BytesError]:
+    b0 = std.bytes.from_text("raw")?
+    b1 = std.bytes.from_text("bin")?
+    b2 = std.bytes.from_text("end")?
+    bin_col = df.column_binary("raw_bytes", [b0, b1, b2]?)?
+    list_vals = df.column_i64("item", [1, 2, 3]?)?
+    list_col = df.column_list("items", &list_vals, [0, 1, 2, 3]?)?
+    st_inner = df.frame([df.column_i64("k", [7, 8, 9]?)?]?)?
+    struct_col = df.column_struct("nested", &st_inner)?
+
+    f = df.frame([
+        df.column_i8_nullable("c_i8", [Some(-5i8), Some(10i8), Nothing]?)?,
+        df.column_i16_nullable("c_i16", [Some(120i16), Some(-300i16), Some(0i16)]?)?,
+        df.column_i32_nullable("c_i32", [Some(1000i32), Some(2000i32), Nothing]?)?,
+        df.column_i64_nullable("c_i64", [Some(42), Some(-99), Some(0)]?)?,
+        df.column_u8_nullable("c_u8", [Some(3u8), Some(250u8), Some(7u8)]?)?,
+        df.column_u16_nullable("c_u16", [Some(500u16), Some(1000u16), Nothing]?)?,
+        df.column_u32_nullable("c_u32", [Some(70000u32), Some(0u32), Some(10u32)]?)?,
+        df.column_u64_nullable("c_u64", [Some(u64(i64.MAX)), Some(12u64), Nothing]?)?,
+        df.column_f32_nullable("c_f32", [Some(1.5f32), Some(2.5f32), Some(3.5f32)]?)?,
+        df.column_f64_nullable("c_f64", [Some(10.25), Some(20.5), Nothing]?)?,
+        df.column_decimal_nullable("c_dec", [Some(dec.of(1250, 2)), Some(dec.of(-325, 2)), Nothing]?, 10, 2)?,
+        df.column_bool_nullable("c_bool", [Some(True), Some(False), Nothing]?)?,
+        df.column_str_nullable("c_str", [Some("alpha"), Some("beta"), Nothing]?)?,
+        df.column_date_nullable("c_date", [Some(0i32), Some(19782i32), Nothing]?)?,
+        df.column_datetime_nullable("c_dt_ms", [Some(-1500), Some(-1), Some(1500)]?, df.TimeUnit.Milliseconds, utc=False)?,
+        df.column_datetime_nullable("c_dt_us", [Some(-1500000), Some(-1), Some(1500000)]?, df.TimeUnit.Microseconds, utc=True)?,
+        df.column_datetime_nullable("c_dt_ns", [Some(-1500000000), Some(-1), Nothing]?, df.TimeUnit.Nanoseconds, utc=True)?,
+        bin_col,
+        list_col,
+        struct_col,
+    ]?)?
+
+    supported = [
+        "c_i8", "c_i16", "c_i32", "c_i64",
+        "c_u8", "c_u16", "c_u32", "c_u64",
+        "c_f32", "c_f64", "c_dec",
+        "c_bool", "c_str",
+        "c_date", "c_dt_ms", "c_dt_us", "c_dt_ns",
+    ]?
+    tbl = ggdf.from_frame(&f, columns=supported)?
+    print("height", tbl.height(), "cols", len(tbl.names()?))?
+
+    reordered = ggdf.from_frame(&f, columns=["c_str", "c_f64", "c_i8"]?)?
+    print("reorder_ok", reordered.names()? == ["c_str", "c_f64", "c_i8"]?)?
+
+    check_temporal(&tbl)?
+    check_scalars(&tbl)?
+    check_errors(&f)?
+
+    print("frame_still_usable", f.height()?)?
+    print("dataframe plot from_frame ok")?
+    Ok(())
