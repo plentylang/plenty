@@ -206,6 +206,7 @@ struct Builder {
     scene: Scene,
     stack: Vec<usize>,
     text_bytes: usize,
+    image_bytes: usize,
     failure: Option<Error>,
 }
 
@@ -304,6 +305,7 @@ pub fn build_scene(render: impl FnOnce(u64) -> Result<(), Error>) -> Result<Scen
             scene: Scene::default(),
             stack: Vec::new(),
             text_bytes: 0,
+            image_bytes: 0,
             failure: None,
         });
         Ok(())

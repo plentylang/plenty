@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_FRAME_RGBA: usize = 8 * 1024 * 1024;
+
 // The strided byte-source adapter lends exactly len bytes until this call returns.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn plic_v1_image_rgba(
@@ -15,7 +17,7 @@ unsafe extern "C" fn plic_v1_image_rgba(
         if w == 0 || h == 0 || scale == 0 || data.is_null() || stride == 0 {
             return Err(Error::InvalidArgument);
         }
-        if w > 256 || h > 256 || scale > 16 || len > MAX_FRAME_TEXT - b.text_bytes {
+        if w > 256 || h > 256 || scale > 16 || len > MAX_FRAME_RGBA - b.image_bytes {
             return Err(Error::LimitExceeded);
         }
         let pixels = unsafe { copy_pixels(data, len, stride, w, h)? };
@@ -25,7 +27,7 @@ unsafe extern "C" fn plic_v1_image_rgba(
             kind: Kind::Image(handle, w * s, h * s),
             children: vec![],
         })?;
-        b.text_bytes += len;
+        b.image_bytes += len;
         Ok(())
     })
 }
@@ -52,6 +54,10 @@ pub(super) unsafe fn copy_pixels(
     pixels
         .try_reserve_exact(len)
         .map_err(|_| Error::OutOfMemory)?;
+    if stride == 1 {
+        pixels.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+        return Ok(pixels);
+    }
     for i in 0..len {
         pixels.push(unsafe { *data.add(i * stride) })
     }
@@ -77,6 +83,38 @@ mod tests {
             matches!(&scene.nodes[0].kind, Kind::Image(iced::widget::image::Handle::Rgba{pixels,..},4,4) if pixels.as_ref()==[1,2,3,255])
         );
     }
+    #[test]
+    fn rgba_budget_is_separate_and_resets_each_frame() {
+        let bytes = vec![255; 256 * 256 * 4];
+        for overflow in [true, false] {
+            let result = build_scene(|t| {
+                assert_eq!(plic_v1_column(t), 0);
+                command(t, |b| {
+                    b.text_bytes = MAX_FRAME_TEXT;
+                    Ok(())
+                });
+                for _ in 0..32 {
+                    assert_eq!(
+                        unsafe {
+                            plic_v1_image_rgba(t, bytes.as_ptr(), bytes.len(), 1, 256, 256, 1)
+                        },
+                        0
+                    );
+                }
+                if overflow {
+                    unsafe { plic_v1_image_rgba(t, bytes.as_ptr(), 4, 1, 1, 1, 1) };
+                }
+                plic_v1_end(t);
+                Ok(())
+            });
+            if overflow {
+                assert_eq!(result, Err(Error::LimitExceeded));
+            } else {
+                assert_eq!(result.unwrap().nodes.len(), 33);
+            }
+        }
+    }
+
     #[test]
     fn malformed_image_discards_snapshot() {
         assert_eq!(
