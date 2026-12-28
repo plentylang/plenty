@@ -23,6 +23,8 @@ extend to all four edges.
 
 For equal-width digits, replace `frame.text(&label)?` with
 `frame.styled_text(&label, iced.Typography.Body, family=iced.FontFamily.Monospace)?`.
+To choose a specific installed family, try
+`family=iced.FontFamily.Named("DejaVu Sans Mono")`.
 The other labels keep their default font.
 
 **Immediate:** read `egui_counter/src/main.plenty`. `draw` has the exclusive

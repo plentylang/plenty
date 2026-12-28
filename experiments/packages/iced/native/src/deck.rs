@@ -78,7 +78,67 @@ unsafe extern "C" fn plic_v3_styled(
     }
     unsafe {
         leaf(token, p, len, None, |s| {
-            Kind::Styled(s, size, color, family)
+            Kind::Styled(s, size, color, Typeface::Generic(family))
+        })
+    }
+}
+
+// iced::font::Family::Name borrows for the process lifetime. Intern each
+// distinct family once, with a hard cap even for an app generating new names.
+fn intern(name: &str) -> Result<&'static str, Error> {
+    static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    match names.binary_search(&name) {
+        Ok(index) => Ok(names[index]),
+        Err(index) => {
+            if names.len() >= 4096 {
+                return Err(Error::LimitExceeded);
+            }
+            names.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            let mut owned = String::new();
+            owned
+                .try_reserve_exact(name.len())
+                .map_err(|_| Error::OutOfMemory)?;
+            owned.push_str(name);
+            let name: &'static str = owned.leak();
+            names.insert(index, name);
+            Ok(name)
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn plic_v4_named(
+    token: u64,
+    p: *const u8,
+    len: usize,
+    size: u32,
+    color: u32,
+    name: *const u8,
+    bytes: usize,
+) -> u32 {
+    let mut family = None;
+    let status = command(token, |builder| {
+        if size > 3 || color > 4 || name.is_null() || bytes == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        if bytes > 256 || builder.text_bytes + bytes > MAX_FRAME_TEXT {
+            return Err(Error::LimitExceeded);
+        }
+        // The UTF-8 adapter lends the family bytes for this call only.
+        let name = std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, bytes) })
+            .map_err(|_| Error::InvalidArgument)?;
+        if name.trim().is_empty() || name.chars().any(char::is_control) {
+            return Err(Error::InvalidArgument);
+        }
+        family = Some(intern(name)?);
+        builder.text_bytes += bytes;
+        Ok(())
+    });
+    let Some(family) = family else { return status };
+    unsafe {
+        leaf(token, p, len, None, |s| {
+            Kind::Styled(s, size, color, Typeface::Named(family))
         })
     }
 }
@@ -93,6 +153,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn named_family_is_retained_and_checked() {
+        let render = |name: &[u8]| {
+            build_scene(|token| {
+                unsafe {
+                    plic_v4_named(token, b"x".as_ptr(), 1, 2, 0, name.as_ptr(), name.len());
+                }
+                Ok(())
+            })
+        };
+        let scene = render(b"DejaVu Sans").unwrap();
+        assert!(matches!(
+            scene.nodes[0].kind,
+            Kind::Styled(_, 2, 0, Typeface::Named("DejaVu Sans"))
+        ));
+        assert!(std::ptr::eq(
+            intern("DejaVu Sans").unwrap(),
+            intern("DejaVu Sans").unwrap()
+        ));
+        for invalid in [b"".as_slice(), b"  ", b"a\nb", b"\xff"] {
+            assert!(matches!(render(invalid), Err(Error::InvalidArgument)));
+        }
+        assert!(matches!(render(&[b'a'; 257]), Err(Error::LimitExceeded)));
+    }
+
+    #[test]
     fn styled_families_are_checked_and_retained() {
         let caption = b"Sample";
         let render = |family| {
@@ -105,7 +190,9 @@ mod tests {
         };
         for family in 0..=4 {
             let scene = render(family).unwrap();
-            assert!(matches!(scene.nodes[0].kind, Kind::Styled(_, 2, 1, f) if f == family));
+            assert!(
+                matches!(scene.nodes[0].kind, Kind::Styled(_, 2, 1, Typeface::Generic(f)) if f == family)
+            );
         }
         assert!(matches!(render(5), Err(Error::InvalidArgument)));
     }

@@ -1330,7 +1330,7 @@ draggable splits and [keyed, measured lists](../design/stdlib/gui-iced-widgets/v
 A root [themer](../design/stdlib/gui-iced-widgets/themer.md) sets the window
 background, including the margins. Nested themes apply to their subtrees.
 [Styled text](../design/stdlib/gui-iced-widgets/text.md) supports a generic
-font family per label with a sans-serif default.
+or named font family per label with a sans-serif default.
 Both GUI drivers pin conservative blocking effects across callback bodies
 and state cleanup.
 
