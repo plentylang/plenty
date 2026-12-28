@@ -657,6 +657,9 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
         self.ensure_concrete_output(name, at)?;
+        if self.second_view_input(name, at)?.is_some() {
+            return Err(at.error("a Callable cannot represent two possible origins for a returned view. Call the function directly"));
+        }
         if self.generics.serial_stack.contains_key(name) {
             return Err(at.error("a typed serialization entry point cannot be taken as a function value because its native stack check requires a direct call; use an ordinary wrapper function with concrete adapter types containing the direct call"));
         }

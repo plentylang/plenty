@@ -81,7 +81,7 @@ pub(super) struct State {
     /// Loans of the reference items of lent pipelines this borrower received.
     pub(super) lent_item_loans: HashSet<usize>,
     /// Additional item origins of a multi-source loan (`chain` or multi-source
-    /// borrowing generator frame) beyond its first source, so return, yield,
+    /// borrowing generator frame, or a returned view) so return, yield,
     /// and retarget checks verify every branch.
     pub(super) extra_item_origins: HashMap<usize, Vec<usize>>,
     /// Strict receiver-bound items from structural user iterators, including

@@ -231,6 +231,9 @@ pub(super) fn prepare(
         compiled: Vec::new(),
         tail_candidates: HashMap::default(),
         active: HashSet::default(),
+        pending_views: Vec::new(),
+        view_path: Vec::new(),
+        recursive_views: HashSet::default(),
         frames: HashMap::default(),
         display_names: HashMap::default(),
         frame_instances: HashMap::default(),
@@ -372,6 +375,11 @@ pub(super) struct Engine {
     pub(super) compiled: Vec<Op>,
     pub(super) tail_candidates: HashMap<String, Vec<tail_calls::Candidate>>,
     pub(super) active: HashSet<functions::Symbol>,
+    /// Unchecked callees whose bodies determine the current caller's loans.
+    pub(super) pending_views: Vec<functions::Symbol>,
+    /// Suspended callers, in order, for detecting recursive view selection.
+    pub(super) view_path: Vec<functions::Symbol>,
+    pub(super) recursive_views: HashSet<functions::Symbol>,
     pub(super) frames: HashMap<(String, Vec<Ty>), String>,
     /// Source names of generic instances and frame specializations, by
     /// symbol, for diagnostics after lowering (`Origins::display`).

@@ -113,7 +113,10 @@ information. They point into typed local, frame, field, or collection storage;
 source loans determine when those locations remain usable. Function values are
 code addresses without capture environments. Returned-reference analysis caches
 precise field-origin summaries when available and otherwise uses conservative
-owner projections.
+owner projections. For a direct shared view result, the checker records
+a second source only if the body can return either shared view. An iterative
+worklist checks forward declarations before finalizing their callers.
+The result loan keeps both argument loans live through reborrows.
 
 Scalar references read and write only the scalar's declared bytes, whether they
 address a packed list element, a local slot, or a projected enum payload. Slot
