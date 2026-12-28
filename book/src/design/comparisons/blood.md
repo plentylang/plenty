@@ -20,7 +20,7 @@ the safety of a particular compiler build.
 | If the job is to… | Advantage | Deciding factor |
 |---|---|---|
 | Turn a short script into a native program | Plenty | Run one file directly, with familiar imports, comprehensions and named arguments |
-| Keep fields from a parser without copying their text | Blood | Containers can retain views, and returned views can borrow from several possible inputs |
+| Keep fields from one source without copying their text | Both | Plenty indexes one source. Blood can also store views with different origins |
 | Keep serving requests after an allocation fails | Plenty | Recoverable growth errors, allocator selection and bounded storage |
 | Require a resource to be explicitly consumed | Blood | Linear types and checked obligations on exit |
 | Make overflow recoverable or rule it out by construction | Plenty | Typed arithmetic errors and compiler-proved integer intervals |
@@ -93,9 +93,10 @@ custom
 
 This works because copying a Plenty string can share its immutable storage.
 It doesn't solve the case of two arbitrary substrings. For a parser over
-one input, a [view class](../language/05-ownership/view-classes.md) can keep
-the buffer borrowed alongside a cursor. For many fields, another option is
-to store ranges and borrow each field from the original buffer when needed.
+one input, [`std.text.fields`](../stdlib/text.md#borrowed-fields) keeps
+the buffer borrowed alongside a byte index. Repeated lookups borrow each
+field in place. The [view class](../language/05-ownership/view-classes.md)
+ties the index and every result to that single source.
 
 ### Ownership at the call site
 

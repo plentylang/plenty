@@ -1,0 +1,59 @@
+# Compile with plenty --compile examples/text_fields_bench.plenty -o /tmp/fields
+# /tmp/fields view 1000 512     # also copy, hand or base, and 3 for short fields
+# Each repetition builds the index or owned split, reads every nonempty
+# field twice in permuted order, then drops the result. Input setup and
+# printing fall outside elapsed nanoseconds. Compare large heap requests with
+# valgrind --tool=memcheck /tmp/fields view 1 512, subtracting base 1 512.
+# This excludes small pooled allocations, including collection headers.
+import std.bytes
+import std.text
+import std.time
+
+def main() -> Result[(), IoError | AllocError | ParseError | OverflowError[i64] | std.text.TextError]:
+    options = args()?
+    if len(options) != 4:
+        print("usage: fields view|copy|hand|base repeats width")?
+        return Ok(())
+    mode = options[1]
+    repeats = i64.parse(options[2])?
+    width = i64.parse(options[3])?
+    if repeats < 1 or width < 1:
+        print("repeats and width must be positive")?
+        return Ok(())
+    item = "x".repeat(width)?
+    line = (item + ",")?.repeat(1024)?
+    data = line.as_bytes()
+    mut total = 0
+    start = std.time.monotonic_now()
+    for _ in range(repeats):
+        if mode == "view":
+            fields = std.text.fields(line, ",")?
+            for i in range(2048):
+                field = fields.get(i * 601 % 1024)
+                total += field.byte_len()
+        elif mode == "copy":
+            fields = line.split(",")?
+            for i in range(2048):
+                total += fields[i * 601 % 1024].byte_len()
+        elif mode == "hand":
+            # Byte boundaries suffice when the consumer only needs lengths.
+            mut ranges = list[i64].with_capacity((std.bytes.count_byte(data, 44u8) + 1) * 2)?
+            mut at = 0
+            while Some(offset) = std.bytes.find_byte(&data[at:], 44u8):
+                stop = at + offset
+                ranges.append(at)?
+                ranges.append(stop)?
+                at = stop + 1
+            ranges.append(at)?
+            ranges.append(len(data))?
+            for i in range(2048):
+                index = i * 601 % 1024 * 2
+                low = ranges[index]
+                high = ranges[index + 1]
+                total += len(&data[low:high])
+        elif mode != "base":
+            print("expected view, copy, hand or base")?
+            return Ok(())
+    elapsed = std.time.monotonic_now().saturating_duration_since(&start)
+    print(elapsed.as_nanoseconds(), total)?
+    Ok(())

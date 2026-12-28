@@ -16,7 +16,9 @@ Maximum-split arguments are unsupported.
 Matches are literal, non-overlapping, and scanned left to right. Leading,
 trailing, and adjacent separators produce empty pieces. Empty input yields
 `[""]`; no match yields one piece containing the input's contents. Multibyte
-separators and NUL work without normalization.
+separators and NUL work without normalization. For repeated lookups that
+can borrow the input, [`std.text.fields`](../../stdlib/text.md#borrowed-fields)
+indexes the pieces without copying their text.
 
 ## Whitespace
 

@@ -1251,6 +1251,29 @@ time. High bytes and NUL are preserved, owned results remain fallible, and
 existing explicit-range `Bytes.find`/`count` calls keep their signatures.
 General list-view parity and iterator-based joins are not claimed here.
 
+## Indexed text fields (issue #1141)
+
+[`std.text.fields`](../design/stdlib/text.md#borrowed-fields) retains a single
+input loan and an owned list of field ends. Each indexed field borrows through
+the collection. This B11 subset uses ordinary view classes.
+
+`examples/text_fields_bench.plenty` builds 1,024 comma-terminated fields
+and a final empty field, reads the 1,024 lengths twice in permuted order
+and drops the result. The manual version stores start and end offsets in a
+flat list and reads byte slices. On a Ryzen 7 7840HS, median time per record
+over seven runs of 300 records on one core was as follows.
+
+| Method | 3-byte fields | 512-byte fields | Large heap requests with 512-byte fields |
+|---|---:|---:|---:|
+| `std.text.fields` | 28 µs | 208 µs | 1 (8,208 bytes) |
+| `str.split` | 49 µs | 313 µs | 1,025 (573,456 bytes) |
+| Manual ranges | 23 µs | 206 µs | 1 (16,400 bytes) |
+
+Heap requests are Valgrind Memcheck totals for one record minus the
+`base` run. They exclude small pooled allocations, including collection
+headers. With 3-byte fields all three methods made a single large request
+because short strings fit inline.
+
 ## Runtime-backed text input views (issue #864)
 
 Forty-nine read-only text declarations across 13 standard-library modules accept

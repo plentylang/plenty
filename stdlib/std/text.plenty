@@ -32,6 +32,54 @@ pub enum TextError:
     Allocation(AllocError)
     Bytes(BytesError)
 
+# A returned field borrows through its receiver. Record only the byte end
+# of each field, since every separator has the same width.
+pub class Fields:
+    _source: &strview
+    _ends: list[i64]
+    _width: i64
+
+    pub def len(self) -> i64:
+        len(self._ends)
+
+    pub def get(self, index: i64) -> &strview:
+        if index < 0 or index >= len(self._ends):
+            __trap("Fields.get: index is outside 0..len()")
+        mut start = 0
+        if index > 0:
+            # Every end except the last precedes a complete separator.
+            unchecked:
+                start = self._ends[index - 1] + self._width
+        field_view(__regex_text_view(self._source, start, self._ends[index]))
+
+def field_view(text: &strview) -> &strview:
+    text
+
+pub def fields(text: &strview, separator: &strview, max_fields: NonNegative[i64] = 65536) -> Result[Fields, TextError]:
+    width = separator.byte_len()
+    if width == 0:
+        __trap("fields: separator must not be empty")
+    data = text.as_bytes()
+    needle = separator.as_bytes()
+    matches = if width == 1:
+        std.bytes.count_byte(data, needle[0])
+    else:
+        std.bytes.count(data, needle)
+    if matches >= max_fields.get():
+        return Err(TextError.LimitExceeded)
+    # matches + 1 fits the field limit. Each match lies entirely in
+    # data[start:], and UTF-8 matches begin and end at scalar boundaries.
+    index = unchecked:
+        mut ends = text_result(list[i64].with_capacity(matches + 1))?
+        mut start = 0
+        for _ in range(matches):
+            stop = start + std.bytes.find(&data[start:], needle).unwrap()
+            ends.append(stop).map_error(TextError.Allocation)?
+            start = stop + width
+        ends.append(len(data)).map_error(TextError.Allocation)?
+        ends
+    Ok(Fields(text, index, width))
+
 def byte_result[T](value: Result[T, BytesError]) -> Result[T, TextError]:
     match value:
         case Ok(result):
