@@ -347,9 +347,8 @@ A timeout can only finish promptly if the work cooperates with cancellation.
 Plenty provides [scoped threads, executors, futures and channels](../facilities/03-concurrency/index.md).
 [`Completions`](../stdlib/sync.md) limits outstanding jobs and hands back
 results as they finish. If submission fails, the caller gets the job back.
-Waiting for any future currently sleeps on one for up to 10 ms and scans
-the slots again. A different future that finished just after the scan can
-wait most of that interval. Returning a winning result also leaves the
+A job finishing in any slot wakes the collector, even when jobs run in
+different pools. Returning a winning result leaves the
 application responsible for cancelling and collecting other work.
 
 For a service that must survive a handler trap, Plenty offers a different

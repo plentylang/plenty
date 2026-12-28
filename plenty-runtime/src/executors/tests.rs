@@ -269,7 +269,7 @@ fn cell_moves_inline_result_before_releasing_storage() {
             selection: crate::allocator::Allocator::system(),
             data: job.add(1).cast(),
             words,
-            phase: Mutex::new(Phase::Ready),
+            state: Mutex::new(State::new(Phase::Ready)),
             completed: Condvar::new(),
         });
         let range = ranges::Range::new(3, 9, 1, true);
@@ -300,7 +300,7 @@ fn timed_wait_preserves_pending_cancelled_and_completed_futures() {
             selection: crate::allocator::Allocator::system(),
             data: job.add(1).cast(),
             words,
-            phase: Mutex::new(Phase::Pending),
+            state: Mutex::new(State::new(Phase::Pending)),
             completed: Condvar::new(),
         });
         (*job).data.write(7);
@@ -325,7 +325,7 @@ fn timed_wait_preserves_pending_cancelled_and_completed_futures() {
             selection: crate::allocator::Allocator::system(),
             data: job.add(1).cast(),
             words,
-            phase: Mutex::new(Phase::Running),
+            state: Mutex::new(State::new(Phase::Running)),
             completed: Condvar::new(),
         });
         assert!(!wait_timeout(job, 0));
@@ -334,7 +334,7 @@ fn timed_wait_preserves_pending_cancelled_and_completed_futures() {
             scope.spawn(move || {
                 let job = std::ptr::with_exposed_provenance_mut::<Job>(address);
                 (*job).data.add(1).write(42);
-                *lock(&(*job).phase) = Phase::Ready;
+                lock(&(*job).state).complete(Phase::Ready);
                 (*job).completed.notify_all();
             });
             assert!(wait_timeout(job, u64::MAX));
@@ -620,5 +620,84 @@ fn submitter_outlives_its_owner_and_reports_shutdown() {
         let closed = submit_detached(pool_of(handle), 9, &NUMBER, &UNIT, count).unwrap_err();
         assert_eq!(closed, 1, "Shutdown");
         plenty_release(handle);
+    }
+}
+
+#[test]
+fn wait_any_covers_registration_races_and_detaches_every_link() {
+    unsafe fn pending() -> *mut Job {
+        unsafe {
+            let job = memory::try_allocate::<Job, u128>(2).unwrap();
+            job.write(Job {
+                header: Header::new(destroy_job),
+                input: &NUMBER,
+                output: &NUMBER,
+                entry: square,
+                shared: std::ptr::null(),
+                selection: crate::allocator::Allocator::system(),
+                data: job.add(1).cast(),
+                words: 2,
+                state: Mutex::new(State::new(Phase::Pending)),
+                completed: Condvar::new(),
+            });
+            (*job).data.write(7);
+            job
+        }
+    }
+    unsafe {
+        let first = pending();
+        let second = pending();
+        let jobs = [first, second];
+        let detached = || {
+            for job in jobs {
+                assert!(lock(&(*job).state).unregistered());
+            }
+        };
+        // Timeout leaves the same jobs available for a second wait.
+        wait_any::run(jobs.into_iter(), 0);
+        detached();
+        // Cancel the first while the second is being registered. The cloned
+        // iterator used to detach the prefix must yield the same jobs.
+        let fired = std::cell::Cell::new(false);
+        wait_any::run(
+            jobs.into_iter().inspect(|&job| {
+                if job == second && !fired.replace(true) {
+                    assert!(!lock(&(*first).state).unregistered());
+                    assert!(cancel(first));
+                }
+            }),
+            u64::MAX,
+        );
+        detached();
+        // An already-cancelled later job must undo the first registration.
+        wait_any::run([second, first].into_iter(), u64::MAX);
+        detached();
+        assert!(cancel(second));
+        for job in jobs {
+            plenty_release(job.cast());
+        }
+
+        // Wait until both slots have registered before publishing a result
+        // into the second one. There is no timer to wake a missed notification.
+        let first = pending();
+        let second = pending();
+        let address = second.expose_provenance();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let job = std::ptr::with_exposed_provenance_mut::<Job>(address);
+                while lock(&(*job).state).unregistered() {
+                    std::thread::yield_now();
+                }
+                (*job).data.add(1).write(42);
+                lock(&(*job).state).complete(Phase::Ready);
+            });
+            wait_any::run([first, second].into_iter(), u64::MAX);
+        });
+        assert!(lock(&(*first).state).unregistered());
+        assert!(lock(&(*second).state).unregistered());
+        assert!(cancel(first));
+        assert_eq!(take_result(second), Some(42));
+        plenty_release(first.cast());
+        plenty_release(second.cast());
     }
 }

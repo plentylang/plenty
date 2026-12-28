@@ -3508,6 +3508,19 @@ unsafe fn render_view(value: u128, element: &Type, out: &mut crate::render_buffe
     }
 }
 
+/// Borrow the occupied slots of a checked list[Option[Future[T]]]. The
+/// compiler keeps the list and each future live and immutable during the wait.
+pub(crate) unsafe fn future_slots<'a>(
+    owner: u128,
+) -> impl Iterator<Item = *mut crate::executors::Job> + Clone + 'a {
+    let list = unsafe { &*(owner as *const Collection) };
+    let option = list.ty().key();
+    (0..list.len()).filter_map(move |index| {
+        let slot = list.entries.get(index).key;
+        (option.tag(slot) == 1).then(|| option.unpack(slot) as *mut crate::executors::Job)
+    })
+}
+
 /// Narrow ABI: a live borrowed list, dictionary or set owner, with no
 /// ownership transfer; all three are a [`Collection`]. Besides
 /// these helpers, generated code reads only the dense row fields named in

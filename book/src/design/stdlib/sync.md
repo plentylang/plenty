@@ -187,16 +187,20 @@ unchanged, and any finished result `submit` found stays in its slot for
 `submit`, so `is_full()` followed by `next()` makes room before an expensive or
 fallible preparation, and nothing needs releasing if that preparation fails.
 
-`next`, `next_before` and `submit` on a full collector wait for whichever job
-finishes first. Futures have no wait-for-any primitive, so these waits sleep on
-one future for at most 10 ms and then check every slot; a result can be handed
-back up to 10 ms after it finished, and each check is linear in `capacity()`.
-`next_or_recv_before` checks the receiver before the slots on every pass, so a
-waiting message wins over finished jobs and a stop request is not delayed by a
-stream of results. With no outstanding job it waits on the receiver alone. A
-disconnected receiver returns `WaitError.Disconnected` even when a result is
-ready. Deadline and cancellation rules match the
-typed deadline waits above, and a ready result wins over an expired deadline.
+`next`, `next_before` and `submit` on a full collector can wake on any
+outstanding job, including jobs from different pools. Finishing or cancelling
+a job wakes the collector without a polling delay. Checking the slots takes
+linear time in `capacity()` and allocates nothing. If several results are
+ready, the first occupied ready slot wins. Completion order is approximate.
+
+`next_before` checks for a result before cancellation and timeout.
+`next_or_recv_before` checks cancellation first, then a message or
+disconnection, then a result, then the deadline. A waiting message takes
+priority even if jobs keep finishing. With no outstanding job it waits on
+the receiver alone. While waiting on futures, both deadline methods wake at
+least once per 10 ms sleep interval to recheck the separate token and, for
+`next_or_recv_before`, the receiver. Scheduling and lock contention can
+delay those checks.
 With no outstanding job, `next` returns `Nothing` and `next_before` returns
 `Ok(Nothing)` at once, as `Deque.pop` does on an empty deque; neither waits.
 

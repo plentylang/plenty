@@ -2702,3 +2702,47 @@ def main() -> Result[(), E]:
         "True\n100\n2\n",
     );
 }
+
+#[test]
+fn completions_wait_across_pools_and_preserve_slots_on_cancellation() {
+    runs(
+        r#"from std.sync import Completions, WaitError
+from std.time import deadline_after, monotonic_now, seconds
+
+def main() -> Result[(), AllocError | IoError | PoolError | SubmitError[()] | FutureError | RangeError | WaitError | SendError[()]]:
+    mut done = Completions[i64](2)?
+    gate, inbox = channel[()](1)?
+    stop = CancellationToken()?
+    soon = deadline_after(&monotonic_now(), &seconds(5u32))?
+    with ThreadPoolExecutor(1, 1)? as a, ThreadPoolExecutor(1, 1)? as b:
+        first = def once [inbox]() -> i64:
+            drop(inbox.recv())
+            1
+        drop(done.submit(a, first).drop_job()?)
+        stop.cancel()
+        match done.next_before(&soon, &stop):
+            case Err(WaitError.Cancelled):
+                print(done.len())?
+            case _ as unexpected:
+                drop(unexpected)
+        drop(done.submit(b, def once () -> i64: 2).drop_job()?)
+        # A full submission must make progress on the other pool.
+        print(done.submit(b, def once () -> i64: 3).drop_job()?.unwrap()?)?
+        print(done.next().unwrap()?)?
+        gate.send(())?
+        last = done.next().unwrap()?
+        print(last, done.is_empty())?
+    Ok(())
+"#,
+        "1\n2\n3\n1 True\n",
+    );
+}
+
+#[test]
+fn completions_native_wait_is_private() {
+    let error = support::check_error("__wait_for_any[i64](42, 0u64)");
+    assert!(
+        error.contains("reserved for the standard library"),
+        "{error}"
+    );
+}

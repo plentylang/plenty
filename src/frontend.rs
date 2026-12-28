@@ -811,6 +811,7 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__sqlite_row_text"
                 | "__sqlite_row_bytes"
                 | "__sqlite_reserve_append"
+                | "__wait_for_any"
                 | list_retag::LIST_RETAG
                 | "__io_is_terminal"
                 | "__io_enable_ansi_stdout"
@@ -2172,6 +2173,9 @@ impl Lower<'_> {
                 }
                 if name == "Box" {
                     return self.protocol_box(types, args, &e.at, ops).map(Some);
+                }
+                if name == "__wait_for_any" && !self.names.contains_key(name) {
+                    return self.wait_for_any(types, args, &e.at, ops);
                 }
                 if name == list_retag::LIST_RETAG && !self.names.contains_key(name) {
                     return self.list_retag(types, args, &e.at, ops);
