@@ -278,3 +278,120 @@ def main() -> Result[(), AllocError | IoError]:
     )
     .unwrap();
 }
+
+/// A class that held a view inside a sum outlived the list the view borrows.
+/// The generic view was missed in either order, because its instance is
+/// always defined after the class that first names it.
+#[test]
+fn a_class_field_cannot_smuggle_a_view_out_of_its_owner() {
+    let rest = "\
+def make() -> Result[SLOT, AllocError]:
+    owner = [11, 22, 33]?
+    Ok(SLOT(VIEW(&owner)))
+def main() -> Result[(), AllocError | IoError]:
+    slot = make()?
+    other = [77, 88, 99]?
+    match &slot.one:
+        case View(data):
+            print(data)?
+        case _:
+            pass
+    print(other)?
+    Ok(())
+";
+    let plain = "class View:\n    data: &list[i64]\n";
+    let generic = "class View[T]:\n    data: &list[T]\n";
+    for (view, slot, used, field) in [
+        (plain, "Slot", "Slot", "View"),
+        (generic, "Slot", "Slot", "View[i64]"),
+        (plain, "Slot[T]", "Slot[i64]", "View"),
+        (generic, "Slot[T]", "Slot[i64]", "View[T]"),
+    ] {
+        let slot = format!(
+            "class {slot}:\n    one: {field} | i64\n    def __init__(self, v: {field}) -> ():\n        self.one = v\n"
+        );
+        let rest = rest
+            .replace("SLOT", used)
+            .replace("VIEW", &field.replace("[T]", "[i64]"));
+        for (source, line) in [
+            (format!("{view}{slot}{rest}"), 4),
+            (format!("{slot}{view}{rest}"), 2),
+        ] {
+            let error = check_source(&source).unwrap_err().to_string();
+            let expected = format!("{line}:10: anonymous sum members must be storable owned types");
+            assert!(error.starts_with(&expected), "{error}\n{source}");
+        }
+    }
+}
+
+/// Enums and aliases that hold such a class blame its field.
+#[test]
+fn an_invalid_field_is_reported_through_its_holders() {
+    let view = "class View:\n    data: &i64\n";
+    let slot = "class Slot:\n    one: View | i64\n    def __init__(self, v: View) -> ():\n        self.one = v\n";
+    for holder in ["enum User:\n    One(Slot)\n", "type User = list[Slot]\n"] {
+        for parts in [
+            [view, slot, holder],
+            [view, holder, slot],
+            [slot, view, holder],
+            [slot, holder, view],
+            [holder, view, slot],
+            [holder, slot, view],
+        ] {
+            let declarations = parts.concat();
+            let before = &declarations[..declarations.find("    one:").unwrap()];
+            let line = before.lines().count() + 1;
+            let source = format!("{declarations}def main() -> ():\n    pass\n");
+            let error = check_source(&source).unwrap_err().to_string();
+            let expected = format!("{line}:10: anonymous sum members must be storable owned types");
+            assert!(error.starts_with(&expected), "{error}\n{source}");
+        }
+    }
+}
+
+/// A field that is itself a reference, slice view or owned value of a type
+/// declared later stays legal, and its class works as a view.
+#[test]
+fn borrowed_fields_may_name_types_declared_later() {
+    let nominals = "\
+class Plain:
+    n: i64
+";
+    let users = "\
+class Window:
+    rows: &[Plain]
+    def __init__(self, rows: &[Plain]) -> ():
+        self.rows = rows
+class Pick:
+    one: &(Plain | i64)
+class Sum:
+    one: Plain | i64
+    def __init__(self, n: i64) -> ():
+        self.one = Plain(n)
+class Editor[T]:
+    data: &mut T
+";
+    let main = "\
+def main() -> Result[(), AllocError | IoError]:
+    rows = [Plain(1), Plain(2)]?
+    print(len(Window(&rows).rows))?
+    sum = Sum(3)
+    pick = Pick(&sum.one)
+    match pick.one:
+        case Plain(n):
+            print(n)?
+        case _:
+            pass
+    mut plain = Plain(4)
+    mut editor = Editor(&mut plain)
+    editor.data.n = 5
+    print(plain.n)?
+    Ok(())
+";
+    for source in [
+        format!("{nominals}{users}{main}"),
+        format!("{users}{main}{nominals}"),
+    ] {
+        support::assert_stdout(&source, "2\n3\n5\n");
+    }
+}
