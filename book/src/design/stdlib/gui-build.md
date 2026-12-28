@@ -73,15 +73,21 @@ with the bridge, renderer and executable runtime, never a second runtime.
 
 ## Compatibility and limits
 
-For egui, pass ordinary `create` and `draw` function values to `run`; the checked adapter belongs to the std module. For iced, pass `create`, `view`, and optionally `update` as shown in the [counter lesson](../../tutorial/special-purpose/gui-counters.md).
+For egui, pass ordinary `create` and `draw` function values to `run`.
+For iced, pass `create`, `view` and optionally `update` to `run`, or pass
+owned state, `view` and `update` to [`run_desktop`](gui-iced.md#desktop-applications).
+See the [counter and worker examples](../../tutorial/special-purpose/gui-counters.md).
+
 The bridge compiles against a fixed C header from the reviewed interface. The
 app object supplies checked adapters, a type-specific destructor, and its
 [ownership contract guard](../facilities/04-interop/contracts.md#compatibility-fingerprints).
 The final link independently **requires the reviewed guard**: identical C
 prototypes are not sufficient. A change from `&mut State` to `State` or even
 an extra unrelated export no longer satisfies the contract. Never update the
-pin from the input being linked. Changing the private model or callback bodies
-need not change the contract. This is compatibility, not a native-code sandbox.
+pin from the input being linked. The pinned GUI drivers conservatively mark callbacks
+and model destruction as potentially blocking. A model can own an executor
+or call a future method without changing the pin. Avoid blocking operations
+during updates, including cleanup that joins workers. This is compatibility, not a native-code sandbox.
 
 This is a baseline-CPU **package executable** build, not a script or
 single-file launcher, test-hook/fuzz target, cross-build, plugin mechanism,

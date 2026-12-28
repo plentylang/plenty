@@ -424,3 +424,79 @@ fn callback_failure_precedes_a_native_loop_error_during_exit() {
         Err(Error::NativeFailure)
     );
 }
+
+#[test]
+fn fill_height_is_not_a_fixed_height_sentinel() {
+    let scene = build_scene(|t| {
+        assert_eq!(column(t), 0);
+        for height in [128, u16::MAX] {
+            assert_eq!(plic_v1_scrollable(t, height), 0);
+            assert_eq!(text(t, b"body", 0), 0);
+            assert_eq!(plic_v1_end(t), 0);
+        }
+        assert_eq!(deck::plic_v2_fill(t), 0);
+        assert_eq!(text(t, b"fill", 0), 0);
+        assert_eq!(plic_v1_end(t), 0);
+        assert_eq!(plic_v1_end(t), 0);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(scene.nodes[1].kind, Kind::Scrollable(128));
+    assert_eq!(scene.nodes[3].kind, Kind::Scrollable(u16::MAX));
+    assert_eq!(scene.nodes[5].kind, Kind::ScrollableFill);
+}
+
+#[test]
+fn desktop_layout_rejects_invalid_values_and_duplicate_keys() {
+    for bad in [f32::NAN, f32::INFINITY, -1.0] {
+        assert_eq!(
+            build_scene(|t| {
+                deck::plic_v2_viewport(t, 1, bad, 0.0);
+                Ok(())
+            }),
+            Err(Error::InvalidArgument)
+        );
+        assert_eq!(
+            build_scene(|t| {
+                deck::plic_v2_split(t, 1, true, bad, 32);
+                Ok(())
+            }),
+            Err(Error::InvalidArgument)
+        );
+        assert_eq!(
+            build_scene(|t| {
+                deck::plic_v2_zoom(t, bad);
+                Ok(())
+            }),
+            Err(Error::InvalidArgument)
+        );
+    }
+    assert_eq!(
+        build_scene(|t| {
+            assert_eq!(deck::plic_v2_viewport(t, 9, 0.0, 90000.0), 0);
+            assert_eq!(deck::plic_v2_item(t, 1), 0);
+            assert_eq!(text(t, b"first", 1), 0);
+            assert_eq!(plic_v1_end(t), 0);
+            deck::plic_v2_item(t, 1);
+            Ok(())
+        }),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        build_scene(|t| {
+            assert_eq!(deck::plic_v2_viewport(t, 9, 0.0, 0.0), 0);
+            text(t, b"missing key", 0);
+            Ok(())
+        }),
+        Err(Error::InvalidLayout)
+    );
+    assert_eq!(
+        build_scene(|t| {
+            assert_eq!(deck::plic_v2_viewport(t, 9, 0.0, 0.0), 0);
+            assert_eq!(deck::plic_v2_item(t, 1), 0);
+            text(t, &vec![b'a'; MAX_TEXT + 1], 0);
+            Ok(())
+        }),
+        Err(Error::LimitExceeded)
+    );
+}

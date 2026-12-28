@@ -99,7 +99,24 @@ pub(super) fn checked_interface(
             .into());
         }
     }
-    let interface = crate::exports::Interface::new(name, &program.exports, &objects, &program.ops)?;
+    use crate::exports::Profile;
+    let profile = if program
+        .inputs
+        .standard_imports()
+        .filter_map(crate::toolchain::gui::Backend::for_module)
+        .any(|backend| backend.exports() == name)
+    {
+        Profile::Gui
+    } else {
+        Profile::Standard
+    };
+    let interface = crate::exports::Interface::with_profile(
+        name,
+        &program.exports,
+        &objects,
+        &program.ops,
+        profile,
+    )?;
     interface.validate_imports(&program.imported_symbols)?;
     Ok(interface)
 }

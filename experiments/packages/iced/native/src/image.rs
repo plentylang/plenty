@@ -18,20 +18,7 @@ unsafe extern "C" fn plic_v1_image_rgba(
         if w > 256 || h > 256 || scale > 16 || len > MAX_FRAME_TEXT - b.text_bytes {
             return Err(Error::LimitExceeded);
         }
-        if len != usize::from(w) * usize::from(h) * 4 {
-            return Err(Error::InvalidArgument);
-        }
-        (len - 1)
-            .checked_mul(stride)
-            .filter(|n| *n <= isize::MAX as usize)
-            .ok_or(Error::CapacityOverflow)?;
-        let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(len)
-            .map_err(|_| Error::OutOfMemory)?;
-        for i in 0..len {
-            pixels.push(unsafe { *data.add(i * stride) })
-        }
+        let pixels = unsafe { copy_pixels(data, len, stride, w, h)? };
         let (w, h, s) = (u32::from(w), u32::from(h), u32::from(scale));
         let handle = iced::widget::image::Handle::from_rgba(w, h, pixels);
         b.add(Node {
@@ -41,6 +28,34 @@ unsafe extern "C" fn plic_v1_image_rgba(
         b.text_bytes += len;
         Ok(())
     })
+}
+
+// Caller validates the size cap and lends the strided source through return.
+pub(super) unsafe fn copy_pixels(
+    data: *const u8,
+    len: usize,
+    stride: usize,
+    w: u16,
+    h: u16,
+) -> Result<Vec<u8>, Error> {
+    if w == 0 || h == 0 || data.is_null() || stride == 0 {
+        return Err(Error::InvalidArgument);
+    }
+    if len != usize::from(w) * usize::from(h) * 4 {
+        return Err(Error::InvalidArgument);
+    }
+    (len - 1)
+        .checked_mul(stride)
+        .filter(|n| *n <= isize::MAX as usize)
+        .ok_or(Error::CapacityOverflow)?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(len)
+        .map_err(|_| Error::OutOfMemory)?;
+    for i in 0..len {
+        pixels.push(unsafe { *data.add(i * stride) })
+    }
+    Ok(pixels)
 }
 
 #[cfg(test)]

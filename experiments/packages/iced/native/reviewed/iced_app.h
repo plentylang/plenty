@@ -74,12 +74,12 @@ uint32_t iced_app_handle_action(iced_app_Driver * p0, uint64_t p1, uint32_t *out
 /* On Err, *out_error is one of the iced_app_IcedError_* codes. */
 uint32_t iced_app_render_frame(iced_app_Driver * p0, uint64_t p1, uint32_t *out_error);
 
-/* Interface SHA-256: 78fdb005f442394bc8754893de6956aed6cd7ab50fa0e7306448328e5953505b
+/* Interface SHA-256: 46c5a7b263987aed07cf5c66a785ea5b06650584175d85a4775807f5da949b9e
  * Optional C compatibility guard: calling this no-op requires the exact
  * generated contract at link/symbol resolution. Does not allocate.
  * A fingerprint checks compatibility, not authenticity or implementation safety.
  */
-void iced_app_plenty_contract_v1_78fdb005f442394bc8754893de6956aed6cd7ab50fa0e7306448328e5953505b(void);
+void iced_app_plenty_contract_v1_46c5a7b263987aed07cf5c66a785ea5b06650584175d85a4775807f5da949b9e(void);
 
 /* Requires: length points to writable, aligned size_t storage (not null).
  * Writes the byte length; returns immutable UTF-8 metadata, without a NUL

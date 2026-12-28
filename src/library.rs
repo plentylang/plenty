@@ -161,12 +161,16 @@ pub fn compile_file_to_library(
     if options.unloadable {
         crate::unloading::check(&program.ops, &program.exports)?;
     }
-    let interface = Interface::with_unloading(
+    let interface = Interface::with_profile(
         &options.name,
         &program.exports,
         &crate::foreign::exported_objects(&program.ops),
         &program.ops,
-        options.unloadable,
+        if options.unloadable {
+            crate::exports::Profile::Unloadable
+        } else {
+            crate::exports::Profile::Standard
+        },
     )?;
     interface.validate_imports(&program.imported_symbols)?;
     let directory = output

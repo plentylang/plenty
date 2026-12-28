@@ -11,6 +11,7 @@ plenty run --bin text
 
 Use the binary name shown for each example. Append `-- --headless` to inspect its initial snapshot without opening a window.
 
+- [Keyed viewport and virtual lists](gui-iced-widgets/viewport.md)
 - [Checkbox](gui-iced-widgets/checkbox.md)
 - [Toggler](gui-iced-widgets/toggler.md)
 - [Radio](gui-iced-widgets/radio.md)
