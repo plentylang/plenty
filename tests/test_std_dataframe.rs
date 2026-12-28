@@ -660,10 +660,14 @@ fn plot_dataframe_from_frame_with_real_engine() {
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         concat!(
-            "height 2 cols 17\n",
-            "date_ok True\n",
-            "dt_ok True\n",
-            "dec_ok True\n",
+            "height 3 cols 17\n",
+            "reorder_ok True\n",
+            "date_exact True True\n",
+            "dt_ms_exact True\n",
+            "dt_us_exact True\n",
+            "dt_ns_exact True\n",
+            "dec_and_scalars_exact True\n",
+            "u64_exact True\n",
             "u64_overflow_ok True\n",
             "unknown_hint_ok True\n",
             "dup_ok True\n",
@@ -672,7 +676,7 @@ fn plot_dataframe_from_frame_with_real_engine() {
             "zero_cols 0 0\n",
             "zero_rows 0 [\"x\", \"g\"]\n",
             "cap_ok True\n",
-            "frame_still_usable 2\n",
+            "frame_still_usable 3\n",
             "dataframe plot from_frame ok\n",
         )
     );
@@ -705,6 +709,7 @@ fn plot_dataframe_ggplot_and_exprs_with_real_engine() {
         concat!(
             "plain_svg True True True\n",
             "plain_png True\n",
+            "zero_expr_fast_path True\n",
             "expr_svg True True True\n",
             "collide_default True\n",
             "collide_scale_name True\n",
@@ -715,11 +720,135 @@ fn plot_dataframe_ggplot_and_exprs_with_real_engine() {
             "err_conflict True\n",
             "err_alpha_fac True\n",
             "err_lw True\n",
+            "err_weight True\n",
+            "err_after_stat_expr True\n",
+            "err_after_stat_plain True\n",
+            "err_empty_fac_gg True\n",
+            "err_empty_fac_ggdf True\n",
             "err_dup_levels True\n",
             "err_unknown True\n",
             "err_expr_missing True\n",
             "err_expr_dtype True\n",
             "dataframe plot ggplot ok\n",
         )
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn plot_dataframe_allocation_failure_preserves_retry_with_real_engine() {
+    if std::env::var_os("PLENTY_DATAFRAME_TESTS").is_none() {
+        eprintln!("plot dataframe OOM execution requires PLENTY_DATAFRAME_TESTS=1");
+        return;
+    }
+    let engine = engine_under_test();
+    let temp = tempfile::tempdir().unwrap();
+    let budgets = [0, 1, 2, 3, 5, 8, 14, 24, 28, 32, 36, 42, 60, 100, 150, 300];
+    let mut source = String::from(
+        r#"import std.dataframe as df
+import std.plot as gg
+import std.plot.dataframe as ggdf
+from std.plot import PlotError
+from std.plot.dataframe import FramePlotError
+
+"#,
+    );
+    let mut calls = String::new();
+    for budget in budgets {
+        calls.push_str(&format!("    probe_{budget}(&cars)?\n"));
+        source.push_str(&format!(
+            r#"def probe_{budget}(cars: &df.DataFrame) -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError]:
+    sel = ["wt", "mpg"]?
+    print("__test_fail_allocations_after_{budget}__")?
+    r1 = ggdf.from_frame(cars, columns=sel)
+    print("__test_restore_allocations__")?
+    match r1:
+        case Ok(t):
+            print("ok1", t.height())?
+        case Err(FramePlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom1_bridge")?
+        case Err(FramePlotError.Plot(PlotError.Allocation(AllocError.OutOfMemory))):
+            print("oom1_plot")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Allocation(AllocError.OutOfMemory))):
+            print("oom1_df")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Message(IoError.Data(DataError.Allocation(AllocError.OutOfMemory))))):
+            print("oom1_df")?
+        case Err(e):
+            print("bad1", e)?
+    expr = df.col("mpg")?.mul(df.lit(0.425)?)?.alias("kpl")?
+    comps = [gg.geom_point()]?
+    print("__test_fail_allocations_after_{budget}__")?
+    r2 = ggdf.ggplot_frame(cars, ggdf.aes("wt", expr), comps)
+    print("__test_restore_allocations__")?
+    match r2:
+        case Ok(_):
+            print("ok2")?
+        case Err(FramePlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom2_bridge")?
+        case Err(FramePlotError.Plot(PlotError.Allocation(AllocError.OutOfMemory))):
+            print("oom2_plot")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Allocation(AllocError.OutOfMemory))):
+            print("oom2_df")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Message(IoError.Data(DataError.Allocation(AllocError.OutOfMemory))))):
+            print("oom2_df")?
+        case Err(e):
+            print("bad2", e)?
+    ok_retry = ggdf.from_frame(cars, columns=["wt"]?)?
+    if ok_retry.height() != 3:
+        print("retry_bad")?
+    Ok(())
+
+"#
+        ));
+    }
+    source.push_str(&format!(
+        r#"def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError]:
+    cars = df.frame([
+        df.column_f64("wt", [2.5, 3.0, 3.5]?)?,
+        df.column_f64("mpg", [25.0, 20.0, 16.0]?)?,
+        df.column_i64("cyl", [4, 6, 8]?)?,
+    ]?)?
+{calls}    Ok(())
+"#
+    ));
+    let binary = compile(temp.path(), &source, Some(engine.clone())).unwrap();
+    let output = assert_success(
+        Command::new(binary)
+            .current_dir(temp.path())
+            .env("LD_LIBRARY_PATH", engine.parent().unwrap())
+            .env("POLARS_MAX_THREADS", "2")
+            .output()
+            .unwrap(),
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| !line.starts_with("__test_"))
+        .collect();
+    assert_eq!(lines.len(), budgets.len() * 2, "{stdout}");
+    assert!(
+        lines.contains(&"oom1_bridge") && lines.contains(&"oom1_df") && lines.contains(&"ok1 3"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"oom2_bridge")
+            && lines.contains(&"oom2_plot")
+            && lines.contains(&"oom2_df")
+            && lines.contains(&"ok2"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| matches!(
+            *line,
+            "ok1 3"
+                | "oom1_bridge"
+                | "oom1_plot"
+                | "oom1_df"
+                | "ok2"
+                | "oom2_bridge"
+                | "oom2_plot"
+                | "oom2_df"
+        )),
+        "{lines:?}"
     );
 }

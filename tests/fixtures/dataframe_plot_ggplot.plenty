@@ -39,6 +39,15 @@ def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | All
     drop(base.write_png(&mut png1, width=6, height=4, dpi=72)?)
     print("plain_png", png1.data.len() > 100)?
 
+    # 1b. Zero-Expr FrameMapping fast path matches plain gg.aes identically.
+    p_fast_a = ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", colour=ggdf.factor("cyl")), [gg.geom_point()]?)?
+    p_fast_b = ggdf.ggplot_frame(&cars, gg.aes("wt", "mpg", colour=gg.factor("cyl")), [gg.geom_point()]?)?
+    mut buf_fa = std.io.cursor(std.bytes.empty()?)
+    mut buf_fb = std.io.cursor(std.bytes.empty()?)
+    drop(p_fast_a.write_svg(&mut buf_fa)?)
+    drop(p_fast_b.write_svg(&mut buf_fb)?)
+    print("zero_expr_fast_path", buf_fa.data.to_text()? == buf_fb.data.to_text()?)?
+
     # 2. Aliased Expr + Expr factor with explicit levels + facet + plain layer mapping.
     heavy_expr = df.col("wt")?.gt(df.lit(3.2)?)?.alias("heavy")?
     kpl_expr = df.col("mpg")?.mul(df.lit(0.425)?)?.alias("kpl")?
@@ -170,6 +179,48 @@ def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | All
             print("err_lw_bad_ok")?
         case Err(other):
             print("err_lw_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", weight=df.col("se")?), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("err_weight", True)?
+        case Ok(_):
+            print("err_weight_bad_ok")?
+        case Err(other):
+            print("err_weight_bad", other)?
+
+    # after_stat on non-y rejected in both Expr and non-Expr FrameMapping paths.
+    match ggdf.ggplot_frame(&cars, ggdf.aes(x=gg.after_stat("count"), y=df.col("mpg")?), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("err_after_stat_expr", True)?
+        case Ok(_):
+            print("err_after_stat_expr_bad_ok")?
+        case Err(other):
+            print("err_after_stat_expr_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", colour=gg.after_stat("count")), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("err_after_stat_plain", True)?
+        case Ok(_):
+            print("err_after_stat_plain_bad_ok")?
+        case Err(other):
+            print("err_after_stat_plain_bad", other)?
+
+    # gg.factor("") and ggdf.factor("") behave consistently on colour/color conflicts.
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", colour=gg.factor(""), color="cyl"), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.Conflict(_))):
+            print("err_empty_fac_gg", True)?
+        case Ok(_):
+            print("err_empty_fac_gg_bad_ok")?
+        case Err(other):
+            print("err_empty_fac_gg_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", colour=ggdf.factor(""), color="cyl"), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.Conflict(_))):
+            print("err_empty_fac_ggdf", True)?
+        case Ok(_):
+            print("err_empty_fac_ggdf_bad_ok")?
+        case Err(other):
+            print("err_empty_fac_ggdf_bad", other)?
 
     match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", colour=ggdf.factor(df.col("cyl")?, levels=Some(["4", "4"]?))), [gg.geom_point()]?):
         case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):

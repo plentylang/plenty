@@ -420,8 +420,8 @@ pub def aes(x: Aes = "", y: Aes = "", colour: Aes = "", color: Aes = "", fill: A
     yn, yf, yl, ys, yst = unpack_aes(y)
     cn1, cf1, cl1, cs1, cst1 = unpack_aes(colour)
     cn2, cf2, cl2, cs2, cst2 = unpack_aes(color)
-    has_c1 = cn1 != "" or cst1
-    has_c2 = cn2 != "" or cst2
+    has_c1 = cn1 != "" or cf1 or cst1
+    has_c2 = cn2 != "" or cf2 or cst2
     cn = cn2 if has_c2 else cn1
     cf = cf2 if has_c2 else cf1
     cl = cl2 if has_c2 else cl1

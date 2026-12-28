@@ -58,13 +58,17 @@ usable afterwards.
 - **Expression aesthetics (`ggdf.aes`):** `ggdf.aes(...) -> FrameMapping`
   accepts the same 19 parameters as `std.plot.aes` (`x`, `y`, `colour`/`color`,
   `fill`, `alpha`, `size`, `shape`, `linetype`, `linewidth`, `group`, `label`,
-  `weight`, `xmin`, `xmax`, `ymin`, `ymax`, `xend`, `yend`). The first ten
-  accept `FrameAes = str | gg.Factor | gg.AfterStat | df.Expr | FrameFactor`;
-  the remaining eight accept `FrameCol = str | df.Expr`.
+  `weight`, `xmin`, `xmax`, `ymin`, `ymax`, `xend`, `yend`), all defaulting to
+  `""`. The first ten accept `FrameAes = str | gg.Factor | gg.AfterStat | df.Expr | FrameFactor`;
+  the remaining nine accept `FrameCol = str | df.Expr`.
 - **`ggdf.factor(value: str | df.Expr, levels: Option[list[str]] = Nothing) -> FrameFactor`**
   marks a column name or dataframe expression as discrete, with optional
   distinct level ordering. Both `gg.factor("cyl")` and `ggdf.factor("cyl")` are
   accepted in `ggdf.aes(...)`.
+
+`ggdf.aes` and `ggdf.factor` return plain values (`FrameMapping` and
+`FrameFactor`), consume their arguments, do not allocate, and defer validation
+to `ggplot_frame`.
 
 When a `FrameMapping` contains no `df.Expr` aesthetics, `ggplot_frame` extracts
 columns directly without constructing a Polars query. When one or more
@@ -120,12 +124,12 @@ are extracted.
 
 ## Errors, allocation, and limits
 
-All bridge operations return `Result[..., FramePlotError]`:
+`from_frame` and `ggplot_frame` return `Result[..., FramePlotError]`:
 
 | Variant | Meaning |
 | --- | --- |
-| `Plot(std.plot.PlotError)` | Missing column (with available names and did-you-mean suggestion), unsupported dtype (`WrongKind`), `u64` above `i64.MAX` or column cap exceeded (`InvalidSetting`), duplicate column name (`DuplicateColumn`), mapping/geom conflicts, and any downstream `std.plot.ggplot` validation error |
-| `DataFrame(std.dataframe.DataFrameError)` | Polars schema inspection, expression evaluation (`select`/`collect`), or typed column extraction error |
+| `Plot(std.plot.PlotError)` | Missing plain or selected column (with available names and did-you-mean suggestion), unsupported dtype (`WrongKind`), aesthetic `df.Expr` producing zero or multiple columns (`ShapeMismatch`), `u64` above `i64.MAX` or column cap exceeded (`InvalidSetting`), duplicate column name (`DuplicateColumn`), mapping/geom conflicts, and any downstream `std.plot.ggplot` validation error |
+| `DataFrame(std.dataframe.DataFrameError)` | Polars schema inspection (including missing columns referenced inside a `df.Expr`), expression evaluation (`select`/`collect`), or typed column extraction error |
 | `Allocation(AllocError)` | Plenty-side allocation failure in the bridge |
 
 At most 4,096 columns may be extracted in a single `from_frame` or

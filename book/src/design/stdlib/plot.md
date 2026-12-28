@@ -128,13 +128,14 @@ such as `def(r: &Row) -> f64: r.x`, allocates a boxed callback, and returns
 neither callbacks nor borrowed records.
 
 `required_columns(mapping: &Mapping, components: &[Component]) -> Result[list[str], PlotError]`
-validates the mapping and active facet structure and returns the deduplicated
+validates the mapping and active facet structure (reporting `Conflict` or
+`InvalidSetting` on invalid mappings or facets) and returns the deduplicated
 list of column names needed from the root plot table (covering root mappings,
 layers without their own `data=`, and the active facet when any layer uses the
-root table or no layers are present). Pass its result to `records(&xs, fields=...)`
-or custom data adapters to copy only the columns a chart uses;
-[`std.plot.dataframe`](plot-dataframe.md) uses it to extract only required
-columns from a Polars frame.
+root table or no layers are present; `after_stat(...)` entries are excluded).
+Pass its result to `records(&xs, fields=...)` or custom data adapters to copy
+only the columns a chart uses; [`std.plot.dataframe`](plot-dataframe.md) uses
+it to extract only required columns from a Polars frame.
 
 `ggplot(data, mapping, components) -> Result[Plot, PlotError]` consumes `data`
 and eagerly validates column names, required aesthetics, column kinds, and
@@ -490,9 +491,9 @@ bundled Liberation Sans metrics and subset outlines, custom `.ttf` loading,
 deterministic streaming SVG (`Text.Font` and `Text.Paths`), and pure-Plenty PNG
 rendering.
 
-Planned future work in the [backlog](../../backlog.md) covers Milestone 3 geoms
-(`contour`, `density_2d`, `bin_2d`, `hex`, `polygon`, `quantile`), binned and
-secondary-axis scales, and polar/radial/transformed coordinates.
+Planned future work in the [backlog](../../backlog.md) covers 2D and quantile
+geoms (`contour`, `density_2d`, `bin_2d`, `hex`, `polygon`, `quantile`), binned
+and secondary-axis scales, and polar/radial/transformed coordinates.
 
 ## Acknowledgements
 

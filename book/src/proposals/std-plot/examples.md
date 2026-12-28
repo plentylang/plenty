@@ -1,6 +1,6 @@
 # `std.plot` examples beside ggplot2 and plotnine
 
-**Status: Phases 1–3 implemented.** All six gallery examples and the `@serial`
+**Status: Phases 1–4 implemented.** All six gallery examples and the `@serial`
 `records(&cars)?` program below run on the implemented
 [`std.plot`](../../design/stdlib/plot.md) module. These `text` fences remain
 uncompiled companion excerpts beside ggplot2 and plotnine for the

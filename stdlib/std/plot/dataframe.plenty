@@ -36,6 +36,8 @@ def framed[T](result: Result[T, df.DataFrameError]) -> Result[T, FramePlotError]
 
 # Levenshtein distance over Unicode scalars for did-you-mean column hints.
 def edit_distance(left: str, right: str) -> Result[i64, FramePlotError]:
+    if left.byte_len() > 256 or right.byte_len() > 256:
+        return Ok(99)
     a = allocated([ch for ch in left])?
     b = allocated([ch for ch in right])?
     n = len(a)
@@ -365,7 +367,7 @@ def unpack_slot(value: FrameAes) -> (Slot, bool, bool):
                 case Some(expr):
                     (Slot.Expr(expr, True, ff._levels), True, True)
                 case Nothing:
-                    (Slot.Plain(gg.factor(ff._name, ff._levels)), ff._name != "", True)
+                    (Slot.Plain(gg.factor(ff._name, ff._levels)), True, True)
 
 def unpack_col_slot(value: FrameCol) -> ColSlot:
     match value:
@@ -562,6 +564,8 @@ def ggplot_expr_mapping(frame: &df.DataFrame, mapping_in: FrameMapping, componen
         return ggplot_plain(frame, plain, components)
     plain_probe = plain_gg_mapping(&mapping)?
     plain_cols = plotted(gg.required_columns(&plain_probe, &components))?
+    if len(plain_cols) > MAX_COLUMNS:
+        return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("at most 4096 columns can be extracted from a dataframe")))
     schema = framed(frame.schema())?
     mut by_name = allocated(dict[str, i64]())?
     for index, field in enumerate(&schema):

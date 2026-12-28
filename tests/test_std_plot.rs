@@ -8277,6 +8277,28 @@ print("c4", c4)?
 c5 = gg.required_columns(&gg.aes("x", "y"), &[gg.facet_wrap("grp")]?)?
 print("c5", c5)?
 
+# Root-data layer with inherit_aes=False still includes root mapping (for plus) plus layer mapping.
+c6 = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(mapping=gg.aes("cyl", "lbl"), inherit_aes=False),
+]?)?
+print("c6", c6)?
+
+# Layer with data=other and default inherit_aes=True excludes layer-local mapping columns.
+other3 = gg.table([("ox", Column.Num([1.0]?)), ("oy", Column.Num([2.0]?))]?)?
+c7 = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(data=other3, mapping=gg.aes(colour="ox")),
+]?)?
+print("c7", c7)?
+
+# Explicit factor("") on colour alongside color is a conflict in gg.aes.
+match gg.required_columns(&gg.aes("x", "y", colour=gg.factor(""), color="cyl"), &[gg.geom_point()]?):
+    case Err(PlotError.Conflict(_)):
+        print("err_empty_fac_conflict", True)?
+    case Ok(xs):
+        print("err_empty_fac_conflict_ok", xs)?
+    case Err(e):
+        print("err_empty_fac_conflict_bad", e)?
+
 # Composability with gg.records(..., fields=required_columns(...)): skips nested `unused`.
 items = [Row(1.0, 2.0, 4, "a", "n", [10, 20]?), Row(2.0, 4.0, 6, "b", "s", [30]?)]?
 sel = gg.required_columns(&gg.aes("x", "y", colour=gg.factor("cyl")), &[gg.geom_point(), gg.facet_wrap("grp")]?)?
@@ -8333,6 +8355,9 @@ match gg.required_columns(&gg.aes("x", "y", linewidth="cyl"), &[gg.geom_point()]
             "c3 [\"x\", \"y\", \"grp\"]\n",
             "c4 []\n",
             "c5 [\"x\", \"y\", \"grp\"]\n",
+            "c6 [\"x\", \"y\", \"cyl\", \"lbl\"]\n",
+            "c7 [\"x\", \"y\"]\n",
+            "err_empty_fac_conflict True\n",
             "records_sel [\"x\", \"y\", \"cyl\", \"grp\"] 2\n",
             "err_conflict True\n",
             "err_layer_conflict True\n",
@@ -8340,5 +8365,44 @@ match gg.required_columns(&gg.aes("x", "y", linewidth="cyl"), &[gg.geom_point()]
             "err_dup_levels True\n",
             "err_lw True",
         )
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn required_columns_allocation_failure_preserves_retry() {
+    let budgets = [0, 1, 2, 3, 5, 8, 12, 20, 40, 80];
+    let mut body = String::from(
+        "m = gg.aes(\"x\", \"y\", colour=gg.factor(\"cyl\"))\n\
+         comps = [gg.geom_point(), gg.geom_text(mapping=gg.aes(label=\"lbl\")), gg.facet_wrap(\"grp\")]?\n",
+    );
+    for budget in budgets {
+        body.push_str(&format!(
+            r#"
+print("__test_fail_allocations_after_{budget}__")?
+r_{budget} = gg.required_columns(&m, &comps)
+print("__test_restore_allocations__")?
+match r_{budget}:
+    case Ok(cols):
+        print("ok", len(cols))?
+    case Err(PlotError.Allocation(AllocError.OutOfMemory)):
+        print("oom")?
+    case Err(e):
+        print("bad", e)?
+retry_{budget} = gg.required_columns(&m, &comps)?
+if len(retry_{budget}) != 5:
+    print("retry_bad")?
+"#
+        ));
+    }
+    let output = support::run_file_stdout(&program(&body));
+    assert_eq!(output.lines().count(), budgets.len());
+    assert!(
+        output.contains("oom") && output.contains("ok 5"),
+        "{output}"
+    );
+    assert!(
+        output.lines().all(|line| matches!(line, "oom" | "ok 5")),
+        "{output}"
     );
 }
