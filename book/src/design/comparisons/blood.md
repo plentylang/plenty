@@ -7,8 +7,8 @@ list cannot grow, Plenty lets the caller handle the allocation error. If a
 randomized test fails once in a thousand runs, Blood can help find a smaller
 failing input and play it back.
 
-This comparison covers Plenty at `97c10c521` and Anomaly's Blood `dev` guides
-and selected sources reviewed on 28 December 2026. The Plenty examples run
+This comparison describes Plenty as documented in this book. The Blood
+side uses Anomaly's `dev` guides and selected sources reviewed on 28 December 2026. The Plenty examples run
 with the book tests. The Blood examples illustrate its documented behavior.
 Blood describes itself as early pre-alpha. Its safety statement records
 known gaps in the ownership checker and warns against production use of its
@@ -442,8 +442,8 @@ find tests and profile the result.
 
 | Question | Blood | Plenty |
 |---|---|---|
-| How do I avoid a copy? | `blood guide ownership` and `blood guide traps` | [Syntax cheat sheet](../examples/cheatsheet.md) and [ownership reference](../language/05-ownership/index.md) |
-| What does this function accept? | `blood map --sig NAME` and `blood show NAME` | [Language server](../toolchain/01-building/language-server.md) hover, definition and completion |
+| How do I avoid a copy? | `blood guide ownership` and `blood guide traps` | [`plenty help ownership`](../toolchain/01-building/commands.md#offline-help) and [ownership reference](../language/05-ownership/index.md) |
+| What does this function accept? | `blood map --sig NAME` and `blood show NAME` | `plenty help std.text.join` for a public declaration or [language server](../toolchain/01-building/language-server.md) hover in context |
 | What depends on it? | `blood show NAME --callers` and `blood test --list NAME` for tests reaching a definition | Editor references and `plenty test --list` with name filters |
 | What code was emitted? | `blood profile ENTRY --fn NAME --asm` | [`plenty --dump`](../toolchain/02-architecture/dump.md) with a function filter |
 | Did the change increase costs? | `blood bench` and `blood profile` with saved comparisons, allocations, copies and live heap | [Build timings](../toolchain/01-building/commands.md#build-timings), compiler profiling and external application measurements |
@@ -507,10 +507,9 @@ workloads.
    programmer a small case to rerun. Seeded native tests, explicit inputs
    and replaceable clocks provide a starting point for that work.
 
-The same principle applies to discovery. A first example should compile
-as printed and teach the recommended operation. Short, version-matched
-guides could lead from a diagnostic to a tested example, then to the full
-contract. The [follow-up work](../../backlog.md#lessons-from-the-blood-comparison)
+The same principle applies to discovery. Plenty tests its README example
+and ships short guides drawn from the book. A diagnostic could point
+directly to the relevant guide. The [follow-up work](../../backlog.md#lessons-from-the-blood-comparison)
 includes service substitution and task composition. Both can start with
 small library experiments that preserve native execution and visible
 dependencies.

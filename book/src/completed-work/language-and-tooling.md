@@ -1228,6 +1228,10 @@ Remaining inference/value candidates stay **B16** in the [backlog](../backlog.md
 
 ## B17: Tooling and packaging
 
+[Offline help](../design/toolchain/01-building/commands.md#offline-help)
+pairs tested tutorial examples with output and looks up public declarations
+in the embedded standard modules (issue #1142).
+
 [Source formatting](../design/toolchain/01-building/formatting.md) shares a
 parser-backed formatter between `plenty fmt` and whole-document LSP requests.
 Both re-lex and parse the result to check token spellings, suite structure

@@ -118,6 +118,10 @@ exercise() {
     local reported
     reported="$(cd "$work/elsewhere" && as_user "$root" plenty --version)"
     [ "$reported" = "plenty $version ($target)" ] || fail "plenty --version: $reported"
+    reported="$(cd "$work/elsewhere" && as_user "$root" plenty help ownership)"
+    [[ "$reported" == *"plenty $version ($target)"* && "$reported" == *"&scores[1:]"* ]] || fail "offline ownership guide"
+    reported="$(cd "$work/elsewhere" && as_user "$root" plenty help std.text.join)"
+    [[ "$reported" == *"pub def join("* && "$reported" == *"TextError.LimitExceeded"* ]] || fail "offline standard library signature"
     reported="$(cd "$work/elsewhere" && as_user "$root" plentyc --version)"
     [ "$reported" = "plentyc $version ($target)" ] || fail "plentyc --version: $reported"
     [ "$(as_user "$root" sh -c 'command -v plenty')" = "$root/bin/plenty" ] || fail "PATH does not select $root"

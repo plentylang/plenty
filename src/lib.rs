@@ -57,6 +57,7 @@ mod filesystem;
 mod foreign;
 mod frontend;
 pub use frontend::format::format_source;
+pub use frontend::standard_declarations;
 pub mod format_cli;
 mod generator;
 mod hash;

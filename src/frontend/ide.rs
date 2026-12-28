@@ -1141,7 +1141,7 @@ fn find_name(
 /// A declaration's header from its keyword up to the `:` that ends it,
 /// outside brackets and strings, with runs of whitespace collapsed. With an
 /// arithmetic result, replace the written return annotation at the outer arrow.
-fn header(text: &str, offset: usize, arithmetic_result: Option<&str>) -> String {
+pub(super) fn header(text: &str, offset: usize, arithmetic_result: Option<&str>) -> String {
     let mut out = String::new();
     let mut depth = 0i32;
     let mut quote = None;
