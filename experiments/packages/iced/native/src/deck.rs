@@ -61,13 +61,52 @@ unsafe extern "C" fn plic_v2_styled(
     size: u32,
     color: u32,
 ) -> u32 {
-    if size > 3 || color > 4 {
+    unsafe { plic_v3_styled(token, p, len, size, color, 0) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn plic_v3_styled(
+    token: u64,
+    p: *const u8,
+    len: usize,
+    size: u32,
+    color: u32,
+    family: u32,
+) -> u32 {
+    if size > 3 || color > 4 || family > 4 {
         return command(token, |_| Err(Error::InvalidArgument));
     }
-    unsafe { leaf(token, p, len, None, |s| Kind::Styled(s, size, color)) }
+    unsafe {
+        leaf(token, p, len, None, |s| {
+            Kind::Styled(s, size, color, family)
+        })
+    }
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn plic_v2_disabled(token: u64, p: *const u8, len: usize) -> u32 {
     unsafe { leaf(token, p, len, None, Kind::Disabled) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn styled_families_are_checked_and_retained() {
+        let caption = b"Sample";
+        let render = |family| {
+            build_scene(|token| {
+                unsafe {
+                    plic_v3_styled(token, caption.as_ptr(), caption.len(), 2, 1, family);
+                }
+                Ok(())
+            })
+        };
+        for family in 0..=4 {
+            let scene = render(family).unwrap();
+            assert!(matches!(scene.nodes[0].kind, Kind::Styled(_, 2, 1, f) if f == family));
+        }
+        assert!(matches!(render(5), Err(Error::InvalidArgument)));
+    }
 }

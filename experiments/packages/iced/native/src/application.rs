@@ -487,7 +487,14 @@ fn view(session: &Session) -> Element<'_, Message> {
             )])
             .into(),
             Kind::Disabled(s) => button(text(s.as_str())).into(),
-            Kind::Styled(s, size, tone) => {
+            Kind::Styled(s, size, tone, family) => {
+                let family = match family {
+                    1 => iced::font::Family::Serif,
+                    2 => iced::font::Family::Monospace,
+                    3 => iced::font::Family::Cursive,
+                    4 => iced::font::Family::Fantasy,
+                    _ => iced::font::Family::SansSerif,
+                };
                 let (pixels, weight) = match size {
                     0 => (28, iced::font::Weight::Bold),
                     1 => (20, iced::font::Weight::Semibold),
@@ -497,6 +504,7 @@ fn view(session: &Session) -> Element<'_, Message> {
                 text(s.as_str())
                     .size(pixels)
                     .font(iced::Font {
+                        family,
                         weight,
                         ..Default::default()
                     })
@@ -528,7 +536,7 @@ fn view(session: &Session) -> Element<'_, Message> {
 fn show(scene: &Scene) {
     for node in &scene.nodes {
         if let Kind::Text(s)
-        | Kind::Styled(s, _, _)
+        | Kind::Styled(s, ..)
         | Kind::Disabled(s)
         | Kind::Button(s, _)
         | Kind::Checkbox(s, _, _)
