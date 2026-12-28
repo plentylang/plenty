@@ -47,6 +47,41 @@ fn check_list_callbacks(source: &str, first: &str) {
 }
 
 #[test]
+fn dictionary_start_requires_a_public_matching_encoder_method() {
+    let (sink, _) = include_str!("fixtures/serial_list_growth.plenty")
+        .split_once("pub class Spare:")
+        .unwrap();
+    for (declaration, expected) in [
+        ("", "True"),
+        ("def start_serial_dictionary(self: &mut Sink)", "True"),
+        (
+            "pub def start_serial_dictionary(self: &mut Sink, other: bool)",
+            "True",
+        ),
+        ("pub def start_serial_dictionary(self: &mut Sink)", "False"),
+    ] {
+        let hook = if declaration.is_empty() {
+            String::new()
+        } else {
+            format!("    {declaration} -> Result[(), Fault]:\n        Err(Fault.Unrepresentable)\n")
+        };
+        support::assert_stdout(
+            &format!(
+                r#"{sink}{hook}
+def main() -> Result[(), AllocError | IoError]:
+    mut sink = Sink([]?)
+    empty = dict[str, i64]()?
+    result = std.serial.encode[dict[str, i64], Fault, Sink](&empty, &mut sink)
+    print(result.is_ok())?
+    Ok(())
+"#
+            ),
+            &format!("{expected}\n"),
+        );
+    }
+}
+
+#[test]
 fn builtins_roundtrip_and_range_paths() {
     support::assert_stdout(
         &format!(

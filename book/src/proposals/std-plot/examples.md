@@ -1,8 +1,8 @@
 # `std.plot` examples beside ggplot2 and plotnine
 
-**Status: Milestone 1 implemented.** All six gallery examples below run on the
-implemented Milestone 1 [`std.plot`](../../design/stdlib/plot.md) module (only
-the future `records(&cars)?` shorthand awaits B77). These `text` fences remain
+**Status: Phases 1–3 implemented.** All six gallery examples and the `@serial`
+`records(&cars)?` program below run on the implemented
+[`std.plot`](../../design/stdlib/plot.md) module. These `text` fences remain
 uncompiled companion excerpts beside ggplot2 and plotnine for the
 [`std.plot` proposal](../std-plot.md); see the
 [plotting tutorial](../../tutorial/07-modules/26-plotting.md) for runnable
@@ -170,8 +170,9 @@ position fails to compile.
 
 ```text
 from std.plot import ggplot, aes, factor, geom_point, geom_smooth, labs
-from std.plot import rows, num, integer, text, Smooth, PlotError
+from std.plot import records, Smooth, PlotError
 
+@serial
 class Car:
     model: str
     wt: f64
@@ -185,12 +186,7 @@ def main() -> Result[(), PlotError | AllocError | IoError]:
         Car("Hornet Sportabout", 3.440, 18.7, 8),
     ]?
 
-    table = rows(&cars, [
-        text("model", def(c: &Car) -> str: c.model)?,
-        num("wt", def(c: &Car) -> f64: c.wt)?,
-        num("mpg", def(c: &Car) -> f64: c.mpg)?,
-        integer("cyl", def(c: &Car) -> i64: c.cyl)?,
-    ]?)?
+    table = records(&cars)?
 
     p = ggplot(table, aes("wt", "mpg", colour=factor("cyl")), [
         geom_point(size=2),
@@ -205,10 +201,9 @@ def main() -> Result[(), PlotError | AllocError | IoError]:
 
 `geom_smooth(colour="grey30")` is a setting: one fixed colour, so the line
 does not split by the plot's `colour` mapping. In ggplot2 the same setting also
-overrides the inherited mapping for that layer.
-
-After [derived serialization](https://github.com/plentylang/completed-proposals/blob/main/derived-serialization.md) lands, the `rows`
-call can become `records(&cars)?` for a class marked `@serial`.
+overrides the inherited mapping for that layer. Use `rows` with typed accessors
+(`num`, `integer`, `text`, `flag`, `date`, `datetime`) when plotting derived
+columns or non-`@serial` types.
 
 ## A mistake and its error
 

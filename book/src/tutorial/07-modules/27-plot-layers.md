@@ -68,5 +68,5 @@ silently dropped to make the chart fit.
 
 See [scales and guides](../../design/stdlib/plot-scales.md) for the full contracts,
 including square-root, reversed, date, and datetime axes as well as guide
-customization, and [draw a chart](26-plotting.md) for file output and record
-accessors.
+customization, and [draw a chart](26-plotting.md) for file output and plotting
+records.

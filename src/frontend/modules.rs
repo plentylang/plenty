@@ -64,6 +64,7 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.plot",
         concat!(
             include_str!("../../stdlib/std/plot.plenty"),
+            include_str!("../../stdlib/internal/plot_records.plenty"),
             include_str!("../../stdlib/internal/plot_colours.plenty"),
             include_str!("../../stdlib/internal/plot_metrics.plenty"),
             include_str!("../../stdlib/internal/plot_stats.plenty"),

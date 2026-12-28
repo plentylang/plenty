@@ -70,6 +70,10 @@ python3 scripts/issue_claim.py release --db "$PLENTY_ISSUES_DB" --issue 15 \
 
 Helper tests: `python3 -B -m unittest discover -s scripts -p 'test_issue_claim.py'`.
 
+### Implementer self-review
+
+For every task, the implementer must review the full change against the request after the initial implementation and after each revision. Fix any blockers, rerun the relevant checks, and review the full change again. Hand off the work for user review only after a pass finds no blockers. If a blocker cannot be resolved, report it and keep the task open.
+
 ### Create and update a local PR
 
 A change request authorizes committing scoped changes locally and creating/updating a local PR via `../issues-browser/cli.js` (Node.js 24+, resolved from the primary worktree). If missing, report it; never fall back to GitHub. Run `migrate` on older DBs.

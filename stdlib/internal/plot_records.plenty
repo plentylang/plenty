@@ -1,0 +1,680 @@
+
+# Part of std.plot: reflected record table builder over std.serial.Encoder.
+# Encodes @serial (or custom __encode__) records directly into plot columns
+# without materialising an intermediate tree.
+
+enum RecordColumn:
+    Nulls(i64)
+    Num(list[f64])
+    Int(list[i64])
+    Text(list[str])
+    Bool(list[bool])
+    MaybeNum(list[Option[f64]])
+    MaybeInt(list[Option[i64]])
+    MaybeText(list[Option[str]])
+    MaybeBool(list[Option[bool]])
+
+def record_push_null(column: RecordColumn) -> Result[RecordColumn, PlotError]:
+    match column:
+        case RecordColumn.Nulls(count):
+            # Each row pushes at most once per column, so count < len(values) <= i64.MAX.
+            next = unchecked:
+                count + 1
+            Ok(RecordColumn.Nulls(next))
+        case RecordColumn.Num(xs):
+            mut out = allocated(list[Option[f64]]())?
+            for x in &xs:
+                allocated(out.append(Some(*x)))?
+            allocated(out.append(Nothing))?
+            Ok(RecordColumn.MaybeNum(out))
+        case RecordColumn.Int(xs):
+            mut out = allocated(list[Option[i64]]())?
+            for x in &xs:
+                allocated(out.append(Some(*x)))?
+            allocated(out.append(Nothing))?
+            Ok(RecordColumn.MaybeInt(out))
+        case RecordColumn.Text(xs):
+            mut out = allocated(list[Option[str]]())?
+            for x in &xs:
+                allocated(out.append(Some(*x)))?
+            allocated(out.append(Nothing))?
+            Ok(RecordColumn.MaybeText(out))
+        case RecordColumn.Bool(xs):
+            mut out = allocated(list[Option[bool]]())?
+            for x in &xs:
+                allocated(out.append(Some(*x)))?
+            allocated(out.append(Nothing))?
+            Ok(RecordColumn.MaybeBool(out))
+        case RecordColumn.MaybeNum(xs):
+            mut out = xs
+            allocated(out.append(Nothing))?
+            Ok(RecordColumn.MaybeNum(out))
+        case RecordColumn.MaybeInt(xs):
+            mut out = xs
+            allocated(out.append(Nothing))?
+            Ok(RecordColumn.MaybeInt(out))
+        case RecordColumn.MaybeText(xs):
+            mut out = xs
+            allocated(out.append(Nothing))?
+            Ok(RecordColumn.MaybeText(out))
+        case RecordColumn.MaybeBool(xs):
+            mut out = xs
+            allocated(out.append(Nothing))?
+            Ok(RecordColumn.MaybeBool(out))
+
+def record_push_num(column: RecordColumn, value: f64) -> Result[RecordColumn, PlotError]:
+    match column:
+        case RecordColumn.Nulls(count):
+            if count == 0:
+                mut out = allocated(list[f64]())?
+                allocated(out.append(value))?
+                Ok(RecordColumn.Num(out))
+            else:
+                mut out = allocated(list[Option[f64]]())?
+                for _ in range(count):
+                    allocated(out.append(Nothing))?
+                allocated(out.append(Some(value)))?
+                Ok(RecordColumn.MaybeNum(out))
+        case RecordColumn.Num(xs):
+            mut out = xs
+            allocated(out.append(value))?
+            Ok(RecordColumn.Num(out))
+        case RecordColumn.MaybeNum(xs):
+            mut out = xs
+            allocated(out.append(Some(value)))?
+            Ok(RecordColumn.MaybeNum(out))
+        case RecordColumn.Int(xs):
+            mut out = allocated(list[f64]())?
+            for x in &xs:
+                allocated(out.append(f64(*x)))?
+            allocated(out.append(value))?
+            Ok(RecordColumn.Num(out))
+        case RecordColumn.MaybeInt(xs):
+            mut out = allocated(list[Option[f64]]())?
+            for x in &xs:
+                match x:
+                    case Some(v):
+                        allocated(out.append(Some(f64(*v))))?
+                    case Nothing:
+                        allocated(out.append(Nothing))?
+            allocated(out.append(Some(value)))?
+            Ok(RecordColumn.MaybeNum(out))
+        case RecordColumn.Text(_) | RecordColumn.MaybeText(_):
+            Err(PlotError.WrongKind("field type changed from text to number"))
+        case RecordColumn.Bool(_) | RecordColumn.MaybeBool(_):
+            Err(PlotError.WrongKind("field type changed from boolean to number"))
+
+def record_push_int(column: RecordColumn, value: i64) -> Result[RecordColumn, PlotError]:
+    match column:
+        case RecordColumn.Nulls(count):
+            if count == 0:
+                mut out = allocated(list[i64]())?
+                allocated(out.append(value))?
+                Ok(RecordColumn.Int(out))
+            else:
+                mut out = allocated(list[Option[i64]]())?
+                for _ in range(count):
+                    allocated(out.append(Nothing))?
+                allocated(out.append(Some(value)))?
+                Ok(RecordColumn.MaybeInt(out))
+        case RecordColumn.Int(xs):
+            mut out = xs
+            allocated(out.append(value))?
+            Ok(RecordColumn.Int(out))
+        case RecordColumn.MaybeInt(xs):
+            mut out = xs
+            allocated(out.append(Some(value)))?
+            Ok(RecordColumn.MaybeInt(out))
+        case RecordColumn.Num(xs):
+            mut out = xs
+            allocated(out.append(f64(value)))?
+            Ok(RecordColumn.Num(out))
+        case RecordColumn.MaybeNum(xs):
+            mut out = xs
+            allocated(out.append(Some(f64(value))))?
+            Ok(RecordColumn.MaybeNum(out))
+        case RecordColumn.Text(_) | RecordColumn.MaybeText(_):
+            Err(PlotError.WrongKind("field type changed from text to integer"))
+        case RecordColumn.Bool(_) | RecordColumn.MaybeBool(_):
+            Err(PlotError.WrongKind("field type changed from boolean to integer"))
+
+def record_push_text(column: RecordColumn, value: str) -> Result[RecordColumn, PlotError]:
+    match column:
+        case RecordColumn.Nulls(count):
+            if count == 0:
+                mut out = allocated(list[str]())?
+                allocated(out.append(value))?
+                Ok(RecordColumn.Text(out))
+            else:
+                mut out = allocated(list[Option[str]]())?
+                for _ in range(count):
+                    allocated(out.append(Nothing))?
+                allocated(out.append(Some(value)))?
+                Ok(RecordColumn.MaybeText(out))
+        case RecordColumn.Text(xs):
+            mut out = xs
+            allocated(out.append(value))?
+            Ok(RecordColumn.Text(out))
+        case RecordColumn.MaybeText(xs):
+            mut out = xs
+            allocated(out.append(Some(value)))?
+            Ok(RecordColumn.MaybeText(out))
+        case RecordColumn.Num(_) | RecordColumn.MaybeNum(_):
+            Err(PlotError.WrongKind("field type changed from number to text"))
+        case RecordColumn.Int(_) | RecordColumn.MaybeInt(_):
+            Err(PlotError.WrongKind("field type changed from integer to text"))
+        case RecordColumn.Bool(_) | RecordColumn.MaybeBool(_):
+            Err(PlotError.WrongKind("field type changed from boolean to text"))
+
+def record_push_bool(column: RecordColumn, value: bool) -> Result[RecordColumn, PlotError]:
+    match column:
+        case RecordColumn.Nulls(count):
+            if count == 0:
+                mut out = allocated(list[bool]())?
+                allocated(out.append(value))?
+                Ok(RecordColumn.Bool(out))
+            else:
+                mut out = allocated(list[Option[bool]]())?
+                for _ in range(count):
+                    allocated(out.append(Nothing))?
+                allocated(out.append(Some(value)))?
+                Ok(RecordColumn.MaybeBool(out))
+        case RecordColumn.Bool(xs):
+            mut out = xs
+            allocated(out.append(value))?
+            Ok(RecordColumn.Bool(out))
+        case RecordColumn.MaybeBool(xs):
+            mut out = xs
+            allocated(out.append(Some(value)))?
+            Ok(RecordColumn.MaybeBool(out))
+        case RecordColumn.Num(_) | RecordColumn.MaybeNum(_):
+            Err(PlotError.WrongKind("field type changed from number to boolean"))
+        case RecordColumn.Int(_) | RecordColumn.MaybeInt(_):
+            Err(PlotError.WrongKind("field type changed from integer to boolean"))
+        case RecordColumn.Text(_) | RecordColumn.MaybeText(_):
+            Err(PlotError.WrongKind("field type changed from text to boolean"))
+
+def record_finish_column(column: RecordColumn) -> Result[Column, PlotError]:
+    match column:
+        case RecordColumn.Nulls(count):
+            mut out = allocated(list[Option[f64]]())?
+            for _ in range(count):
+                allocated(out.append(Nothing))?
+            Ok(Column.MaybeNum(out))
+        case RecordColumn.Num(xs):
+            Ok(Column.Num(xs))
+        case RecordColumn.Int(xs):
+            Ok(Column.Int(xs))
+        case RecordColumn.Text(xs):
+            Ok(Column.Text(xs))
+        case RecordColumn.Bool(xs):
+            Ok(Column.Bool(xs))
+        case RecordColumn.MaybeNum(xs):
+            Ok(Column.MaybeNum(xs))
+        case RecordColumn.MaybeInt(xs):
+            Ok(Column.MaybeInt(xs))
+        case RecordColumn.MaybeText(xs):
+            Ok(Column.MaybeText(xs))
+        case RecordColumn.MaybeBool(xs):
+            Ok(Column.MaybeBool(xs))
+
+class RecordField:
+    # Skipped fields have no output column, but participate in row validation.
+    column: i64
+    seen_row: i64
+
+def unknown_record_field(name: str, schema: &dict[str, RecordField]) -> Result[PlotError, PlotError]:
+    mut available = allocated(list[str]())?
+    mut best_name = ""
+    mut best_dist = 99
+    for candidate, field in schema.items():
+        if field.seen_row == 0:
+            allocated(available.append(*candidate))?
+            d = edit_distance(name, *candidate)?
+            if d < best_dist:
+                best_dist = d
+                best_name = *candidate
+    mut msg = if len(available) == 0:
+        allocated(f"records: unknown field \"{name}\" (record has no fields)")?
+    else:
+        joined = allocated(", ".join(&available))?
+        allocated(f"records: unknown field \"{name}\" (available: {joined})")?
+    if best_name != "" and best_dist <= 2:
+        msg = allocated(f"{msg}; did you mean \"{best_name}\"?")?
+    Ok(PlotError.UnknownColumn(msg))
+
+pub class RecordEncoder:
+    _row: i64
+    _names: list[str]
+    _columns: list[RecordColumn]
+    _schema: dict[str, RecordField]
+    _field_count: i64
+    _filter: bool
+    # 0 before root object; 1 inside root object expecting field or end_object;
+    # 2 expecting scalar value for _current_col; 3 skipping unselected field;
+    # 4 finished root object for current row.
+    _state: i64
+    _current_col: i64
+    # Nested container stack while skipping: 0 array; 1 object expecting key/field;
+    # 2 object expecting value.
+    _skip_kinds: list[i64]
+    _failed: bool
+
+    def begin_row(self: &mut RecordEncoder, row: i64) -> ():
+        self._row = row
+        self._field_count = 0
+        self._state = 0
+        self._current_col = -1
+        self._skip_kinds.clear()
+
+    def settle(self: &mut RecordEncoder, result: Result[(), PlotError]) -> Result[(), PlotError]:
+        match result:
+            case Ok(_):
+                Ok(())
+            case Err(cause):
+                self._failed = True
+                Err(cause)
+
+    def check_alive(self) -> Result[(), PlotError]:
+        if self._failed:
+            return Err(PlotError.WrongKind("record encoder already failed"))
+        Ok(())
+
+    def skip_before_value(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        if len(self._skip_kinds) == 0:
+            return Ok(())
+        top = self._skip_kinds[-1]
+        if top == 2:
+            self._skip_kinds[-1] = 1
+            return Ok(())
+        if top == 0:
+            return Ok(())
+        Err(PlotError.WrongKind("unexpected value where key or field was expected"))
+
+    def before_scalar(self: &mut RecordEncoder) -> Result[i64, PlotError]:
+        if self._state == 0:
+            return Err(PlotError.WrongKind("expected a record with named fields, found a scalar value"))
+        if self._state == 3:
+            self.skip_before_value()?
+            if len(self._skip_kinds) == 0:
+                self._state = 1
+            return Ok(-1)
+        if self._state != 2:
+            return Err(PlotError.WrongKind("unexpected scalar value while encoding record"))
+        Ok(self._current_col)
+
+    pub def reject(self, fault: std.serial.Fault) -> PlotError:
+        match fault:
+            case std.serial.Fault.StackLimit:
+                PlotError.InvalidSetting("serialization stack limit exceeded")
+            case std.serial.Fault.OutOfRange:
+                PlotError.InvalidSetting("field value is outside the supported range")
+            case std.serial.Fault.Unrepresentable:
+                PlotError.WrongKind("field value cannot be represented in a plot table")
+            case _:
+                PlotError.WrongKind("record serialization rejected")
+
+    pub def allocation(self, cause: AllocError) -> PlotError:
+        PlotError.Allocation(cause)
+
+    def do_null(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
+        col = self.before_scalar()?
+        if col < 0:
+            return Ok(())
+        current = replace(self._columns[col], RecordColumn.Nulls(0))
+        self._columns[col] = record_push_null(current)?
+        self._state = 1
+        Ok(())
+
+    pub def null(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_null()
+        self.settle(result)
+
+    def do_boolean(self: &mut RecordEncoder, value: bool) -> Result[(), PlotError]:
+        self.check_alive()?
+        col = self.before_scalar()?
+        if col < 0:
+            return Ok(())
+        current = replace(self._columns[col], RecordColumn.Nulls(0))
+        self._columns[col] = record_push_bool(current, value)?
+        self._state = 1
+        Ok(())
+
+    pub def boolean(self: &mut RecordEncoder, value: bool) -> Result[(), PlotError]:
+        result = self.do_boolean(value)
+        self.settle(result)
+
+    def do_integer(self: &mut RecordEncoder, value: i64) -> Result[(), PlotError]:
+        self.check_alive()?
+        col = self.before_scalar()?
+        if col < 0:
+            return Ok(())
+        current = replace(self._columns[col], RecordColumn.Nulls(0))
+        self._columns[col] = record_push_int(current, value)?
+        self._state = 1
+        Ok(())
+
+    pub def integer(self: &mut RecordEncoder, value: i64) -> Result[(), PlotError]:
+        result = self.do_integer(value)
+        self.settle(result)
+
+    def do_unsigned(self: &mut RecordEncoder, value: u64) -> Result[(), PlotError]:
+        self.check_alive()?
+        col = self.before_scalar()?
+        if col < 0:
+            return Ok(())
+        if value > 9223372036854775807u64:
+            return Err(PlotError.InvalidSetting("unsigned integer exceeds i64 range"))
+        current = replace(self._columns[col], RecordColumn.Nulls(0))
+        self._columns[col] = record_push_int(current, i64(value))?
+        self._state = 1
+        Ok(())
+
+    pub def unsigned(self: &mut RecordEncoder, value: u64) -> Result[(), PlotError]:
+        result = self.do_unsigned(value)
+        self.settle(result)
+
+    def do_decimal(self: &mut RecordEncoder, value: f64) -> Result[(), PlotError]:
+        self.check_alive()?
+        col = self.before_scalar()?
+        if col < 0:
+            return Ok(())
+        current = replace(self._columns[col], RecordColumn.Nulls(0))
+        self._columns[col] = record_push_num(current, value)?
+        self._state = 1
+        Ok(())
+
+    pub def decimal(self: &mut RecordEncoder, value: f64) -> Result[(), PlotError]:
+        result = self.do_decimal(value)
+        self.settle(result)
+
+    def do_text(self: &mut RecordEncoder, value: &str) -> Result[(), PlotError]:
+        self.check_alive()?
+        col = self.before_scalar()?
+        if col < 0:
+            return Ok(())
+        current = replace(self._columns[col], RecordColumn.Nulls(0))
+        self._columns[col] = record_push_text(current, *value)?
+        self._state = 1
+        Ok(())
+
+    pub def text(self: &mut RecordEncoder, value: &str) -> Result[(), PlotError]:
+        result = self.do_text(value)
+        self.settle(result)
+
+    def do_start_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
+        if self._state == 0:
+            return Err(PlotError.WrongKind("expected a record with named fields, found an array or tuple"))
+        if self._state == 2:
+            return Err(PlotError.WrongKind("lists, sets, and tuples are not supported"))
+        if self._state == 3:
+            if len(self._skip_kinds) >= 256:
+                return Err(PlotError.InvalidSetting("unselected field nesting exceeds limit of 256"))
+            self.skip_before_value()?
+            allocated(self._skip_kinds.append(0))?
+            return Ok(())
+        Err(PlotError.WrongKind("unexpected array while encoding record"))
+
+    pub def start_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_start_array()
+        self.settle(result)
+
+    def do_end_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
+        if self._state == 3:
+            if len(self._skip_kinds) == 0 or self._skip_kinds[-1] != 0:
+                return Err(PlotError.WrongKind("unexpected end of array while skipping unselected field"))
+            drop(self._skip_kinds.pop())
+            if len(self._skip_kinds) == 0:
+                self._state = 1
+            return Ok(())
+        Err(PlotError.WrongKind("unexpected end of array while encoding record"))
+
+    pub def end_array(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_end_array()
+        self.settle(result)
+
+    def do_start_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
+        if self._state == 0:
+            self._state = 1
+            return Ok(())
+        if self._state == 2:
+            return Err(PlotError.WrongKind("nested records, mappings, and enums with payloads are not supported"))
+        if self._state == 3:
+            if len(self._skip_kinds) >= 256:
+                return Err(PlotError.InvalidSetting("unselected field nesting exceeds limit of 256"))
+            self.skip_before_value()?
+            allocated(self._skip_kinds.append(1))?
+            return Ok(())
+        Err(PlotError.WrongKind("unexpected object while encoding record"))
+
+    pub def start_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_start_object()
+        self.settle(result)
+
+    pub def start_serial_dictionary(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        if self._state == 0:
+            return self.settle(Err(PlotError.WrongKind("expected a record with named fields, found a dictionary")))
+        self.start_object()
+
+    def do_key(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+        self.check_alive()?
+        if self._state == 3:
+            if len(self._skip_kinds) == 0 or self._skip_kinds[-1] != 1:
+                return Err(PlotError.WrongKind("unexpected key while skipping unselected field"))
+            self._skip_kinds[-1] = 2
+            return Ok(())
+        if self._state == 1:
+            return Err(PlotError.WrongKind("expected a record with named fields, not a mapping or tagged enum variant"))
+        Err(PlotError.WrongKind("unexpected key while encoding record"))
+
+    pub def key(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+        result = self.do_key(name)
+        self.settle(result)
+
+    def do_field(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+        self.check_alive()?
+        if self._state == 3:
+            if len(self._skip_kinds) == 0 or self._skip_kinds[-1] != 1:
+                return Err(PlotError.WrongKind("unexpected field while skipping unselected field"))
+            self._skip_kinds[-1] = 2
+            return Ok(())
+        if self._state != 1:
+            return Err(PlotError.WrongKind("unexpected field while encoding record"))
+        if *name == "":
+            return Err(PlotError.InvalidSetting("field names must not be empty"))
+        if self._field_count >= 4096:
+            return Err(PlotError.InvalidSetting("record exceeds maximum of 4096 fields"))
+        unchecked:
+            self._field_count += 1
+        match self._schema.get_mut(name):
+            case Some(field):
+                if field.seen_row == self._row:
+                    return Err(PlotError.DuplicateColumn(*name))
+                field.seen_row = self._row
+                self._current_col = field.column
+            case Nothing:
+                if self._row != 0:
+                    return Err(PlotError.ShapeMismatch(allocated(f"unexpected field \"{*name}\" not present in first record")?))
+                self._current_col = -1
+                if not self._filter:
+                    self._current_col = len(self._names)
+                    allocated(self._names.append(*name))?
+                    allocated(self._columns.append(RecordColumn.Nulls(0)))?
+                allocated(self._schema.insert(*name, RecordField(self._current_col, 0)))?
+        self._state = 3 if self._current_col < 0 else 2
+        Ok(())
+
+    pub def field(self: &mut RecordEncoder, name: &str) -> Result[(), PlotError]:
+        result = self.do_field(name)
+        self.settle(result)
+
+    def do_end_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        self.check_alive()?
+        if self._state == 1:
+            # Duplicates and new names have already failed, so a count
+            # mismatch is the only way a name can be absent.
+            if self._field_count != len(self._schema):
+                for name, field in self._schema.items():
+                    if field.seen_row != self._row:
+                        if self._row == 0:
+                            return Err(unknown_record_field(*name, &self._schema)?)
+                        return Err(PlotError.ShapeMismatch(allocated(f"missing field \"{*name}\"")?))
+            self._state = 4
+            return Ok(())
+        if self._state == 3:
+            if len(self._skip_kinds) == 0 or self._skip_kinds[-1] != 1:
+                return Err(PlotError.WrongKind("unexpected end of object while skipping unselected field"))
+            drop(self._skip_kinds.pop())
+            if len(self._skip_kinds) == 0:
+                self._state = 1
+            return Ok(())
+        Err(PlotError.WrongKind("unexpected end of object while encoding record"))
+
+    pub def end_object(self: &mut RecordEncoder) -> Result[(), PlotError]:
+        result = self.do_end_object()
+        self.settle(result)
+
+def format_record_error(row: i64, error: std.serial.SerialError[PlotError]) -> PlotError:
+    match &error.cause:
+        case PlotError.Allocation(cause):
+            return PlotError.Allocation(*cause)
+        case PlotError.UnknownColumn(msg):
+            return PlotError.UnknownColumn(*msg)
+        case _:
+            pass
+    mut loc = match str.from(row):
+        case Ok(num_text):
+            match f"record[{num_text}]":
+                case Ok(text):
+                    text
+                case Err(err):
+                    return PlotError.Allocation(err)
+        case Err(err):
+            return PlotError.Allocation(err)
+    match &error.path:
+        case Some(steps):
+            count = len(steps)
+            for i in range(count):
+                # Path is stored innermost-first; i in 0..count keeps count - 1 - i in 0..count.
+                idx = unchecked:
+                    count - 1 - i
+                piece = match &steps[idx]:
+                    case std.serial.Step.Field(name):
+                        f".{*name}"
+                    case std.serial.Step.Key(name):
+                        f".{*name}"
+                    case std.serial.Step.Index(pos):
+                        f"[{*pos}]"
+                    case std.serial.Step.Variant(name):
+                        f"<{*name}>"
+                match piece:
+                    case Ok(suffix):
+                        match f"{loc}{suffix}":
+                            case Ok(joined):
+                                loc = joined
+                            case Err(err):
+                                return PlotError.Allocation(err)
+                    case Err(err):
+                        return PlotError.Allocation(err)
+        case Nothing:
+            pass
+    if not error.complete:
+        match f"{loc} (path incomplete)":
+            case Ok(joined):
+                loc = joined
+            case Err(err):
+                return PlotError.Allocation(err)
+    match error.cause:
+        case PlotError.WrongKind(msg):
+            match f"{loc}: {msg}":
+                case Ok(full):
+                    PlotError.WrongKind(full)
+                case Err(err):
+                    PlotError.Allocation(err)
+        case PlotError.InvalidSetting(msg):
+            match f"{loc}: {msg}":
+                case Ok(full):
+                    PlotError.InvalidSetting(full)
+                case Err(err):
+                    PlotError.Allocation(err)
+        case PlotError.DuplicateColumn(msg):
+            match f"{loc}: duplicate field \"{msg}\"":
+                case Ok(full):
+                    PlotError.DuplicateColumn(full)
+                case Err(err):
+                    PlotError.Allocation(err)
+        case PlotError.ShapeMismatch(msg):
+            match f"{loc}: {msg}":
+                case Ok(full):
+                    PlotError.ShapeMismatch(full)
+                case Err(err):
+                    PlotError.Allocation(err)
+        case _ as other:
+            other
+
+def record_encoder_new(fields: list[str] | Unset) -> Result[RecordEncoder, PlotError]:
+    mut cols = allocated(list[RecordColumn]())?
+    mut schema = allocated(dict[str, RecordField]())?
+    mut filter = False
+    names = match fields:
+        case selected: list[str]:
+            filter = True
+            if len(selected) > 4096:
+                return Err(PlotError.InvalidSetting("fields exceeds maximum of 4096 columns"))
+            for pos, name in enumerate(&selected):
+                if *name == "":
+                    return Err(PlotError.InvalidSetting("field names must not be empty"))
+                if *name in schema:
+                    return Err(PlotError.DuplicateColumn(*name))
+                allocated(cols.append(RecordColumn.Nulls(0)))?
+                allocated(schema.insert(*name, RecordField(pos, -1)))?
+            selected
+        case _:
+            allocated(list[str]())?
+    Ok(RecordEncoder(
+        0,
+        names,
+        cols,
+        schema,
+        0,
+        filter,
+        0,
+        -1,
+        allocated(list[i64]())?,
+        False,
+    ))
+
+def record_encoder_begin_row(encoder: &mut RecordEncoder, row: i64) -> ():
+    encoder.begin_row(row)
+
+def record_encoder_check_row(encoder: &RecordEncoder, row: i64) -> Result[(), PlotError]:
+    if encoder._failed:
+        return Err(PlotError.WrongKind(allocated(f"record[{row}]: record encoder already failed")?))
+    if encoder._state != 4:
+        return Err(PlotError.WrongKind(allocated(f"record[{row}]: encoder did not emit a complete record object")?))
+    Ok(())
+
+def record_encoder_finish(encoder: RecordEncoder) -> Result[Table, PlotError]:
+    mut enc = encoder
+    mut out = allocated(list[(str, Column)]())?
+    for i in range(len(enc._names)):
+        finished = record_finish_column(replace(enc._columns[i], RecordColumn.Nulls(0)))?
+        allocated(out.append((enc._names[i], finished)))?
+    table(out)
+
+pub def records[T](values: &[T], fields: list[str] | Unset = Unset.Unset) -> Result[Table, PlotError]:
+    mut encoder = record_encoder_new(fields)?
+    if len(values) == 0:
+        return table(allocated(list[(str, Column)]())?)
+    for row in range(len(values)):
+        record_encoder_begin_row(&mut encoder, row)
+        match std.serial.encode[T, PlotError, RecordEncoder](&values[row], &mut encoder):
+            case Ok(_):
+                record_encoder_check_row(&encoder, row)?
+            case Err(cause):
+                return Err(format_record_error(row, cause))
+    record_encoder_finish(encoder)

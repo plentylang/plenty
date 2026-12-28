@@ -100,7 +100,7 @@ pub(super) fn expand(
     replacements: &mut generics::Substitution,
     aliases: &TypeAliases,
     at: &Token,
-    has_method: &dyn Fn(&str) -> bool,
+    (methods, access): (&HashMap<String, generics::Signature>, &modules::AccessMap),
 ) -> Result<Option<Arc<Function>>> {
     // Method demand can specialize a wrapper even when its destination
     // already supplies the allocator. Preserve compiler-generated bodies.
@@ -203,7 +203,7 @@ pub(super) fn expand(
                     .as_type()
                     .and_then(classes::method_owner)
                     .is_some_and(|owner| {
-                        has_method(&crate::record::method(owner, "decode_owned_bytes"))
+                        methods.contains_key(&crate::record::method(owner, "decode_owned_bytes"))
                     })
             {
                 "    source.decode_owned_bytes()\n".into()
@@ -280,7 +280,22 @@ pub(super) fn expand(
             if decoding {
                 "    wrap(source.start_object())?\n    mut result = allocated[dict[str, Item], E, D](dict[str, Item](), source)?\n    while True:\n        match wrap(source.next_key())?:\n            case Some(key):\n                if key in result:\n                    return at[T, E](Err(error(source.reject(Fault.DuplicateField(key)))), Step.Key(key))\n                item = at(decode[Item, E, D](source), Step.Key(key))?\n                at(allocated[(), E, D](result.insert(key, item), source), Step.Key(key))?\n            case Nothing:\n                break\n    Ok(result)\n".into()
             } else {
-                "    wrap(out.start_object())?\n    for key, item in value.items():\n        at(wrap(out.key(key)), Step.Key(*key))?\n        at(encode[Item, E, S](item, out), Step.Key(*key))?\n    wrap(out.end_object())\n".into()
+                // Empty dictionaries emit no key event. Let an encoder distinguish
+                // them from empty records without changing the Encoder protocol.
+                let start = if let Some(owner) = actual[2].as_type().and_then(classes::method_owner)
+                    && let Some(signature) =
+                        methods.get(&crate::record::method(owner, "start_serial_dictionary"))
+                    && methods.get(&crate::record::method(owner, "start_object")) == Some(signature)
+                    && modules::check_member(access, owner, "start_serial_dictionary", &template.at)
+                        .is_ok()
+                {
+                    "start_serial_dictionary"
+                } else {
+                    "start_object"
+                };
+                format!(
+                    "    wrap(out.{start}())?\n    for key, item in value.items():\n        at(wrap(out.key(key)), Step.Key(*key))?\n        at(encode[Item, E, S](item, out), Step.Key(*key))?\n    wrap(out.end_object())\n"
+                )
             }
         }
         Ty::Enum(option) if option.is_option() => {

@@ -53,7 +53,9 @@ names; an empty table has height zero.
 | `Column.Text` | `list[str]` | Discrete |
 | `Column.Bool` | `list[bool]` | Discrete (`"TRUE"` / `"FALSE"`) |
 | `Column.MaybeNum` | `list[Option[f64]]` | Continuous (allows `Nothing`) |
+| `Column.MaybeInt` | `list[Option[i64]]` | Continuous (discrete with `factor`; allows `Nothing`) |
 | `Column.MaybeText` | `list[Option[str]]` | Discrete (allows `Nothing`) |
+| `Column.MaybeBool` | `list[Option[bool]]` | Discrete (`"TRUE"` / `"FALSE"`; allows `Nothing`) |
 | `Column.Date` | `list[i64]` | Continuous date (days since `1970-01-01`) |
 | `Column.MaybeDate` | `list[Option[i64]]` | Continuous date (allows `Nothing`) |
 | `Column.DateTime` | `list[std.time.Timestamp]` | Continuous UTC timestamp |
@@ -68,9 +70,55 @@ proleptic Gregorian calendar) or `parse_date(text: &strview) -> Result[i64, Plot
 `Result[list[str], PlotError]`. `Table.share()` returns another immutable owner
 of the same columns without allocating.
 
+`records(&[T], fields=Unset.Unset) -> Result[Table, PlotError]` is the
+recommended way to build a `Table` from a sequence of `@serial` classes (or
+types with a handwritten [`std.serial`](serial.md) `__encode__` hook). It
+streams fields through `std.serial.encode` directly into plot columns without
+building an intermediate tree (via the non-constructible `RecordEncoder`
+adapter):
+
+- Scalar fields become columns under their wire names (up to 4,096 fields per
+  record): `f32`/`f64` → `Num`, signed integers and `u8`/`u16`/`u32`/`u64` up
+  to `i64.MAX` → `Int`, `str`, nullary `@serial` enum variants, and
+  `std.bytes.Bytes`/`bytes` (canonical padded Base64 per `std.serial`) → `Text`,
+  `bool` → `Bool`; `Box[T]` is transparent. `Option[T]` fields with any
+  `Nothing` produce `MaybeNum`, `MaybeInt`, `MaybeText`, or `MaybeBool`; a
+  column where every row is `Nothing` becomes `MaybeNum`. Handwritten encoders
+  that mix integers and floats in one column widen that column to `Num` or
+  `MaybeNum`.
+- Pass `fields: list[str] | Unset` to select and order a subset of fields (up
+  to 4,096). The builder takes ownership of the list and uses it for the
+  column names. You can pass a literal such as `fields=["wt", "mpg"]?`.
+  Every record must have the same set of up to 4,096 unique top-level field
+  names, including unselected fields. Field order can vary between records.
+  The builder tracks these names for validation and stores only selected
+  values. Serialization traverses unselected values, including nested records,
+  lists, sets, dictionaries, tuples, and payload enums up to depth 256.
+- `WrongKind` identifies the row and includes the path supplied by the
+  encoder (for example `record[0].meta`). In handwritten hooks, use
+  [`std.serial.at`](serial.md#handwritten-hooks) to supply field names.
+  Each row must encode as a record.
+  Scalars, arrays, tuples, dictionaries (even empty ones), and derived enums
+  cannot serve as rows. Selected fields cannot contain nested records,
+  collections, tuples, or payload enums, or change between incompatible
+  scalar kinds.
+- `InvalidSetting` covers empty field names, selected unsigned values above
+  `i64.MAX`, field or nesting limits, and `std.serial` faults `StackLimit`
+  and `OutOfRange`. A requested field absent from the first record produces
+  `UnknownColumn` with the available fields and a suggestion for a near match.
+  Duplicate names produce `DuplicateColumn`. Missing or extra fields in
+  later records produce `ShapeMismatch`.
+- An empty input slice validates the requested names for duplicates, empty
+  names, and the 4,096-column limit. It returns an empty table because there
+  is no record to supply field names or types. An explicit `fields=[]?`
+  validates each record and returns an empty table. Records with no fields
+  also produce an empty table. `RecordEncoder.start_serial_dictionary`
+  distinguishes empty dictionaries from those records.
+
 `columns(&dict[str, list[f64]])` copies numeric columns in dictionary key order.
 `rows(&[T], list[Field[T]])` evaluates typed accessors over records or tuples
-and builds a `Table`. Construct `Field[T]` entries with `num`, `integer`,
+and builds a `Table`; use it for derived values, non-`@serial` types, or
+`date`/`datetime` columns. Construct `Field[T]` entries with `num`, `integer`,
 `text`, `flag`, `date`, and `datetime` (returning `Field.Num`, `Int`, `Text`,
 `Bool`, `Date`, `DateTime`); each takes a column name and an owned callback
 such as `def(r: &Row) -> f64: r.x`, allocates a boxed callback, and returns
@@ -105,8 +153,9 @@ empty string leaves an aesthetic unset. `x`, `y`, `colour`, `color`, `fill`,
 `ymin`, `ymax`, `xend`, and `yend` accept `str`:
 
 - `str` names a column. Numeric and temporal columns are continuous; text and
-  bool columns are discrete. `Int` positions and continuous aesthetics convert
-  to `f64` (subject to `f64` precision); factor labels preserve exact integers.
+  bool columns are discrete. `Int` and `MaybeInt` positions and continuous
+  aesthetics convert to `f64` (subject to `f64` precision); factor labels
+  preserve exact integers.
 - `factor(name, levels=Nothing) -> Factor` treats a column as discrete. Without
   `levels`, numeric factors sort numerically and other levels sort lexically.
   `levels=Some([... ]?)` sets an explicit level order (levels must be distinct).
@@ -410,28 +459,28 @@ allocations are fallible):
 | `Allocation(AllocError)` | Memory allocation failure |
 | `Write(i64, StreamError)` | Stream write failure (`i64` is bytes written in the failing fragment) |
 | `Io(StreamError)` | File open, flush, or close failure |
-| `UnknownColumn(str)` | Mapped or facet column absent from table |
-| `DuplicateColumn(str)` | Duplicate column name in `table` |
-| `ShapeMismatch(str)` | Unequal column lengths or mismatched `breaks`/`labels` or `colours`/`values` lengths |
+| `UnknownColumn(str)` | Mapped, facet, or `records` `fields=` column absent from table/record |
+| `DuplicateColumn(str)` | Duplicate column or field name in `table` or `records` |
+| `ShapeMismatch(str)` | Unequal column lengths, cross-row missing/extra fields in `records`, or mismatched `breaks`/`labels` or `colours`/`values` lengths |
 | `MissingAesthetic(str)` | Required aesthetic missing for a layer |
-| `WrongKind(str)` | Discrete/continuous kind mismatch for a geom or scale |
+| `WrongKind(str)` | Discrete/continuous kind mismatch, or non-record/nested/incompatible field kind in `records` |
 | `Conflict(str)` | Conflicting spellings or components (`colour`+`color`, two coords, `boundary`+`center`, etc.) |
-| `InvalidSetting(str)` | Out-of-range parameter, unknown colour, malformed font, XML-forbidden text, or insufficient layout space |
+| `InvalidSetting(str)` | Out-of-range parameter, unknown colour, malformed font, XML-forbidden text, `records` limit/range/empty-name failure, or insufficient layout space |
 
 ## Current scope
 
-Milestones 1 and 2 of the [plotting proposal](../../proposals/std-plot.md) are
-implemented: the core layered grammar, 27 geoms plus `stat_summary`, position,
-temporal, colour, identity, and aesthetic scales, `guides(...)`, 8 complete
-themes plus `theme(...)`, multi-variable facets with `Labeller` and `margins`,
-bundled Liberation Sans metrics and subset outlines, custom `.ttf` loading,
-deterministic streaming SVG (`Text.Font` and `Text.Paths`), and pure-Plenty PNG
-rendering.
+Phases 1–3 of the [plotting proposal](../../proposals/std-plot.md) are
+implemented: the core layered grammar, `@serial` `records()`, 27 geoms plus
+`stat_summary`, position, temporal, colour, identity, and aesthetic scales,
+`guides(...)`, 8 complete themes plus `theme(...)`, multi-variable facets with
+`Labeller` and `margins`, bundled Liberation Sans metrics and subset outlines,
+custom `.ttf` loading, deterministic streaming SVG (`Text.Font` and
+`Text.Paths`), and pure-Plenty PNG rendering.
 
-Planned future work in the [backlog](../../backlog.md) covers reflected
-`records()`, a separate `std.dataframe` bridge, 2D and quantile geoms
-(`contour`, `density_2d`, `bin_2d`, `hex`, `polygon`, `quantile`), binned and
-secondary-axis scales, and polar/radial/transformed coordinates.
+Planned future work in the [backlog](../../backlog.md) covers a separate
+`std.dataframe` bridge, 2D and quantile geoms (`contour`, `density_2d`,
+`bin_2d`, `hex`, `polygon`, `quantile`), binned and secondary-axis scales, and
+polar/radial/transformed coordinates.
 
 ## Acknowledgements
 
