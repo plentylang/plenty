@@ -814,6 +814,26 @@ def main() -> Result[(), IoError]:
 }
 
 #[test]
+fn class_methods_returning_text_views_can_be_chained() {
+    support::assert_stdout(
+        r#"
+class Label:
+    name: str
+
+    def inner(self) -> &strview:
+        &self.name[1:-1]
+
+def main() -> Result[(), IoError | AllocError]:
+    label = Label("!café!")
+    print(label.inner().byte_len(), label.inner().startswith("ca"))?
+    print(label.inner().upper()?, len(label.inner().as_bytes()))?
+    Ok(())
+"#,
+        "5 True\nCAFÉ 5\n",
+    );
+}
+
+#[test]
 fn text_view_method_chains_keep_owned_result_hints() {
     support::assert_stdout(
         r#"

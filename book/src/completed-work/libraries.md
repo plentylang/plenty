@@ -1255,7 +1255,9 @@ General list-view parity and iterator-based joins are not claimed here.
 
 [`std.text.fields`](../design/stdlib/text.md#borrowed-fields) retains a single
 input loan and an owned list of field ends. Each indexed field borrows through
-the collection. This B11 subset uses ordinary view classes.
+the collection. This B11 subset uses ordinary view classes. Methods returning
+`&strview` on a named class instance support direct text operations such as
+`parts.get(i).byte_len()`.
 
 `examples/text_fields_bench.plenty` builds 1,024 comma-terminated fields
 and a final empty field, reads the 1,024 lengths twice in permuted order

@@ -526,9 +526,28 @@ impl Lower<'_> {
                 if let Some(output) = self.text_method_output_hint(base, name) {
                     return Some(output);
                 }
+                // Text operations choose the view path before lowering a chain
+                // like fields.get(i).byte_len(). Also recognize fields(...)?
+                // without recursively inspecting arbitrary method chains.
+                let receiver = self.place_type(base);
+                let call = match &ungroup(base).kind {
+                    Expression::Try(inner) => ungroup(inner),
+                    _ => ungroup(base),
+                };
+                let temporary = if matches!(call.kind, Expression::Call(..)) {
+                    self.expression_type_hint(base)
+                } else {
+                    None
+                };
+                if let Some(Ty::Class(class)) = receiver.as_ref().or(temporary.as_ref())
+                    && let Some(Ty::View(element, false)) =
+                        self.direct_output_hint(&crate::record::method(&class.name, name))
+                    && *element == Ty::Text
+                {
+                    return Some(Ty::View(element, false));
+                }
                 // A regex can be compiled and matched in the same expression.
-                // Follow temporary receivers only for capture-producing calls.
-                let receiver = self.place_type(base).or_else(|| {
+                let receiver = receiver.or_else(|| {
                     if matches!(
                         name.as_str(),
                         "fullmatch" | "fullmatch_with" | "captures" | "captures_at"

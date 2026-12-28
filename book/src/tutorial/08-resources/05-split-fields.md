@@ -51,14 +51,16 @@ def main() -> Result[(), IoError | std.text.TextError]:
         role = parts.get(3)
         print(parts.get(0), role)?
         print(parts.get(0), parts.get(1))?
+        print(parts.get(2).byte_len())?
     Ok(())
 ```
 ```output
 Ada mathematician
 Ada London
+0
 ```
 
-The empty third field counts toward the limit. `max_fields` bounds the
+The third field has zero bytes and counts toward the limit. `max_fields` bounds the
 size of the index and rejects longer records. Checking the count also rules
 out shorter records before indexing. Keep both `record` and `parts` alive
 while using `role`. Choose `split` when the pieces need to outlive the record.
