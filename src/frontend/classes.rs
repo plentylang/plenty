@@ -253,18 +253,7 @@ impl ClassDecl {
         let fields = self
             .fields
             .iter()
-            .map(|(n, t)| {
-                let ty = t.resolve(aliases)?.unwrap_or(Ty::Unit);
-                if !matches!(ty, Ty::Ref(..) | Ty::View(..))
-                    && let Some(barrier) = ty.storage_barrier()
-                    // `check_copy_class` reports these after the aliases,
-                    // so a field of an invalid alias blames the alias.
-                    && !barrier.needs_definitions()
-                {
-                    return Err(t.at.error(barrier.message("class fields")));
-                }
-                Ok((n.clone(), ty))
-            })
+            .map(|(n, t)| Ok((n.clone(), aliases.resolve_member(t, data::Member::Field)?)))
             .collect::<Result<Vec<_>>>()?;
         let borrowed: Vec<_> = fields
             .iter()
@@ -333,24 +322,6 @@ impl TypeAliases {
         actual: &[Argument],
     ) -> Result<()> {
         let definition = class.get();
-        // All nominal fields are now finalized, including forward declarations
-        // and generic instances; validate storage again at this boundary.
-        for ((_, ty), (_, written)) in definition.fields.iter().zip(&declaration.fields) {
-            match ty {
-                Ty::Ref(inner, _) | Ty::View(inner, _) => {
-                    if inner.contains_reference() || inner.storage_barrier().is_some() {
-                        return Err(written.at.error(
-                            "a borrowed field must refer to an ordinary non-borrowing type",
-                        ));
-                    }
-                }
-                ty => {
-                    if let Some(barrier) = ty.storage_barrier() {
-                        return Err(written.at.error(barrier.message("class fields")));
-                    }
-                }
-            }
-        }
         if definition.borrows()
             && (declaration.derived_decode.is_some()
                 || declaration.derived_encode

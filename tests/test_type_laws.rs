@@ -511,31 +511,77 @@ fn aliases_store_what_their_targets_may_store() {
 /// may itself be a reference, which makes its class a view.
 #[test]
 fn payloads_store_what_class_fields_may_store() {
+    const FIELD: &str = "cannot be stored in class fields";
+    const PAYLOAD: &str = "cannot be stored in enum payloads";
     let mut accepted = String::new();
     for (i, (ty, stored, reason)) in storage_types().iter().enumerate() {
+        let valid = reason.is_none() && *stored == Stored::Owned;
+        // An initializer that names the type would be rejected for its own
+        // parameter, so an invalid field is the only place that does.
+        let (parameter, body) = if valid {
+            (format!(", held: {ty}"), "self.held = held")
+        } else {
+            (String::new(), "pass")
+        };
         let forms = [
+            (format!("class C{i}:\n    held: {ty}\n"), FIELD),
             (
-                format!("class C{i}:\n    held: {ty}\n"),
-                "cannot be stored in class fields",
-            ),
-            (
-                format!("enum E{i}:\n    One(i64, {ty})\n"),
-                "cannot be stored in enum payloads",
+                format!(
+                    "class I{i}:\n    held: {ty}\n    def __init__(self{parameter}) -> ():\n        {body}\n"
+                ),
+                FIELD,
             ),
             // A generic declaration is checked by its instances.
             (
                 format!(
+                    "class H{i}[T]:\n    held: {ty}\n    n: T\n    def __init__(self{parameter}, n: T) -> ():\n        {body}\n        self.n = n\ndef h{i}(x: &H{i}[i64]) -> ():\n    ()\n"
+                ),
+                FIELD,
+            ),
+            (format!("enum E{i}:\n    One(i64, {ty})\n"), PAYLOAD),
+            (
+                format!(
                     "enum G{i}[T]:\n    One(T, {ty})\ndef g{i}(x: &G{i}[i64]) -> ():\n    ()\n"
                 ),
-                "cannot be stored in enum payloads",
+                PAYLOAD,
             ),
         ];
         for (declaration, place) in forms {
-            match *reason {
+            if valid {
+                accepted += &declaration;
+            } else {
                 // The part and the whole may each break a rule.
-                Some(reason) => reject_storage(&declaration, &[reason, GENERIC_STORAGE, place]),
-                None if *stored == Stored::Owned => accepted += &declaration,
-                None => reject_storage(&declaration, &[place]),
+                let mut reasons = vec![place, GENERIC_STORAGE];
+                reasons.extend(*reason);
+                reject_storage(&declaration, &reasons);
+            }
+        }
+    }
+    check(format!("{STORAGE_NOMINALS}{accepted}"), Accept);
+    check(format!("{accepted}{STORAGE_NOMINALS}"), Accept);
+}
+
+/// A borrowed field makes its class a view, and may refer to any type that an
+/// owned field may have.
+#[test]
+fn borrowed_fields_refer_to_what_class_fields_may_store() {
+    const BORROWED: &str = "a borrowed field must refer to an ordinary non-borrowing type";
+    let mut accepted = String::new();
+    for (i, (ty, stored, reason)) in storage_types().iter().enumerate() {
+        for (form, permission) in [("S", "&"), ("M", "&mut ")] {
+            if reason.is_none() && *stored == Stored::Owned {
+                accepted += &format!(
+                    "class {form}{i}:\n    held: {permission}{ty}\n    def __init__(self, held: {permission}{ty}) -> ():\n        self.held = held\n"
+                );
+            } else {
+                let mut reasons = vec![BORROWED, GENERIC_STORAGE];
+                reasons.extend(*reason);
+                reject_storage(
+                    &format!(
+                        "class {form}{i}:\n    held: {permission}{ty}\n    def __init__(self) -> ():\n        pass\n"
+                    ),
+                    &reasons,
+                );
             }
         }
     }
