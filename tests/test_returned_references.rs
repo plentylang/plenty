@@ -744,6 +744,56 @@ fn a_wrong_origin_names_both_parameters() {
     );
 }
 
+// B11 / issue #1139. Both the explicit return and the tail matter, even
+// when the explicit one is the first mismatch.
+#[test]
+fn different_return_sources_cannot_be_fixed_by_reordering() {
+    for (a, b) in [("a", "b"), ("b", "a")] {
+        for (early, tail) in [("a", "b"), ("b", "a")] {
+            let source = format!(
+                "def pick({a}: &strview, {b}: &strview, first: bool) -> &strview:\n    if first:\n        return {early}\n    {tail}\n"
+            );
+            let error = support::check_error(&source);
+            for expected in [
+                &format!("first reference parameter, `{a}`"),
+                &format!("this one borrows `{b}`"),
+                "All returned borrows must come from one parameter",
+                "Choose at the caller or return an owned value",
+            ] {
+                assert!(error.contains(expected), "{source}\n{error}");
+            }
+            assert!(!error.contains("make `"), "{source}\n{error}");
+        }
+    }
+    let error = support::check_error(
+        "def pick(key: &str, a: &str, b: &str, first: bool) -> &str:\n    a if first else b\n",
+    );
+    assert!(error.contains("borrow `a` or `b`"), "{error}");
+    assert!(!error.contains("make `"), "{error}");
+}
+
+#[test]
+fn parameter_order_hints_require_a_valid_reordering() {
+    for source in [
+        "def pick(a: &str, b: &str = \"default\") -> &str:\n    b\n",
+        "def pick(a: &str, b: &str) -> &str:\n    if len(a) > 0:\n        return b\n    pick(b, a)\n",
+        "class Item:\n    name: str\n    def pick(self, b: &str) -> &str:\n        b\n",
+    ] {
+        let error = support::check_error(source);
+        assert!(error.contains("this one borrows `b`"), "{source}\n{error}");
+        assert!(!error.contains("make `"), "{source}\n{error}");
+    }
+}
+
+#[test]
+fn a_local_cannot_escape_even_after_a_wrong_parameter() {
+    let error = support::check_error(
+        "def pick(a: &str, b: &str, first: bool) -> &str:\n    if first:\n        return b\n    local = \"here\"\n    &local\n",
+    );
+    assert!(error.contains("`local` is owned by this call"), "{error}");
+    assert!(!error.contains("make `"), "{error}");
+}
+
 #[test]
 fn a_returned_conditional_reference_checks_each_origin() {
     run(

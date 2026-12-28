@@ -265,6 +265,15 @@ impl BranchJoin {
 const RETURNED_FRAME_ORIGIN: &str =
     "a returned generator may borrow only through the function's reference parameters";
 
+/// Delay a parameter-order hint until every path has been checked. The first
+/// mismatch can precede a return borrowing the declared origin (issue #1139).
+#[derive(Clone, Default)]
+pub(super) struct ReturnedSources {
+    declared: bool,
+    recursive: bool,
+    later: Option<Box<(u8, Token)>>,
+}
+
 /// A holder of the possible source loans for a value.
 #[derive(Clone, Default)]
 pub(super) struct Holder {
@@ -1400,8 +1409,11 @@ impl Lower<'_> {
                 Some(Joined::Method(method)) => format!("fallback of `{}`", method.name()),
                 _ => String::new(),
             };
+            let pending = self.returned_sources.later.is_some();
             let checked = self.check_returned_value(assigned, at);
-            if !operand.is_empty() && checked.is_err() {
+            if !operand.is_empty()
+                && (checked.is_err() || !pending && self.returned_sources.later.is_some())
+            {
                 let origin = self
                     .return_origin
                     .and_then(|slot| self.slot_names.get(slot as usize).cloned().flatten());
@@ -1423,7 +1435,7 @@ impl Lower<'_> {
 
     /// Checks that loan `id`, of a reference returned at `at`, borrows from
     /// the function's origin parameter.
-    pub(super) fn check_returned_loan(&self, id: usize, at: &Token) -> Result<()> {
+    fn check_returned_loan(&mut self, id: usize, at: &Token) -> Result<()> {
         let mut ancestor = Some(id);
         while let Some(loan) = ancestor {
             if self.pipeline.lent_item_loans.contains(&loan) {
@@ -1437,29 +1449,81 @@ impl Lower<'_> {
             return self.check_returned_loan(held, at);
         }
         let root = self.loans[id].root;
-        if let Some(origin) = self
-            .return_origin
-            .filter(|origin| *origin != root && self.item_referents.get(origin) != Some(&root))
+        let Some(origin) = self.return_origin else {
+            return Ok(());
+        };
+        if root == origin || self.item_referents.get(&origin) == Some(&root) {
+            self.returned_sources.declared = true;
+            return Ok(());
+        }
+        let parameter = self.parameter_referents.contains(&root)
+            || self.sigs.get(&self.function_name).is_some_and(|sig| {
+                sig.inputs
+                    .get(root as usize)
+                    .is_some_and(|(_, ty)| lends(ty))
+            });
+        if !parameter {
+            let mut message = self.return_origin_message();
+            if let Some(Some(name)) = self.slot_names.get(root as usize) {
+                message.push_str(&format!("; `{name}` is owned by this call"));
+            }
+            return Err(at.error(format!("{message}; return an owned value instead")));
+        }
+        if let Some((source, token)) = self.returned_sources.later.as_deref() {
+            if *source != root {
+                return Err(self.return_parameter_error(*source, token, Some(root)));
+            }
+        } else {
+            self.returned_sources.later = Some(Box::new((root, at.clone())));
+        }
+        Ok(())
+    }
+
+    fn return_origin_message(&self) -> String {
+        let mut message =
+            String::from("returned reference must originate from the first reference parameter");
+        if let Some(origin) = self.return_origin
+            && let Some(Some(name)) = self.slot_names.get(origin as usize)
         {
-            let name = |slot: u8| self.slot_names.get(slot as usize).cloned().flatten();
-            let mut message = String::from(
-                "returned reference must originate from the first reference parameter",
-            );
-            if let Some(origin) = name(origin) {
-                message.push_str(&format!(", `{origin}`"));
-            }
-            let parameter = self.parameter_referents.contains(&root)
-                || self.sigs.get(&self.function_name).is_some_and(|sig| {
-                    sig.inputs
-                        .get(root as usize)
-                        .is_some_and(|(_, ty)| lends(ty))
-                });
-            if let Some(source) = name(root).filter(|_| parameter) {
+            message.push_str(&format!(", `{name}`"));
+        }
+        message
+    }
+
+    fn return_parameter_error(&self, source: u8, at: &Token, other: Option<u8>) -> Box<dyn Error> {
+        let mut message = self.return_origin_message();
+        let name = |slot: u8| {
+            self.slot_names
+                .get(slot as usize)
+                .and_then(Option::as_deref)
+        };
+        if let Some(source) = name(source) {
+            message.push_str(&format!("; this one borrows `{source}`"));
+            if let Some(other) = other.and_then(name) {
                 message.push_str(&format!(
-                    "; this one borrows `{source}`: make `{source}` the first reference parameter"
+                    ". All returned borrows must come from one parameter, but the result can borrow `{source}` or `{other}`. Choose at the caller or return an owned value"
                 ));
+            } else if crate::record::is_method(&self.function_name) {
+                message.push_str(". Return an owned value or use a free function");
+            } else if self.returned_sources.recursive
+                || self.generics.defaults.contains_key(&self.function_name)
+            {
+                // A reordered signature can change a recursive call's origin
+                // or put a default before a required argument.
+                message.push_str(". Borrow the first parameter or return an owned value");
+            } else {
+                message.push_str(&format!(": make `{source}` the first reference parameter"));
             }
-            return Err(at.error(message));
+        }
+        at.error(message)
+    }
+
+    pub(super) fn finish_returned_sources(&self) -> Result<()> {
+        if let Some((source, at)) = self.returned_sources.later.as_deref() {
+            let other = self
+                .return_origin
+                .filter(|_| self.returned_sources.declared);
+            return Err(self.return_parameter_error(*source, at, other));
         }
         Ok(())
     }
@@ -1477,6 +1541,9 @@ impl Lower<'_> {
             return Ok(());
         }
         if let Some(output) = sig.outputs.first().filter(|ty| ty.carries_loan()) {
+            if self.generics.wrapped(name).unwrap_or(name) == self.function_name {
+                self.returned_sources.recursive = true;
+            }
             // The signature check guarantees an origin parameter, and each
             // call path records its argument's loan (issue #921).
             let origin = self

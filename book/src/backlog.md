@@ -31,7 +31,7 @@ CLI/data, JSON-service, mutual-TLS and HTTP qualification checks.
 | Priority | Work | First step |
 | ---: | --- | --- |
 | 1 | [B13 — allocator coverage](#b13-coverage-checklist) | Extend storage selection to [bounded text construction and joining](design/stdlib/text.md), including builder buffers, snapshots and final strings (issue #1147). Verify that a provider refusal never silently falls back to system allocation. |
-| 2 | B11 — returning a borrow chosen from several parameters | Design the lifetime and diagnostics for a function that returns the longer of two borrowed strings. Test what callers may do with each owner while the result is live (issue #1140). Correct misleading parameter-order advice independently (issue #1139). |
+| 2 | B11 — returning a borrow chosen from several parameters | Design the lifetime and diagnostics for a function that returns the longer of two borrowed strings. Test what callers may do with each owner while the result is live (issue #1140). |
 | 3 | [B19 — record layout](#remaining-performance-work) | Measure natural field packing against 16-byte slots on representative records. Compare size, copy cost and elapsed time before deciding how to represent compact sums such as `Option[Box[T]]`. |
 | 4 | B85 — actor HTTPS throughput | Improve the one-worker small GET and recheck all six cases on an idle host. Follow with mixed-load tail latency and native ARM qualification. |
 | 5 | B96 — integer intervals | Build on `min`, `max` and enumeration bounds. Extend [comparison narrowing](design/language/03-types/intervals.md#limits) to `if` expressions, then consider `match` arms separately. |

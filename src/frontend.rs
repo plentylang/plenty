@@ -1371,6 +1371,7 @@ struct Lower<'a> {
     contexts: Vec<contexts::Context>,
     scratch_calls: Vec<(String, crate::ownership::Site)>,
     return_origin: Option<u8>,
+    returned_sources: references::ReturnedSources,
     /// Source name of each slot, kept after the binding leaves scope so an
     /// ownership diagnostic can still name it.
     slot_names: Vec<Option<Arc<str>>>,
@@ -6072,6 +6073,7 @@ fn lower_body(
                 accessors: Vec::new(),
                 contexts: Vec::new(),
                 scratch_calls: Vec::new(),
+                returned_sources: Default::default(),
                 return_origin: if f.name.ends_with(".__init__")
                     && sig.inputs.first().is_some_and(
                         |(_, ty)| matches!(ty, Ty::Ref(inner, _) if inner.is_view_class()),
@@ -6232,6 +6234,7 @@ fn lower_body(
         return Ok(());
     }
     let lowered = lowered?;
+    lower.finish_returned_sources()?;
     crate::profile_block!("frontend::finish_function", {
         if let BlockResult::Continues(output) = lowered {
             if let Some(doc_at) = f
