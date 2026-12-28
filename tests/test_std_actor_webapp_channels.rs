@@ -2,7 +2,7 @@
 //! phoenix.js sends and receives them.
 mod support;
 
-use super::test_std_actor_http_server::{Reply, Server, closed, counter, response};
+use super::test_std_actor_http_server::{Reply, Server, WAIT, closed, counter, response};
 use super::test_std_http_websocket::{KEY, close_code, masked, read_frame, upgrade};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -1269,6 +1269,11 @@ fn a_channel_that_rejoins_does_not_hear_itself() {
     server.finish();
 }
 
+/// What the others on `room:a` hear when a channel there ends. A lost
+/// connection ends its channel some time later, so this can reach a client
+/// that joined in the meantime, at any point after its join's reply.
+const LEFT: &str = r#"[null,null,"room:a","left",null]"#;
+
 /// Who is present, kept as phoenix.js's Presence class keeps it: a diff does
 /// nothing for a reference it knows, and one that comes before the state is
 /// used after it.
@@ -1341,23 +1346,38 @@ impl Here {
         while !self.synced || self.shown() != expected {
             let frame = hear(client);
             assert!(
-                self.take(&frame) || frame.contains(r#""left""#),
+                frame == LEFT || self.take(&frame),
                 "{frame}, waiting for {expected:?}"
             );
         }
     }
 
-    /// Asks for `event` and reads to its reply, through presence frames.
+    /// Asks for `event` and returns the reply to it, past presence frames and
+    /// the last broadcasts of channels that ended. Any other frame fails, as
+    /// does a reply that has not come in time.
     fn ask(&mut self, client: &mut Client, join: &str, event: &str, payload: &str) -> String {
         say(
             client,
             &format!(r#"["{join}","77","room:a","{event}",{payload}]"#),
         );
+        let reply = format!(r#"["{join}","77","room:a","phx_reply","#);
+        let deadline = std::time::Instant::now() + WAIT;
         loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no reply to {event:?} among other frames"
+            );
+            if let Err(error) = client.fill_buf() {
+                panic!("no reply to {event:?}: {error}");
+            }
             let frame = hear(client);
-            if !self.take(&frame) {
+            if frame.starts_with(&reply) {
                 return frame;
             }
+            assert!(
+                frame == LEFT || self.take(&frame),
+                "{frame}, waiting for the reply to {event:?}"
+            );
         }
     }
 }
@@ -1737,17 +1757,18 @@ fn hear_until(client: &mut Client, part: &str) {
     while !hear(client).contains(part) {}
 }
 
-/// Two sockets of ann and one of bob, in one room. `disconnect` is given
-/// bob's and ends ann's.
-fn log_out(server: &Server, disconnect: impl Fn(&mut Client)) {
+/// Two sockets of ann and one of bob, in `topic`. `disconnect` is given bob's
+/// and ends ann's. Each call needs a topic of its own: the clients of an
+/// earlier one may still be leaving theirs.
+fn log_out(server: &Server, topic: &str, disconnect: impl Fn(&mut Client)) {
     let mut bob = connect_as(server, "/token/bob");
-    join(&mut bob, "1", "room:a");
+    join(&mut bob, "1", topic);
     let mut anns: Vec<_> = (0..2)
         .map(|_| {
             let mut client = connect_as(server, "/token");
-            join(&mut client, "1", "room:a");
+            join(&mut client, "1", topic);
             // Its subscriptions are in place.
-            say(&mut client, r#"["1","2","room:a","shout",0]"#);
+            say(&mut client, &format!(r#"["1","2","{topic}","shout",0]"#));
             hear(&mut client);
             client
         })
@@ -1760,10 +1781,10 @@ fn log_out(server: &Server, disconnect: impl Fn(&mut Client)) {
     }
     assert!(start.elapsed().as_millis() < 900);
     // Nothing is delivered or handled from then on.
-    say(&mut bob, r#"["1","3","room:a","shout",1]"#);
+    say(&mut bob, &format!(r#"["1","3","{topic}","shout",1]"#));
     for client in &mut anns {
-        say(client, r#"["1","3","room:a","shout",2]"#);
-        say(client, r#"["1","4","room:a","echo",1]"#);
+        say(client, &format!(r#"["1","3","{topic}","shout",2]"#));
+        say(client, &format!(r#"["1","4","{topic}","echo",1]"#));
     }
     for client in &mut anns {
         loop {
@@ -1775,8 +1796,8 @@ fn log_out(server: &Server, disconnect: impl Fn(&mut Client)) {
             }
             // The other's first message, or its end if that came first.
             assert!(
-                text == r#"[null,null,"room:a","shout",0]"#
-                    || text == r#"[null,null,"room:a","left",null]"#,
+                text == format!(r#"[null,null,"{topic}","shout",0]"#)
+                    || text == format!(r#"[null,null,"{topic}","left",null]"#),
                 "{text}"
             );
         }
@@ -1785,12 +1806,15 @@ fn log_out(server: &Server, disconnect: impl Fn(&mut Client)) {
     }
     // phoenix.js connects again at once, now without the cookie.
     let mut again = connect(server);
-    say(&mut again, r#"["1","1","room:a","phx_join",{}]"#);
-    let refused = error("\"1\"", "1", "room:a", "unauthorized");
+    say(
+        &mut again,
+        &format!(r#"["1","1","{topic}","phx_join",{{}}]"#),
+    );
+    let refused = error("\"1\"", "1", topic, "unauthorized");
     assert_eq!(hear(&mut again), refused);
     // A cookie or token that is still valid opens a new socket.
     let mut again = connect_as(server, "/token");
-    join(&mut again, "1", "room:a");
+    join(&mut again, "1", topic);
     hear_until(&mut bob, r#""shout",1"#);
     beat(&mut bob, "5");
     beat(&mut again, "5");
@@ -1804,9 +1828,11 @@ fn a_disconnect_closes_every_socket_of_an_identity() {
             &format!("const workers: i64 = {workers}"),
         );
         let server = Server::start_program(&source);
-        log_out(&server, |_| assert_eq!(page(&server, "/logout"), "bye"));
-        log_out(&server, |bob| {
-            say(bob, r#"["1","2","room:a","disconnect","ann"]"#);
+        log_out(&server, "room:a", |_| {
+            assert_eq!(page(&server, "/logout"), "bye")
+        });
+        log_out(&server, "room:b", |bob| {
+            say(bob, r#"["1","2","room:b","disconnect","ann"]"#);
         });
         // A reply takes a limited number.
         assert_eq!(page(&server, "/logout/many"), "16");

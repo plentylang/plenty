@@ -257,6 +257,9 @@ impl ClassDecl {
                 let ty = t.resolve(aliases)?.unwrap_or(Ty::Unit);
                 if !matches!(ty, Ty::Ref(..) | Ty::View(..))
                     && let Some(barrier) = ty.storage_barrier()
+                    // `check_copy_class` reports these after the aliases,
+                    // so a field of an invalid alias blames the alias.
+                    && !barrier.needs_definitions()
                 {
                     return Err(t.at.error(barrier.message("class fields")));
                 }

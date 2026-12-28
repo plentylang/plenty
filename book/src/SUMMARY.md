@@ -592,6 +592,7 @@
                     - [Themer](design/stdlib/gui-iced-widgets/themer.md)
                     - [Container](design/stdlib/gui-iced-widgets/container.md)
                     - [Pin](design/stdlib/gui-iced-widgets/pin.md)
+                    - [Keyed viewport and virtual lists](design/stdlib/gui-iced-widgets/viewport.md)
                     - [Scrollable](design/stdlib/gui-iced-widgets/scrollable.md)
                     - [Tooltip](design/stdlib/gui-iced-widgets/tooltip.md)
                     - [Stack](design/stdlib/gui-iced-widgets/stack.md)

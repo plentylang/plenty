@@ -431,6 +431,7 @@ pub(super) fn resolve_types(
                 let ty = if alias.dimension {
                     Some(alias.target.resolve_dimension(&resolved)?)
                 } else {
+                    resolved.data.defer_alias(alias.target.clone());
                     alias.target.resolve(&resolved)?
                 };
                 if ty.as_ref().is_some_and(|t| t.layout_depth() > 64) {

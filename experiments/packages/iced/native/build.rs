@@ -14,7 +14,14 @@ fn main() {
         path.join("iced_app.h").display()
     );
     let (adapter, guard) = if env::var_os("CARGO_FEATURE_LEGACY_APPLICATION").is_some() {
-        ("legacy/app.c", include_str!("legacy/expected-contract.txt"))
+        // The lifecycle fixture prints from State.__del__, which makes
+        // destruction and the factory's cleanup potentially blocking.
+        let guard = if env::var_os("CARGO_FEATURE_LEGACY_LIFECYCLE_TEST").is_some() {
+            include_str!("legacy/lifecycle-contract.txt")
+        } else {
+            include_str!("legacy/expected-contract.txt")
+        };
+        ("legacy/app.c", guard)
     } else {
         ("app.c", include_str!("expected-contract.txt"))
     };

@@ -16,7 +16,96 @@ handling, event loop and software renderer.
 
 The [widget catalog](gui-iced-widgets.md) also covers selection controls, progress, spacing and layered layout.
 
-Use `iced.run_events(create=create, view=view, update=update)` for value-bearing controls. Its update callback takes `(&mut State, iced.Event)`. Buttons and other action-only widgets deliver `Action(id)`; sliders deliver `SliderChanged(id, value)` and text inputs deliver `TextChanged(id, text)`. The existing `iced.run` still accepts a `u64` update and rejects value-bearing events rather than dropping the value.
+Use `iced.run_events(create=create, view=view, update=update)` for value-bearing controls. Its update callback takes `(&mut State, iced.Event)`. Buttons and other action-only widgets deliver `Action(id)`; sliders deliver `SliderChanged(id, value)` and text inputs deliver `TextChanged(id, text)`. Use `iced.run` with a `u64` update for action-only views. It rejects value-bearing events.
+
+## Desktop applications
+
+`iced.run_desktop(state, view, update)` moves the initial model into the loop.
+Create resources that have their own startup errors in `main`. The loop owns
+and drops the model on return, including admission and setup failures.
+The view has the same signature as for `run`. Pass an update function taking
+`(&mut State, iced.DesktopEvent)` and returning `Result[(), iced.IcedError]`.
+The [worker example](../../tutorial/special-purpose/gui-counters.md#background-loads)
+keeps the executor in `main` and puts its submitter and reply channel in the model.
+
+| DesktopEvent | When update runs |
+| --- | --- |
+| `Started` | Once before the first view. Start work or set timers here. |
+| `Input(event)` | An ordinary `iced.Event` from a control. |
+| `Wake` | One or more calls to `iced.wake()`. |
+| `Timer(id)` | A monotonic deadline is due. |
+| `KeyPressed(key)` | An identified key press, including events handled by focused controls. Auto-repeat is excluded. |
+| `Resized(id, ratio)` | A [pane divider](gui-iced-widgets/pane_grid.md) moved. |
+| `Scrolled(id, port)` | Initial layout or a change to a [keyed viewport](gui-iced-widgets/viewport.md). |
+
+Only `run_desktop` delivers measurements and enables divider dragging.
+In a view shared with `run` or `run_events`, keyed viewports scroll normally
+and splits display the supplied ratios.
+
+All callbacks run serially on the main thread. The desktop runner accepts the
+same headless actions as `run_events` (`ID`, `ID:text`, `ID=value`). Add `wait` to
+consume one wake or due timer, with a five-second timeout returning
+`NativeFailure`. Headless snapshots have no layout or keyboard events.
+
+### Workers and timers
+
+`iced.wake() -> bool` is the worker-safe call. Publish a reply **before**
+signalling. The signal has no payload and coalesces until dispatch. It returns
+`False` outside a live desktop run, including after close. A successful signal
+cannot guarantee delivery if the window closes. A worker never waits for a
+callback. Drain with `recv_nowait()` in `Wake` and call `wake()` again if the
+batch limit is reached. Reserve enough channel slots for all outstanding
+replies and handle rejected submissions. Discard stale generations before
+changing either data or busy status.
+
+Call these functions from the desktop update with a nonzero `u64` ID. Timer
+IDs have their own namespace. Each returns `Result[(), IcedError]`.
+
+| Call | Effect |
+| --- | --- |
+| `iced.after(id, &delay)` | Deliver one event. Reuse an ID on each edit to debounce a search. |
+| `iced.every(id, &interval)` | Deliver periodically, scheduling from delivery time. Missed intervals coalesce. Guard a slow operation with a busy flag. |
+| `iced.cancel_timer(id)` | Remove the schedule. An absent ID succeeds. |
+
+Both spans are positive [durations](time.md). Either schedule replaces the
+previous one for that ID. A run holds at most 256 schedules and cancels them
+on exit. Zero IDs or durations return `InvalidArgument`, excess schedules
+return `LimitExceeded`, and setting a timer outside the loop returns
+`InvalidContext`. The desktop loop uses one waiting thread for all deadlines
+and wakes. Failure to start it returns `NativeFailure`.
+
+### Window, keyboard and scale
+
+Before entering any runner, the main thread can call these setup functions.
+Each copies its input, returns `Result[(), IcedError]` and replaces any prior
+setting of the same kind. Callbacks cannot change startup settings.
+
+- `iced.window(&title, &app_id, width, height, min_width=1u16, min_height=1u16)`
+  sets the title, X11 application class, initial size and minimum size. Without
+  setup, the title is **Plenty iced** and the size is 480 × 280. Use nonempty
+  strings without NUL, at most 4,096 UTF-8 bytes each. The minimum cannot
+  exceed the initial size. Desktop grouping and minimum enforcement depend on
+  the window manager.
+- `iced.window_icon(pixels, width, height)` copies a borrowed `&[u8]` of
+  exactly four RGBA bytes per pixel, at most 256 × 256. The desktop controls
+  icon display.
+
+Dimensions use positive `u16` logical pixels like the fixed widget dimensions
+(icon sizes count source pixels). Invalid sizes or strings return
+`InvalidArgument`, excess input returns `LimitExceeded`, and late setup
+returns `InvalidContext`.
+
+`Key.name` is the modified character or iced key name such as `Enter`.
+`control`, `shift`, `alt` and `logo` are booleans. Ctrl without Alt keeps
+native editing commands and suppresses printable shortcut text. Match both
+`+` and `=` for zoom in. Store the scale in the model and call
+`frame.zoom(scale)?` each view. The window uses the last finite `f32` factor
+in 0.25–4.0, default 1.0, for layout, drawing and hit testing. An invalid
+factor fails the frame with `InvalidArgument`.
+
+Use [styled text](gui-iced-widgets/text.md), [disabled buttons](gui-iced-widgets/button.md)
+and [fill-height scrolling](gui-iced-widgets/scrollable.md) to keep controls
+readable and in place. All frame calls use the snapshot checks below.
 
 ## Example: a counter
 

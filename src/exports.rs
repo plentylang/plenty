@@ -325,6 +325,15 @@ pub(crate) struct Interface {
     pub errors: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Standard,
+    Unloadable,
+    // The pinned GUI hosts accept arbitrary erased callbacks and state cleanup.
+    // Publish the conservative effect even when this particular app is pure.
+    Gui,
+}
+
 impl Interface {
     pub fn runtime_source(&self, exports: &[Export]) -> Result<String, Box<dyn std::error::Error>> {
         dynamic::generate(self, exports)
@@ -354,15 +363,15 @@ impl Interface {
         objects: &[crate::foreign::ExportObject],
         ops: &[crate::op::Op],
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::with_unloading(name, exports, objects, ops, false)
+        Self::with_profile(name, exports, objects, ops, Profile::Standard)
     }
 
-    pub(crate) fn with_unloading(
+    pub(crate) fn with_profile(
         name: &str,
         exports: &[Export],
         objects: &[crate::foreign::ExportObject],
         ops: &[crate::op::Op],
-        unloadable: bool,
+        profile: Profile,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         check_library_name(name)?;
         if exports.is_empty() && objects.is_empty() {
@@ -376,7 +385,8 @@ impl Interface {
         if !handles.is_empty() {
             let graph = crate::threading::actor_effects::Graph::new(ops);
             for handle in &mut handles {
-                handle.drop_may_block = graph.drop_may_block(Ty::Class(handle.class.clone()));
+                handle.drop_may_block = profile == Profile::Gui
+                    || graph.drop_may_block(Ty::Class(handle.class.clone()));
             }
         }
         for export in exports {
@@ -442,7 +452,11 @@ impl Interface {
         let errors = pointer_source + &enum_source;
         for export in exports {
             let result = export.signature.outputs.first().and_then(result_payloads);
-            let blocking_annotation = if export.may_block { "@may_block\n" } else { "" };
+            let blocking_annotation = if profile == Profile::Gui || export.may_block {
+                "@may_block\n"
+            } else {
+                ""
+            };
             let thread_annotation = if export.host_context {
                 "# Requires the foreign host protocol callback context; not a Plenty worker entry.\n"
             } else if export.thread_safe {
@@ -654,7 +668,7 @@ impl Interface {
             ));
             header.push_str(&format!("/* Native data object: {}; size {}; alignment {}. Include its native ABI header for the declaration. */\n", object.symbol, object.bytes.len(), object.align));
         }
-        if unloadable {
+        if profile == Profile::Unloadable {
             // Lifetime promises are part of compatibility, so extracted
             // contracts and guards distinguish certified and ordinary builds.
             source.push_str("# unloadable-profile: linux-gnu-x86_64-v1\n");

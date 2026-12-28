@@ -95,7 +95,7 @@ def exercise(server, binary, out, expect_render_error):
 
 
 @contextmanager
-def private_display(out):
+def private_display(out, geometry='800x600'):
     # Never probe a user's desktop, even if setup fails. The X display number
     # comes from our own new Xwayland, not a guessed number or inherited env.
     for key in ['DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'XAUTHORITY']:
@@ -113,7 +113,7 @@ def private_display(out):
             wait_for((Path(runtime) / 'egui-private').is_socket, compositor)
             read, write = os.pipe()
             with os.fdopen(read) as result, running(['Xwayland', '-displayfd', str(write), '-auth', str(auth),
-                         '-geometry', '800x600', '-nolisten', 'tcp'], out / 'xwayland.log', pass_fds=(write,)):
+                         '-geometry', geometry, '-nolisten', 'tcp'], out / 'xwayland.log', pass_fds=(write,)):
                 os.close(write)
                 assert select.select([result], [], [], 20)[0], 'private Xwayland not ready'
                 number = int(result.readline())

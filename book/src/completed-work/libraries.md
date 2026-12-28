@@ -1323,6 +1323,13 @@ for build commands, tests and ownership limits.
 
 ## Source-built GUI packages
 
+B38 delivered [iced desktop events](../design/stdlib/gui-iced.md#desktop-applications)
+with owned state, worker wakes, timers, keyboard shortcuts, window settings,
+whole-window zoom, styled text, disabled buttons, fill-height scrolling,
+draggable splits and [keyed, measured lists](../design/stdlib/gui-iced-widgets/viewport.md).
+Both GUI drivers pin conservative blocking effects across callback bodies
+and state cleanup.
+
 The [iced widget examples](../design/stdlib/gui-iced-widgets.md) and
 [egui widget examples](../design/stdlib/gui-egui-widgets.md) show a complete
 Plenty executable on a separate reference page for each exposed control or container. Their build-only book fences

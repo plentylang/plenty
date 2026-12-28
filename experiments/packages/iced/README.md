@@ -44,15 +44,18 @@ select/build the support archive automatically.
   matching staticlib and rustc's reported system libraries in order. No
   shared app library, Rust launcher, archive extraction, or special linker
   concessions. This is not a fully static Linux distribution.
-- [build.py](build.py) passes the [pinned contract guard](native/expected-contract.txt)
-  to the final linker with `--require-contract`. The [C shim](native/app.c)
+- [build.py](build.py) passes the [pinned contract guard](native/legacy/expected-contract.txt)
+  to the final linker with `--require-contract`. The [C shim](native/legacy/app.c)
   also references that pin before creating the owner. Unlike C pointer prototypes, this symbol
   distinguishes an exclusive loan from transfer of ownership: changing
   `event(state: &mut State, ...)` to `event(state: State, ...)` fails the
   final link. It checks the [whole generated interface](../../../book/src/design/facilities/04-interop/contracts.md#compatibility-fingerprints),
   not just callbacks used by iced: even an unrelated additional export is
-  rejected. Private state or function body changes do not by themselves
-  change the guard. If the interface changes intentionally, review the
+  rejected. This single-file experiment includes inferred blocking effects.
+  The lifecycle test uses a [separate reviewed guard](native/legacy/lifecycle-contract.txt)
+  because its destructor prints, which affects both destruction and factory
+  cleanup. The standard library GUI drivers use their own fixed interfaces.
+  If the interface changes intentionally, review the
   generated contract against the bridge's ownership/error assumptions before
   updating the pin; do not derive the expected guard from each build's input.
   This checks compatibility, not the trustworthiness of native code.

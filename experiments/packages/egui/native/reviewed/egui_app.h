@@ -53,12 +53,12 @@ void egui_app_Driver_destroy(egui_app_Driver *value);
 /* On Err, *out_error is one of the egui_app_EguiError_* codes. */
 uint32_t egui_app_draw_frame(egui_app_Driver * p0, uint64_t p1, uint32_t *out_error);
 
-/* Interface SHA-256: 8ea305e9b850cf50caae7e3b1870a3072a4bb551cb5f22e515bd5707dcd36a11
+/* Interface SHA-256: 71b9edca8c541b734a355ca52315d530008b91b66b8b7fd8f7bcb27fe6f953db
  * Optional C compatibility guard: calling this no-op requires the exact
  * generated contract at link/symbol resolution. Does not allocate.
  * A fingerprint checks compatibility, not authenticity or implementation safety.
  */
-void egui_app_plenty_contract_v1_8ea305e9b850cf50caae7e3b1870a3072a4bb551cb5f22e515bd5707dcd36a11(void);
+void egui_app_plenty_contract_v1_71b9edca8c541b734a355ca52315d530008b91b66b8b7fd8f7bcb27fe6f953db(void);
 
 /* Requires: length points to writable, aligned size_t storage (not null).
  * Writes the byte length; returns immutable UTF-8 metadata, without a NUL
