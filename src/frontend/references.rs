@@ -1640,6 +1640,15 @@ impl Lower<'_> {
         }
     }
 
+    /// The loan held by a local whose type borrows. Binding such a local
+    /// records its loan, so a missing one is an error in this compiler.
+    fn local_origin(&self, local: &Local, at: &Token) -> Result<usize> {
+        self.reference_locals
+            .get(&local.slot)
+            .copied()
+            .ok_or_else(|| at.error("reference origin unavailable"))
+    }
+
     fn named_place(&self, e: &Expr) -> Result<Local> {
         match &e.kind {
             Expression::Group(e) => self.named_place(e),
@@ -2118,7 +2127,7 @@ impl Lower<'_> {
             if mutable && !writable {
                 return Err(e.at.error(SHARED_VIEW_MUTATION));
             }
-            let parent = self.reference_locals[&local.slot];
+            let parent = self.local_origin(&local, &e.at)?;
             let loan = self.new_loan(self.loans[parent].root, mutable, Some(parent), ops);
             let view = Ty::View(element.clone(), mutable);
             ops.extend([Op::LoadLocal(local.slot), Op::Reborrow(view.clone())]);
@@ -2128,7 +2137,7 @@ impl Lower<'_> {
             if mutable {
                 return Err(e.at.error("dictionary views are shared borrows"));
             }
-            let parent = self.reference_locals[&local.slot];
+            let parent = self.local_origin(&local, &e.at)?;
             let loan = self.new_loan(self.loans[parent].root, false, Some(parent), ops);
             ops.push(Op::BorrowLocal(local.slot, false));
             return Ok((Ty::Ref(Ty::arc(local.ty), false), loan));
@@ -2155,10 +2164,7 @@ impl Lower<'_> {
                 }
                 return Err(e.at.error("cannot borrow shared reference as mutable"));
             }
-            let parent = *self
-                .reference_locals
-                .get(&local.slot)
-                .ok_or_else(|| e.at.error("reference origin unavailable"))?;
+            let parent = self.local_origin(&local, &e.at)?;
             ((**ty).clone(), self.loans[parent].root, Some(parent))
         } else {
             if mutable && !local.mutable {
@@ -2461,12 +2467,12 @@ impl Lower<'_> {
         self.mark(&e.at, ops);
         self.use_carried(&local, ops);
         if matches!(local.ty, Ty::KeyView(_) | Ty::DictView(..) | Ty::View(..)) {
-            let loan = self.reference_locals[&local.slot];
+            let loan = self.local_origin(&local, &e.at)?;
             ops.push(Op::LoadLocal(local.slot));
             return Ok((local.ty, vec![loan]));
         }
         if let Ty::Ref(ty, _) = &local.ty {
-            let parent = self.reference_locals[&local.slot];
+            let parent = self.local_origin(&local, &e.at)?;
             if !ty.affine() {
                 ops.push(Op::Access(self.loans[parent].root, false, Some(parent)));
                 ops.push(Op::LoadLocal(local.slot));
@@ -2688,17 +2694,22 @@ impl Lower<'_> {
         Ok(())
     }
 
-    pub(super) fn read_place(&mut self, local: &Local, ops: &mut Vec<Op>) -> (Ty, usize) {
+    pub(super) fn read_place(
+        &mut self,
+        local: &Local,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, usize)> {
         if let Ty::Ref(ty, _) = &local.ty {
-            let parent = self.reference_locals[&local.slot];
+            let parent = self.local_origin(local, at)?;
             let loan = self.new_loan(self.loans[parent].root, true, Some(parent), ops);
             ops.push(Op::LoadLocal(local.slot));
             ops.push(Op::ReadRef((**ty).clone()));
-            ((**ty).clone(), loan)
+            Ok(((**ty).clone(), loan))
         } else {
             let loan = self.new_loan(local.slot, true, None, ops);
             ops.push(Op::LoadLocal(local.slot));
-            (local.ty.clone(), loan)
+            Ok((local.ty.clone(), loan))
         }
     }
     pub(super) fn write_reference(
@@ -2734,7 +2745,7 @@ impl Lower<'_> {
         if *ty == Ty::Unit {
             ops.push(Op::PushUnit);
         }
-        let loan = self.reference_locals[&local.slot];
+        let loan = self.local_origin(&local, &base.at)?;
         ops.push(Op::Access(self.loans[loan].root, true, Some(loan)));
         ops.push(Op::LoadLocal(local.slot));
         ops.push(Op::WriteRef(ty.clone()));
