@@ -255,8 +255,8 @@ fn main() {
     timed("bigint vector kernel", || {
         bigint_vector_build::build(Path::new("plenty-runtime/native"), &vendor)
     });
-    build_cached_runtime(&out, &vendor, true);
-    build_cached_runtime(&out, &vendor, false);
+    build_cached_runtime(&out, &vendor, true, false);
+    build_cached_runtime(&out, &vendor, false, false);
     println!(
         "cargo:rustc-env=PLENTY_RUNTIME_ARCHIVE_SHA256={}",
         runtime_vendor_cache::sha256_file(&out.join("libplenty_runtime.a"))
@@ -270,6 +270,10 @@ fn main() {
     // These objects implement GNU ld --wrap interposition; target admission
     // rejects their use on other hosts before linking.
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
+        // Keep allocator and text counters out of shipped applications.
+        let profile = out.join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        build_cached_runtime(&profile, &vendor, true, true);
         build_native_object(&out, TEST_HOOKS, "plenty_test_hooks.o");
         build_native_object(&out, FUZZ_DRIVER, "plenty_fuzz_driver.o");
     }
@@ -617,12 +621,12 @@ fn rust_symbol(archive: &Path, name: &str) -> String {
     found[0].to_string()
 }
 
-fn build_cached_runtime(out: &Path, vendor: &Path, application: bool) {
+fn build_cached_runtime(out: &Path, vendor: &Path, application: bool, profile: bool) {
     println!("cargo:rerun-if-env-changed=PLENTY_RUNTIME_ARCHIVE_CACHE");
     if std::env::var_os("PLENTY_RUNTIME_RUSTFLAGS").is_some_and(|flags| !flags.is_empty())
         || std::env::var_os("PLENTY_RUNTIME_ARCHIVE_CACHE").is_some_and(|path| path == "off")
     {
-        build_runtime(out, vendor, application);
+        build_runtime(out, vendor, application, profile);
         return;
     }
     let root = std::env::var_os("PLENTY_RUNTIME_ARCHIVE_CACHE")
@@ -649,13 +653,13 @@ fn build_cached_runtime(out: &Path, vendor: &Path, application: bool) {
         Ok(recipe) => recipe,
         Err(error) => {
             eprintln!("embedded runtime archive cache bypassed: {error}");
-            build_runtime(out, vendor, application);
+            build_runtime(out, vendor, application, profile);
             return;
         }
     };
     let stripper = runtime_stripper();
     let key = match (runtime_vendor_cache::ArchiveInputs {
-        recipe: &recipe,
+        recipe: &format!("{recipe} profile={profile}"),
         source: Path::new("plenty-runtime/src"),
         manifest: Path::new("plenty-runtime/Cargo.toml"),
         vendor,
@@ -669,12 +673,12 @@ fn build_cached_runtime(out: &Path, vendor: &Path, application: bool) {
         Ok(key) => key,
         Err(error) => {
             eprintln!("embedded runtime archive cache bypassed: {error}");
-            build_runtime(out, vendor, application);
+            build_runtime(out, vendor, application, profile);
             return;
         }
     };
     let (entry, hit) = runtime_vendor_cache::get_or_build(&root, &key, &files, |staging| {
-        build_runtime(staging, vendor, application)
+        build_runtime(staging, vendor, application, profile)
     })
     .expect("cache embedded runtime archive");
     for file in files {
@@ -692,7 +696,7 @@ fn build_cached_runtime(out: &Path, vendor: &Path, application: bool) {
     );
 }
 
-fn build_runtime(out: &Path, vendor: &Path, application: bool) {
+fn build_runtime(out: &Path, vendor: &Path, application: bool, profile: bool) {
     let archive = out.join(if application {
         "libplenty_runtime.a"
     } else {
@@ -714,6 +718,8 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool) {
         "-Ccodegen-units=1",
         "--check-cfg",
         "cfg(plenty_runtime_embedded)",
+        "--check-cfg",
+        "cfg(plenty_profile)",
         "--check-cfg",
         r#"cfg(pool_trial, values("transfer", "grow", "front", "adaptive", "full"))"#,
         "--check-cfg",
@@ -743,7 +749,9 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool) {
     if application {
         rustc.args(["--cfg", "plenty_runtime_embedded"]);
     }
-    if std::env::var_os("CARGO_FEATURE_RUNTIME_CHECKS").is_some() {
+    if profile {
+        rustc.args(["--cfg", "plenty_profile"]);
+    } else if std::env::var_os("CARGO_FEATURE_RUNTIME_CHECKS").is_some() {
         rustc.args(["--cfg", "feature=\"allocation-checks\""]);
     }
     let output = rustc

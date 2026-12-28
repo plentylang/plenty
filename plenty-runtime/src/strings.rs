@@ -274,6 +274,8 @@ pub(crate) fn try_new_in(text: &str, allocator: &Allocator) -> Result<*mut Text,
 pub(crate) fn try_new(text: &str) -> Result<*mut Text, AllocError> {
     let bytes = text.as_bytes();
     if bytes.len() <= INLINE_MAX {
+        #[cfg(plenty_profile)]
+        crate::application_profile::text(bytes.len());
         return Ok(pack(bytes));
     }
     // An ASCII check reads a word at a time and gives the count directly.
@@ -294,6 +296,10 @@ pub(crate) fn inline_ascii_text(bytes: &[u8]) -> Option<*mut Text> {
         return None;
     }
     let word = pack(bytes);
+    #[cfg(plenty_profile)]
+    if inline_ascii(word) {
+        crate::application_profile::text(bytes.len());
+    }
     inline_ascii(word).then_some(word)
 }
 
@@ -303,7 +309,12 @@ pub(crate) fn inline_ascii_text(bytes: &[u8]) -> Option<*mut Text> {
 pub(crate) fn try_from_utf8(bytes: &[u8]) -> Option<Result<*mut Text, AllocError>> {
     if bytes.len() <= INLINE_MAX {
         let word = pack(bytes);
-        return (inline_ascii(word) || str::from_utf8(bytes).is_ok()).then_some(Ok(word));
+        let valid = inline_ascii(word) || str::from_utf8(bytes).is_ok();
+        #[cfg(plenty_profile)]
+        if valid {
+            crate::application_profile::text(bytes.len());
+        }
+        return valid.then_some(Ok(word));
     }
     if bytes.is_ascii() {
         return Some(try_copy(bytes, bytes.len()));
@@ -479,6 +490,8 @@ pub(crate) unsafe fn try_fill_utf8<E>(
         }
         // SAFETY: the buffer starts zeroed and `fill` stores only bytes.
         let data = data.map(|byte| unsafe { byte.assume_init() });
+        #[cfg(plenty_profile)]
+        crate::application_profile::text(byte_len as usize);
         return Ok(Ok(pack(&data[..byte_len as usize])));
     }
     let (out, header) = if let Some(allocator) = allocator {
@@ -515,6 +528,8 @@ pub(crate) unsafe fn try_fill_utf8<E>(
             return Ok(Err(err));
         }
     }
+    #[cfg(plenty_profile)]
+    crate::application_profile::text(byte_len as usize);
     Ok(Ok(out))
 }
 /// A new owner holding the same text, for a copy that must not share storage

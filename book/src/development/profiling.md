@@ -1,5 +1,7 @@
 # Profiling the compiler
 
+For application allocations and text copies on Linux, use
+[`plenty profile`](../design/toolchain/01-building/commands.md#application-profiles).
 For linker wall time on a stock compiler, use [`--timings`](../design/toolchain/01-building/commands.md#build-timings).
 
 For fresh-process cold, unchanged and edited builds, see

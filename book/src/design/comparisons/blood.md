@@ -30,7 +30,7 @@ the safety of a particular compiler build.
 | Race two replicas and join the loser | Blood | Structured tasks with cancellation and timeout operations |
 | Restart one failed component of a Linux service | Plenty | Supervised actors with separate heaps and bounded mailboxes |
 | Check physical units in calculations and plot a report | Plenty | Quantities in typed code, dataframes for queries and a plotting library |
-| Locate an allocation regression or rerun affected tests | Blood | Application profiling, baselines and compiler dependency information |
+| Measure live heap or rerun affected tests | Blood | Live heap profiling and compiler dependency information |
 | Distribute to browsers and mobile hosts | Blood | WebAssembly and more cross-compilation targets |
 
 These judgments concern the work a programmer has to do. Runtime speed,
@@ -446,7 +446,7 @@ find tests and profile the result.
 | What does this function accept? | `blood map --sig NAME` and `blood show NAME` | [Language server](../toolchain/01-building/language-server.md) hover, definition and completion |
 | What depends on it? | `blood show NAME --callers` and `blood test --list NAME` for tests reaching a definition | Editor references and `plenty test --list` with name filters |
 | What code was emitted? | `blood profile ENTRY --fn NAME --asm` | [`plenty --dump`](../toolchain/02-architecture/dump.md) with a function filter |
-| Did the change increase costs? | `blood bench` and `blood profile` with saved comparisons, allocations, copies and live heap | [Build timings](../toolchain/01-building/commands.md#build-timings), compiler profiling and external application measurements |
+| Did the change increase costs? | `blood bench` and `blood profile` with saved comparisons, allocations, copies and live heap | [Application profiles](../toolchain/01-building/commands.md#application-profiles) on Linux with saved baselines for allocation requests and text copies |
 
 Blood's incremental store tracks dependencies between definitions. A body
 edit can invalidate tests without requiring every caller to be type-checked
@@ -461,9 +461,9 @@ signature stays the same.
 For performance work, distinguish [profiling the compiler](../../development/profiling.md)
 from measuring the application it produced. Blood's `--self-profile`
 measures the tool itself. `blood profile ENTRY --alloc` measures the program.
-A useful regression report for a parser would identify the function that
-started copying each field, count the bytes and show the effect on elapsed
-time.
+On Linux, `plenty profile parser.plenty -o run.json` attributes allocation
+requests and copied text bytes to source positions. Compare totals with
+`--baseline` and time the ordinary executable separately.
 
 ## Measuring performance
 
@@ -499,10 +499,9 @@ workloads.
    field from either of two buffers without copying or keeping an unrelated
    search key alive. A useful diagnostic names both possible owners when the
    current rule cannot express the result.
-2. **Make allocation costs observable.** A programmer who can recover from
-   allocation failure should also be able to locate the first unexpected
-   allocation or copy and test a change against a saved baseline. Measuring
-   a representative workload should precede changes to record or string layout.
+2. **Make allocation costs observable.** Use application profiles to locate
+   unexpected allocation or copying. Measure a representative workload
+   before changing record or string layout.
 3. **Make failures reproducible.** A failed randomized test should give the
    programmer a small case to rerun. Seeded native tests, explicit inputs
    and replaceable clocks provide a starting point for that work.

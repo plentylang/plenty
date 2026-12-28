@@ -34,6 +34,7 @@ pub(super) struct Declared {
     /// Record each operation's source line in the IR, for `--dump`. Off
     /// otherwise: source locations are part of the compiled-function cache key.
     pub(super) lines: bool,
+    pub(super) profile_swap: Option<FuncId>,
 }
 
 impl Declared {
@@ -69,6 +70,7 @@ impl Declared {
             names,
             data_names,
             lines: false,
+            profile_swap: None,
         }
     }
 }
@@ -370,6 +372,10 @@ impl Symbols {
             true,
             false,
         )
+    }
+
+    pub(super) fn profile_table(&self) -> Option<(FuncId, GlobalValue)> {
+        Some((self.declared.profile_swap?, self.site_table?.1))
     }
 
     /// The function's trap-site table and the offset of `key`'s record in it.

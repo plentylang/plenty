@@ -53,6 +53,8 @@ fn to_static(source: &[u8]) -> Result<u128, AllocError> {
     let block = crate::accounting::process_alloc(allocate);
     #[cfg(not(feature = "allocation-checks"))]
     let block = allocate();
+    #[cfg(plenty_profile)]
+    crate::application_profile::allocation(block, layout.size());
     if block.is_null() {
         return Err(AllocError::OutOfMemory);
     }

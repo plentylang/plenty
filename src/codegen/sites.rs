@@ -317,6 +317,20 @@ impl Lowerer<'_, '_> {
         }))
     }
 
+    // A profile build uses CLIF source locations as byte offsets into this
+    // function's site table until the worker brackets its native calls.
+    pub(super) fn mark_profile_site(&mut self) -> Result<()> {
+        let location = if let Some((line, column)) = self.position.call_at.or(self.position.at) {
+            let key = self.site_key(line, column);
+            let (_, offset) = self.module.site(key, None, self.bcx.func);
+            cranelift_codegen::ir::SourceLoc::new(u32::try_from(offset)?)
+        } else {
+            cranelift_codegen::ir::SourceLoc::default()
+        };
+        self.bcx.set_srcloc(location);
+        Ok(())
+    }
+
     /// The record a user-code call names as its caller.
     pub(super) fn call_site(&mut self) -> Result<Value> {
         if let Some(call) = self.position.shared_call {
