@@ -2,6 +2,7 @@
 //! replayed through real actor connections. Only the scheduling differs.
 mod support;
 
+use super::test_std_actor_http_server::counter;
 use super::test_std_http_server_qualification::{corpus, mutations, statuses};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -18,6 +19,7 @@ pub(super) struct Server {
     lines: Receiver<String>,
     pub(super) port: u16,
     stderr: std::path::PathBuf,
+    empty_probes: i64,
     _dir: tempfile::TempDir,
 }
 
@@ -49,6 +51,7 @@ impl Server {
                 child,
                 lines,
                 port: 0,
+                empty_probes: 0,
                 stderr,
                 _dir: dir,
             };
@@ -67,11 +70,21 @@ impl Server {
     }
 
     fn replay(&self, input: &[u8], step: usize) -> String {
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        stream.set_read_timeout(Some(WAIT)).unwrap();
-        stream.set_write_timeout(Some(WAIT)).unwrap();
+        let output = self.exchange(input, step, Instant::now() + WAIT);
+        statuses(&String::from_utf8_lossy(&output))
+    }
+
+    fn exchange(&self, input: &[u8], step: usize, deadline: Instant) -> Vec<u8> {
+        let address = ([127, 0, 0, 1], self.port).into();
+        let mut stream = TcpStream::connect_timeout(
+            &address,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .unwrap();
+        stream
+            .set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))
+            .unwrap();
         stream.set_nodelay(true).unwrap();
-        let deadline = Instant::now() + WAIT;
         for piece in input.chunks(step) {
             assert!(Instant::now() < deadline, "request write exceeded deadline");
             match stream.write_all(piece) {
@@ -101,15 +114,13 @@ impl Server {
                 Err(error) => panic!("response read failed: {error}; server: {}", self.errors()),
             }
         }
-        statuses(&String::from_utf8_lossy(&output))
+        output
     }
 
-    fn assert_healthy(&self) {
-        assert_eq!(
-            self.replay(HEALTH, 64),
-            "200",
-            "listener stopped progressing"
-        );
+    fn assert_healthy(&mut self, after: &str) {
+        self.empty_probes += wait_for_health(after, |deadline| {
+            self.exchange(HEALTH, HEALTH.len(), deadline)
+        });
     }
 
     pub(super) fn finish(mut self) {
@@ -128,6 +139,15 @@ impl Server {
         };
         let summary = self.lines.iter().collect::<Vec<_>>().join("\n");
         assert!(status.success(), "{status}: {summary}\n{}", self.errors());
+        // The server reports refusals across all connections, including
+        // malformed requests. They must account for at least the empty probes.
+        if self.empty_probes > 0 {
+            assert!(
+                counter(&summary, "rejected") >= self.empty_probes,
+                "{} empty health probes without enough admission refusals:\n{summary}",
+                self.empty_probes
+            );
+        }
         // Containment must not hide malformed-input parser traps.
         for name in ["trapped", "failed", "heaps", "heap_bytes"] {
             let expected = format!("{name} 0");
@@ -156,9 +176,59 @@ fn closed_error(error: &std::io::Error) -> bool {
     )
 }
 
+// EOF can precede the acceptor's Down mail. A full listener closes new
+// connections without sending any bytes until a slot is freed.
+fn wait_for_health(after: &str, mut probe: impl FnMut(Instant) -> Vec<u8>) -> i64 {
+    let deadline = Instant::now() + WAIT;
+    let mut empty = 0;
+    loop {
+        let output = probe(deadline);
+        if !output.is_empty() {
+            let text = String::from_utf8_lossy(&output);
+            assert_eq!(
+                statuses(&text),
+                "200",
+                "health check after {after}: {text:?}"
+            );
+            return empty;
+        }
+        empty += 1;
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            Instant::now() < deadline,
+            "listener stopped progressing after {after} ({empty} empty probes)"
+        );
+    }
+}
+
+#[test]
+fn actor_http_health_probe_recovers_after_a_refusal() {
+    let source = SERVER.replace("config.capacity = 8", "config.capacity = 1");
+    let mut server = Server::start_with(&source);
+    // Keep the sole slot occupied until the first probe has been refused.
+    let mut client = BufReader::new(TcpStream::connect(("127.0.0.1", server.port)).unwrap());
+    client.get_mut().set_read_timeout(Some(WAIT)).unwrap();
+    client
+        .get_mut()
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    assert_eq!(
+        super::test_std_actor_http_server::response(&mut client, false).body,
+        b"home"
+    );
+    let mut held = Some(client);
+    server.empty_probes = wait_for_health("a full listener", |deadline| {
+        let output = server.exchange(HEALTH, HEALTH.len(), deadline);
+        drop(held.take());
+        output
+    });
+    assert!(server.empty_probes > 0);
+    server.finish();
+}
+
 #[test]
 fn actor_http_shared_corpus_has_identical_statuses_on_real_sockets() {
-    let server = Server::start();
+    let mut server = Server::start();
     let cases = corpus();
     assert!(cases.len() >= 50);
     // Socket writes may be coalesced by the kernel. Decoder unit tests also
@@ -172,14 +242,14 @@ fn actor_http_shared_corpus_has_identical_statuses_on_real_sockets() {
                 String::from_utf8_lossy(input)
             );
         }
-        server.assert_healthy();
+        server.assert_healthy(&format!("corpus with write step {step}"));
     }
     server.finish();
 }
 
 #[test]
 fn actor_http_shared_mutations_never_trap_or_disable_admission() {
-    let server = Server::start();
+    let mut server = Server::start();
     let inputs = mutations();
     assert_eq!(inputs.len(), 600);
     let allowed = [
@@ -193,9 +263,9 @@ fn actor_http_shared_mutations_never_trap_or_disable_admission() {
             String::from_utf8_lossy(input)
         );
         if index % 25 == 0 {
-            server.assert_healthy();
+            server.assert_healthy(&format!("mutation {index}"));
         }
     }
-    server.assert_healthy();
+    server.assert_healthy("all mutations");
     server.finish();
 }
