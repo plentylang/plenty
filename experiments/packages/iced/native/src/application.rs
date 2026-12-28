@@ -255,6 +255,14 @@ fn split_minimum(scene: &Scene, index: usize, columns: bool) -> f32 {
     }
 }
 
+fn theme(dark: bool) -> iced::Theme {
+    if dark {
+        iced::Theme::Dark
+    } else {
+        iced::Theme::Light
+    }
+}
+
 fn view(session: &Session) -> Element<'_, Message> {
     fn element(session: &Session, i: usize) -> Element<'_, Message> {
         let scene = &session.scene;
@@ -383,19 +391,12 @@ fn view(session: &Session) -> Element<'_, Message> {
             Kind::FloatScaled(n) => iced::widget::float(child(0))
                 .scale(f32::from(*n) / 100.0)
                 .into(),
-            Kind::Themer(dark) => iced::widget::themer(
-                Some(if *dark {
-                    iced::Theme::Dark
-                } else {
-                    iced::Theme::Light
-                }),
-                child(0),
-            )
-            // Iced otherwise inherits the parent's surface and default text
-            // color even when styled text uses this subtree's palette.
-            .background(|theme| theme.palette().background.into())
-            .text_color(|theme| theme.palette().text)
-            .into(),
+            Kind::Themer(dark) => iced::widget::themer(Some(theme(*dark)), child(0))
+                // Iced otherwise inherits the parent's surface and default text
+                // color even when styled text uses this subtree's palette.
+                .background(|theme| theme.palette().background.into())
+                .text_color(|theme| theme.palette().text)
+                .into(),
             Kind::MousePress(id) => iced::widget::mouse_area(child(0))
                 .on_press(Pressed(*id))
                 .into(),
@@ -594,6 +595,11 @@ fn run(create: impl FnOnce() -> Result<StateOwner, Error>, desktop: bool) -> Res
     )
     .title(move |_: &Session| title.clone())
     .window(settings)
+    // Only the root themer owns the window surface outside the padded view.
+    .theme(|session: &Session| match &session.scene.nodes[0].kind {
+        Kind::Themer(dark) => Some(theme(*dark)),
+        _ => None,
+    })
     .scale_factor(|session| session.scene.zoom.unwrap_or(1.0))
     .subscription(|session| {
         if session.desktop {

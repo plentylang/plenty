@@ -15,6 +15,12 @@ new view reflects the new count. Try `plenty run -- --headless 1 1 2`: these
 actions produce `Count: 0`, `1`, `2`, `0`. The teaching counter deliberately
 reports `LimitExceeded` at a million instead of wrapping or ignoring input.
 
+Try wrapping the counter’s entire column in a
+[themer](../../design/stdlib/gui-iced-widgets/themer.md). Open it with
+`frame.themer(True)?` before the column and close it with another
+`frame.end()?` after the column. Run the window to see the dark background
+extend to all four edges.
+
 **Immediate:** read `egui_counter/src/main.plenty`. `draw` has the exclusive
 loan. The order here is the interaction order:
 
