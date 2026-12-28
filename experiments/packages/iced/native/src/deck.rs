@@ -107,6 +107,66 @@ fn intern(name: &str) -> Result<&'static str, Error> {
     }
 }
 
+unsafe fn named_face(
+    builder: &mut Builder,
+    name: *const u8,
+    bytes: usize,
+) -> Result<&'static str, Error> {
+    if name.is_null() || bytes == 0 {
+        return Err(Error::InvalidArgument);
+    }
+    if bytes > 256 || builder.text_bytes + bytes > MAX_FRAME_TEXT {
+        return Err(Error::LimitExceeded);
+    }
+    // The UTF-8 adapter lends the family bytes for this call only.
+    let name = std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, bytes) })
+        .map_err(|_| Error::InvalidArgument)?;
+    if name.trim().is_empty() || name.chars().any(char::is_control) {
+        return Err(Error::InvalidArgument);
+    }
+    let family = intern(name)?;
+    builder.text_bytes += bytes;
+    Ok(family)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn plic_v5_rich(
+    token: u64,
+    pixels: u16,
+    face: u32,
+    name: *const u8,
+    bytes: usize,
+) -> u32 {
+    let mut font = None;
+    let status = command(token, |builder| {
+        if !(1..=512).contains(&pixels) {
+            return Err(Error::InvalidArgument);
+        }
+        font = Some(match face {
+            0..=4 if bytes == 0 => Typeface::Generic(face),
+            5 => Typeface::Named(unsafe { named_face(builder, name, bytes)? }),
+            _ => return Err(Error::InvalidArgument),
+        });
+        Ok(())
+    });
+    let Some(font) = font else { return status };
+    group(token, Kind::Rich(pixels, font))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn plic_v5_span(
+    token: u64,
+    p: *const u8,
+    len: usize,
+    rgb: u32,
+    action: u64,
+) -> u32 {
+    if rgb > 0xffffff {
+        return command(token, |_| Err(Error::InvalidArgument));
+    }
+    unsafe { leaf(token, p, len, |s| Kind::Span(s, rgb, action)) }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn plic_v4_named(
     token: u64,
@@ -122,17 +182,7 @@ unsafe extern "C" fn plic_v4_named(
         if size > 3 || color > 4 || name.is_null() || bytes == 0 {
             return Err(Error::InvalidArgument);
         }
-        if bytes > 256 || builder.text_bytes + bytes > MAX_FRAME_TEXT {
-            return Err(Error::LimitExceeded);
-        }
-        // The UTF-8 adapter lends the family bytes for this call only.
-        let name = std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, bytes) })
-            .map_err(|_| Error::InvalidArgument)?;
-        if name.trim().is_empty() || name.chars().any(char::is_control) {
-            return Err(Error::InvalidArgument);
-        }
-        family = Some(intern(name)?);
-        builder.text_bytes += bytes;
+        family = Some(unsafe { named_face(builder, name, bytes)? });
         Ok(())
     });
     let Some(family) = family else { return status };
@@ -151,6 +201,34 @@ unsafe extern "C" fn plic_v2_disabled(token: u64, p: *const u8, len: usize) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rich_actions_and_bounds() {
+        let render = |size, color, action| {
+            build_scene(|t| {
+                unsafe {
+                    plic_v5_rich(t, size, 0, std::ptr::null(), 0);
+                    plic_v5_span(t, b"x".as_ptr(), 1, color, action);
+                    plic_v5_span(t, b"y".as_ptr(), 1, 0, 42);
+                }
+                plic_v1_end(t);
+                Ok(())
+            })
+        };
+        assert!(render(16, 0xabcdef, 0).unwrap().has_action(42));
+        for result in [render(0, 0, 0), render(16, 0x1000000, 0), render(16, 0, 42)] {
+            assert_eq!(result, Err(Error::InvalidArgument));
+        }
+        assert_eq!(
+            build_scene(|t| {
+                unsafe {
+                    plic_v5_span(t, b"x".as_ptr(), 1, 0, 0);
+                }
+                Ok(())
+            }),
+            Err(Error::InvalidLayout)
+        );
+    }
 
     #[test]
     fn named_family_is_retained_and_checked() {

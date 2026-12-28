@@ -125,6 +125,8 @@ pub enum Kind {
         after: f32,
     },
     Item(u64),
+    Rich(u16, Typeface),
+    Span(String, u32, u64),
     Styled(String, u32, u32, Typeface),
     Disabled(String),
     Tooltip,
@@ -148,6 +150,7 @@ pub enum Kind {
 impl Kind {
     fn action(&self) -> Option<u64> {
         match self {
+            Self::Span(_, _, a) if *a != 0 => Some(*a),
             Self::Viewport { id: a, .. }
             | Self::PaneGrid(PaneSplit {
                 resize: Some((a, _)),
@@ -209,6 +212,7 @@ struct Builder {
     scene: Scene,
     stack: Vec<usize>,
     actions: std::collections::HashSet<u64>,
+    spans: usize,
     choices: usize,
     choice_bytes: usize,
     text_bytes: usize,
@@ -237,6 +241,13 @@ impl Builder {
             (Some(_), _) | (None, Kind::Item(_)) => return Err(Error::InvalidLayout),
             _ => {}
         }
+        let in_rich = self
+            .stack
+            .last()
+            .is_some_and(|i| matches!(self.scene.nodes[*i].kind, Kind::Rich(..)));
+        if in_rich != matches!(node.kind, Kind::Span(..)) {
+            return Err(Error::InvalidLayout);
+        }
         let in_canvas = self
             .stack
             .last()
@@ -259,7 +270,12 @@ impl Builder {
             }
             self.choices += 1;
             self.choice_bytes += label.len();
-        } else if self.scene.nodes.len() - self.choices == MAX_NODES {
+        } else if in_rich {
+            if self.spans == 4096 {
+                return Err(Error::LimitExceeded);
+            }
+            self.spans += 1;
+        } else if self.scene.nodes.len() - self.choices - self.spans == MAX_NODES {
             return Err(Error::LimitExceeded);
         }
         if self.stack.is_empty() && !self.scene.nodes.is_empty() {
@@ -325,6 +341,7 @@ pub fn build_scene(render: impl FnOnce(u64) -> Result<(), Error>) -> Result<Scen
             scene: Scene::default(),
             stack: Vec::new(),
             actions: Default::default(),
+            spans: 0,
             choices: 0,
             choice_bytes: 0,
             text_bytes: 0,
