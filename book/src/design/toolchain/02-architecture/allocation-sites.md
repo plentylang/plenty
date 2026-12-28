@@ -338,6 +338,8 @@ payloads cost nothing. `CopyDestination::{collection, boxed, copy_shared}` in
   links and buckets, where present, use the output provider. Finite sets copy
   their bits into the owner; they need no bucket or row block. A dictionary
   with matching sequential layout can copy buckets instead of rehashing.
+  Hash rows whose keys and values copy as bytes, with no removed row among
+  them, are copied with their order links as blocks, as list rows are.
   Nested copies use the same destination. No heap staging area is needed for
   inline records: private result rows or box content hold them during the walk.
 - **Existing leaves.** Selected copies retain immutable heap text and nested

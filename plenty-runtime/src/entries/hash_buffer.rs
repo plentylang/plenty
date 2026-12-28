@@ -134,6 +134,22 @@ impl<T: Copy> HashBuffer<T> {
             }
         }
     }
+    /// Fill this empty buffer with `source`; the caller reserved the capacity.
+    pub fn copy_reserved(&mut self, source: &[T]) {
+        assert!(self.is_empty() && source.len() <= self.capacity());
+        match &mut self.0 {
+            Storage::Legacy(v) => v.extend_from_slice(source),
+            Storage::Selected(s) => {
+                // SAFETY: the array holds `source.len()` reserved elements,
+                // exclusively owned here and so disjoint from `source`.
+                unsafe {
+                    s.data()
+                        .copy_from_nonoverlapping(source.as_ptr(), source.len())
+                };
+                s.len = source.len();
+            }
+        }
+    }
 }
 impl<T: Copy> Deref for HashBuffer<T> {
     type Target = [T];

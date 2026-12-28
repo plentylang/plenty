@@ -212,6 +212,195 @@ print(copy(&source).unwrap() == source).unwrap()
     }
 }
 
+/// Copies of sets and dictionaries of every row layout keep the source's
+/// order and equality, find the same keys, and stay independent when either
+/// side changes. Sources are freshly filled, filled after reserving or
+/// clearing more room than they need, left with removed entries, or refilled
+/// after removals so that insertion order differs from storage order.
+#[rstest]
+#[case::set_u8("u8", "u8(i)", None)]
+#[case::set_i32("i32", "i32(i) - 20i32", None)]
+#[case::set_i64("i64", "i - 20", None)]
+#[case::set_bool("bool", "i % 2 == 0", None)]
+#[case::set_plain_enum("Color", "pick(i, Color.Red, Color.Blue)", None)]
+#[case::set_option("Option[i64]", "pick(i, Some(i), Nothing)", None)]
+#[case::set_wide_enum("Shape", "pick(i, Shape.Dot, Shape.Line(i, -i))", None)]
+#[case::set_tuple("(i64, u8)", "(i, u8(i))", None)]
+#[case::set_record("Point", "Point(i, -i)", None)]
+#[case::set_newtype("Meters", "Meters(i32(i))", None)]
+#[case::set_text("str", "(\"long shared key \" + str.repr(i)?)?", None)]
+#[case::set_option_text("Option[str]", "pick(i, Some(str.repr(i)?), Nothing)", None)]
+#[case::dict_u8("u8", "u8(i)", Some(("bool", "i % 3 == 0")))]
+#[case::dict_i32("i32", "i32(i)", Some(("u8", "u8(i)")))]
+#[case::dict_i64("i64", "i - 20", Some(("i64", "i * i")))]
+#[case::dict_bool("bool", "i % 2 == 0", Some(("i32", "i32(i)")))]
+#[case::dict_float("i64", "i", Some(("f64", "f64(i) / 2.0")))]
+#[case::dict_unit("i64", "i", Some(("()", "()")))]
+#[case::dict_enums(
+    "Color",
+    "pick(i, Color.Red, Color.Blue)",
+    Some(("Option[i64]", "pick(i, Some(i), Nothing)"))
+)]
+#[case::dict_option("Option[i64]", "pick(i, Some(i), Nothing)", Some(("Color", "Color.Blue")))]
+#[case::dict_wide_value("i64", "i", Some(("Shape", "pick(i, Shape.Dot, Shape.Line(i, -i))")))]
+#[case::dict_tuple("(i64, u8)", "(i, u8(i))", Some(("i64", "i")))]
+#[case::dict_record("i64", "i", Some(("Point", "Point(i, -i)")))]
+#[case::dict_range("i64", "i", Some(("range[i64]", "range(i, 2 * i)")))]
+#[case::dict_newtype("Meters", "Meters(i32(i))", Some(("Meters", "Meters(i32(i))")))]
+#[case::dict_text_key("str", "str.repr(i)?", Some(("i64", "i")))]
+#[case::dict_text_value("i64", "i", Some(("str", "(\"long shared value \" + str.repr(i)?)?")))]
+#[case::dict_option_text("i64", "i", Some(("Option[str]", "pick(i, Some(str.repr(i)?), Nothing)")))]
+#[case::dict_list("i64", "i", Some(("list[i64]", "[i, -i]?")))]
+fn copied_sets_and_dictionaries_of_every_row_layout_are_independent(
+    #[case] key: &str,
+    #[case] key_value: &str,
+    #[case] value: Option<(&str, &str)>,
+) {
+    let (ty, empty, add, remove) = match value {
+        None => (
+            format!("set[{key}]"),
+            "set()?",
+            format!("add({key_value})?"),
+            "discard",
+        ),
+        Some((value, expression)) => (
+            format!("dict[{key}, {value}]"),
+            "{}?",
+            format!("insert({key_value}, {expression})?"),
+            "pop",
+        ),
+    };
+    super::test_std_alloc::assert_stdout(
+        &format!(
+            r#"import std.test as t
+enum Color:
+    Red
+    Green
+    Blue
+enum Shape:
+    Dot
+    Line(i64, i64)
+class Point:
+    x: i64
+    y: i64
+class Meters:
+    n: i32
+type Items = {ty}
+type Fault = AllocError | FormatError | t.TestError
+def pick[T](i: i64, even: T, odd: T) -> T:
+    if i % 2 == 0:
+        return even
+    odd
+def fill(out: &mut Items, start: i64, stop: i64) -> Result[(), Fault]:
+    for i in range(start, stop):
+        unchecked:
+            out.{add}
+    Ok(())
+def remove(out: &mut Items, i: i64) -> Result[(), Fault]:
+    unchecked:
+        gone: {key} = {key_value}
+        out.{remove}(gone)
+    Ok(())
+def make(shape: i64, n: i64) -> Result[Items, Fault]:
+    mut out: Items = {empty}
+    if shape == 1:
+        out.reserve(300)?
+    if shape == 2:
+        fill(&mut out, 0, 60)?
+        out.clear()
+    fill(&mut out, 0, n)?
+    last = n.wrapping_sub(1)
+    if shape >= 3:
+        for i in [1, 3, last]?:
+            if i >= 0 and i < n:
+                remove(&mut out, i)?
+    if shape == 4:
+        for i in [1, last, 3]?:
+            if i >= 0 and i < n:
+                fill(&mut out, i, i.wrapping_add(1))?
+    Ok(out)
+def change(out: &mut Items) -> Result[(), Fault]:
+    for i in [0, 2, 7]?:
+        remove(out, i)?
+    fill(out, 0, 40)?
+    remove(out, 20)
+def check(shape: i64, n: i64) -> Result[(), Fault]:
+    mut source = make(shape, n)?
+    before = str.repr(source)?
+    mut copied = copy(&source)?
+    t.check(str.repr(copied)? == before, "same order")?
+    t.check(copied == source and source == copied, "equal")?
+    for i in range(45):
+        unchecked:
+            probe: {key} = {key_value}
+            t.check((probe in copied) == (probe in source), "same members")?
+    change(&mut copied)?
+    t.check(str.repr(source)? == before, "source is independent")?
+    again = copy(&source)?
+    change(&mut source)?
+    t.check(str.repr(again)? == before, "copy is independent")?
+    t.check(str.repr(copied)? == str.repr(source)?, "same changes")?
+    t.check(copied == source and source == copied, "equal after changes")?
+    drop(source)
+    copied.clear()
+    fill(&mut copied, 0, n)?
+    t.check(copied == make(0, n)?, "refilled")?
+    Ok(())
+def main() -> Result[(), IoError | Fault]:
+    for shape in range(5):
+        for n in [0, 1, 2, 7, 8, 9, 16, 17, 33]?:
+            check(shape, n)?
+    print("done")?
+    Ok(())
+"#
+        ),
+        "done\n",
+    );
+}
+
+/// A set or dictionary takes a bucket array, order links, rows and a header.
+/// A refused copy releases what it holds, which the runtime checks at exit,
+/// and leaves the source whole. The larger sources outgrow their first table.
+#[cfg(feature = "runtime-checks")]
+#[rstest]
+#[case::set("set[i64]", "set()", "add(i)")]
+#[case::dict("dict[i64, i64]", "{}", "insert(i, -i)")]
+#[case::small_rows("dict[u8, bool]", "{}", "insert(u8(i), True)")]
+fn each_set_and_dictionary_copy_allocation_can_fail(
+    #[case] ty: &str,
+    #[case] empty: &str,
+    #[case] add: &str,
+) {
+    for (n, budget) in [1, 9, 40]
+        .into_iter()
+        .flat_map(|n| (0..=4).map(move |budget| (n, budget)))
+    {
+        native(
+            &format!(
+                r#"
+mut source: {ty} = {empty}.unwrap()
+for i in range({n}):
+    source.{add}.unwrap()
+print("__test_fail_allocations_after_{budget}__").unwrap()
+result = copy(&source)
+print("__test_restore_allocations__").unwrap()
+match result:
+    case Ok(value):
+        print(value == source, len(value)).unwrap()
+    case Err(error):
+        print(error, len(source)).unwrap()
+print(copy(&source).unwrap() == source).unwrap()
+"#
+            ),
+            &if budget == 4 {
+                format!("True {n}\nTrue")
+            } else {
+                format!("AllocError.OutOfMemory {n}\nTrue")
+            },
+        );
+    }
+}
+
 #[cfg(feature = "runtime-checks")]
 #[test]
 fn every_nested_record_enum_and_list_copy_allocation_can_fail() {

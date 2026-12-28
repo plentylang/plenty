@@ -148,6 +148,59 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
+fn selected_set_and_dictionary_copies_use_and_keep_the_destination_allocator() {
+    // Each owner, its bookkeeping, buckets, links and rows are one block.
+    // The empty copies take the first two only.
+    assert_stdout(
+        &format!(
+            r#"{POLICY}
+def main() -> Result[(), AllocError | IoError]:
+    out = budget("out", 14)
+    items = {{3, 1, 2, 4}}?
+    pairs = {{3: 1u8, 1: 2u8, 2: 3u8, 4: 4u8}}?
+    no_items: set[i64] = set()?
+    no_pairs: dict[i64, u8] = {{}}?
+    mut a = out.copy(&items)?
+    mut b = out.copy(&pairs)?
+    c = out.copy(&no_items)?
+    d = out.copy(&no_pairs)?
+    drop(items)
+    drop(pairs)
+    a.discard(1)
+    a.add(1)?
+    b.pop(3)
+    b.insert(3, 9u8)?
+    print(a, b, len(c), len(d))?
+    print(a.add(5).is_err(), b.insert(5, 5u8).is_err())?
+    print(a, b)?
+    Ok(())
+"#
+        ),
+        "{3, 2, 4, 1} {1: 2, 2: 3, 4: 4, 3: 9} 0 0\nrefused out\nrefused out\nTrue True\n{3, 2, 4, 1} {1: 2, 2: 3, 4: 4, 3: 9}\nout 0 14\n",
+    );
+}
+
+#[test]
+fn refused_selected_set_and_dictionary_copies_release_their_blocks() {
+    for source in ["{1, 2, 3}", "{1: 2, 3: 4, 5: 6}"] {
+        for blocks in 0..5 {
+            assert_stdout(
+                &format!(
+                    r#"{POLICY}
+def main() -> Result[(), AllocError | IoError]:
+    out = budget("out", {blocks})
+    source = {source}?
+    print(out.copy(&source).is_err(), source)?
+    Ok(())
+"#
+                ),
+                &format!("refused out\nTrue {source}\nout 0 {blocks}\n"),
+            );
+        }
+    }
+}
+
+#[test]
 fn zero_width_flat_field_does_not_displace_its_owned_sibling() {
     assert_stdout(
         r#"import std.alloc as alloc

@@ -103,6 +103,20 @@ impl Order {
         self.free = index;
         self.len -= 1;
     }
+    /// Whether every slot holds a live entry. The entries can still be linked
+    /// in another order than their slots, once a removed slot was refilled.
+    pub fn is_full(&self) -> bool {
+        self.links.len() == self.len
+    }
+    /// Give this empty order the slots and links of `source`, which is full.
+    /// The caller reserved the capacity.
+    pub fn copy_from(&mut self, source: &Self) {
+        assert!(source.is_full());
+        self.links.copy_reserved(&source.links);
+        self.first = source.first;
+        self.last = source.last;
+        self.len = source.len;
+    }
     pub fn first(&self) -> Option<usize> {
         (self.first != END).then_some(self.first)
     }

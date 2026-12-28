@@ -953,6 +953,23 @@ impl Entries {
         self.removed = false;
         self.data.extend_from_slice(source);
     }
+    /// Whether these are hash rows without a removed entry among them.
+    pub fn full_hash_rows(&self) -> bool {
+        self.order.linked().is_some_and(Order::is_full)
+    }
+    /// Give these empty hash rows the rows, slots and insertion order of
+    /// `source`, whose `full_hash_rows` holds and whose key and value types
+    /// are the same, with no owned children or row-local payload to relocate.
+    /// The caller reserved the capacity.
+    pub fn copy_hash_rows(&mut self, source: &Self) {
+        let payload = self.key.payload_bytes() + self.value.map_or(0, Type::payload_bytes);
+        assert!(self.data.is_empty() && self.stride == source.stride && payload == 0);
+        let (Some(order), Some(links)) = (self.order.linked_mut(), source.order.linked()) else {
+            unreachable!("hash rows");
+        };
+        order.copy_from(links);
+        self.data.extend_from_slice(&source.data);
+    }
     pub fn clear(&mut self) {
         match &mut self.order {
             RowOrder::Bits64(word) => *word = 0,

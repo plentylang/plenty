@@ -31,11 +31,13 @@ one half, so the slot field always fits.
 
 Stored bits also serve another table at least as long, which needs no more of
 them (issue #817). A copy whose rows and table length match its source copies
-the bucket array. Set algebra probes each operand with the other's stored bits
-and indexes its result from them, `update` reuses the consumed source's bits,
-and `intersection_update` and `difference_update` repair the index in place.
-Where a target table is shorter than the source's, each key is hashed once; a
-copied dictionary with removed rows rehashes its keys.
+the bucket array. When the keys and values also own nothing and need no inline
+payload, a source without removed rows has its rows and order links copied as
+blocks, whatever its insertion order. Set algebra probes each operand with the
+other's stored bits and indexes its result from them, `update` reuses the
+consumed source's bits, and `intersection_update` and `difference_update` repair
+the index in place. Where a target table is shorter than the source's, each key
+is hashed once; a copied dictionary with removed rows rehashes its keys.
 
 New keys reuse free slots at the logical tail; replacement preserves position.
 Live-row cursors make traversal, snapshots, copying, formatting, and destruction
