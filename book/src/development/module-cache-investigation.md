@@ -87,10 +87,11 @@ for relocating strings, types, functions and source spans, and for tracking
 
 A simpler change has a higher ceiling: sharing one frontend pass between the
 library check and the executable could save about 500 ms of the 1,360 ms build.
-The library check also covers functions the executable never reaches, so the
-shared pass must keep that coverage. Measure this first. Reconsider replay if
-lowering unchanged modules then still dominates edit builds of real applications,
-or if a long-lived process such as the language server needs it.
+The library check also covers modules the executable does not import, and checks
+operations as an open module rather than a closed executable. The shared pass
+must keep both (issue #1149). Measure this first. Reconsider replay if lowering
+unchanged modules then still dominates edit builds of real applications, or if a
+long-lived process such as the language server needs it.
 
 ### Peak memory
 

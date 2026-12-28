@@ -225,8 +225,8 @@ code-size growth.
   ([measurements](development/module-cache-investigation.md#peak-memory)). Start
   with declaration preparation or the code-generation workers' memory.
 - **Caching and lowering:** share one frontend pass between the library check and
-  the executable in `plenty build`, keeping the check's coverage of unreachable
-  functions. [Deferred](#deliberate-deferrals): imported-interface lowering with
+  the executable in `plenty build`, keeping the check's coverage of modules the
+  executable does not import and its open-module rules (issue #1149). [Deferred](#deliberate-deferrals): imported-interface lowering with
   explicit outputs, serialized operations/types, body-derived invalidation and
   per-function granularity for one-module programs (issue #317).
   A trusted opt-in remote cache waits on a local per-module contract; prove
