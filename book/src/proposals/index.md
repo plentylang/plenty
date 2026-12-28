@@ -113,7 +113,7 @@ does not imply an implementation commitment.
 | [GCC backend (`plenty_codegen_gcc`)](codegen-gcc.md) | B20 |
 | [Go-style scoped tasks](stackful-tasks.md), with [runtime choices](stackful-tasks/runtime.md) and [native spike evidence](stackful-tasks/evidence.md) — exploratory fixed-stack alternative; no lightweight scheduler adopted | B22 investigation; implementation uncommitted |
 | [Value-dependent types for check elimination](value-dependent-types.md) — `Index[v]` tied to an immutable view binding, after constant `Bounded` facts and a measurement gate; solver refinements and full dependent types rejected | B83 |
-| [Numerics extensions](numerics-extensions.md) — post-core ODE events/BVP/multidimensional quadrature, constrained/global optimization, 2-D interpolation/FFT, Bessel/elliptic functions, matrix functions, hypothesis tests, signal processing and spatial search | B38 |
+| [Numerics extensions](numerics-extensions.md) — forward-mode automatic differentiation, ODE events/BVP/multidimensional quadrature, constrained/global optimization, 2-D interpolation/FFT, Bessel/elliptic functions, matrix functions, hypothesis tests, signal processing and spatial search | B38 |
 
 ## Design assessments with remaining implementation
 
