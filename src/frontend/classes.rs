@@ -1172,6 +1172,22 @@ impl Lower<'_> {
         }
         ty
     }
+    /// The referent of a borrowed class field used as a method receiver, as
+    /// the place `*holder.field`. Dispatch then borrows it with the access the
+    /// method declares, as it does for a reference binding.
+    pub(super) fn field_referent(&self, e: &Expr) -> Option<Expr> {
+        if !matches!(ungroup(e).kind, Expression::Member(..)) {
+            return None;
+        }
+        // A Shared handle has methods of its own.
+        let Some(Ty::Ref(inner, _)) = self.place_type(e) else {
+            return None;
+        };
+        (!matches!(*inner, Ty::Shared(_))).then(|| Expr {
+            at: e.at.clone(),
+            kind: Expression::Unary("*".into(), Box::new(e.clone())),
+        })
+    }
     pub(super) fn reference_binding(&self, e: &Expr) -> bool {
         matches!(&ungroup(e).kind, Expression::Name(n)
             if matches!(self.names.get(n), Some(Local { ty: Ty::Ref(..), .. })))
@@ -1569,11 +1585,15 @@ impl Lower<'_> {
                 Ty::Ref(t, _) => (**t).clone(),
                 t => t.clone(),
             }),
-            Expression::Unary(op, base) if op == "*" => match self.place_type(base)? {
-                Ty::Box(t) | Ty::Shared(t) => Some((*t).clone()),
-                t if self.reference_binding(base) => Some(t),
-                _ => None,
-            },
+            Expression::Unary(op, base) if op == "*" => {
+                let held = self.place_type(base)?;
+                let reference = self.reference_binding(base) || matches!(held, Ty::Ref(..));
+                match held.referent_or_self() {
+                    Ty::Box(t) | Ty::Shared(t) => Some((*t).clone()),
+                    t if reference => Some(t),
+                    _ => None,
+                }
+            }
             Expression::Member(base, n, _) => self.field_type(base, n),
             _ => None,
         }
@@ -1581,7 +1601,7 @@ impl Lower<'_> {
     /// The type of field `name` on place `base`, without building the member
     /// expression: method calls probe this for callable fields (issue #208).
     pub(super) fn field_type(&self, base: &Expr, name: &str) -> Option<Ty> {
-        let owner = match self.place_type(base)? {
+        let owner = match self.place_type(base)?.referent_or_self() {
             Ty::Shared(content) => (*content).clone(),
             owner => owner,
         };
@@ -1984,6 +2004,9 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        if let Some(referent) = self.field_referent(base) {
+            return self.generic_method(&referent, name, types, args, ops);
+        }
         if let Some(ty) = self.place_type(base).map(unbox)
             && let Some(owner) = method_owner(&ty)
         {

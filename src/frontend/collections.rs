@@ -4737,6 +4737,9 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        if let Some(referent) = self.field_referent(base) {
+            return self.method(&referent, name, args, ops);
+        }
         if let Some((base, args)) = self.forwarded_method(base, name, args) {
             return self.method(&base, name, &args, ops);
         }

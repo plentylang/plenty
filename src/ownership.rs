@@ -683,6 +683,14 @@ enum Slot {
 }
 type State = Vec<Slot>;
 
+fn exclusive_view_class(ty: &Ty) -> bool {
+    matches!(ty, Ty::Class(class) if class
+        .get()
+        .fields
+        .iter()
+        .any(|(_, field)| matches!(field, Ty::Ref(_, true) | Ty::View(_, true))))
+}
+
 /// Marks a loan path step as a list element rather than a field. Distinct
 /// literal indices denote distinct elements, so their paths diverge. View
 /// ranges and elements at unknown indices are element steps too (`paths`).
@@ -2761,10 +2769,12 @@ impl Checker<'_, '_> {
                                     {
                                         // A generator is `mut` to advance,
                                         // not to retarget (issue #899).
-                                        let frame = self
-                                            .locals
-                                            .get(usize::from(slot))
-                                            .is_some_and(Ty::lends_frame);
+                                        // The holder of an exclusive field
+                                        // is `mut` to be used through it.
+                                        let frame =
+                                            self.locals.get(usize::from(slot)).is_some_and(|ty| {
+                                                ty.lends_frame() || exclusive_view_class(ty)
+                                            });
                                         return (!frame).then_some(slot);
                                     }
                                     ancestor = l.parent;

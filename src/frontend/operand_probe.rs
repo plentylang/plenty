@@ -338,6 +338,7 @@ impl Lower<'_> {
             yield_type: self.yield_type.clone(),
             loans: self.loans.clone(),
             reference_locals: self.reference_locals.clone(),
+            view_holders: self.view_holders.clone(),
             absent_referents: self.absent_referents.clone(),
             parameter_referents: self.parameter_referents.clone(),
             generator_items: self.generator_items.clone(),

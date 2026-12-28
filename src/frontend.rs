@@ -1320,6 +1320,8 @@ struct Lower<'a> {
     yield_type: Type,
     loans: Vec<crate::ownership::Loan>,
     reference_locals: HashMap<u8, usize>,
+    /// The loan of the named view class behind each loan of its borrowed field.
+    view_holders: HashMap<usize, usize>,
     /// Slots that stand for the absent referent of an empty reference-carrying
     /// holder; see [`Lower::empty_holder_loan`].
     absent_referents: HashSet<u8>,
@@ -6059,6 +6061,7 @@ fn lower_body(
                 yield_type: yield_type.clone(),
                 loans: Vec::new(),
                 reference_locals: HashMap::default(),
+                view_holders: HashMap::default(),
                 absent_referents: HashSet::default(),
                 parameter_referents: HashSet::default(),
                 generator_items: HashSet::default(),

@@ -296,6 +296,13 @@ impl Lower<'_> {
     /// Runtime reference construction stays in source order; only exclusivity
     /// starts later, so argument reads may finish before the call.
     pub(super) fn reserve_receiver(&mut self, loan: usize, ops: &mut [Op]) {
+        if let Some(&holder) = self.view_holders.get(&loan) {
+            self.reserve_loan(holder, ops);
+        }
+        self.reserve_loan(loan, ops);
+    }
+
+    fn reserve_loan(&mut self, loan: usize, ops: &mut [Op]) {
         self.loans[loan].mutable = false;
         for op in ops.iter_mut().rev() {
             if let Op::Loan(fact) = op
@@ -309,7 +316,26 @@ impl Lower<'_> {
     }
 
     pub(super) fn activate_receiver(&mut self, loan: usize, ops: &mut Vec<Op>) -> usize {
-        self.new_loan(self.loans[loan].root, true, Some(loan), ops)
+        // The holder of a borrowed field was reserved with it, so an argument
+        // that still borrows the holder conflicts here.
+        let holder = self
+            .view_holders
+            .get(&loan)
+            .copied()
+            .map(|holder| self.new_loan(self.loans[holder].root, true, Some(holder), ops));
+        let active = self.new_loan(self.loans[loan].root, true, Some(loan), ops);
+        if let Some(holder) = holder {
+            self.add_dependency(active, holder, ops);
+        }
+        active
+    }
+
+    /// Makes the loan just emitted keep `dependency` live.
+    fn add_dependency(&mut self, loan: usize, dependency: usize, ops: &mut [Op]) {
+        self.loans[loan].dependencies.push(dependency);
+        if let Some(Op::Loan(fact)) = ops.last_mut() {
+            *fact = self.loans[loan].clone();
+        }
     }
 
     /// Signature-directed shared arguments lend places, forward references, or
@@ -1927,10 +1953,11 @@ impl Lower<'_> {
         if let Expression::Unary(op, base) = &ungroup(e).kind
             && op == "*"
         {
-            if mutable && matches!(self.place_type(base), Some(Ty::Shared(_))) {
+            let held = self.place_type(base);
+            let reference_place = self.reference_binding(base) || matches!(held, Some(Ty::Ref(..)));
+            if mutable && matches!(held.map(Ty::referent_or_self), Some(Ty::Shared(_))) {
                 return Err(e.at.error(shared::MUTATION));
             }
-            let reference_binding = self.reference_binding(base);
             let (reference, loan) = self.borrow_with_indices(base, mutable, indices, ops)?;
             if matches!(reference, Ty::View(..)) {
                 return Err(e.at.error(VIEW_PROJECTION));
@@ -1950,7 +1977,7 @@ impl Lower<'_> {
                     ops.push(Op::Box(crate::boxed::BoxOp::SharedRef((**content).clone())));
                     Ok((Ty::Ref(content.clone(), false), loan))
                 }
-                _ if reference_binding => Ok((reference, loan)),
+                _ if reference_place => Ok((reference, loan)),
                 _ => Err(e
                     .at
                     .error("`*` requires a reference, a Box, or a Shared handle")),
@@ -1959,7 +1986,10 @@ impl Lower<'_> {
         if let Expression::Member(base, name, site) = &ungroup(e).kind
             && !self.is_function_place(e)
         {
-            if matches!(self.place_type(base), Some(Ty::Shared(_))) {
+            if matches!(
+                self.place_type(base).map(Ty::referent_or_self),
+                Some(Ty::Shared(_))
+            ) {
                 return self.borrow_with_indices(
                     &Expr {
                         at: e.at.clone(),
@@ -1973,6 +2003,9 @@ impl Lower<'_> {
                     indices,
                     ops,
                 );
+            }
+            if mutable {
+                self.check_field_access(e, base, name)?;
             }
             let (reference, loan) = self.borrow_with_indices(base, mutable, indices, ops)?;
             if matches!(reference, Ty::View(..)) {
@@ -1990,6 +2023,7 @@ impl Lower<'_> {
             self.project_loan(loan, index, ops);
             let field = class.get().fields[index].1.clone();
             if let Ty::Ref(content, writable) | Ty::View(content, writable) = &field {
+                // `check_field_access` cannot type every holder.
                 if mutable && !writable {
                     return Err(e.at.error("cannot mutably borrow a shared borrowed field"));
                 }
@@ -2016,10 +2050,8 @@ impl Lower<'_> {
                     // whereas an ordinary field belongs to the record itself.
                     let projected =
                         self.new_loan(self.loans[origin].root, mutable, Some(origin), ops);
-                    self.loans[projected].dependencies.push(loan);
-                    if let Some(Op::Loan(fact)) = ops.last_mut() {
-                        *fact = self.loans[projected].clone();
-                    }
+                    self.add_dependency(projected, loan, ops);
+                    self.view_holders.insert(projected, loan);
                     return Ok((result, projected));
                 }
                 return Ok((result, loan));
@@ -2144,6 +2176,43 @@ impl Lower<'_> {
             ops.push(Op::BorrowLocal(local.slot, mutable));
         }
         Ok((Ty::Ref(Ty::arc(ty), mutable), id))
+    }
+
+    /// Exclusive access through a borrowed field needs an exclusive field and
+    /// an exclusive holder. Checked here, where the field's name is known.
+    fn check_field_access(&self, e: &Expr, holder: &Expr, name: &str) -> Result<()> {
+        let Some(Ty::Ref(_, writable) | Ty::View(_, writable)) = self.field_type(holder, name)
+        else {
+            return Ok(());
+        };
+        if !writable {
+            return Err(e.at.error(format!(
+                "cannot mutably borrow a shared borrowed field: `{name}` holds a shared reference"
+            )));
+        }
+        if let Expression::Name(binding) = &ungroup(holder).kind
+            && let Some(Local {
+                ty: Ty::Ref(class, false),
+                slot,
+                ..
+            }) = self.names.get(binding)
+        {
+            let hint = if self.bare_self_receiver && *slot == 0 {
+                "bare `self` is read-only in ordinary methods; declare an exclusive receiver, `self: &mut ...`".to_string()
+            } else {
+                format!("borrow the holder as `&mut {class}`")
+            };
+            // A call result is held in a synthetic binding.
+            let through = if binding.starts_with("__plenty_") {
+                "a shared reference".to_string()
+            } else {
+                format!("the shared reference `{binding}`")
+            };
+            return Err(e.at.error(format!(
+                "cannot borrow shared reference as mutable: exclusive field `{name}` is reached through {through}; {hint}"
+            )));
+        }
+        Ok(())
     }
 
     pub(super) fn is_function_place(&self, e: &Expr) -> bool {
@@ -2649,6 +2718,12 @@ impl Lower<'_> {
         }
         if reference_call(base) {
             return self.write_returned_reference(target, base, value, ops);
+        }
+        if matches!(ungroup(base).kind, Expression::Member(..))
+            && let Some(field @ Ty::Ref(..)) = self.place_type(base)
+        {
+            reject_frame_write(writable_referent(&field, target)?, target)?;
+            return self.set_field(target, value, ops);
         }
         let local = self.named_place(base)?;
         let ty = writable_referent(&local.ty, target)?;
