@@ -37,7 +37,6 @@ CLI/data, JSON-service, mutual-TLS and HTTP qualification checks.
 | 5 | B96 — integer intervals | Build on `min`, `max` and enumeration bounds. Extend [comparison narrowing](design/language/03-types/intervals.md#limits) to `if` expressions, then consider `match` arms separately. |
 | 6 | B76 — analytical workloads | Use large or rejection-heavy sales reports to decide where streaming multiple outputs pays off. |
 | 7 | [B18 — macOS and Windows](#b18--macos-and-windows-implementation-sequence) | Establish native CI and test object formats, linking and calling conventions before broadening runtime support. |
-| 8 | B22 — completion notification | Replace 10 ms polling in `std.sync.Completions` with wait-for-any notification. Test wakeup latency and races between registration and completion (issue #1145). |
 
 **Suggested parallel work.** Start separate investigations for B13, B11 and
 B19. Alongside them, scope independent changes for B96 and B22, stable
@@ -65,7 +64,7 @@ the work areas below. They do not reorder the ranked batches.
   randomness, compare passing protocols explicitly with selecting services
   at compile time. Require visible dependencies and measure compilation,
   allocation and teaching costs before considering syntax.
-- **Task composition (B22).** After completion notification, try a library
+- **Task composition (B22).** Try a library
   operation for the first successful result from two replicas. Compare it
   with taking the first completion. Test an early failure, cancellation
   during I/O, joining the loser and preserving work on failed submission.
@@ -127,11 +126,7 @@ case and an agreed contract.
   callback-effect inference remain deferred. Existing
   [channel](design/facilities/03-concurrency/channels.md#what-the-rule-does-not-decide)
   and [executor](design/facilities/03-concurrency/executors.md#shutdown-and-live-receivers)
-  checks do not establish deadlock freedom. Replacing polling in
-  [`std.sync.Completions`](design/stdlib/sync.md#completionst)
-  can proceed independently. Compare a pool-level completion condition variable
-  and generation count with per-collector wakers registered on each future.
-  [Delivered subset](completed-work/language-and-tooling.md#b22-native-concurrency).
+  checks do not establish deadlock freedom. [Delivered subset](completed-work/language-and-tooling.md#b22-native-concurrency).
 - Automatic parallelization (B24), optional backends (B20), stored-reference
   relationships (B11), broader callback erasure (B32) and automatic deep
   recursive operations (B33) require their own contracts and acceptance checks.

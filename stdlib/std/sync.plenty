@@ -126,8 +126,7 @@ pub def select_recv_before[A, B](first: &Receiver[A], second: &Receiver[B], dead
 # never waits to deliver a result, and a blocking pool submission waits only
 # for queue space that running workers free. That removes the cycle in which
 # workers block on a full completion channel while its only receiver waits to
-# submit. Futures have no wait-for-any primitive: waits sleep on one future for
-# at most ten milliseconds and then check every slot, like the typed waits above.
+# submit. Each pending future can wake the same waiter, even across pools.
 pub class Completions[T]:
     _slots: list[Option[Future[T]]]
     _count: i64
@@ -163,7 +162,7 @@ pub class Completions[T]:
             return Ok(Nothing)
         mut index = self.finished()
         while index < 0:
-            self.pause(10u64)
+            self.pause(u64.MAX)
             index = self.finished()
         future = pool.submit(job)?
         match replace(self._slots[index], Some(future)):
@@ -186,7 +185,7 @@ pub class Completions[T]:
             index = self.finished()
             if index >= 0:
                 return Some(self.take(index))
-            self.pause(10u64)
+            self.pause(u64.MAX)
 
     # Ok(Nothing) when no job is outstanding.
     pub def next_before(self: &mut Completions[T], deadline: &Deadline, cancel: &CancellationToken) -> Result[Option[Result[T, FutureError]], WaitError]:
@@ -268,15 +267,10 @@ pub class Completions[T]:
                     pass
         -1
 
-    # Sleeps on the first occupied slot for at most `slice` milliseconds.
+    # Only the deadline, cancellation, receiver and queue-space checks need
+    # a bounded sleep. A completion wakes every kind of wait immediately.
     def pause(self, slice: u64) -> ():
-        for index in range(len(self._slots)):
-            match &self._slots[index]:
-                case Some(future):
-                    drop(future.wait_timeout_ms(slice))
-                    return
-                case Nothing:
-                    pass
+        __wait_for_any[T](self._slots, slice)
 
     def take(self: &mut Completions[T], index: i64) -> Result[T, FutureError]:
         match replace(self._slots[index], Nothing):

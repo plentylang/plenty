@@ -3,7 +3,7 @@
 The [helper-loop scheduler](scheduler-loops.md) keeps one job outstanding.
 To keep several running at once, collect their results with
 [`std.sync.Completions`](../../design/stdlib/sync.md#completionst), which holds
-a bounded number of accepted jobs and returns outcomes in completion order:
+a bounded number of accepted jobs and returns ready outcomes as slots become available:
 
 ```plenty
 from std.sync import Completions
@@ -94,7 +94,9 @@ locks and partial state in your own variables (see
 - `done.cancel_queued()` cancels unstarted jobs, which report
   `Some(Err(FutureError.Cancelled))`.
 
-Waits poll in slices of at most 10 ms. On an early return, dropping `done`
+Any finished job wakes the collector, even when an earlier job is blocked.
+The deadline methods also check for cancellation and wake messages after
+at most 10 ms of sleeping. On an early return, dropping `done`
 discards unread results while the pool finishes and joins accepted jobs.
 
 ## Why it cannot hang

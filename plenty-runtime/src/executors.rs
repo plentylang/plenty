@@ -12,6 +12,8 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 
 #[cfg(test)]
 mod tests;
+mod wait_any;
+use wait_any::State;
 
 pub(crate) type Entry = unsafe extern "C" fn(*const u128, *mut u128, *const u128);
 
@@ -71,7 +73,7 @@ pub(crate) struct Job {
     data: *mut u128,
     words: usize,
     selection: crate::allocator::Allocator,
-    phase: Mutex<Phase>,
+    state: Mutex<State>,
     completed: Condvar,
 }
 
@@ -191,9 +193,9 @@ unsafe extern "C" fn run_worker(argument: *mut c_void) -> *mut c_void {
             let _caller = JobCaller::isolated();
             pool.writable.notify_one();
             let run = {
-                let mut phase = lock(&(*job).phase);
-                if *phase == Phase::Pending {
-                    *phase = Phase::Running;
+                let mut state = lock(&(*job).state);
+                if state.phase == Phase::Pending {
+                    state.phase = Phase::Running;
                     true
                 } else {
                     false
@@ -211,7 +213,7 @@ unsafe extern "C" fn run_worker(argument: *mut c_void) -> *mut c_void {
                     crate::allocator::bindings::under_selection(&mut owner, execute);
                     drop(owner);
                 }
-                *lock(&(*job).phase) = Phase::Ready;
+                lock(&(*job).state).complete(Phase::Ready);
                 (*job).completed.notify_all();
             }
             plenty_release(job.cast());
@@ -242,7 +244,7 @@ pub(crate) unsafe fn cancel_pending(pointer: *mut Pool) {
                 }
                 let job = pool.ring.add(queue.head).read();
                 // A job submitted after the cancellation is still pending.
-                if *lock(&(*job).phase) != Phase::Cancelled {
+                if lock(&(*job).state).phase != Phase::Cancelled {
                     break;
                 }
                 queue.head = (queue.head + 1) % pool.capacity;
@@ -477,7 +479,7 @@ unsafe fn submit_initialized(
             data: job.add(1).cast(),
             words,
             selection: crate::allocator::bindings::selection(),
-            phase: Mutex::new(Phase::Pending),
+            state: Mutex::new(State::new(Phase::Pending)),
             completed: Condvar::new(),
         });
         initialize((*job).data);
@@ -496,10 +498,10 @@ unsafe fn submit_initialized(
 
 pub(crate) unsafe fn cancel(job: *mut Job) -> bool {
     unsafe {
-        let mut phase = lock(&(*job).phase);
-        match *phase {
+        let mut state = lock(&(*job).state);
+        match state.phase {
             Phase::Pending => {
-                *phase = Phase::Cancelled;
+                state.complete(Phase::Cancelled);
                 (*job).completed.notify_all();
                 true
             }
@@ -512,7 +514,7 @@ pub(crate) unsafe fn cancel(job: *mut Job) -> bool {
 pub(crate) unsafe fn done(job: *mut Job) -> bool {
     unsafe {
         matches!(
-            *lock(&(*job).phase),
+            lock(&(*job).state).phase,
             Phase::Ready | Phase::Cancelled | Phase::Taken
         )
     }
@@ -522,17 +524,17 @@ pub(crate) unsafe fn wait_timeout(job: *mut Job, milliseconds: u64) -> bool {
     let deadline = Deadline::from_millis(milliseconds);
     // SAFETY: the caller borrows a live future count throughout the wait.
     unsafe {
-        let mut phase = lock(&(*job).phase);
+        let mut state = lock(&(*job).state);
         loop {
             // Completion is checked before expiry, including for zero timeout.
             // Waiting never takes or cancels the eventual result.
-            if matches!(*phase, Phase::Ready | Phase::Cancelled | Phase::Taken) {
+            if matches!(state.phase, Phase::Ready | Phase::Cancelled | Phase::Taken) {
                 return true;
             }
             if deadline.expired() {
                 return false;
             }
-            phase = deadline.wait(&(*job).completed, phase);
+            state = deadline.wait(&(*job).completed, state);
         }
     }
 }
@@ -554,14 +556,14 @@ pub(crate) unsafe fn map_window(pool: *mut Pool) -> Result<usize, ()> {
 /// The returned payload stays pinned until the caller releases its job count.
 pub(crate) unsafe fn take_result(job: *mut Job) -> Option<u128> {
     unsafe {
-        let mut phase = lock(&(*job).phase);
-        while matches!(*phase, Phase::Pending | Phase::Running) {
-            phase = wait(&(*job).completed, phase);
+        let mut state = lock(&(*job).state);
+        while matches!(state.phase, Phase::Pending | Phase::Running) {
+            state = wait(&(*job).completed, state);
         }
-        match *phase {
+        match state.phase {
             Phase::Cancelled => None,
             Phase::Ready => {
-                *phase = Phase::Taken;
+                state.phase = Phase::Taken;
                 Some((*job).data.add((*job).input.slot_words()).read())
             }
             _ => crate::fail("executor result consumed twice"),
@@ -586,7 +588,7 @@ pub(crate) unsafe fn result(job: *mut Job, out: *mut u128) {
 unsafe extern "C" fn destroy_job(header: *mut Header) {
     unsafe {
         let job = header.cast::<Job>();
-        let phase = *lock(&(*job).phase);
+        let phase = lock(&(*job).state).phase;
         let child = match phase {
             Phase::Cancelled => aggregates::release_next((*job).data, (*job).input),
             Phase::Ready => {
@@ -699,6 +701,11 @@ pub(crate) unsafe extern "C" fn plenty_executor(
                 );
             }
             10 => out.write(wait_timeout(*args as *mut Job, *args.add(1) as u64) as u128),
+            15 => {
+                let jobs = aggregates::future_slots(*args);
+                wait_any::run(jobs, *args.add(1) as u64);
+                out.write(0);
+            }
             11 => out.write((*(*args as *mut Pool)).count as u128),
             _ => crate::fail("invalid executor operation"),
         }

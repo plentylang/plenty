@@ -2,6 +2,36 @@ use super::*;
 use crate::executor::{ExecutorOp, Job};
 
 impl Lower<'_> {
+    pub(super) fn wait_for_any(
+        &mut self,
+        types: &[TypeRef],
+        args: &[Expr],
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        if !at
+            .source()
+            .as_ref()
+            .is_some_and(|s| self.generics.source_facts(s).1)
+        {
+            return Err(at.error("`__wait_for_any` is reserved for the standard library"));
+        }
+        let ([output], [slots, timeout]) = (types, args) else {
+            return Err(at.error("expected __wait_for_any[T](slots, timeout_ms)"));
+        };
+        let output = output
+            .resolve(self.aliases)?
+            .ok_or_else(|| at.error("expected a job result type"))?;
+        let expected = Ty::List(Ty::arc(crate::sum::option(Ty::Future(Ty::arc(output)))));
+        let (actual, loans) = self.observe(slots, ops)?;
+        self.same(Some(actual), Some(expected.clone()), &slots.at)?;
+        let ms = self.owned_argument(timeout, Some(Ty::U64), ops)?;
+        self.same(ms, Some(Ty::U64), &timeout.at)?;
+        ops.push(Op::Executor(ExecutorOp::WaitAny(expected)));
+        Self::end_reads(loans, ops);
+        Ok(Some(Ty::Unit))
+    }
+
     pub(super) fn temporary_executor_method(
         &mut self,
         base: &Expr,

@@ -30,6 +30,8 @@ pub enum ExecutorOp {
     Done(Ty),
     Cancel(Ty),
     WaitTimeout(Ty),
+    /// A borrowed list of optional futures, used only by std.sync.
+    WaitAny(Ty),
     Shutdown,
     /// Cancel queued jobs without closing the pool or waiting.
     CancelPending,
@@ -101,6 +103,7 @@ impl ExecutorOp {
             ),
             Self::Done(t) | Self::Cancel(t) => (vec![Ty::Future(Ty::arc(t.clone()))], Ty::Bool),
             Self::WaitTimeout(t) => (vec![Ty::Future(Ty::arc(t.clone())), Ty::U64], Ty::Bool),
+            Self::WaitAny(slots) => (vec![slots.clone(), Ty::U64], Ty::Unit),
             Self::Shutdown => (vec![Ty::Executor, Ty::Bool], Ty::Unit),
             Self::CancelPending => (vec![Ty::Executor], Ty::Unit),
             Self::Workers => (vec![Ty::Executor], Ty::I64),
@@ -124,6 +127,7 @@ impl ExecutorOp {
             Self::Workers => 11,
             Self::CancelPending => 12,
             Self::Submitter => 14,
+            Self::WaitAny(_) => 15,
         }
     }
 

@@ -1369,6 +1369,33 @@ This is a concluded decision, not an implementation waiting in the backlog.
 
 ## B22: Native concurrency
 
+[Completions](../design/stdlib/sync.md#completionst) waits on every occupied
+slot (issue #1145). A generation counter and condition variable per pool would
+need a second mechanism when one collector takes jobs from several pools.
+A process-wide counter would wake unrelated collectors. Instead, the job's
+phase lock protects one pointer to a stack waiter. A future has one owner.
+Registration checks readiness under that lock, and cleanup unlinks every
+registered slot before the waiter goes away. A completion or cancellation
+sets a flag under the waiter lock so a wakeup during registration survives
+until the collector sleeps. Registration, cleanup and the ready scan take
+linear time in capacity. Waiting adds no allocation or global lock.
+
+On x86-64 Linux, a two-worker, two-slot collector held its first job on
+a channel while the second slept for 1 ms and returned `monotonic_now()`.
+The collector measured the time from that timestamp through `next()`, then
+resubmitted the second job. Five runs of 100 results with optimized Plenty
+programs and runtime checks gave the following delivery delays in microseconds.
+
+| Runtime | Median | p95 | p99 |
+|---|---:|---:|---:|
+| Poll first slot (2bd4a46f5) | 8,998 | 9,708 | 11,247 |
+| Per-collector notification | 18 | 40 | 718 |
+
+With a single 1 s sleeper in the same setup, median whole-process CPU time
+over five runs fell from 3.14 to 1.60 ms and voluntary context switches from
+105 to 8. Concurrent builds affected scheduling. These measurements include
+dispatch and process overhead and impose no timing threshold on tests.
+
 Scoped native threads, structural eligibility/reachable effect checks, consuming
 jobs with failed-start ownership, bounded MPMC channels, executors, ordered
 fallible map/tree reduction, cooperative cancellation, timed waits and

@@ -42,6 +42,7 @@ pub(crate) fn blocks(op: &Op) -> bool {
             | ExecutorOp::Reduce(..)
             | ExecutorOp::Result(_)
             | ExecutorOp::WaitTimeout(_)
+            | ExecutorOp::WaitAny(_)
             | ExecutorOp::Shutdown => true,
             ExecutorOp::New
             | ExecutorOp::Done(_)
