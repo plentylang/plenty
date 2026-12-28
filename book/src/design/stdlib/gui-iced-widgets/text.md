@@ -17,7 +17,12 @@ look alike when fonts are unavailable. Size, weight and tone are independent
 of the family.
 
 Use `iced.FontFamily.Named("DejaVu Sans")` for an installed family. The
-renderer may fall back when a family or glyph is missing. A name must
+renderer may fall back when a family or glyph is missing. On Linux, startup
+also checks the `fonts` subdirectories of absolute `XDG_DATA_HOME` and
+`XDG_DATA_DIRS` entries for desktop exports. Setting `FONTCONFIG_FILE`
+disables that extra search.
+
+A name must
 contain a non-whitespace character, contain no control characters and fit
 in 256 UTF-8 bytes. Each use counts toward the frame text budget. iced
 requires names to live for the process lifetime, so the binding shares each

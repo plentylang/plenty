@@ -628,6 +628,9 @@ fn run(create: impl FnOnce() -> Result<StateOwner, Error>, desktop: bool) -> Res
         return Ok(());
     }
 
+    #[cfg(target_os = "linux")]
+    crate::xdg_fonts::prepare();
+
     // boot is Fn, not FnOnce. Transfer the unique preflighted owner exactly once.
     let session = Session::new(create()?, desktop)?;
     let task = match &mut driver {
