@@ -818,7 +818,16 @@ fn a_slow_client_loses_its_channel_once_and_no_one_waits_for_it() {
 fn a_channel_can_ask_to_be_told_of_losses() {
     let server = start(&[OPEN, "settings.max_events = 100000", PATIENT]);
     let (mut slow, mut healthy, frame) = overwhelm(&server, "room:tolerant");
-    assert_eq!(frame, r#"["1",null,"room:tolerant","missed",{}]"#);
+    let missed = r#"["1",null,"room:tolerant","missed",{}]"#;
+    assert_eq!(frame, missed);
+    // Delivery can resume during the burst, then fall behind again. Drain
+    // through an echo reply before testing a fresh broadcast.
+    say(&mut slow, r#"["1","4","room:tolerant","echo",{}]"#);
+    let mut next = hear(&mut slow);
+    while next == missed || next.starts_with(r#"[null,null,"room:tolerant","shout",""#) {
+        next = hear(&mut slow);
+    }
+    assert_eq!(next, ok("1", "4", "room:tolerant", "{}"));
     say(&mut healthy, r#"["1","5","room:tolerant","others",1]"#);
     assert_eq!(hear(&mut slow), r#"[null,null,"room:tolerant","shout",1]"#);
     drop((slow, healthy));

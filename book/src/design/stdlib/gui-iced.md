@@ -136,7 +136,10 @@ Pass ordinary function values or capture-free closures; callback variables can b
 containers, appends `text(&label)` and `button(&caption, action)` nodes and
 balances each container with `end()`. The bridge copies the borrowed UTF-8
 spans before returning. One balanced root, at most 16 open containers, 256
-nodes, 4,096 bytes per caption and 65,536 bytes of text per render. Action IDs
+nodes, 4,096 bytes per caption and 65,536 bytes of text per render.
+Menu choices have separate limits of 16,384 entries and 2 MiB of labels
+across all pick lists and combo boxes in one render. Each label still has
+the 4,096-byte caption limit. Action IDs
 are nonzero unique `u64` identifiers, not indexes. `&str` captions use the
 reviewed no-copy UTF-8 extern adapter, not a `&strview` conversion. Failures
 inside an admitted operation on the matching frame latch: no partial tree is published even if an error is ignored.

@@ -203,7 +203,12 @@ impl Session {
             return Ok(());
         };
         let commands = events::deliver(&mut self.state, id, event)?;
-        self.scene = self.state.render()?;
+        let next = self.state.render()?;
+        // A timer or worker can wake an app without changing its view.
+        // Keep iced's active combo-box search intact across those updates.
+        if next != self.scene {
+            self.scene = next;
+        }
         self.positions.sync(&self.scene, commands)?;
         self.sync_editors()
     }
