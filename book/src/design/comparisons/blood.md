@@ -142,10 +142,13 @@ Blood also documents a 24-byte vector buffer descriptor and an 8-byte box
 on 64-bit targets. Ordinary buffers have unique ownership. Explicit shared
 handles can use atomic counts. Plenty's [runtime](../toolchain/02-architecture/memory.md)
 can pay for retaining and releasing shared text even when copying no bytes.
-Conversely, a larger inline representation can make every record containing
-a string larger, including records with empty strings. Measure the element
-stride, allocation traffic and traversal time together before choosing a
-representation. See [Plenty text](../facilities/01-builtins/text.md) and
+
+A [Plenty layout experiment](../../development/profiling-allocation-results.md#inline-text-in-records)
+tested 200,000 records with an integer and a label. Allowing 23 inline
+bytes avoided 200,000 allocations for eight-byte labels but increased the
+modeled row stride from 48 to 64 bytes even for empty labels. The experiment
+compares layouts within one prototype. It gives no relative timing for
+the two languages. See [Plenty text](../facilities/01-builtins/text.md) and
 [value representations](../toolchain/02-architecture/values.md).
 
 ## When growth fails

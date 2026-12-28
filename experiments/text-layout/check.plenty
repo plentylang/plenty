@@ -1,0 +1,28 @@
+import std.test
+
+class Row:
+    id: i64
+    label: str
+
+def main() -> Result[(), IoError | AllocError | std.test.TestError]:
+    source = "0123456789"
+    std.test.fail_allocations_after(0u32)?
+    short = source[:7]
+    longer = source[:8]
+    view = &source[:8]
+    std.test.restore_allocations()?
+    std.test.is_ok(&short)?
+    std.test.is_err(&longer)?
+    print(short?, view)?
+
+    mut small = list[Row].with_capacity(1024)?
+    mut rows = list[Row].with_capacity(2048)?
+    for id in range(2048):
+        label = source[:8]?
+        rows.append(Row(id, label))?
+    document = "0123456789".repeat(10)?
+    shared = document[:96]?
+    for id in range(1024):
+        small.append(Row(id, copy(&shared)?))?
+    print(len(small), len(rows), rows[2047].label, len(small[1023].label))?
+    Ok(())

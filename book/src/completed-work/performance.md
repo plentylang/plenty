@@ -23,6 +23,17 @@ These are local overhead measurements on a busy machine, using C `clock()`
 on one pinned CPU, three runs of 17 samples per variant, discarding the
 first sample of each run. They exclude compilation and report writing.
 
+## Inline text in records
+
+B19 (issue #1146) kept the seven-byte inline limit. The
+[layout experiment](../development/profiling-allocation-results.md#inline-text-in-records)
+compares 7, 15 and 23 bytes with borrowed access. A 15-byte payload fits
+the measured list field slot but would widen the value passed to functions.
+A 23-byte payload also increases the stride of every row in the prototype.
+For 200,000 copies of a shared 96-byte label the seven-byte layout needed
+one text block. Applications can avoid constructing an owner per field by
+borrowing or retaining an existing owner.
+
 ## Parallel imported-module parsing (issue #1114)
 
 Re-measuring the frontend under `mimalloc` after lazy embedded `std` lowering
