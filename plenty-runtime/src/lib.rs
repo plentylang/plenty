@@ -254,15 +254,21 @@ unsafe extern "C" {
 
 /// Opens `/dev/null` as each standard descriptor the process started without.
 /// Otherwise the first files and sockets it opens take those numbers, and
-/// receive what is printed or logged.
+/// receive what is printed or logged. The process ends if that is impossible.
+///
+/// Windows has no counterpart: the process parameters name its standard handles,
+/// so a new file or socket does not become one by taking the lowest free number.
 #[cfg(all(plenty_runtime_embedded, unix))]
 fn reserve_standard_descriptors() {
     for descriptor in 0..3 {
         // SAFETY: neither call has a memory argument besides the literal path.
         // The lower descriptors are open, so `open` returns this one.
         unsafe {
-            if libc::fcntl(descriptor, libc::F_GETFD) == -1 {
-                libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+            if libc::fcntl(descriptor, libc::F_GETFD) == -1
+                && libc::open(c"/dev/null".as_ptr(), libc::O_RDWR) != descriptor
+            {
+                eprintln!("error: cannot open /dev/null for a closed standard stream");
+                std::process::exit(1);
             }
         }
     }

@@ -261,7 +261,9 @@ stderr is `Io(IoError.System(9))` (`EBADF`).
 
 On Unix, a program that starts with a standard stream closed gets `/dev/null` in
 its place: input ends at once, and output is discarded without an error. So a
-file that the program opens never receives what it prints.
+file or socket that the program opens never receives what it prints or its trap
+messages. If `/dev/null` cannot be opened, the program exits with status 1 before
+`main` runs.
 
 Each process stream has `is_terminal() -> bool`. It asks the OS on each call and
 returns false for redirected, closed or undetectable streams. This query neither

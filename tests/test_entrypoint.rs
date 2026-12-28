@@ -300,6 +300,101 @@ fn a_file_never_takes_the_place_of_a_closed_standard_stream() {
     }
 }
 
+/// Opens `data`, prints, and traps with the file open.
+#[cfg(unix)]
+const TRAPS_WITH_A_FILE: &str = "import std.io\n\ndef main() -> ():\n    \
+     mut file = std.io.open_file('data', 'w').unwrap()\n    \
+     file.write(b'kept').unwrap()\n    print('out').unwrap()\n    \
+     values = [1].unwrap()\n    index = 5\n    print(values[index]).unwrap()\n";
+
+/// Trap messages go through another path than `std.io`, and a socket can take
+/// the number of a closed stream as a file can.
+#[cfg(unix)]
+#[test]
+fn a_file_or_socket_never_receives_a_trap_message() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = format!(
+        "import std.net\nfrom std.sync import CancellationToken\nfrom std.time import deadline_after, monotonic_now, seconds\n\n\
+         def main() -> ():\n    stop = CancellationToken().unwrap()\n    \
+         limit = deadline_after(&monotonic_now(), &seconds(30u32)).unwrap()\n    \
+         mut peer = std.net.connect(&std.net.loopback_v4({}u16), &limit, &stop).unwrap()\n    \
+         peer.write_all_before(b'kept', &limit, &stop).unwrap()\n    print('out').unwrap()\n    \
+         values = [1].unwrap()\n    index = 5\n    print(values[index]).unwrap()\n",
+        listener.local_addr().unwrap().port()
+    );
+    let (workspace, [file, _]) = both(TRAPS_WITH_A_FILE);
+    let (_socket_workspace, [socket, _]) = both(&socket);
+    for closed in ["<&-", ">&-", "2>&-", "<&- >&- 2>&-"] {
+        for (command, is_socket) in [(&file, false), (&socket, true)] {
+            let output = Command::new("sh")
+                .args(["-c", &format!("exec \"$1\" {closed}"), "sh"])
+                .arg(command.get_program())
+                .current_dir(workspace.path())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{closed}: {output:?}");
+            let stdout: &[u8] = if closed.contains(" >&-") || closed == ">&-" {
+                b""
+            } else {
+                b"out\n"
+            };
+            assert_eq!(output.stdout, stdout, "{closed}");
+            let trapped = String::from_utf8_lossy(&output.stderr).contains("index out of bounds");
+            assert_eq!(trapped, !closed.contains("2>&-"), "{closed}: {output:?}");
+            let received = if is_socket {
+                let mut received = Vec::new();
+                listener
+                    .accept()
+                    .unwrap()
+                    .0
+                    .read_to_end(&mut received)
+                    .unwrap();
+                received
+            } else {
+                std::fs::read(workspace.path().join("data")).unwrap()
+            };
+            assert_eq!(received, b"kept", "{closed}, socket: {is_socket}");
+        }
+    }
+}
+
+/// Without `/dev/null`, a closed stream cannot be reserved: `main` never runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_closed_stream_without_dev_null_stops_the_program_before_main() {
+    let (workspace, [command, _]) = both(TRAPS_WITH_A_FILE);
+    let run = |script: &str| {
+        Command::new("unshare")
+            .args(["-Urnm", "sh", "-ec"])
+            .arg(format!("mount -t tmpfs none /dev\n{script}"))
+            .arg("sh")
+            .arg(command.get_program())
+            .current_dir(workspace.path())
+            .output()
+    };
+    let available = run("true");
+    if !matches!(&available, Ok(output) if output.status.success()) {
+        eprintln!("hiding /dev/null requires permitted user and mount namespaces: {available:?}");
+        return;
+    }
+    for closed in ["<&-", ">&-", "2>&-"] {
+        let output = run(&format!("exec \"$1\" {closed}")).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{closed}: {output:?}");
+        assert!(output.stdout.is_empty(), "{closed}: {output:?}");
+        let report = if closed == "2>&-" {
+            ""
+        } else {
+            "error: cannot open /dev/null for a closed standard stream\n"
+        };
+        assert_eq!(String::from_utf8_lossy(&output.stderr), report, "{closed}");
+        assert!(!workspace.path().join("data").exists(), "{closed}");
+    }
+    // A program that has its standard streams does not need the device.
+    let output = run("exec \"$1\"").unwrap();
+    assert_eq!(output.stdout, b"out\n", "{output:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unwritable_stderr_still_runs_cleanup_and_exits_with_one() {
