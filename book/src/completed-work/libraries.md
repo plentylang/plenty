@@ -1332,6 +1332,7 @@ background, including the margins. Nested themes apply to their subtrees.
 [Styled text](../design/stdlib/gui-iced-widgets/text.md) supports a generic
 or named font family per label with a sans-serif default. Linux font discovery
 includes desktop exports from XDG data directories.
+[Fluid images](../design/stdlib/gui-iced-widgets/image.md) preserve aspect ratio as panels resize and share a bounded pixel budget across the window.
 Both GUI drivers pin conservative blocking effects across callback bodies
 and state cleanup.
 

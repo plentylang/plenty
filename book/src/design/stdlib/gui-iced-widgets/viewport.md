@@ -27,7 +27,7 @@ even if its dimensions match the last layout.
 
 The viewport preserves a submitted anchor across prepends, height changes and
 column moves. If the key disappears it uses the absolute offset. Positions
-are retained for up to 256 recently shown viewport IDs. To load another page
+are retained for up to 1,024 recently shown viewport IDs. To load another page
 when `offset + height` approaches `content_height`, record the requested cursor
 in the model and suppress duplicates.
 

@@ -1,6 +1,6 @@
 use super::*;
 
-const MAX_FRAME_RGBA: usize = 8 * 1024 * 1024;
+const MAX_FRAME_RGBA: usize = 32 * 1024 * 1024;
 
 // The strided byte-source adapter lends exactly len bytes until this call returns.
 #[unsafe(no_mangle)]
@@ -13,18 +13,48 @@ unsafe extern "C" fn plic_v1_image_rgba(
     h: u16,
     scale: u16,
 ) -> u32 {
+    unsafe { image_snapshot(token, data, len, stride, w, h, Some(scale)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn plic_v2_image_fill(
+    token: u64,
+    data: *const u8,
+    len: usize,
+    stride: usize,
+    w: u16,
+    h: u16,
+) -> u32 {
+    unsafe { image_snapshot(token, data, len, stride, w, h, None) }
+}
+
+unsafe fn image_snapshot(
+    token: u64,
+    data: *const u8,
+    len: usize,
+    stride: usize,
+    w: u16,
+    h: u16,
+    fixed: Option<u16>,
+) -> u32 {
     command(token, |b| {
+        let scale = fixed.unwrap_or(1);
+        let limit = if fixed.is_some() { 256 } else { 2048 };
         if w == 0 || h == 0 || scale == 0 || data.is_null() || stride == 0 {
             return Err(Error::InvalidArgument);
         }
-        if w > 256 || h > 256 || scale > 16 || len > MAX_FRAME_RGBA - b.image_bytes {
+        if w > limit || h > limit || scale > 16 || len > MAX_FRAME_RGBA - b.image_bytes {
             return Err(Error::LimitExceeded);
         }
         let pixels = unsafe { copy_pixels(data, len, stride, w, h)? };
         let (w, h, s) = (u32::from(w), u32::from(h), u32::from(scale));
         let handle = iced::widget::image::Handle::from_rgba(w, h, pixels);
         b.add(Node {
-            kind: Kind::Image(handle, w * s, h * s),
+            kind: if fixed.is_some() {
+                Kind::Image(handle, w * s, h * s)
+            } else {
+                Kind::FluidImage(handle)
+            },
             children: vec![],
         })?;
         b.image_bytes += len;
@@ -93,7 +123,7 @@ mod tests {
                     b.text_bytes = MAX_FRAME_TEXT;
                     Ok(())
                 });
-                for _ in 0..32 {
+                for _ in 0..128 {
                     assert_eq!(
                         unsafe {
                             plic_v1_image_rgba(t, bytes.as_ptr(), bytes.len(), 1, 256, 256, 1)
@@ -110,9 +140,30 @@ mod tests {
             if overflow {
                 assert_eq!(result, Err(Error::LimitExceeded));
             } else {
-                assert_eq!(result.unwrap().nodes.len(), 33);
+                assert_eq!(result.unwrap().nodes.len(), 129);
             }
         }
+    }
+
+    #[test]
+    fn fluid_image_has_separate_size_limit() {
+        let bytes = vec![255; 2048 * 4];
+        let scene = build_scene(|t| {
+            assert_eq!(
+                unsafe { plic_v2_image_fill(t, bytes.as_ptr(), bytes.len(), 1, 2048, 1) },
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(scene.nodes[0].kind, Kind::FluidImage(_)));
+        assert_eq!(
+            build_scene(|t| {
+                unsafe { plic_v2_image_fill(t, bytes.as_ptr(), bytes.len(), 1, 2049, 1) };
+                Ok(())
+            }),
+            Err(Error::LimitExceeded)
+        );
     }
 
     #[test]
