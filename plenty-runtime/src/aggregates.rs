@@ -258,6 +258,19 @@ impl Type {
     fn owns_nothing(&self) -> bool {
         !self.managed() && self.kind != b'H'
     }
+    /// Whether duplicating a list row of this type only duplicates its bytes.
+    /// Inline payload rules this out, since the row holds its own address.
+    /// Enums count as managed, so their variants are checked here.
+    fn copies_as_bytes(&self) -> bool {
+        self.payload_bytes() == 0
+            && (self.owns_nothing()
+                || self.kind == b'B'
+                    && self
+                        .variants
+                        .iter()
+                        .flat_map(|variant| variant.fields)
+                        .all(|field| field.copies_as_bytes()))
+    }
     /// A class record whose bytes can move without repair; see [`Plan::fixed`].
     pub(crate) fn fixed(&self) -> bool {
         self.plan.is_some_and(|plan| plan.fixed)
@@ -2928,20 +2941,20 @@ unsafe fn try_view_slice_stepped(
             ),
             value: 0,
         };
+        if step == 1 && element.copies_as_bytes() {
+            if count > 0 {
+                entries.extend_rows(std::slice::from_raw_parts(
+                    rows.add(first * stride),
+                    count * stride,
+                ));
+            }
+            return Ok(owner.into_value());
+        }
         if element.owns_nothing() {
             // Even an ownerless range points into its row. Typed insertion
             // copies inline payloads and repairs their addresses in the result.
-            if step == 1 && element.payload_bytes() == 0 {
-                if count > 0 {
-                    entries.extend_rows(std::slice::from_raw_parts(
-                        rows.add(first * stride),
-                        count * stride,
-                    ));
-                }
-            } else {
-                for k in 0..count {
-                    entries.push(row(k));
-                }
+            for k in 0..count {
+                entries.push(row(k));
             }
             return Ok(owner.into_value());
         }
@@ -3119,6 +3132,10 @@ unsafe fn try_copy_collection(
             value: result as u128,
             ty,
         };
+        if ty.kind == b'L' && ty.key().copies_as_bytes() {
+            (*result).entries.extend_rows(source.entries.dense_bytes());
+            return Ok(owner.into_value());
+        }
         // A dictionary whose layout the copy reproduces takes a copy of its
         // bucket array instead of hashing each key (issue #817).
         let verbatim =

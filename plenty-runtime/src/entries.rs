@@ -938,6 +938,11 @@ impl Entries {
         debug_assert!(self.order.is_none());
         self.data.base() as u128 | ((self.len() as u128) << 64)
     }
+    /// The bytes of the live dense rows. A popped row can remain after them.
+    pub fn dense_bytes(&self) -> &[u8] {
+        debug_assert!(self.order.is_none());
+        &self.data[..self.len() * self.stride]
+    }
     /// Append dense rows of the same element type with no owned children
     /// or row-local payload to relocate. The caller reserved the capacity.
     pub fn extend_rows(&mut self, source: &[u8]) {
