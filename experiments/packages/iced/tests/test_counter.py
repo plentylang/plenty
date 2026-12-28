@@ -16,8 +16,10 @@ def run(command, *, success=True, env=None):
     return result
 
 
-def build(compiler, source, fast=False, *, success=True):
+def build(compiler, source, fast=False, *, success=True, lifecycle=True):
     command = ["python3", "-B", str(PACKAGE / "build.py"), "--plenty", str(compiler), str(source)]
+    if lifecycle:
+        command.append("--lifecycle-test")
     if fast:
         command.append("--fast-compile")
     return run(command, success=success)
@@ -36,7 +38,7 @@ def check_contract_rejection(compiler, app, source, fast):
     header = PACKAGE / "target" / profile / "iced_app.h"
     good_header = header.read_text().splitlines()
     [event_prototype] = [line for line in good_header if line.startswith("uint32_t iced_app_event(")]
-    guard = (PACKAGE / "native/expected-contract.txt").read_text().strip()
+    guard = (PACKAGE / "native/legacy/lifecycle-contract.txt").read_text().strip()
     assert f"void {guard}(void);" in good_header
     for name, variant in [("consuming event", consuming_event), ("extra export", extra_export)]:
         app.write_text(variant)
@@ -166,7 +168,7 @@ def main():
         assert "thread" in result.stderr.lower(), result.stderr
     # Leave the useful uninstrumented counter selected for subsequent smoke tests.
     for fast in [False, True]:
-        build(compiler, counter, fast)
+        build(compiler, counter, fast, lifecycle=False)
     print("PASS: optimized/fast-compile state, events, errors, originating destructor, package, worker rejection")
 
 

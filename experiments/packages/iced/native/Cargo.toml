@@ -12,6 +12,7 @@ crate-type = ["rlib", "staticlib"]
 
 [features]
 legacy-application = ["application"]
+legacy-lifecycle-test = ["legacy-application"]
 application = ["driver", "iced/tiny-skia"]
 shader = ["driver", "iced/wgpu", "dep:naga"]
 driver = ["dep:iced", "dep:plenty-runtime", "plenty-runtime/executable"]

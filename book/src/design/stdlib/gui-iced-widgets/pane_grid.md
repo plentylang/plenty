@@ -12,7 +12,7 @@ For a draggable divider in `run_desktop`, open
 The nonzero `u64` ID shares the control namespace. The `f32` ratio is the
 first pane's share of this split, from 0 to 1 inclusive. The minimum in
 logical pixels applies to each pane when space permits. A directly nested
-split can raise that minimum to make room for its children. The divider
+split can raise the minimum on its own side to fit its children. The divider
 shares space equally if both minima cannot fit. A zero minimum or
 invalid ratio returns `InvalidArgument`.
 

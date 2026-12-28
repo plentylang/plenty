@@ -16,6 +16,8 @@ empty item returns `InvalidLayout`.
 
 `DesktopEvent.Scrolled(id, port)` supplies an owned `iced.Viewport` on
 initial layout and when measurements change, including after a resize.
+When a viewport returns after being hidden, it reports its restored position
+even if its dimensions match the last layout.
 
 | Field | Meaning |
 | --- | --- |

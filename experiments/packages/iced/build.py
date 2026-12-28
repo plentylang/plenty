@@ -13,7 +13,7 @@ REPO = PACKAGE.parents[2]
 
 
 # Reviewed whole-interface pin, independent of the staged application's header.
-EXPECTED_CONTRACT = (PACKAGE / "native/legacy/expected-contract.txt").read_text().strip()
+LEGACY = PACKAGE / "native/legacy"
 
 
 def main():
@@ -22,7 +22,11 @@ def main():
     parser.add_argument("--plenty", type=Path, default=REPO / "target/release/plenty")
     parser.add_argument("--fast-compile", action="store_true")
     parser.add_argument("--release", action="store_true", help="optimize the Rust native support archive too")
+    parser.add_argument("--lifecycle-test", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    feature = "legacy-lifecycle-test" if args.lifecycle_test else "legacy-application"
+    contract = "lifecycle-contract.txt" if args.lifecycle_test else "expected-contract.txt"
+    guard = (LEGACY / contract).read_text().strip()
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         parser.error("this experimental launcher is qualified only for Linux x86-64")
     compiler = args.plenty.resolve(strict=True)
@@ -43,8 +47,8 @@ def main():
     executable = out / "plenty-iced"
     command = [sys.executable, "-B", REPO / "scripts/link_native_executable.py",
                "--manifest-path", PACKAGE / "native/Cargo.toml", "--lib-name", "plenty_iced",
-               "--target-dir", PACKAGE / "native/target", "--features", "legacy-application",
-               "--require-contract", EXPECTED_CONTRACT, "-o", executable, out / "application.o"]
+               "--target-dir", PACKAGE / "native/target", "--features", feature,
+               "--require-contract", guard, "-o", executable, out / "application.o"]
     if args.release:
         command.append("--release")
     result = subprocess.run(command, env=env)

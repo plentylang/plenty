@@ -38,6 +38,10 @@ keeps the executor in `main` and puts its submitter and reply channel in the mod
 | `Resized(id, ratio)` | A [pane divider](gui-iced-widgets/pane_grid.md) moved. |
 | `Scrolled(id, port)` | Initial layout or a change to a [keyed viewport](gui-iced-widgets/viewport.md). |
 
+Only `run_desktop` delivers measurements and enables divider dragging.
+In a view shared with `run` or `run_events`, keyed viewports scroll normally
+and splits display the supplied ratios.
+
 All callbacks run serially on the main thread. The desktop runner accepts the
 same headless actions as `run_events` (`ID`, `ID:text`, `ID=value`). Add `wait` to
 consume one wake or due timer, with a five-second timeout returning

@@ -1,6 +1,11 @@
 use super::{Error, Kind, Scene, StateOwner, diagnostic, text_editor, viewport};
 use std::cell::RefCell;
 
+pub(super) enum Origin {
+    Headless,
+    Window,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Message {
     Pressed(u64),
@@ -51,7 +56,12 @@ impl Message {
         }
     }
 
-    pub fn validate(&self, scene: &Scene, desktop: bool) -> Result<Option<u64>, Error> {
+    pub fn validate(
+        &self,
+        scene: &Scene,
+        desktop: bool,
+        origin: Origin,
+    ) -> Result<Option<u64>, Error> {
         if self.text().is_some_and(|s| s.len() > crate::MAX_TEXT) {
             return Err(Error::LimitExceeded);
         }
@@ -60,6 +70,9 @@ impl Message {
             Self::Wake | Self::Key(..) if desktop => return Ok(Some(0)),
             Self::Timer(id) if desktop => return Ok(Some(*id)),
             Self::Resized(id, _) | Self::Scrolled(id, _) if desktop => *id,
+            // A shared view can scroll in an action-only runner. There is
+            // no desktop callback to receive its layout measurements.
+            Self::Scrolled(..) => return Ok(None),
             _ => return Err(Error::InvalidArgument),
         };
         let widget = scene
@@ -73,8 +86,6 @@ impl Message {
             (Some(Kind::TextInput(..)), Self::Text(_, s)) => !s.contains(['\r', '\n']),
             (Some(Kind::Viewport { .. }), Self::Scrolled(..))
             | (Some(Kind::PaneGrid(_)), Self::Resized(..)) => true,
-            // A prior message in this batch may already have removed the pane.
-            (_, Self::Scrolled(..) | Self::Resized(..)) => return Ok(None),
             (
                 Some(
                     Kind::Slider { .. }
@@ -89,6 +100,12 @@ impl Message {
             _ => false,
         };
         if !valid {
+            // A previous event can replace a control, reuse the ID for a
+            // different kind or change a slider range. Discard stale input,
+            // but never accept an invalid explicit headless action.
+            if desktop && matches!(origin, Origin::Window) {
+                return Ok(None);
+            }
             diagnostic(format_args!("unknown action ID: {id}"));
             return Err(Error::InvalidArgument);
         }

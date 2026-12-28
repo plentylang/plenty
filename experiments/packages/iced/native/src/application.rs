@@ -3,10 +3,10 @@ mod events;
 mod viewport;
 mod window;
 use crate::{Error, Kind, Scene, build_scene, signals};
-use events::{Message, Message::Pressed};
+use events::{Message, Message::Pressed, Origin};
 use iced::{
     Element, Task,
-    widget::{button, column, container, row, text},
+    widget::{button, column, container, pane_grid, row, text},
 };
 use std::{cell::Cell, ffi::c_void, io::Write, ptr::NonNull};
 
@@ -133,13 +133,12 @@ impl Session {
         }
         Ok(())
     }
-    fn dispatch(&mut self, event: Message) -> Result<(), Error> {
+    fn dispatch(&mut self, event: Message, origin: Origin) -> Result<(), Error> {
         let event = if let Message::Editor(id, action) = event {
-            let e = self
-                .editors
-                .iter_mut()
-                .find(|e| e.id == id)
-                .ok_or(Error::InvalidArgument)?;
+            let Some(e) = self.editors.iter_mut().find(|e| e.id == id) else {
+                // A previous message in this window batch removed the editor.
+                return Ok(());
+            };
             if matches!(&action,text_editor::Action::Edit(text_editor::Edit::Paste(s)) if s.len()>crate::MAX_TEXT)
             {
                 return Err(Error::LimitExceeded);
@@ -161,7 +160,7 @@ impl Session {
             },
             other => other,
         };
-        let Some(id) = event.validate(&self.scene, self.desktop)? else {
+        let Some(id) = event.validate(&self.scene, self.desktop, origin)? else {
             return Ok(());
         };
         let commands = events::deliver(&mut self.state, id, event)?;
@@ -176,19 +175,8 @@ impl Session {
 thread_local! { static FAILURE: Cell<Option<Error>> = const { Cell::new(None) }; }
 
 fn update(session: &mut Session, message: Message) -> Task<Message> {
-    // A prior message in this batch can remove or disable a control before
-    // iced delivers its input. Explicit headless actions remain strict.
-    if session.desktop
-        && let Message::Pressed(id)
-        | Message::Editor(id, _)
-        | Message::Text(id, _)
-        | Message::Slider(id, _) = &message
-        && !session.scene.has_action(*id)
-    {
-        return Task::none();
-    }
     if FAILURE.get().is_none()
-        && let Err(e) = session.dispatch(message)
+        && let Err(e) = session.dispatch(message, Origin::Window)
     {
         FAILURE.set(Some(e));
         return iced::exit();
@@ -236,6 +224,21 @@ impl std::fmt::Display for Choice<'_> {
         f.write_str(self.0)
     }
 }
+
+fn pair(columns: bool, ratio: f32) -> pane_grid::State<usize> {
+    use pane_grid::{Axis, Configuration, State};
+    State::with_configuration(Configuration::Split {
+        axis: if columns {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        },
+        ratio,
+        a: Box::new(Configuration::Pane(0)),
+        b: Box::new(Configuration::Pane(1)),
+    })
+}
+
 // Separate nested PaneGrids cannot see one another's minima. Reserve room
 // for both sides of any directly nested split along the same axis.
 fn split_minimum(scene: &Scene, index: usize, columns: bool) -> f32 {
@@ -326,55 +329,55 @@ fn view(session: &Session) -> Element<'_, Message> {
                 }
             }
             Kind::PaneGrid(split) => {
-                use iced::widget::pane_grid::{Axis, Configuration, Content, State};
-                let layout = split.layout.get_or_init(|| {
-                    State::with_configuration(Configuration::Split {
-                        axis: if split.side_by_side {
-                            Axis::Vertical
-                        } else {
-                            Axis::Horizontal
-                        },
-                        ratio: split.ratio,
-                        a: Box::new(Configuration::Pane(0)),
-                        b: Box::new(Configuration::Pane(1)),
-                    })
-                });
-                let grid = move || {
-                    iced::widget::pane_grid(layout, |_, i, _| {
-                        Content::new(element(session, node.children[*i]))
+                let grid = move |layout| {
+                    pane_grid(layout, |_, i: &usize, _| {
+                        pane_grid::Content::new(element(session, node.children[*i]))
                     })
                 };
-                if let Some((id, min)) = split.resize {
-                    let minimum = node.children.iter().fold(f32::from(min), |min, &i| {
-                        min.max(split_minimum(scene, i, split.side_by_side))
-                    });
-                    iced::widget::responsive(move |size| {
-                        // Zoom or window resizing can leave less room than
-                        // requested. Keep both pane dimensions nonnegative.
-                        let span = if split.side_by_side {
-                            size.width
+                let columns = split.side_by_side;
+                let Some((id, min)) = split.resize else {
+                    let layout = split.layout.get_or_init(|| pair(columns, split.ratio));
+                    return grid(layout).spacing(8).into();
+                };
+                let minimum =
+                    |i| f32::from(min).max(split_minimum(scene, node.children[i], columns));
+                let (left, right) = (minimum(0), minimum(1));
+                iced::widget::responsive(move |size| {
+                    let span = if columns { size.width } else { size.height };
+                    let gap = 8.0_f32.min(span);
+                    let usable = span - gap;
+                    let (lo, hi) = if usable >= left + right {
+                        (left, usable - right)
+                    } else {
+                        (usable / 2.0, usable / 2.0)
+                    };
+                    let first = (span * split.ratio - gap / 2.0).round().clamp(lo, hi);
+                    let second = usable - first;
+                    // PaneGrid only has a symmetric min_size. Pin the shorter
+                    // side to its computed extent using the corresponding edge
+                    // layout. Both layouts have the same pane and divider IDs.
+                    static EDGES: std::sync::LazyLock<[[pane_grid::State<usize>; 2]; 2]> =
+                        std::sync::LazyLock::new(|| {
+                            [false, true].map(|axis| [pair(axis, 0.0), pair(axis, 1.0)])
+                        });
+                    let layout = &EDGES[usize::from(columns)][usize::from(first > second)];
+                    let grid = grid(layout).spacing(gap).min_size(first.min(second));
+                    if !session.desktop {
+                        return grid.into();
+                    }
+                    grid.on_resize(8, move |event| {
+                        let ratio = if span > 0.0 && span.is_finite() {
+                            event
+                                .ratio
+                                .clamp((lo + gap / 2.0) / span, (hi + gap / 2.0) / span)
                         } else {
-                            size.height
+                            0.5
                         };
-                        let gap = 8.0_f32.min(span);
-                        let limit = minimum.min((span - gap) / 2.0);
-                        grid()
-                            .spacing(gap)
-                            .min_size(limit)
-                            .on_resize(8, move |event| {
-                                let edge = if span > 0.0 {
-                                    ((limit + gap / 2.0) / span).min(0.5)
-                                } else {
-                                    0.5
-                                };
-                                Message::Resized(id, event.ratio.clamp(edge, 1.0 - edge))
-                            })
-                            .into()
+                        Message::Resized(id, ratio)
                     })
                     .into()
-                } else {
-                    grid().spacing(8).into()
-                }
+                })
+                .into()
             }
             Kind::Grid(n) => iced::widget::grid(children).columns(usize::from(*n)).into(),
             Kind::FloatScaled(n) => iced::widget::float(child(0))
@@ -388,6 +391,10 @@ fn view(session: &Session) -> Element<'_, Message> {
                 }),
                 child(0),
             )
+            // Iced otherwise inherits the parent's surface and default text
+            // color even when styled text uses this subtree's palette.
+            .background(|theme| theme.palette().background.into())
+            .text_color(|theme| theme.palette().text)
             .into(),
             Kind::MousePress(id) => iced::widget::mouse_area(child(0))
                 .on_press(Pressed(*id))
@@ -566,7 +573,7 @@ fn run(create: impl FnOnce() -> Result<StateOwner, Error>, desktop: bool) -> Res
             } else {
                 Pressed(arg.parse().map_err(|_| Error::InvalidArgument)?)
             };
-            session.dispatch(event)?;
+            session.dispatch(event, Origin::Headless)?;
             show(&session.scene);
         }
         return Ok(());

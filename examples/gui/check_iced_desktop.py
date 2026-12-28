@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 
+from PIL import Image
 from Xlib import X, XK, protocol
 from Xlib.ext import xtest
 
@@ -81,6 +82,82 @@ def launch(compiler, server, out, name, title, instrument):
             yield Window(server, proc, log, title)
 
 
+def reading(_source):
+    return """import std.gui.retained.iced as iced
+
+class State:
+    thread: bool
+
+def update(state: &mut State, event: iced.DesktopEvent) -> Result[(), iced.IcedError]:
+    match event:
+        case iced.DesktopEvent.Started:
+            iced.scroll_to_item(2u64, 20u64, 7.0f32)?
+        case iced.DesktopEvent.KeyPressed(key):
+            if key.name == "t":
+                state.thread = not state.thread
+        case iced.DesktopEvent.Scrolled(id, port):
+            drop(print("READ", id, port.anchor, port.within))
+        case _:
+            pass
+    Ok(())
+
+def sample(frame: &iced.Frame, dark: bool) -> Result[(), iced.IcedError]:
+    frame.themer(dark)?
+    frame.container(8u16)?
+    frame.column()?
+    frame.text(&"Plain text")?
+    frame.styled_text(&"Metadata", iced.Typography.Metadata, iced.Tone.Muted)?
+    frame.styled_text(&"Load failed", iced.Typography.Body, iced.Tone.Error)?
+    frame.end()?
+    frame.end()?
+    frame.end()
+
+def view(state: &State, frame: &iced.Frame) -> Result[(), iced.IcedError]:
+    frame.column()?
+    frame.row()?
+    sample(frame, True)?
+    sample(frame, False)?
+    frame.end()?
+    frame.viewport(3u64 if state.thread else 2u64)?
+    for i in range(1, 41):
+        frame.item(u64(i))?
+        frame.text(&"Row")?
+        frame.end()?
+    frame.end()?
+    frame.end()
+
+def main() -> Result[(), iced.IcedError]:
+    iced.run_desktop(State(False), view, update)
+"""
+
+
+def display_only(source):
+    return reading(source).split('def main()')[0] + """def create() -> Result[State, AllocError]:
+    Ok(State(False))
+
+def main() -> Result[(), iced.IcedError]:
+    iced.run(create=create, view=view)
+"""
+
+
+def check_reading(ui):
+    ui.wait('READ 2 20 7.0')
+    geometry = ui.win.get_geometry()
+    assert (geometry.width, geometry.height) == (480, 280)
+    frame = ui.win.get_image(0, 0, 480, 280, X.ZPixmap, 0xffffffff)
+    image = Image.frombytes('RGB', (480, 280), frame.data, 'raw', 'BGRX').convert('L')
+    # Both backgrounds and both text styles must follow the local theme.
+    dark, light = image.getpixel((26, 26)), image.getpixel((150, 26))
+    ui.key('t')
+    ui.wait('READ 3 1 0.0')
+    ui.key('t')
+    wait_for(lambda: ui.log.read_text().count('READ 2 20 7.0') == 2, ui.process)
+    assert dark < 90 and light > 200, (dark, light)
+    for y in (32, 65):
+        assert image.crop((32, y, 92, y + 16)).getextrema()[1] > dark + 90
+        assert image.crop((150, y, 195, y + 16)).getextrema()[0] < light - 90
+
+
 def workers(source):
     source = source.replace('    frame.viewport(11u64)?', """    frame.viewport(11u64)?
     if state.count >= 2:
@@ -146,6 +223,13 @@ def main():
     out = ROOT / 'target/iced-desktop-check'
     out.mkdir(parents=True, exist_ok=True)
     with private_display(out, '1400x920') as server:
+        # A shared view must not dispatch layout notifications as actions.
+        with launch(compiler, server, out, 'iced_counter', 'Plenty iced', display_only) as ui:
+            ui.mouse(80, 175, button=5)
+            ui.close()
+        with launch(compiler, server, out, 'iced_counter', 'Plenty iced', reading) as ui:
+            check_reading(ui)
+            ui.close()
         with launch(compiler, server, out, 'iced_workers', 'Worker demo', workers) as ui:
             ui.wait('TICK')
             ui.mouse(44, 75)
@@ -213,6 +297,10 @@ def main():
                 ports = [s for s in ui.log.read_text().splitlines() if s.startswith('PORT 2 ')]
                 assert ports[-1].startswith('PORT 2 501 '), ports
                 assert abs(float(ports[-1].split()[5]) - (height - 158)) < 2
+                # A nested pair needs 248 pixels, but the single pane only
+                # needs 120. Preserve the chosen ratio whenever both fit.
+                left = [s for s in ui.log.read_text().splitlines() if s.startswith('PORT 1 ')][-1]
+                assert abs(float(left.split()[-1]) - (0.27 * (width - 48) - 4)) < 1, left
             # The right side needs space for both panes of the inner split.
             ui.mouse(335, 240, drag=1190)
             ui.mouse(924, 240, drag=10)
@@ -231,10 +319,10 @@ def main():
             distinct = [r for i, r in enumerate(ratios) if not i or r != ratios[i-1]]
             assert distinct[0][0] == distinct[1][0] and distinct[0][1] != distinct[1][1]
             assert all(pair[1] == distinct[1][1] for pair in distinct[2:])
-            assert 0.75 < float(distinct[-2][0]) < 0.8 and 0.2 < float(distinct[-1][0]) < 0.25
+            assert 0.75 < float(distinct[-2][0]) < 0.8 and 0.10 < float(distinct[-1][0]) < 0.11
             assert all(float(s.split()[-1]) >= 120 for s in lines if s.startswith('PORT '))
             assert [s for s in lines if s.startswith('PORT 2 ')][-1].startswith('PORT 2 1 ')
-    print('PASS: idle worker, errors, timers, editor zoom, scroll, split, window and keyed jump')
+    print('PASS: themes, reading position, idle worker, errors, timers, editor zoom, scroll, split, window and keyed jump')
 
 
 if __name__ == '__main__':

@@ -30,6 +30,7 @@ pub(super) struct Metrics {
 #[derive(Default)]
 struct Memory {
     last: Option<Metrics>,
+    needs_report: bool,
     target: Option<(u64, f32)>,
 }
 
@@ -73,6 +74,7 @@ pub(super) fn commands(f: impl FnOnce() -> Result<(), Error>) -> Result<Commands
 impl Positions {
     pub fn sync(&mut self, scene: &Scene, mut commands: Commands) -> Result<(), Error> {
         // Most recently visible entries at the back. Bound hidden history too.
+        let mut visible = 0;
         for node in &scene.nodes {
             let Kind::Viewport { id, .. } = node.kind else {
                 continue;
@@ -99,6 +101,16 @@ impl Positions {
                 memory.get_mut().target = Some((key, offset));
             }
             self.0.push((id, memory));
+            visible += 1;
+        }
+        // Keep the reading anchor when a feed is replaced by a thread, but
+        // discard hidden rows and report a fresh layout when it returns.
+        for (_, memory) in self.0.iter_mut().rev().skip(visible) {
+            let memory = memory.get_mut();
+            if let Some(last) = &mut memory.last {
+                last.rows = Vec::new();
+                memory.needs_report = true;
+            }
         }
         if !commands.is_empty() {
             return Err(Error::InvalidArgument);
@@ -324,7 +336,8 @@ impl Widget<Message, Theme, Renderer> for Layer<'_> {
         let mut memory = port.memory.borrow_mut();
         memory.target = None;
         let rows = || port.keys.iter().zip(content.children());
-        if let Some(last) = &memory.last
+        if !memory.needs_report
+            && let Some(last) = &memory.last
             && last.offset == scroll.actual
             && last.width == bounds.width
             && last.height == bounds.height
@@ -366,6 +379,7 @@ impl Widget<Message, Theme, Renderer> for Layer<'_> {
             metrics.rows.push((key, rect.height));
         }
         memory.last = Some(metrics.clone());
+        memory.needs_report = false;
         shell.publish(Message::Scrolled(port.id, metrics));
     }
     fn draw(
