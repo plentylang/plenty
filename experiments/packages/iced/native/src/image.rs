@@ -1,4 +1,61 @@
 use super::*;
+use iced::widget::image::Handle;
+use std::collections::HashMap;
+
+fn handle(node: &Node) -> Option<&Handle> {
+    match &node.kind {
+        Kind::Image(image, ..) | Kind::FluidImage(image) => Some(image),
+        _ => None,
+    }
+}
+
+fn rgba(image: &Handle) -> Option<(u32, u32, &[u8])> {
+    match image {
+        Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } => Some((*width, *height, pixels.as_ref())),
+        _ => None,
+    }
+}
+
+// iced keys GPU uploads by handle ID. Recreating IDs on scroll can leave a
+// large image waiting for a fresh asynchronous upload on every frame.
+pub(super) fn reuse_handles(previous: &Scene, next: &mut Scene) -> Result<(), Error> {
+    let mut index = None;
+    for (i, node) in next.nodes.iter_mut().enumerate() {
+        let (Kind::Image(image, ..) | Kind::FluidImage(image)) = &mut node.kind else {
+            continue;
+        };
+        let Some(key) = rgba(image) else { continue };
+        // Most scroll events leave the image in the same slot. Compare
+        // directly there and only index the old frame if content shifts.
+        if let Some(old) = previous.nodes.get(i).and_then(handle)
+            && rgba(old) == Some(key)
+        {
+            *image = old.clone();
+            continue;
+        }
+        if index.is_none() {
+            let mut images = HashMap::new();
+            images
+                .try_reserve(previous.nodes.len())
+                .map_err(|_| Error::OutOfMemory)?;
+            for old in previous.nodes.iter().filter_map(handle) {
+                if let Some(source) = rgba(old) {
+                    images.insert(source, old);
+                }
+            }
+            index = Some(images);
+        }
+        if let Some(&old) = index.as_ref().and_then(|images| images.get(&key)) {
+            *image = old.clone();
+        }
+    }
+    Ok(())
+}
 
 const MAX_FRAME_RGBA: usize = 32 * 1024 * 1024;
 
@@ -97,6 +154,67 @@ pub(super) unsafe fn copy_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_images_keep_identity_across_scroll_and_reordering() {
+        let mut pixels = vec![42; 600 * 900 * 4];
+        let portrait = |bytes: &[u8], w, h| {
+            build_scene(|t| {
+                assert_eq!(
+                    unsafe { plic_v2_image_fill(t, bytes.as_ptr(), bytes.len(), 1, w, h) },
+                    0
+                );
+                Ok(())
+            })
+            .unwrap()
+        };
+        let previous = portrait(&pixels, 600, 900);
+        let id = handle(&previous.nodes[0]).unwrap().id();
+        let mut next = portrait(&pixels, 600, 900);
+        reuse_handles(&previous, &mut next).unwrap();
+        assert_eq!(handle(&next.nodes[0]).unwrap().id(), id);
+
+        let mut moved = build_scene(|t| {
+            assert_eq!(plic_v1_column(t), 0);
+            assert_eq!(
+                unsafe { plic_v2_image_fill(t, pixels.as_ptr(), pixels.len(), 1, 600, 900) },
+                0
+            );
+            plic_v1_end(t);
+            Ok(())
+        })
+        .unwrap();
+        reuse_handles(&next, &mut moved).unwrap();
+        assert_eq!(handle(&moved.nodes[1]).unwrap().id(), id);
+
+        let mut reshaped = portrait(&pixels, 900, 600);
+        reuse_handles(&previous, &mut reshaped).unwrap();
+        assert_ne!(handle(&reshaped.nodes[0]).unwrap().id(), id);
+        *pixels.last_mut().unwrap() += 1;
+        let mut changed = portrait(&pixels, 600, 900);
+        reuse_handles(&previous, &mut changed).unwrap();
+        assert_ne!(handle(&changed.nodes[0]).unwrap().id(), id);
+    }
+
+    #[test]
+    fn reusing_pixels_preserves_updated_display_size() {
+        let scaled = |scale| {
+            build_scene(|t| {
+                assert_eq!(
+                    unsafe { plic_v1_image_rgba(t, [0; 4].as_ptr(), 4, 1, 1, 1, scale) },
+                    0
+                );
+                Ok(())
+            })
+            .unwrap()
+        };
+        let old = scaled(1);
+        let mut next = scaled(3);
+        reuse_handles(&old, &mut next).unwrap();
+        assert!(matches!(&next.nodes[0].kind, Kind::Image(image, 3, 3)
+            if image.id() == handle(&old.nodes[0]).unwrap().id()));
+    }
+
     #[test]
     fn snapshot_owns_strided_pixels() {
         let mut bytes = [1, 0, 2, 0, 3, 0, 255];
