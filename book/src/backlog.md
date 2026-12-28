@@ -103,14 +103,15 @@ case and an agreed contract.
 
 ### Deliberate deferrals
 
-- **B19 — module caching and frontend scale:** serial efficiency, streaming
-  lowering/emission and per-module caching need measurements and a focused
-  batch. The [module-cache investigation](development/module-cache-investigation.md)
-  rejected separately compiled modules and stored syntax trees. A lowered-module
-  cache needs imported interfaces and invalidation by body-derived facts (~30 ms
-  of frontend work in a 44 ms body-edit build). Revisit for frontend-bound
-  std-heavy applications using [module-edit measurements](development/module-edits.md)
-  as the baseline; remote caching waits on a local per-module contract.
+- **B19 — module caching and streaming emission:** the
+  [module-cache investigation](development/module-cache-investigation.md)
+  rejected separately compiled modules, stored syntax trees and streaming
+  emission. Replaying lowered modules could skip at most 20% of a real
+  application's edit-build instructions, before its own costs.
+  First measure sharing one frontend pass between the library check and the
+  executable in `plenty build`. Reconsider replay if lowering unchanged modules
+  then still dominates, or for a long-lived process; remote caching waits on a
+  local per-module contract.
 - **B22 — broader concurrency:** richer mapping/effects, streaming results,
   rendezvous, larger or send-side selection, richer pool identity/order and
   callback-effect inference remain deferred. Existing
@@ -234,17 +235,19 @@ code-size growth.
   scale (issue #57); interned names or per-function batching need measurements.
   Further type-representation changes follow issue #302.
   [Measured attribution](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring/performance.md#measured-attribution-issue-696).
-- **Peak memory:** lower and emit one function at a time instead of retaining
-  full syntax/operation sets across phase boundaries (issue #54).
-- **Caching and lowering:** imported-interface lowering with explicit outputs,
-  serialized operations/types, body-derived invalidation and per-function
-  granularity for one-module programs (issue #317). Embedded `std` bodies now
-  lower lazily on demand
-  ([completed record](completed-work/performance.md#lazy-embedded-std-lowering-issue-1112)).
+- **Peak memory:** large generated programs peak during lowering, 7% above the
+  peak of declaration preparation; a real application peaks in code generation
+  ([measurements](development/module-cache-investigation.md#peak-memory)). Start
+  with declaration preparation or the code-generation workers' memory.
+- **Caching and lowering:** share one frontend pass between the library check and
+  the executable in `plenty build`, keeping the check's coverage of modules the
+  executable does not import and its open-module rules (issue #1149). [Deferred](#deliberate-deferrals): imported-interface lowering with
+  explicit outputs, serialized operations/types, body-derived invalidation and
+  per-function granularity for one-module programs (issue #317).
   A trusted opt-in remote cache waits on a local per-module contract; prove
   fresh-environment replay using
   [explicit module outputs](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring/module-results.md)
-  before persistence. See [deferrals](#deliberate-deferrals).
+  before persistence.
 - **Upstream gates:** report/fix regalloc2's quadratic block-parameter handling
   before removing the 2,048-argument fallback; reopen issue #425's deferred
   arithmetic-check work only if Cranelift changes unfused overflow branches,
