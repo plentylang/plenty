@@ -500,3 +500,36 @@ fn desktop_layout_rejects_invalid_values_and_duplicate_keys() {
         Err(Error::LimitExceeded)
     );
 }
+
+#[test]
+fn menu_budgets_are_shared_across_lists_and_separate_from_widgets() {
+    let render = |count: usize, size: usize, last: u64| {
+        build_scene(|t| {
+            let label = vec![b'x'; size];
+            plic_v1_column(t);
+            plic_v1_combo_box(t, count as u64);
+            for id in 1..=count {
+                unsafe {
+                    plic_v1_choice(t, label.as_ptr(), size, id as u64);
+                }
+            }
+            plic_v1_end(t);
+            plic_v1_pick_list(t, last);
+            unsafe {
+                plic_v1_choice(t, label.as_ptr(), size, last);
+            }
+            plic_v1_end(t);
+            text(t, b"x", 0);
+            plic_v1_end(t);
+            Ok(())
+        })
+    };
+    let last = MAX_CHOICES as u64 + 1;
+    assert!(render(MAX_CHOICES - 1, 128, last).unwrap().has_action(last));
+    assert_eq!(render(MAX_CHOICES, 1, last), Err(Error::LimitExceeded));
+    assert_eq!(
+        render(MAX_CHOICE_TEXT / MAX_TEXT, MAX_TEXT, last),
+        Err(Error::LimitExceeded)
+    );
+    assert_eq!(render(300, 1, 300), Err(Error::InvalidArgument));
+}
