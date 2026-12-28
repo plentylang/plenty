@@ -8273,9 +8273,42 @@ c4 = gg.required_columns(&gg.aes(), &[
 ]?)?
 print("c4", c4)?
 
-# With zero layers, facet columns ARE required for subsequent plus(...).
+# With zero layers, required_columns still reports facet columns (no layer table supplies them).
 c5 = gg.required_columns(&gg.aes("x", "y"), &[gg.facet_wrap("grp")]?)?
 print("c5", c5)?
+
+# Mixed-data facets: when a layer's data= supplies all facet columns, they move to optional_columns.
+other_fac = gg.table([
+    ("ox", Column.Num([1.0]?)),
+    ("oy", Column.Num([2.0]?)),
+    ("r", Column.Text(["R1"]?)),
+    ("c", Column.Text(["C1"]?)),
+]?)?
+c_mix_req = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.geom_point(data=other_fac.share()),
+    gg.facet_grid(rows="r", cols="c"),
+]?)?
+c_mix_opt = gg.optional_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.geom_point(data=other_fac.share()),
+    gg.facet_grid(rows="r", cols="c"),
+]?)?
+print("c_mix", c_mix_req, c_mix_opt)?
+
+# Partial layer data (only "r", missing "c") cannot satisfy all facet columns, so both stay required.
+other_part = gg.table([("ox", Column.Num([1.0]?)), ("r", Column.Text(["R1"]?))]?)?
+c_part_req = gg.required_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.geom_point(data=other_part.share()),
+    gg.facet_grid(rows="r", cols="c"),
+]?)?
+c_part_opt = gg.optional_columns(&gg.aes("x", "y"), &[
+    gg.geom_point(),
+    gg.geom_point(data=other_part.share()),
+    gg.facet_grid(rows="r", cols="c"),
+]?)?
+print("c_part", c_part_req, c_part_opt)?
 
 # Root-data layer with inherit_aes=False still includes root mapping (for plus) plus layer mapping.
 c6 = gg.required_columns(&gg.aes("x", "y"), &[
@@ -8355,6 +8388,8 @@ match gg.required_columns(&gg.aes("x", "y", linewidth="cyl"), &[gg.geom_point()]
             "c3 [\"x\", \"y\", \"grp\"]\n",
             "c4 []\n",
             "c5 [\"x\", \"y\", \"grp\"]\n",
+            "c_mix [\"x\", \"y\"] [\"r\", \"c\"]\n",
+            "c_part [\"x\", \"y\", \"r\", \"c\"] []\n",
             "c6 [\"x\", \"y\", \"cyl\", \"lbl\"]\n",
             "c7 [\"x\", \"y\"]\n",
             "err_empty_fac_conflict True\n",

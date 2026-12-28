@@ -676,6 +676,8 @@ fn plot_dataframe_from_frame_with_real_engine() {
             "zero_cols 0 0\n",
             "zero_rows 0 [\"x\", \"g\"]\n",
             "cap_ok True\n",
+            "wide_diag_ok True True\n",
+            "long_name_diag_ok True True\n",
             "frame_still_usable 3\n",
             "dataframe plot from_frame ok\n",
         )
@@ -713,10 +715,16 @@ fn plot_dataframe_ggplot_and_exprs_with_real_engine() {
             "expr_svg True True True\n",
             "collide_default True\n",
             "collide_scale_name True\n",
+            "collide_numbered True\n",
             "colslot_expr True True\n",
             "hist_expr True True\n",
             "layer_data True\n",
             "empty_plus True\n",
+            "special_star_ok True True\n",
+            "special_regex_ok True\n",
+            "scalar_bcast_ok True\n",
+            "mixed_wrap_ok True True\n",
+            "mixed_grid_ok True True\n",
             "err_conflict True\n",
             "err_alpha_fac True\n",
             "err_lw True\n",
@@ -729,6 +737,9 @@ fn plot_dataframe_ggplot_and_exprs_with_real_engine() {
             "err_unknown True\n",
             "err_expr_missing True\n",
             "err_expr_dtype True\n",
+            "err_expr_wildcard True\n",
+            "err_expr_zero_cols True\n",
+            "err_expr_wildcard_alias True\n",
             "dataframe plot ggplot ok\n",
         )
     );
@@ -793,6 +804,23 @@ from std.plot.dataframe import FramePlotError
             print("oom2_df")?
         case Err(e):
             print("bad2", e)?
+    bad_sel = ["mpgg"]?
+    print("__test_fail_allocations_after_{budget}__")?
+    r3 = ggdf.from_frame(cars, columns=bad_sel)
+    print("__test_restore_allocations__")?
+    match r3:
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(_))):
+            print("err3_unknown")?
+        case Err(FramePlotError.Allocation(AllocError.OutOfMemory)):
+            print("oom3_bridge")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Allocation(AllocError.OutOfMemory))):
+            print("oom3_df")?
+        case Err(FramePlotError.DataFrame(df.DataFrameError.Message(IoError.Data(DataError.Allocation(AllocError.OutOfMemory))))):
+            print("oom3_df")?
+        case Ok(_):
+            print("bad3_ok")?
+        case Err(e):
+            print("bad3", e)?
     ok_retry = ggdf.from_frame(cars, columns=["wt"]?)?
     if ok_retry.height() != 3:
         print("retry_bad")?
@@ -825,7 +853,7 @@ from std.plot.dataframe import FramePlotError
         .lines()
         .filter(|line| !line.starts_with("__test_"))
         .collect();
-    assert_eq!(lines.len(), budgets.len() * 2, "{stdout}");
+    assert_eq!(lines.len(), budgets.len() * 3, "{stdout}");
     assert!(
         lines.contains(&"oom1_bridge") && lines.contains(&"oom1_df") && lines.contains(&"ok1 3"),
         "{lines:?}"
@@ -835,6 +863,12 @@ from std.plot.dataframe import FramePlotError
             && lines.contains(&"oom2_plot")
             && lines.contains(&"oom2_df")
             && lines.contains(&"ok2"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"oom3_bridge")
+            && lines.contains(&"oom3_df")
+            && lines.contains(&"err3_unknown"),
         "{lines:?}"
     );
     assert!(
@@ -848,6 +882,9 @@ from std.plot.dataframe import FramePlotError
                 | "oom2_bridge"
                 | "oom2_plot"
                 | "oom2_df"
+                | "err3_unknown"
+                | "oom3_bridge"
+                | "oom3_df"
         )),
         "{lines:?}"
     );

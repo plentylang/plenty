@@ -130,12 +130,17 @@ neither callbacks nor borrowed records.
 `required_columns(mapping: &Mapping, components: &[Component]) -> Result[list[str], PlotError]`
 validates the mapping and active facet structure (reporting `Conflict` or
 `InvalidSetting` on invalid mappings or facets) and returns the deduplicated
-list of column names needed from the root plot table (covering root mappings,
-layers without their own `data=`, and the active facet when any layer uses the
-root table or no layers are present; `after_stat(...)` entries are excluded).
-Pass its result to `records(&xs, fields=...)` or custom data adapters to copy
-only the columns a chart uses; [`std.plot.dataframe`](plot-dataframe.md) uses
-it to extract only required columns from a Polars frame.
+list of column names strictly required from the root plot table (covering root
+mappings, layers without their own `data=`, and the active facet when no layer
+with its own `data=` already supplies all facet columns; `after_stat(...)`
+entries are excluded).
+`optional_columns(mapping: &Mapping, components: &[Component]) -> Result[list[str], PlotError]`
+returns facet columns that a root-data layer uses when present in the root
+table, but that are not mandatory because another layer with its own `data=`
+already supplies all facet columns (returning `[]` otherwise). Pass these to
+`records(&xs, fields=...)` or custom data adapters to copy only the columns a
+chart uses; [`std.plot.dataframe`](plot-dataframe.md) uses both to extract only
+needed columns from a Polars frame while preserving mixed-data faceting.
 
 `ggplot(data, mapping, components) -> Result[Plot, PlotError]` consumes `data`
 and eagerly validates column names, required aesthetics, column kinds, and

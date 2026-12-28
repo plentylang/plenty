@@ -189,6 +189,32 @@ def check_errors(f: &df.DataFrame) -> Result[(), df.DataFrameError | gg.PlotErro
             print("cap_bad_ok")?
         case Err(other):
             print("cap_bad", other)?
+
+    # Wide-schema diagnostic bound (4,100 columns + long unknown column name).
+    mut wide_cols = list[df.Column]()?
+    for i in range(4100):
+        col_name = f"c_{i}"?
+        wide_cols.append(df.column_f64(&col_name, []?)?)?
+    wide = df.frame(&wide_cols)?
+    match ggdf.from_frame(&wide, columns=["missing"]?):
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("wide_diag_ok", msg.byte_len() <= 1024, "more)" in msg)?
+        case Ok(_):
+            print("wide_diag_bad_ok")?
+        case Err(other):
+            print("wide_diag_bad", other)?
+
+    mut long_parts = list[str]()?
+    for _ in range(30):
+        long_parts.append("abcdefghij")?
+    long_name = "".join(&long_parts)?
+    match ggdf.from_frame(&wide, columns=[long_name]?):
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("long_name_diag_ok", msg.byte_len() <= 1024, "..." in msg)?
+        case Ok(_):
+            print("long_name_diag_bad_ok")?
+        case Err(other):
+            print("long_name_diag_bad", other)?
     Ok(())
 
 def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError | BytesError]:

@@ -50,11 +50,13 @@ supports `plus`, `save`, `write_svg`, and `write_png`), and `frame` stays
 usable afterwards.
 
 - **Column-name mappings (`gg.aes`):** `ggplot_frame` asks
-  [`std.plot.required_columns`](plot.md#data-and-ownership) for the columns
-  referenced by the root mapping, root-data layers, and active facet, checks
-  those names and dtypes against `frame.schema()`, and extracts only those
-  columns. Unused columns in `frame` — including unsupported nested or binary
-  columns — are never read.
+  [`std.plot.required_columns`](plot.md#data-and-ownership) for mandatory
+  columns and `std.plot.optional_columns` for mixed-data facet columns, checks
+  mandatory names and present optional facet columns against `frame.schema()`,
+  and extracts only those columns directly by exact literal name. Unused
+  columns in `frame` — including unsupported nested or binary columns — are
+  never read, and absent optional facet columns are skipped so root layers
+  repeat across panels defined by another layer's `data=` table.
 - **Expression aesthetics (`ggdf.aes`):** `ggdf.aes(...) -> FrameMapping`
   accepts the same 19 parameters as `std.plot.aes` (`x`, `y`, `colour`/`color`,
   `fill`, `alpha`, `size`, `shape`, `linetype`, `linewidth`, `group`, `label`,
@@ -72,17 +74,24 @@ to `ggplot_frame`.
 
 When a `FrameMapping` contains no `df.Expr` aesthetics, `ggplot_frame` extracts
 columns directly without constructing a Polars query. When one or more
-aesthetics carry a `df.Expr`, `ggplot_frame` resolves each expression's output
-name and dtype via query schema inspection and evaluates all needed plain
-columns and expression aesthetics in one `frame.lazy()?.select(...)?.collect()?`
-pass before extraction.
+aesthetics carry a `df.Expr`, `ggplot_frame` extracts plain columns directly by
+exact literal name (so names such as `"*"` or `"^x$"` are never interpreted as
+Polars wildcard or regex selectors), inspects each `df.Expr` aesthetic's output
+schema, and evaluates all `df.Expr` aesthetics in one
+`frame.lazy()?.select(...)?.collect()?` pass before extraction. Polars `select`
+determines output height for expression-only plots (for example, a lone literal
+produces one row); when plain columns are also extracted, a one-row expression
+result (such as a literal or aggregate) is broadcast to `frame.height()`.
 
 Use `.alias("name")?` on an expression to set its column name and default axis
-or legend title. If an expression's output name collides with a selected plain
-column or an earlier expression (for example `x="wt"` alongside an unaliased
-`y=df.col("wt")?.mul(df.lit(2.0)?)?`), `ggplot_frame` assigns a unique
-disambiguated name such as `"wt (y)"` so Polars never rejects duplicate output
-names; `scale_*(name=...)` and `labs(...)` override it as usual.
+or legend title. If a single-column expression's output name collides with a
+selected plain column or an earlier expression (for example `x="wt"` alongside
+an unaliased `y=df.col("wt")?.mul(df.lit(2.0)?)?`), `ggplot_frame` assigns a
+unique disambiguated name such as `"wt (y)"` so distinct aesthetics never
+collide in `select`; `scale_*(name=...)` and `labs(...)` override it as usual.
+(A single Polars expression that itself fails schema resolution — such as
+`df.col("*")?.alias("a")?` on a multi-column frame — surfaces its Polars error
+as `FramePlotError.DataFrame`.)
 
 Layers with their own `data=other_table` do not demand columns from `frame`.
 To build a standalone `std.plot.Table` for a layer or reuse across plots, call
@@ -119,7 +128,7 @@ are extracted.
 | `String` | `Column.MaybeText` | Discrete |
 | `Date` | `Column.MaybeDate` | Exact widening from `i32` epoch days to `i64` |
 | `Datetime(unit, Nothing \| Some("UTC"))` | `Column.MaybeDateTime` | `Milliseconds`, `Microseconds`, and `Nanoseconds` convert to `std.time.Timestamp` with floor seconds |
-| `Datetime(_, Some(other))` | Rejected (`Plot(WrongKind)`) | Named non-UTC timezones are rejected; convert in `std.dataframe` first |
+| `Datetime(_, Some(other))` | Rejected (`Plot(WrongKind)`) | Named non-UTC timezones are rejected; normalize to naive or UTC before importing |
 | `Binary`, `List`, `Struct`, `Other(_)` | Rejected (`Plot(WrongKind)`) | Cast or project to scalar columns in `std.dataframe` first |
 
 ## Errors, allocation, and limits
@@ -128,11 +137,14 @@ are extracted.
 
 | Variant | Meaning |
 | --- | --- |
-| `Plot(std.plot.PlotError)` | Missing plain or selected column (with available names and did-you-mean suggestion), unsupported dtype (`WrongKind`), aesthetic `df.Expr` producing zero or multiple columns (`ShapeMismatch`), `u64` above `i64.MAX` or column cap exceeded (`InvalidSetting`), duplicate column name (`DuplicateColumn`), mapping/geom conflicts, and any downstream `std.plot.ggplot` validation error |
-| `DataFrame(std.dataframe.DataFrameError)` | Polars schema inspection (including missing columns referenced inside a `df.Expr`), expression evaluation (`select`/`collect`), or typed column extraction error |
+| `Plot(std.plot.PlotError)` | Missing plain or selected column (with bounded available-column summary and did-you-mean suggestion), unsupported dtype (`WrongKind`), aesthetic `df.Expr` whose schema inspection succeeds with zero or multiple columns (`ShapeMismatch`), `u64` above `i64.MAX` or column cap exceeded (`InvalidSetting`), duplicate column name (`DuplicateColumn`), mapping/geom conflicts, and any downstream `std.plot.ggplot` validation error |
+| `DataFrame(std.dataframe.DataFrameError)` | Polars schema inspection (including missing columns or invalid aliases inside a `df.Expr`, such as `df.col("*")?.alias("a")?` on a multi-column frame), expression evaluation (`select`/`collect`), or typed column extraction error |
 | `Allocation(AllocError)` | Plenty-side allocation failure in the bridge |
 
 At most 4,096 columns may be extracted in a single `from_frame` or
-`ggplot_frame` call. Plenty-side allocations are fallible; Polars engine
-allocations inside `std.dataframe` remain subject to the
-[native OOM limitation](dataframe.md#semantics-and-limits).
+`ggplot_frame` call. Unknown-column diagnostics cap displayed available column
+names to 16 entries (within a 512-byte budget, truncating individual names at
+128 bytes and summarizing omitted columns as `... (N more)`) and scan at most
+4,096 schema entries for nearest-match suggestions. Plenty-side allocations are
+fallible; Polars engine allocations inside `std.dataframe` remain subject to
+the [native OOM limitation](dataframe.md#semantics-and-limits).

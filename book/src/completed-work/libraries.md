@@ -818,7 +818,7 @@ Phases 1–4 of [`std.plot`](../design/stdlib/plot.md) deliver:
   unsupported nested records, collections, and payload enums.
 
 - **Phase 4 (`std.plot.dataframe`):** [`std.plot.required_columns`](../design/stdlib/plot.md#data-and-ownership)
-  and the separate [`std.plot.dataframe`](../design/stdlib/plot-dataframe.md)
+  and `std.plot.optional_columns`, plus the separate [`std.plot.dataframe`](../design/stdlib/plot-dataframe.md)
   bridge submodule (`from_frame`, `ggplot_frame`, `aes`/`factor` supporting
   `std.dataframe.Expr` aesthetics evaluated in one Polars `select`, schema
   pre-validation and required-column extraction across numeric, decimal,

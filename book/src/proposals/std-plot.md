@@ -5,7 +5,7 @@
 [`std.plot.dataframe` reference](../design/stdlib/plot-dataframe.md) document
 Phases 1–4, which are implemented: tables, `@serial` `records()` (with
 optional `fields=` selection and nullable `MaybeInt`/`MaybeBool` columns),
-`required_columns`, the separate `std.plot.dataframe` bridge (`from_frame`,
+`required_columns`/`optional_columns`, the separate `std.plot.dataframe` bridge (`from_frame`,
 `ggplot_frame`, `aes`/`factor` over `std.dataframe.Expr`, required-column
 extraction across scalar, decimal, date, and naive/UTC datetime columns),
 typed record accessors (including `date` and `datetime`), layer-specific data
