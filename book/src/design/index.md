@@ -9,7 +9,7 @@ current restrictions in the [support index](toolchain/02-architecture/support.md
 | Facilities | [Built-in operations](facilities/01-builtins/index.md), [I/O](facilities/02-io/index.md), [concurrency](facilities/03-concurrency/index.md), [C interfaces](facilities/04-interop/index.md) |
 | Standard library | [Module catalogue](stdlib/index.md), including [math](stdlib/math.md) |
 | Toolchain | [Commands and build artifacts](toolchain/01-building/index.md), [compiler and runtime architecture](toolchain/02-architecture/index.md) |
-| Comparison | [Plenty and Rust](comparisons/rust.md) on ownership and `unsafe` |
+| [Comparisons](comparisons/index.md) | [Rust](comparisons/rust.md) on ownership and `unsafe`, [Blood](comparisons/blood.md) on borrowing, failures, services and tooling |
 
 For runnable programs, see [Learn Plenty](../tutorial/index.md) and the
 [supplementary examples](examples/index.md). [Proposals](../proposals/index.md)
