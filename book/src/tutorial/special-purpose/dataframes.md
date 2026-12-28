@@ -93,4 +93,6 @@ order results inside Polars and select a row window. For cleaning text,
 conditional values and per-group comparisons, see
 [Clean and compare column values](dataframe-expressions.md).
 [Query CSV and write Parquet](dataframe-io.md) adds file-backed pipelines
-and explains when to collect or write directly.
+and explains when to collect or write directly. To draw charts directly from a
+dataframe (including `Expr` aesthetics), use
+[`std.plot.dataframe`](../../design/stdlib/plot-dataframe.md).

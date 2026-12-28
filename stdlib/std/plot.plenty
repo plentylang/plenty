@@ -873,7 +873,7 @@ pub def facet_grid(rows: str | list[str] = "", cols: str | list[str] = "", scale
     cs, cm = facet_vars_split(cols)
     Component.Facet(Facet(rs, rm, cs, cm, True, 0, 0, scales, space, labeller, margins))
 
-def facet_setting(components: &list[Component]) -> Result[Option[Facet], PlotError]:
+def facet_setting(components: &[Component]) -> Result[Option[Facet], PlotError]:
     mut result: Option[Facet] = Nothing
     for component in components:
         match component:
@@ -2058,6 +2058,48 @@ pub class Plot:
             self.write_png(&mut output, w, h, units, d)?
         streamed(output.inner.close())?
         Ok(notes)
+
+def append_mapping_columns(mapping: &Mapping, names: &mut list[str], seen: &mut set[str]) -> Result[(), PlotError]:
+    for col in allocated([mapping._x, mapping._y, mapping._colour, mapping._fill, mapping._alpha, mapping._size, mapping._shape, mapping._linetype, mapping._linewidth, mapping._group, mapping._label, mapping._weight, mapping._xmin, mapping._xmax, mapping._ymin, mapping._ymax, mapping._xend, mapping._yend])?:
+        if col != "" and col not in seen:
+            allocated(seen.add(col))?
+            allocated(names.append(col))?
+    Ok(())
+
+pub def required_columns(mapping: &Mapping, components: &[Component]) -> Result[list[str], PlotError]:
+    validate_mapping_structure(mapping)?
+    mut names = allocated(list[str]())?
+    mut seen = allocated(set[str]())?
+    append_mapping_columns(mapping, &mut names, &mut seen)?
+    mut layer_count = 0
+    mut has_root_layer = False
+    for component in components:
+        match component:
+            case Component.Layer(geom):
+                # layer_count <= len(components) <= i64.MAX, so increment cannot overflow.
+                layer_count = unchecked:
+                    layer_count + 1
+                if geom._data.is_none():
+                    has_root_layer = True
+                    effective = layer_mapping(mapping, geom)?
+                    validate_mapping_structure(&effective)?
+                    append_mapping_columns(&effective, &mut names, &mut seen)?
+            case _:
+                pass
+    match facet_setting(components)?:
+        case Some(facet):
+            if has_root_layer or layer_count == 0:
+                for col in facet_var_list(facet._row_single, &facet._rows)?:
+                    if col not in seen:
+                        allocated(seen.add(col))?
+                        allocated(names.append(col))?
+                for col in facet_var_list(facet._col_single, &facet._cols)?:
+                    if col not in seen:
+                        allocated(seen.add(col))?
+                        allocated(names.append(col))?
+        case Nothing:
+            pass
+    Ok(names)
 
 pub def ggplot(data: Table, mapping: Mapping, components: list[Component]) -> Result[Plot, PlotError]:
     plot = Plot(data, mapping, components)

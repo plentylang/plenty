@@ -1,0 +1,161 @@
+import std.bytes
+import std.dataframe as df
+import std.decimal as dec
+import std.io
+import std.plot as gg
+import std.plot.dataframe as ggdf
+from std.bytes import BytesError
+from std.plot import PlotError
+from std.plot.dataframe import FramePlotError
+
+def expect_wrong_kind(result: Result[gg.Table, FramePlotError], needle: &str) -> Result[(), IoError]:
+    match result:
+        case Err(FramePlotError.Plot(PlotError.WrongKind(msg))):
+            if *needle not in msg:
+                print("wrong_kind_missing", *needle, msg)?
+        case Ok(_):
+            print("expected_wrong_kind_got_ok", *needle)?
+        case Err(other):
+            print("expected_wrong_kind_got", *needle, other)?
+    Ok(())
+
+def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError | BytesError]:
+    # 1. All supported dtypes (including nullable values and pre-epoch datetimes).
+    b0 = std.bytes.from_text("raw")?
+    b1 = std.bytes.from_text("bin")?
+    bin_col = df.column_binary("raw_bytes", [b0, b1]?)?
+    list_vals = df.column_i64("item", [1, 2, 3]?)?
+    list_col = df.column_list("items", &list_vals, [0, 2, 3]?)?
+    st_inner = df.frame([df.column_i64("k", [7, 8]?)?]?)?
+    struct_col = df.column_struct("nested", &st_inner)?
+
+    f = df.frame([
+        df.column_i8_nullable("c_i8", [Some(-5i8), Nothing]?)?,
+        df.column_i16_nullable("c_i16", [Some(120i16), Some(-300i16)]?)?,
+        df.column_i32_nullable("c_i32", [Some(1000i32), Nothing]?)?,
+        df.column_i64_nullable("c_i64", [Some(42), Some(-99)]?)?,
+        df.column_u8_nullable("c_u8", [Some(3u8), Some(250u8)]?)?,
+        df.column_u16_nullable("c_u16", [Some(500u16), Nothing]?)?,
+        df.column_u32_nullable("c_u32", [Some(70000u32), Some(0u32)]?)?,
+        df.column_u64_nullable("c_u64", [Some(u64(i64.MAX)), Nothing]?)?,
+        df.column_f32_nullable("c_f32", [Some(1.5f32), Some(2.5f32)]?)?,
+        df.column_f64_nullable("c_f64", [Some(10.25), Nothing]?)?,
+        df.column_decimal_nullable("c_dec", [Some(dec.of(1250, 2)), Nothing]?, 10, 2)?,
+        df.column_bool_nullable("c_bool", [Some(True), Nothing]?)?,
+        df.column_str_nullable("c_str", [Some("alpha"), Nothing]?)?,
+        df.column_date_nullable("c_date", [Some(0i32), Some(19782i32)]?)?,
+        df.column_datetime_nullable("c_dt_ms", [Some(-1), Some(1500)]?, df.TimeUnit.Milliseconds, utc=False)?,
+        df.column_datetime_nullable("c_dt_us", [Some(-1), Some(2500000)]?, df.TimeUnit.Microseconds, utc=True)?,
+        df.column_datetime_nullable("c_dt_ns", [Some(-1), Nothing]?, df.TimeUnit.Nanoseconds, utc=True)?,
+        bin_col,
+        list_col,
+        struct_col,
+    ]?)?
+
+    # Selecting only supported columns ignores unsupported Binary/List/Struct columns.
+    supported = [
+        "c_i8", "c_i16", "c_i32", "c_i64",
+        "c_u8", "c_u16", "c_u32", "c_u64",
+        "c_f32", "c_f64", "c_dec",
+        "c_bool", "c_str",
+        "c_date", "c_dt_ms", "c_dt_us", "c_dt_ns",
+    ]?
+    tbl = ggdf.from_frame(&f, columns=supported)?
+    print("height", tbl.height(), "cols", len(tbl.names()?))?
+
+    # Verify extracted columns actually plot cleanly (including decimal, date, pre-epoch datetime).
+    p_date = gg.ggplot(tbl.share(), gg.aes("c_date", "c_f32"), [
+        gg.geom_point(),
+        gg.scale_x_date(date_labels="%Y-%m-%d"),
+    ]?)?
+    mut buf_d = std.io.cursor(std.bytes.empty()?)
+    drop(p_date.write_svg(&mut buf_d, width=7, height=4)?)
+    svg_d = buf_d.data.to_text()?
+    print("date_ok", "1970-01-01" in svg_d or "2024" in svg_d)?
+
+    p_dt = gg.ggplot(tbl.share(), gg.aes("c_dt_ms", "c_f32"), [
+        gg.geom_point(),
+        gg.scale_x_datetime(date_labels="%Y-%m-%d %H:%M:%S"),
+    ]?)?
+    mut buf_dt = std.io.cursor(std.bytes.empty()?)
+    drop(p_dt.write_svg(&mut buf_dt, width=7, height=4)?)
+    svg_dt = buf_dt.data.to_text()?
+    print("dt_ok", "1969-12-31" in svg_dt or "1970-01-01" in svg_dt)?
+
+    p_dec = gg.ggplot(tbl.share(), gg.aes("c_i16", "c_dec"), [gg.geom_point(na_rm=True)]?)?
+    mut buf_dec = std.io.cursor(std.bytes.empty()?)
+    drop(p_dec.write_svg(&mut buf_dec)?)
+    print("dec_ok", "<circle " in buf_dec.data.to_text()?)?
+
+    # 2. Unsupported dtypes rejected when selected or when extracting all columns.
+    expect_wrong_kind(ggdf.from_frame(&f), "Binary")?
+    expect_wrong_kind(ggdf.from_frame(&f, columns=["raw_bytes"]?), "Binary")?
+    expect_wrong_kind(ggdf.from_frame(&f, columns=["items"]?), "List")?
+    expect_wrong_kind(ggdf.from_frame(&f, columns=["nested"]?), "Struct")?
+
+    # 3. u64 > i64.MAX rejected with InvalidSetting.
+    big_u64 = df.frame([df.column_u64("big", [u64(i64.MAX) + 1u64]?)?]?)?
+    match ggdf.from_frame(&big_u64):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(msg))):
+            print("u64_overflow_ok", "i64.MAX" in msg)?
+        case Ok(_):
+            print("u64_overflow_bad_ok")?
+        case Err(other):
+            print("u64_overflow_bad", other)?
+
+    # 4. Unknown column with did-you-mean suggestion, duplicates, empty name, empty selection.
+    match ggdf.from_frame(&f, columns=["c_f65"]?):
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("unknown_hint_ok", "did you mean \"c_f64\"" in msg)?
+        case Ok(_):
+            print("unknown_hint_bad_ok")?
+        case Err(other):
+            print("unknown_hint_bad", other)?
+
+    match ggdf.from_frame(&f, columns=["c_i64", "c_i64"]?):
+        case Err(FramePlotError.Plot(PlotError.DuplicateColumn(name))):
+            print("dup_ok", name == "c_i64")?
+        case Ok(_):
+            print("dup_bad_ok")?
+        case Err(other):
+            print("dup_bad", other)?
+
+    match ggdf.from_frame(&f, columns=[""]?):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("empty_name_ok", True)?
+        case Ok(_):
+            print("empty_name_bad_ok")?
+        case Err(other):
+            print("empty_name_bad", other)?
+
+    empty_sel = ggdf.from_frame(&f, columns=[]?)?
+    print("empty_sel", empty_sel.height(), len(empty_sel.names()?))?
+
+    # 5. Empty 0-column frame and 0-row typed frame.
+    zero_cols = df.frame([]?)?
+    t_zc = ggdf.from_frame(&zero_cols)?
+    print("zero_cols", t_zc.height(), len(t_zc.names()?))?
+
+    zero_rows = df.frame([
+        df.column_f64("x", []?)?,
+        df.column_str("g", []?)?,
+    ]?)?
+    t_zr = ggdf.from_frame(&zero_rows)?
+    print("zero_rows", t_zr.height(), t_zr.names()?)?
+
+    # 6. Column count cap (> 4096 rejected).
+    mut too_many = list[str]()?
+    for _ in range(4097):
+        too_many.append("c_i64")?
+    match ggdf.from_frame(&f, columns=too_many):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("cap_ok", True)?
+        case Ok(_):
+            print("cap_bad_ok")?
+        case Err(other):
+            print("cap_bad", other)?
+
+    # 7. Original frame remains usable after borrows.
+    print("frame_still_usable", f.height()?)?
+    print("dataframe plot from_frame ok")?
+    Ok(())

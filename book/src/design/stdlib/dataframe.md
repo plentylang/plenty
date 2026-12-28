@@ -2,7 +2,9 @@
 
 Polars-backed analytical dataframes, expression plans and CSV/Parquet files.
 The optional, separately compiled engine is reused by every Plenty program.
-See [installation and deployment](dataframe-engine.md) and the
+See [installation and deployment](dataframe-engine.md),
+[`std.plot.dataframe`](plot-dataframe.md) for plotting frames directly with
+`Expr` aesthetics, and the
 [tutorial](../../tutorial/special-purpose/dataframes.md).
 The [daily sales report application](../../tutorial/special-purpose/dataframe-application.md)
 combines ingestion, checked catalogue joins, row quarantine and typed exports.

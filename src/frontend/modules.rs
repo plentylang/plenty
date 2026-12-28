@@ -77,6 +77,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
             include_str!("../../stdlib/internal/plot_render_png.plenty")
         ),
     ),
+    (
+        "std.plot.dataframe",
+        include_str!("../../stdlib/std/plot/dataframe.plenty"),
+    ),
     #[cfg(test)]
     (
         "std.actor",

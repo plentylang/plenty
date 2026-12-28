@@ -556,6 +556,7 @@
         - [`std.random`](design/stdlib/random.md)
         - [`std.stat`](design/stdlib/stat.md)
         - [`std.plot`](design/stdlib/plot.md)
+            - [`std.plot.dataframe`](design/stdlib/plot-dataframe.md)
             - [Plot scales and guides](design/stdlib/plot-scales.md)
             - [Facets](design/stdlib/plot-facets.md)
             - [Uncertainty and intervals](design/stdlib/plot-intervals.md)

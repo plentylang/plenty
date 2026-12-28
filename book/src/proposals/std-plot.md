@@ -1,9 +1,13 @@
 # `std.plot`: a ggplot2-style plotting module
 
-**Status: Partly implemented (Phases 1–3 complete). Design accepted.** The
-[`std.plot` reference](../design/stdlib/plot.md) documents Phases 1–3,
-which are implemented: tables, `@serial` `records()` (with
+**Status: Partly implemented (Phases 1–4 complete). Design accepted.** The
+[`std.plot` reference](../design/stdlib/plot.md) and
+[`std.plot.dataframe` reference](../design/stdlib/plot-dataframe.md) document
+Phases 1–4, which are implemented: tables, `@serial` `records()` (with
 optional `fields=` selection and nullable `MaybeInt`/`MaybeBool` columns),
+`required_columns`, the separate `std.plot.dataframe` bridge (`from_frame`,
+`ggplot_frame`, `aes`/`factor` over `std.dataframe.Expr`, required-column
+extraction across scalar, decimal, date, and naive/UTC datetime columns),
 typed record accessors (including `date` and `datetime`), layer-specific data
 and inherited mappings, `factor` with explicit levels, `after_stat`, all 27
 milestone-1 and milestone-2 geoms plus `stat_summary` (including default loess
@@ -21,11 +25,11 @@ ColorBrewer (`_brewer` and `_distiller`), grey, manual, and `_identity` scales,
 complete themes plus `theme(...)`, bundled Liberation Sans 2.1.5 metrics and
 subset glyph outlines, custom `.ttf` loading (`font_file`/`use_font`),
 streaming SVG (`Text.Font` and `Text.Paths`), pure-Plenty anti-aliased PNG
-rasterisation, and all six gallery examples. Remaining Phase 4–5 work (a
-separate `std.dataframe` bridge, Milestone 3 geoms
-`contour`/`density_2d`/`bin_2d`/`hex`/`polygon`/`quantile`, binned/`sec_axis`
-scales, and `coord_polar`/`coord_radial`/`coord_trans`) remains tracked under
-B80 in the [backlog](../backlog.md). The
+rasterisation, and all six gallery examples. Remaining Phase 5 work (Milestone
+3 geoms `contour`/`density_2d`/`bin_2d`/`hex`/`polygon`/`quantile`,
+binned/`sec_axis` scales, `coord_polar`/`coord_radial`/`coord_trans`, and
+optional Polars stat push-down) remains tracked under B80 in the
+[backlog](../backlog.md). The
 [decisions](#decisions) remain the target design. Code fences here show proposed
 API and are not compiled; use the reference and tutorial for current API.
 

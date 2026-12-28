@@ -105,6 +105,9 @@ usable. When you need derived columns (since `aes` does not evaluate strings as
 expressions), non-`@serial` types, or `date`/`datetime` columns, use `rows` with
 typed accessors such as `gg.num("total", def(s: &Sale) -> f64: s.amount * 1.1)?`.
 For columns you already own, `table` moves the lists without copying them.
+To chart a [`std.dataframe`](../../design/stdlib/dataframe.md) directly —
+including dataframe `Expr` aesthetics — import the separate
+[`std.plot.dataframe`](../../design/stdlib/plot-dataframe.md) submodule.
 
 ## Trend lines, palettes, and themes
 

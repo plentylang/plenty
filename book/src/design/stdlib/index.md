@@ -120,6 +120,7 @@ toolchain and locked native dependencies.
 | [`std.simd`](simd.md) | Portable fixed-lane values, masks, checked and wrapping arithmetic, selection, and bounded list loads/stores | None |
 | [`std.stat`](stat.md) | Descriptive f64 statistics, inclusive quantiles, and continuous/discrete probability distributions with explicit RNG sampling | `StatError` |
 | [`std.plot`](plot.md) | Layered charts from owned columns, `@serial` records, or record accessors, validated mappings, grouped statistics, and deterministic SVG/PNG output | `PlotError` |
+| [`std.plot.dataframe`](plot-dataframe.md) | Bridge from `std.dataframe` frames and `Expr` aesthetics into `std.plot` with required-column extraction | `FramePlotError` |
 | [`std.linalg`](linalg.md) | Dense f64 matrices, products, solves, LU, QR, Cholesky, SVD and eigen decompositions through an optional faer engine | `AllocError`, `LinalgError` |
 | [`std.sync`](sync.md) | Cancellation tokens, `Mutex`, typed deadline waits, pool result collection | `AllocError` |
 | [`std.system`](system.md) | CPU availability and bounded Linux procfs snapshots of system, storage and process metrics | `IoError`, `SystemError` |

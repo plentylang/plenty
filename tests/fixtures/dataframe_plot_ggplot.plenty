@@ -1,0 +1,207 @@
+import std.bytes
+import std.dataframe as df
+import std.io
+import std.plot as gg
+import std.plot.dataframe as ggdf
+from std.bytes import BytesError
+from std.plot import PlotError
+from std.plot.dataframe import FramePlotError
+
+def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError | BytesError]:
+    blobs = df.column_binary("blob", [std.bytes.from_text("blob")? for _ in range(6)]?)?
+    list_inner = df.column_i64("n", [1, 2, 3, 4, 5, 6]?)?
+    lists = df.column_list("tags", &list_inner, [0, 1, 2, 3, 4, 5, 6]?)?
+    cars = df.frame([
+        df.column_str("model", ["A", "B", "C", "D", "E", "F"]?)?,
+        df.column_f64("wt", [2.1, 2.6, 3.0, 3.4, 3.8, 4.2]?)?,
+        df.column_f64("mpg", [30.0, 26.0, 22.0, 19.0, 16.0, 14.0]?)?,
+        df.column_i64("cyl", [4, 4, 6, 6, 8, 8]?)?,
+        df.column_f64("se", [1.0, 1.2, 1.1, 1.3, 0.9, 1.0]?)?,
+        df.column_str("grp", ["north", "south", "north", "south", "north", "south"]?)?,
+        blobs,
+        lists,
+    ]?)?
+
+    # 1. Plain gg.aes on a frame with unsupported unused columns (blob, tags) succeeds.
+    base = ggdf.ggplot_frame(
+        &cars,
+        gg.aes("wt", "mpg", colour=gg.factor("cyl")),
+        [gg.geom_point(size=2), gg.facet_wrap("grp")]?,
+    )?
+    with_smooth = base.plus([gg.geom_smooth(method=gg.Smooth.Lm, colour="grey30")]?)?
+    mut svg1 = std.io.cursor(std.bytes.empty()?)
+    drop(with_smooth.write_svg(&mut svg1, width=8, height=5)?)
+    text1 = svg1.data.to_text()?
+    print("plain_svg", "<svg" in text1, "grp = north" in text1, "grp = south" in text1)?
+
+    # Also verify PNG output works cleanly.
+    mut png1 = std.io.cursor(std.bytes.empty()?)
+    drop(base.write_png(&mut png1, width=6, height=4, dpi=72)?)
+    print("plain_png", png1.data.len() > 100)?
+
+    # 2. Aliased Expr + Expr factor with explicit levels + facet + plain layer mapping.
+    heavy_expr = df.col("wt")?.gt(df.lit(3.2)?)?.alias("heavy")?
+    kpl_expr = df.col("mpg")?.mul(df.lit(0.425)?)?.alias("kpl")?
+    p_expr = ggdf.ggplot_frame(
+        &cars,
+        ggdf.aes(
+            x="wt",
+            y=kpl_expr,
+            colour=ggdf.factor(heavy_expr, levels=Some(["FALSE", "TRUE"]?)),
+        ),
+        [
+            gg.geom_point(size=2),
+            gg.geom_text(mapping=gg.aes(label="model"), nudge_y=0.4),
+            gg.facet_wrap("grp"),
+        ]?,
+    )?
+    mut svg2 = std.io.cursor(std.bytes.empty()?)
+    drop(p_expr.write_svg(&mut svg2, width=8, height=5)?)
+    text2 = svg2.data.to_text()?
+    print("expr_svg", ">kpl<" in text2, ">heavy<" in text2, ">A<" in text2)?
+
+    # 3. Unaliased Expr colliding with plain x column ("wt") and colliding with another Expr.
+    p_collide = ggdf.ggplot_frame(
+        &cars,
+        ggdf.aes(
+            x="wt",
+            y=df.col("wt")?.mul(df.lit(2.0)?)?,
+        ),
+        [gg.geom_point()]?,
+    )?
+    mut svg3 = std.io.cursor(std.bytes.empty()?)
+    drop(p_collide.write_svg(&mut svg3)?)
+    text3 = svg3.data.to_text()?
+    print("collide_default", ">wt (y)<" in text3)?
+
+    p_collide_named = ggdf.ggplot_frame(
+        &cars,
+        ggdf.aes(
+            x=df.col("wt")?,
+            y=df.col("wt")?.mul(df.lit(2.0)?)?,
+        ),
+        [
+            gg.geom_point(),
+            gg.scale_y_continuous(name="Double weight"),
+        ]?,
+    )?
+    mut svg3b = std.io.cursor(std.bytes.empty()?)
+    drop(p_collide_named.write_svg(&mut svg3b)?)
+    print("collide_scale_name", ">Double weight<" in svg3b.data.to_text()?)?
+
+    # 4. ColSlot Exprs (ymin/ymax/label) + after_stat + ggdf.factor("cyl").
+    p_ribbon = ggdf.ggplot_frame(
+        &cars,
+        ggdf.aes(
+            x="wt",
+            y="mpg",
+            ymin=df.col("mpg")?.sub(df.col("se")?)?,
+            ymax=df.col("mpg")?.add(df.col("se")?)?,
+            label=df.col("model")?.str_lower()?,
+        ),
+        [gg.geom_ribbon(alpha=0.2), gg.geom_line(), gg.geom_text()]?,
+    )?
+    mut svg4 = std.io.cursor(std.bytes.empty()?)
+    drop(p_ribbon.write_svg(&mut svg4)?)
+    text4 = svg4.data.to_text()?
+    print("colslot_expr", "<polygon " in text4, ">a<" in text4)?
+
+    p_hist = ggdf.ggplot_frame(
+        &cars,
+        ggdf.aes(
+            x=df.col("wt")?.mul(df.lit(1000.0)?)?.alias("lbs")?,
+            y=gg.after_stat("density"),
+            fill=ggdf.factor("cyl"),
+        ),
+        [gg.geom_histogram(bins=4)]?,
+    )?
+    mut svg5 = std.io.cursor(std.bytes.empty()?)
+    drop(p_hist.write_svg(&mut svg5)?)
+    text5 = svg5.data.to_text()?
+    print("hist_expr", ">lbs<" in text5, ">density<" in text5)?
+
+    # 5. Layer-local data= table does not demand its columns from the dataframe.
+    overlay = gg.table([
+        ("ox", gg.Column.Num([2.5, 3.5]?)),
+        ("oy", gg.Column.Num([20.0, 20.0]?)),
+    ]?)?
+    p_layer = ggdf.ggplot_frame(
+        &cars,
+        gg.aes("wt", "mpg"),
+        [
+            gg.geom_point(),
+            gg.geom_line(data=overlay, mapping=gg.aes("ox", "oy"), inherit_aes=False, colour="red"),
+        ]?,
+    )?
+    mut svg6 = std.io.cursor(std.bytes.empty()?)
+    drop(p_layer.write_svg(&mut svg6)?)
+    text6 = svg6.data.to_text()?
+    print("layer_data", "data-geom=\"line\"" in text6 and "stroke=\"red\"" in text6)?
+
+    # 6. Empty components list + plus().
+    empty_comp = ggdf.ggplot_frame(&cars, ggdf.aes("wt", df.col("mpg")?.alias("y_mpg")?), []?)?
+    built = empty_comp.plus([gg.geom_point()]?)?
+    mut svg7 = std.io.cursor(std.bytes.empty()?)
+    drop(built.write_svg(&mut svg7)?)
+    print("empty_plus", "<circle " in svg7.data.to_text()?)?
+
+    # 7. Error paths: conflict, bad factor on alpha, unsupported linewidth/weight,
+    # duplicate levels, unknown plain column, unknown Expr column, unsupported Expr dtype.
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", colour="cyl", color=df.col("cyl")?), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.Conflict(_))):
+            print("err_conflict", True)?
+        case Ok(_):
+            print("err_conflict_bad_ok")?
+        case Err(other):
+            print("err_conflict_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", alpha=ggdf.factor(df.col("cyl")?)), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("err_alpha_fac", True)?
+        case Ok(_):
+            print("err_alpha_fac_bad_ok")?
+        case Err(other):
+            print("err_alpha_fac_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", linewidth=df.col("se")?), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("err_lw", True)?
+        case Ok(_):
+            print("err_lw_bad_ok")?
+        case Err(other):
+            print("err_lw_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", "mpg", colour=ggdf.factor(df.col("cyl")?, levels=Some(["4", "4"]?))), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.InvalidSetting(_))):
+            print("err_dup_levels", True)?
+        case Ok(_):
+            print("err_dup_levels_bad_ok")?
+        case Err(other):
+            print("err_dup_levels_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, gg.aes("wt", "mpgg"), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("err_unknown", "did you mean \"mpg\"" in msg)?
+        case Ok(_):
+            print("err_unknown_bad_ok")?
+        case Err(other):
+            print("err_unknown_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", df.col("missing_col")?.mul(df.lit(2.0)?)?), [gg.geom_point()]?):
+        case Err(FramePlotError.DataFrame(_)):
+            print("err_expr_missing", True)?
+        case Ok(_):
+            print("err_expr_missing_bad_ok")?
+        case Err(other):
+            print("err_expr_missing_bad", other)?
+
+    match ggdf.ggplot_frame(&cars, ggdf.aes("wt", df.col("model")?.cast(df.DType.Binary)?), [gg.geom_point()]?):
+        case Err(FramePlotError.Plot(PlotError.WrongKind(msg))):
+            print("err_expr_dtype", "Binary" in msg)?
+        case Ok(_):
+            print("err_expr_dtype_bad_ok")?
+        case Err(other):
+            print("err_expr_dtype_bad", other)?
+
+    print("dataframe plot ggplot ok")?
+    Ok(())

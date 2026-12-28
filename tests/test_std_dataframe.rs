@@ -599,3 +599,127 @@ fn dataframe_values_move_share_and_drop_on_workers_with_real_engine() {
         "4\n168.0\n3\n[\"north\", \"south\", \"north\", \"south\"]\n85.0\n4\n84.0\ndataframe workers ok\n"
     );
 }
+
+#[test]
+fn plot_dataframe_unused_does_not_need_or_link_engine() {
+    for source in [
+        "import std.plot as gg\nfrom std.plot import Column, PlotError\ndef main() -> Result[(), PlotError | AllocError]:\n    t = gg.table([(\"x\", Column.Num([1.0, 2.0]?)), (\"y\", Column.Num([3.0, 4.0]?))]?)?\n    p = gg.ggplot(t, gg.aes(\"x\", \"y\"), [gg.geom_point()]?)?\n    drop(p)\n    Ok(())\n",
+        "import std.plot.dataframe\ndef main() -> ():\n    pass\n",
+        "import std.dataframe as df\nimport std.plot as gg\nimport std.plot.dataframe as ggdf\ndef unused(frame: &df.DataFrame) -> Result[gg.Table, ggdf.FramePlotError]:\n    ggdf.from_frame(frame)\ndef main() -> ():\n    pass\n",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = compile(temp.path(), source, Some(temp.path().join("missing.so"))).unwrap();
+        assert!(!dynamic(&binary).contains("plenty_dataframe"));
+        assert_success(Command::new(binary).output().unwrap());
+    }
+}
+
+#[test]
+fn plot_dataframe_use_reports_missing_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = concat!(
+        "import std.dataframe as df\n",
+        "import std.plot as gg\n",
+        "import std.plot.dataframe as ggdf\n",
+        "def main() -> Result[(), df.DataFrameError | ggdf.FramePlotError | AllocError]:\n",
+        "    f = df.frame([df.column_f64(\"x\", [1.0, 2.0]?)?]?)?\n",
+        "    t = ggdf.from_frame(&f)?\n",
+        "    drop(t)\n",
+        "    Ok(())\n",
+    );
+    let error = compile(temp.path(), source, Some(temp.path().join("missing.so"))).unwrap_err();
+    assert!(
+        error.contains("std.dataframe requires the optional Polars engine"),
+        "{error}"
+    );
+    assert!(error.contains("PLENTY_DATAFRAME_ENGINE"), "{error}");
+}
+
+#[test]
+fn plot_dataframe_from_frame_with_real_engine() {
+    if std::env::var_os("PLENTY_DATAFRAME_TESTS").is_none() {
+        eprintln!("plot dataframe bridge execution requires PLENTY_DATAFRAME_TESTS=1");
+        return;
+    }
+    let engine = engine_under_test();
+    let temp = tempfile::tempdir().unwrap();
+    let binary = compile(
+        temp.path(),
+        include_str!("fixtures/dataframe_plot_from_frame.plenty"),
+        Some(engine.clone()),
+    )
+    .unwrap();
+    let output = assert_success(
+        Command::new(binary)
+            .current_dir(temp.path())
+            .env("LD_LIBRARY_PATH", engine.parent().unwrap())
+            .env("POLARS_MAX_THREADS", "2")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        concat!(
+            "height 2 cols 17\n",
+            "date_ok True\n",
+            "dt_ok True\n",
+            "dec_ok True\n",
+            "u64_overflow_ok True\n",
+            "unknown_hint_ok True\n",
+            "dup_ok True\n",
+            "empty_name_ok True\n",
+            "empty_sel 0 0\n",
+            "zero_cols 0 0\n",
+            "zero_rows 0 [\"x\", \"g\"]\n",
+            "cap_ok True\n",
+            "frame_still_usable 2\n",
+            "dataframe plot from_frame ok\n",
+        )
+    );
+}
+
+#[test]
+fn plot_dataframe_ggplot_and_exprs_with_real_engine() {
+    if std::env::var_os("PLENTY_DATAFRAME_TESTS").is_none() {
+        eprintln!("plot dataframe ggplot execution requires PLENTY_DATAFRAME_TESTS=1");
+        return;
+    }
+    let engine = engine_under_test();
+    let temp = tempfile::tempdir().unwrap();
+    let binary = compile(
+        temp.path(),
+        include_str!("fixtures/dataframe_plot_ggplot.plenty"),
+        Some(engine.clone()),
+    )
+    .unwrap();
+    let output = assert_success(
+        Command::new(binary)
+            .current_dir(temp.path())
+            .env("LD_LIBRARY_PATH", engine.parent().unwrap())
+            .env("POLARS_MAX_THREADS", "2")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        concat!(
+            "plain_svg True True True\n",
+            "plain_png True\n",
+            "expr_svg True True True\n",
+            "collide_default True\n",
+            "collide_scale_name True\n",
+            "colslot_expr True True\n",
+            "hist_expr True True\n",
+            "layer_data True\n",
+            "empty_plus True\n",
+            "err_conflict True\n",
+            "err_alpha_fac True\n",
+            "err_lw True\n",
+            "err_dup_levels True\n",
+            "err_unknown True\n",
+            "err_expr_missing True\n",
+            "err_expr_dtype True\n",
+            "dataframe plot ggplot ok\n",
+        )
+    );
+}
