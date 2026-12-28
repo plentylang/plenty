@@ -49,8 +49,6 @@ The [comparison with Blood](design/comparisons/blood.md) suggests several
 ways to make costs and failures easier to see. These are candidates within
 the work areas below. They do not reorder the ranked batches.
 
-- **First use (B17).** Generate offline topic and API help
-  from tested examples and shipped declarations (issue #1142).
 - **Borrowed parsing (B11).** Measure a single-source collection of text
   fields against manual ranges and owned splitting (issue #1141). Repeated
   indexed access need not wait for arbitrary stored references.

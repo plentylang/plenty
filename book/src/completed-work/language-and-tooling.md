@@ -1237,6 +1237,10 @@ The tutorial suite runs the README word counter as a release executable
 and a script, checking both against the published output. The example uses
 one dictionary lookup and declares checked increment overflow (issue #1138).
 
+[Offline help](../design/toolchain/01-building/commands.md#offline-help)
+pairs tested tutorial examples with output and looks up public declarations
+in the embedded standard modules (issue #1142).
+
 [Source formatting](../design/toolchain/01-building/formatting.md) shares a
 parser-backed formatter between `plenty fmt` and whole-document LSP requests.
 Both re-lex and parse the result to check token spellings, suite structure

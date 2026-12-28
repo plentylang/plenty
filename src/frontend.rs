@@ -62,6 +62,7 @@ mod lints;
 mod list_retag;
 mod mapping;
 mod modules;
+pub use modules::standard_declarations;
 mod mutex;
 mod nonzero;
 mod numeric;

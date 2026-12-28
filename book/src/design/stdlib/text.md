@@ -137,6 +137,13 @@ rather than forming a potentially overflowing sum of unrelated offsets.
 Width/placeholder validation and input/output limits retain their existing
 `TextError` contracts; caller arithmetic modes do not change them.
 
+## Joining pieces
+
+`std.text.join` borrows the pieces and separator and returns an owned string.
+`max_bytes` bounds the UTF-8 output including separators. Exceeding it returns
+`TextError.LimitExceeded`. The builder and final string can allocate. A failed
+allocation is reported through `TextError` and leaves the inputs usable.
+
 ## Acknowledgements
 
 - `Builder` is modelled on Go's [`strings.Builder`](https://pkg.go.dev/strings#Builder); `join` follows Python's [`str.join`](https://docs.python.org/3/library/stdtypes.html#str.join).

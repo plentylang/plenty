@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod compiler_cli;
+mod help;
 
 // mimalloc rather than the system allocator: see the dependency in
 // Cargo.toml (issue #315).
@@ -43,6 +44,9 @@ Project commands (run inside a directory containing plenty.toml or below it):
 
 Application profiling (Linux, no package required):
        plenty profile FILE -o REPORT [--baseline JSON] [--test-hooks] [-- ARGS...]
+
+Offline documentation (no package required):
+       plenty help [TOPIC | std.MODULE.NAME | --search TEXT]
 
 Source formatting (no package required):
        plenty fmt [--check | --diff] [PATH ...]
@@ -132,6 +136,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn Error>> {
     let here = Path::new(".");
     match command.as_str() {
         "profile" => return plenty::profile_application(rest),
+        "help" => print!("{}", help::render(rest)?),
         "new" => {
             let (template, name, positional) = template_options(rest)?;
             let [path] = positional.as_slice() else {

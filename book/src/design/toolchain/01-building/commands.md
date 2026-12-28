@@ -140,6 +140,35 @@ adds probes to native calls. Measure elapsed time separately on an ordinary
 build. A run exceeding 65,536 distinct active site records or a counter's
 range fails without publishing partial totals.
 
+## Offline help
+
+Run `plenty help` in any directory to list short guides for this compiler
+version. No project, network connection or native linker is needed.
+
+```sh
+plenty help --search slice
+plenty help ownership
+plenty help errors
+plenty help allocation
+plenty help std.text.join
+plenty help std.text.Builder.append
+```
+
+Search checks topic names, explanations and examples, ignoring case. Each
+guide includes a program and expected output from the tested book.
+For an exact API lookup, use the public name as declared in the shipped
+standard library. A short name such as `parse` can match more than one
+module. The command lists qualified choices on standard error and exits
+unsuccessfully on ambiguous or unknown names.
+
+Lookup shows source declarations for functions, methods, types and constants.
+Compiler-provided facilities without declarations are identified separately.
+`std.text.join` also includes its allocation and limit contract. For other
+operations, follow the module reference for detailed behavior. Book paths
+are relative to a Plenty source checkout. Set `PLENTY_BOOK` to a local
+`book/src` directory to print paths to matching files there. This setting
+does not change the embedded documentation.
+
 ## Build timings
 
 Run `plenty --timings --compile main.plenty -o app` or `plenty build --timings`

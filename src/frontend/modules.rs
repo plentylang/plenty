@@ -7,6 +7,8 @@ use super::*;
 use std::path::{Path, PathBuf};
 
 pub(super) mod harness;
+mod help;
+pub use help::standard_declarations;
 pub(crate) mod inputs;
 pub(super) mod scoped;
 

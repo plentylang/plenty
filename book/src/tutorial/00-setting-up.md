@@ -38,6 +38,10 @@ plenty --version
 The version output names your compiler version and target. Run
 `plenty-manager update` again when you want to update the compiler.
 
+Try `plenty help ownership` for a runnable example of borrowing a slice or
+`plenty help std.text.join` for a standard library signature. Both work
+[offline](../design/toolchain/01-building/commands.md#offline-help).
+
 To compile [your first program](01-first-program/index.md), install the native
 linker for your system. For Linux packages, see the
 [installation requirements](../design/toolchain/01-building/installing.md#requirements).
