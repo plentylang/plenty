@@ -1,6 +1,7 @@
 //! Capture-free callable values use the normal Plenty ABI.
 use super::*;
 use crate::op::{BoxedMode, CallableSig};
+use crate::ownership::Instantiation;
 
 pub(super) fn signature(ty: &Ty) -> Option<&CallableSig> {
     match ty {
@@ -97,6 +98,110 @@ fn output(ty: &Ty) -> Type {
         Ty::Closure(t) => t.signature.output.clone(),
         Ty::Ref(t, _) => output(t),
         _ => None,
+    }
+}
+
+/// The type a written signature belongs to, which sets its rules.
+#[derive(Clone)]
+pub(super) enum Owner {
+    /// `Callable`, `Closure` or `OnceClosure`.
+    Callable,
+    Boxed(BoxedMode),
+    /// A method of a boxed protocol.
+    Protocol {
+        protocol: String,
+        method: String,
+    },
+}
+
+impl Owner {
+    fn validate(&self, sig: &CallableSig, at: &Token) -> Result<()> {
+        if let Self::Protocol { protocol, method } = self
+            && sig.output.as_ref().is_some_and(Ty::contains_reference)
+        {
+            return Err(at.error(format!(
+                "cannot box protocol `{protocol}`: method `{method}` returns a reference or view"
+            )));
+        }
+        validate(sig, at)?;
+        if let Self::Boxed(mode) = self
+            && sig.output.as_ref().is_some_and(Ty::carries_loan)
+        {
+            return Err(at.error(format!(
+                "{} callbacks cannot return references yet",
+                mode.name()
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// A signature that names a nominal type whose definition is still queued.
+#[derive(Clone)]
+pub(super) struct PendingSignature {
+    signature: CallableSig,
+    owner: Owner,
+    at: Token,
+    /// The generic instance whose definition wrote the signature.
+    required: Option<Arc<Instantiation>>,
+}
+
+impl PendingSignature {
+    pub(super) fn validate(&self) -> Result<()> {
+        self.owner
+            .validate(&self.signature, &self.at)
+            .map_err(|error| match &self.required {
+                Some(required) => data::attribute_std(required, error),
+                None => error,
+            })
+    }
+}
+
+/// Whether the rules of `validate` depend on a definition that is not known
+/// yet: a type may turn out to be a view class, or to carry one.
+fn incomplete(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref(inner, _) => incomplete(inner),
+        Ty::Class(t) => t.try_get().is_none(),
+        Ty::Enum(t) => match t.try_get() {
+            None => true,
+            Some(definition) => {
+                t.propagatable()
+                    && definition
+                        .variants
+                        .iter()
+                        .flat_map(|v| &v.fields)
+                        .any(incomplete)
+            }
+        },
+        _ => false,
+    }
+}
+
+impl TypeAliases {
+    /// Validates a written signature, now or, when it names a type that this
+    /// batch has yet to define, at the end of `finish_types`.
+    pub(super) fn check_signature(
+        &self,
+        signature: &CallableSig,
+        owner: Owner,
+        at: &Token,
+    ) -> Result<()> {
+        if signature
+            .inputs
+            .iter()
+            .chain(&signature.output)
+            .any(incomplete)
+        {
+            self.data.defer_signature(PendingSignature {
+                signature: signature.clone(),
+                owner,
+                at: at.clone(),
+                required: self.data.required_instance(),
+            });
+            return Ok(());
+        }
+        owner.validate(signature, at)
     }
 }
 

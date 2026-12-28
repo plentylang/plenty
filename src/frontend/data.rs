@@ -52,6 +52,8 @@ pub(super) struct DataTypes {
     pending_clists: RefCell<Vec<(Ty, Token)>>,
     /// Array element nominals may still be waiting for their definitions.
     pending_arrays: RefCell<Vec<(Ty, Token)>>,
+    /// Signatures whose rules depend on definitions still in the queue.
+    pending_signatures: RefCell<Vec<callables::PendingSignature>>,
     deferred: Cell<bool>,
     depth: Cell<usize>,
     /// The instance being defined, whose fields request further instances.
@@ -90,7 +92,38 @@ pub(super) enum Requiring {
     Use(Token),
 }
 
+/// A standard-library definition rejected for its type arguments, such as a
+/// static list too large to store inline, is reported at the use that chose
+/// them. Every std error is remapped, not only argument-caused ones: std
+/// definitions pass the suite on their own, so an error reaching here comes
+/// from the arguments, and the note keeps the std position.
+pub(super) fn attribute_std(
+    required: &Instantiation,
+    error: Box<dyn std::error::Error>,
+) -> Box<dyn std::error::Error> {
+    let error = crate::diagnostic::Diagnostic::from_boxed(error);
+    let in_std = error
+        .position
+        .as_ref()
+        .and_then(|p| p.file.as_deref())
+        .is_some_and(|file| file.starts_with("std/"));
+    if error.attributed || !in_std {
+        return error;
+    }
+    Box::new(required.report(error.position.as_ref(), &error.message))
+}
+
 impl DataTypes {
+    pub(super) fn defer_signature(&self, signature: callables::PendingSignature) {
+        self.pending_signatures.borrow_mut().push(signature);
+    }
+    /// The generic instance that types resolved now belong to.
+    pub(super) fn required_instance(&self) -> Option<Arc<Instantiation>> {
+        match &*self.requiring.borrow() {
+            Some(Requiring::Instance(required)) => Some(Arc::clone(required)),
+            _ => None,
+        }
+    }
     pub(super) fn shapes_only(&self) -> bool {
         self.shapes_only
     }
@@ -905,26 +938,8 @@ impl TypeAliases {
                         Ok((declaration.resolve(self)?, Some(declaration)))
                     }
                 })();
-                // A standard-library definition rejected for its type
-                // arguments, such as a static list too large to store inline,
-                // is reported at the use that chose them. Every std error is
-                // remapped, not only argument-caused ones: std definitions
-                // pass the suite on their own, so an error reaching here
-                // comes from the arguments, and the note keeps the std
-                // position.
-                let (definition, class): (Ty, Option<classes::ClassDecl>) =
-                    result.map_err(|error| -> Box<dyn std::error::Error> {
-                        let error = crate::diagnostic::Diagnostic::from_boxed(error);
-                        let in_std = error
-                            .position
-                            .as_ref()
-                            .and_then(|p| p.file.as_deref())
-                            .is_some_and(|file| file.starts_with("std/"));
-                        if error.attributed || !in_std {
-                            return error;
-                        }
-                        Box::new(required.report(error.position.as_ref(), &error.message))
-                    })?;
+                let (definition, class) =
+                    result.map_err(|error| attribute_std(&required, error))?;
                 match (&ty, definition) {
                     (Ty::Class(t), Ty::Class(value)) => {
                         let mut definition = (*value.get()).clone();
@@ -1016,6 +1031,9 @@ impl TypeAliases {
                 crate::generator::layout(&array, &mut vec![])
                     .map_err(|message| at.error(message))?;
             }
+            for signature in std::mem::take(&mut *self.data.pending_signatures.borrow_mut()) {
+                signature.validate()?;
+            }
             Ok(())
         })();
         if result.is_err() {
@@ -1051,6 +1069,7 @@ impl TypeAliases {
                 .truncate(pending_enums_len);
             self.data.pending_clists.borrow_mut().clear();
             self.data.pending_arrays.borrow_mut().clear();
+            self.data.pending_signatures.borrow_mut().clear();
         }
         self.data.deferred.set(false);
         self.data.depth.set(0);
