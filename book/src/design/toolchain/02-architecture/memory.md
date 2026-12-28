@@ -73,6 +73,10 @@ unchanged text header and bytes. The walk yields this child to the queue to
 finish its provider release before the next sibling. A class whose fields own
 only strings, at any depth and without `__del__`, uses the string offsets in
 its descriptor; the same ordered treatment applies to selected children.
+Every descriptor also records whether the compiler considers the type
+unmanaged: no variant or field owns anything, and no destructor runs. The walk
+skips such values, and a collection whose entries are all unmanaged frees its
+buffers without visiting them.
 See [value representations](values.md).
 Inline generator cleanup uses the count handoff but finishes synchronously while
 its enclosing storage is live. Private helper aliases do not authorize mutable

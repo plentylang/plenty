@@ -22,6 +22,7 @@ static INTEGER: Type = Type {
     selected_debug: None,
     compare: None,
     replaces_equality: false,
+    ownerless: false,
     quantity: None,
     finite: None,
     destroy: None,
@@ -698,6 +699,7 @@ fn a_key_type_with_an_order_keeps_structural_equality() {
     };
     static ORDERED: Type = Type {
         replaces_equality: true,
+        ownerless: false,
         ..KEY
     };
     // SAFETY: integers are packed as themselves; the hook reads nothing.

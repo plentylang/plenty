@@ -27,6 +27,7 @@ static ENUM: Type = Type {
     selected_debug: None,
     compare: None,
     replaces_equality: false,
+    ownerless: false,
     quantity: None,
     finite: None,
     destroy: None,

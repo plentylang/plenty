@@ -42,6 +42,7 @@ const fn scalar(kind: u8) -> Type {
         selected_debug: None,
         compare: None,
         replaces_equality: false,
+        ownerless: false,
         quantity: None,
         finite: None,
         destroy: None,
@@ -392,6 +393,7 @@ static GUARD_CLASS: Type = Type {
     selected_debug: None,
     compare: None,
     replaces_equality: false,
+    ownerless: false,
     quantity: None,
     finite: None,
     ..scalar(b'C')
@@ -2515,6 +2517,7 @@ static RECURSIVE_NODE: Type = Type {
     selected_debug: None,
     compare: None,
     replaces_equality: false,
+    ownerless: false,
     quantity: None,
     finite: None,
     ..scalar(b'C')
@@ -2611,6 +2614,7 @@ fn recursive_heap_children_finish_before_inline_siblings_on_a_small_stack() {
         selected_debug: None,
         compare: None,
         replaces_equality: false,
+        ownerless: false,
         quantity: None,
         finite: None,
         ..GUARD_CLASS

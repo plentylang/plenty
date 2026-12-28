@@ -671,6 +671,7 @@ mod native {
             selected_debug: None,
             compare: None,
             replaces_equality: false,
+            ownerless: false,
             quantity: None,
             finite: None,
             destroy: None,

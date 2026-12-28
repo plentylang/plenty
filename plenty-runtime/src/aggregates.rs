@@ -98,6 +98,10 @@ pub(crate) struct Type {
     /// Whether `compare` also decides equality. `Duration` is a key type, so
     /// its equality stays structural and keyed operations run no Plenty code.
     pub(crate) replaces_equality: bool,
+    /// Dropping a value does nothing, whichever variant it holds: the
+    /// compiler's `!Ty::managed()`. Unlike [`Type::copies_as_bytes`], this
+    /// also covers inline payloads, whose rows hold their own addresses.
+    pub(crate) ownerless: bool,
     /// The adapter calling the type's `debug` method, which `print` and
     /// `str.repr` use for this type inside an aggregate. See
     /// book/src/design/facilities/01-builtins/formatting.md.
@@ -193,6 +197,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Type, decimal_key) == 82);
     assert!(std::mem::offset_of!(Type, keyed) == 83);
     assert!(std::mem::offset_of!(Type, replaces_equality) == 84);
+    assert!(std::mem::offset_of!(Type, ownerless) == 85);
     assert!(size_of::<Plan>() == 40);
     assert!(std::mem::offset_of!(Plan, variant_copies) == 24);
     assert!(std::mem::offset_of!(Plan, only_strings) == 16);
@@ -257,6 +262,14 @@ impl Type {
     /// record, sum payload, closure environment or inline generator.
     fn owns_nothing(&self) -> bool {
         !self.managed() && self.kind != b'H'
+    }
+    /// Whether dropping a value of this type can be skipped.
+    fn nothing_to_release(&self) -> bool {
+        self.ownerless || self.owns_nothing()
+    }
+    /// As `nothing_to_release`, for the entries of this collection type.
+    fn entries_own_nothing(&self) -> bool {
+        self.key().nothing_to_release() && self.value.is_none_or(Type::nothing_to_release)
     }
     /// Whether duplicating a list row of this type only duplicates its bytes.
     /// Inline payload rules this out, since the row holds its own address.
@@ -882,6 +895,9 @@ pub(crate) unsafe fn retain(value: u128, ty: &Type) {
     }
 }
 pub(crate) unsafe fn release(value: u128, ty: &Type) {
+    if ty.ownerless {
+        return;
+    }
     unsafe {
         if ty.kind == b'H' {
             crate::closures::release(value as *mut u128);
@@ -936,7 +952,11 @@ unsafe fn release_next_string(base: *mut u128, strings: &[u32]) -> Option<*mut H
 /// Cleared slots and the class initializer bit remember completed work without
 /// allocating a traversal stack. Recursion follows only finite inline layouts;
 /// every heap edge returns to the intrusive queue before descending further.
+/// A slot whose type owns nothing is not cleared: revisiting it is harmless.
 pub(crate) unsafe fn release_next(slot: *mut u128, ty: &Type) -> Option<*mut Header> {
+    if ty.ownerless {
+        return None;
+    }
     unsafe {
         let value = slot.read();
         if value == 0 {
@@ -1009,6 +1029,9 @@ unsafe fn release_next_fields(record: Record<'_>) -> Option<*mut Header> {
 /// own fields, which are cleared as they finish: a record of zero bytes owns
 /// nothing, so a finished one is skipped without descending into it.
 unsafe fn release_next_field(field: Field, ty: &'static Type) -> Option<*mut Header> {
+    if ty.ownerless {
+        return None;
+    }
     unsafe {
         // Dense scalar elements have no owners and reserve only their declared
         // width, so the generic 128-bit slot release must not touch them.
@@ -1083,13 +1106,9 @@ unsafe fn release_collection_content(header: *mut Header) -> bool {
     unsafe {
         let c = header.cast::<Collection>();
         let ty = &*(*c).ty;
-        // A list of values that own nothing needs no per-row release; skipping
-        // the walk avoids touching every row before the buffer is freed.
-        let mut entry = if (*c).entries.bits().is_some()
-            || ty.kind == b'L'
-                && (ty.key().owns_nothing()
-                    || ty.key().only_strings().is_some_and(<[u32]>::is_empty))
-        {
+        // Entries that own nothing need no per-row release; skipping the walk
+        // avoids touching every row before the buffers are freed.
+        let mut entry = if (*c).entries.bits().is_some() || ty.entries_own_nothing() {
             None
         } else {
             (*c).drop_entry.or_else(|| (*c).entries.indices().next())
@@ -5170,6 +5189,10 @@ pub(crate) unsafe fn collection_at(
                 let c = &mut *(a as *mut Collection);
                 let ty = &*c.ty;
                 c.table.clear();
+                if ty.entries_own_nothing() {
+                    c.entries.clear();
+                    return 0;
+                }
                 // Drain preserves allocated capacity. Clear the visible length
                 // before invoking cleanup, then destroy entries in source order.
                 for entry in c.entries.drain() {

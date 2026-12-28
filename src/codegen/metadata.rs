@@ -216,6 +216,7 @@ fn define_type(
     bytes[0] = kind_code(ty);
     bytes[1] = u8::from(affine);
     bytes[2] = u8::from(ty.facts().reflexive);
+    bytes[85] = u8::from(!ty.managed());
     bytes[3] = u8::from(ty.has_inline_range());
     bytes[4..8].copy_from_slice(&(ty.inline_bytes() as u32).to_ne_bytes());
     let mut links = Vec::new();
