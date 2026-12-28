@@ -200,6 +200,8 @@ mod test_closure_safety;
 mod test_collection_bulk;
 #[path = "test_collection_mutations.rs"]
 mod test_collection_mutations;
+#[path = "test_collection_release.rs"]
+mod test_collection_release;
 #[path = "test_collections.rs"]
 mod test_collections;
 #[path = "test_compile_cache.rs"]
