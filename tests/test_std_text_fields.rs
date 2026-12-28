@@ -5,13 +5,16 @@ mod support;
 fn literal_separator_fields_match_owned_splitting_and_support_random_access() {
     let source = r#"import std.text
 
+def identity(field: &strview) -> &strview:
+    field
+
 def check(text: &strview, separator: &strview) -> Result[(), IoError | AllocError | std.text.TextError]:
     parts = std.text.fields(text, separator)?
     owned = text.split(separator)?
     if len(parts) != len(owned):
         print("wrong count")?
     for index in range(len(parts)):
-        if parts.get(index) != owned[index]:
+        if identity(parts.get(index)) != owned[index]:
             print("different field", index)?
     Ok(())
 
@@ -28,10 +31,9 @@ def main() -> Result[(), AllocError | IoError | std.text.TextError]:
     sep = "!"
     last = fields.get(3)
     first = fields.get(0)
-    empty = fields.get(2)
-    print(len(fields), last, first, fields.get(1), empty.byte_len(), last)?
+    print(len(fields), last, first, fields.get(1), fields.get(2).byte_len(), last)?
     source = "new"
-    print(source, sep)?
+    print(source, sep, std.text.fields(source, ",")?.get(0).byte_len())?
     match std.text.fields("a,b,c", ",", 2):
         case Err(error):
             print(error)?
@@ -41,7 +43,7 @@ def main() -> Result[(), AllocError | IoError | std.text.TextError]:
 "#;
     assert_eq!(
         support::run_file_stdout(source),
-        "4 🙂 é abcdefghijklmnop 0 🙂\nnew !\nstd.text.TextError.LimitExceeded"
+        "4 🙂 é abcdefghijklmnop 0 🙂\nnew ! 3\nstd.text.TextError.LimitExceeded"
     );
 }
 
@@ -65,6 +67,7 @@ fn both_collection_and_derived_field_keep_the_source_borrowed() {
         "source = \"other\"\n    print(len(parts))?",
         "field = parts.get(0)\n    source = \"other\"\n    print(field)?",
         "field = parts.get(0)\n    drop(parts)\n    print(field)?",
+        "data = parts.get(0).as_bytes()\n    source = \"other\"\n    print(len(data))?",
     ] {
         let source = format!(
             "import std.text\ndef main() -> Result[(), IoError | std.text.TextError]:\n    mut source = \"a,b\"\n    parts = std.text.fields(source, \",\")?\n    {body}\n    Ok(())\n"
@@ -72,6 +75,23 @@ fn both_collection_and_derived_field_keep_the_source_borrowed() {
         let error = support::check_file_error(&source);
         assert!(error.contains("borrow"), "{body}: {error}");
     }
+}
+
+#[test]
+fn a_field_of_a_temporary_index_cannot_escape_the_expression() {
+    let source = r#"import std.text
+
+def main() -> Result[(), IoError | std.text.TextError]:
+    source = "a,b"
+    field = std.text.fields(source, ",")?.get(0)
+    print(field)?
+    Ok(())
+"#;
+    let error = support::check_file_error(source);
+    assert!(
+        error.contains("a reference to a temporary cannot be stored"),
+        "{error}"
+    );
 }
 
 #[test]

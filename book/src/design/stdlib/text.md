@@ -51,6 +51,10 @@ empty fields. Empty input yields one empty field.
 | `Fields.len() -> i64` | Number of fields, including empty ones |
 | `Fields.get(index: i64) -> &strview` | Borrow field `index` in constant time. Indices outside `0 <= index < len(fields)` trap |
 
+Call [substring methods](../language/04-expressions/slices.md#substring-views)
+directly on a field. For example, `parts.get(0).byte_len()` reads the first
+field's UTF-8 byte count without copying it.
+
 The [view class](../language/05-ownership/view-classes.md) borrows the input
 through the last use of the collection or a derived field. The separator is
 free after the call. A returned field also borrows the collection. Bind both
