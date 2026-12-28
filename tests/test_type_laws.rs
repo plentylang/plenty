@@ -393,6 +393,101 @@ def probe(x: {ty}) -> {ty}:
     }
 }
 
+/// What storing a value of a type would store.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stored {
+    Owned,
+    View,
+    /// An `Option` or `Result` that succeeds with a view.
+    Carrier,
+}
+
+/// Views live only in locals and calls. An alias adds no rule and lifts none,
+/// wherever the view class is declared.
+#[test]
+fn aliases_store_what_their_targets_may_store() {
+    const STORED: &str = "cannot be stored in";
+    const OWNED: &str = "wholly owned type";
+    const GENERIC: &str = "cannot be stored in generic data";
+    // Only `lends` may hold a view, and only a view itself.
+    let constructors = [
+        ("list[{}]", false, STORED),
+        ("dict[i64, {}]", false, STORED),
+        ("Box[{}]", false, STORED),
+        ("Shared[{}]", false, STORED),
+        ("tuple[{}, i64]", false, STORED),
+        ("array[{}, 2]", false, STORED),
+        ("Cell[{}]", false, STORED),
+        ("Tag[{}]", false, STORED),
+        ("Packet[{}]", false, STORED),
+        ("({} | bool)", false, "storable owned types"),
+        ("Sender[{}]", false, OWNED),
+        ("Future[{}]", false, OWNED),
+        ("Option[{}]", true, STORED),
+        ("Result[{}, str]", true, STORED),
+        ("Result[i64, {}]", false, "Result errors cannot carry"),
+    ];
+    let apply = |(ty, stored, reason): &(String, Stored, Option<&'static str>),
+                 (form, lends, why): (&str, bool, &'static str)| {
+        let (stored, own) = match stored {
+            Stored::Owned => (Stored::Owned, None),
+            Stored::View if lends => (Stored::Carrier, None),
+            _ => (Stored::Owned, Some(why)),
+        };
+        (form.replace("{}", ty), stored, reason.or(own))
+    };
+    let leaves = [
+        ("i64".to_owned(), Stored::Owned, None),
+        ("Plain".to_owned(), Stored::Owned, None),
+        ("View".to_owned(), Stored::View, None),
+        ("Cursor[i64]".to_owned(), Stored::View, None),
+    ];
+    let mut types = leaves.to_vec();
+    for leaf in &leaves {
+        for inner in constructors {
+            let inner = apply(leaf, inner);
+            types.push(inner.clone());
+            types.extend(constructors.map(|outer| apply(&inner, outer)));
+        }
+    }
+    let nominals = "\
+class View:
+    data: &i64
+class Cursor[T]:
+    data: &T
+class Plain:
+    n: i64
+class Cell[T]:
+    held: T
+class Tag[T]:
+    n: i64
+enum Packet[T]:
+    One(T)
+";
+    let mut accepted = String::new();
+    for (i, (ty, _, reason)) in types.iter().enumerate() {
+        let alias = format!("type A{i} = {ty}\n");
+        let direct = format!("def direct{i}(x: {ty}) -> ():\n    ()\n");
+        let Some(reason) = *reason else {
+            accepted +=
+                &format!("{alias}{direct}def aliased{i}(x: A{i}) -> ():\n    direct{i}(x)\n");
+            continue;
+        };
+        check(format!("{nominals}{direct}"), Reject(reason));
+        for source in [format!("{nominals}{alias}"), format!("{alias}{nominals}")] {
+            // A generic argument is rejected whole, before its parts.
+            let reason = if mismatch(source.clone(), &Reject(GENERIC)).is_none() {
+                GENERIC
+            } else {
+                reason
+            };
+            check(source, Reject(reason));
+        }
+    }
+    check(format!("{nominals}{accepted}"), Accept);
+    check(format!("{accepted}{nominals}"), Accept);
+}
+
 #[test]
 fn simultaneous_borrows_require_disjoint_owners_or_shared_access() {
     for first in ["&", "&mut "] {

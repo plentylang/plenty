@@ -168,6 +168,11 @@ pub enum StorageBarrier {
 }
 
 impl StorageBarrier {
+    /// Whether the barrier is known only once the classes a type names are
+    /// defined, so finding it can depend on declaration order.
+    pub(crate) fn needs_definitions(self) -> bool {
+        matches!(self, Self::ViewClass | Self::CarriedReference)
+    }
     /// The diagnostic for storing the rejected type in `place`, e.g. "collections".
     pub fn message(self, place: &str) -> String {
         let subject = match self {

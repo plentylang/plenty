@@ -226,3 +226,110 @@ fn local_alias_expansion_is_bounded() {
     let error = check_source(&source).unwrap_err().to_string();
     assert!(error.contains("implementation limit"), "{error}");
 }
+
+/// Issue #1127: a list of views must not outlive the list its views borrow.
+#[test]
+fn an_alias_cannot_smuggle_views_into_a_list() {
+    let source = "\
+class View:
+    data: &list[i64]
+type Views = list[View]
+def keep(views: &mut Views, view: View) -> Result[(), AllocError]:
+    views.append(view)
+def leak(views: &mut Views) -> Result[(), AllocError]:
+    owner = [11, 22, 33]?
+    keep(views, View(&owner))
+def main() -> Result[(), AllocError | IoError]:
+    mut views: Views = []?
+    leak(&mut views)?
+    for n in views[0].data:
+        print(*n)?
+    Ok(())
+";
+    let error = check_source(source).unwrap_err().to_string();
+    assert!(
+        error.starts_with("3:14: view classes cannot be stored in collections"),
+        "{error}"
+    );
+}
+
+/// The alias is blamed, not a use of it or a generic declaration it applies.
+#[test]
+fn invalid_storage_is_reported_at_the_alias() {
+    let users = [
+        "",
+        "class User:\n    held: Alias\n",
+        "enum User:\n    One(Alias)\n",
+        "type User = Option[Alias]\n",
+        "def user(x: Alias) -> ():\n    pass\n",
+    ];
+    let view = "class View:\n    data: &i64\n";
+    let generic = "\
+class Cell[T]:
+    held: T
+class Tag[T]:
+    n: i64
+enum Packet[T]:
+    One(T)
+class Cursor[T]:
+    data: &T
+";
+    // The marked type is the one that breaks a rule.
+    for target in [
+        "^list[View]",
+        "dict[i64, ^list[View]]",
+        "^dict[i64, View]",
+        "^Box[View]",
+        "Option[^Box[View]]",
+        "^tuple[i64, View]",
+        "^Result[i64, View]",
+        "^Option[Option[View]]",
+        "(^View | i64)",
+        "Cell[^View]",
+        "Tag[^View]",
+        "Packet[^View]",
+        "list[Cell[^View]]",
+        "^list[Cursor[i64]]",
+        "Callable[[^list[View]], i64]",
+        "&^list[View]",
+    ] {
+        let marker = target.find('^').unwrap();
+        let alias = format!("type Alias = {}\n", target.replace('^', ""));
+        for user in users {
+            // No reference may be an enum payload, whatever it refers to.
+            if target.starts_with('&') && user.starts_with("enum") {
+                continue;
+            }
+            for source in [
+                format!("{alias}{user}{view}{generic}"),
+                format!("{view}{generic}{user}{alias}"),
+                format!("{view}{alias}{user}{generic}"),
+            ] {
+                let line = source.lines().position(|l| l == alias.trim_end()).unwrap() + 1;
+                let at = format!("{line}:{}: ", "type Alias = ".len() + marker + 1);
+                let source = format!("{source}def main() -> ():\n    pass\n");
+                let error = check_source(&source).unwrap_err().to_string();
+                assert!(error.starts_with(&at), "expected {at}{error}\n{source}");
+            }
+        }
+    }
+}
+
+/// An importer that never names the alias sees the error where it is declared.
+#[test]
+fn invalid_storage_is_reported_in_the_declaring_module() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("api.plenty"),
+        "type Views = list[View]\nclass View:\n    data: &i64\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.plenty");
+    std::fs::write(&main, "import api\ndef main() -> ():\n    pass\n").unwrap();
+    let error = plenty::check_file(&main, None).unwrap_err().to_string();
+    assert!(error.contains("api.plenty:1:14: "), "{error}");
+    assert!(
+        error.contains("view classes cannot be stored in collections"),
+        "{error}"
+    );
+}
