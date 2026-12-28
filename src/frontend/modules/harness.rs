@@ -80,6 +80,10 @@ pub fn discover(path: &Path) -> Result<TestFile> {
 /// Exit status of a test that returned `Err`. A trap exits 1, so the runner
 /// can tell the two apart.
 pub const RETURNED_ERR: i32 = 3;
+// Only trial runs distinguish these errors. Never interpret a process
+// crash or ordinary error as an assertion based on its output alone.
+pub const ASSERTION: i32 = 4;
+pub const DISCARDED: i32 = 5;
 
 /// Errors whose repr says nothing beyond what std.test already wrote to
 /// standard error, or nothing at all, so naming them would only add noise.
@@ -87,7 +91,8 @@ const UNINFORMATIVE: [&str; 2] = ["Failure.Unspecified", "std.test.TestError.Ass
 
 /// Source appended to a file of test functions. With one argument naming a
 /// test, `main` runs it and exits 0 when it passes and [`RETURNED_ERR`] when it
-/// returns `Err`; anything else exits 2. A returned error is written to
+/// returns `Err`. With a second argument `--trial`, assertion and discard
+/// errors have distinct statuses. Anything else exits 2. A returned error is written to
 /// standard error as `error: NAME returned ERROR` unless it is
 /// [`UNINFORMATIVE`]. The generated code declares nothing but `main`, so it
 /// cannot collide with a name in the file.
@@ -96,7 +101,7 @@ pub fn appendix(tests: &[(String, TestReturn)]) -> String {
         "\n\ndef main() -> i32:
     match args():
         case Ok(arguments):
-            if len(arguments) != 2:
+            if len(arguments) != 2 and (len(arguments) != 3 or arguments[2] != \"--trial\"):
                 return 2
 ",
     );
@@ -114,7 +119,12 @@ pub fn appendix(tests: &[(String, TestReturn)]) -> String {
                         drop(flush_stdout())
                         match str.repr(&error):
                             case Ok(text):
-                                if text != \"{}\" and text != \"{}\":
+                                if len(arguments) == 3:
+                                    if text == \"{assertion}\":
+                                        return {ASSERTION}
+                                    if text == \"std.test.TestError.Discarded\":
+                                        return {DISCARDED}
+                                if text != \"{empty}\" and text != \"{assertion}\":
                                     drop(write_stderr(\"error: {name} returned \"))
                                     drop(write_stderr(text))
                                     drop(write_stderr(\"\\n\"))
@@ -122,7 +132,8 @@ pub fn appendix(tests: &[(String, TestReturn)]) -> String {
                                 pass
                         return {RETURNED_ERR}
 ",
-                UNINFORMATIVE[0], UNINFORMATIVE[1]
+                empty = UNINFORMATIVE[0],
+                assertion = UNINFORMATIVE[1]
             )),
         }
     }

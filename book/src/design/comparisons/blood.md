@@ -4,8 +4,8 @@ Plenty and [Blood](https://blood-lang.org/) both compile to native code, check
 borrows without lifetime parameters and let a caller propagate typed errors
 with `?`. The differences become clearer when something goes wrong. If a
 list cannot grow, Plenty lets the caller handle the allocation error. If a
-randomized test fails once in a thousand runs, Blood can help find a smaller
-failing input and play it back.
+randomized test fails once in a thousand runs, both languages can help
+find a smaller failing input and play it back.
 
 This comparison covers Plenty at `97c10c521` and Anomaly's Blood `dev` guides
 and selected sources reviewed on 28 December 2026. The Plenty examples run
@@ -315,15 +315,17 @@ a separate problem.
 
 ### Reproducing a failure
 
-Take a pagination function that computes `rows / 25` with integer division.
+Take a pagination function that computes `rows // 25` with integer division.
 A useful property is that the returned pages can hold every row. Starting
 with 535 rows, Blood's documented example shrinks a failing run to one row.
-The smaller example points straight to the missing partial page.
+The [Plenty pagination test](../../tutorial/07-modules/18-standard-test.md#find-a-small-failing-example)
+finds the same counterexample in native processes. The smaller example
+points straight to the missing partial page.
 
 | Task | Plenty | Blood |
 |---|---|---|
-| Repeat a randomized test | `plenty test --seed N` supplies the seed to `std.test` | Run a seed or a range, record choices on a tape and replay a failure token |
-| Find a small counterexample | A test can implement a search. [libFuzzer](../toolchain/01-building/fuzzing.md) can retain and replay input files | Built-in shrinking for supported tests, plus property and differential tests in `verify` |
+| Repeat a randomized test | [`plenty test --trials N`](../toolchain/01-building/packages.md#randomized-tests) runs consecutive seeds and `--replay FILE` repeats recorded draws | Run a seed or a range, record choices on a tape and replay a failure token |
+| Find a small counterexample | Bounded search for smaller [integer draws](../stdlib/test.md#bounded-draws) that fail the same assertion | Built-in shrinking for supported tests, plus property and differential tests in `verify` |
 | Force a failure | [`std.test`](../stdlib/test.md) has fake streams and clocks and thread-local file and allocation failure injection | Replace service layers, including simulated file and disk operations |
 | Explore event order | Native tests with controlled inputs and explicit synchronization | VM fibers, virtual time, traces and a library for exploring finite models |
 
@@ -503,9 +505,9 @@ workloads.
    allocation failure should also be able to locate the first unexpected
    allocation or copy and test a change against a saved baseline. Measuring
    a representative workload should precede changes to record or string layout.
-3. **Make failures reproducible.** A failed randomized test should give the
-   programmer a small case to rerun. Seeded native tests, explicit inputs
-   and replaceable clocks provide a starting point for that work.
+3. **Make failures reproducible.** Native tests can shrink bounded integer
+   draws and replay the failing case. Replaceable clocks and explicit
+   inputs help isolate other sources of variation.
 
 The same principle applies to discovery. A first example should compile
 as printed and teach the recommended operation. Short, version-matched

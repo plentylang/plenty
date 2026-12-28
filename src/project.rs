@@ -14,6 +14,7 @@ pub use inspection::inspect;
 use lock::{Pins, read_pins};
 mod git;
 pub mod manifest;
+mod property;
 mod toml;
 
 use crate::toolchain::report_timing;
@@ -1743,6 +1744,10 @@ pub struct TestOptions {
     /// Passed to every test as `PLENTY_TEST_SEED`, which `std.test.seed`
     /// reads.
     pub seed: Option<u64>,
+    /// Run one test function for this many consecutive seeds.
+    pub trials: Option<std::num::NonZeroU64>,
+    /// Replay one saved failure, selecting the test by exact name.
+    pub replay: Option<PathBuf>,
     /// Print the selected tests' names instead of running them.
     pub list: bool,
     /// Most tests running at once; `None` uses the available parallelism.
@@ -1771,6 +1776,96 @@ struct TestCase {
     member: usize,
     file: usize,
     function: Option<String>,
+}
+
+impl TestCase {
+    fn command(
+        &self,
+        executable: &Path,
+        directory: &Path,
+        scratch: &Path,
+        seed: Option<u64>,
+    ) -> Command {
+        let mut command = Command::new(executable);
+        command
+            .current_dir(directory)
+            .env("TMPDIR", scratch)
+            .env_remove("PLENTY_TEST_TRACE")
+            .env_remove("PLENTY_TEST_CHOICES")
+            .stdin(std::process::Stdio::null());
+        if let Some(function) = &self.function {
+            command.arg(function);
+        }
+        if let Some(seed) = seed {
+            command.env("PLENTY_TEST_SEED", seed.to_string());
+        }
+        command
+    }
+}
+
+impl Running {
+    fn start(case: usize, mut command: Command, no_capture: bool) -> Result<Self> {
+        let log = if no_capture {
+            None
+        } else {
+            // One file for both streams keeps their interleaving, and
+            // unlike a pipe it cannot fill up and stall the test.
+            let log = tempfile::tempfile()?;
+            command.stdout(log.try_clone()?).stderr(log.try_clone()?);
+            Some(log)
+        };
+        let child = command.spawn().map_err(|e| {
+            format!(
+                "running {}: {e}",
+                Path::new(command.get_program()).display()
+            )
+        })?;
+        Ok(Self {
+            case,
+            child,
+            log,
+            started: std::time::Instant::now(),
+        })
+    }
+
+    fn poll(&mut self, timeout: Option<std::time::Duration>) -> Result<Option<Ending>> {
+        if let Some(status) = self.child.try_wait()? {
+            return Ok(Some(Ending::Exited(status)));
+        }
+        if let Some(limit) = timeout
+            && self.started.elapsed() >= limit
+        {
+            // Descendants the test started are not killed.
+            drop(self.child.kill());
+            self.child.wait()?;
+            return Ok(Some(Ending::TimedOut(limit)));
+        }
+        Ok(None)
+    }
+
+    fn captured(&mut self) -> Result<Vec<u8>> {
+        let mut captured = vec![];
+        if let Some(log) = &mut self.log {
+            std::io::Seek::rewind(log)?;
+            std::io::Read::read_to_end(log, &mut captured)?;
+        }
+        Ok(captured)
+    }
+}
+
+impl Ending {
+    fn reason(&self, function: bool) -> Option<String> {
+        match self {
+            Ending::Exited(status) if status.success() => None,
+            Ending::Exited(status)
+                if function && status.code() == Some(crate::frontend::RETURNED_ERR) =>
+            {
+                Some("returned Err".to_owned())
+            }
+            Ending::Exited(status) => Some(describe(*status)),
+            Ending::TimedOut(limit) => Some(format!("timed out after {}s", limit.as_secs())),
+        }
+    }
 }
 
 /// A test file, what it defines, and its package.
@@ -1856,13 +1951,35 @@ pub fn test(directory: &Path, options: &TestOptions) -> Result<TestSummary> {
     for &member in &project.selected {
         discover_tests(&project, member, prefix, &mut files, &mut cases)?;
     }
+    let property = property::Plan::from_options(options)?;
     let total = cases.len();
+    // A longer test name may contain the whole name of a shorter one.
+    let exact = matches!(property, Some(property::Plan::Generate(_)))
+        && options.filters.len() == 1
+        && cases.iter().any(|case| case.name == options.filters[0]);
     let cases: Vec<_> = cases
         .into_iter()
         .filter(|case| {
+            if let Some(property::Plan::Replay(saved)) = &property {
+                return case.name == saved.test
+                    && project.member(case.member).manifest.name == saved.package;
+            }
+            if exact {
+                return case.name == options.filters[0];
+            }
             options.filters.is_empty() || options.filters.iter().any(|f| case.name.contains(f))
         })
         .collect();
+    if property.is_some() && (cases.len() != 1 || cases[0].function.is_none()) {
+        return Err(match &property {
+            Some(property::Plan::Replay(saved)) => format!(
+                "replay test {} in package {} not found",
+                saved.test, saved.package
+            ),
+            _ => "--trials requires exactly one test function, use a name filter".into(),
+        }
+        .into());
+    }
     let mut summary = TestSummary {
         filtered: total - cases.len(),
         ..TestSummary::default()
@@ -1925,6 +2042,24 @@ pub fn test(directory: &Path, options: &TestOptions) -> Result<TestSummary> {
         }
         progress.finish();
     }
+    if let Some(plan) = property {
+        let case = &cases[0];
+        let package = project.member(case.member);
+        let runner = property::Runner {
+            case,
+            package: &package.manifest.name,
+            directory: &package.directory,
+            executable: executables[case.file].as_ref().unwrap(),
+            timeout: options.timeout,
+            replay_dir: output.join("replays").join(&package.manifest.name),
+        };
+        if runner.run(plan)? {
+            summary.passed.push(case.name.clone());
+        } else {
+            summary.failed.push(case.name.clone());
+        }
+        return Ok(summary);
+    }
     let plural = if cases.len() == 1 { "" } else { "s" };
     println!("running {} test{plural}", cases.len());
     let jobs = options
@@ -1947,61 +2082,23 @@ pub fn test(directory: &Path, options: &TestOptions) -> Result<TestSummary> {
             let executable = executables[case.file].as_ref().unwrap();
             let scratch = temporary.path().join(started.to_string());
             std::fs::create_dir(&scratch)?;
-            let mut command = Command::new(executable);
-            command
-                .current_dir(&project.member(files[case.file].member).directory)
-                .env("TMPDIR", &scratch)
-                .stdin(std::process::Stdio::null());
-            if let Some(function) = &case.function {
-                command.arg(function);
-            }
-            if let Some(seed) = options.seed {
-                command.env("PLENTY_TEST_SEED", seed.to_string());
-            }
-            let log = if options.no_capture {
-                None
-            } else {
-                // One file for both streams keeps their interleaving, and
-                // unlike a pipe it cannot fill up and stall the test.
-                let log = tempfile::tempfile()?;
-                command.stdout(log.try_clone()?).stderr(log.try_clone()?);
-                Some(log)
-            };
-            let child = command
-                .spawn()
-                .map_err(|e| format!("running {}: {e}", executable.display()))?;
-            running.push(Running {
-                case: started,
-                child,
-                log,
-                started: std::time::Instant::now(),
-            });
+            let command = case.command(
+                executable,
+                &project.member(case.member).directory,
+                &scratch,
+                options.seed,
+            );
+            running.push(Running::start(started, command, options.no_capture)?);
             started += 1;
         }
         let mut index = 0;
         while index < running.len() {
-            let test = &mut running[index];
-            let ending = match test.child.try_wait()? {
-                Some(status) => Ending::Exited(status),
-                None => match options.timeout {
-                    Some(limit) if test.started.elapsed() >= limit => {
-                        // Descendants the test started are not killed.
-                        drop(test.child.kill());
-                        test.child.wait()?;
-                        Ending::TimedOut(limit)
-                    }
-                    _ => {
-                        index += 1;
-                        continue;
-                    }
-                },
+            let Some(ending) = running[index].poll(options.timeout)? else {
+                index += 1;
+                continue;
             };
             let mut test = running.swap_remove(index);
-            let mut captured = vec![];
-            if let Some(log) = &mut test.log {
-                std::io::Seek::rewind(log)?;
-                std::io::Read::read_to_end(log, &mut captured)?;
-            }
+            let captured = test.captured()?;
             drop(std::fs::remove_dir_all(
                 temporary.path().join(test.case.to_string()),
             ));
@@ -2010,17 +2107,7 @@ pub fn test(directory: &Path, options: &TestOptions) -> Result<TestSummary> {
         // Report in discovery order, so output does not depend on timing.
         while let Some(Some((ending, captured))) = endings.get_mut(reported).map(Option::take) {
             let case = &cases[reported];
-            let reason = match ending {
-                Ending::Exited(status) if status.success() => None,
-                Ending::Exited(status)
-                    if case.function.is_some()
-                        && status.code() == Some(crate::frontend::RETURNED_ERR) =>
-                {
-                    Some("returned Err".to_owned())
-                }
-                Ending::Exited(status) => Some(describe(status)),
-                Ending::TimedOut(limit) => Some(format!("timed out after {}s", limit.as_secs())),
-            };
+            let reason = ending.reason(case.function.is_some());
             match reason {
                 None => {
                     println!("test {} ... ok", case.name);

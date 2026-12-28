@@ -93,6 +93,13 @@ def test_save_reports_a_full_disk() -> Result[(), AllocError | IoError | std.tes
     std.test.restore_files()?
     std.test.is_err(&saved)?
     Ok(())
+
+def test_pages() -> Result[(), std.test.TestError | OverflowError[i64]]:
+    mut trial = std.test.trial()?
+    rows = trial.between(0, 1000)?
+    pages = (rows + 24) // 25
+    std.test.check(pages * 25 >= rows, "enough pages")?
+    Ok(())
 ```
 
 `std.test.scratch()` makes an empty directory under `$TMPDIR` that is removed
@@ -120,15 +127,16 @@ plenty test
 ```
 
 ```output
-running 6 tests
+running 7 tests
 test sums::test_total ... ok
 test sums::test_mean ... ok
 test sums::test_save ... ok
 test sums::test_order_does_not_matter ... ok
 test sums::test_report_survives_short_writes ... ok
 test sums::test_save_reports_a_full_disk ... ok
+test sums::test_pages ... ok
 
-test result: ok. 6 passed; 0 failed
+test result: ok. 7 passed; 0 failed
 ```
 
 Tests run in parallel, one per CPU, but are listed in the order they appear.
@@ -136,6 +144,22 @@ Tests run in parallel, one per CPU, but are listed in the order they appear.
 Each test is named `FILE::FUNCTION`. `plenty test mean` runs only the tests
 whose names contain `mean`, and `plenty test --list` prints the names without
 running anything.
+
+## Find a small failing example
+
+`test_pages` checks a property. Whatever the row count, the pages must hold
+every row. `between(0, 1000)` draws a count from 0 through 999. To try 100
+consecutive seeds, run `plenty test --seed 992 --trials 100 test_pages`.
+
+Try replacing `(rows + 24) // 25` with `rows // 25`. Seed 992 draws 535
+rows. The runner finds the same failure with one row, where the bug is
+clear. Integer division gives zero pages for the first row. Run the printed
+`plenty test --replay FILE` command to repeat that one case. Restore the
+rounding and replay reports that the test passed instead of failing.
+See [randomized tests](../../design/toolchain/01-building/packages.md#randomized-tests)
+for the search limits.
+
+## Read a failure
 
 A test's output is kept and shown only if it fails. If `total` added one too
 many, `plenty test test_total` would print:
@@ -151,7 +175,7 @@ sums.plenty:7:5: assertion failed: left == right
   left: 7
  right: 6
 
-test result: FAILED. 0 passed; 1 failed; 5 filtered out
+test result: FAILED. 0 passed; 1 failed; 6 filtered out
 ```
 
 The command exits with status 1.

@@ -1241,6 +1241,10 @@ build and publish versioned assets without repeating the CI suites.
 [Native qualification](../development/ci-workflow.md#native-os-qualification)
 keeps stable checks in portability, pinned builds in archives and timing in unified CI.
 
+[Randomized tests](../design/toolchain/01-building/packages.md#randomized-tests)
+run a range of seeds in native processes, shrink bounded `std.test` draws
+that fail the same assertion and replay a versioned counterexample (issue #1144).
+
 [Multiple transitive dependency versions](https://github.com/plentylang/completed-proposals/blob/main/multiversion-dependencies.md)
 are implemented with exact source identities, one outgoing mapping per source,
 per-owner direct-name uniqueness and distinct compiler nominal/generic/boxed

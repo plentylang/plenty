@@ -14,7 +14,7 @@ graph; imports never fetch or resolve packages.
 | `plenty check [--tests] [--locked] [--offline] [--check-all-methods]` | Check the library (without requiring `main`) and every executable, and report [unchecked sources](#check-coverage); [`--tests`](#checking-tests) also checks the [test files](#tests); [`--check-all-methods`](../../language/07-generics/index.md#checking-every-method) also checks unused methods of the package's own generic instances, not those of `std` or dependency types; prints each package's [warnings](warnings.md) once |
 | `plenty build [--fast-compile] [--no-strip] [--locked] [--offline]` | Check the library and compile every executable to `target/PROFILE/NAME` |
 | `plenty run [--fast-compile] [--no-strip] [--locked] [--offline] [--bin NAME] [-- ARGS...]` | Build one executable and run it with `ARGS` |
-| `plenty test [--fast-compile] [--locked] [--offline] [--no-capture] [--seed N] [--list] [--jobs N] [--timeout SECONDS] [FILTER...]` | Compile and run the package's [tests](#tests) |
+| `plenty test [--fast-compile] [--locked] [--offline] [--no-capture] [--seed N] [--trials N \| --replay FILE] [--list] [--jobs N] [--timeout SECONDS] [FILTER...]` | Compile and run the package's [tests](#tests) |
 | `plenty add [ALIAS] SOURCE [--version REQ] [--offline]` | Add a [dependency](#adding-dependencies) to the manifest and lock it |
 | `plenty fetch [--locked] [--offline]` | Resolve, download, and lock every dependency without compiling |
 | `plenty update [SELECTOR...] [--offline]` | Update all Git dependencies or only [selected edges](#targeted-updates) |
@@ -161,6 +161,8 @@ test result: FAILED. 1 passed; 1 failed
 | `--list` | Print the selected test names, one per line, without compiling |
 | `--no-capture` | Let test output through as it is written |
 | `--seed N` | Set `PLENTY_TEST_SEED=N` for every test; [`std.test`](../../stdlib/test.md) seeds its generator from it |
+| `--trials N` | Run one [randomized test](#randomized-tests) on `N` consecutive seeds |
+| `--replay FILE` | Run exactly the test and choices in a saved counterexample |
 | `--jobs N` | Run at most `N` tests at once; `N` is at least 1 |
 | `--timeout SECONDS` | Kill a test still running after `SECONDS` (at least 1) and fail it as `timed out after SECONDSs`; processes it started are not killed |
 | `--fast-compile`, `--locked`, `--offline` | As for `plenty build` |
@@ -168,6 +170,41 @@ test result: FAILED. 1 passed; 1 failed
 A failing test's line gives the reason: `returned Err`, `exit status N` (a
 trap is status 1), `terminated by signal N`, or `timed out after Ns`. Without
 `--timeout` a test can run forever.
+
+### Randomized tests
+
+Select one `test_` function using [`std.test.trial()`](../../stdlib/test.md#bounded-draws).
+A single full test name takes precedence over substring matches.
+For example, `plenty test --seed 992 --trials 100 test_pages` runs seeds 992
+through 1091 in order, stopping at the first failure. The first seed defaults
+to 0, the count must be positive and the range must fit in `u64`. A discarded
+trial uses one seed. A run with only discards fails.
+
+Each attempt runs in a fresh native process, regardless of `--jobs`.
+`--timeout` applies to each process, including shrink attempts and replays.
+Both modes require output capture and exclude `--list`. A trial process receives
+an extra `--trial` argument so the generated harness can distinguish a returned
+`TestError.Assertion` or `TestError.Discarded` from other errors.
+
+If the test returns `TestError.Assertion` after drawing values, the runner
+tries up to 128 smaller inputs. It moves one draw at a time toward zero
+within its bounds, trying the nearest value, its neighbor and a binary
+search. Only the same assertion heading (location and first line of the
+explanation) with the same draw count and bounds qualifies. Use a stable
+message. A trap, another error or a discard cannot replace the failure.
+A timeout stops the search. The result need not be the smallest possible.
+
+The runner prints the original and final values and a `plenty test --replay FILE`
+command. The version 1 JSON file under `target/PROFILE/replays/` records the
+package, test name, seed, assertion and ordered `[low, high, value]` triples.
+It is limited to 64 KiB. Copy it elsewhere to keep it across `plenty clean`
+or another failure of that test.
+
+Replay in the same package or workspace without filters, `--seed` or
+`--trials`. Replay runs one process and exits nonzero, reporting either
+the reproduced assertion or a mismatch such as changed bounds, a different
+assertion or a passing test. Draws through `std.test.rng()`, external inputs
+and thread scheduling are outside the recording.
 
 ## Profiles
 
