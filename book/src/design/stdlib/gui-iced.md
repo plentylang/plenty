@@ -135,8 +135,8 @@ the one main-thread entry: a second call returns `InvalidContext`.
 Pass ordinary function values or capture-free closures; callback variables can be selected at runtime. Display-only apps can omit `update`: an action delivered to the default handler returns `InvalidArgument`. After admission, Plenty calls `create` once and makes two checked setup allocations for its callback environment and driver. Native code borrows the driver only during `run`. The read-only `view` receives `&State` and `&Frame`, opens `row()` or `column()`
 containers, appends `text(&label)` and `button(&caption, action)` nodes and
 balances each container with `end()`. The bridge copies the borrowed UTF-8
-spans before returning. One balanced root, at most 16 open containers, 256
-nodes, 4,096 bytes per caption and 65,536 bytes of text per render.
+spans before returning. One balanced root, at most 16 open containers, 1,024
+nodes, 4,096 bytes per caption and 262,144 bytes of text per render.
 Menu choices have separate limits of 16,384 entries and 2 MiB of labels
 across all pick lists and combo boxes in one render. Each label still has
 the 4,096-byte caption limit. Action IDs

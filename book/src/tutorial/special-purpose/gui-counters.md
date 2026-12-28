@@ -116,6 +116,7 @@ outside the loop. A real network request also needs a deadline or cancellation.
 To replay the failure, replacement and counter click without a window, run
 `plenty run -- --headless 2 4 3 wait wait`. For a larger model see
 [keyed viewports](../../design/stdlib/gui-iced-widgets/viewport.md).
+For a photo feed, decode previews on the worker. Use [image_fill](../../design/stdlib/gui-iced-widgets/image.md) in each visible row so the photo follows the column width. Include the preview height in your scrolling estimates.
 
 ```plenty build
 {{#include ../../../../examples/gui/iced_workers/src/main.plenty}}

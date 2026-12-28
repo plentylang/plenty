@@ -70,8 +70,8 @@ select/build the support archive automatically.
   no app-supplied function pointers. A thread-local builder checks the active
   token; ended frames, nested renders and other threads can't borrow it. A
   token never recycles. UTF-8 spans (including interior NUL) are validated
-  and copied before return. One balanced root, at most 256 nodes, 16 open
-  containers, 4,096 bytes per label and 65,536 total label bytes per render;
+  and copied before return. One balanced root, at most 1,024 nodes, 16 open
+  containers, 4,096 bytes per label and 262,144 total label bytes per render;
   nonzero action IDs must be unique. Errors on matching-frame operations are
   sticky: no partial tree is published even if Plenty ignores that error.
 - iced `view` reads only the last validated Rust-owned snapshot. A button

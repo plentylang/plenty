@@ -325,6 +325,7 @@ fn view(session: &Session) -> Element<'_, Message> {
         // The builder validates wrapper arity before publishing the snapshot.
         let child = |index: usize| element(session, node.children[index]);
         match &node.kind {
+            Kind::FluidImage(handle) => iced::widget::image(handle.clone()).expand(true).into(),
             Kind::Image(handle, w, h) => iced::widget::image(handle.clone())
                 .width(*w)
                 .height(*h)

@@ -40,7 +40,7 @@ current background, since these runs do not adapt automatically to dark mode.
 A nonzero third argument, as in `frame.span(&label, 0x2545aau32, 7u64)?`,
 underlines the run and sends action 7 on click. Give each link a unique
 action and handle its destination in the application. Plain runs use action
-zero. Only spans belong inside a rich paragraph. Up to 4,096 spans share
+zero. Only spans belong inside a rich paragraph. Up to 16,384 spans share
 the frame text budget and the paragraph costs one widget node.
 
 From `examples/gui/iced_widgets`, run `plenty run --bin text`.

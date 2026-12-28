@@ -10,10 +10,10 @@ use std::{
 // Options are data for a single widget. Bound their count and bytes separately.
 pub const MAX_CHOICES: usize = 16_384;
 pub const MAX_CHOICE_TEXT: usize = 2 * 1024 * 1024;
-pub const MAX_NODES: usize = 256;
+pub const MAX_NODES: usize = 1024;
 pub const MAX_DEPTH: usize = 16;
 pub const MAX_TEXT: usize = 4096;
-pub const MAX_FRAME_TEXT: usize = 65536;
+pub const MAX_FRAME_TEXT: usize = 262144;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -109,6 +109,8 @@ pub enum Kind {
     ComboBox(u64, ComboCache),
     Choice(String, u64),
     Responsive(u16),
+    #[cfg(feature = "driver")]
+    FluidImage(iced::widget::image::Handle),
     #[cfg(feature = "driver")]
     Image(iced::widget::image::Handle, u32, u32),
     Container(u16),
@@ -271,7 +273,7 @@ impl Builder {
             self.choices += 1;
             self.choice_bytes += label.len();
         } else if in_rich {
-            if self.spans == 4096 {
+            if self.spans == 16_384 {
                 return Err(Error::LimitExceeded);
             }
             self.spans += 1;
@@ -541,7 +543,7 @@ fn group(token: u64, kind: Kind) -> u32 {
         if matches!(kind, Kind::FloatScaled(n) if !(100..=400).contains(&n)) {
             return Err(Error::InvalidArgument);
         }
-        if matches!(&kind, Kind::Grid(n) if *n == 0 || usize::from(*n) > MAX_NODES) {
+        if matches!(&kind, Kind::Grid(n) if *n == 0 || *n > 256) {
             return Err(Error::InvalidArgument);
         }
         if let Kind::Viewport { before, after, .. } = kind
