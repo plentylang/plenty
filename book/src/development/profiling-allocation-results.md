@@ -95,3 +95,89 @@ Compile cost is small: `--compile` of `bench.plenty` rose from 418.9 to 423.0
 million instructions (1.0%), its executable's `.text` grew 644 bytes, and
 `compile_bench 1000 10 --workload aot` stayed at 76.2 billion instructions.
 `std.diff.middle_snake` grew from 3,320 to 4,168 bytes of machine code.
+
+## Inline text in records
+
+**Keep the seven-byte limit.** Wider inline values reduced memory use
+for separately constructed labels of 8, 15 and 23 UTF-8 bytes. The
+15-byte prototype fits the current field slot. Adopting it would
+widen a standalone `str` from one word to two and affect arguments and
+tagged values. The prototype measures none of those costs. A 23-byte
+payload also adds 16 bytes to every row here. That space buys nothing for
+empty labels or long shared strings.
+
+### Reproduce the comparison
+
+On Linux with a 64-bit little-endian target, build Plenty and run the
+experiment on an available CPU. The CSV contains a row per case and layout.
+
+```sh
+cargo build --locked --bin plenty
+taskset -c 10 python3 -B experiments/text-layout/run.py target/debug/plenty > run.csv
+```
+
+The runner first checks `check.plenty` with
+[`plenty profile`](../design/toolchain/01-building/commands.md#application-profiles)
+and allocation failure injection. A seven-byte slice succeeded without
+allocating, an eight-byte slice failed and borrowing the same eight bytes
+succeeded. With allocation enabled, 2,048 eight-byte slices requested
+81,920 bytes. Copying one 96-byte owner into 1,024 rows requested no
+additional storage. Reserving 2,048 versus 1,024 list rows added 49,152
+bytes, giving a 48-byte stride.
+
+The C prototype isolates the [record layout](../design/toolchain/02-architecture/values.md).
+Each row has a 16-byte leading slot, an integer slot and one or two
+slots for the label. The low bit distinguishes inline bytes from a pointer.
+Heap text has a 32-byte header, payload padded to eight bytes and atomic
+reference counts. The borrowing control stores a byte offset and reads a
+fixed-width view into the input during traversal. It needs the source to
+stay live. The model omits scalar boundary lookup, list bookkeeping,
+generated code and call conventions.
+
+### Results
+
+Each process takes a prebuilt input, constructs 200,000 records, hashes
+each ID and every label byte, then releases the records. Repeated inputs
+cycle through eight labels, constructing a fresh result each time.
+Unique inputs use a different suffix per row. In both sets half the
+nonempty labels start with `é` and half use ASCII. Empty input has only
+one possible label. For shared input, the owning variants retain one
+96-byte ASCII label per array and copy the handle into every row. All
+layouts produced matching checksums for every input.
+
+The following rows show selected medians. The full 56 cases are in
+`experiments/text-layout/results.csv`. Allocations and retained bytes
+count requests for the record array and text blocks live before traversal.
+Peak RSS includes the process and the source buffer, which stays live for
+all layouts. The source occupies one byte plus the label width times
+200,000, or 97 bytes for the shared case. Times cover construction,
+traversal and release from prebuilt input. RSS is Linux `VmHWM`. Each median uses 11 fresh processes with
+randomized layout order. Measurements on 2026-12-28 used CPU 10 on a
+Ryzen 7 7840HS, Linux x86-64, GCC 16.2.1 `-O3` and glibc 2.44. Other
+builds were active, so wall time includes variable scheduling delays.
+Use the CPU times to check the direction of large differences.
+
+| Input | Limit (B) | Stride (B) | Allocations | Retained bytes | Peak KiB | Wall ms | CPU ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| unique 8 B | 7 | 48 | 200,001 | 17,600,000 | 22,032 | 37.500 | 20.680 |
+| unique 8 B | 15 | 48 | 1 | 9,600,000 | 12,688 | 15.518 | 9.234 |
+| unique 8 B | 23 | 64 | 1 | 12,800,000 | 15,760 | 22.869 | 11.581 |
+| unique 8 B | borrow | 48 | 1 | 9,600,000 | 12,688 | 16.758 | 7.777 |
+| unique 23 B | 7 | 48 | 200,001 | 20,800,000 | 28,048 | 25.020 | 23.355 |
+| unique 23 B | 15 | 48 | 200,001 | 20,800,000 | 28,048 | 25.085 | 23.354 |
+| unique 23 B | 23 | 64 | 1 | 12,800,000 | 18,704 | 14.148 | 13.416 |
+| unique 23 B | borrow | 48 | 1 | 9,600,000 | 15,632 | 9.548 | 9.232 |
+| repeat 24 B | 7 | 48 | 200,001 | 20,800,000 | 28,304 | 25.468 | 23.733 |
+| repeat 24 B | 15 | 48 | 200,001 | 20,800,000 | 28,304 | 24.553 | 23.623 |
+| repeat 24 B | 23 | 64 | 200,001 | 24,000,000 | 31,376 | 27.300 | 25.739 |
+| repeat 24 B | borrow | 48 | 1 | 9,600,000 | 15,760 | 10.030 | 9.400 |
+| shared 96 B | 7 | 48 | 2 | 9,600,128 | 11,152 | 22.035 | 20.707 |
+| shared 96 B | 15 | 48 | 2 | 9,600,128 | 11,152 | 22.344 | 20.809 |
+| shared 96 B | 23 | 64 | 2 | 12,800,128 | 14,224 | 23.791 | 23.136 |
+| shared 96 B | borrow | 48 | 1 | 9,600,000 | 11,152 | 19.868 | 19.584 |
+
+At eight bytes the 15-byte variant saves 40 bytes per record. The
+23-byte variant spends 16 of those bytes on the larger row. At 24 bytes
+every owning layout allocates per field. For repeated long labels,
+sharing an owner cuts the text cost to one 128-byte block. Borrowing
+removes even that request when the input outlives the records.

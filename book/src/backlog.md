@@ -55,9 +55,6 @@ the work areas below. They do not reorder the ranked batches.
 - **Borrowed parsing (B11).** Measure a single-source collection of text
   fields against manual ranges and owned splitting (issue #1141). Repeated
   indexed access need not wait for arbitrary stored references.
-- **Application measurement (B17/B19).** Measure the cost of short labels
-  against larger record strides before changing the inline text limit
-  (issue #1146). See [application profiles](completed-work/performance.md#application-profiles).
 - **Reproducible tests (B17).** With [bounded draw replay](completed-work/language-and-tooling.md#b17-tooling-and-packaging)
   available, focus on service substitution. For clocks, files and
   randomness, compare passing protocols explicitly with selecting services
@@ -237,7 +234,8 @@ code-size growth.
   packing), relocation/release plans for records holding ranges, sums or managed
   fields, records over 192 bytes, and tuple release plans. Measure inline copies
   beyond current runtime-copy paths; owned temporaries and nonscalar list rows
-  still use runtime helpers.
+  still use runtime helpers. See the [inline text study](completed-work/performance.md#inline-text-in-records)
+  for the trade-off between field width and allocation requests.
   [Flat-layout rationale](https://github.com/plentylang/completed-proposals/blob/main/flat-class-layout.md).
 - **Serial frontend efficiency:** module-scope name hashing, builtin-sum
   interning and `Ty`/nominal-handle clone traffic (~10% of check samples with
