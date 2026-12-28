@@ -87,5 +87,6 @@ def main() -> ():
         print("trapped", report.actors.trapped).unwrap()
         print("failed", report.actors.failed).unwrap()
         print("requests", report.requests).unwrap()
+        print("rejected", report.rejected).unwrap()
         print("heaps", std.actor.heaps_live()).unwrap()
         print("heap_bytes", std.actor.heap_bytes_used()).unwrap()
