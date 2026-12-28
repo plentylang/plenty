@@ -1327,6 +1327,8 @@ B38 delivered [iced desktop events](../design/stdlib/gui-iced.md#desktop-applica
 with owned state, worker wakes, timers, keyboard shortcuts, window settings,
 whole-window zoom, styled text, disabled buttons, fill-height scrolling,
 draggable splits and [keyed, measured lists](../design/stdlib/gui-iced-widgets/viewport.md).
+A root [themer](../design/stdlib/gui-iced-widgets/themer.md) sets the window
+background, including the margins. Nested themes apply to their subtrees.
 Both GUI drivers pin conservative blocking effects across callback bodies
 and state cleanup.
 

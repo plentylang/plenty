@@ -113,6 +113,7 @@ def sample(frame: &iced.Frame, dark: bool) -> Result[(), iced.IcedError]:
     frame.end()
 
 def view(state: &State, frame: &iced.Frame) -> Result[(), iced.IcedError]:
+    frame.themer(not state.thread)?
     frame.column()?
     frame.row()?
     sample(frame, True)?
@@ -123,6 +124,7 @@ def view(state: &State, frame: &iced.Frame) -> Result[(), iced.IcedError]:
         frame.item(u64(i))?
         frame.text(&"Row")?
         frame.end()?
+    frame.end()?
     frame.end()?
     frame.end()
 
@@ -144,14 +146,29 @@ def check_reading(ui):
     ui.wait('READ 2 20 7.0')
     geometry = ui.win.get_geometry()
     assert (geometry.width, geometry.height) == (480, 280)
-    frame = ui.win.get_image(0, 0, 480, 280, X.ZPixmap, 0xffffffff)
-    image = Image.frombytes('RGB', (480, 280), frame.data, 'raw', 'BGRX').convert('L')
+    def screenshot():
+        frame = ui.win.get_image(0, 0, 480, 280, X.ZPixmap, 0xffffffff)
+        return Image.frombytes('RGB', (480, 280), frame.data, 'raw', 'BGRX').convert('L')
+
+    image = screenshot()
     # Both backgrounds and both text styles must follow the local theme.
     dark, light = image.getpixel((26, 26)), image.getpixel((150, 26))
+
+    # The window margin follows the root theme. The two nested samples
+    # retain their own backgrounds across changes of the root.
+    def matches_theme(background):
+        pixels = screenshot()
+        return (all(pixels.getpixel(point) == background
+                    for point in [(0, 0), (479, 0), (0, 279), (479, 279)])
+                and pixels.getpixel((26, 26)) == dark and pixels.getpixel((150, 26)) == light)
+
+    assert matches_theme(dark)
     ui.key('t')
     ui.wait('READ 3 1 0.0')
+    wait_for(lambda: matches_theme(light), ui.process)
     ui.key('t')
     wait_for(lambda: ui.log.read_text().count('READ 2 20 7.0') == 2, ui.process)
+    wait_for(lambda: matches_theme(dark), ui.process)
     assert dark < 90 and light > 200, (dark, light)
     for y in (32, 65):
         assert image.crop((32, y, 92, y + 16)).getextrema()[1] > dark + 90
