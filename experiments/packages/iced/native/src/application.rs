@@ -308,6 +308,16 @@ fn theme(dark: bool) -> iced::Theme {
 }
 
 fn view(session: &Session) -> Element<'_, Message> {
+    fn font_family(family: &Typeface) -> iced::font::Family {
+        match family {
+            Typeface::Named(name) => iced::font::Family::Name(name),
+            Typeface::Generic(1) => iced::font::Family::Serif,
+            Typeface::Generic(2) => iced::font::Family::Monospace,
+            Typeface::Generic(3) => iced::font::Family::Cursive,
+            Typeface::Generic(4) => iced::font::Family::Fantasy,
+            _ => iced::font::Family::SansSerif,
+        }
+    }
     fn element(session: &Session, i: usize) -> Element<'_, Message> {
         let scene = &session.scene;
         let node = &scene.nodes[i];
@@ -531,15 +541,34 @@ fn view(session: &Session) -> Element<'_, Message> {
             )])
             .into(),
             Kind::Disabled(s) => button(text(s.as_str())).into(),
+            Kind::Span(..) => unreachable!("span outside rich text"),
+            Kind::Rich(size, family) => {
+                let font = session.weights.resolve(iced::Font {
+                    family: font_family(family),
+                    ..Default::default()
+                });
+                let spans = node
+                    .children
+                    .iter()
+                    .map(|&i| {
+                        let Kind::Span(s, rgb, id) = &scene.nodes[i].kind else {
+                            unreachable!("validated span")
+                        };
+                        let [_, r, g, b] = rgb.to_be_bytes();
+                        iced::widget::span(s.as_str())
+                            .color(iced::Color::from_rgb8(r, g, b))
+                            .underline(*id != 0)
+                            .link_maybe((*id != 0).then_some(*id))
+                    })
+                    .collect::<Vec<_>>();
+                iced::widget::rich_text(spans)
+                    .size(f32::from(*size))
+                    .font(font)
+                    .on_link_click(Pressed)
+                    .into()
+            }
             Kind::Styled(s, size, tone, family) => {
-                let family = match family {
-                    Typeface::Named(name) => iced::font::Family::Name(name),
-                    Typeface::Generic(1) => iced::font::Family::Serif,
-                    Typeface::Generic(2) => iced::font::Family::Monospace,
-                    Typeface::Generic(3) => iced::font::Family::Cursive,
-                    Typeface::Generic(4) => iced::font::Family::Fantasy,
-                    _ => iced::font::Family::SansSerif,
-                };
+                let family = font_family(family);
                 let (pixels, weight) = match size {
                     0 => (28, iced::font::Weight::Bold),
                     1 => (20, iced::font::Weight::Semibold),
@@ -581,6 +610,7 @@ fn view(session: &Session) -> Element<'_, Message> {
 fn show(scene: &Scene) {
     for node in &scene.nodes {
         if let Kind::Text(s)
+        | Kind::Span(s, ..)
         | Kind::Styled(s, ..)
         | Kind::Disabled(s)
         | Kind::Button(s, _)
