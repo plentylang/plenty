@@ -288,8 +288,9 @@ model described below, which this phase does not implement.
 These are design notes, not implemented behavior.
 
 The [bounded module-cache investigation](../../../development/module-cache-investigation.md)
-records current edit profiles, a scalar native-artifact spike, and a runnable
-counterexample to signature-only invalidation. It changes no cache behavior.
+records why per-module artifacts are deferred: edit profiles, the bound on what
+replay could save, a scalar native-artifact spike, and a runnable counterexample
+to signature-only invalidation.
 
 **Per-module artifacts.** Program objects make a no-change rebuild nearly
 free, but any edit runs the whole frontend again, `std` modules included. A
@@ -343,16 +344,10 @@ a module artifact must hold them, and that needs the lowering work above. A
 program that is one module, such as `compile_bench`'s, would need the same
 artifacts per function.
 
-For `std`, lowering only the functions a program reaches would cut work in
-every build, cold or warm: in a program that imports `std.http.server` and
-prints, the calls in its operations reach 64 of the 222 `std` functions
-(drop hooks and thread, executor and sort adapters, not counted, reach more),
-and in `examples/http_server_bench.plenty` 155 of 230.
-
-Native emission now omits unreachable standard definitions *after* checking
-(issue #400; see [emission](emission.md)). This reduces object size and native
-work without a cache redesign. It does not implement selective frontend
-lowering or module artifacts. The [module-edit probe](../../../development/module-edits.md)
+Embedded `std` bodies [lower only when used](../../../completed-work/performance.md#lazy-embedded-std-lowering-issue-1112),
+and native emission omits standard definitions the program cannot reach (see
+[emission](emission.md)), so unused `std` code needs no module artifact beyond
+its parsing, name resolution and declarations. The [module-edit probe](../../../development/module-edits.md)
 checks unchanged, body, interface and generic-body edits against uncached objects
 and provides fresh-process time and peak-memory measurements for further work.
 

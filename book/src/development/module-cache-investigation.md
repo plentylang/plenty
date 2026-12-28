@@ -1,16 +1,124 @@
 # Per-module cache investigation
 
-The 2026-10-24 bounded B19/B17 investigation supports keeping the current
-function/program caches. A scalar-only separate-compilation spike proved reuse
-and invalidation at an explicit boundary, but was slower than compiling the
-same computation normally. It is not a production cache implementation.
+Plenty keeps its function and program caches and adds neither replay of lowered
+modules nor streaming emission.
 
-Frontend reuse remains promising for imports with substantial bodies, especially
-the standard library. It requires a real lowering boundary; independently
-packaging today's modules as C libraries is not a useful shortcut. This report
-records evidence and constraints. Scheduling remains in the [backlog](../backlog.md).
+| Question | Decision | Evidence |
+|---|---|---|
+| Package modules as separate native artifacts | Rejected, 2026-10-24 | [Slower than compiling normally](#actual-reusable-artifact-spike) |
+| Replay lowered modules | Deferred, 2026-12-28; no prototype | [At most 20% of a real edit build's instructions](#replay-bound), before replay's own costs; sharing one frontend pass saves more |
+| Release each syntax tree after lowering its function | Already implemented | [Cuts peak live heap 32%](#peak-memory) on large generated programs |
+| Stream functions through checking and emission | Rejected, 2026-12-28 | [At most 7% lower peak](#peak-memory) on generated programs; a real build peaks in code generation |
 
-## Current compiler measurements
+Scheduling remains in the [backlog](../backlog.md).
+
+## Re-evaluation, 2026-12-28
+
+Measured at `d6c91a230`, after [lazy `std` lowering](../completed-work/performance.md#lazy-embedded-std-lowering-issue-1112),
+cached builtin sums and parallel module parsing landed, on the same machine and
+physical cores as the 2026-10-24 runs. Other builds were running, so the tables
+use user-space instruction counts, summed over threads. Elapsed times are the
+fastest of 15 edits and approximate. Temporary probes, not committed, recorded
+instructions, live heap and resident memory per phase and per function.
+
+The real program is an HTTP application with 36 modules and 12,400 lines, plus a
+5,900-line time-zone package. It loads 40 `std` modules, including HTTP, TLS,
+SQLite, JSON and TOML. A scratch copy was adapted to the current `std`.
+
+### Where a one-line edit spends its work
+
+One line changed in a function body, with the function cache warm.
+`plenty build` checks the library target, then compiles the executable, and each
+step runs the whole frontend.
+
+| Part of the real application's build | Million instructions | Approximate elapsed ms |
+|---|---:|---:|
+| Library check: frontend and operation check | 3,060 | 530 |
+| Executable: frontend and operation check | 2,800 | 470 |
+| Executable: code generation, object writing | 6,150 | 270 |
+| Link, fingerprints | — | 70 |
+| Whole build | 12,000 | 1,360 |
+
+The executable's 2,800 million frontend instructions divide as follows. "User"
+includes the time-zone package.
+
+| Frontend work | User | `std` | Shared |
+|---|---:|---:|---:|
+| Read and parse | 86 | 177 | 29 |
+| Resolve names | | | 164 |
+| Types, generated declarations, signatures | | | 319 |
+| Lower ordinary functions | 463 | 279 | |
+| Lower generic instances, by defining module | 178 | 215 | |
+| Expansion, ordering, frame validation, teardown | | | 217 |
+| Check operations of ordinary functions | 344 | 123 | |
+| Check operations of generic instances | 47 | 60 | |
+| Other operation checks | | | 102 |
+
+The [module-edit harness](module-edits.md) gives a different split, because its
+functions are trivial and it uses no `std` bodies. A body edit takes 319 million
+instructions with the `std.http.server` import and 138 million without it. The
+whole difference is parsing, resolving and declaring `std`; lazy lowering skips
+its unused bodies. Code generation takes 66 million in both.
+
+### Replay bound
+
+Under the restricted module class proposed for a first version, replay could skip
+lowering and checking the ordinary functions of unchanged modules. Generic
+instances, name resolution and declarations would still run.
+
+| Program | Skippable per frontend pass | Share of the edit build |
+|---|---:|---:|
+| Real application, every module reusable | 1,210 million | 10% of instructions, about 15% of elapsed time |
+| Real application, conservative source digests | 930 million | 8% of instructions, about 11% of elapsed time |
+| Module-edit harness, broad import | 23 million | 7% of instructions |
+
+Conservative digests also discard every module that transitively imports the
+edited one. In the real application the median edit discards 13 of 36 modules,
+and the line-weighted mean edit relowers 38% of the user modules' cost. Both
+frontend passes could reuse the results, so the ceilings for the whole build are
+20% of instructions and about 30% of elapsed time with every module reusable, or
+16% and about 23% with conservative digests.
+
+These ceilings exclude reading, hashing, decoding and relocating stored
+operations, which were not measured. Each command is a new process, so an in-memory result saves nothing
+between edits; the saving needs the persistent format as well. That is too little
+for relocating strings, types, functions and source spans, and for tracking
+[body-derived facts](#required-boundary-and-invalidation).
+
+A simpler change has a higher ceiling: sharing one frontend pass between the
+library check and the executable could save about 500 ms of the 1,360 ms build.
+The library check also covers functions the executable never reaches, so the
+shared pass must keep that coverage. Measure this first. Reconsider replay if
+lowering unchanged modules then still dominates edit builds of real applications,
+or if a long-lived process such as the language server needs it.
+
+### Peak memory
+
+Live heap in MiB, with caches off and `--release`. The generated programs come
+from `compile_bench` and have one module.
+
+| Point in the build | 5,000 units, 200,000 lines | 20,000 units, 800,000 lines | Real application |
+|---|---:|---:|---:|
+| Highest while preparing declarations, before any body is lowered | 291 | 1,164 | 46 |
+| Highest during lowering | 314 | 1,255 | 65 |
+| Operations and literals entering code generation | 249 | 998 | 37 |
+| Highest during code generation | 254 | 1,016 | 121–130 |
+| Peak resident memory | 385 | 1,495 | 228–245 |
+
+Lowering drops each function's syntax tree as soon as the function is lowered;
+only functions with generator parameters keep theirs, for later specializations.
+Disabling that release raised the 20,000-unit peak from 1,255 to 1,838 MiB live
+and from 1,495 to 2,113 MiB resident. Output was byte-identical.
+
+Streaming functions through checking and emission would remove the accumulated
+operations, but preparing declarations already reaches 93% of the generated
+programs' peak. The real application peaks in code generation, on eight workers,
+after the syntax trees and lowering tables are gone. Code generation already
+releases each function's operations once its job is built. Reconsider streaming
+only if a real program's peak moves into lowering, and reduce declaration
+preparation first.
+
+## Measurements from 2026-10-24
 
 Local `main` at `00d32a13`, AMD Ryzen 7 7840HS, Linux x86-64, Rust 1.99.0,
 release compiler with `profile` compiled in but inactive during timings.
@@ -154,9 +262,9 @@ Corrupt/version-mismatched artifacts must miss, and invalidated diagnostics must
 remain in program order. Existing cache-on/off identity and import-resolution
 tests remain acceptance gates.
 
-The smallest credible compiler change is therefore to isolate and test a module
-lowering result **without persistence first**. Measure replay against normal
-lowering on an actual std-heavy application before adding serialization. The
+If the [replay bound](#replay-bound) becomes worth pursuing, isolate and test a
+module lowering result **without persistence first**, and compare replay with
+normal lowering on a real application before adding serialization. The
 earlier [syntax-tree/copy investigation](../design/toolchain/02-architecture/cache.md#later-phases)
 already argues against inserting a parsed-tree cache instead. This investigation
 does not authorize a broad redesign or promise a speedup.
