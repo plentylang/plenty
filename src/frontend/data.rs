@@ -56,6 +56,8 @@ pub(super) struct DataTypes {
     pending_signatures: RefCell<Vec<callables::PendingSignature>>,
     /// Keys that reach a definition still in the queue.
     pending_keys: RefCell<Vec<PendingKey>>,
+    /// Arguments whose bound depends on a definition still in the queue.
+    pending_bounds: RefCell<Vec<PendingBound>>,
     /// Targets of module aliases, which were resolved before any class was
     /// known to be a view.
     pending_aliases: RefCell<Vec<TypeRef>>,
@@ -111,6 +113,27 @@ impl PendingKey {
             Some(required) => attribute_std(required, error),
             None => error,
         })
+    }
+}
+
+/// A type argument whose built-in bound waits for a definition.
+#[derive(Clone)]
+struct PendingBound {
+    bound: TypeRef,
+    argument: Ty,
+    at: Token,
+    /// The instance the argument belongs to.
+    required: Arc<Instantiation>,
+}
+
+impl PendingBound {
+    fn validate(&self, aliases: &TypeAliases) -> Result<()> {
+        let satisfies = generics::builtin_bound(&self.bound).unwrap();
+        if satisfies(&self.argument, aliases) {
+            return Ok(());
+        }
+        let message = generics::unsatisfied_builtin(&self.bound, &self.argument);
+        Err(attribute_std(&self.required, self.at.error(message)))
     }
 }
 
@@ -927,10 +950,20 @@ impl TypeAliases {
                                     self,
                                     &at,
                                 )?;
-                            } else if generics::builtin_bound(bound)
-                                .is_some_and(|satisfies| !satisfies(ty, self))
-                            {
-                                return Err(at.error(generics::unsatisfied_builtin(bound, ty)));
+                            } else if generics::builtin_bound(bound).is_some() {
+                                let check = PendingBound {
+                                    bound: bound.clone(),
+                                    argument: ty.clone(),
+                                    at: at.clone(),
+                                    required: Arc::clone(&required),
+                                };
+                                // An unfinished type can fail a bound it
+                                // satisfies, or pass one it does not.
+                                if generics::reads_definition(bound) && !ty.facts().complete {
+                                    self.data.pending_bounds.borrow_mut().push(check);
+                                } else {
+                                    check.validate(self)?;
+                                }
                             }
                         }
                     }
@@ -1038,9 +1071,6 @@ impl TypeAliases {
                     self.data.pending.borrow_mut().push(class);
                 }
             }
-            for (row, at) in std::mem::take(&mut *self.data.pending_clists.borrow_mut()) {
-                super::clists::check_row(&row, &at)?;
-            }
             let declared_at = |name: &str| {
                 self.data
                     .enums
@@ -1058,6 +1088,16 @@ impl TypeAliases {
                 if ty.layout_depth() > 64 {
                     return Err(at().error("type nesting exceeds the implementation limit of 64"));
                 }
+            }
+            // An infinite type is reported above for its size, the real error,
+            // not for the bound it also fails. The checks below come later
+            // because a broken bound can cause the errors they would report
+            // inside the generic declaration.
+            for bound in std::mem::take(&mut *self.data.pending_bounds.borrow_mut()) {
+                bound.validate(self)?;
+            }
+            for (row, at) in std::mem::take(&mut *self.data.pending_clists.borrow_mut()) {
+                super::clists::check_row(&row, &at)?;
             }
             // An alias obeys the rules of the type it names. Resolving its
             // target again applies them all, now that the definitions they
@@ -1155,6 +1195,7 @@ impl TypeAliases {
             self.data.pending_arrays.borrow_mut().clear();
             self.data.pending_signatures.borrow_mut().clear();
             self.data.pending_keys.borrow_mut().clear();
+            self.data.pending_bounds.borrow_mut().clear();
             self.data.pending_aliases.borrow_mut().clear();
             self.data.pending_payloads.borrow_mut().clear();
         }
