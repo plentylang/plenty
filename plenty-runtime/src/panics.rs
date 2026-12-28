@@ -68,7 +68,13 @@ extern "Rust" fn plenty_rust_alloc_error(size: usize, _align: usize) -> ! {
     // Inside an arena call the failure is the arena's: the call reports it as
     // an allocation error instead.
     crate::actor_heap::abandon_arena_call();
-    let _ = writeln!(Stderr, "error: memory allocation of {size} bytes failed");
+    let report = format_args!("error: memory allocation of {size} bytes failed\n");
+    match crate::actor_heap::contained_report() {
+        Some(write) => write(&report),
+        None => {
+            let _ = Stderr.write_fmt(report);
+        }
+    }
     // Inside an actor handler this is the handler's failure, usually its heap
     // limit: contain it like a trap.
     crate::actor_heap::recover(crate::actor_heap::TrapKind::Memory);

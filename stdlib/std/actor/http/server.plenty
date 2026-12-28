@@ -82,6 +82,16 @@ pub enum Event[M]:
     # The client of an event stream went away. It is the last event.
     Disconnected
 
+# Longer timeouts count as this one, 146 years. A timer adds its delay to the
+# current time, and the sum must stay in the range of the clock.
+const longest_timeout: u64 = u64.MAX // 4u64
+
+def bounded(timeout: &Duration) -> Duration:
+    span = timeout.as_nanoseconds()
+    nanoseconds(longest_timeout if span > longest_timeout else span)
+
+# How a server admits, limits and times its connections. A zero timeout turns
+# that limit off, except for drain_timeout.
 pub class Config:
     pub capacity: i64
     pub heap_limit: i64
@@ -95,6 +105,8 @@ pub class Config:
     pub write_timeout: Duration
     pub response_timeout: Duration
     pub handshake_timeout: Duration
+    # How long a stopping server waits for open connections; zero closes them
+    # at once.
     pub drain_timeout: Duration
     pub max_requests: Positive[i64]
     pub checkpoint_budget: Positive[i64]
@@ -1105,31 +1117,27 @@ class Client[F, H]:
     def set_deadline[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         span = match self.phase:
             case 0:
-                nanoseconds(self.config.handshake_timeout.as_nanoseconds())
+                bounded(&self.config.handshake_timeout)
             case 1:
-                nanoseconds(self.config.idle_timeout.as_nanoseconds())
+                bounded(&self.config.idle_timeout)
             case 2:
-                nanoseconds(self.config.head_timeout.as_nanoseconds())
+                bounded(&self.config.head_timeout)
             case 3:
-                nanoseconds(self.config.body_timeout.as_nanoseconds())
+                bounded(&self.config.body_timeout)
             case 5:
                 seconds(2u32)
             case 6 | 8:
-                nanoseconds(self.config.heartbeat.as_nanoseconds())
+                bounded(&self.config.heartbeat)
             case 7:
                 seconds(5u32)
             case _:
-                nanoseconds(self.config.response_timeout.as_nanoseconds())
+                bounded(&self.config.response_timeout)
         self.phase_due = 0u64
         if span.as_nanoseconds() > 0u64:
-            at = phase_clock()
-            due = checked:
-                at + span.as_nanoseconds()
-            match due:
-                case Ok(end):
-                    self.phase_due = end
-                case Err(_):
-                    return Err(ServerError.Timer(TimerError.Range))
+            # The clock starts near zero at boot and a span is at most
+            # longest_timeout, so the sum is far below u64.MAX.
+            unchecked:
+                self.phase_due = phase_clock() + span.as_nanoseconds()
             # The existing one-shot can wake us early and be rearmed then.
             if self.timer.is_some() and self.armed_due <= self.phase_due:
                 return Ok(())
@@ -2085,7 +2093,7 @@ def drive[S, M](actors: &mut S, root: Address, counters: AdmissionCounters, conf
                     if late or not services:
                         break
                     late = True
-                    drain_until = Some(deadline_after(&monotonic_now(), &config.drain_timeout)?)
+                    drain_until = Some(deadline_after(&monotonic_now(), &bounded(&config.drain_timeout))?)
                     continue
                 remaining = deadline.remaining(&monotonic_now())
                 if remaining.as_nanoseconds() < budget.as_nanoseconds():
@@ -2115,7 +2123,7 @@ def drive[S, M](actors: &mut S, root: Address, counters: AdmissionCounters, conf
         if actors.counter_value(counters.drained).unwrap() > 0u64:
             return Ok(not late)
         if stopping and drain_until.is_none():
-            drain_until = Some(deadline_after(&monotonic_now(), &config.drain_timeout)?)
+            drain_until = Some(deadline_after(&monotonic_now(), &bounded(&config.drain_timeout))?)
     Ok(False)
 
 

@@ -81,6 +81,11 @@ mod text_io;
 mod text_lines;
 mod threads;
 mod time;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod trap_report;
 mod traps;
 mod unicode;
 // Upstream vendor files retain their original crate-relative imports.
@@ -92,8 +97,18 @@ fn fail(message: &str) -> ! {
 
 /// `fail` for a trap that `std.actor` reports by kind.
 fn fail_kind(kind: actor_heap::TrapKind, message: &str) -> ! {
+    trap(kind, format_args!("error: {message}\n"))
+}
+
+/// Writes `report`, whole lines, then ends the running actor, or the process
+/// without one. The report is formatted straight to standard error, so a trap
+/// never allocates.
+fn trap(kind: actor_heap::TrapKind, report: std::fmt::Arguments) -> ! {
     io::flush();
-    eprintln!("error: {message}");
+    match actor_heap::contained_report() {
+        Some(write) => write(&report),
+        None => eprint!("{report}"),
+    }
     actor_heap::recover(kind);
     std::process::exit(1)
 }
@@ -212,21 +227,12 @@ extern "C" fn plenty_write_caller_location() -> u8 {
 
 /// Traps with `error: file:line:column: message`. A null site prints the bare
 /// message: synthesized operations and the token front end have no position.
-///
-/// The message is formatted straight to standard error, so a trap never
-/// allocates.
 fn fail_at(site: *const Site, message: std::fmt::Arguments) -> ! {
     fail_kind_at(actor_heap::TrapKind::Other, site, message)
 }
 
 /// `fail_at` for a trap that `std.actor` reports by kind.
 fn fail_kind_at(kind: actor_heap::TrapKind, site: *const Site, message: std::fmt::Arguments) -> ! {
-    io::flush();
-    if site.is_null() {
-        eprintln!("error: {message}");
-    } else {
-        eprintln!("error: {}: {message}", Position(site));
-    }
     // SAFETY: a non-null site is a record in the compiler's site table, and
     // a distance in it leads to another record of that table.
     let caller = unsafe { site.as_ref() }.and_then(|at| match at.caller {
@@ -238,11 +244,21 @@ fn fail_kind_at(kind: actor_heap::TrapKind, site: *const Site, message: std::fmt
             Some(Position(site.wrapping_byte_offset(distance as isize)))
         }
     });
-    if let Some(caller) = caller {
-        eprintln!("note: called from {caller}");
+    let at = Around("", (!site.is_null()).then_some(Position(site)), ": ");
+    let note = Around("note: called from ", caller, "\n");
+    trap(kind, format_args!("error: {at}{message}\n{note}"))
+}
+
+/// A position between two texts, or nothing.
+struct Around(&'static str, Option<Position>, &'static str);
+
+impl std::fmt::Display for Around {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self(before, Some(at), after) => write!(f, "{before}{at}{after}"),
+            Self(_, None, _) => Ok(()),
+        }
     }
-    actor_heap::recover(kind);
-    std::process::exit(1)
 }
 
 // Cargo tests provide their own entry point. The compiler's packaged archive

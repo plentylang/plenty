@@ -450,6 +450,123 @@ fn actor_http_capacity_and_slow_head_body_expiry_allow_recovery() {
     assert_eq!(counter(&summary, "trapped"), 0);
 }
 
+/// The longest Duration must not overflow the clock. Each phase is held for a
+/// while with its timer running.
+#[test]
+fn actor_http_longest_timeouts_never_expire() {
+    let pause = || std::thread::sleep(Duration::from_millis(50));
+    let server = Server::start(SIMPLE, &[("unlimited", "True")]);
+    let mut client = server.connect();
+    pause();
+    for part in [
+        "POST /echo HTTP/1.1\r\nHo",
+        "st: x\r\nContent-Length: 4\r\n\r\nab",
+        "cd",
+    ] {
+        client.get_mut().write_all(part.as_bytes()).unwrap();
+        pause();
+    }
+    assert_eq!(response(&mut client, false).body, b"abcd");
+    // The server waits for this request while it drains.
+    let head = "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nef";
+    client.get_mut().write_all(head.as_bytes()).unwrap();
+    pause();
+    assert_eq!(server.ask("/stop").body, b"stopping");
+    pause();
+    client.get_mut().write_all(b"gh").unwrap();
+    assert_eq!(response(&mut client, false).body, b"efgh");
+    closed(&mut client);
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "requests"), 3, "{summary}");
+    assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+}
+
+#[test]
+fn actor_http_longest_write_and_response_timeouts_never_expire() {
+    let server = Server::start(
+        EVENTS,
+        &[("unlimited", "True"), ("observe_blocked", "True")],
+    );
+    let mut blocked = server.connect();
+    blocked
+        .get_mut()
+        .write_all(b"GET /blocked HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    // The handler produces more than the socket takes, so output stalls.
+    server.wait_for_state(1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(response(&mut blocked, false).body.len(), 16777216);
+    drop(blocked);
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+}
+
+#[test]
+fn actor_http_longest_handshake_timeout_never_expires() {
+    let server = Server::start(SIMPLE, &[("unlimited", "True"), ("secure", "True")]);
+    exercise_tls_requests(&server);
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "requests"), 4, "{summary}");
+    assert_eq!(counter(&summary, "trapped"), 8, "{summary}");
+}
+
+/// A pipe nobody reads fills up. A trap must then neither stop the other
+/// connections nor end the server, and reports resume once the pipe is read.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_http_traps_do_not_wait_for_a_full_standard_error() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // A second description of the pipe, so the server's stays blocking.
+    let mut filler = std::fs::File::options()
+        .write(true)
+        .custom_flags(O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+        .unwrap();
+    let mut filled = 0;
+    while let Ok(count) = filler.write(&[b'x'; 4096]) {
+        filled += count;
+    }
+    drop(filler);
+    let server = Server::start_command(&format!("{COMMON}\n{SIMPLE}"), |executable, _| {
+        let mut command = Command::new(executable);
+        command.stderr(writer);
+        command
+    });
+    for path in ["/trap", "/oom", "/trap"] {
+        assert!(server.try_ask(path).is_none());
+        assert_eq!(server.ask("/").body, b"home");
+    }
+    reader.read_exact(&mut vec![0; filled]).unwrap();
+    for path in ["/trap", "/oom"] {
+        assert!(server.try_ask(path).is_none());
+    }
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "trapped"), 5, "{summary}");
+    let mut reports = String::new();
+    reader.read_to_string(&mut reports).unwrap();
+    let lines: Vec<_> = reports.lines().collect();
+    let contained = "note: contained in an actor; its heap is discarded";
+    assert_eq!(lines.len(), 5, "{reports}");
+    assert_eq!(
+        lines[0],
+        "note: 3 earlier trap reports are missing or cut short; standard error was full"
+    );
+    assert!(
+        lines[1].starts_with("error: ") && lines[1].ends_with(": unwrap on Nothing"),
+        "{reports}"
+    );
+    assert_eq!(lines[2], contained);
+    assert!(lines[3].starts_with("error: "), "{reports}");
+    assert_eq!(lines[4], contained);
+}
+
 #[test]
 fn actor_http_many_keepalive_requests_reuse_bounded_connection_state() {
     let server = Server::start(SIMPLE, &[]);
@@ -646,12 +763,17 @@ finally:
 
 fn exercise_tls_connections(server: &Server) {
     let mut silent = server.connect();
+    closed(&mut silent);
+    exercise_tls_requests(server);
+}
+
+/// A plaintext probe, then twelve requests, of which eight trap.
+fn exercise_tls_requests(server: &Server) {
     let mut plaintext = server.connect();
     plaintext
         .get_mut()
         .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
-    closed(&mut silent);
     // A TLS alert may precede closure after receiving plaintext.
     let mut discarded = Vec::new();
     match plaintext.read_to_end(&mut discarded) {

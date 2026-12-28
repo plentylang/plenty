@@ -3915,7 +3915,7 @@ pub class Stage[N, M, E]:
                 if __actor_heap(op_parked, self._context._boxes[index].heap) == 0:
                     self.finish(index)
                 self._context._stats.stopped = count_event(self._context._stats.stopped)
-                self.retire(index, Exit[E].Stopped)
+                self.stop(index)
         self._context._worker._run_head = 0
         self._context._worker._run_count = 0
         self._context._worker._spawn_count = 0
@@ -4261,7 +4261,8 @@ pub class Stage[N, M, E]:
             child = self.take_restart(index)
             match replace(self._context._boxes[child].restart_exit, Nothing):
                 case Some(exit):
-                    self.rebuild(index, child, exit)
+                    ending = self.rebuild(index, child, exit)
+                    self.conclude(ending)
                 case Nothing:
                     pass
 
@@ -4287,7 +4288,7 @@ pub class Stage[N, M, E]:
                 if stopping:
                     self._context._stats.stopped = count_event(self._context._stats.stopped)
                     self.finish(index)
-                    self.retire(index, Exit[E].Stopped)
+                    self.stop(index)
                 elif self._context._boxes[index].blocking_pending or self._context._boxes[index].count > 0 or self._context._boxes[index].down_head >= 0 or self._context._boxes[index].notice_head >= 0:
                     self._context.enqueue(index)
             case _:
@@ -4295,13 +4296,29 @@ pub class Stage[N, M, E]:
                 self.end(index, outcome)
 
     def end(self: &mut Stage[N, M, E], index: i64, outcome: Outcome[E]) -> ():
-        match outcome:
+        self.conclude(Some(Ending[E](index, outcome)))
+
+    # Ends an actor, then each parent whose spawn hook fails while it rebuilds
+    # the child. A loop, so a long chain of failing parents uses no more stack
+    # than one.
+    def conclude(self: &mut Stage[N, M, E], first: Option[Ending[E]]) -> ():
+        mut next = first
+        while True:
+            match next:
+                case Some(ending):
+                    next = self.apply(ending)
+                case Nothing:
+                    return
+
+    def apply(self: &mut Stage[N, M, E], ending: Ending[E]) -> Option[Ending[E]]:
+        index = ending.index
+        match ending.outcome:
             case Outcome.Failed(error):
                 self.fail(index, error)
             case Outcome.Trapped(kind):
                 self.contain(index, kind)
             case Outcome.Done:
-                pass
+                Nothing
 
     # Builds spawn request `position` by calling the parent's spawn hook with
     # the child's heap current. Ordinary hook failures end the parent;
@@ -4318,7 +4335,7 @@ pub class Stage[N, M, E]:
                 case Outcome.Done:
                     if self._nodes[child].is_none():
                         self._context._stats.stopped = count_event(self._context._stats.stopped)
-                        self.retire(child, Exit[E].Stopped)
+                        self.stop(child)
                 case _:
                     # A failed constructor has no runnable node to restart.
                     self._context._boxes[child].restart_limit = 0
@@ -4392,7 +4409,7 @@ pub class Stage[N, M, E]:
             case _:
                 pass
 
-    def fail(self: &mut Stage[N, M, E], index: i64, error: E) -> ():
+    def fail(self: &mut Stage[N, M, E], index: i64, error: E) -> Option[Ending[E]]:
         self._context._stats.failed = count_event(self._context._stats.failed)
         exit = self.exit_for(index, error)
         self.finish(index)
@@ -4430,7 +4447,7 @@ pub class Stage[N, M, E]:
     # updated, so no method or destructor of it runs again: the node is
     # forgotten and its heap discarded, which frees its memory and closes
     # its files.
-    def contain(self: &mut Stage[N, M, E], index: i64, kind: TrapKind) -> ():
+    def contain(self: &mut Stage[N, M, E], index: i64, kind: TrapKind) -> Option[Ending[E]]:
         self._context._stats.trapped = count_event(self._context._stats.trapped)
         match replace(self._nodes[index], Nothing):
             case Some(node):
@@ -4439,9 +4456,15 @@ pub class Stage[N, M, E]:
                 pass
         self.retire(index, Exit[E].Trapped(kind))
 
+    # Ends an actor whose exit is `Stopped`, which is never restarted.
+    def stop(self: &mut Stage[N, M, E], index: i64) -> ():
+        self.cancel_restarts(index)
+        self.retire_final(index, Exit[E].Stopped)
+
     # Frees queued mail and timers, then restarts the actor or tells the
-    # parent, discards the heap and frees the slot.
-    def retire(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
+    # parent, discards the heap and frees the slot. Returns the actor that a
+    # failed restart ends next.
+    def retire(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> Option[Ending[E]]:
         self.cancel_restarts(index)
         if self.may_restart(index, &exit):
             fresh = self._context.admit(self._context._boxes[index].limit, index)
@@ -4467,10 +4490,10 @@ pub class Stage[N, M, E]:
                     else:
                         self._context._boxes[tail].restart_next = index
                     self._context._boxes[parent].restart_tail = index
-                    return
-                self.rebuild(parent, index, exit)
-                return
+                    return Nothing
+                return self.rebuild(parent, index, exit)
         self.retire_final(index, exit)
+        Nothing
 
     def take_restart(self: &mut Stage[N, M, E], parent: i64) -> i64:
         child = self._context._boxes[parent].restart_head
@@ -4486,9 +4509,13 @@ pub class Stage[N, M, E]:
             drop(replace(self._context._boxes[child].restart_exit, Nothing))
             self._context._boxes[child].has_parent = False
             self._context._stats.stopped = count_event(self._context._stats.stopped)
-            self.retire(child, Exit[E].Stopped)
+            # A child that waits for its restart has not run, so it has no
+            # waiting restarts of its own.
+            self.retire_final(child, Exit[E].Stopped)
 
-    def rebuild(self: &mut Stage[N, M, E], parent: i64, index: i64, exit: Exit[E]) -> ():
+    # Builds the child at `index` again. Returns the actor that a failed hook
+    # ends: the parent, or an isolated child itself.
+    def rebuild(self: &mut Stage[N, M, E], parent: i64, index: i64, exit: Exit[E]) -> Option[Ending[E]]:
         tag = self._context._boxes[index].tag
         outcome = self.hook(parent, index, tag)
         match &outcome:
@@ -4496,18 +4523,17 @@ pub class Stage[N, M, E]:
                 if self._nodes[index].is_some():
                     self._context._stats.restarted = count_event(self._context._stats.restarted)
                     drop(exit)
-                    return
+                    return Nothing
                 if self._context._boxes[index].isolated_spawn:
                     drop(exit)
                     self._context._stats.stopped = count_event(self._context._stats.stopped)
-                    self.retire(index, Exit[E].Stopped)
-                    return
+                    self.stop(index)
+                    return Nothing
             case _:
                 if self._context._boxes[index].isolated_spawn:
                     drop(exit)
                     self._context._boxes[index].restart_limit = 0
-                    self.end(index, outcome)
-                    return
+                    return Some(Ending[E](index, outcome))
                 # The hook's error or trap ends the parent, which
                 # would receive this exit.
                 drop(exit)
@@ -4516,9 +4542,9 @@ pub class Stage[N, M, E]:
                 # Retiring a live actor, once.
                 unchecked:
                     self._live -= 1
-                self.end(parent, outcome)
-                return
+                return Some(Ending[E](parent, outcome))
         self.retire_final(index, exit)
+        Nothing
 
     def retire_final(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
         self.release(index, Some(exit))
@@ -4697,6 +4723,11 @@ enum Outcome[E]:
     Done
     Failed(E)
     Trapped(TrapKind)
+
+# An actor whose outcome has not been applied yet.
+class Ending[E]:
+    index: i64
+    outcome: Outcome[E]
 
 def outcome_of[E, T](result: Result[Result[(), E], T]) -> Outcome[E]:
     match result:

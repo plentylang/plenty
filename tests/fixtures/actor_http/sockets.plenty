@@ -164,7 +164,8 @@ def factory() -> Result[App, AppError]:
 
 def run(listener: std.net.TcpListener, shared: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
     mut config = copy(shared).unwrap()
-    config.heartbeat = std.time.milliseconds(heartbeat_ms)
+    if not unlimited:
+        config.heartbeat = std.time.milliseconds(heartbeat_ms)
     report = if secure:
         tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
         std.actor.http.server.serve_tls_events(listener, tls, factory, &config, stop).unwrap()

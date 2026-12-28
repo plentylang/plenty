@@ -504,6 +504,20 @@ fn heartbeats_probe_quiet_connections() {
     assert!(record.contains(&"stopping True"), "{summary}");
 }
 
+#[test]
+fn the_longest_heartbeat_keeps_streams_open() {
+    let server = Server::start(SOCKETS, &[("unlimited", "True")]);
+    let mut stream = get(&server, "GET", "/quiet");
+    let mut client = open(&server, "/ws", b"");
+    std::thread::sleep(Duration::from_millis(200));
+    send(&mut client, &masked(TEXT, b"stop"));
+    assert_eq!(receive(&mut client), (TEXT, b"going".to_vec()));
+    assert_eq!(close_code(&answer_close(&mut client)), 1001);
+    assert_eq!(response(&mut stream, false).body, b"data: going\n\n");
+    drop(stream);
+    server.finish();
+}
+
 /// Shutdown tells each handler first, then closes what it left open. The
 /// handler can start a shutdown from a WebSocket too.
 #[test]

@@ -256,7 +256,8 @@ actor with `Exit.Failed`.
 | Stall | `Limits.stall` | Pending output made no progress for this long, such as a peer that stopped reading |
 | Read | `read_within(&span)` | Input did not finish before `clear_read_deadline`; bounds how long a request may take to arrive |
 
-A zero duration turns a `Limits` deadline off. `handle` reports a passed
+A zero duration turns a `Limits` deadline off. A duration above 146 years
+counts as 146 years. `handle` reports a passed
 deadline once in `Events.expired`; the actor decides what to do, usually
 `close` and `stop`. Idle and stall then restart from now, and the read deadline
 is cleared.
