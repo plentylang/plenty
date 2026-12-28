@@ -1631,13 +1631,19 @@ fn lines_for_the_operator_are_limited_and_counted() {
     assert_eq!(lines[..5], [failed; 5]);
     assert_eq!(lines[5], "3 lines left out");
     assert_eq!(lines.len(), 6);
-    for _ in 0..12 {
-        fail(&server, 5);
+    // Fill the remaining 44 slots without hitting any connection's limit.
+    for _ in 0..11 {
+        fail(&server, 4);
     }
-    // The rest is counted when the ten seconds are over.
+    // A queued warning can carry the count of later omissions. Wait for
+    // all 50 lines to be written so we exercise the standalone count.
+    let lines = warned(&server, 8, |lines| lines.len() >= 50);
+    assert_eq!(lines[6..], [failed; 44]);
+    for _ in 0..4 {
+        fail(&server, 4);
+    }
     let lines = warned(&server, 25, |lines| lines.len() >= 51);
     assert_eq!(lines.len(), 51, "{lines:?}");
-    assert_eq!(lines[6..50], [failed; 44]);
     assert_eq!(lines[50], "16 lines left out");
     server.finish();
 }
