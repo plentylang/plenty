@@ -61,6 +61,8 @@ pub(super) struct DataTypes {
     /// Targets of module aliases, which were resolved before any class was
     /// known to be a view.
     pending_aliases: RefCell<Vec<TypeRef>>,
+    /// Enum payloads, whose rules may depend on definitions still in the queue.
+    pending_payloads: RefCell<Vec<PendingPayload>>,
     deferred: Cell<bool>,
     depth: Cell<usize>,
     /// The instance being defined, whose fields request further instances.
@@ -132,6 +134,30 @@ impl PendingBound {
         }
         let message = generics::unsatisfied_builtin(&self.bound, &self.argument);
         Err(attribute_std(&self.required, self.at.error(message)))
+    }
+}
+
+/// A written enum payload, checked again once every definition is complete.
+#[derive(Clone)]
+struct PendingPayload {
+    written: TypeRef,
+    /// The generic instance whose definition wrote the payload.
+    required: Option<Arc<Instantiation>>,
+}
+
+impl PendingPayload {
+    /// Applies every rule of the written type, then the payload's own.
+    fn validate(&self, aliases: &TypeAliases) -> Result<()> {
+        let result = self.written.resolve(aliases).and_then(|ty| {
+            match ty.as_ref().and_then(Ty::storage_barrier) {
+                Some(barrier) => Err(self.written.at.error(barrier.message("enum payloads"))),
+                None => Ok(()),
+            }
+        });
+        result.map_err(|error| match &self.required {
+            Some(required) => attribute_std(required, error),
+            None => error,
+        })
     }
 }
 
@@ -1083,6 +1109,13 @@ impl TypeAliases {
             for target in std::mem::take(&mut *self.data.pending_aliases.borrow_mut()) {
                 target.resolve(self)?;
             }
+            // A type formed before a view class was defined, such as the
+            // anonymous sum `View | i64` or a `Callable` signature, does not
+            // show the view to `storage_barrier`. Payloads follow the aliases
+            // so that a payload of an invalid alias blames the alias.
+            for payload in std::mem::take(&mut *self.data.pending_payloads.borrow_mut()) {
+                payload.validate(self)?;
+            }
             debug_assert!(self.data.pending_types.borrow().is_empty());
             for (name, ty, actual) in &defined {
                 let at = || declared_at(name);
@@ -1103,19 +1136,6 @@ impl TypeAliases {
                             }
                         }
                     }
-                }
-                // A forward class name may not yet reveal its borrowed fields
-                // while its containing enum is resolved. Recheck once every
-                // nominal definition in this bounded batch is complete.
-                if let Ty::Enum(enumeration) = ty
-                    && let Some(barrier) = enumeration
-                        .get()
-                        .variants
-                        .iter()
-                        .flat_map(|variant| &variant.fields)
-                        .find_map(Ty::storage_barrier)
-                {
-                    return Err(at().error(barrier.message("enum payloads")));
                 }
             }
             for (array, at) in std::mem::take(&mut *self.data.pending_arrays.borrow_mut()) {
@@ -1177,6 +1197,7 @@ impl TypeAliases {
             self.data.pending_keys.borrow_mut().clear();
             self.data.pending_bounds.borrow_mut().clear();
             self.data.pending_aliases.borrow_mut().clear();
+            self.data.pending_payloads.borrow_mut().clear();
         }
         self.data.deferred.set(false);
         self.data.depth.set(0);
@@ -1249,14 +1270,24 @@ impl TypeAliases {
             .map(|(name, fields)| {
                 let fields = fields
                     .iter()
-                    .map(|t| Ok(t.resolve(self)?.unwrap_or(Ty::Unit)))
+                    .map(|t| {
+                        let ty = t.resolve(self)?.unwrap_or(Ty::Unit);
+                        // As for class fields, `finish_types` reports the rest.
+                        if let Some(barrier) = ty.storage_barrier()
+                            && !barrier.needs_definitions()
+                        {
+                            return Err(t.at.error(barrier.message("enum payloads")));
+                        }
+                        self.data
+                            .pending_payloads
+                            .borrow_mut()
+                            .push(PendingPayload {
+                                written: t.clone(),
+                                required: self.data.required_instance(),
+                            });
+                        Ok(ty)
+                    })
                     .collect::<Result<Vec<_>>>()?;
-                // As for class fields, `finish_types` reports the rest.
-                if let Some(barrier) = fields.iter().find_map(Ty::storage_barrier)
-                    && !barrier.needs_definitions()
-                {
-                    return Err(declaration.at.error(barrier.message("enum payloads")));
-                }
                 Ok(crate::sum::Variant {
                     name: name.clone(),
                     fields,

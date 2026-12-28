@@ -1073,7 +1073,7 @@ impl Lower<'_> {
             };
             let output = crate::sum::option(element.element.clone());
             let item = element.element.clone();
-            let (ty, loan) = self.read_place(&local, ops);
+            let (ty, loan) = self.read_place(&local, at, ops)?;
             ops.push(Op::Collection(CollectionOp::Next(ty)));
             ops.push(Op::UseLoan(loan));
             self.generator_item(&item, Some(loan), Some(local.slot), at, ops)?;

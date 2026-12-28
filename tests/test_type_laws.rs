@@ -402,36 +402,55 @@ enum Stored {
     Carrier,
 }
 
-/// Views live only in locals and calls. An alias adds no rule and lifts none,
-/// wherever the view class is declared.
-#[test]
-fn aliases_store_what_their_targets_may_store() {
+/// Declarations named by the types of `storage_types`.
+const STORAGE_NOMINALS: &str = "\
+class View:
+    data: &i64
+class Cursor[T]:
+    data: &T
+class Plain:
+    n: i64
+class Cell[T]:
+    held: T
+class Tag[T]:
+    n: i64
+enum Packet[T]:
+    One(T)
+";
+const GENERIC_STORAGE: &str = "cannot be stored in generic data";
+
+/// Every type of up to two nested constructors over owned and view leaves,
+/// with what a value of it stores and the first rule that writing it breaks.
+fn storage_types() -> Vec<(String, Stored, Option<&'static str>)> {
     const STORED: &str = "cannot be stored in";
     const OWNED: &str = "wholly owned type";
-    const GENERIC: &str = "cannot be stored in generic data";
-    // Only `lends` may hold a view, and only a view itself.
+    // What the constructor makes of a view it may name. A signature stores
+    // none of the types it names.
     let constructors = [
-        ("list[{}]", false, STORED),
-        ("dict[i64, {}]", false, STORED),
-        ("Box[{}]", false, STORED),
-        ("Shared[{}]", false, STORED),
-        ("tuple[{}, i64]", false, STORED),
-        ("array[{}, 2]", false, STORED),
-        ("Cell[{}]", false, STORED),
-        ("Tag[{}]", false, STORED),
-        ("Packet[{}]", false, STORED),
-        ("({} | bool)", false, "storable owned types"),
-        ("Sender[{}]", false, OWNED),
-        ("Future[{}]", false, OWNED),
-        ("Option[{}]", true, STORED),
-        ("Result[{}, str]", true, STORED),
-        ("Result[i64, {}]", false, "Result errors cannot carry"),
+        ("list[{}]", None, STORED),
+        ("dict[i64, {}]", None, STORED),
+        ("Box[{}]", None, STORED),
+        ("Shared[{}]", None, STORED),
+        ("tuple[{}, i64]", None, STORED),
+        ("array[{}, 2]", None, STORED),
+        ("Cell[{}]", None, STORED),
+        ("Tag[{}]", None, STORED),
+        ("Packet[{}]", None, STORED),
+        ("({} | bool)", None, "storable owned types"),
+        ("Sender[{}]", None, OWNED),
+        ("Future[{}]", None, OWNED),
+        ("Option[{}]", Some(Stored::Carrier), STORED),
+        ("Result[{}, str]", Some(Stored::Carrier), STORED),
+        ("Result[i64, {}]", None, "Result errors cannot carry"),
+        ("Callable[[{}], i64]", Some(Stored::Owned), ""),
+        ("Callable[[&i64], {}]", Some(Stored::Owned), ""),
     ];
     let apply = |(ty, stored, reason): &(String, Stored, Option<&'static str>),
-                 (form, lends, why): (&str, bool, &'static str)| {
-        let (stored, own) = match stored {
-            Stored::Owned => (Stored::Owned, None),
-            Stored::View if lends => (Stored::Carrier, None),
+                 (form, of_view, why): (&str, Option<Stored>, &'static str)| {
+        let (stored, own) = match (stored, of_view) {
+            (Stored::Owned, _) => (Stored::Owned, None),
+            (Stored::View, Some(stored)) => (stored, None),
+            (Stored::Carrier, Some(Stored::Owned)) => (Stored::Owned, None),
             _ => (Stored::Owned, Some(why)),
         };
         (form.replace("{}", ty), stored, reason.or(own))
@@ -450,22 +469,29 @@ fn aliases_store_what_their_targets_may_store() {
             types.extend(constructors.map(|outer| apply(&inner, outer)));
         }
     }
-    let nominals = "\
-class View:
-    data: &i64
-class Cursor[T]:
-    data: &T
-class Plain:
-    n: i64
-class Cell[T]:
-    held: T
-class Tag[T]:
-    n: i64
-enum Packet[T]:
-    One(T)
-";
+    types
+}
+
+/// Checks that the declaration is rejected on either side of the nominals, for
+/// one of the reasons that apply to it.
+fn reject_storage(declaration: &str, reasons: &[&'static str]) {
+    for source in [
+        format!("{STORAGE_NOMINALS}{declaration}"),
+        format!("{declaration}{STORAGE_NOMINALS}"),
+    ] {
+        let given = reasons
+            .iter()
+            .find(|reason| mismatch(source.clone(), &Reject(reason)).is_none());
+        check(source, Reject(given.unwrap_or(&reasons[0])));
+    }
+}
+
+/// Views live only in locals and calls. An alias adds no rule and lifts none,
+/// wherever the view class is declared.
+#[test]
+fn aliases_store_what_their_targets_may_store() {
     let mut accepted = String::new();
-    for (i, (ty, _, reason)) in types.iter().enumerate() {
+    for (i, (ty, _, reason)) in storage_types().iter().enumerate() {
         let alias = format!("type A{i} = {ty}\n");
         let direct = format!("def direct{i}(x: {ty}) -> ():\n    ()\n");
         let Some(reason) = *reason else {
@@ -473,19 +499,48 @@ enum Packet[T]:
                 &format!("{alias}{direct}def aliased{i}(x: A{i}) -> ():\n    direct{i}(x)\n");
             continue;
         };
-        check(format!("{nominals}{direct}"), Reject(reason));
-        for source in [format!("{nominals}{alias}"), format!("{alias}{nominals}")] {
-            // A generic argument is rejected whole, before its parts.
-            let reason = if mismatch(source.clone(), &Reject(GENERIC)).is_none() {
-                GENERIC
-            } else {
-                reason
-            };
-            check(source, Reject(reason));
+        check(format!("{STORAGE_NOMINALS}{direct}"), Reject(reason));
+        // A generic argument is rejected whole, before its parts.
+        reject_storage(&alias, &[reason, GENERIC_STORAGE]);
+    }
+    check(format!("{STORAGE_NOMINALS}{accepted}"), Accept);
+    check(format!("{accepted}{STORAGE_NOMINALS}"), Accept);
+}
+
+/// An enum payload and a class field admit the same types, except that a field
+/// may itself be a reference, which makes its class a view.
+#[test]
+fn payloads_store_what_class_fields_may_store() {
+    let mut accepted = String::new();
+    for (i, (ty, stored, reason)) in storage_types().iter().enumerate() {
+        let forms = [
+            (
+                format!("class C{i}:\n    held: {ty}\n"),
+                "cannot be stored in class fields",
+            ),
+            (
+                format!("enum E{i}:\n    One(i64, {ty})\n"),
+                "cannot be stored in enum payloads",
+            ),
+            // A generic declaration is checked by its instances.
+            (
+                format!(
+                    "enum G{i}[T]:\n    One(T, {ty})\ndef g{i}(x: &G{i}[i64]) -> ():\n    ()\n"
+                ),
+                "cannot be stored in enum payloads",
+            ),
+        ];
+        for (declaration, place) in forms {
+            match *reason {
+                // The part and the whole may each break a rule.
+                Some(reason) => reject_storage(&declaration, &[reason, GENERIC_STORAGE, place]),
+                None if *stored == Stored::Owned => accepted += &declaration,
+                None => reject_storage(&declaration, &[place]),
+            }
         }
     }
-    check(format!("{nominals}{accepted}"), Accept);
-    check(format!("{accepted}{nominals}"), Accept);
+    check(format!("{STORAGE_NOMINALS}{accepted}"), Accept);
+    check(format!("{accepted}{STORAGE_NOMINALS}"), Accept);
 }
 
 #[test]

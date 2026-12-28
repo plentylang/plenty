@@ -117,3 +117,164 @@ fn owned_resolved_environments_remain_storable() {
     );
     check_source(&source).unwrap();
 }
+
+/// An enum that held a view inside a sum outlived the list the
+/// view borrows.
+#[test]
+fn an_enum_payload_cannot_smuggle_a_view_out_of_its_owner() {
+    let view = "class View:\n    data: &list[i64]\n";
+    let slot = "enum Slot:\n    One(View | i64)\n";
+    let rest = "\
+def peek(slot: &Slot) -> Result[(), IoError]:
+    match slot:
+        case Slot.One(inner):
+            match inner:
+                case View(data):
+                    print(data)?
+                case _:
+                    pass
+    Ok(())
+def make() -> Result[Slot, AllocError]:
+    owner = [11, 22, 33]?
+    Ok(Slot.One(View(&owner)))
+def main() -> Result[(), AllocError | IoError]:
+    slot = make()?
+    other = [77, 88, 99]?
+    peek(&slot)?
+    print(other)?
+    Ok(())
+";
+    for (source, line) in [
+        (format!("{view}{slot}{rest}"), 4),
+        (format!("{slot}{view}{rest}"), 2),
+    ] {
+        let error = check_source(&source).unwrap_err().to_string();
+        let expected = format!("{line}:9: anonymous sum members must be storable owned types");
+        assert!(error.starts_with(&expected), "{error}");
+    }
+}
+
+/// Matching the view inside such a payload panicked.
+#[test]
+fn matching_a_view_inside_an_invalid_payload_is_an_error() {
+    let source = "\
+class View:
+    data: &list[i64]
+enum Slot:
+    One(View | i64)
+def main() -> Result[(), AllocError]:
+    xs = [1, 2, 3]?
+    slot = Slot.One(View(&xs))
+    match slot:
+        case Slot.One(View(view)):
+            for n in view.data:
+                pass
+        case _:
+            pass
+    Ok(())
+";
+    let error = check_source(source).unwrap_err().to_string();
+    assert!(
+        error.starts_with("4:9: anonymous sum members must be storable owned types"),
+        "{error}"
+    );
+}
+
+/// The payload is blamed at the type that breaks a rule, as a class field is.
+#[test]
+fn invalid_payloads_are_reported_where_the_type_is_written() {
+    let nominals = "\
+class View:
+    data: &i64
+class Cell[T]:
+    held: T
+enum Packet[T]:
+    One(T)
+";
+    // The marked type is the one that breaks a rule.
+    for (payload, reason) in [
+        ("^View", "view classes cannot be stored in "),
+        ("^Option[View]", "an Option or Result carrying a reference"),
+        ("^Generator[i64]", "generators cannot be stored in "),
+        (
+            "^list[View]",
+            "view classes cannot be stored in collections",
+        ),
+        ("Box[^View | i64]", "anonymous sum members"),
+        ("list[^View | i64]", "anonymous sum members"),
+        ("Option[^View | i64]", "anonymous sum members"),
+        ("Cell[^View | i64]", "anonymous sum members"),
+        ("Packet[^View | i64]", "anonymous sum members"),
+        (
+            "^SendError[View]",
+            "references cannot be stored in enum payloads",
+        ),
+        ("Callable[[^View | i64], i64]", "anonymous sum members"),
+        (
+            "Callable[[^list[View]], i64]",
+            "view classes cannot be stored in collections",
+        ),
+        (
+            "Callable[[], ^list[View]]",
+            "view classes cannot be stored in collections",
+        ),
+        (
+            "BoxedCallable[[^Box[View]], i64]",
+            "view classes cannot be stored in a box",
+        ),
+    ] {
+        let marker = payload.find('^').unwrap();
+        let written = payload.replace('^', "");
+        // A field may be rejected for the whole type or for the part.
+        for (declaration, column, reason) in [
+            (format!("class User:\n    held: {written}\n"), 11, ""),
+            (format!("enum User:\n    One({written})\n"), 9, reason),
+            (
+                format!(
+                    "enum User[T]:\n    One({written}, T)\ndef f(u: &User[i64]) -> ():\n    ()\n"
+                ),
+                9,
+                reason,
+            ),
+        ] {
+            for (source, line) in [
+                (format!("{declaration}{nominals}"), 2),
+                (format!("{nominals}{declaration}"), 8),
+            ] {
+                let source = format!("{source}def main() -> ():\n    pass\n");
+                let error = check_source(&source).unwrap_err().to_string();
+                let expected = format!("{line}:{}: {reason}", column + marker);
+                assert!(
+                    error.starts_with(&expected),
+                    "expected {expected}, got {error}\n{source}"
+                );
+            }
+        }
+    }
+}
+
+/// A signature names types without storing them.
+#[test]
+fn payloads_may_name_views_in_signatures() {
+    check_source(
+        "\
+enum Reader:
+    Apply(Callable[[View], i64])
+    Find(Callable[[&list[i64]], Option[View]])
+class View:
+    data: &list[i64]
+def first(view: View) -> i64:
+    data = view.data
+    data[0]
+def main() -> Result[(), AllocError | IoError]:
+    xs = [1, 2, 3]?
+    match Reader.Apply(first):
+        case Reader.Apply(read):
+            print(read(View(&xs)))?
+        case _:
+            pass
+    Ok(())
+",
+    )
+    .unwrap();
+}
