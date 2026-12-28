@@ -967,6 +967,8 @@ mod test_clap_abi;
 
 #[path = "test_forward_callables.rs"]
 mod test_forward_callables;
+#[path = "test_forward_keys.rs"]
+mod test_forward_keys;
 #[path = "test_fs_create_dirs.rs"]
 mod test_fs_create_dirs;
 

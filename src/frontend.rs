@@ -583,11 +583,7 @@ impl TypeRef {
                 return Err(self.at.error("KeyView requires one key type"));
             }
             let key = self.args[0].resolve(aliases)?.unwrap_or(Ty::Unit);
-            if !key.hashable() {
-                return Err(self
-                    .at
-                    .error(key.key_type_error("KeyView requires a hashable key type")));
-            }
+            aliases.check_key(&key, "KeyView requires a hashable key type", &self.at)?;
             return Ok(Some(Ty::KeyView(Ty::arc(key))));
         }
         if matches!(name.as_str(), "list" | "dict" | "set") {
@@ -608,19 +604,15 @@ impl TypeRef {
             return Ok(Some(match name.as_str() {
                 "list" => Ty::List(Ty::arc(args[0].clone())),
                 "set" => {
-                    if !args[0].hashable() {
-                        return Err(self
-                            .at
-                            .error(args[0].key_type_error("set elements must satisfy KeyType")));
-                    }
+                    aliases.check_key(&args[0], "set elements must satisfy KeyType", &self.at)?;
                     Ty::Set(Ty::arc(args[0].clone()))
                 }
                 _ => {
-                    if !args[0].hashable() {
-                        return Err(self.at.error(
-                            args[0].key_type_error("dictionary keys must satisfy KeyType"),
-                        ));
-                    }
+                    aliases.check_key(
+                        &args[0],
+                        "dictionary keys must satisfy KeyType",
+                        &self.at,
+                    )?;
                     Ty::Dict(Ty::arc(args[0].clone()), Ty::arc(args[1].clone()))
                 }
             }));
