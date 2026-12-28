@@ -29,6 +29,14 @@ staged design and rationale.
 | `bytes` | Base64 encoding only; decode into owning `Bytes` |
 | Class or enum | Derived or handwritten hooks |
 
+A concrete encoder can distinguish dictionaries from records, even when both
+are empty. Supply a public, non-generic
+`start_serial_dictionary(self: &mut S) -> Result[(), E]` with the same
+signature as `start_object`. For `dict[str, T]`, `encode` calls this method
+when available and otherwise calls `start_object`. Both paths emit each
+`key` and value followed by a single `end_object`. Derived classes always
+use `start_object`.
+
 Nested `Option[Option[T]]`, including through transparent `Box` wrappers, is
 rejected because two levels of `Nothing` would
 both encode as null. `Result`, unions, dictionary keys other than

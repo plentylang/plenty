@@ -3110,7 +3110,7 @@ impl Engine {
             &mut replacements,
             aliases,
             at,
-            &|method| self.methods.contains_key(method),
+            (&self.methods, access),
         )
         .map_err(|error| match aliases.data.serial_field(at) {
             Some(field) => at.error(format!("field `{field}`: {error}")),
