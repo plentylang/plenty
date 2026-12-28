@@ -42,18 +42,19 @@ For linker prerequisites and the ARM64 Linux compiler archive, see [Setting up](
 Here's a small word counter:
 
 ```python
-def main() -> Result[(), AllocError | IoError]:
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
     text = "small language big ideas small programs"
     mut counts: dict[str, i64] = {}?
     for word in text.split()?:
-        counts.insert(word, counts.get(word, 0) + 1)?
+        *counts.get_or_insert(word, 0)? += 1
     print(counts)?
     Ok(())
 ```
 
 - Bindings are immutable unless declared `mut`.
-- Allocation and I/O return errors explicitly; `?` propagates them.
-- `AllocError | IoError` declares the possible error types.
+- `get_or_insert` looks up each word once and lends its count. The `*` lets us update it in place.
+- `?` propagates allocation and I/O failures. The checked increment can also
+  return `OverflowError[i64]`, so `main` declares all three errors.
 
 Save it as `main.plenty` and compile a native executable:
 

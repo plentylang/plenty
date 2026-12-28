@@ -603,6 +603,58 @@ fn run_shard(shard: usize, shards: usize) {
 }
 
 #[test]
+fn readme_demo_builds_and_runs_as_printed() {
+    let markdown = include_str!("../README.md").replace("\r\n", "\n");
+    let demo = markdown
+        .split_once("\n## Demo\n")
+        .expect("README must include the demo")
+        .1
+        .split("\n## ")
+        .next()
+        .unwrap();
+    let blocks = fences("README.md", demo);
+    let [source, build, expected, script, _shebang] = blocks.as_slice() else {
+        panic!("expected the README program, build, output, script and shebang commands")
+    };
+    assert_eq!(source.language, "python");
+    assert_eq!(expected.language, "text");
+    assert!(!expected.body.trim().is_empty());
+    assert_eq!(
+        build.body,
+        "plenty --compile main.plenty --release -o main\n./main\n"
+    );
+    assert_eq!(script.body, "plenty script main.plenty\n");
+
+    let workspace =
+        Workspace(std::env::temp_dir().join(format!("plenty-readme-{}", std::process::id())));
+    std::fs::create_dir(&workspace.0).unwrap();
+    std::fs::write(workspace.0.join("main.plenty"), &source.body).unwrap();
+    // Use this checkout's compiler and pass arguments directly, without a shell.
+    for line in build.body.lines().chain(script.body.lines()) {
+        let mut words = line.split_ascii_whitespace();
+        let executable = match words.next().unwrap() {
+            "plenty" => PathBuf::from(env!("CARGO_BIN_EXE_plenty")),
+            "./main" => workspace.0.join("main"),
+            other => panic!("unexpected README command {other}"),
+        };
+        let output = Command::new(executable)
+            .current_dir(&workspace.0)
+            .env("PLENTY_CACHE_DIR", workspace.0.join("cache"))
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{line}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if !line.starts_with("plenty --compile ") {
+            assert_eq!(output.stdout, expected.body.as_bytes(), "{line}");
+        }
+    }
+}
+
+#[test]
 fn homepage_example_matches_the_language() {
     let page = include_str!("../website/index.html");
     let (before, block) = page
