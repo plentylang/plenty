@@ -105,6 +105,49 @@ def main() -> Result[(), AllocError | IoError | SpawnError[()]]:
 }
 
 #[test]
+fn selected_list_copies_use_and_keep_the_destination_allocator() {
+    assert_stdout(
+        &format!(
+            r#"{POLICY}
+def main() -> Result[(), AllocError | IoError]:
+    out = budget("out", 5)
+    source = [1i32, 2i32, 3i32, 4i32]?
+    empty: list[i32] = []?
+    mut copied = out.copy(&source)?
+    none = out.copy(&empty)?
+    drop(source)
+    print(copied, none)?
+    match copied.append(5i32):
+        case Err(error):
+            print(error, copied)?
+        case Ok(_):
+            print("unexpected growth")?
+    Ok(())
+"#
+        ),
+        "[1, 2, 3, 4] []\nrefused out\nAllocError.OutOfMemory [1, 2, 3, 4]\nout 0 5\n",
+    );
+}
+
+#[test]
+fn refused_selected_list_copies_release_their_blocks() {
+    for blocks in 0..3 {
+        assert_stdout(
+            &format!(
+                r#"{POLICY}
+def main() -> Result[(), AllocError | IoError]:
+    out = budget("out", {blocks})
+    source = [1, 2, 3]?
+    print(out.copy(&source).is_err(), source)?
+    Ok(())
+"#
+            ),
+            &format!("refused out\nTrue [1, 2, 3]\nout 0 {blocks}\n"),
+        );
+    }
+}
+
+#[test]
 fn zero_width_flat_field_does_not_displace_its_owned_sibling() {
     assert_stdout(
         r#"import std.alloc as alloc

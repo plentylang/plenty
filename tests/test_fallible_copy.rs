@@ -31,6 +31,187 @@ print(str.repr(copy({1, 2}.unwrap())).unwrap()).unwrap()
     );
 }
 
+/// Copies, and full slices, of lists of every element layout equal the source
+/// and stay independent when either side changes. Lengths include zero, and one
+/// source has just been popped, which can leave a dead row in its buffer.
+#[rstest]
+#[case::u8("u8", "u8(i % 251)", "7u8")]
+#[case::i16("i16", "i16(i) - 20i16", "-7i16")]
+#[case::i32("i32", "i32(i) - 20i32", "-7i32")]
+#[case::i64("i64", "i - 20", "-7")]
+#[case::f32("f32", "f32(i) / 2.0f32", "-0.5f32")]
+#[case::f64("f64", "f64(i) / 2.0", "-0.5")]
+#[case::boolean("bool", "i % 3 == 0", "True")]
+#[case::unit("()", "()", "()")]
+#[case::range("range[i64]", "range(i, 2 * i)", "range(90, 95)")]
+#[case::plain_enum("Color", "pick(i, Color.Red, Color.Blue)", "Color.Green")]
+#[case::option("Option[i64]", "pick(i, Some(i), Nothing)", "Some(-7)")]
+#[case::nested_option(
+    "Option[Option[i64]]",
+    "pick(i, Some(Some(i)), Some(Nothing))",
+    "Some(Some(-7))"
+)]
+#[case::option_range(
+    "Option[range[i64]]",
+    "pick(i, Some(range(i)), Nothing)",
+    "Some(range(95))"
+)]
+#[case::wide_enum("Shape", "pick(i, Shape.Dot, Shape.Line(i, -i))", "Shape.Line(90, 95)")]
+#[case::tuple("(i64, u8)", "(i, u8(i % 251))", "(-7, 7u8)")]
+#[case::record("Point", "Point(i, f64(i))", "Point(-7, 0.5)")]
+#[case::newtype("Meters", "Meters(i32(i))", "Meters(-7i32)")]
+#[case::array(
+    "array[i32, 3]",
+    "array[i32, 3].filled(i32(i))",
+    "array[i32, 3].filled(-7i32)"
+)]
+#[case::text("str", "str.repr(i)?", "(\"heap-backed \" + \"replacement text\")?")]
+#[case::option_text(
+    "Option[str]",
+    "pick(i, Some(str.repr(i)?), Nothing)",
+    "Some((\"heap-backed \" + \"replacement text\")?)"
+)]
+#[case::list("list[i64]", "[i, -i]?", "[-7]?")]
+fn copied_lists_of_every_element_layout_are_independent(
+    #[case] element: &str,
+    #[case] value: &str,
+    #[case] other: &str,
+) {
+    super::test_std_alloc::assert_stdout(
+        &format!(
+            r#"import std.test as t
+enum Color:
+    Red
+    Green
+    Blue
+enum Shape:
+    Dot
+    Line(i64, i64)
+class Point:
+    x: i64
+    y: f64
+class Meters:
+    n: i32
+def pick[T](i: i64, even: T, odd: T) -> T:
+    if i % 2 == 0:
+        return even
+    odd
+def make(n: i64) -> Result[list[{element}], AllocError | FormatError]:
+    mut out: list[{element}] = []?
+    for i in range(n):
+        unchecked:
+            out.append({value})?
+    Ok(out)
+def check(n: i64) -> Result[(), AllocError | FormatError | t.TestError]:
+    mut source = make(n)?
+    expected = make(n)?
+    mut copied = copy(&source)?
+    sliced = source[:]?
+    t.check(copied == expected, "copied == expected")?
+    t.check(sliced == expected, "sliced == expected")?
+    source.append({other})?
+    t.check(copied == expected, "copied == expected")?
+    source.clear()
+    source.append({other})?
+    t.check(copied == expected, "copied == expected")?
+    t.check(sliced == expected, "sliced == expected")?
+    copied.append({other})?
+    t.check(copied.pop() == Some({other}), "copied.pop()")?
+    t.check(len(source) == 1, "len(source) == 1")?
+    again = copy(&copied)?
+    drop(copied)
+    t.check(again == expected, "again == expected")?
+    Ok(())
+def main() -> Result[(), AllocError | FormatError | IoError | t.TestError]:
+    for n in [0, 1, 2, 15, 16, 17, 100]?:
+        check(n)?
+    print("done")?
+    Ok(())
+"#
+        ),
+        "done\n",
+    );
+}
+
+#[test]
+fn lists_nested_in_every_container_are_copied_independently() {
+    native(
+        r#"
+class Holder:
+    tag: i64
+    data: list[i32]
+enum Item:
+    Empty
+    Full(i64, list[i32])
+class All:
+    record: Holder
+    item: Item
+    pair: (u8, list[i32])
+    option: Option[list[i32]]
+    boxed: Box[list[i32]]
+    rows: list[list[i32]]
+    mapping: dict[i64, list[i32]]
+def make(first: i32) -> Result[All, AllocError]:
+    Ok(All(
+        Holder(1, [first, 2i32]?),
+        Item.Full(2, [first, 3i32]?),
+        (3u8, [first, 4i32]?),
+        Some([first, 5i32]?),
+        Box([first, 6i32]?)?,
+        [[first]?, []?, [7i32, 8i32]?]?,
+        {1: [first]?, 2: []?}?,
+    ))
+mut source = make(1i32).unwrap()
+mut copied = copy(&source).unwrap()
+print(copied == source).unwrap()
+source.record.data.append(9i32).unwrap()
+source.rows[0].append(9i32).unwrap()
+source.mapping.insert(1, [9i32].unwrap()).unwrap()
+print(copied == make(1i32).unwrap()).unwrap()
+copied.rows[2].clear()
+print(source.rows, copied.rows).unwrap()
+drop(source)
+print(copied.record, copied.pair, copied.mapping).unwrap()
+"#,
+        "True\nTrue\n[[1, 9], [], [7, 8]] [[1], [], []]\nHolder(tag=1, data=[1, 2]) (3, [1, 4]) {1: [1], 2: []}",
+    );
+}
+
+/// A list takes its rows' buffer and its header. A refused copy must release
+/// what it holds, which the runtime checks at exit, and leave the source whole.
+#[cfg(feature = "runtime-checks")]
+#[rstest]
+#[case("[1u8, 2u8, 3u8]", 2)]
+#[case("[1, 2, 3]", 2)]
+#[case("[Some(1), Nothing]", 2)]
+#[case("[range(3), range(1, 4)]", 2)]
+#[case("[[1, 2].unwrap(), [3].unwrap()]", 6)]
+fn each_list_copy_allocation_can_fail(#[case] literal: &str, #[case] allocations: usize) {
+    for budget in 0..=allocations {
+        native(
+            &format!(
+                r#"
+source = {literal}.unwrap()
+print("__test_fail_allocations_after_{budget}__").unwrap()
+result = copy(&source)
+print("__test_restore_allocations__").unwrap()
+match result:
+    case Ok(value):
+        print(value == source).unwrap()
+    case Err(error):
+        print(error).unwrap()
+print(copy(&source).unwrap() == source).unwrap()
+"#
+            ),
+            if budget == allocations {
+                "True\nTrue"
+            } else {
+                "AllocError.OutOfMemory\nTrue"
+            },
+        );
+    }
+}
+
 #[cfg(feature = "runtime-checks")]
 #[test]
 fn every_nested_record_enum_and_list_copy_allocation_can_fail() {
