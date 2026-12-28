@@ -31,6 +31,8 @@ pub struct Facts {
     /// Reaches a `Shared` owner, which has no equality or formatting:
     /// several owners observe one value.
     pub shared: bool,
+    /// Finite, and every stored type allows hashing: valid as a dict key.
+    pub hashable: bool,
 }
 
 /// Which edges of a type graph a walk follows.
@@ -81,6 +83,7 @@ impl Ty {
                 ),
                 concurrent_handle: self.is_concurrent_handle(),
                 atomic: matches!(self, Self::Atomic(_)),
+                hashable: self.hashes_itself(),
                 ..Facts::default()
             };
         }
@@ -145,7 +148,8 @@ impl Ty {
     /// instead of walking the graph again; nominal contents answer from their
     /// cache. This equals a walk from the owner: each fact is a union over
     /// reachable nodes or a property of the cycles they reach, and the owner
-    /// adds one node that reaches a cycle only through its contents.
+    /// adds one node that reaches a cycle only through its contents. No
+    /// collection or box is hashable, whatever it holds.
     fn owner_facts(contents: &[&Self]) -> Facts {
         let mut facts = Facts {
             affine: true,
@@ -233,6 +237,7 @@ impl Ty {
             copyable: true,
             complete: true,
             reflexive: true,
+            hashable: true,
             ..Facts::default()
         };
         let mut nodes = vec![self.clone()];
@@ -252,6 +257,7 @@ impl Ty {
             facts.shared |= matches!(nodes[i], Self::Shared(_));
             facts.no_equality |= nodes[i].columnar_equality_disabled();
             facts.owned_text |= matches!(nodes[i], Self::Str);
+            facts.hashable = facts.hashable && nodes[i].hashes_itself();
             facts.reflexive &= !nodes[i].is_float() && !matches!(nodes[i], Self::Clist(_));
             let weight = match &nodes[i] {
                 Self::Enum(t) => t.try_get().map_or(0, |definition| {
@@ -437,6 +443,7 @@ impl Ty {
         // for unbounded recursive values until an iterative implementation exists.
         facts.copyable &= !facts.recursive;
         facts.affine |= facts.recursive;
+        facts.hashable &= facts.complete && !facts.recursive;
         facts
     }
     pub fn recursive_data(&self) -> bool {
