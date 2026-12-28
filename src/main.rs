@@ -31,7 +31,7 @@ Project commands (run inside a directory containing plenty.toml or below it):
        plenty run [--timings] [--fast-compile] [--cpu LEVEL] [--no-strip] [--locked] [--offline]
                   [--bin NAME] [-- ARGS...]
        plenty test [--timings] [--fast-compile] [--cpu LEVEL] [--locked] [--offline] [--no-capture]
-                   [--seed N] [--list] [--jobs N] [--timeout SECONDS] [FILTER...]
+                   [--seed N] [--trials N | --replay FILE] [--list] [--jobs N] [--timeout SECONDS] [FILTER...]
        plenty add [ALIAS] (--path DIR | --git URL (--tag TAG | --rev COMMIT) [--subdir DIR])
                   [--version REQ] [--offline]
        plenty fetch [--locked] [--offline]
@@ -55,7 +55,9 @@ or target/fast-compile with --fast-compile. run: build one executable and run it
 ARGS. test: run each test_* function in tests/*.plenty in its own process, or
 each tests/*.plenty program that defines main (.p files work too); a FILTER keeps the tests whose
 FILE::NAME contains it. Output is shown only for failing tests unless
---no-capture. --seed N sets PLENTY_TEST_SEED for std.test.rng. --jobs N runs at
+--no-capture. --seed N sets PLENTY_TEST_SEED for std.test.rng.
+--trials N runs one test function on N consecutive seeds, shrinking a failing
+std.test.trial. --replay FILE repeats a saved counterexample. --jobs N runs at
 most N tests at once (default: one per CPU). --timeout SECONDS fails a test
 that runs longer.
 add: add a dependency to plenty.toml and lock it. fetch: download and lock
@@ -331,6 +333,17 @@ fn test_options(args: &[String]) -> Result<TestOptions, String> {
                         .parse()
                         .map_err(|_| format!("--seed {value:?} is not a u64"))?,
                 );
+            }
+            "--trials" => {
+                let value = args.next().ok_or("--trials requires a value")?;
+                options.trials = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--trials {value:?} is not a positive count"))?,
+                );
+            }
+            "--replay" => {
+                options.replay = Some(args.next().ok_or("--replay requires a file")?.into())
             }
             "--jobs" => {
                 let value = args.next().ok_or("--jobs requires a value")?;

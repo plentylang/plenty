@@ -5626,7 +5626,7 @@ impl<'a> Sources<'a> {
     }
 }
 
-pub(crate) use modules::harness::{RETURNED_ERR, TestFile, TestReturn};
+pub(crate) use modules::harness::{ASSERTION, DISCARDED, RETURNED_ERR, TestFile, TestReturn};
 
 /// What `plenty test` runs from the test file at `path`; see [`modules::harness`].
 pub(crate) fn discover_tests(path: &std::path::Path) -> Result<TestFile> {

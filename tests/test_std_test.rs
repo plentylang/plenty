@@ -553,6 +553,260 @@ def test_scratch_left_by_trap() -> Result[(), AllocError | IoError | std.test.Te
     assert!(String::from_utf8_lossy(&output.stderr).contains("--seed \"x\" is not a u64"));
 }
 
+const PAGINATION: &str = r#"import std.test
+
+def test_pages() -> Result[(), IoError | std.test.TestError | OverflowError[i64]]:
+    mut trial = std.test.trial()?
+    rows = trial.between(0, 1000)?
+    print("rows", rows)?
+    pages = rows // 25
+    std.test.check(pages * 25 >= rows, "enough pages")?
+    Ok(())
+
+def test_pages_extra() -> Result[(), std.test.TestError]:
+    std.test.fail("wrong function selected")
+"#;
+
+fn trial_output(root: &Path, args: &[&str], success: bool) -> String {
+    let output = plenty(root, args);
+    assert_eq!(output.status.success(), success, "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn replay_file(root: &Path) -> std::path::PathBuf {
+    root.join("target/optimized/replays/calc")
+        .join(format!("pagination{}", std::env::consts::EXE_SUFFIX))
+        .join("test_pages.json")
+}
+
+#[test]
+fn pagination_shrinks_and_replays_just_the_saved_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Both names match the substring. A full name must select just one.
+    suite(root, &[("tests/pagination.plenty", PAGINATION)]);
+    let run = |jobs| {
+        trial_output(
+            root,
+            &[
+                "test",
+                "--seed",
+                "992",
+                "--trials",
+                "4",
+                "--jobs",
+                jobs,
+                "pagination::test_pages",
+            ],
+            false,
+        )
+    };
+    let output = run("1");
+    assert!(output.contains("original choices: [535]"), "{output}");
+    assert!(output.contains("shrunk choices: [1]"), "{output}");
+    assert!(output.contains("rows 1\n"), "{output}");
+    let file = replay_file(root);
+    let bytes = std::fs::read(&file).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["version"], 1);
+    assert_eq!(data["seed"], 992);
+    assert_eq!(data["choices"], serde_json::json!([[0, 1000, 1]]));
+    assert_eq!(run("4"), output);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+
+    let source = root.join("tests/pagination.plenty");
+    let replay = |jobs| {
+        trial_output(
+            root,
+            &["test", "--replay", file.to_str().unwrap(), "--jobs", jobs],
+            false,
+        )
+    };
+    let output = replay("4");
+    assert_eq!(output, replay("1"));
+    assert!(
+        output.contains("reproduced assertion") && output.contains("rows 1\n"),
+        "{output}"
+    );
+    assert!(!output.contains("wrong function") && !output.contains("probes"));
+    for (from, to, message) in [
+        ("0, 1000", "0, 999", "draw bounds changed"),
+        ("trial.between(0, 1000)?", "1", "draws changed"),
+        (
+            "pages = rows",
+            "drop(trial.between(0, 1000)?)\n    pages = rows",
+            "extra draw",
+        ),
+        ("enough pages", "something else", "replay mismatch"),
+        (
+            "rows // 25",
+            "(rows + 24) // 25",
+            "replay mismatch (passed)",
+        ),
+    ] {
+        write(&source, &PAGINATION.replace(from, to));
+        let output = replay("1");
+        assert!(
+            output.contains(message) && !output.contains("reproduced assertion"),
+            "{output}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn trial_ranges_discards_and_failures_keep_their_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    suite(
+        root,
+        &[(
+            "tests/trials.plenty",
+            r#"import std.test
+from std.time import sleep, seconds
+
+def test_passing() -> Result[(), std.test.TestError]:
+    mut trial = std.test.trial()?
+    value = trial.between(-5, 6)?
+    if std.test.seed()? == 8u64:
+        return std.test.discard()
+    std.test.check(value >= -5 and value < 6, "in bounds")
+
+def test_rejected() -> Result[(), std.test.TestError]:
+    std.test.discard()
+
+def test_distinct() -> Result[(), std.test.TestError | AllocError]:
+    mut trial = std.test.trial()?
+    rows = trial.between(0, 1000)?
+    size = trial.between(-1000, -2)?
+    if rows == 0:
+        values = [1]?
+        drop(values[len(values)])
+    if rows == 1:
+        return std.test.discard()
+    if rows == 2:
+        return std.test.fail("different assertion")
+    std.test.fail("original assertion")
+
+def test_identity() -> Result[(), std.test.TestError]:
+    mut trial = std.test.trial()?
+    if trial.between(0, 1000)? == 0:
+        return std.test.equal(&"another", &": assertion failed: data")
+    std.test.equal(&"original", &": assertion failed: data")
+
+def test_timeout() -> Result[(), std.test.TestError]:
+    mut trial = std.test.trial()?
+    if trial.between(0, 1000)? == 0:
+        sleep(&seconds(600u32))
+    std.test.fail("preserved")
+
+def test_bad_range() -> Result[(), std.test.TestError]:
+    mut trial = std.test.trial()?
+    drop(trial.between(1, 1)?)
+    Ok(())
+
+def test_too_many() -> Result[(), std.test.TestError]:
+    mut trial = std.test.trial()?
+    for _ in range(257):
+        drop(trial.between(0, 1)?)
+    Ok(())
+"#,
+        )],
+    );
+    let run = |filter, success| {
+        trial_output(
+            root,
+            &[
+                "test",
+                "--trials",
+                "3",
+                "--timeout",
+                "1",
+                "--seed",
+                "992",
+                filter,
+            ],
+            success,
+        )
+    };
+    let passed = trial_output(
+        root,
+        &["test", "--trials", "3", "--seed", "7", "passing"],
+        true,
+    );
+    assert!(passed.contains("2 passed, 1 discarded"), "{passed}");
+    assert!(run("rejected", false).contains("all trials discarded"));
+    assert!(run("bad_range", false).contains("TestError.EmptyRange"));
+    assert!(run("too_many", false).contains("TestError.LimitExceeded"));
+    let output = run("distinct", false);
+    assert!(
+        output.contains("shrink candidate rejected: exit status 1"),
+        "{output}"
+    );
+    assert!(
+        output.contains("shrunk choices: [3, -3]") && output.contains("original assertion"),
+        "{output}"
+    );
+    let output = run("identity", false);
+    assert!(
+        output.contains("shrunk choices: [1]") && output.contains("left: \"original\""),
+        "{output}"
+    );
+    let output = run("timeout", false);
+    assert!(
+        output.contains("shrink candidate rejected: timed out after 1s"),
+        "{output}"
+    );
+    assert!(
+        output.contains("shrunk choices: [535]") && output.contains("preserved"),
+        "{output}"
+    );
+}
+
+#[test]
+fn invalid_trial_commands_and_replay_files_fail_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    suite(root, &[("tests/pagination.plenty", PAGINATION)]);
+    for (args, reason) in [
+        (&["test", "--trials", "0"][..], "positive count"),
+        (
+            &["test", "--seed", "18446744073709551615", "--trials", "2"],
+            "seed range exceeds",
+        ),
+        (&["test", "--trials", "2"], "exactly one"),
+        (
+            &["test", "--replay", "file", "--seed", "1"],
+            "selects its own",
+        ),
+        (
+            &["test", "--trials", "2", "--no-capture"],
+            "require captured",
+        ),
+    ] {
+        let output = plenty(root, args);
+        assert!(
+            !output.status.success() && stderr(&output).contains(reason),
+            "{output:?}"
+        );
+    }
+    for text in [
+        "{",
+        "{}",
+        r#"{"version":2}"#,
+        r#"{"version":1,"choices":[[1,2,2]]}"#,
+        &" ".repeat(65537),
+    ] {
+        write(&root.join("bad.json"), text);
+        let output = plenty(root, &["test", "--replay", "bad.json"]);
+        assert!(
+            !output.status.success() && stderr(&output).contains("invalid replay"),
+            "{output:?}"
+        );
+    }
+    assert!(!root.join("target/optimized/tests").exists());
+}
+
 #[test]
 fn discovery_errors_name_the_file() {
     let cases = [

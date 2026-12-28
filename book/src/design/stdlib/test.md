@@ -2,8 +2,9 @@
 
 `import std.test` provides assertions, fixtures, and test doubles for the
 tests that [`plenty test`](../toolchain/01-building/packages.md#tests) runs,
-with one error type, `TestError`. Any program may import it; it depends on the runner only for reading
-`PLENTY_TEST_SEED` and for [failure injection](#failure-injection).
+with one error type, `TestError`. Any program may import it. The runner
+supplies seeds, records [bounded draws](#bounded-draws) and enables
+[failure injection](#failure-injection).
 
 A test file with `main` passes when it exits with status zero, so a plain
 program can run assertions:
@@ -100,6 +101,28 @@ beyond them cleanup reports `TestError.Fixture(FsError.Limit)` and leaves the
 rest in place. A process that traps or is killed skips destructors, so its
 scratch directory remains, except under `plenty test`, which gives each test
 its own `TMPDIR` and removes it when the test ends.
+
+## Bounded draws
+
+Call `trial() -> Result[Trial, TestError]` once in a test function and pass the
+trial by mutable reference to any helpers. It owns a generator initialized
+by `rng()`. Each call to
+`Trial.between(self: &mut Trial, low: i64, high: i64) -> Result[i64, TestError]`
+draws uniformly from `low <= value < high`. Empty ranges return `EmptyRange`.
+A trial accepts up to 256 draws.
+
+With [`plenty test --trials`](../toolchain/01-building/packages.md#randomized-tests)
+the trial owns a private file and writes each draw to it. On replay it checks
+the bounds and supplies the saved value. Creation can allocate for environment
+values, the file and replay data. Recording and decoding draws can allocate.
+Without these runner options draws use the generator directly, without
+recording or allocating.
+
+Use `return std.test.discard()` for an input outside the property's domain.
+`discard() -> Result[(), TestError]` returns `Err(TestError.Discarded)` without
+allocating. A trial run counts it separately. An ordinary test treats it as an
+error, so prefer drawing from the desired range directly. Propagate
+`TestError` to the runner, either directly or in a sum.
 
 ## Test doubles
 
@@ -236,9 +259,13 @@ budget. Use an external memory profiler for those measurements.
 | Variant | Meaning |
 |---|---|
 | `Assertion` | An assertion failed; its explanation is already on standard error |
-| `Fixture(FsError)` | Creating or removing a scratch directory failed, or a name or path was invalid |
+| `Fixture(FsError)` | Scratch directory, path, environment or trial file operation failed |
 | `Allocation(AllocError)` | Memory for a fixture ran out |
 | `InvalidSeed` | `PLENTY_TEST_SEED` is set but is not a decimal `u64` |
+| `EmptyRange` | A draw requires `low < high` |
+| `LimitExceeded` | More than 256 draws or oversized runner input |
+| `ReplayMismatch` | The replay input is invalid, the draw bounds changed or the test requested an extra draw |
+| `Discarded` | The test rejected this input |
 | `Unavailable` | Failure injection was requested without `plenty test` or `--test-hooks` |
 
 ## Limits

@@ -22,6 +22,10 @@ pub enum TestError:
     Allocation(AllocError)
     # PLENTY_TEST_SEED is set but is not a decimal u64.
     InvalidSeed
+    EmptyRange
+    LimitExceeded
+    ReplayMismatch
+    Discarded
     # Failure injection outside an executable built with test hooks.
     Unavailable
 
@@ -246,6 +250,76 @@ pub def seed() -> Result[u64, TestError]:
 # A generator seeded from seed(), so a run repeats exactly under one seed.
 pub def rng() -> Result[Rng, TestError]:
     Ok(std.random.seeded(seed()?))
+
+# The runner uses one exclusive trace per process. Matching the bounds here
+# prevents a changed test from using a stale (possibly invalid) value.
+pub class Trial:
+    _rng: Rng
+    _trace: Option[File]
+    _choices: Option[list[str]]
+    _count: i64
+
+    pub def between(self: &mut Trial, low: i64, high: i64) -> Result[i64, TestError]:
+        if self._count >= 256:
+            return Err(TestError.LimitExceeded)
+        value = match &self._choices:
+            case Some(choices):
+                if self._count >= len(choices):
+                    say("replay mismatch: extra draw\n")
+                    return Err(TestError.ReplayMismatch)
+                fields = allocated(choices[self._count].split(" "))?
+                if len(fields) != 3:
+                    return Err(TestError.ReplayMismatch)
+                if parse_choice(fields[0])? != low or parse_choice(fields[1])? != high:
+                    say("replay mismatch: draw bounds changed\n")
+                    return Err(TestError.ReplayMismatch)
+                choice = parse_choice(fields[2])?
+                if choice < low or choice >= high:
+                    return Err(TestError.ReplayMismatch)
+                choice
+            case Nothing:
+                match self._rng.between(low, high):
+                    case Ok(pick):
+                        pick
+                    case Err(_):
+                        return Err(TestError.EmptyRange)
+        match &mut self._trace:
+            case Some(file):
+                line = allocated(f"{low} {high} {value}\n")?
+                drop(fixture_io(file.write(line))?)
+            case Nothing:
+                pass
+        # The draw limit above bounds the increment.
+        unchecked:
+            self._count += 1
+        Ok(value)
+
+def parse_choice(field: &str) -> Result[i64, TestError]:
+    match i64.parse(*field):
+        case Ok(value):
+            Ok(value)
+        case Err(_):
+            Err(TestError.ReplayMismatch)
+
+pub def trial() -> Result[Trial, TestError]:
+    generator = rng()?
+    trace = match fixture_io(std.env.get("PLENTY_TEST_TRACE"))?:
+        case Some(path):
+            Some(fixture_io(open(path, "x"))?)
+        case Nothing:
+            Nothing
+    choices = match fixture_io(std.env.get("PLENTY_TEST_CHOICES"))?:
+        case Some(text):
+            # 256 triples of signed i64 decimals, spaces and separators.
+            if len(text) > 16128:
+                return Err(TestError.LimitExceeded)
+            Some(allocated(text.split(","))?)
+        case Nothing:
+            Nothing
+    Ok(Trial(generator, trace, choices, 0))
+
+pub def discard() -> Result[(), TestError]:
+    Err(TestError.Discarded)
 
 # A std.time.Clock that moves only when told to.
 pub class FakeClock:

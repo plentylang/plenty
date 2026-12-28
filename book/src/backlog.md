@@ -59,8 +59,8 @@ the work areas below. They do not reorder the ranked batches.
   source locations and compare saved runs (issue #1143). Measure the cost
   of short labels against larger record strides before changing the inline
   text limit (issue #1146).
-- **Reproducible tests (B17).** Start with shrinking and replaying bounded
-  draws in native application tests (issue #1144). For clocks, files and
+- **Reproducible tests (B17).** With [bounded draw replay](completed-work/language-and-tooling.md#b17-tooling-and-packaging)
+  available, focus on service substitution. For clocks, files and
   randomness, compare passing protocols explicitly with selecting services
   at compile time. Require visible dependencies and measure compilation,
   allocation and teaching costs before considering syntax.
