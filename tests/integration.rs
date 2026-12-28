@@ -777,6 +777,8 @@ mod test_std_template_segments;
 mod test_std_template_whitespace;
 #[path = "test_std_test.rs"]
 mod test_std_test;
+#[path = "test_std_text_fields.rs"]
+mod test_std_text_fields;
 #[path = "test_std_text_set_scans.rs"]
 mod test_std_text_set_scans;
 #[path = "test_std_text_unicode.rs"]

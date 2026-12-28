@@ -125,7 +125,7 @@ toolchain and locked native dependencies.
 | [`std.system`](system.md) | CPU availability and bounded Linux procfs snapshots of system, storage and process metrics | `IoError`, `SystemError` |
 | [`std.tempfile`](tempfile.md) | Owned temporary files and self-cleaning directories with context managers and ownership transfer | `IoError`, `FsError`, `StreamError`, `AllocError` |
 | [`std.test`](test.md) | Reporting assertions, self-cleaning scratch directories, seeded generators, fake clocks and streams | `TestError` |
-| [`std.text`](text.md) | Bounded builders, joining, scalar/word wrapping, shortening, and indentation | `TextError` |
+| [`std.text`](text.md) | Indexed borrowed fields, bounded builders, joining, scalar/word wrapping, shortening and indentation | `TextError` |
 | [`std.thread`](thread.md) | Explicit scoped thread and owned-job imports | `ThreadError`, `SpawnError[F]` |
 | [`std.time`](time.md) | Checked durations, monotonic instants and deadlines, wall timestamps, and sleep | `RangeError` |
 | [`std.tls`](tls.md) | TLS 1.2/1.3 TCP streams, certificate verification, client authentication, ALPN, deadlines and cancellation | `TlsError` |

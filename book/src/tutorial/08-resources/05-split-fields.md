@@ -31,6 +31,34 @@ This program cannot produce its fields if splitting fails, so `?` returns the
 error from `main`. The same policy handles failures from joining, formatting,
 and printing. Use a `match` instead when you have a useful recovery action.
 
-An empty separator causes a runtime trap, not `AllocError`. Check
-`len(separator) > 0` for user-supplied separators. Whitespace splitting without
-a separator and a maximum-split argument are unsupported.
+The compiler rejects a literal empty separator. Check `len(separator) > 0`
+for a user-supplied separator to avoid a trap. `text.split()?` without a
+separator splits on [runs of whitespace](../../design/facilities/01-builtins/text-splitting.md#whitespace).
+
+## Borrow fields for repeated lookups
+
+A parser may read a record several times without keeping any of its fields.
+Use `std.text.fields` to keep an index into the record. It borrows the text
+and allocates one integer per field, even when a field is very long.
+
+```plenty
+import std.text
+
+def main() -> Result[(), IoError | std.text.TextError]:
+    record = "Ada::London::::mathematician"
+    parts = std.text.fields(record, "::", max_fields=4)?
+    if len(parts) == 4:
+        role = parts.get(3)
+        print(parts.get(0), role)?
+        print(parts.get(0), parts.get(1))?
+    Ok(())
+```
+```output
+Ada mathematician
+Ada London
+```
+
+The empty third field counts toward the limit. `max_fields` bounds the
+size of the index and rejects longer records. Checking the count also rules
+out shorter records before indexing. Keep both `record` and `parts` alive
+while using `role`. Choose `split` when the pieces need to outlive the record.

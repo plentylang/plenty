@@ -1,7 +1,7 @@
 # `std.text`
 
-Bounded reusable text construction, joining, scalar wrapping, and byte-set
-scans. [Word wrapping and indentation](text-wrapping.md) add Python-style
+[Borrowed fields](#borrowed-fields), bounded reusable text construction,
+joining, scalar wrapping and byte-set scans. [Word wrapping and indentation](text-wrapping.md) add Python-style
 paragraph tools. Import `std.text`; every allocating operation returns
 `Result[..., TextError]`.
 
@@ -17,6 +17,7 @@ paragraph tools. Import `std.text`; every allocating operation returns
 | `Builder.finish()` | Final UTF-8 string; consumes the builder on success or failure |
 | `join(pieces: &[str], separator: &strview, max_bytes: NonNegative[i64])` | Separator between pieces, including empty pieces; empty list yields empty text |
 | `hard_wrap(text: &strview, width: Positive[i64], max_bytes: NonNegative[i64])` | Hard wrap at `width` Unicode scalars, inserting LF |
+| `fields(text: &strview, separator: &strview, max_fields: NonNegative[i64] = 65536)` | `Result[Fields, TextError]` with indexed access to borrowed substrings |
 | `find_in(text: &strview, set: &[u8])` | `Option[i64]`: scalar position of the first ASCII scalar whose byte is in `set` |
 | `find_not_in(text: &strview, set: &[u8])` | `Option[i64]`: scalar position of the first scalar that is not such a member: the end of a run |
 
@@ -25,8 +26,8 @@ paragraph tools. Import `std.text`; every allocating operation returns
 `InvalidLimit` only reports [wrapper](text-wrapping.md) indentation or a
 placeholder that cannot fit. A literal converts where a limit is expected; a
 computed value needs `NonNegative.try_from(value)?`. Byte-buffer failures preserve their typed cause;
-normalization uses the direct allocation variant. Limits apply to output bytes,
-not characters. Appending checks the complete input size without allocating,
+normalization and the field index use the direct allocation variant. Builder
+limits count output bytes. Appending checks the complete input size without allocating,
 then appends atomically. Appends read the input byte view directly; neither
 small scalar appends nor larger appends allocate a temporary encoding buffer. Empty appends allocate nothing. Invalid UTF-8 must be
 handled at [byte decoding](bytes.md); `str` is always valid UTF-8. Embedded NUL
@@ -37,6 +38,30 @@ It never inserts an extra LF before an existing LF. It does not collapse spaces,
 find word boundaries, calculate terminal display width, or keep grapheme clusters
 together: a combining mark can begin a new line. Width and string positions are
 scalar counts; the output limit and `byte_len` are byte counts.
+
+### Borrowed fields
+
+`fields` splits one source on a nonempty literal separator. Matches run left
+to right without overlap, as for [explicit `split`](../facilities/01-builtins/text-splitting.md#explicit-separators).
+An empty separator traps. Leading, adjacent and trailing separators keep their
+empty fields. Empty input yields one empty field.
+
+| Method | Result |
+|---|---|
+| `Fields.len() -> i64` | Number of fields, including empty ones |
+| `Fields.get(index: i64) -> &strview` | Borrow field `index` in constant time. Indices outside `0 <= index < len(fields)` trap |
+
+The [view class](../language/05-ownership/view-classes.md) borrows the input
+through the last use of the collection or a derived field. The separator is
+free after the call. A returned field also borrows the collection. Bind both
+the source and the collection to names before saving a field. To keep the
+text longer, copy the field with `piece[:]?` or use `split` for owned strings.
+
+Construction counts matches and then fills an index of one `i64` byte offset
+per field, plus fixed list and view overhead. More than `max_fields` fields
+returns `TextError.LimitExceeded` before allocating the index. Index allocation
+failure returns `TextError.Allocation`. Neither construction nor lookup copies
+the field text. Lookups allocate nothing. See the [split fields lesson](../../tutorial/08-resources/05-split-fields.md#borrow-fields-for-repeated-lookups).
 
 ### Segmentation and display width
 
