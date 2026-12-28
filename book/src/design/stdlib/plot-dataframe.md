@@ -85,10 +85,12 @@ result (such as a literal or aggregate) is broadcast to `frame.height()`.
 
 Use `.alias("name")?` on an expression to set its column name and default axis
 or legend title. If a single-column expression's output name collides with a
-selected plain column or an earlier expression (for example `x="wt"` alongside
-an unaliased `y=df.col("wt")?.mul(df.lit(2.0)?)?`), `ggplot_frame` assigns a
-unique disambiguated name such as `"wt (y)"` so distinct aesthetics never
-collide in `select`; `scale_*(name=...)` and `labs(...)` override it as usual.
+selected plain column, an active facet variable (even one absent from `frame`
+in a mixed-data faceted plot), or an earlier expression (for example `x="wt"`
+alongside an unaliased `y=df.col("wt")?.mul(df.lit(2.0)?)?`), `ggplot_frame`
+assigns a unique disambiguated name such as `"wt (y)"` so distinct aesthetics
+never collide in `select` or accidentally introduce a missing facet column;
+`scale_*(name=...)` and `labs(...)` override it as usual.
 (A single Polars expression that itself fails schema resolution — such as
 `df.col("*")?.alias("a")?` on a multi-column frame — surfaces its Polars error
 as `FramePlotError.DataFrame`.)

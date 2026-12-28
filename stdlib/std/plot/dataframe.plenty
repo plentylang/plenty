@@ -97,11 +97,14 @@ def unknown_column_error(name: str, schema: &list[df.Field]) -> Result[FramePlot
     mut avail = allocated(list[str]())?
     mut avail_bytes = 0
     mut shown = 0
+    mut display_full = False
     mut best_name = ""
     mut best_dist = 999
-    mut scanned = 0
+    mut scanned = MAX_COLUMNS if name.byte_len() > 256 else 0
     for field in schema:
-        if shown < MAX_DIAG_COLUMNS:
+        if display_full and scanned >= MAX_COLUMNS:
+            break
+        if not display_full:
             display = truncate_diag_name(field.name, MAX_DIAG_NAME_BYTES)?
             sep = 2 if shown > 0 else 0
             # avail_bytes <= MAX_DIAG_BYTES (512), sep <= 2, display <= 131.
@@ -112,6 +115,10 @@ def unknown_column_error(name: str, schema: &list[df.Field]) -> Result[FramePlot
                 avail_bytes = next_bytes
                 shown = unchecked:
                     shown + 1
+                if shown >= MAX_DIAG_COLUMNS:
+                    display_full = True
+            else:
+                display_full = True
         if scanned < MAX_COLUMNS:
             d = edit_distance(name, field.name)?
             if d < best_dist:
@@ -543,9 +550,13 @@ def fresh_expr_name(base: str, aes_name: str, used: &mut set[str]) -> Result[str
         if numbered not in used:
             allocated(used.add(numbered))?
             return Ok(numbered)
-        # suffix <= len(used) + 2 <= MAX_COLUMNS + 20, so increment cannot overflow.
-        suffix = unchecked:
+        next_suffix = checked:
             suffix + 1
+        match next_suffix:
+            case Ok(value):
+                suffix = value
+            case Err(_):
+                return Err(FramePlotError.Plot(gg.PlotError.InvalidSetting("could not allocate unique expression column name")))
 
 def resolve_expr_slot(frame: &df.DataFrame, aes_name: str, slot: Slot, used: &mut set[str], select_exprs: &mut list[df.Expr], out_names: &mut list[str]) -> Result[gg.Aes, FramePlotError]:
     match slot:
@@ -694,6 +705,10 @@ def ggplot_expr_mapping(frame: &df.DataFrame, mapping_in: FrameMapping, componen
                 allocated(plain_indices.append(idx))?
             case Nothing:
                 return Err(unknown_column_error(*col_name, &schema)?)
+    # Reserve all optional facet names (including ones absent from frame.schema())
+    # so generated expression names cannot accidentally create a missing facet column.
+    for opt_name in &opt_plain:
+        allocated(used.add(*opt_name))?
     mut select_exprs = allocated(list[df.Expr]())?
     mut expr_names = allocated(list[str]())?
     rx = resolve_expr_slot(frame, "x", replace(mapping._x, Slot.Plain("")), &mut used, &mut select_exprs, &mut expr_names)?

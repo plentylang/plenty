@@ -255,6 +255,73 @@ def check_special_names_and_mixed_facets() -> Result[(), df.DataFrameError | gg.
     )?
     mg_ref_svg = svg_of(&p_mg_ref, 8.0, 6.0)?
     print("mixed_grid_ok", svg_of(&p_mg_plain, 8.0, 6.0)? == mg_ref_svg, svg_of(&p_mg_expr, 8.0, 6.0)? == mg_ref_svg)?
+
+    # Absent optional facet name ("x (y)") must be reserved so generated expression
+    # names cannot accidentally conjure up the missing facet column in root data.
+    root_col_w = df.frame([df.column_f64("x", [1.0, 2.0]?)?]?)?
+    other_col_w = gg.table([
+        ("x", Column.Num([1.5, 2.5]?)),
+        ("y", Column.Num([3.0, 5.0]?)),
+        ("x (y)", Column.Text(["A", "B"]?)),
+    ]?)?
+    p_fw_auto = ggdf.ggplot_frame(
+        &root_col_w,
+        ggdf.aes("x", df.col("x")?.mul(df.lit(2.0)?)?),
+        [
+            gg.geom_point(),
+            gg.geom_point(data=other_col_w.share(), mapping=gg.aes("x", "y"), inherit_aes=False),
+            gg.facet_wrap("x (y)"),
+        ]?,
+    )?
+    ref_fw_auto = gg.table([
+        ("x", Column.Num([1.0, 2.0]?)),
+        ("x (y) 2", Column.Num([2.0, 4.0]?)),
+    ]?)?
+    p_fw_ref = gg.ggplot(
+        ref_fw_auto,
+        gg.aes("x", "x (y) 2"),
+        [
+            gg.geom_point(),
+            gg.geom_point(data=other_col_w.share(), mapping=gg.aes("x", "y"), inherit_aes=False),
+            gg.facet_wrap("x (y)"),
+        ]?,
+    )?
+    print("mixed_wrap_reserved_ok", svg_of(&p_fw_auto)? == svg_of(&p_fw_ref)?)?
+
+    root_col_g = df.frame([
+        df.column_f64("x", [1.0, 2.0]?)?,
+        df.column_str("r", ["R1", "R2"]?)?,
+    ]?)?
+    other_col_g = gg.table([
+        ("x", Column.Num([1.5, 2.5, 1.5, 2.5]?)),
+        ("y", Column.Num([3.0, 5.0, 3.5, 5.5]?)),
+        ("r", Column.Text(["R1", "R2", "R1", "R2"]?)),
+        ("x (y)", Column.Text(["A", "A", "B", "B"]?)),
+    ]?)?
+    p_fg_auto = ggdf.ggplot_frame(
+        &root_col_g,
+        ggdf.aes("x", df.col("x")?.mul(df.lit(2.0)?)?),
+        [
+            gg.geom_point(),
+            gg.geom_point(data=other_col_g.share(), mapping=gg.aes("x", "y"), inherit_aes=False),
+            gg.facet_grid(rows="r", cols="x (y)"),
+        ]?,
+    )?
+    ref_fg_auto = gg.table([
+        ("x", Column.Num([1.0, 2.0]?)),
+        ("r", Column.Text(["R1", "R2"]?)),
+        ("x (y) 2", Column.Num([2.0, 4.0]?)),
+    ]?)?
+    p_fg_ref = gg.ggplot(
+        ref_fg_auto,
+        gg.aes("x", "x (y) 2"),
+        [
+            gg.geom_point(),
+            gg.geom_point(data=other_col_g.share(), mapping=gg.aes("x", "y"), inherit_aes=False),
+            gg.facet_grid(rows="r", cols="x (y)"),
+        ]?,
+    )?
+    print("mixed_grid_reserved_ok", svg_of(&p_fg_auto, 8.0, 6.0)? == svg_of(&p_fg_ref, 8.0, 6.0)?)?
     Ok(())
 
 def check_errors(cars: &df.DataFrame) -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError]:

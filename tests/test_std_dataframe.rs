@@ -725,6 +725,8 @@ fn plot_dataframe_ggplot_and_exprs_with_real_engine() {
             "scalar_bcast_ok True\n",
             "mixed_wrap_ok True True\n",
             "mixed_grid_ok True True\n",
+            "mixed_wrap_reserved_ok True\n",
+            "mixed_grid_reserved_ok True\n",
             "err_conflict True\n",
             "err_alpha_fac True\n",
             "err_lw True\n",
@@ -888,4 +890,65 @@ from std.plot.dataframe import FramePlotError
         )),
         "{lines:?}"
     );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn plot_dataframe_wide_long_name_diagnostic_is_bounded_with_real_engine() {
+    if std::env::var_os("PLENTY_DATAFRAME_TESTS").is_none() {
+        eprintln!("plot dataframe wide diagnostic execution requires PLENTY_DATAFRAME_TESTS=1");
+        return;
+    }
+    let engine = engine_under_test();
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"import std.dataframe as df
+import std.plot as gg
+import std.plot.dataframe as ggdf
+from std.plot import PlotError
+from std.plot.dataframe import FramePlotError
+
+def main() -> Result[(), df.DataFrameError | gg.PlotError | FramePlotError | AllocError | IoError]:
+    mut prefix_parts = list[str]()?
+    for _ in range(29):
+        prefix_parts.append("0123456789")?
+    prefix = "".join(&prefix_parts)?
+    mut cols = list[df.Column]()?
+    for i in range(4100):
+        name = f"{prefix}_{i}"?
+        cols.append(df.column_f64(&name, []?)?)?
+    for i in range(16):
+        sname = f"short_{i}"?
+        cols.append(df.column_f64(&sname, []?)?)?
+    wide = df.frame(&cols)?
+    # Before stopping display truncation at MAX_DIAG_BYTES, 4,100 long names required >90,000
+    # allocations; with display_full + early break, frame.schema() (~29k) + bounded diagnostic
+    # fits comfortably within 40,000 allocations.
+    sel = ["missing"]?
+    print("__test_fail_allocations_after_40000__")?
+    res = ggdf.from_frame(&wide, columns=sel)
+    print("__test_restore_allocations__")?
+    match res:
+        case Err(FramePlotError.Plot(PlotError.UnknownColumn(msg))):
+            print("bounded_long_ok", msg.byte_len() <= 1024, "more)" in msg)?
+        case Ok(_):
+            print("bounded_long_bad_ok")?
+        case Err(other):
+            print("bounded_long_bad", other)?
+    Ok(())
+"#;
+    let binary = compile(temp.path(), source, Some(engine.clone())).unwrap();
+    let output = assert_success(
+        Command::new(binary)
+            .current_dir(temp.path())
+            .env("LD_LIBRARY_PATH", engine.parent().unwrap())
+            .env("POLARS_MAX_THREADS", "2")
+            .output()
+            .unwrap(),
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| !line.starts_with("__test_"))
+        .collect();
+    assert_eq!(lines, vec!["bounded_long_ok True True"], "{stdout}");
 }
