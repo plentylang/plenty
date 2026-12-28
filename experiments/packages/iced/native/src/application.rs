@@ -203,7 +203,8 @@ impl Session {
             return Ok(());
         };
         let commands = events::deliver(&mut self.state, id, event)?;
-        let next = self.state.render()?;
+        let mut next = self.state.render()?;
+        crate::image::reuse_handles(&self.scene, &mut next)?;
         // A timer or worker can wake an app without changing its view.
         // Keep iced's active combo-box search intact across those updates.
         if next != self.scene {
