@@ -548,6 +548,93 @@ enum Packet[T]:
 }
 
 #[test]
+fn bound_admission_agrees_across_declarations_and_order() {
+    let types = "@copy
+class Point:
+    x: i64
+@copy
+class Ratio:
+    x: f64
+class Moved:
+    x: i64
+@copy
+class Cell[T]:
+    value: T
+@copy
+enum Packet[T]:
+    One(Cell[T])
+@copy
+enum Wrap[T]:
+    One(T)
+@copy
+enum Nest[T]:
+    One(Wrap[T])
+";
+    // Each type, whether it is a key, and whether it copies.
+    let parts = [
+        ("i64", true, true),
+        ("f64", false, true),
+        ("list[i64]", false, false),
+        ("Point", true, true),
+        ("Ratio", false, true),
+        ("Moved", true, false),
+    ];
+    // A structure has each property exactly when its parts do.
+    let forms = [
+        "{}",
+        "Cell[{}]",
+        "Packet[{}]",
+        "Nest[{}]",
+        "Option[Packet[{}]]",
+        "tuple[bool, Nest[{}]]",
+        "Packet[Nest[{}]]",
+    ];
+    for (part, key, copy) in parts {
+        for form in forms {
+            let argument = form.replace("{}", part);
+            for (bound, admitted, reason) in [
+                ("KeyType", key, "does not satisfy KeyType"),
+                ("CopyType", copy, "does not satisfy CopyType"),
+            ] {
+                let holders = format!(
+                    "class Held[K: {bound}]:
+    value: K
+class Unheld[K: {bound}]:
+    x: i64
+enum Chosen[K: {bound}]:
+    One(K)
+def needs[K: {bound}](x: i64) -> ():
+    pass
+class Outer[T]:
+    held: Held[T]
+"
+                );
+                let mut declarations =
+                    vec![format!("def probe() -> ():\n    needs[{argument}](1)\n")];
+                for holder in ["Held", "Unheld", "Chosen", "Outer"] {
+                    let ty = format!("{holder}[{argument}]");
+                    declarations.extend([
+                        format!("type A = {ty}\n"),
+                        format!("class A:\n    held: {ty}\n"),
+                        format!("enum A:\n    One({ty})\n"),
+                        format!("type A = list[Option[{ty}]]\n"),
+                        format!("def probe(x: &{ty}) -> ():\n    ()\n"),
+                    ]);
+                }
+                for declaration in declarations {
+                    for source in [
+                        format!("{declaration}{holders}{types}"),
+                        format!("{types}{holders}{declaration}"),
+                    ] {
+                        check(source, if admitted { Accept } else { Reject(reason) });
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn simultaneous_borrows_require_disjoint_owners_or_shared_access() {
     for first in ["&", "&mut "] {
         for second in ["&", "&mut "] {

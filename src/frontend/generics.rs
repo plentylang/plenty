@@ -42,6 +42,12 @@ pub(super) fn builtin_bound(bound: &TypeRef) -> Option<fn(&Ty, &TypeAliases) -> 
     }
 }
 
+/// Whether the built-in `bound` looks inside the definitions its argument
+/// reaches, so that it cannot be decided before they exist.
+pub(super) fn reads_definition(bound: &TypeRef) -> bool {
+    matches!(bound.name.as_deref(), Some("CopyType" | "KeyType"))
+}
+
 /// `CopyType` admits every type argument that copies on ordinary use. Type
 /// arguments are never references, so this is the value rule alone; see
 /// book/src/design/language/05-ownership/01-bindings-moves-and-copies.md.
