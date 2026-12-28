@@ -10,7 +10,9 @@ def create() -> Result[State, AllocError]:
 
 def view(state: &State, frame: &iced.Frame) -> Result[(), iced.IcedError]:
     frame.themer(True)?
+    frame.container(12u16)?
     frame.text(&state.title)?
+    frame.end()?
     frame.end()
 
 def main() -> Result[(), iced.IcedError]:

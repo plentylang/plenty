@@ -1,0 +1,113 @@
+import std.gui.retained.iced as iced
+
+# Prefix sums for 1,000 bounded records. Recompute just the changed suffix.
+class Feed:
+    edges: list[f32]
+    offset: f32
+    height: f32
+    selected: u64
+
+    def __init__(self) -> Result[(), AllocError]:
+        self.edges = [f32(i) * 60.0f32 for i in range(1001)]?
+        self.offset = 0.0f32
+        self.height = 800.0f32
+        self.selected = 0u64
+        Ok(())
+
+    def measure(self: &mut Feed, port: iced.Viewport) -> ():
+        self.offset = port.offset
+        self.height = port.height
+        # The key is one plus the record index, hence also the end edge.
+        for key, height in port.rows:
+            edge = i64(key)
+            unchecked:
+                change = height - (self.edges[edge] - self.edges[edge - 1])
+                if change != 0.0f32:
+                    for i in range(edge, 1001):
+                        self.edges[i] += change
+
+class State:
+    feeds: list[Feed]
+    outer: f32
+    inner: f32
+
+def feed_index(id: u64) -> i64:
+    # Feed IDs and the high digits of post actions are in 1..3.
+    unchecked:
+        i64(id) - 1
+
+def update(state: &mut State, event: iced.DesktopEvent) -> Result[(), iced.IcedError]:
+    match event:
+        case iced.DesktopEvent.Scrolled(id, port):
+            state.feeds[feed_index(id)].measure(port)
+        case iced.DesktopEvent.Resized(4u64, ratio):
+            state.outer = ratio
+        case iced.DesktopEvent.Resized(5u64, ratio):
+            state.inner = ratio
+        case iced.DesktopEvent.Input(iced.Event.Action(6u64)):
+            state.feeds[1].offset = state.feeds[1].edges[500]
+            iced.scroll_to_item(2u64, 501u64)?
+        case iced.DesktopEvent.Input(iced.Event.Action(7u64)):
+            state.feeds[1].offset = 0.0f32
+            iced.scroll_to(2u64, 0.0f32)?
+        case iced.DesktopEvent.Input(iced.Event.Action(id)):
+            state.feeds[feed_index(id // 10000u64)].selected = id % 10000u64
+        case _:
+            pass
+    Ok(())
+
+def column(feed: &Feed, id: u64, frame: &iced.Frame) -> Result[(), iced.IcedError]:
+    frame.column()?
+    title = f"Feed {id}".map_error(iced.allocation)?
+    frame.styled_text(&title, iced.Typography.Heading)?
+    # Search the monotone edges. Keep two extra records on each side.
+    mut low = 0
+    mut high = 1000
+    unchecked:
+        while low < high:
+            mid = (low + high) // 2
+            if feed.edges[mid + 1] <= feed.offset:
+                low = mid + 1
+            else:
+                high = mid
+        first = low - 2 if low >= 2 else 0
+        mut stop = low
+        while stop < 1000 and feed.edges[stop] < feed.offset + feed.height:
+            stop += 1
+        stop = stop + 2 if stop <= 998 else 1000
+        # Three nodes per row in each of three columns, plus the fixed controls.
+        if stop > first + 26:
+            stop = first + 26
+        frame.viewport(id, feed.edges[first], feed.edges[1000] - feed.edges[stop])?
+        for i in range(first, stop):
+            key = u64(i + 1)
+            frame.item(key)?
+            label = f"Post {key}".map_error(iced.allocation)?
+            frame.button(&label, id * 10000u64 + key)?
+            frame.space(1u16, u16(18 + (i % 3) * 12))?
+            frame.end()?
+        frame.end()?
+    status = f"Selected: {feed.selected}".map_error(iced.allocation)?
+    frame.styled_text(&status, iced.Typography.Metadata, iced.Tone.Muted)?
+    frame.end()
+
+def view(state: &State, frame: &iced.Frame) -> Result[(), iced.IcedError]:
+    frame.column()?
+    frame.row()?
+    frame.button(&"Middle", 6u64)?
+    frame.button(&"Top", 7u64)?
+    frame.end()?
+    frame.split(4u64, iced.Split.Columns, state.outer, 120u16)?
+    column(&state.feeds[0], 1u64, frame)?
+    frame.split(5u64, iced.Split.Columns, state.inner, 120u16)?
+    column(&state.feeds[1], 2u64, frame)?
+    column(&state.feeds[2], 3u64, frame)?
+    frame.end()?
+    frame.end()?
+    frame.end()
+
+def main() -> Result[(), AllocError | iced.IcedError]:
+    feeds = [Feed()? for _ in range(3)]?
+    iced.window(&"Long histories", &"org.plenty.Histories", 1200u16, 800u16, 600u16, 360u16)?
+    iced.run_desktop(State(feeds, 0.34f32, 0.5f32), view, update)?
+    Ok(())

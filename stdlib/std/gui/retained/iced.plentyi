@@ -1,5 +1,5 @@
 # iced 0.14.0 binding (iced contributors, MIT; https://iced.rs/).
-# Linked by name. None of these calls is certified for worker entry.
+# Linked by name. Only the wake signal is certified for worker entry.
 extern def admit() -> u32 = "plic_v2_admit"
 @may_block
 extern def drive(driver: &mut Box[Driver] as scoped_box) -> u32 = "plic_v2_drive"
@@ -11,6 +11,29 @@ extern def native_end(token: u64) -> u32 = "plic_v1_end"
 extern def native_qr_code(token: u64, payload: &str as utf8) -> u32 = "plic_v1_qr_code"
 extern def native_svg(token: u64, source: &str as utf8) -> u32 = "plic_v1_svg"
 import std.bytes as buffers
+from std.time import Duration
+
+@thread_safe
+extern def native_wake() -> bool = "plic_v2_wake"
+extern def native_timer(id: u64, nanos: u64, repeat: bool) -> u32 = "plic_v2_timer"
+extern def native_cancel(id: u64) -> u32 = "plic_v2_cancel"
+extern def native_window(title: &str as utf8, app_id: &str as utf8, width: u16, height: u16, min_width: u16, min_height: u16) -> u32 = "plic_v2_window"
+extern def native_icon(pixels: &[u8] as strided, width: u16, height: u16) -> u32 = "plic_v2_icon"
+extern def native_styled(token: u64, caption: &str as utf8, size: u32, color: u32) -> u32 = "plic_v2_styled"
+extern def native_disabled(token: u64, caption: &str as utf8) -> u32 = "plic_v2_disabled"
+extern def native_zoom(token: u64, scale: f32) -> u32 = "plic_v2_zoom"
+extern def native_split(token: u64, id: u64, vertical: bool, ratio: f32, minimum: u16) -> u32 = "plic_v2_split"
+extern def native_fill(token: u64) -> u32 = "plic_v2_fill"
+extern def native_viewport(token: u64, id: u64, before: f32, after: f32) -> u32 = "plic_v2_viewport"
+extern def native_item(token: u64, key: u64) -> u32 = "plic_v2_item"
+extern def native_scroll(id: u64, key: u64, offset: f32) -> u32 = "plic_v2_scroll"
+@may_block
+extern def desktop(driver: &mut Box[Driver] as scoped_box) -> u32 = "plic_v2_desktop"
+extern def event_kind() -> u32 = "plic_v2_kind"
+extern def event_number(index: u32) -> f32 = "plic_v2_number"
+extern def event_key() -> u64 = "plic_v2_key"
+extern def event_bits() -> u32 = "plic_v2_bits"
+extern def measurement(index: i64, key: &mut u64, height: &mut f32) -> bool = "plic_v2_measurement"
 
 extern def native_text_editor(token: u64, text: &str as utf8, id: u64) -> u32 = "plic_v1_text_editor"
 extern def native_text_input(token: u64, text: &str as utf8, id: u64) -> u32 = "plic_v1_text_input"
@@ -82,6 +105,23 @@ pub def allocation(error: AllocError) -> IcedError:
         case AllocError.CapacityOverflow:
             IcedError.CapacityOverflow
 
+pub enum Typography:
+    Title
+    Heading
+    Body
+    Metadata
+
+pub enum Tone:
+    Normal
+    Primary
+    Muted
+    Success
+    Error
+
+pub enum Split:
+    Columns
+    Rows
+
 # A frame is only usable during the render that supplied its token.
 pub class Frame:
     token: u64
@@ -135,6 +175,40 @@ pub class Frame:
         checked(native_container(self.token, padding))
     pub def pin(self, x: u16, y: u16) -> Result[(), IcedError]:
         checked(native_pin(self.token, x, y))
+    pub def scrollable_fill(self) -> Result[(), IcedError]:
+        checked(native_fill(self.token))
+    pub def viewport(self, id: u64, before: f32 = 0.0f32, after: f32 = 0.0f32) -> Result[(), IcedError]:
+        checked(native_viewport(self.token, id, before, after))
+    pub def item(self, key: u64) -> Result[(), IcedError]:
+        checked(native_item(self.token, key))
+    pub def split(self, id: u64, axis: Split, ratio: f32, minimum: u16 = 50u16) -> Result[(), IcedError]:
+        checked(native_split(self.token, id, axis == Split.Columns, ratio, minimum))
+    pub def zoom(self, scale: f32) -> Result[(), IcedError]:
+        checked(native_zoom(self.token, scale))
+    pub def disabled_button(self, caption: &str) -> Result[(), IcedError]:
+        checked(native_disabled(self.token, caption))
+    pub def styled_text(self, caption: &str, style: Typography, tone: Tone = Tone.Normal) -> Result[(), IcedError]:
+        size = match style:
+            case Typography.Title:
+                0u32
+            case Typography.Heading:
+                1u32
+            case Typography.Body:
+                2u32
+            case Typography.Metadata:
+                3u32
+        color = match tone:
+            case Tone.Normal:
+                0u32
+            case Tone.Primary:
+                1u32
+            case Tone.Muted:
+                2u32
+            case Tone.Success:
+                3u32
+            case Tone.Error:
+                4u32
+        checked(native_styled(self.token, caption, size, color))
     pub def scrollable(self, height: u16) -> Result[(), IcedError]:
         checked(native_scrollable(self.token, height))
     pub def tooltip(self) -> Result[(), IcedError]:
@@ -194,31 +268,125 @@ pub enum Event:
     SliderChanged(u64, u16)
     TextChanged(u64, str)
 
+def read_event_text() -> Result[str, IcedError]:
+    size = event_text_len()
+    if size < 0 or size > 4096:
+        return Err(IcedError.LimitExceeded)
+    mut data = [0u8 for _ in range(size)].map_error(allocation)?
+    checked(event_text_copy(&mut data))?
+    match buffers.to_text(&data):
+        case Ok(s):
+            Ok(s)
+        case Err(buffers.BytesError.Allocation(error)):
+            Err(allocation(error))
+        case Err(buffers.BytesError.InvalidUtf8):
+            Err(IcedError.NativeFailure)
+
+def input_event(value: u64) -> Result[Event, IcedError]:
+    mut number = 0u16
+    if slider_value(&mut number):
+        return Ok(Event.SliderChanged(value, number))
+    if event_text_len() >= 0:
+        return Ok(Event.TextChanged(value, read_event_text()?))
+    Ok(Event.Action(value))
+
 pub def run_events[S](create: Callable[[], Result[S, AllocError]], view: Callable[[&S, &Frame], Result[(), IcedError]], update: Callable[[&mut S, Event], Result[(), IcedError]]) -> Result[(), IcedError]:
     checked(admit())?
     state = create().map_error(allocation)?
     callback = def [mut state, view, update](is_action: bool, value: u64) -> Result[(), IcedError]:
         if is_action:
-            mut number = 0u16
-            if slider_value(&mut number):
-                return update(&mut state, Event.SliderChanged(value, number))
-            size = event_text_len()
-            if size >= 0:
-                if size > 4096:
-                    return Err(IcedError.LimitExceeded)
-                mut data = [0u8 for _ in range(size)].map_error(allocation)?
-                checked(event_text_copy(&mut data))?
-                text = match buffers.to_text(&data):
-                    case Ok(s):
-                        s
-                    case Err(buffers.BytesError.Allocation(error)):
-                        return Err(allocation(error))
-                    case Err(buffers.BytesError.InvalidUtf8):
-                        return Err(IcedError.NativeFailure)
-                return update(&mut state, Event.TextChanged(value, text))
-            return update(&mut state, Event.Action(value))
+            return update(&mut state, input_event(value)?)
         frame = Frame(value)
         view(&state, &frame)
     erased = BoxedMutCallable(callback).map_error(allocation)?
     mut driver = Box(Driver(erased)).map_error(allocation)?
     checked(drive(&mut driver))
+
+pub def window(title: &str, app_id: &str, width: u16, height: u16, min_width: u16 = 1u16, min_height: u16 = 1u16) -> Result[(), IcedError]:
+    checked(native_window(title, app_id, width, height, min_width, min_height))
+
+pub def window_icon(pixels: &[u8], width: u16, height: u16) -> Result[(), IcedError]:
+    checked(native_icon(pixels, width, height))
+
+pub def wake() -> bool:
+    native_wake()
+
+pub def after(id: u64, delay: &Duration) -> Result[(), IcedError]:
+    checked(native_timer(id, delay.as_nanoseconds(), False))
+
+pub def every(id: u64, interval: &Duration) -> Result[(), IcedError]:
+    checked(native_timer(id, interval.as_nanoseconds(), True))
+
+pub def cancel_timer(id: u64) -> Result[(), IcedError]:
+    checked(native_cancel(id))
+
+pub def scroll_to(id: u64, offset: f32) -> Result[(), IcedError]:
+    checked(native_scroll(id, 0u64, offset))
+
+pub def scroll_to_item(id: u64, key: u64, offset: f32 = 0.0f32) -> Result[(), IcedError]:
+    if key == 0u64:
+        return Err(IcedError.InvalidArgument)
+    checked(native_scroll(id, key, offset))
+
+pub class Viewport:
+    pub offset: f32
+    pub width: f32
+    pub height: f32
+    pub content_height: f32
+    pub anchor: u64
+    pub within: f32
+    pub rows: list[(u64, f32)]
+
+pub class Key:
+    pub name: str
+    pub control: bool
+    pub shift: bool
+    pub alt: bool
+    pub logo: bool
+
+pub enum DesktopEvent:
+    Started
+    Input(Event)
+    Wake
+    Timer(u64)
+    KeyPressed(Key)
+    Resized(u64, f32)
+    Scrolled(u64, Viewport)
+
+def desktop_event(id: u64) -> Result[DesktopEvent, IcedError]:
+    match event_kind():
+        case 0u32:
+            Ok(DesktopEvent.Input(input_event(id)?))
+        case 1u32:
+            Ok(DesktopEvent.Started)
+        case 2u32:
+            Ok(DesktopEvent.Wake)
+        case 3u32:
+            Ok(DesktopEvent.Timer(id))
+        case 4u32:
+            flags = event_bits()
+            key = Key(read_event_text()?, (flags & 1u32) != 0u32, (flags & 2u32) != 0u32, (flags & 4u32) != 0u32, (flags & 8u32) != 0u32)
+            Ok(DesktopEvent.KeyPressed(key))
+        case 5u32:
+            Ok(DesktopEvent.Resized(id, event_number(0u32)))
+        case 6u32:
+            mut rows = list[(u64, f32)]().map_error(allocation)?
+            mut key = 0u64
+            mut height = 0.0f32
+            while measurement(len(rows), &mut key, &mut height):
+                rows.append((key, height)).map_error(allocation)?
+            port = Viewport(event_number(0u32), event_number(1u32), event_number(2u32), event_number(3u32), event_key(), event_number(4u32), rows)
+            Ok(DesktopEvent.Scrolled(id, port))
+        case _:
+            Err(IcedError.NativeFailure)
+
+pub def run_desktop[S](state: S, view: Callable[[&S, &Frame], Result[(), IcedError]], update: Callable[[&mut S, DesktopEvent], Result[(), IcedError]]) -> Result[(), IcedError]:
+    checked(admit())?
+    callback = def [mut state, view, update](is_action: bool, value: u64) -> Result[(), IcedError]:
+        if is_action:
+            return update(&mut state, desktop_event(value)?)
+        frame = Frame(value)
+        view(&state, &frame)
+    erased = BoxedMutCallable(callback).map_error(allocation)?
+    mut driver = Box(Driver(erased)).map_error(allocation)?
+    checked(desktop(&mut driver))

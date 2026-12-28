@@ -1,8 +1,12 @@
 //! Only the checked executable adapters (compiled against iced_app.h) see Plenty state.
-use crate::{Error, Kind, Scene, build_scene};
+mod events;
+mod viewport;
+mod window;
+use crate::{Error, Kind, Scene, build_scene, signals};
+use events::{Message, Message::Pressed, Origin};
 use iced::{
     Element, Task,
-    widget::{button, column, container, row, text},
+    widget::{button, column, container, pane_grid, row, text},
 };
 use std::{cell::Cell, ffi::c_void, io::Write, ptr::NonNull};
 
@@ -78,17 +82,27 @@ struct Editor {
 }
 struct Session {
     editors: Vec<Editor>,
+    positions: viewport::Positions,
+    desktop: bool,
     state: StateOwner,
     scene: Scene,
 }
 impl Session {
-    fn new(mut state: StateOwner) -> Result<Self, Error> {
+    fn new(mut state: StateOwner, desktop: bool) -> Result<Self, Error> {
+        let commands = if desktop {
+            events::deliver(&mut state, 0, Message::Started)?
+        } else {
+            Vec::new()
+        };
         let scene = state.render()?;
         let mut session = Self {
             state,
             scene,
             editors: Vec::new(),
+            desktop,
+            positions: Default::default(),
         };
+        session.positions.sync(&session.scene, commands)?;
         session.sync_editors()?;
         Ok(session)
     }
@@ -119,13 +133,12 @@ impl Session {
         }
         Ok(())
     }
-    fn dispatch(&mut self, event: Message) -> Result<(), Error> {
+    fn dispatch(&mut self, event: Message, origin: Origin) -> Result<(), Error> {
         let event = if let Message::Editor(id, action) = event {
-            let e = self
-                .editors
-                .iter_mut()
-                .find(|e| e.id == id)
-                .ok_or(Error::InvalidArgument)?;
+            let Some(e) = self.editors.iter_mut().find(|e| e.id == id) else {
+                // A previous message in this window batch removed the editor.
+                return Ok(());
+            };
             if matches!(&action,text_editor::Action::Edit(text_editor::Edit::Paste(s)) if s.len()>crate::MAX_TEXT)
             {
                 return Err(Error::LimitExceeded);
@@ -139,103 +152,21 @@ impl Session {
         } else {
             event
         };
-        let (action, slider, text) = match event {
-            Message::Editor(..) => unreachable!("editor action handled above"),
-            Message::Pressed(id) => (id, None, None),
-            Message::Slider(id, n) => (id, Some(n), None),
-            Message::Text(id, s) => {
-                if s.len() > crate::MAX_TEXT {
-                    return Err(Error::LimitExceeded);
-                }
-                (id, None, Some(s))
-            }
+        let event = match event {
+            Message::Ready => match signals::take() {
+                Some(0) => Message::Wake,
+                Some(id) => Message::Timer(id),
+                None => return Ok(()),
+            },
+            other => other,
         };
-        let valid = self
-            .scene
-            .nodes
-            .iter()
-            .any(|node| match (&node.kind, slider) {
-                (Kind::TextEditor(_, id), _) => text.is_some() && *id == action,
-                (Kind::TextInput(_, id), _) => {
-                    text.as_ref().is_some_and(|s| !s.contains(['\r', '\n'])) && *id == action
-                }
-                _ if text.is_some() => false,
-                (Kind::Slider { id, min, max, .. }, Some(n)) => {
-                    *id == action && (*min..=*max).contains(&n)
-                }
-                (Kind::Slider { .. }, None) => false,
-                (kind, None) => kind.action() == Some(action),
-                (_, Some(_)) => false,
-            });
-        if !valid {
-            diagnostic(format_args!("unknown action ID: {action}"));
-            return Err(Error::InvalidArgument);
-        }
-        let result = SLIDER.with(|slot| {
-            slot.set(slider);
-            struct Reset<'a>(&'a Cell<Option<u16>>);
-            impl Drop for Reset<'_> {
-                fn drop(&mut self) {
-                    self.0.set(None)
-                }
-            }
-            let _guard = Reset(slot);
-            TEXT.with(|slot| {
-                slot.replace(text);
-                struct Clear<'a>(&'a std::cell::RefCell<Option<String>>);
-                impl Drop for Clear<'_> {
-                    fn drop(&mut self) {
-                        self.0.take();
-                    }
-                }
-                let _clear = Clear(slot);
-                self.state.event(action)
-            })
-        });
-        result?;
+        let Some(id) = event.validate(&self.scene, self.desktop, origin)? else {
+            return Ok(());
+        };
+        let commands = events::deliver(&mut self.state, id, event)?;
         self.scene = self.state.render()?;
+        self.positions.sync(&self.scene, commands)?;
         self.sync_editors()
-    }
-}
-
-#[derive(Clone, Debug)]
-enum Message {
-    Pressed(u64),
-    Slider(u64, u16),
-    Text(u64, String),
-    Editor(u64, text_editor::Action),
-}
-use Message::Pressed;
-thread_local! {static TEXT:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};}
-#[unsafe(no_mangle)]
-extern "C" fn plic_v1_event_text_len() -> i64 {
-    TEXT.with_borrow(|s| s.as_ref().map_or(-1, |s| s.len() as i64))
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn plic_v1_event_text_copy(out: *mut u8, len: usize, stride: usize) -> u32 {
-    TEXT.with_borrow(|s| {
-        let Some(s) = s else {
-            return Error::InvalidContext as u32;
-        };
-        if len != s.len() || (len != 0 && (stride == 0 || out.is_null())) {
-            return Error::InvalidArgument as u32;
-        }
-        for (i, b) in s.bytes().enumerate() {
-            unsafe { out.add(i * stride).write(b) }
-        }
-        0
-    })
-}
-thread_local! {static SLIDER:Cell<Option<u16>>=const{Cell::new(None)};}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn plic_v1_slider_value(out: *mut u16) -> bool {
-    if let Some(value) = SLIDER.get()
-        && !out.is_null()
-    {
-        unsafe { out.write(value) };
-        true
-    } else {
-        false
     }
 }
 
@@ -245,7 +176,7 @@ thread_local! { static FAILURE: Cell<Option<Error>> = const { Cell::new(None) };
 
 fn update(session: &mut Session, message: Message) -> Task<Message> {
     if FAILURE.get().is_none()
-        && let Err(e) = session.dispatch(message)
+        && let Err(e) = session.dispatch(message, Origin::Window)
     {
         FAILURE.set(Some(e));
         return iced::exit();
@@ -293,6 +224,37 @@ impl std::fmt::Display for Choice<'_> {
         f.write_str(self.0)
     }
 }
+
+fn pair(columns: bool, ratio: f32) -> pane_grid::State<usize> {
+    use pane_grid::{Axis, Configuration, State};
+    State::with_configuration(Configuration::Split {
+        axis: if columns {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        },
+        ratio,
+        a: Box::new(Configuration::Pane(0)),
+        b: Box::new(Configuration::Pane(1)),
+    })
+}
+
+// Separate nested PaneGrids cannot see one another's minima. Reserve room
+// for both sides of any directly nested split along the same axis.
+fn split_minimum(scene: &Scene, index: usize, columns: bool) -> f32 {
+    let node = &scene.nodes[index];
+    let Kind::PaneGrid(split) = &node.kind else {
+        return 0.0;
+    };
+    let minimum = split.resize.map_or(50.0, |(_, n)| f32::from(n));
+    let extent = |i| split_minimum(scene, node.children[i], columns);
+    if columns == split.side_by_side {
+        minimum.max(extent(0)) + 8.0 + minimum.max(extent(1))
+    } else {
+        extent(0).max(extent(1))
+    }
+}
+
 fn view(session: &Session) -> Element<'_, Message> {
     fn element(session: &Session, i: usize) -> Element<'_, Message> {
         let scene = &session.scene;
@@ -367,22 +329,55 @@ fn view(session: &Session) -> Element<'_, Message> {
                 }
             }
             Kind::PaneGrid(split) => {
-                use iced::widget::pane_grid::{Axis, Configuration, Content, State};
-                let layout = split.layout.get_or_init(|| {
-                    State::with_configuration(Configuration::Split {
-                        axis: if split.side_by_side {
-                            Axis::Vertical
-                        } else {
-                            Axis::Horizontal
-                        },
-                        ratio: f32::from(split.first_percent) / 100.0,
-                        a: Box::new(Configuration::Pane(0)),
-                        b: Box::new(Configuration::Pane(1)),
+                let grid = move |layout| {
+                    pane_grid(layout, |_, i: &usize, _| {
+                        pane_grid::Content::new(element(session, node.children[*i]))
                     })
-                });
-                iced::widget::pane_grid(layout, |_, i, _| Content::new(child(*i)))
-                    .spacing(8)
+                };
+                let columns = split.side_by_side;
+                let Some((id, min)) = split.resize else {
+                    let layout = split.layout.get_or_init(|| pair(columns, split.ratio));
+                    return grid(layout).spacing(8).into();
+                };
+                let minimum =
+                    |i| f32::from(min).max(split_minimum(scene, node.children[i], columns));
+                let (left, right) = (minimum(0), minimum(1));
+                iced::widget::responsive(move |size| {
+                    let span = if columns { size.width } else { size.height };
+                    let gap = 8.0_f32.min(span);
+                    let usable = span - gap;
+                    let (lo, hi) = if usable >= left + right {
+                        (left, usable - right)
+                    } else {
+                        (usable / 2.0, usable / 2.0)
+                    };
+                    let first = (span * split.ratio - gap / 2.0).round().clamp(lo, hi);
+                    let second = usable - first;
+                    // PaneGrid only has a symmetric min_size. Pin the shorter
+                    // side to its computed extent using the corresponding edge
+                    // layout. Both layouts have the same pane and divider IDs.
+                    static EDGES: std::sync::LazyLock<[[pane_grid::State<usize>; 2]; 2]> =
+                        std::sync::LazyLock::new(|| {
+                            [false, true].map(|axis| [pair(axis, 0.0), pair(axis, 1.0)])
+                        });
+                    let layout = &EDGES[usize::from(columns)][usize::from(first > second)];
+                    let grid = grid(layout).spacing(gap).min_size(first.min(second));
+                    if !session.desktop {
+                        return grid.into();
+                    }
+                    grid.on_resize(8, move |event| {
+                        let ratio = if span > 0.0 && span.is_finite() {
+                            event
+                                .ratio
+                                .clamp((lo + gap / 2.0) / span, (hi + gap / 2.0) / span)
+                        } else {
+                            0.5
+                        };
+                        Message::Resized(id, ratio)
+                    })
                     .into()
+                })
+                .into()
             }
             Kind::Grid(n) => iced::widget::grid(children).columns(usize::from(*n)).into(),
             Kind::FloatScaled(n) => iced::widget::float(child(0))
@@ -396,6 +391,10 @@ fn view(session: &Session) -> Element<'_, Message> {
                 }),
                 child(0),
             )
+            // Iced otherwise inherits the parent's surface and default text
+            // color even when styled text uses this subtree's palette.
+            .background(|theme| theme.palette().background.into())
+            .text_color(|theme| theme.palette().text)
             .into(),
             Kind::MousePress(id) => iced::widget::mouse_area(child(0))
                 .on_press(Pressed(*id))
@@ -408,6 +407,21 @@ fn view(session: &Session) -> Element<'_, Message> {
                 .x(f32::from(*x))
                 .y(f32::from(*y))
                 .into(),
+            Kind::ScrollableFill => iced::widget::scrollable(child(0))
+                .height(iced::Length::Fill)
+                .into(),
+            Kind::Viewport { id, before, after } => session.positions.view(
+                *id,
+                *before,
+                *after,
+                node.children.iter().map(|&i| {
+                    let Kind::Item(key) = scene.nodes[i].kind else {
+                        unreachable!("checked row")
+                    };
+                    (key, element(session, i))
+                }),
+            ),
+            Kind::Item(_) => column(children).width(iced::Length::Fill).into(),
             Kind::Scrollable(h) => iced::widget::scrollable(child(0))
                 .height(u32::from(*h))
                 .into(),
@@ -471,16 +485,50 @@ fn view(session: &Session) -> Element<'_, Message> {
                     .into(),
             )])
             .into(),
+            Kind::Disabled(s) => button(text(s.as_str())).into(),
+            Kind::Styled(s, size, tone) => {
+                let (pixels, weight) = match size {
+                    0 => (28, iced::font::Weight::Bold),
+                    1 => (20, iced::font::Weight::Semibold),
+                    2 => (16, iced::font::Weight::Normal),
+                    _ => (13, iced::font::Weight::Normal),
+                };
+                text(s.as_str())
+                    .size(pixels)
+                    .font(iced::Font {
+                        weight,
+                        ..Default::default()
+                    })
+                    .style(move |theme: &iced::Theme| {
+                        let p = theme.palette();
+                        let color = match tone {
+                            1 => iced::theme::palette::readable(p.background, p.primary),
+                            2 => iced::Color { a: 0.75, ..p.text },
+                            3 => iced::theme::palette::readable(p.background, p.success),
+                            4 => iced::theme::palette::readable(p.background, p.danger),
+                            _ => p.text,
+                        };
+                        iced::widget::text::Style { color: Some(color) }
+                    })
+                    .into()
+            }
             Kind::Text(s) => text(s.as_str()).into(),
             Kind::Button(s, id) => button(text(s.as_str())).on_press(Pressed(*id)).into(),
         }
     }
-    container(element(session, 0)).padding(24).into()
+    let root = container(element(session, 0)).padding(24).into();
+    if session.desktop {
+        viewport::desktop(root)
+    } else {
+        root
+    }
 }
 
 fn show(scene: &Scene) {
     for node in &scene.nodes {
         if let Kind::Text(s)
+        | Kind::Styled(s, _, _)
+        | Kind::Disabled(s)
         | Kind::Button(s, _)
         | Kind::Checkbox(s, _, _)
         | Kind::Toggler(s, _, _)
@@ -492,18 +540,24 @@ fn show(scene: &Scene) {
     println!("---");
 }
 
-fn run(create: impl FnOnce() -> Result<StateOwner, Error>) -> Result<(), Error> {
+fn run(create: impl FnOnce() -> Result<StateOwner, Error>, desktop: bool) -> Result<(), Error> {
+    let mut driver = desktop.then(signals::Driver::start);
     let mut args = std::env::args_os().skip(1);
     if let Some(mode) = args.next() {
         if mode != "--headless" {
             diagnostic(format_args!("usage: plenty-iced [--headless [ACTION...]]"));
             return Err(Error::InvalidArgument);
         }
-        let mut session = Session::new(create()?)?;
+        let mut session = Session::new(create()?, desktop)?;
         show(&session.scene);
         for arg in args {
             let arg = arg.to_str().ok_or(Error::InvalidArgument)?;
-            let event = if let Some((id, s)) = arg
+            let event = if desktop && arg == "wait" {
+                if !signals::headless_wait() {
+                    return Err(Error::NativeFailure);
+                }
+                Message::Ready
+            } else if let Some((id, s)) = arg
                 .split_once(':')
                 .filter(|(id, _)| id.bytes().all(|b| b.is_ascii_digit()))
             {
@@ -519,21 +573,35 @@ fn run(create: impl FnOnce() -> Result<StateOwner, Error>) -> Result<(), Error> 
             } else {
                 Pressed(arg.parse().map_err(|_| Error::InvalidArgument)?)
             };
-            session.dispatch(event)?;
+            session.dispatch(event, Origin::Headless)?;
             show(&session.scene);
         }
         return Ok(());
     }
 
     // boot is Fn, not FnOnce. Transfer the unique preflighted owner exactly once.
-    let initial = Cell::new(Some(Session::new(create()?)?));
+    let session = Session::new(create()?, desktop)?;
+    let task = match &mut driver {
+        Some(driver) => Task::run(driver.stream()?, |_| Message::Ready),
+        None => Task::none(),
+    };
+    let initial = Cell::new(Some((session, task)));
+    let (title, settings) = window::take();
     let result = iced::application(
         move || initial.take().expect("one boot per run"),
         update,
         view,
     )
-    .title("Plenty iced")
-    .window_size((480.0, 280.0))
+    .title(move |_: &Session| title.clone())
+    .window(settings)
+    .scale_factor(|session| session.scene.zoom.unwrap_or(1.0))
+    .subscription(|session| {
+        if session.desktop {
+            iced::event::listen_with(events::keyboard)
+        } else {
+            iced::Subscription::none()
+        }
+    })
     .run()
     .map_err(|e| {
         diagnostic(format_args!("iced: {e}"));
@@ -547,7 +615,7 @@ fn run(create: impl FnOnce() -> Result<StateOwner, Error>) -> Result<(), Error> 
 extern "C" fn plic_v1_run() -> u32 {
     status(|| {
         crate::begin_application()?;
-        run(StateOwner::create)
+        run(StateOwner::create, false)
     })
 }
 
@@ -569,13 +637,27 @@ extern "C" fn plic_v2_admit() -> u32 {
 #[cfg(not(feature = "legacy-application"))]
 #[unsafe(no_mangle)]
 extern "C" fn plic_v2_drive(driver: *mut c_void) -> u32 {
+    drive(driver, false)
+}
+
+#[cfg(not(feature = "legacy-application"))]
+#[unsafe(no_mangle)]
+extern "C" fn plic_v2_desktop(driver: *mut c_void) -> u32 {
+    drive(driver, true)
+}
+
+#[cfg(not(feature = "legacy-application"))]
+fn drive(driver: *mut c_void, desktop: bool) -> u32 {
     // Borrowed only during this synchronous loop. Plenty drops its own driver.
     status(|| {
-        run(|| {
-            NonNull::new(driver)
-                .map(StateOwner)
-                .ok_or(Error::InvalidArgument)
-        })
+        run(
+            || {
+                NonNull::new(driver)
+                    .map(StateOwner)
+                    .ok_or(Error::InvalidArgument)
+            },
+            desktop,
+        )
     })
 }
 

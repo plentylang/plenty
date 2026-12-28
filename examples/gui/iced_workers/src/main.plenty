@@ -1,0 +1,146 @@
+import std.gui.retained.iced as iced
+import std.time as time
+
+class Reply:
+    generation: i64
+    failed: bool
+
+def load(generation: i64, failed: bool, delay: u32, sender: Sender[Reply]) -> ():
+    time.sleep(&time.milliseconds(delay))
+    # One reply per accepted request. Closing the window can disconnect the inbox.
+    if Ok(_) = sender.send_nowait(Reply(generation, failed)):
+        drop(iced.wake())
+
+class State:
+    queue: Submitter
+    sender: Sender[Reply]
+    inbox: Receiver[Reply]
+    generation: i64
+    pending: i64
+    busy: bool
+    status: str
+    page: i64
+    count: i64
+    ratio: f32
+    zoom: i64
+
+    def __init__(self, queue: Submitter) -> Result[(), AllocError]:
+        sender, inbox = channel[Reply](3)?
+        self.queue = queue
+        self.sender = sender
+        self.inbox = inbox
+        self.generation = 0
+        self.pending = 0
+        self.busy = False
+        self.status = "Ready"
+        self.page = 0
+        self.count = 0
+        self.ratio = 0.5f32
+        self.zoom = 100
+        Ok(())
+
+def start(state: &mut State, action: u64) -> ():
+    if state.busy and action != 3u64:
+        return
+    # Reserve one mailbox slot until each reply is drained, even if obsolete.
+    if state.pending == 3 or state.generation == i64.MAX:
+        state.status = "Busy, try again"
+        return
+    unchecked:
+        next_id = state.generation + 1
+        delay = 200u32 if action == 3u64 else 1200u32
+        match state.queue.submit_nowait(load, next_id, action == 2u64, delay, state.sender.share()):
+            case Ok(_):
+                state.pending += 1
+                state.generation = next_id
+                state.busy = True
+                state.status = "Loading"
+            case Err(_):
+                state.status = "Queue unavailable, try again"
+
+def complete(state: &mut State, reply: Reply) -> ():
+    # Every received reply has one outstanding reservation.
+    unchecked:
+        state.pending -= 1
+    if reply.generation != state.generation:
+        return
+    state.busy = False
+    if reply.failed:
+        state.status = "Load failed"
+    else:
+        state.page = reply.generation
+        state.status = "Loaded"
+
+def update(state: &mut State, event: iced.DesktopEvent) -> Result[(), iced.IcedError]:
+    match event:
+        case iced.DesktopEvent.Input(iced.Event.Action(4u64)):
+            if state.count < 1000000:
+                unchecked:
+                    state.count += 1
+        case iced.DesktopEvent.Input(iced.Event.Action(action)):
+            start(state, action)
+        case iced.DesktopEvent.Wake:
+            while Ok(reply) = state.inbox.recv_nowait():
+                complete(state, reply)
+        case iced.DesktopEvent.Resized(_, ratio):
+            state.ratio = ratio
+        case iced.DesktopEvent.KeyPressed(key):
+            if key.control:
+                unchecked:
+                    if (key.name == "+" or key.name == "=") and state.zoom < 200:
+                        state.zoom += 10
+                    elif key.name == "-" and state.zoom > 50:
+                        state.zoom -= 10
+                    elif key.name == "0":
+                        state.zoom = 100
+        case _:
+            pass
+    Ok(())
+
+def view(state: &State, frame: &iced.Frame) -> Result[(), iced.IcedError]:
+    frame.zoom(f32(state.zoom) / 100.0f32)?
+    frame.split(10u64, iced.Split.Columns, state.ratio, 160u16)?
+    frame.column()?
+    frame.styled_text(&"Feed", iced.Typography.Heading)?
+    frame.row()?
+    if state.busy:
+        frame.disabled_button(&"Load")?
+        frame.disabled_button(&"Fail")?
+    else:
+        frame.button(&"Load", 1u64)?
+        frame.button(&"Fail", 2u64)?
+    frame.button(&"Replace", 3u64)?
+    frame.end()?
+    frame.viewport(11u64)?
+    for i in range(1, 41):
+        frame.item(u64(i))?
+        label = f"Page {state.page}, row {i}".map_error(iced.allocation)?
+        frame.text(&label)?
+        frame.end()?
+    frame.end()?
+    if state.status == "Load failed":
+        frame.styled_text(&state.status, iced.Typography.Body, iced.Tone.Error)?
+    else:
+        frame.text(&state.status)?
+    frame.end()?
+    frame.column()?
+    frame.styled_text(&"Counter", iced.Typography.Heading)?
+    frame.button(&"Increment", 4u64)?
+    count = f"Count: {state.count}".map_error(iced.allocation)?
+    frame.text(&count)?
+    frame.scrollable_fill()?
+    frame.column()?
+    for i in range(1, 41):
+        label = f"Independent row {i}".map_error(iced.allocation)?
+        frame.text(&label)?
+    frame.end()?
+    frame.end()?
+    frame.end()?
+    frame.end()
+
+def main() -> Result[(), PoolError | AllocError | iced.IcedError]:
+    pool = ThreadPoolExecutor(2, 3)?
+    state = State(pool.submitter())?
+    iced.window(&"Worker demo", &"org.plenty.Workers", 900u16, 580u16, 560u16, 360u16)?
+    iced.run_desktop(state, view, update)?
+    Ok(())

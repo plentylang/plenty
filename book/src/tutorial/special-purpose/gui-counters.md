@@ -78,3 +78,32 @@ without a window, run `plenty run -- --headless 1:file 4 1:zzz`.
 ```plenty build
 {{#include ../../../../examples/gui/iced_command_picker/src/main.plenty}}
 ```
+
+## Background loads
+
+Run `plenty run` in `examples/gui/iced_workers`. Click **Load**, then
+**Increment** and scroll before the answer arrives. Leave the mouse alone.
+The page changes when the worker finishes. **Fail** simulates a failed
+request. Try **Load** again, or click **Replace** while a failure is pending.
+The faster replacement wins even when the earlier failure arrives last.
+
+Create the pool in `main` so startup errors reach the caller and the owner
+outlives the window. Move a submitter and a reply channel into
+[`run_desktop`](../../design/stdlib/gui-iced.md#desktop-applications).
+A successful submission reserves one of three reply slots. Count old
+requests until their replies arrive, even after replacing them.
+
+The worker sleeps to stand in for slow I/O. It sends once without waiting,
+then calls `iced.wake()`. One wake can cover several replies. Drain the
+bounded inbox and compare generations **before** clearing the busy flag.
+Only a current success replaces the displayed page. When the window
+closes, the inbox can disconnect and the pool joins its remaining jobs
+outside the loop. A real network request also needs a deadline or cancellation.
+
+To replay the failure, replacement and counter click without a window, run
+`plenty run -- --headless 2 4 3 wait wait`. For a larger model see
+[keyed viewports](../../design/stdlib/gui-iced-widgets/viewport.md).
+
+```plenty build
+{{#include ../../../../examples/gui/iced_workers/src/main.plenty}}
+```

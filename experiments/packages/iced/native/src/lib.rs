@@ -52,14 +52,25 @@ impl PartialEq for ComboCache {
 #[derive(Debug)]
 pub struct PaneSplit {
     side_by_side: bool,
-    first_percent: u16,
+    ratio: f32,
+    resize: Option<(u64, u16)>,
     #[cfg(all(feature = "driver", not(test)))]
     layout: std::cell::OnceCell<iced::widget::pane_grid::State<usize>>,
 }
 
+impl PaneSplit {
+    fn valid(&self) -> bool {
+        match self.resize {
+            Some((_, min)) => min > 0 && (0.0..=1.0).contains(&self.ratio),
+            None => self.ratio > 0.0 && self.ratio < 1.0,
+        }
+    }
+}
+
 impl PartialEq for PaneSplit {
     fn eq(&self, other: &Self) -> bool {
-        (self.side_by_side, self.first_percent) == (other.side_by_side, other.first_percent)
+        (self.side_by_side, self.ratio, self.resize)
+            == (other.side_by_side, other.ratio, other.resize)
     }
 }
 
@@ -98,6 +109,15 @@ pub enum Kind {
     SensorShow(u64),
     Pin(u16, u16),
     Scrollable(u16),
+    ScrollableFill,
+    Viewport {
+        id: u64,
+        before: f32,
+        after: f32,
+    },
+    Item(u64),
+    Styled(String, u32, u32),
+    Disabled(String),
     Tooltip,
     Rule,
     Space(u16, u16),
@@ -119,7 +139,12 @@ pub enum Kind {
 impl Kind {
     fn action(&self) -> Option<u64> {
         match self {
-            Self::Slider { id: a, .. }
+            Self::Viewport { id: a, .. }
+            | Self::PaneGrid(PaneSplit {
+                resize: Some((a, _)),
+                ..
+            })
+            | Self::Slider { id: a, .. }
             | Self::TextEditor(_, a)
             | Self::TextInput(_, a)
             | Self::Choice(_, a)
@@ -140,6 +165,7 @@ impl Kind {
             | Self::Themer(_)
             | Self::FloatScaled(_)
             | Self::Pin(_, _)
+            | Self::ScrollableFill
             | Self::Scrollable(_) => Some(1),
             Self::Tooltip | Self::PaneGrid(_) => Some(2),
             _ => None,
@@ -156,6 +182,7 @@ pub struct Node {
 #[derive(Debug, Default, PartialEq)]
 pub struct Scene {
     pub nodes: Vec<Node>,
+    pub zoom: Option<f32>,
 }
 
 impl Scene {
@@ -178,6 +205,25 @@ struct Builder {
 
 impl Builder {
     fn add(&mut self, node: Node) -> Result<(), Error> {
+        let viewport = self
+            .stack
+            .last()
+            .map(|&i| &self.scene.nodes[i])
+            .filter(|n| matches!(n.kind, Kind::Viewport { .. }));
+        match (viewport, &node.kind) {
+            (Some(parent), Kind::Item(key)) => {
+                if *key == 0
+                    || parent
+                        .children
+                        .iter()
+                        .any(|&i| self.scene.nodes[i].kind == node.kind)
+                {
+                    return Err(Error::InvalidArgument);
+                }
+            }
+            (Some(_), _) | (None, Kind::Item(_)) => return Err(Error::InvalidLayout),
+            _ => {}
+        }
         let in_canvas = self
             .stack
             .last()
@@ -383,7 +429,8 @@ pub extern "C" fn plic_v1_pane_grid(token: u64, side_by_side: bool, first_percen
         token,
         Kind::PaneGrid(PaneSplit {
             side_by_side,
-            first_percent,
+            ratio: f32::from(first_percent) / 100.0,
+            resize: None,
             #[cfg(all(feature = "driver", not(test)))]
             layout: Default::default(),
         }),
@@ -446,13 +493,18 @@ fn group(token: u64, kind: Kind) -> u32 {
                 return Err(Error::LimitExceeded);
             }
         }
-        if matches!(&kind, Kind::PaneGrid(s) if !(1..100).contains(&s.first_percent)) {
+        if matches!(&kind, Kind::PaneGrid(s) if !s.valid()) {
             return Err(Error::InvalidArgument);
         }
         if matches!(kind, Kind::FloatScaled(n) if !(100..=400).contains(&n)) {
             return Err(Error::InvalidArgument);
         }
         if matches!(&kind, Kind::Grid(n) if *n == 0 || usize::from(*n) > MAX_NODES) {
+            return Err(Error::InvalidArgument);
+        }
+        if let Kind::Viewport { before, after, .. } = kind
+            && (!valid_offset(before) || !valid_offset(after))
+        {
             return Err(Error::InvalidArgument);
         }
         if builder.stack.len() == MAX_DEPTH {
@@ -477,6 +529,9 @@ pub extern "C" fn plic_v1_end(token: u64) -> u32 {
     command(token, |builder| {
         let i = builder.stack.pop().ok_or(Error::InvalidLayout)?;
         let node = &builder.scene.nodes[i];
+        if matches!(node.kind, Kind::Item(_)) && node.children.is_empty() {
+            return Err(Error::InvalidLayout);
+        }
         if let Kind::PickList(selected) | Kind::ComboBox(selected, _) = node.kind {
             if node.children.is_empty() {
                 return Err(Error::InvalidLayout);
@@ -703,10 +758,14 @@ pub unsafe extern "C" fn plic_v1_qr_code(token: u64, text: *const u8, len: usize
     })
 }
 
+mod deck;
+use deck::valid_offset;
 #[cfg(feature = "driver")]
 mod image;
 #[cfg(feature = "shader")]
 mod shader;
+#[cfg(feature = "driver")]
+mod signals;
 
 #[cfg(test)]
 mod tests;
@@ -723,9 +782,10 @@ fn loop_outcome(native: Result<(), Error>, callback: Option<Error>) -> Result<()
 static MAIN_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
 #[cfg(feature = "driver")]
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "driver")]
 fn begin_application() -> Result<(), Error> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static STARTED: AtomicBool = AtomicBool::new(false);
     if MAIN_THREAD.get() != Some(&std::thread::current().id())
         || STARTED.swap(true, Ordering::AcqRel)
     {

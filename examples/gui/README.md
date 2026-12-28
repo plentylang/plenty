@@ -31,3 +31,15 @@ independent build finish, then verifies the bytes, arguments and freshness of
 the competing outputs. Add `--runtime-checks` for a compiler built with that
 feature; the fixture checks that both GUI package links explicitly reject it
 before Cargo runs or an executable is published.
+
+## Background work and large feeds
+
+Run `plenty run` from `iced_workers` for two independent panes, delayed
+loads, failures and retries. Try **Fail** followed by **Replace** to see a
+newer result win. In `iced_history`, jump to post 501 and drag the two
+dividers to explore three virtual lists of 1,000 posts each.
+
+The headless check above includes native worker linking and shutdown.
+Run `python3 -B examples/gui/check_iced_desktop.py --plenty target/debug/plenty`
+to exercise idle delivery, keyboard input, scrolling and resizing on a
+private display with the same prerequisites as the picker check.
