@@ -258,7 +258,7 @@ impl Type {
     fn owns_nothing(&self) -> bool {
         !self.managed() && self.kind != b'H'
     }
-    /// Whether duplicating a list row of this type only duplicates its bytes.
+    /// Whether duplicating a stored value of this type only duplicates its bytes.
     /// Inline payload rules this out, since the row holds its own address.
     /// Enums count as managed, so their variants are checked here.
     fn copies_as_bytes(&self) -> bool {
@@ -1451,6 +1451,35 @@ impl Collection {
             }
             Ok(())
         }
+    }
+    /// Copy the rows, insertion order and index of `source` into this new
+    /// collection, whose capacity covers them, as blocks. Returns false,
+    /// writing nothing, when each entry needs its own copy: keys or values
+    /// that own something or hold inline payload, removed entries in
+    /// `source`, enum bitsets, or a set built from a dictionary's keys.
+    unsafe fn copy_blocks(&mut self, source: &Collection) -> bool {
+        let ty = self.ty();
+        if ty.kind != source.ty().kind
+            || !source.entries.full_hash_rows()
+            || !ty.key().copies_as_bytes()
+            || !ty.value.is_none_or(Type::copies_as_bytes)
+        {
+            return false;
+        }
+        self.entries.copy_hash_rows(&source.entries);
+        if self.table.len() == source.table.len() {
+            self.table.copy_from(&source.table);
+        } else {
+            // `source` has spare buckets, and a shorter table needs more bits
+            // of each hash than they store.
+            for slot in 0..source.len() {
+                let key = source.entries.key(slot);
+                // SAFETY: a live key of the collection's key type.
+                let hash = unsafe { hash(key, source.ty().key()) };
+                self.table.insert_unique(hash, slot);
+            }
+        }
+        true
     }
     /// Index the rows `try_push_members` recorded into the empty table, and
     /// clear their value slots.
@@ -2770,6 +2799,9 @@ unsafe fn try_members_copy(
             ty,
         };
         let o = &mut *output;
+        if o.copy_blocks(source) {
+            return Ok(guard.into_value());
+        }
         let verbatim = o.entries.bits().is_none()
             && source.entries.bits().is_none()
             && o.table.len() == source.table.len()
@@ -3134,6 +3166,9 @@ unsafe fn try_copy_collection(
         };
         if ty.kind == b'L' && ty.key().copies_as_bytes() {
             (*result).entries.extend_rows(source.entries.dense_bytes());
+            return Ok(owner.into_value());
+        }
+        if ty.kind == b'D' && (*result).copy_blocks(source) {
             return Ok(owner.into_value());
         }
         // A dictionary whose layout the copy reproduces takes a copy of its
