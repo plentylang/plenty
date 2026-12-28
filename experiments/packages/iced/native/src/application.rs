@@ -2,7 +2,7 @@
 mod events;
 mod viewport;
 mod window;
-use crate::{Error, Kind, Scene, build_scene, signals};
+use crate::{Error, Kind, Scene, Typeface, build_scene, signals};
 use events::{Message, Message::Pressed, Origin};
 use iced::{
     Element, Task,
@@ -80,7 +80,45 @@ struct Editor {
     id: u64,
     content: Content,
 }
+// cosmic-text can fall back to a different family if the requested weight
+// is absent. Resolve the closest installed weight once per named style.
+#[derive(Default)]
+struct FontWeights(std::cell::RefCell<std::collections::HashMap<iced::Font, iced::font::Weight>>);
+
+impl FontWeights {
+    fn resolve(&self, mut font: iced::Font) -> iced::Font {
+        use iced::advanced::graphics::text::{cosmic_text::fontdb, font_system, to_attributes};
+        use iced::font::Weight;
+        if let iced::font::Family::Name(_) = font.family {
+            font.weight = *self.0.borrow_mut().entry(font).or_insert_with(|| {
+                let attrs = to_attributes(font);
+                let mut system = font_system().write().unwrap_or_else(|e| e.into_inner());
+                let db = system.raw().db();
+                let id = db.query(&fontdb::Query {
+                    families: &[attrs.family],
+                    weight: attrs.weight,
+                    ..Default::default()
+                });
+                match id.and_then(|id| db.face(id)).map(|face| face.weight) {
+                    Some(fontdb::Weight::THIN) => Weight::Thin,
+                    Some(fontdb::Weight::EXTRA_LIGHT) => Weight::ExtraLight,
+                    Some(fontdb::Weight::LIGHT) => Weight::Light,
+                    Some(fontdb::Weight::NORMAL) => Weight::Normal,
+                    Some(fontdb::Weight::MEDIUM) => Weight::Medium,
+                    Some(fontdb::Weight::SEMIBOLD) => Weight::Semibold,
+                    Some(fontdb::Weight::BOLD) => Weight::Bold,
+                    Some(fontdb::Weight::EXTRA_BOLD) => Weight::ExtraBold,
+                    Some(fontdb::Weight::BLACK) => Weight::Black,
+                    _ => font.weight,
+                }
+            });
+        }
+        font
+    }
+}
+
 struct Session {
+    weights: FontWeights,
     editors: Vec<Editor>,
     positions: viewport::Positions,
     desktop: bool,
@@ -96,6 +134,7 @@ impl Session {
         };
         let scene = state.render()?;
         let mut session = Self {
+            weights: Default::default(),
             state,
             scene,
             editors: Vec::new(),
@@ -489,10 +528,11 @@ fn view(session: &Session) -> Element<'_, Message> {
             Kind::Disabled(s) => button(text(s.as_str())).into(),
             Kind::Styled(s, size, tone, family) => {
                 let family = match family {
-                    1 => iced::font::Family::Serif,
-                    2 => iced::font::Family::Monospace,
-                    3 => iced::font::Family::Cursive,
-                    4 => iced::font::Family::Fantasy,
+                    Typeface::Named(name) => iced::font::Family::Name(name),
+                    Typeface::Generic(1) => iced::font::Family::Serif,
+                    Typeface::Generic(2) => iced::font::Family::Monospace,
+                    Typeface::Generic(3) => iced::font::Family::Cursive,
+                    Typeface::Generic(4) => iced::font::Family::Fantasy,
                     _ => iced::font::Family::SansSerif,
                 };
                 let (pixels, weight) = match size {
@@ -503,11 +543,11 @@ fn view(session: &Session) -> Element<'_, Message> {
                 };
                 text(s.as_str())
                     .size(pixels)
-                    .font(iced::Font {
+                    .font(session.weights.resolve(iced::Font {
                         family,
                         weight,
                         ..Default::default()
-                    })
+                    }))
                     .style(move |theme: &iced::Theme| {
                         let p = theme.palette();
                         let color = match tone {

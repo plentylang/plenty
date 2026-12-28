@@ -75,6 +75,12 @@ impl PartialEq for PaneSplit {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum Typeface {
+    Generic(u32),
+    Named(&'static str),
+}
+
+#[derive(Debug, PartialEq)]
 pub enum Kind {
     Row,
     Column,
@@ -116,7 +122,7 @@ pub enum Kind {
         after: f32,
     },
     Item(u64),
-    Styled(String, u32, u32, u32),
+    Styled(String, u32, u32, Typeface),
     Disabled(String),
     Tooltip,
     Rule,

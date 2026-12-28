@@ -106,7 +106,7 @@ def sample(frame: &iced.Frame, dark: bool) -> Result[(), iced.IcedError]:
     frame.container(8u16)?
     frame.column()?
     frame.text(&"Plain text")?
-    frame.styled_text(&"Metadata", iced.Typography.Metadata, iced.Tone.Muted, family=iced.FontFamily.Monospace)?
+    frame.styled_text(&"Metadata", iced.Typography.Metadata, iced.Tone.Muted, family=iced.FontFamily.Named("DejaVu Sans Mono"))?
     frame.styled_text(&"Load failed", iced.Typography.Body, iced.Tone.Error)?
     frame.end()?
     frame.end()?

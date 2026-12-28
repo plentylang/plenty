@@ -16,6 +16,14 @@ and `Fantasy`. The system resolves each family to a font. Two choices can
 look alike when fonts are unavailable. Size, weight and tone are independent
 of the family.
 
+Use `iced.FontFamily.Named("DejaVu Sans")` for an installed family. The
+renderer may fall back when a family or glyph is missing. A name must
+contain a non-whitespace character, contain no control characters and fit
+in 256 UTF-8 bytes. Each use counts toward the frame text budget. iced
+requires names to live for the process lifetime, so the binding shares each
+distinct name and accepts up to 4,096 per process. Use a fixed set of family
+names or a bounded font catalogue.
+
 From `examples/gui/iced_widgets`, run `plenty run --bin text`.
 
 ```plenty build
