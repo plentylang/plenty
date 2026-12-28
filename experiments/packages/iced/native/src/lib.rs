@@ -116,7 +116,7 @@ pub enum Kind {
         after: f32,
     },
     Item(u64),
-    Styled(String, u32, u32),
+    Styled(String, u32, u32, u32),
     Disabled(String),
     Tooltip,
     Rule,
