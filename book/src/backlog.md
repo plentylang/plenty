@@ -55,10 +55,9 @@ the work areas below. They do not reorder the ranked batches.
 - **Borrowed parsing (B11).** Measure a single-source collection of text
   fields against manual ranges and owned splitting (issue #1141). Repeated
   indexed access need not wait for arbitrary stored references.
-- **Application measurement (B17/B19).** Attribute allocations and copies to
-  source locations and compare saved runs (issue #1143). Measure the cost
-  of short labels against larger record strides before changing the inline
-  text limit (issue #1146).
+- **Application measurement (B17/B19).** Measure the cost of short labels
+  against larger record strides before changing the inline text limit
+  (issue #1146). See [application profiles](completed-work/performance.md#application-profiles).
 - **Reproducible tests (B17).** With [bounded draw replay](completed-work/language-and-tooling.md#b17-tooling-and-packaging)
   available, focus on service substitution. For clocks, files and
   randomness, compare passing protocols explicitly with selecting services

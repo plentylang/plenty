@@ -302,6 +302,8 @@ impl Allocator {
                 let base = crate::accounting::system_alloc(whole, allocate);
                 #[cfg(not(feature = "allocation-checks"))]
                 let base = allocate();
+                #[cfg(plenty_profile)]
+                crate::application_profile::allocation(base, whole.size());
                 let base = NonNull::new(base).ok_or(AllocError::OutOfMemory)?;
                 (base, Source::System(whole))
             }

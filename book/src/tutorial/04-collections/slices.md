@@ -111,6 +111,15 @@ To read part of a string without copying it, borrow it as `&word[:4]`, which
 the [element borrowing lesson](element-borrows.md#borrow-part-of-a-string)
 introduces.
 
+On Linux, save the text example as `word.plenty` and run
+`plenty profile word.plenty -o owned.json`. Look for the first slice in
+`sites`. Its four characters occupy five UTF-8 bytes because `é` takes two.
+They fit inline. The first print can also allocate an output buffer. Change `word[:4]?` to `&word[:4]` and run
+`plenty profile word.plenty -o borrowed.json --baseline owned.json`.
+The printed text is the same, and `copied_bytes` falls by five. See
+[application profiles](../../design/toolchain/01-building/commands.md#application-profiles)
+for what the counters include.
+
 The step must not be zero. A literal `0` is a compile error, and a computed step
 is converted with `NonZero.try_from(step)?`, which reports zero as an error. The
 [slice reference](../../design/language/04-expressions/slices.md) covers steps,

@@ -101,7 +101,7 @@ const UNSUPPORTED: i64 = -4;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    feature = "allocation-checks"
+    any(feature = "allocation-checks", plenty_profile)
 ))]
 pub(crate) use native::Router;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -975,7 +975,7 @@ mod native {
     }
 
     // The accounting allocator wraps the router when allocation checks are on.
-    #[cfg(not(feature = "allocation-checks"))]
+    #[cfg(not(any(feature = "allocation-checks", plenty_profile)))]
     #[global_allocator]
     static ALLOCATOR: Router = Router;
 

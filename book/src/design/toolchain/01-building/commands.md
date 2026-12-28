@@ -88,6 +88,58 @@ For argument forwarding, optional embedded manifests and isolated dependency
 resolution, use [`plenty script`](scripts.md), with the Unix shebang
 `#!/usr/bin/env -S plenty script`. The compiler shortcuts above remain unchanged.
 
+## Application profiles
+
+On Linux, `plenty profile` compiles one file and its imports with Cranelift,
+runs it with the usual standard streams and saves a JSON report. Use a new
+output file for each run. Arguments after `--` go to the program. Add
+`--test-hooks` to enable [failure injection](../../stdlib/test.md#failure-injection).
+
+```sh
+plenty profile parser.plenty -o before.json -- input.txt
+plenty profile parser.plenty -o after.json --baseline before.json -- input.txt
+```
+
+A successful application run publishes a report. With `--baseline`, an
+increase in any total prints the old and new values on stderr and exits
+with status 2. Totals avoid false regressions from moving a line. Otherwise
+the command returns 0. A failed program passes its status through without
+publishing a report. A bad report path, version, target or inconsistent
+baseline totals cause a command error.
+
+Version 1 has `version`, `target` (the native triple), `totals`, and `sites`
+keyed by `file:line:column`. Each row and the totals have five integer fields.
+
+| Field | What counts |
+|---|---|
+| `allocations` | Successful allocation, zeroed allocation and reallocation requests |
+| `requested_bytes` | Full requested sizes on success, including headers and alignment padding. Growth counts the entire new size. Freeing a block subtracts nothing |
+| `failed_allocations` | Requests returning null. Capacity checks before a request contribute nothing |
+| `text_copies` | Successful owned UTF-8 results from runtime text builders, including inline results and transformations |
+| `copied_bytes` | UTF-8 payload bytes in those results, counted once each |
+
+For example, copying eight ASCII bytes with `source[:8]?` adds eight copied
+bytes. A seven-byte result fits inline but counts as seven copied bytes.
+Borrowing `&source[:8]`, retaining a shared string and reading a literal add
+none. Scalar indexing, machine-level moves, buffer growth copies and copies
+of collection rows are outside the text counters.
+
+Look for the operation in the Plenty helper that performs it. Native helpers
+use the most recent source marker. Nested operations can share a position,
+including work such as setting up the output buffer on the first print. All threads contribute
+to the same rows until the program returns and flushes output. Work without
+a source position appears under `<runtime>`. Join workers before returning.
+The profiler counts requests through the runtime's global allocator and
+explicit system storage for selected owners and static bytes. It excludes
+internal allocations by foreign allocators, reuse within a provider and
+report writing. These cumulative counts do not measure live or peak heap.
+
+Compare the same input, target and compiler build. Scheduling and runtime
+initialization can affect totals. Profiling bypasses the compiler caches and
+adds probes to native calls. Measure elapsed time separately on an ordinary
+build. A run exceeding 65,536 distinct active site records or a counter's
+range fails without publishing partial totals.
+
 ## Build timings
 
 Run `plenty --timings --compile main.plenty -o app` or `plenty build --timings`

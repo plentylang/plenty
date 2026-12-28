@@ -12,6 +12,8 @@
 mod accounting;
 mod actor_heap;
 mod aggregates;
+#[cfg(plenty_profile)]
+mod application_profile;
 // B13 substrate: compiler/builtin bindings follow after the storage contract.
 #[cfg_attr(
     not(test),
@@ -308,10 +310,17 @@ pub unsafe extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     #[cfg(feature = "allocation-checks")]
     accounting::start();
     stack_overflow::install();
+    #[cfg(plenty_profile)]
+    application_profile::start();
     // SAFETY: the final executable supplies the generated zero-argument entry.
     let status = stack_overflow::guarded(|| unsafe { plenty_main() });
     io::flush();
     #[cfg(feature = "allocation-checks")]
     accounting::finish();
+    #[cfg(plenty_profile)]
+    if let Err(error) = application_profile::finish() {
+        eprintln!("error: writing application profile: {error}");
+        return 1;
+    }
     status
 }

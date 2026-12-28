@@ -7,6 +7,22 @@ an optimization queue. Workloads, methods and current measurements belong to
 [profiling](../development/profiling.md); remaining B19/B23/B74 scope belongs
 only to the [backlog](../backlog.md).
 
+## Application profiles
+
+B17/B19 (issue #1143) delivered [`plenty profile`](../design/toolchain/01-building/commands.md#application-profiles)
+for Linux. Native runs report allocation requests and UTF-8 text copies by
+source position, aggregate joined workers and compare totals against a saved
+JSON profile. The compiler links a separate profiling runtime for this command.
+
+On x86-64 Linux, 500,000 iterations summing `len(source[:8]?)` over the
+literal `"0123456789"` added 500,000 allocations, 20 MB requested and 4 MB
+of copied text. Summing `len(&source[:8])` added none. Both produced
+4,000,000. Median loop CPU time rose from 19.30 to 26.90 ms for owned
+text and from 10.16 to 12.76 ms for borrowed text with profiling enabled.
+These are local overhead measurements on a busy machine, using C `clock()`
+on one pinned CPU, three runs of 17 samples per variant, discarding the
+first sample of each run. They exclude compilation and report writing.
+
 ## Parallel imported-module parsing (issue #1114)
 
 Re-measuring the frontend under `mimalloc` after lazy embedded `std` lowering

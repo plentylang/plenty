@@ -289,6 +289,7 @@ impl Output {
     ) -> Result<()> {
         let mut declared = Declared::snapshot(&self.module, self.targets.ordinary.clone());
         declared.lines = self.dump.is_some();
+        declared.profile_swap = runtime.profile_swap;
         let declared = Arc::new(declared);
         let total = jobs.len();
         let queue = Mutex::new(jobs.into_iter().enumerate());
@@ -656,6 +657,9 @@ impl Worker {
         super::known::fold_constant_branches(&mut func);
         super::threading::thread_branches(&mut func);
         super::extending_loads::fuse_extending_loads(&mut func);
+        if let Some((swap, table)) = symbols.profile_table() {
+            super::application_profile::instrument(&mut func, &mut symbols, swap, table);
+        }
         if self.coverage {
             super::coverage::instrument(&mut func, &mut symbols);
         }

@@ -69,6 +69,8 @@ use crate::cache::{Cache, Lookup, ProgramKey};
 use crate::frontend::Sources;
 use crate::op::ProviderEffects;
 mod actor_budget;
+mod application_profile;
+pub(crate) use application_profile::compile_for_profile;
 mod atomic;
 mod bounded_division;
 mod box_release;
@@ -593,6 +595,8 @@ struct Build {
     cpu: crate::CpuLevel,
     /// Lower std's `__test_fault` to the explicitly enabled hook object.
     test_hooks: bool,
+    /// Attribute native allocations and text copies to Plenty source positions.
+    application_profile: bool,
     /// Count each block's runs for libFuzzer ([`coverage`]).
     coverage: bool,
     /// Reuse compiled functions from here, and add this build's to it.
@@ -618,6 +622,7 @@ impl Build {
             #[cfg(test)]
             target: None,
             test_hooks,
+            application_profile: false,
             coverage: options.fuzz.is_some(),
             cache: Cache::open(&options.cache),
             functions_only: !options.program_cache,
@@ -918,6 +923,9 @@ fn object_module(
     out.coverage = build.coverage;
 
     let mut runtime = declare_runtime(&mut out.module, build.test_hooks)?;
+    if build.application_profile {
+        runtime.profile_swap = Some(application_profile::declare_swap(&mut out.module)?);
+    }
     // Executable C callbacks are native-linker roots, not unconditional roots.
     // Reuse library helper checks: a startup check table would retain private
     // callback/destructor bodies even after their unused adapters are collected.
@@ -1556,6 +1564,7 @@ struct Runtime {
     /// `plenty_traps_register(table)` and the object's check table. `None`
     /// keeps the helper calls.
     signal_traps: Option<(FuncId, DataId)>,
+    profile_swap: Option<FuncId>,
     /// `plenty_contains(*const u8 haystack, *const u8 needle) -> i8` —
     /// returns 1 if `needle` is a byte-substring of `haystack`, 0
     /// otherwise. Both inputs are borrowed counted strings.
@@ -2034,6 +2043,7 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
             module.declare_function("plenty_trap_message", Linkage::Import, &sig)?
         },
         signal_traps: None,
+        profile_swap: None,
         contains: two_args_one_return(module, "plenty_contains", PTR_TY, PTR_TY, types::I8)?,
         caller_location: {
             let mut sig = module.make_signature();
@@ -3159,6 +3169,9 @@ impl Lowerer<'_, '_> {
         }
     }
     fn lower(&mut self, op: &Op) -> Result<()> {
+        if self.runtime.profile_swap.is_some() {
+            self.mark_profile_site()?;
+        }
         if self.joins.pending()
             && !matches!(
                 op,

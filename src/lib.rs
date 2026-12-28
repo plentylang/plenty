@@ -29,6 +29,7 @@ pub(crate) fn teardown<T>(value: T, options: &CheckOptions) {
     }
 }
 
+mod application_profile;
 mod atomic;
 mod boxed;
 mod build_lock;
@@ -118,6 +119,7 @@ pub mod ide {
     };
 }
 
+pub use application_profile::profile_application;
 #[cfg(feature = "scoped-alloc-spike")]
 #[doc(hidden)]
 pub use codegen::scoped_alloc_spike;

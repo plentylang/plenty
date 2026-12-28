@@ -41,6 +41,9 @@ Project commands (run inside a directory containing plenty.toml or below it):
        plenty cache (stats | clean)
        plenty lsp
 
+Application profiling (Linux, no package required):
+       plenty profile FILE -o REPORT [--baseline JSON] [--test-hooks] [-- ARGS...]
+
 Source formatting (no package required):
        plenty fmt [--check | --diff] [PATH ...]
        plenty fmt [--stdin-filename NAME] -
@@ -128,6 +131,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn Error>> {
     let rest = &args[1..];
     let here = Path::new(".");
     match command.as_str() {
+        "profile" => return plenty::profile_application(rest),
         "new" => {
             let (template, name, positional) = template_options(rest)?;
             let [path] = positional.as_slice() else {
