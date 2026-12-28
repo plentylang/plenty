@@ -1,16 +1,16 @@
 # Returned references
 
-A function or method returning `&T`, `&mut T`, `&[T]`, `&mut [T]`, or
-`&strview` borrows its result from its first reference parameter, the *origin*.
-A [slice view](../04-expressions/slices.md#slice-views) parameter, `&[T]` or `&mut [T]`, counts as a reference parameter, as does a
-by-value [`Generator[&T]`](../09-iteration/03-generators.md#reference-items)
-parameter, whose items borrow the caller's data rather than the generator.
-A function without a reference parameter cannot return a borrow, and a
-mutable result requires an `&mut` origin. Every return path must originate in the origin; later reference
-parameters, local owners, and owned parameters cannot escape. Direct parameter
-references, reborrows, field and element projections, borrowed-match payloads,
-and forwarding calls are supported. Each arm of a returned `if`, `match`, or
-inline conditional must originate in the origin.
+The first reference parameter is the *origin* of a returned borrow. A
+[slice or text view](../04-expressions/slices.md#slice-views) counts as a
+reference parameter, as does a by-value
+[`Generator[&T]`](../09-iteration/03-generators.md#reference-items) whose
+items borrow the caller's data. A [shared view](#returning-views) can also
+borrow from a second view parameter.
+
+Every return path must borrow from an allowed origin. The checker follows
+reborrows, field and element projections, borrowed-match payloads and
+forwarding calls. A local owner or owned parameter cannot supply a returned
+borrow. A mutable result requires an `&mut` origin.
 
 ```plenty
 class Pair:
@@ -55,9 +55,9 @@ can therefore read its owner to compute an index. No element address is kept
 across those computations, so an index helper cannot resize storage behind a
 saved address.
 
-Later reference parameters are ordinary inputs. Their loans end when the call
-returns, so a temporary key or a borrow of another owner does not restrict the
-result. For a method, the origin is its reference receiver:
+A parameter used only for a lookup lends its value until the call returns.
+A temporary key therefore does not restrict the result. For a method, the
+origin is its reference receiver.
 
 ```plenty
 class Scores:
@@ -91,10 +91,9 @@ keeping the reference-returning method infallible. A general lookup can return
 an [optional reference](05-optional-references.md) instead.
 
 If every return borrows the same argument, put that argument first among
-the reference parameters. When two paths borrow different arguments, the
-diagnostic names both sources. Choose between them in the caller or return
-an owned value. Signatures fix the origin for `Callable` types and generic
-functions too.
+the reference parameters. When an ordinary `&T` or `&mut T` could come
+from more than one argument, choose in the caller or return an owned value.
+A `Callable` signature fixes the origin to its first reference parameter.
 Capturing and one-shot closures cannot return loan-carrying values, including
 views and optional/fallible borrows; their environments do not support returned
 loans. Boxed callables have the same return restriction.
@@ -180,8 +179,7 @@ in place. An owned temporary lives to the end of the statement, as a
 temporary receiver does; a returned reference lends as a named reference does.
 
 Returned borrows cannot enter general aggregates, scoped workers with temporary
-origins, or generator suspension. No lifetime annotation or callee-body
-inference changes the signature's first-reference origin.
+origins, or generator suspension.
 
 A borrow that may be absent or may fail is returned as `Option[&T]` or
 `Result[&T, E]`, including view payloads such as `Option[&[T]]`, under the same
@@ -228,5 +226,42 @@ from an origin's `as_bytes()` borrow. Inline string bytes remain protected
 by their owning string slot's loan. A local owner or temporary cannot escape
 through a returned view. A result borrowing a temporary argument may be used
 only within that argument's full expression, following the temporary rules
-above. View fields in classes and other general stored borrows remain
-unsupported.
+above.
+
+### Choosing between two shared views
+
+A function returning `&strview` or `&[T]` directly can select between
+two shared view parameters. One must be the first reference parameter.
+The other can be any later shared view parameter. The checker follows
+both sources through subviews, generic calls and forwarding functions.
+
+```plenty
+def longer(left: &strview, right: &strview) -> &strview:
+    if len(left) >= len(right):
+        return left
+    right
+
+def main() -> Result[(), IoError]:
+    mut a = "cat"
+    mut b = "penguin"
+    word = longer(a, b)
+    print(word)?
+    a = "lion"
+    b = "fox"
+    print(longer(a, b))?
+    Ok(())
+```
+```output
+penguin
+lion
+```
+
+Both arguments stay borrowed until the last use of `word`, regardless of
+which one wins. They may alias. An owned temporary passed as either argument
+limits the result to that full expression. A third argument used only to
+decide which view to return is free when the call ends.
+
+Call a function with two possible origins directly. Recursive calls and
+conversion to `Callable` require a single origin. Exclusive views, ordinary
+references, view classes and `Option` or `Result` returns also require a
+single origin.

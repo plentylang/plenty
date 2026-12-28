@@ -389,7 +389,7 @@ impl Lower<'_> {
     }
 
     pub(super) fn check_bound_view_origin(&self, loan: usize, at: &Token) -> Result<()> {
-        if self.expression_temps.contains(&self.loans[loan].root) {
+        if self.temporary_source(loan) {
             return Err(at.error(
                 "a bound byte view cannot borrow a temporary string; bind the owning string first, then call as_bytes()",
             ));

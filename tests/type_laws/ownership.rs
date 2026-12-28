@@ -340,3 +340,50 @@ def probe({parameter}) -> ():
         }
     }
 }
+
+#[test]
+fn shared_view_results_keep_exactly_the_possible_sources_live() {
+    for (select, chosen) in [("a", &["a"][..]), ("b", &["a", "b"][..])] {
+        for call in [
+            "choose(a, key, b)",
+            "forward(a, key, b)",
+            "choose(b=b, key=key, a=a)",
+        ] {
+            for op in ["a", "b", "key"] {
+                for live in [true, false] {
+                    let edit = format!("{op} = \"edited\"");
+                    let read = "print(selected).unwrap()";
+                    let (first, last) = if live {
+                        (edit.as_str(), read)
+                    } else {
+                        (read, edit.as_str())
+                    };
+                    let source = format!(
+                        r#"def probe() -> ():
+    mut a = "one"
+    mut b = "two"
+    mut key = "left"
+    selected = {call}
+    {first}
+    {last}
+    ()
+
+def forward(a: &strview, key: &strview, b: &strview) -> &strview:
+    choose(a, key, b)
+
+def choose(a: &strview, key: &strview, b: &strview) -> &strview:
+    if key == "left":
+        return a
+    {select}"#
+                    );
+                    let expected = if live && chosen.contains(&op) {
+                        Reject("conflicting borrow")
+                    } else {
+                        Accept
+                    };
+                    super::check(source, expected);
+                }
+            }
+        }
+    }
+}

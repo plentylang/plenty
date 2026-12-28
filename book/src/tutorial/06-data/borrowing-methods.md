@@ -1,8 +1,7 @@
 # Return a reference to a field
 
-A function that returns a reference borrows it from its first reference
-parameter; for a method, that is `self`. The returned value must borrow that
-parameter, never a later one or a local owner. The caller keeps the original
+A function returning `&T` or `&mut T` borrows from its first reference
+parameter. For a method, that is `self`. The caller keeps the original
 value alive and borrowed until the result's last use.
 
 ```plenty
@@ -26,8 +25,8 @@ def main() -> Result[(), IoError]:
 A mutable returned reference requires the first reference parameter to be
 `&mut`. A temporary receiver cannot supply a reference that outlives it.
 
-Later reference parameters only lend their values for the call. A lookup can
-take its key by reference and still return a borrow of the collection:
+A lookup can borrow a key for the call and return a reference into the
+collection.
 
 ```plenty
 def score(scores: &dict[str, i64], name: &str) -> &i64:
@@ -51,6 +50,38 @@ The key's loan ends when `score` returns, so `name` can change while `points`
 is live. If every return borrows `name`, put `name` first. If some paths
 borrow the collection and others borrow the key, choose in the caller or
 return an owned value.
+
+## Choose between two views
+
+A shared view can come from either of two shared view parameters. For
+example, a parser can use a default label when the supplied text is empty.
+
+```plenty
+def label(text: &strview, fallback: &strview) -> &strview:
+    if len(text) == 0:
+        return fallback
+    text
+
+def main() -> Result[(), IoError]:
+    mut line = "name=Ada"
+    mut default = "unknown"
+    name = label(&line[5:], default)
+    print(name)?
+    line = "name="
+    default = "anonymous"
+    print(label(&line[5:], default))?
+    Ok(())
+```
+```output
+Ada
+anonymous
+```
+
+`name` keeps both `line` and `default` borrowed until the first `print`.
+After that, the caller can change either string. A lookup key used only
+to make the choice can change as soon as the function returns.
+See [returning views](../../design/language/05-ownership/04-returned-references.md#returning-views)
+for slices, temporary arguments and limits.
 
 ## Return a borrow that may be absent
 

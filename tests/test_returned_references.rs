@@ -751,7 +751,7 @@ fn different_return_sources_cannot_be_fixed_by_reordering() {
     for (a, b) in [("a", "b"), ("b", "a")] {
         for (early, tail) in [("a", "b"), ("b", "a")] {
             let source = format!(
-                "def pick({a}: &strview, {b}: &strview, first: bool) -> &strview:\n    if first:\n        return {early}\n    {tail}\n"
+                "def pick({a}: &str, {b}: &str, first: bool) -> &str:\n    if first:\n        return {early}\n    {tail}\n"
             );
             let error = support::check_error(&source);
             for expected in [
@@ -866,6 +866,177 @@ print(text(s).unwrap()).unwrap()
     );
 }
 
+const PICK: &str = "def pick(a: &strview, b: &strview, first: bool) -> &strview:\n    if first:\n        return a\n    b\n";
+
+#[test]
+fn shared_view_selection_forwards_both_inputs_in_source_order() {
+    run_views(
+        &format!(
+            r#"
+def forward(a: &strview, key: &strview, b: &strview) -> &strview:
+    pick(b=b, first=key == "left", a=a)
+{PICK}
+def slice[T](a: &[T], b: &[T], first: bool) -> &[T]:
+    if first:
+        &a[1:]
+    else:
+        &b[:1]
+def text() -> str:
+    return "a temporary string"
+mut a = "one"
+mut b = "two"
+mut key = "left"
+t = forward(a, text(), b)
+print(t, pick(a, text(), False)).unwrap()
+s = forward(a, key, b)
+key = "right"
+print(s, forward(a, key, b), pick(a, a, False)).unwrap()
+a = "after"
+b = "last"
+print(pick(a, "temp", False), pick("temp", b, False)).unwrap()
+mut x = [1, 2, 3].unwrap()
+mut y = [4, 5].unwrap()
+print(slice(x, y, True)[0], slice(x, y, False)[0]).unwrap()
+x.clear()
+y.clear()
+"#
+        ),
+        "two a temporary string\none two one\ntemp last\n2 4\n",
+    );
+}
+
+#[test]
+fn shared_view_selection_rejects_all_escaping_sources() {
+    for body in [
+        "def bad(a: &strview) -> &strview:\n    b = \"local\"\n    pick(a, b, True)",
+        "def bad(a: &strview) -> &strview:\n    pick(\"local\", a, True)",
+        "def bad(a: &strview) -> &strview:\n    pick(a, pick(a, \"local\", True), True)",
+        "def bad(a: &strview, b: &strview) -> Option[&strview]:\n    Some(pick(a, b, False))",
+        "def bad(a: &strview, b: &strview, c: &strview) -> &strview:\n    pick(a, pick(b, c, False), False)",
+        "def bad(a: &mut [i64], b: &mut [i64], flag: bool) -> &mut [i64]:\n    if flag:\n        return a\n    b",
+    ] {
+        reject_views(&format!("{PICK}{body}\n"), "must originate");
+    }
+    for value in [
+        "pick(a, text(), True)",
+        "pick(text(), a, False)",
+        "pick(a, pick(a, text(), True), True)",
+        "pick(a, text(), True).as_bytes()",
+    ] {
+        reject_views(
+            &format!(
+                "{PICK}def text() -> str:\n    return \"temporary\"\na = \"owned\"\nheld = {value}\n"
+            ),
+            "temporary",
+        );
+    }
+    reject_views(
+        &format!("f = pick\n{PICK}"),
+        "Callable cannot represent two",
+    );
+}
+
+#[test]
+fn shared_view_selection_checks_aliases_and_indirect_boundaries() {
+    for value in [
+        "&selected[:]",
+        "selected.as_bytes()",
+        "pick(selected, selected, True)",
+        "Some(selected).unwrap()",
+    ] {
+        reject_views(
+            &format!(
+                "{PICK}mut b = \"owner\"\nselected = pick(\"fallback\", b, False)\nv = {value}\nb = \"moved\"\nprint(v).unwrap()"
+            ),
+            "conflicting borrow",
+        );
+    }
+    for owner in ["a", "b"] {
+        reject_views(
+            &format!(
+                "def pick[T](a: &[T], b: &[T], flag: bool) -> &[T]:\n    if flag:\n        return a\n    b\nmut a = [1].unwrap()\nmut b = [2].unwrap()\nv = pick(a, b, True)\n{owner}.clear()\nprint(v).unwrap()"
+            ),
+            "conflicting borrow",
+        );
+    }
+    let indirect = format!(
+        r#"
+def apply(f: Callable[[&strview, &strview, bool], &strview], a: &strview, b: &strview) -> &strview:
+    f(a, b, True)
+def main() -> ():
+    mut a = "one"
+    mut b = "two"
+    held = apply(pick, a, b)
+    b = "changed"
+    print(held).unwrap()
+def only_a(a: &strview, b: &strview, flag: bool) -> &strview:
+    a
+{PICK}"#
+    );
+    assert!(support::check_error(&indirect).contains("Callable cannot represent two"));
+    let single = indirect.replace("apply(pick,", "apply(only_a,");
+    support::check_source(&single).unwrap();
+
+    for result in ["selected", "&selected[1:]", "selected.as_bytes()"] {
+        reject_views(
+            &format!(
+                "{PICK}a = \"one\"\nb = \"two\"\nmut c = \"three\"\nselected = pick(a, pick(b, c, False), False)\nv = {result}\nc = \"changed\"\nprint(v).unwrap()"
+            ),
+            "conflicting borrow",
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    support::write_file(
+        &dir.path().join("raw.plentyi"),
+        "pub extern def choose(a: &[i64] as strided, b: &[i64] as strided) -> &[i64] = \"choose\"\n",
+    );
+    let path = support::write_main(dir.path(), "import raw\ndef main() -> ():\n    pass\n");
+    let error = plenty::check_file(&path, None).unwrap_err().to_string();
+    assert!(error.contains("no supported C ABI return"), "{error}");
+}
+
+#[test]
+fn shared_view_selection_follows_deep_forward_calls_and_repeated_aliases() {
+    let mut source = String::new();
+    for i in 0..100 {
+        source.push_str(&format!(
+            "def relay_{i}(a: &strview, b: &strview) -> &strview:\n    relay_{}(a, b)\n",
+            i + 1
+        ));
+    }
+    source.push_str(
+        "def relay_100(a: &strview, b: &strview) -> &strview:\n    v0 = pick(a, b, True)\n",
+    );
+    for i in 0..32 {
+        source.push_str(&format!("    v{} = pick(v{i}, v{i}, False)\n", i + 1));
+    }
+    source.push_str(&format!("    v32\n{PICK}mut b = \"owner\"\nv = relay_0(\"fallback\", b)\nb = \"moved\"\nprint(v).unwrap()"));
+    let error = support::check_error(&source);
+    assert!(error.contains("conflicting borrow"), "{error}");
+
+    reject_views(
+        "def cycle(a: &strview, b: &strview, flag: bool) -> &strview:\n    if flag:\n        return b\n    cycle(a, b, True)",
+        "recursive call cannot infer",
+    );
+}
+
+#[test]
+fn shared_view_selection_across_modules_preserves_both_loans() {
+    let dir = tempfile::tempdir().unwrap();
+    support::write_file(&dir.path().join("labels.plenty"), &format!("pub {PICK}"));
+    for origin in ["a", "b"] {
+        let path = support::write_main(
+            dir.path(),
+            &format!(
+                "import labels\ndef main() -> ():\n    mut a = \"a\"\n    mut b = \"b\"\n    x = labels.pick(a, b, False)\n    {origin} = \"new\"\n    print(x).unwrap()\n"
+            ),
+        );
+        let error = plenty::check_file(&path, None).unwrap_err().to_string();
+        assert!(error.contains("conflicting borrow"), "{error}");
+    }
+}
+
 #[test]
 fn returned_views_reject_escaping_and_conflicting_loans() {
     for source in [
@@ -977,10 +1148,6 @@ fn view_wrappers_do_not_enable_storage_or_extra_origins() {
     reject(
         "def get(xs: &mut [i64]) -> Option[&mut [i64]]:\n    Some(xs)\nmut xs = [1, 2].unwrap()\nv = get(&mut xs)\nxs.append(3).unwrap()\nprint(len(v.unwrap())).unwrap()",
         "borrow",
-    );
-    reject(
-        "def get(xs: &[i64], ys: &[i64], flag: bool) -> &[i64]:\n    if flag:\n        &xs[:]\n    else:\n        &ys[:]",
-        "must originate",
     );
     reject(
         "def tail(xs: &[i64]) -> &[i64]:\n    &xs[1:]\ndef inspect(xs: &[i64], n: i64) -> ():\n    pass\ndef change(xs: &mut list[i64]) -> i64:\n    xs.append(4).unwrap()\n    0\nmut xs = [1, 2].unwrap()\ninspect(tail(&xs), change(&mut xs))",

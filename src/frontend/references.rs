@@ -92,6 +92,19 @@ pub(super) fn loan_free(e: &Expr) -> bool {
     }
 }
 
+/// Only shared, unwrapped views can extend the usual first-input contract.
+/// A signature with two shared view parameters may need its body checked
+/// before a caller can decide which loans to keep.
+fn may_select_view(sig: &FnSig) -> bool {
+    matches!(sig.outputs.first(), Some(Ty::View(_, false)))
+        && sig
+            .inputs
+            .iter()
+            .filter(|(_, ty)| matches!(ty, Ty::View(_, false)))
+            .nth(1)
+            .is_some()
+}
+
 /// Whether a parameter of type `ty` lends a borrow the call's result may
 /// keep: a reference, a slice view, or an `Option` or `Result` carrying a
 /// reference. The first such parameter is the origin of a returned reference.
@@ -272,6 +285,7 @@ pub(super) struct ReturnedSources {
     declared: bool,
     recursive: bool,
     later: Option<Box<(u8, Token)>>,
+    checked_selections: HashSet<usize>,
 }
 
 /// A holder of the possible source loans for a value.
@@ -401,8 +415,15 @@ impl Lower<'_> {
         Ok((Ty::Ref(Ty::arc(ty), false), loan))
     }
 
+    pub(super) fn temporary_source(&self, loan: usize) -> bool {
+        !self.expression_temps.is_empty()
+            && self.any_item_origin(loan, |id| {
+                self.expression_temps.contains(&self.loans[id].root)
+            })
+    }
+
     pub(super) fn check_stored_reference(&self, loan: usize, at: &Token) -> Result<()> {
-        if self.expression_temps.contains(&self.loans[loan].root) {
+        if self.temporary_source(loan) {
             return Err(
                 at.error("a reference to a temporary cannot be stored beyond its full expression")
             );
@@ -625,14 +646,14 @@ impl Lower<'_> {
         let id = self
             .reference_origin(e, ops)
             .map_err(|_| e.at.error(MESSAGE))?;
-        if self.yielded_loan_sound(id) {
+        if self.yielded_loan_sound(id, &mut HashSet::default()) {
             Ok(())
         } else {
             Err(e.at.error(MESSAGE))
         }
     }
 
-    fn yielded_loan_sound(&self, id: usize) -> bool {
+    fn yielded_loan_sound(&self, id: usize, seen: &mut HashSet<usize>) -> bool {
         let mut ancestor = Some(id);
         let mut last = id;
         while let Some(loan) = ancestor {
@@ -641,7 +662,10 @@ impl Lower<'_> {
                 return false;
             }
             if let Some(extra) = self.pipeline.extra_item_origins.get(&loan)
-                && !extra.iter().all(|&origin| self.yielded_loan_sound(origin))
+                && seen.insert(loan)
+                && !extra
+                    .iter()
+                    .all(|&origin| self.yielded_loan_sound(origin, seen))
             {
                 return false;
             }
@@ -649,13 +673,13 @@ impl Lower<'_> {
                 return holder
                     .assigned
                     .iter()
-                    .all(|&assigned| self.yielded_loan_sound(assigned))
+                    .all(|&assigned| self.yielded_loan_sound(assigned, seen))
                     && self.loans[loan]
                         .parent
-                        .is_none_or(|parent| self.yielded_loan_sound(parent));
+                        .is_none_or(|parent| self.yielded_loan_sound(parent, seen));
             }
             if self.generator_items.contains(&loan) {
-                return self.borrows_only_parameters(loan);
+                return self.borrows_only_parameters(loan, &mut HashSet::default());
             }
             // Only step through `held_origin` after walking the full `parent`
             // chain, so descendants of a `root_held` borrow still check every
@@ -692,16 +716,19 @@ impl Lower<'_> {
     /// Whether `loan`, its ancestors and every loan they depend on are rooted
     /// at the function's shared reference, view or carried-reference
     /// parameters, its generator parameters, or their items' referents.
-    fn borrows_only_parameters(&self, loan: usize) -> bool {
+    fn borrows_only_parameters(&self, loan: usize, seen: &mut HashSet<usize>) -> bool {
         let mut ancestor = Some(loan);
         while let Some(id) = ancestor {
+            if !seen.insert(id) {
+                return true;
+            }
             if self.pipeline.lent_item_loans.contains(&id) {
                 return false;
             }
             if let Some(extra) = self.pipeline.extra_item_origins.get(&id)
                 && !extra
                     .iter()
-                    .all(|&origin| self.borrows_only_parameters(origin))
+                    .all(|&origin| self.borrows_only_parameters(origin, seen))
             {
                 return false;
             }
@@ -709,16 +736,16 @@ impl Lower<'_> {
                 return holder
                     .assigned
                     .iter()
-                    .all(|&assigned| self.borrows_only_parameters(assigned))
+                    .all(|&assigned| self.borrows_only_parameters(assigned, seen))
                     && self.loans[id]
                         .parent
-                        .is_none_or(|parent| self.borrows_only_parameters(parent));
+                        .is_none_or(|parent| self.borrows_only_parameters(parent, seen));
             }
             let fact = &self.loans[id];
             if !fact
                 .dependencies
                 .iter()
-                .all(|&d| self.borrows_only_parameters(d))
+                .all(|&d| self.borrows_only_parameters(d, seen))
             {
                 return false;
             }
@@ -726,7 +753,7 @@ impl Lower<'_> {
                 // Keep walking `parent` first so intermediate multi-origin or
                 // lent ancestors are checked before stepping into `held`.
                 if fact.parent.is_none() {
-                    return self.borrows_only_parameters(held);
+                    return self.borrows_only_parameters(held, seen);
                 }
                 ancestor = fact.parent;
                 continue;
@@ -854,7 +881,7 @@ impl Lower<'_> {
         if self.absent_loan(held) && !self.loans[held].precise {
             return self.assign_holder(held, origin, at, ops);
         }
-        if self.check_retargeted_reference(name, slot, origin, at)? {
+        if self.check_retargeted_reference(name, slot, origin, at, &mut HashSet::default())? {
             ops.push(Op::EndLoan(held));
         }
         Ok(())
@@ -907,12 +934,13 @@ impl Lower<'_> {
     /// its loan. Any other borrow of that place ends the held loan here; the
     /// new loan was already checked against every loan live at its creation.
     /// Returns whether the held loan ends.
-    pub(super) fn check_retargeted_reference(
+    fn check_retargeted_reference(
         &self,
         name: &str,
         slot: u8,
         loan: usize,
         at: &Token,
+        seen: &mut HashSet<usize>,
     ) -> Result<bool> {
         let held = self.reference_locals[&slot];
         // Only a loan widened by `bind_reference` protects every later target.
@@ -924,9 +952,11 @@ impl Lower<'_> {
         let mut ends = true;
         let mut ancestor = Some(loan);
         while let Some(id) = ancestor {
-            if let Some(extra) = self.pipeline.extra_item_origins.get(&id) {
+            if let Some(extra) = self.pipeline.extra_item_origins.get(&id)
+                && seen.insert(id)
+            {
                 for &origin in extra {
-                    ends &= self.check_retargeted_reference(name, slot, origin, at)?;
+                    ends &= self.check_retargeted_reference(name, slot, origin, at, seen)?;
                 }
             }
             if id == held {
@@ -1370,8 +1400,12 @@ impl Lower<'_> {
                     "an item of a lent pipeline cannot be returned: it borrows the caller's source only for this call; return an owned copy",
                 ));
             }
-            if let Some(extra) = self.pipeline.extra_item_origins.get(&loan).cloned() {
-                for origin in extra {
+            // Both inputs can reborrow the same selection. Visit each
+            // additional branch once, even through nested calls.
+            if let Some(extra) = self.pipeline.extra_item_origins.get(&loan)
+                && self.returned_sources.checked_selections.insert(loan)
+            {
+                for origin in extra.clone() {
                     self.check_returned_value(origin, at)?;
                 }
             }
@@ -1471,6 +1505,16 @@ impl Lower<'_> {
         }
         if let Some((source, token)) = self.returned_sources.later.as_deref() {
             if *source != root {
+                if self
+                    .sigs
+                    .get(&self.function_name)
+                    .is_some_and(|sig| may_select_view(sig))
+                {
+                    return Err(token.error(format!(
+                        "{} or one other shared view parameter. Choose between further sources at the caller or return an owned value",
+                        self.return_origin_message()
+                    )));
+                }
                 return Err(self.return_parameter_error(*source, token, Some(root)));
             }
         } else {
@@ -1518,11 +1562,88 @@ impl Lower<'_> {
         at.error(message)
     }
 
-    pub(super) fn finish_returned_sources(&self) -> Result<()> {
+    /// Returns the extra argument loan of a directly called function. A
+    /// provisional answer causes the enclosing body to be lowered again.
+    pub(super) fn second_view_input(&mut self, name: &str, at: &Token) -> Result<Option<usize>> {
+        let Some(sig) = self.sigs.get(name) else {
+            // An indirect call has only its Callable signature.
+            return Ok(None);
+        };
+        if !may_select_view(sig) || sig.inputs.iter().any(|(_, ty)| ty.unresolved_generator()) {
+            return Ok(None);
+        }
+        let symbol = self.sigs.symbol(name).expect("a registered function");
+        if self.sigs.lowered(symbol) {
+            return Ok(self.sigs.second_view_inputs.get(&symbol).copied());
+        }
+        // A recursive cycle may rely on the usual first-input contract,
+        // but cannot infer a second origin from an unfinished body.
+        if self.generics.active.contains(&symbol) {
+            self.generics.recursive_views.insert(symbol);
+            if symbol != self.symbol {
+                self.generics
+                    .recursive_views
+                    .extend(&self.generics.view_path);
+                self.generics.recursive_views.insert(self.symbol);
+            }
+        } else if let Some(start) = self.generics.view_path.iter().position(|&s| s == symbol) {
+            self.generics
+                .recursive_views
+                .extend(&self.generics.view_path[start..]);
+            self.generics.recursive_views.insert(self.symbol);
+        } else {
+            let outer = self.generics.required.get(&self.symbol).cloned();
+            self.generics
+                .demand_method(name, || Some(at.position()), outer.as_ref());
+            self.generics.claim_deferred_std(symbol, self.sigs);
+            // Resolve one level immediately to avoid repeating the common
+            // case of a call to a later helper. Deeper chains use the
+            // worklist so stack usage is independent of declaration depth.
+            if self.generics.active.len() == 1 && self.generics.view_path.is_empty() {
+                let body = self
+                    .sigs
+                    .declared_at(symbol)
+                    .and_then(|d| d.function.clone())
+                    .expect("an unfinished view dependency retains its body");
+                lower_function(
+                    symbol,
+                    body,
+                    self.heap,
+                    self.sigs,
+                    self.generics,
+                    self.aliases,
+                    self.access,
+                )?;
+                return Ok(self.sigs.second_view_inputs.get(&symbol).copied());
+            }
+            self.generics.pending_views.push(symbol);
+        }
+        Ok(None)
+    }
+
+    pub(super) fn finish_returned_sources(&mut self, sig: &FnSig) -> Result<()> {
         if let Some((source, at)) = self.returned_sources.later.as_deref() {
             let other = self
                 .return_origin
                 .filter(|_| self.returned_sources.declared);
+            if let Some(first) = other
+                && may_select_view(sig)
+                && [first, *source]
+                    .iter()
+                    .all(|&slot| matches!(self.parameter_type(slot), Some(Ty::View(_, false))))
+            {
+                if self.generics.recursive_views.contains(&self.symbol) {
+                    return Err(
+                        at.error("a recursive call cannot infer two origins for a returned view")
+                    );
+                }
+                let index = sig.inputs[..*source as usize]
+                    .iter()
+                    .filter(|(_, ty)| returns_through(ty))
+                    .count();
+                self.sigs.second_view_inputs.insert(self.symbol, index);
+                return Ok(());
+            }
             return Err(self.return_parameter_error(*source, at, other));
         }
         Ok(())
@@ -1563,6 +1684,17 @@ impl Lower<'_> {
             };
             let mutable = output.carries_mutable_loan();
             let id = self.new_loan(self.loans[parent].root, mutable, Some(parent), ops);
+            if matches!(output, Ty::View(_, false))
+                && let Some(index) = self.second_view_input(name, at)?
+            {
+                let &additional = loans.get(index).ok_or_else(|| {
+                    at.error("internal compiler error: missing second view argument loan")
+                })?;
+                self.loans[id].dependencies.push(additional);
+                self.pipeline
+                    .extra_item_origins
+                    .insert(id, vec![additional]);
+            }
             let strict_receiver = sig.inputs.first().is_some_and(|(parameter, ty)| {
                 parameter == "self" && matches!(ty, Ty::Ref(inner, _) if inner.is_view_class())
             });

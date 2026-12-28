@@ -5807,8 +5807,8 @@ fn register_with_body(
     }
     check_carried_parameters(f, &inputs)?;
     if let Some(output) = output.as_ref().filter(|ty| ty.carries_loan()) {
-        // The first reference or view parameter is the result's origin; later ones
-        // are ordinary inputs whose loans end with the call.
+        // The first reference or view parameter is the declared origin.
+        // Checking a shared view result can establish one additional source.
         let Some((_, (_, origin))) = inputs
             .iter()
             .enumerate()
@@ -5870,6 +5870,57 @@ fn lower_function(
     if sigs.lowered(symbol) {
         return Ok(());
     }
+    // A view-selecting call needs its callee's checked origins. Visit those
+    // bodies first, without recursing down a chain of forward declarations.
+    // A generator factory can enter this driver during another body's pass.
+    let outer = std::mem::take(&mut generics.pending_views);
+    let depth = generics.view_path.len();
+    let mut work = Vec::new();
+    let mut next = Some((symbol, f, false));
+    let mut result = Ok(());
+    while let Some((symbol, f, resume)) = next.take().or_else(|| work.pop()) {
+        if resume {
+            generics.view_path.pop();
+        }
+        if sigs.lowered(symbol) {
+            continue;
+        }
+        result = lower_instance(symbol, f, heap, sigs, generics, aliases, access);
+        if result.is_err() {
+            break;
+        }
+        if !generics.pending_views.is_empty() {
+            generics.view_path.push(symbol);
+            let body = |s| {
+                sigs.declared_at(s)
+                    .and_then(|declared| declared.function.clone())
+                    .expect("an unfinished view dependency retains its body")
+            };
+            work.push((symbol, body(symbol), true));
+            work.extend(
+                generics
+                    .pending_views
+                    .drain(..)
+                    .rev()
+                    .filter(|&s| !sigs.lowered(s))
+                    .map(|s| (s, body(s), false)),
+            );
+        }
+    }
+    generics.view_path.truncate(depth);
+    generics.pending_views = outer;
+    result
+}
+
+fn lower_instance(
+    symbol: functions::Symbol,
+    f: Arc<Function>,
+    heap: &mut Heap,
+    sigs: &mut functions::Functions,
+    generics: &mut generics::Engine,
+    aliases: &TypeAliases,
+    access: &modules::AccessMap,
+) -> Result<()> {
     let required = generics.requirement(symbol).cloned();
     let outer = aliases
         .data
@@ -6215,6 +6266,12 @@ fn lower_body(
             },
         )
     );
+    // The provisional first-origin contract must never reach ownership
+    // checking or code generation. Repeat this body once callees are known.
+    if !lower.generics.pending_views.is_empty() {
+        lower.generics.active.remove(&symbol);
+        return Ok(());
+    }
     if lowered.is_err() {
         lower.join_failed_case();
     }
@@ -6234,7 +6291,7 @@ fn lower_body(
         return Ok(());
     }
     let lowered = lowered?;
-    lower.finish_returned_sources()?;
+    lower.finish_returned_sources(&sig)?;
     crate::profile_block!("frontend::finish_function", {
         if let BlockResult::Continues(output) = lowered {
             if let Some(doc_at) = f

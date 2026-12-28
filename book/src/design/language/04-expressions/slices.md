@@ -485,8 +485,9 @@ The byte view returned by `as_bytes()` keeps the text view's original loan,
 including inline bytes stored in a string slot. It can be bound locally, passed
 to any `&[u8]` reader, narrowed by byte positions, indexed, and iterated as an
 ordinary byte view. It grants no mutable access to string storage. A function
-may return this byte view when it borrows from its first reference or view
-parameter, just as it may return a narrowed slice view.
+may return this byte view under the same
+[origin rules](../05-ownership/04-returned-references.md#returning-views)
+as a narrowed slice, including a choice between two shared views.
 
 A substring view borrows its string as other views borrow their owner: while
 live, the string cannot be reassigned or moved. Returning the view keeps that

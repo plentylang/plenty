@@ -844,6 +844,18 @@ retain their syntax colours; other themes are unchanged.
 
 ## B11: Borrowing
 
+A [shared view](../design/language/05-ownership/04-returned-references.md#choosing-between-two-shared-views)
+can select between two shared view parameters, including the first reference
+parameter (issue #1140). Direct calls keep both possible sources borrowed
+through the last use, including subviews and forwarding calls. A lookup
+key used only for the choice is released at the call.
+
+On 500 pairs of forwarding functions and later-declared selectors, median
+`--check` CPU time for single-source results went from 104.3 to 107.0 ms.
+Selecting between two inputs took 109.7 ms. These are unoptimized compiler
+measurements on one x86-64 CPU, with caching off and 21 interleaved runs
+after warmup. The workload exercises forward calls in every pair.
+
 The [returned reference](../design/language/05-ownership/04-returned-references.md)
 diagnostic names conflicting sources and recommends choosing in the caller
 or returning an owner. It suggests reordering parameters only when one
@@ -898,9 +910,9 @@ are implemented. Methods on owned temporaries can lend within the statement
 owned temporaries, preserving full-expression cleanup without allocating for
 the borrow itself (issue #683).
 
-Returned builtin views (`&[T]`, `&mut [T]`, and `&strview`) follow the
-first-reference origin rule (issue #945, step 1), including one `Option` or
-`Result` success wrapper. The result preserves the owner's loan until last
+The initial support for returning builtin views (`&[T]`, `&mut [T]`, and
+`&strview`) covered the first reference parameter and one `Option` or
+`Result` success wrapper (issue #945, step 1). The result preserves the owner's loan until last
 use, rejects local or temporary escapes, and retains bounds checks. View
 classes and the user iterator protocol are outside this delivered subset.
 

@@ -7,7 +7,7 @@ list cannot grow, Plenty lets the caller handle the allocation error. If a
 randomized test fails once in a thousand runs, Blood can help find a smaller
 failing input and play it back.
 
-This comparison covers Plenty at `97c10c521` and Anomaly's Blood `dev` guides
+This comparison covers Plenty and Anomaly's Blood `dev` guides
 and selected sources reviewed on 28 December 2026. The Plenty examples run
 with the book tests. The Blood examples illustrate its documented behavior.
 Blood describes itself as early pre-alpha. Its safety statement records
@@ -20,7 +20,7 @@ the safety of a particular compiler build.
 | If the job is to… | Advantage | Deciding factor |
 |---|---|---|
 | Turn a short script into a native program | Plenty | Run one file directly, with familiar imports, comprehensions and named arguments |
-| Keep fields from a parser without copying their text | Blood | Containers can retain views, and returned views can borrow from several possible inputs |
+| Keep fields from a parser without copying their text | Blood | Containers can retain views, and signatures can specify several possible origins |
 | Keep serving requests after an allocation fails | Plenty | Recoverable growth errors, allocator selection and bounded storage |
 | Require a resource to be explicitly consumed | Blood | Linear types and checked obligations on exit |
 | Make overflow recoverable or rule it out by construction | Plenty | Typed arithmetic errors and compiler-proved integer intervals |
@@ -55,10 +55,10 @@ escape. A `Vec<view str>` can keep several such loans alive. For example,
 `std.text.split_views` can build a collection of fields without copying the
 text of every field. The vector itself may need storage.
 
-In Plenty, a [returned reference](../language/05-ownership/04-returned-references.md)
-borrows from the first reference parameter. Consider the same operation.
+Plenty checks both sources of a [returned shared view](../language/05-ownership/04-returned-references.md#choosing-between-two-shared-views)
+at direct calls.
 
-```plenty-error
+```plenty
 def label(fallback: &strview, override_text: &strview, use_override: bool) -> &strview:
     if use_override:
         return override_text
@@ -68,31 +68,14 @@ def main() -> Result[(), IoError]:
     print(label("default", "custom", True))?
     Ok(())
 ```
-```error
-All returned borrows must come from one parameter
-```
-
-Swapping the parameters only changes which return fails. This rule also has
-a benefit. When a dictionary lookup borrows both a dictionary and a key, the
-caller can reuse the key immediately while the result borrows the dictionary.
-Any extension that tied every input to the result would lose that property.
-
-If the caller has whole strings, Plenty can instead return an owning `str`.
-
-```plenty
-def label(fallback: str, override_text: str, use_override: bool) -> str:
-    override_text if use_override else fallback
-
-def main() -> Result[(), IoError]:
-    print(label("default", "custom", True))?
-    Ok(())
-```
 ```output
 custom
 ```
 
-This works because copying a Plenty string can share its immutable storage.
-It doesn't solve the case of two arbitrary substrings. For a parser over
+Both inputs must stay valid through the last use of the result. A parameter
+used only as a lookup key is free after the call. Plenty limits this choice
+to two shared view parameters, including the first reference parameter.
+Ordinary references and exclusive views have one origin. For a parser over
 one input, a [view class](../language/05-ownership/view-classes.md) can keep
 the buffer borrowed alongside a cursor. For many fields, another option is
 to store ranges and borrow each field from the original buffer when needed.
@@ -492,13 +475,11 @@ gives an example of checking output equivalence across edits.
 
 ## What Plenty can learn
 
-Three improvements would reinforce Plenty's design across several of these
-workloads.
+Three lessons apply across these workloads.
 
-1. **Keep the right owners borrowed.** A parser should be able to select a
-   field from either of two buffers without copying or keeping an unrelated
-   search key alive. A useful diagnostic names both possible owners when the
-   current rule cannot express the result.
+1. **Keep the right owners borrowed.** A parser can return a shared view
+   from either of two buffers and release an unrelated key after the call.
+   Preserve that distinction when extending borrowing to other results.
 2. **Make allocation costs observable.** A programmer who can recover from
    allocation failure should also be able to locate the first unexpected
    allocation or copy and test a change against a saved baseline. Measuring

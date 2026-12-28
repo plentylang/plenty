@@ -45,6 +45,9 @@ pub(super) struct FunctionTable {
     entries: Vec<Entry>,
     /// Few functions return borrowed fields, so these stay out of `entries`.
     returned_fields: HashMap<Symbol, Vec<usize>>,
+    /// Index among the argument loans, in the concrete signature's order.
+    /// Named-argument wrappers have their own checked bodies and indices.
+    pub(super) second_view_inputs: HashMap<Symbol, usize>,
     /// Named/default adapters that keep the arithmetic method's Result ABI.
     pub(super) arithmetic_wrappers: HashSet<Symbol>,
     /// Declared functions, counted for generated names.
