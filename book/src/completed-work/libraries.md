@@ -1329,6 +1329,9 @@ whole-window zoom, styled text, disabled buttons, fill-height scrolling,
 draggable splits and [keyed, measured lists](../design/stdlib/gui-iced-widgets/viewport.md).
 A root [themer](../design/stdlib/gui-iced-widgets/themer.md) sets the window
 background, including the margins. Nested themes apply to their subtrees.
+[Styled text](../design/stdlib/gui-iced-widgets/text.md) supports a generic
+or named font family per label with a sans-serif default. Linux font discovery
+includes desktop exports from XDG data directories.
 Both GUI drivers pin conservative blocking effects across callback bodies
 and state cleanup.
 

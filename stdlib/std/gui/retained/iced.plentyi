@@ -19,7 +19,8 @@ extern def native_timer(id: u64, nanos: u64, repeat: bool) -> u32 = "plic_v2_tim
 extern def native_cancel(id: u64) -> u32 = "plic_v2_cancel"
 extern def native_window(title: &str as utf8, app_id: &str as utf8, width: u16, height: u16, min_width: u16, min_height: u16) -> u32 = "plic_v2_window"
 extern def native_icon(pixels: &[u8] as strided, width: u16, height: u16) -> u32 = "plic_v2_icon"
-extern def native_styled(token: u64, caption: &str as utf8, size: u32, color: u32) -> u32 = "plic_v2_styled"
+extern def native_styled(token: u64, caption: &str as utf8, size: u32, color: u32, family: u32) -> u32 = "plic_v3_styled"
+extern def native_named(token: u64, caption: &str as utf8, size: u32, color: u32, name: &str as utf8) -> u32 = "plic_v4_named"
 extern def native_disabled(token: u64, caption: &str as utf8) -> u32 = "plic_v2_disabled"
 extern def native_zoom(token: u64, scale: f32) -> u32 = "plic_v2_zoom"
 extern def native_split(token: u64, id: u64, vertical: bool, ratio: f32, minimum: u16) -> u32 = "plic_v2_split"
@@ -111,6 +112,14 @@ pub enum Typography:
     Body
     Metadata
 
+pub enum FontFamily:
+    SansSerif
+    Serif
+    Monospace
+    Cursive
+    Fantasy
+    Named(str)
+
 pub enum Tone:
     Normal
     Primary
@@ -187,7 +196,7 @@ pub class Frame:
         checked(native_zoom(self.token, scale))
     pub def disabled_button(self, caption: &str) -> Result[(), IcedError]:
         checked(native_disabled(self.token, caption))
-    pub def styled_text(self, caption: &str, style: Typography, tone: Tone = Tone.Normal) -> Result[(), IcedError]:
+    pub def styled_text(self, caption: &str, style: Typography, tone: Tone = Tone.Normal, family: FontFamily = FontFamily.SansSerif) -> Result[(), IcedError]:
         size = match style:
             case Typography.Title:
                 0u32
@@ -208,7 +217,20 @@ pub class Frame:
                 3u32
             case Tone.Error:
                 4u32
-        checked(native_styled(self.token, caption, size, color))
+        if FontFamily.Named(name) = &family:
+            return checked(native_named(self.token, caption, size, color, name))
+        face = match family:
+            case FontFamily.Serif:
+                1u32
+            case FontFamily.Monospace:
+                2u32
+            case FontFamily.Cursive:
+                3u32
+            case FontFamily.Fantasy:
+                4u32
+            case _:
+                0u32
+        checked(native_styled(self.token, caption, size, color, face))
     pub def scrollable(self, height: u16) -> Result[(), IcedError]:
         checked(native_scrollable(self.token, height))
     pub def tooltip(self) -> Result[(), IcedError]:
