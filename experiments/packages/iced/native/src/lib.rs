@@ -765,6 +765,8 @@ pub unsafe extern "C" fn plic_v1_qr_code(token: u64, text: *const u8, len: usize
 }
 
 mod deck;
+#[cfg(all(feature = "driver", target_os = "linux"))]
+mod xdg_fonts;
 use deck::valid_offset;
 #[cfg(feature = "driver")]
 mod image;
