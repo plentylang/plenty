@@ -489,6 +489,65 @@ enum Packet[T]:
 }
 
 #[test]
+fn key_admission_agrees_across_declarations_and_order() {
+    let types = "enum Choice:
+    One
+class Point:
+    x: i64
+class Ratio:
+    x: f64
+class Cell[T]:
+    value: T
+enum Packet[T]:
+    One(Cell[T])
+";
+    let parts = [
+        ("i64", true),
+        ("f64", false),
+        ("Choice", true),
+        ("Point", true),
+        ("Ratio", false),
+    ];
+    let mut keys = Vec::new();
+    for (a, a_key) in parts {
+        keys.push((a.to_owned(), a_key));
+        for form in ["Cell[{}]", "Packet[{}]", "Option[{}]", "tuple[bool, {}]"] {
+            keys.push((form.replace("{}", a), a_key));
+        }
+        for (b, b_key) in parts {
+            keys.push((format!("Result[{a}, Cell[{b}]]"), a_key && b_key));
+        }
+        keys.push((format!("list[{a}]"), false));
+    }
+    for (key, admitted) in keys {
+        for collection in ["dict[{}, i64]", "set[{}]", "list[Option[set[{}]]]"] {
+            let ty = collection.replace("{}", &key);
+            for declaration in [
+                format!("type A = {ty}\n"),
+                format!("class A:\n    held: {ty}\n"),
+                format!("enum A:\n    One({ty})\n"),
+                format!("type A = Cell[{ty}]\n"),
+                format!("def probe(x: &{ty}) -> ():\n    ()\n"),
+            ] {
+                for source in [
+                    format!("{declaration}{types}"),
+                    format!("{types}{declaration}"),
+                ] {
+                    check(
+                        source,
+                        if admitted {
+                            Accept
+                        } else {
+                            Reject("must satisfy KeyType")
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn simultaneous_borrows_require_disjoint_owners_or_shared_access() {
     for first in ["&", "&mut "] {
         for second in ["&", "&mut "] {

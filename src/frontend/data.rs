@@ -54,6 +54,8 @@ pub(super) struct DataTypes {
     pending_arrays: RefCell<Vec<(Ty, Token)>>,
     /// Signatures whose rules depend on definitions still in the queue.
     pending_signatures: RefCell<Vec<callables::PendingSignature>>,
+    /// Keys that reach a definition still in the queue.
+    pending_keys: RefCell<Vec<PendingKey>>,
     /// Targets of module aliases, which were resolved before any class was
     /// known to be a view.
     pending_aliases: RefCell<Vec<TypeRef>>,
@@ -83,6 +85,31 @@ struct DefinitionJob {
     depth: usize,
     requirer: Option<Arc<Requirer>>,
     required: Arc<Instantiation>,
+}
+
+/// The key of a written `dict`, `set` or `KeyView` whose `KeyType` check waits
+/// for a definition.
+#[derive(Clone)]
+struct PendingKey {
+    key: Ty,
+    /// The rule to report, such as "set elements must satisfy KeyType".
+    rule: &'static str,
+    at: Token,
+    /// The generic instance whose definition wrote the key.
+    required: Option<Arc<Instantiation>>,
+}
+
+impl PendingKey {
+    fn validate(&self) -> Result<()> {
+        if self.key.hashable() {
+            return Ok(());
+        }
+        let error = self.at.error(self.key.key_type_error(self.rule));
+        Err(match &self.required {
+            Some(required) => attribute_std(required, error),
+            None => error,
+        })
+    }
 }
 
 /// The reason data instances are being created, when it is not the type
@@ -1068,6 +1095,9 @@ impl TypeAliases {
             for signature in std::mem::take(&mut *self.data.pending_signatures.borrow_mut()) {
                 signature.validate()?;
             }
+            for key in std::mem::take(&mut *self.data.pending_keys.borrow_mut()) {
+                key.validate()?;
+            }
             Ok(())
         })();
         if result.is_err() {
@@ -1104,6 +1134,7 @@ impl TypeAliases {
             self.data.pending_clists.borrow_mut().clear();
             self.data.pending_arrays.borrow_mut().clear();
             self.data.pending_signatures.borrow_mut().clear();
+            self.data.pending_keys.borrow_mut().clear();
             self.data.pending_aliases.borrow_mut().clear();
         }
         self.data.deferred.set(false);
@@ -1111,6 +1142,24 @@ impl TypeAliases {
         *self.data.requirer.borrow_mut() = None;
         *self.data.requiring.borrow_mut() = attributed;
         result
+    }
+
+    /// Requires `key` to satisfy `KeyType`, now or, when it reaches a type that
+    /// this batch has yet to define, at the end of `finish_types`.
+    pub(super) fn check_key(&self, key: &Ty, rule: &'static str, at: &Token) -> Result<()> {
+        if key.hashable() {
+            return Ok(());
+        }
+        if self.data.deferred.get() && !key.facts().complete {
+            self.data.pending_keys.borrow_mut().push(PendingKey {
+                key: key.clone(),
+                rule,
+                at: at.clone(),
+                required: self.data.required_instance(),
+            });
+            return Ok(());
+        }
+        Err(at.error(key.key_type_error(rule)))
     }
 
     pub(super) fn check_array_layout(&self, array: &Ty, at: &Token) -> Result<()> {
