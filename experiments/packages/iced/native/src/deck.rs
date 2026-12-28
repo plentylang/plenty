@@ -77,7 +77,7 @@ unsafe extern "C" fn plic_v3_styled(
         return command(token, |_| Err(Error::InvalidArgument));
     }
     unsafe {
-        leaf(token, p, len, None, |s| {
+        leaf(token, p, len, |s| {
             Kind::Styled(s, size, color, Typeface::Generic(family))
         })
     }
@@ -137,7 +137,7 @@ unsafe extern "C" fn plic_v4_named(
     });
     let Some(family) = family else { return status };
     unsafe {
-        leaf(token, p, len, None, |s| {
+        leaf(token, p, len, |s| {
             Kind::Styled(s, size, color, Typeface::Named(family))
         })
     }
@@ -145,7 +145,7 @@ unsafe extern "C" fn plic_v4_named(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn plic_v2_disabled(token: u64, p: *const u8, len: usize) -> u32 {
-    unsafe { leaf(token, p, len, None, Kind::Disabled) }
+    unsafe { leaf(token, p, len, Kind::Disabled) }
 }
 
 #[cfg(test)]

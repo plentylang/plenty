@@ -7,6 +7,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+// Options are data for a single widget. Bound their count and bytes separately.
+pub const MAX_CHOICES: usize = 16_384;
+pub const MAX_CHOICE_TEXT: usize = 2 * 1024 * 1024;
 pub const MAX_NODES: usize = 256;
 pub const MAX_DEPTH: usize = 16;
 pub const MAX_TEXT: usize = 4096;
@@ -205,6 +208,9 @@ struct Builder {
     token: u64,
     scene: Scene,
     stack: Vec<usize>,
+    actions: std::collections::HashSet<u64>,
+    choices: usize,
+    choice_bytes: usize,
     text_bytes: usize,
     image_bytes: usize,
     failure: Option<Error>,
@@ -247,11 +253,25 @@ impl Builder {
         if in_list != matches!(node.kind, Kind::Choice(..)) {
             return Err(Error::InvalidLayout);
         }
-        if self.scene.nodes.len() == MAX_NODES {
+        if let Kind::Choice(label, _) = &node.kind {
+            if self.choices == MAX_CHOICES || self.choice_bytes + label.len() > MAX_CHOICE_TEXT {
+                return Err(Error::LimitExceeded);
+            }
+            self.choices += 1;
+            self.choice_bytes += label.len();
+        } else if self.scene.nodes.len() - self.choices == MAX_NODES {
             return Err(Error::LimitExceeded);
         }
         if self.stack.is_empty() && !self.scene.nodes.is_empty() {
             return Err(Error::InvalidLayout);
+        }
+        if let Some(action) = node.kind.action() {
+            self.actions
+                .try_reserve(1)
+                .map_err(|_| Error::OutOfMemory)?;
+            if action == 0 || !self.actions.insert(action) {
+                return Err(Error::InvalidArgument);
+            }
         }
         self.scene
             .nodes
@@ -304,6 +324,9 @@ pub fn build_scene(render: impl FnOnce(u64) -> Result<(), Error>) -> Result<Scen
             token,
             scene: Scene::default(),
             stack: Vec::new(),
+            actions: Default::default(),
+            choices: 0,
+            choice_bytes: 0,
             text_bytes: 0,
             image_bytes: 0,
             failure: None,
@@ -388,7 +411,7 @@ pub extern "C" fn plic_v1_pick_list(token: u64, selected: u64) -> u32 {
 /// Same call-scoped UTF-8 caption contract as `plic_v1_text`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn plic_v1_choice(token: u64, p: *const u8, len: usize, action: u64) -> u32 {
-    unsafe { leaf(token, p, len, Some(action), |s| Kind::Choice(s, action)) }
+    unsafe { leaf(token, p, len, |s| Kind::Choice(s, action)) }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn plic_v1_canvas(token: u64, w: u16, h: u16) -> u32 {
@@ -416,7 +439,7 @@ pub extern "C" fn plic_v1_slider(
     id: u64,
 ) -> u32 {
     command(token, |b| {
-        if min >= max || !(min..=max).contains(&value) || id == 0 || b.scene.has_action(id) {
+        if min >= max || !(min..=max).contains(&value) {
             return Err(Error::InvalidArgument);
         }
         b.add(Node {
@@ -487,12 +510,6 @@ pub extern "C" fn plic_v1_tooltip(token: u64) -> u32 {
 
 fn group(token: u64, kind: Kind) -> u32 {
     command(token, |builder| {
-        if kind
-            .action()
-            .is_some_and(|a| a == 0 || builder.scene.has_action(a))
-        {
-            return Err(Error::InvalidArgument);
-        }
         if let Kind::Canvas(w, h) = kind {
             if w == 0 || h == 0 {
                 return Err(Error::InvalidArgument);
@@ -569,14 +586,14 @@ pub extern "C" fn plic_v1_end(token: u64) -> u32 {
 /// length. No pointer is retained. The Plenty UTF-8 adapter establishes this.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn plic_v1_text(token: u64, text: *const u8, len: usize) -> u32 {
-    unsafe { leaf(token, text, len, None, Kind::Text) }
+    unsafe { leaf(token, text, len, Kind::Text) }
 }
 
 /// # Safety
 /// Same call-scoped UTF-8 buffer contract as `plic_v1_text`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn plic_v1_svg(token: u64, source: *const u8, len: usize) -> u32 {
-    unsafe { leaf(token, source, len, None, Kind::Svg) }
+    unsafe { leaf(token, source, len, Kind::Svg) }
 }
 
 /// # Safety
@@ -588,7 +605,7 @@ pub unsafe extern "C" fn plic_v1_text_editor(
     len: usize,
     id: u64,
 ) -> u32 {
-    unsafe { leaf(token, text, len, Some(id), |s| Kind::TextEditor(s, id)) }
+    unsafe { leaf(token, text, len, |s| Kind::TextEditor(s, id)) }
 }
 /// # Safety
 /// Same call-scoped UTF-8 buffer contract as `plic_v1_text`.
@@ -599,7 +616,7 @@ pub unsafe extern "C" fn plic_v1_text_input(
     len: usize,
     id: u64,
 ) -> u32 {
-    unsafe { leaf(token, text, len, Some(id), |s| Kind::TextInput(s, id)) }
+    unsafe { leaf(token, text, len, |s| Kind::TextInput(s, id)) }
 }
 /// # Safety
 /// Same call-scoped UTF-8 buffer contract as `plic_v1_text`.
@@ -610,7 +627,7 @@ pub unsafe extern "C" fn plic_v1_button(
     len: usize,
     action: u64,
 ) -> u32 {
-    unsafe { leaf(token, text, len, Some(action), |s| Kind::Button(s, action)) }
+    unsafe { leaf(token, text, len, |s| Kind::Button(s, action)) }
 }
 
 /// # Safety
@@ -623,11 +640,7 @@ pub unsafe extern "C" fn plic_v1_checkbox(
     selected: bool,
     action: u64,
 ) -> u32 {
-    unsafe {
-        leaf(token, text, len, Some(action), |s| {
-            Kind::Checkbox(s, selected, action)
-        })
-    }
+    unsafe { leaf(token, text, len, |s| Kind::Checkbox(s, selected, action)) }
 }
 
 /// # Safety
@@ -640,11 +653,7 @@ pub unsafe extern "C" fn plic_v1_toggler(
     selected: bool,
     action: u64,
 ) -> u32 {
-    unsafe {
-        leaf(token, text, len, Some(action), |s| {
-            Kind::Toggler(s, selected, action)
-        })
-    }
+    unsafe { leaf(token, text, len, |s| Kind::Toggler(s, selected, action)) }
 }
 
 /// # Safety
@@ -657,11 +666,7 @@ pub unsafe extern "C" fn plic_v1_radio(
     selected: bool,
     action: u64,
 ) -> u32 {
-    unsafe {
-        leaf(token, text, len, Some(action), |s| {
-            Kind::Radio(s, selected, action)
-        })
-    }
+    unsafe { leaf(token, text, len, |s| Kind::Radio(s, selected, action)) }
 }
 
 #[unsafe(no_mangle)]
@@ -699,21 +704,12 @@ pub extern "C" fn plic_v1_stack(token: u64) -> u32 {
     group(token, Kind::Stack)
 }
 
-unsafe fn leaf(
-    token: u64,
-    text: *const u8,
-    len: usize,
-    action: Option<u64>,
-    make: impl FnOnce(String) -> Kind,
-) -> u32 {
+unsafe fn leaf(token: u64, text: *const u8, len: usize, make: impl FnOnce(String) -> Kind) -> u32 {
     command(token, |builder| {
-        if len > MAX_TEXT || builder.text_bytes + len > MAX_FRAME_TEXT {
+        if len > MAX_TEXT {
             return Err(Error::LimitExceeded);
         }
         if len != 0 && text.is_null() {
-            return Err(Error::InvalidArgument);
-        }
-        if action.is_some_and(|a| a == 0 || builder.scene.has_action(a)) {
             return Err(Error::InvalidArgument);
         }
         let bytes = if len == 0 {
@@ -725,12 +721,17 @@ unsafe fn leaf(
         let mut text = String::new();
         text.try_reserve(len).map_err(|_| Error::OutOfMemory)?;
         text.push_str(source);
+        let kind = make(text);
+        if !matches!(kind, Kind::Choice(..)) {
+            if builder.text_bytes + len > MAX_FRAME_TEXT {
+                return Err(Error::LimitExceeded);
+            }
+            builder.text_bytes += len;
+        }
         builder.add(Node {
-            kind: make(text),
+            kind,
             children: Vec::new(),
-        })?;
-        builder.text_bytes += len;
-        Ok(())
+        })
     })
 }
 
