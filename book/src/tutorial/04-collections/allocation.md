@@ -70,13 +70,47 @@ dictionaries, sets, byte buffers, strings, columnar lists, and boxes. Use
 [budgets and pools](budgets-and-pools.md) to cap memory or serve storage from a
 fixed startup region instead of the system allocator.
 
+## Retry a text snapshot
+
+A [text builder](../../design/stdlib/text.md#builder-storage) keeps the
+allocator you chose for its buffer. Choose storage for a snapshot when
+you call `to_text`. If that allocation fails, you can retry.
+
+```plenty
+import std.alloc as alloc
+import std.text as text
+
+def main() -> Result[(), AllocError | text.TextError | IoError]:
+    scratch = alloc.budget(&alloc.system(), 4096)?
+    mut message = with use(&scratch):
+        text.builder(64)?
+    message.append("ready to send")?
+    full = alloc.budget(&alloc.system(), 0)?
+    first = with use(&full):
+        message.to_text()
+    print(first.is_err())?
+    print(message.to_text()?)?
+    Ok(())
+```
+
+```output
+True
+ready to send
+```
+
+The first snapshot needs storage outside the builder. The retry uses the
+system allocator because the selection has ended. Use `finish` when you
+can give up the buffer even if the copy fails.
+
 ## Rules and limits
 
-- **No hidden fallback:** if a selected allocator refuses a request, the
-  operation returns `AllocError` rather than retrying with system storage.
-- **No implicit redirection:** element expressions, builtin `copy`, bracket
-  slices (`xs[1:4]?`), and ordinary constructors use system storage unless you
-  call the corresponding `Allocator` method (such as `out.slice` or `out.copy`).
+- **No hidden fallback.** A refusal returns `AllocError` directly or inside
+  the operation's error type, such as `text.TextError`. The operation
+  never retries with system storage.
+- **New storage** uses the system allocator by default. See
+  [scoped selection](../../design/stdlib/alloc.md#scoped-selection) for
+  operations that use the active provider. An explicit destination such
+  as `out.slice` or `out.copy` chooses its own storage.
 - **Retained storage:** appending to a collection uses that collection's own
   allocator.
 - **Actor restriction:** retained `std.alloc` operations cannot coexist with

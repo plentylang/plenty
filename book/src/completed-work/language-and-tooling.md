@@ -137,6 +137,12 @@ and generators that borrow through a scope.
 
 ## B13 — explicit allocator experiments
 
+The [bounded text audit](../design/toolchain/02-architecture/allocation-sites.md#bounded-text-builders-and-joins)
+confirmed that builder growth follows the original owner while snapshots
+and finished strings use the selection at the call (issue #1147). Refusing
+providers verified cleanup and retry. Preallocated storage covered the
+builder and join paths with system allocation disabled.
+
 [Scoped selection](../design/stdlib/alloc.md#scoped-selection) lets callers
 choose a provider for ordinary helpers and workers. A collection retains
 its storage when it leaves the block. The [budget lesson](../tutorial/04-collections/budgets-and-pools.md)

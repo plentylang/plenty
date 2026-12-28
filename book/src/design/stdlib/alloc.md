@@ -730,6 +730,10 @@ All text methods below take `&strview` inputs (except `decode_text*` taking
 | `decode_text(source: &[u8]) -> Result[str, BytesError]` | Validates UTF-8 before allocating (`BytesError.InvalidUtf8` / `BytesError.Allocation`) |
 | `decode_text_lossy(source: &[u8])` | Replaces each maximal malformed UTF-8 subpart with U+FFFD, measuring before writing without scratch |
 
+For a byte limit, [`std.text.join`](text.md#builder-storage) uses the active
+selection for scratch and result storage. `Allocator.join_text` can avoid
+the temporary builder when the caller already knows the size is acceptable.
+
 #### Split text into lines
 
 Inside `with use(&out):`, `source.splitlines()?` follows the

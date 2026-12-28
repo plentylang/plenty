@@ -111,17 +111,34 @@ True False False Option[i64].Some(1)
 `find_in` costs O(text bytes), plus counting the scalars before a match;
 `find_not_in` costs O(bytes up to the first non-member).
 
-The builder owns a compact `Bytes` buffer. `finish(self: Builder)` consumes it;
-use `to_text` if the builder must survive an allocation failure for retry or
-remain available for reuse. Both operations currently copy the bytes into a
-new string; `finish` does not promise zero-copy conversion. Other methods borrow it; `append` and
-`clear` require exclusive access, and ordinary loan checking rejects mutation
-while shared access remains live. There is no global mutable state or thread
-affinity. Appending takes O(input bytes) amortized time; inputs longer than four
-UTF-8 bytes need a temporary encoding. Small appends reuse spare capacity, and
-reserve geometrically when they grow; growth can temporarily retain old and replacement allocations.
-Storage capacity grows geometrically and may exceed the logical byte limit;
-the limit is not an exact resident-memory quota. `to_text` copies O(output bytes).
+### Builder storage
+
+The builder retains the allocator selected at construction for its `Bytes`
+buffer. Appending inside another `with use` block grows the original buffer.
+`clear` keeps its capacity. Every replacement releases the old block through
+its owner. A failed append leaves the contents available for retry.
+
+Each `to_text` or `finish` call selects storage for its own string. Inline
+results need no separate allocation. With no active selection, new owners use
+system storage. [Scoped selection](alloc.md#scoped-selection) never retries a
+refused request with another allocator. Construction and growth failures use
+`TextError.Allocation`. A refused string copy returns
+`TextError.Bytes(BytesError.Allocation(...))`.
+
+`join` uses the caller's selection for both a temporary builder and the
+finished string. Even an inline result can require scratch storage. Allow
+space for both during the copy. For a worked example, see
+[retrying a snapshot](../../tutorial/04-collections/allocation.md#retry-a-text-snapshot).
+
+`finish` releases the buffer on either outcome. Use `to_text` to keep the
+builder for reuse or retry. Both copy O(output bytes). Other methods borrow
+the builder. `append` and `clear` require exclusive access. Ordinary loan
+checking rejects mutation while shared access remains live. There is no
+global mutable state or thread affinity.
+
+Appending takes O(input bytes) amortized time. Capacity grows geometrically
+and may exceed the logical byte limit. Growth can temporarily retain both
+old and replacement allocations. The byte limit does not bound peak memory.
 Joining and hard wrapping take O(input + output bytes) amortized time, plus output
 storage. Hard wrapping writes scalars directly into geometrically grown storage.
 

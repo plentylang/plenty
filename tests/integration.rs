@@ -52,6 +52,7 @@ mod test_std_alloc_slice_bytes;
 mod test_std_alloc_slice_clist;
 mod test_std_alloc_slice_text;
 mod test_std_alloc_split_bytes;
+mod test_std_alloc_text_builder;
 
 #[path = "test_capacity_contracts.rs"]
 mod test_capacity_contracts;
