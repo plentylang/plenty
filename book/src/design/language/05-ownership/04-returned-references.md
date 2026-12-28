@@ -90,10 +90,11 @@ score as its fallback. Enumeration avoids manual index arithmetic while
 keeping the reference-returning method infallible. A general lookup can return
 an [optional reference](05-optional-references.md) instead.
 
-To return a borrow of a different argument, make it the first reference
-parameter. A function cannot choose between two arguments; that relationship
-needs annotations Plenty does not have. Signatures alone fix the origin, so
-`Callable` types and generic functions follow the same rule.
+If every return borrows the same argument, put that argument first among
+the reference parameters. When two paths borrow different arguments, the
+diagnostic names both sources. Choose between them in the caller or return
+an owned value. Signatures fix the origin for `Callable` types and generic
+functions too.
 Capturing and one-shot closures cannot return loan-carrying values, including
 views and optional/fallible borrows; their environments do not support returned
 loans. Boxed callables have the same return restriction.

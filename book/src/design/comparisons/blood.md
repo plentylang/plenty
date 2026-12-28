@@ -69,7 +69,7 @@ def main() -> Result[(), IoError]:
     Ok(())
 ```
 ```error
-returned reference must originate from the first reference parameter
+All returned borrows must come from one parameter
 ```
 
 Swapping the parameters only changes which return fails. This rule also has

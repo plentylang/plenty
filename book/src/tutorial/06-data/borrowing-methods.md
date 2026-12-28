@@ -48,7 +48,9 @@ eve
 ```
 
 The key's loan ends when `score` returns, so `name` can change while `points`
-is live. To return a borrow of `name`, it would have to be the first parameter.
+is live. If every return borrows `name`, put `name` first. If some paths
+borrow the collection and others borrow the key, choose in the caller or
+return an owned value.
 
 ## Return a borrow that may be absent
 

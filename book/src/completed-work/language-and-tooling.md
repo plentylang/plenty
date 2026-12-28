@@ -844,6 +844,11 @@ retain their syntax colours; other themes are unchanged.
 
 ## B11: Borrowing
 
+The [returned reference](../design/language/05-ownership/04-returned-references.md)
+diagnostic names conflicting sources and recommends choosing in the caller
+or returning an owner. It suggests reordering parameters only when one
+parameter supplies every returned borrow (issue #1139).
+
 A [returned exclusive reference](../design/language/05-ownership/04-returned-references.md)
 can receive a mutating method call directly. This lets a dictionary of
 collections update an entry with `get_or_insert(...)?.add(value)?`, with the

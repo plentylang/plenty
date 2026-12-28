@@ -360,6 +360,7 @@ impl Lower<'_> {
             contexts: self.contexts.clone(),
             scratch_calls: Vec::new(),
             return_origin: self.return_origin,
+            returned_sources: self.returned_sources.clone(),
             slot_names: self.slot_names.clone(),
             value_origins: self.value_origins.clone(),
             collection_ends: self.collection_ends.clone(),
