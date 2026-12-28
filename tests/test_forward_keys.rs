@@ -47,7 +47,7 @@ fn unused_aliases_reject_invalid_keys_where_they_are_written() {
         ),
         (
             "type A = set[Window]",
-            "1:10: set elements must satisfy KeyType; Window -> field source: &i64",
+            "1:10: view classes cannot be stored in collections",
         ),
         (
             "type A = KeyView[Ratio]",
