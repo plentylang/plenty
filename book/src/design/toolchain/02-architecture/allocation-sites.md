@@ -136,6 +136,25 @@ it keeps only the unaccepted suffix on error and does not flush the writer.
 Typed serialization hooks have separate [stack checks](../../stdlib/serial.md).
 A checked call that might invoke an unbounded provider can fail before entry.
 
+## Bounded text builders and joins
+
+[`std.text`](../../stdlib/text.md#builder-storage) separates the logical
+UTF-8 limit from the selected storage budget. New storage defaults to the
+system allocator when no selection is active.
+
+| Path | Storage and failure |
+|---|---|
+| `builder` → `bounded` → `std.bytes.empty` | Select the buffer owner once. Even an empty builder needs its header. |
+| `append` | Check the limit before writing. Up to four bytes, reserve on the owner when needed and push directly. Longer inputs extend from the borrowed byte view. Neither path allocates an encoding. Replacement can overlap the old block. Refusal preserves the old bytes. |
+| `clear` | Reset length and keep the allocation. |
+| `to_text` → `Bytes.to_text` | Copy into an inline value or one block selected at the call. A failed copy leaves the builder intact. |
+| `finish` | Same copy, then release the original buffer through its owner even on error. |
+| `join` | The current selection supplies the scratch builder, its growth and the result copy. The inputs are borrowed. All exits release scratch. |
+
+`tests/test_std_alloc_text_builder.rs` records each allocation and release
+across selection changes, refuses each stage of a growing join and runs
+the complete paths on preallocated blocks with system requests disabled.
+
 ## Shell words
 
 [`std.shlex`](../../stdlib/shlex.md#choose-storage) passes a private
