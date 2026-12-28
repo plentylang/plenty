@@ -54,6 +54,9 @@ pub(super) struct DataTypes {
     pending_arrays: RefCell<Vec<(Ty, Token)>>,
     /// Signatures whose rules depend on definitions still in the queue.
     pending_signatures: RefCell<Vec<callables::PendingSignature>>,
+    /// Targets of module aliases, which were resolved before any class was
+    /// known to be a view.
+    pending_aliases: RefCell<Vec<TypeRef>>,
     deferred: Cell<bool>,
     depth: Cell<usize>,
     /// The instance being defined, whose fields request further instances.
@@ -75,6 +78,8 @@ struct DefinitionJob {
     name: String,
     actual: Vec<Argument>,
     at: Token,
+    /// Where each argument is written.
+    written: Vec<Token>,
     depth: usize,
     requirer: Option<Arc<Requirer>>,
     required: Arc<Instantiation>,
@@ -116,6 +121,9 @@ pub(super) fn attribute_std(
 impl DataTypes {
     pub(super) fn defer_signature(&self, signature: callables::PendingSignature) {
         self.pending_signatures.borrow_mut().push(signature);
+    }
+    pub(super) fn defer_alias(&self, target: TypeRef) {
+        self.pending_aliases.borrow_mut().push(target);
     }
     /// The generic instance that types resolved now belong to.
     pub(super) fn required_instance(&self) -> Option<Arc<Instantiation>> {
@@ -752,6 +760,7 @@ impl TypeAliases {
                 name: name.clone(),
                 actual,
                 at: application.at.clone(),
+                written: application.args.iter().map(|t| t.at.clone()).collect(),
                 depth: self.data.depth.get() + 1,
                 requirer: self.data.requirer.borrow().clone(),
                 required,
@@ -808,6 +817,7 @@ impl TypeAliases {
                     name,
                     actual,
                     at,
+                    written,
                     depth,
                     requirer,
                     required,
@@ -838,6 +848,15 @@ impl TypeAliases {
                     .map(|(n, _)| n.clone())
                     .zip(actual.iter().map(|t| t.reference(&at)))
                     .collect();
+                // `instantiate` checked the arguments, perhaps before their
+                // classes were defined. The queue defines arguments first.
+                for ((argument, written), (_, bound)) in actual.iter().zip(&written).zip(params) {
+                    if !bound.as_ref().is_some_and(dimensions::bound)
+                        && let Some(barrier) = argument.as_type().and_then(Ty::storage_barrier)
+                    {
+                        return Err(written.error(barrier.message("generic data")));
+                    }
+                }
                 // Resolve constraints after aliases and nominal identities exist.
                 // Nested applications join this bounded work queue instead of
                 // recursively rechecking their own declaration's constraints.
@@ -969,14 +988,15 @@ impl TypeAliases {
             for (row, at) in std::mem::take(&mut *self.data.pending_clists.borrow_mut()) {
                 super::clists::check_row(&row, &at)?;
             }
-            for (name, ty, actual) in &defined {
-                let at = || {
-                    self.data
-                        .enums
-                        .get(name)
-                        .map(|d| &d.at)
-                        .unwrap_or_else(|| &self.data.classes[name].at)
-                };
+            let declared_at = |name: &str| {
+                self.data
+                    .enums
+                    .get(name)
+                    .map(|d| &d.at)
+                    .unwrap_or_else(|| &self.data.classes[name].at)
+            };
+            for (name, ty, _) in &defined {
+                let at = || declared_at(name);
                 if ty.facts().infinite {
                     return Err(at().error(format!(
                         "`{ty}` contains itself and would have infinite size; store the recursive field in a `Box`, list, set, or dict"
@@ -985,6 +1005,20 @@ impl TypeAliases {
                 if ty.layout_depth() > 64 {
                     return Err(at().error("type nesting exceeds the implementation limit of 64"));
                 }
+            }
+            // An alias obeys the rules of the type it names. Resolving its
+            // target again applies them all, now that the definitions they
+            // read exist. Infinite types are excluded above because laying
+            // out an array of one would not end. The checks below come later
+            // so that an invalid type argument is reported at the alias, not
+            // in the generic declaration.
+            *self.data.requiring.borrow_mut() = None;
+            for target in std::mem::take(&mut *self.data.pending_aliases.borrow_mut()) {
+                target.resolve(self)?;
+            }
+            debug_assert!(self.data.pending_types.borrow().is_empty());
+            for (name, ty, actual) in &defined {
+                let at = || declared_at(name);
                 if let Ty::Class(class) = ty {
                     self.check_copy_class(class, &self.data.classes[name], actual)?;
                 }
@@ -1070,6 +1104,7 @@ impl TypeAliases {
             self.data.pending_clists.borrow_mut().clear();
             self.data.pending_arrays.borrow_mut().clear();
             self.data.pending_signatures.borrow_mut().clear();
+            self.data.pending_aliases.borrow_mut().clear();
         }
         self.data.deferred.set(false);
         self.data.depth.set(0);
@@ -1126,7 +1161,10 @@ impl TypeAliases {
                     .iter()
                     .map(|t| Ok(t.resolve(self)?.unwrap_or(Ty::Unit)))
                     .collect::<Result<Vec<_>>>()?;
-                if let Some(barrier) = fields.iter().find_map(Ty::storage_barrier) {
+                // As for class fields, `finish_types` reports the rest.
+                if let Some(barrier) = fields.iter().find_map(Ty::storage_barrier)
+                    && !barrier.needs_definitions()
+                {
                     return Err(declaration.at.error(barrier.message("enum payloads")));
                 }
                 Ok(crate::sum::Variant {
