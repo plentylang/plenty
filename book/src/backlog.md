@@ -30,19 +30,48 @@ CLI/data, JSON-service, mutual-TLS and HTTP qualification checks.
 
 | Priority | Work | First step |
 | ---: | --- | --- |
-| 1 | [B13 — allocator coverage](#b13-coverage-checklist) | Extend storage selection to [bounded text construction and joining](design/stdlib/text.md), including builder buffers, snapshots and final strings. Verify that a provider refusal never silently falls back to system allocation. |
-| 2 | B11 — returning a borrow chosen from several parameters | Design the lifetime and diagnostics for a function that returns the longer of two borrowed strings. Test what callers may do with each owner while the result is live. |
+| 1 | [B13 — allocator coverage](#b13-coverage-checklist) | Extend storage selection to [bounded text construction and joining](design/stdlib/text.md), including builder buffers, snapshots and final strings (issue #1147). Verify that a provider refusal never silently falls back to system allocation. |
+| 2 | B11 — returning a borrow chosen from several parameters | Design the lifetime and diagnostics for a function that returns the longer of two borrowed strings. Test what callers may do with each owner while the result is live (issue #1140). Correct misleading parameter-order advice independently (issue #1139). |
 | 3 | [B19 — record layout](#remaining-performance-work) | Measure natural field packing against 16-byte slots on representative records. Compare size, copy cost and elapsed time before deciding how to represent compact sums such as `Option[Box[T]]`. |
 | 4 | B85 — actor HTTPS throughput | Improve the one-worker small GET and recheck all six cases on an idle host. Follow with mixed-load tail latency and native ARM qualification. |
 | 5 | B96 — integer intervals | Build on `min`, `max` and enumeration bounds. Extend [comparison narrowing](design/language/03-types/intervals.md#limits) to `if` expressions, then consider `match` arms separately. |
 | 6 | B76 — analytical workloads | Use large or rejection-heavy sales reports to decide where streaming multiple outputs pays off. |
 | 7 | [B18 — macOS and Windows](#b18--macos-and-windows-implementation-sequence) | Establish native CI and test object formats, linking and calling conventions before broadening runtime support. |
-| 8 | B22 — completion notification | Replace 10 ms polling in `std.sync.Completions` with wait-for-any notification. Test wakeup latency and races between registration and completion. |
+| 8 | B22 — completion notification | Replace 10 ms polling in `std.sync.Completions` with wait-for-any notification. Test wakeup latency and races between registration and completion (issue #1145). |
 
 **Suggested parallel work.** Start separate investigations for B13, B11 and
 B19. Alongside them, scope independent changes for B96 and B22, stable
 `sorted` copies (B37), early termination for parallel `any` and `all` (B75)
 and JSON Lines (B51). Keep actor measurements separate from builds and tests.
+
+### Lessons from the Blood comparison
+
+The [comparison with Blood](design/comparisons/blood.md) suggests several
+ways to make costs and failures easier to see. These are candidates within
+the work areas below. They do not reorder the ranked batches.
+
+- **First use (B17).** Fix the root README word counter and exercise the
+  published example in CI (issue #1138). Generate offline topic and API help
+  from tested examples and shipped declarations (issue #1142).
+- **Borrowed parsing (B11).** Measure a single-source collection of text
+  fields against manual ranges and owned splitting (issue #1141). Repeated
+  indexed access need not wait for arbitrary stored references.
+- **Application measurement (B17/B19).** Attribute allocations and copies to
+  source locations and compare saved runs (issue #1143). Measure the cost
+  of short labels against larger record strides before changing the inline
+  text limit (issue #1146).
+- **Reproducible tests (B17).** Start with shrinking and replaying bounded
+  draws in native application tests (issue #1144). For clocks, files and
+  randomness, compare passing protocols explicitly with selecting services
+  at compile time. Require visible dependencies and measure compilation,
+  allocation and teaching costs before considering syntax.
+- **Task composition (B22).** After completion notification, try a library
+  operation for the first successful result from two replicas. Compare it
+  with taking the first completion. Test an early failure, cancellation
+  during I/O, joining the loser and preserving work on failed submission.
+- **Test selection (B17/B19).** Before skipping tests, compare predicted
+  dependencies with full runs after body, signature, generic and effect
+  changes. Include tests that depend on files or other external inputs.
 
 ### Performance evidence
 

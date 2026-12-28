@@ -681,6 +681,7 @@
             - [Runtime contributor guide](runtime.md)
     - [Comparisons](design/comparisons/index.md)
         - [Rust](design/comparisons/rust.md)
+        - [Blood](design/comparisons/blood.md)
     - [Supplementary examples](design/examples/index.md)
         - [Syntax cheat sheet](design/examples/cheatsheet.md)
         - [Finder feasibility experiment](design/examples/finder.md)
