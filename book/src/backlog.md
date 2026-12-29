@@ -289,6 +289,7 @@ code-size growth.
 | ID | Remaining work | Scope / dependency |
 | --- | --- | --- |
 | B94 | Sans-I/O networking protocols | [Codec/session/driver direction](proposals/sans-io-protocols.md), with a [WebSocket session](completed-work/libraries.md#websocket-session-with-blocking-and-actor-server-drivers) shared by the blocking and actor server drivers. Remaining [acceptance gates](proposals/sans-io-protocols/websocket.md): an actor WebSocket client, which needs masking keys without a blocking entropy read; coverage-guided fuzzing of the session; allocation-failure injection; and throughput, memory and fairness measurements with many idle and busy connections. Then decide the general convention from the [session contract](proposals/sans-io-protocols/contract.md). No universal protocol interface, new scheduler or wholesale HTTP rewrite. Broader protocols need separate scope under B38. |
+| B103 | Protocol clients for threads and actors | [Proposal](proposals/protocol-clients.md), not scheduled. Prototype a [pool that lends TCP and TLS connections](proposals/protocol-clients/connection-pool.md#prototype-gates) first. Then add a common transport protocol and nonblocking entropy, followed by Redis, PostgreSQL and MySQL/MariaDB client packages. The entropy operation also serves the actor WebSocket client in B94, and PostgreSQL needs PBKDF2, a password function in the scope of B67. |
 
 ### Standard library follow-ups
 
