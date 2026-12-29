@@ -63,23 +63,44 @@ adds `shutdown`. Add one protocol for deadline-bounded byte streams, implemented
 for TCP and TLS, and use it in every new client. Decide whether the HTTP
 modules can adopt it without breaking their public API.
 
+PostgreSQL, MySQL and SMTP start in plaintext and then change the same
+connection to TLS. The protocol, or a second one for connections that support
+it, must include that step.
+
 The error type is the main open question. A concrete transport error is simple
 to use. A type parameter preserves more detail but appears in every signature.
 
 ### Entropy
 
 PostgreSQL SCRAM authentication and WebSocket masking need secure random bytes.
-On Linux, add an attempt that uses `getrandom` with `GRND_NONBLOCK`. It returns
-an error if the system generator is not yet initialized and never falls back to
-a weaker source. This also supplies the masking keys that an actor WebSocket
-client lacks.
+Add one operation for threads and actors that never waits and never falls back
+to a weaker source:
+
+| Platform | Call |
+| --- | --- |
+| Linux | `getrandom` with `GRND_NONBLOCK`; an error if the system generator is not yet initialized |
+| macOS | `getentropy`, as `std.secrets` uses now |
+| Windows | `BCryptGenRandom`, as `std.secrets` uses now |
+
+The macOS and Windows calls have no option to refuse a wait. Confirm that they
+are acceptable in a handler before supporting clients there. This operation also
+supplies the masking keys that an actor WebSocket client lacks.
 
 ### Cryptography
 
-SCRAM-SHA-256 needs PBKDF2, which `std.crypto` does not provide. Use an
-established implementation. Its iterations take CPU time on the actor's
-thread, which is another reason to reuse connections. Measure whether the
-derivation must run in a [blocking pool](../design/stdlib/actor-blocking.md).
+SCRAM-SHA-256 needs PBKDF2, which `std.crypto` does not provide. The runtime's
+`ring` dependency implements it. Coordinate the API with the password functions
+in B67 of the [backlog](../backlog.md).
+
+The server chooses the iteration count, and a native derivation cannot yield its
+stage. The client must reject counts above a configurable limit. Measure whether
+the default limit is fast enough for a handler or the derivation must run in a
+[blocking pool](../design/stdlib/actor-blocking.md).
+
+MySQL 8's default `caching_sha2_password` sometimes needs the password itself.
+The client sends it only over TLS. Without TLS, the server expects RSA-OAEP
+encryption, which `std.crypto` lacks; the first version returns an error
+instead.
 
 ### Connection pool
 
@@ -95,7 +116,7 @@ connections to threads and actors.
 | 2 | Common transport and nonblocking entropy | One test client passes over TCP and TLS, on a thread and in an actor |
 | 3 | Redis commands | Handlers on a parallel stage share a pool under load |
 | 4 | PostgreSQL: SCRAM, parameterized queries, transactions, cancellation | Works directly and through PgBouncer in transaction mode |
-| 5 | MySQL and MariaDB | Steps 3 and 4 needed no change to the shared parts |
+| 5 | MySQL and MariaDB, with TLS for full `caching_sha2_password` authentication | Steps 3 and 4 needed no change to the shared parts |
 
 Publish the clients as packages. The transport, entropy operation and pool
 belong in `std`, since they need runtime support or are shared by packages.

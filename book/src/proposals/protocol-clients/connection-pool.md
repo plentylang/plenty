@@ -22,13 +22,18 @@ A borrower gets a *lease*, a small value that implements the common transport
 protocol. Reads and writes through the lease copy bytes between the borrower's
 buffers and the connection. The socket and TLS session never change heaps.
 
-A stage attaches the pool and gives actors a copyable key, as for
-[blocking pools](../../design/stdlib/actor-blocking.md). Threads use the pool
-directly.
+The program creates the pool in `main` and gets a copyable *handle*. The handle
+holds only numbers, so an actor node or a message can contain it. Using the
+handle of a closed pool returns an error.
+
+`acquire` is a method of the handle, not of `Context`. Like
+`TcpStream.read_before`, it parks an actor and blocks an ordinary thread. The
+same helper therefore works in both, including in HTTP handlers, which receive
+no `Context`.
 
 ```text
 # Hypothetical
-match context.acquire(self.database, &deadline, &cancel)?:
+match self.database.acquire(&deadline, &cancel)?:
     case Acquired.Ready(lease):
         client = postgres.resume(lease)?
     case Acquired.Empty(slot):
@@ -37,59 +42,136 @@ rows = client.query("select name from users where id = $1", &parameters, &deadli
 client.release()?
 ```
 
-`Empty` grants a place in the pool without a connection. The borrower connects
-and authenticates with the same sequential code as any other caller, so the
-pool contains no protocol logic.
+## Opening a connection
+
+`Empty` grants a place in the pool without a connection. A socket or TLS session
+that the borrower made itself would live in its own heap, so the slot does both
+steps in the pool's storage:
+
+| Hypothetical operation | Effect |
+| --- | --- |
+| `slot.open(host, port, &deadline, &cancel)` | Looks up the host, connects and turns the slot into a lease |
+| `lease.start_tls(server_name, &deadline, &cancel)` | Performs the TLS handshake on the open socket |
+
+Redis over TLS calls `start_tls` at once. PostgreSQL and MySQL first exchange
+plaintext messages, as does SMTP with `STARTTLS`. `start_tls` fails if plaintext
+input is unread, because an attacker could have inserted it before the
+handshake.
+
+The pool owns the `ClientConfig`, which `main` builds and all its connections
+share. The client library does the protocol's part of the setup, so the pool
+contains no protocol logic. The same client code can use a `TcpStream` or
+`TlsStream` without a pool if the common transport also covers the upgrade.
+
+## Use in HTTP servers
+
+An application value passed to
+[`serve_application`](../../design/stdlib/actor-http-services.md) or
+[`std.actor.webapp`](../../design/stdlib/actor-webapp.md) can hold one handle for
+each pool, such as Redis and PostgreSQL. The server copies the value for each
+connection and needs no pool parameter.
+
+Entry points that take only a named factory function cannot pass it a handle.
+They need a variant that accepts a value.
 
 ## Rules
 
 | Event | Result |
 | --- | --- |
 | `release` after a complete exchange | The connection becomes available |
-| The lease is dropped without `release` | The connection closes |
-| The borrower traps or is stopped | The connection closes and its place is freed, although destructors do not run |
+| The lease or slot is dropped without `release` | Any connection closes and the place is freed |
+| The borrower traps or is stopped, including during lookup, connection, TLS or authentication | The same, although destructors do not run |
 | An operation fails, times out or is cancelled | The connection closes; a late reply can never reach another borrower |
-| The pool is full | `acquire` parks until a place is free or the deadline passes |
+| The pool is full | `acquire` waits until a place is free or the deadline passes |
 | Too many borrowers are waiting | `acquire` fails at once |
+| A waiting borrower's stage shuts down | Its entry leaves the queue |
 | A connection is idle too long, or the peer closed it | It closes and is not lent |
 
 Closing is the default because the pool cannot tell whether a protocol exchange
 is complete. Only the client can, and it says so with `release`. The PostgreSQL
 client, for example, releases only when the server reports no open transaction.
 
+## Unread input
+
+The lease owns the read buffer. A client that wrapped the lease in its own
+`BufReader` could release a connection while that buffer still held input, and
+the pool would not know. With one buffer, `release` closes the connection if any
+input is unread.
+
+The pool checks an idle connection when it is next acquired, not in the
+background. It reads what has arrived, without waiting:
+
+| Input while idle | Result |
+| --- | --- |
+| None | The connection is lent |
+| TLS control records only, such as TLS 1.3 session tickets | rustls processes them and the connection is lent |
+| Application data | The connection closes, since the pool cannot tell a harmless notice from a protocol error |
+| End of input, or an error | The connection closes |
+
+Socket readability alone is not enough: many TLS 1.3 servers send tickets just
+after the handshake. The amount read is bounded.
+
+Without background checks, idle connections need no readiness registration. The
+cost is that a connection closed by its peer keeps its descriptor until the
+next `acquire`. Each `acquire` and `release` also closes connections that have
+been idle too long. The peer can still close a connection just after the check,
+so clients must handle a failed first request.
+
 ## Protocol state
 
 An authenticated connection can have state beyond its byte stream, such as
-server parameters or PostgreSQL's cancellation key. The
-client stores this as bytes of bounded size when it releases the connection,
-and reads it back when it resumes. Releasing with unread input closes the
-connection. So does input that arrives while the connection is idle: the pool
-cannot tell a harmless notice from a protocol error.
+server parameters or PostgreSQL's cancellation key. The client stores this as
+bytes of bounded size when it releases the connection, and reads it back when it
+resumes.
+
+## Runtime safety
+
+A trap [does not release a lock](../../design/stdlib/actor.md) that the actor
+holds. The pool's native code must therefore follow these rules:
+
+- Hold the pool lock only to update its records. Never allocate from an actor
+  heap, run Plenty code, call rustls or perform I/O while holding it.
+- Allocate all pool data, including rustls sessions, outside actor heaps.
+- Record the borrower of each slot, lease and queue entry, so that ending an
+  actor can reclaim them.
 
 ## Prototype gates
 
 The prototype decides whether the design is practical. It must show:
 
 1. **Handoff:** actors on different workers use one TCP connection in turn, then
-   one TLS connection. Readiness registration moves to the new borrower's
-   worker, and no stale event reaches the previous one.
-2. **Failure:** a trap during a read, a write and a TLS handshake closes the
-   connection, frees its place and leaks no descriptor or memory.
+   one TLS connection, then one that starts in plaintext and upgrades to TLS.
+   Readiness registration moves to the new borrower's worker, and no stale event
+   reaches the previous one. A thread can take a turn too.
+2. **Failure:** a trap with an unopened slot, and during lookup, connection, TLS
+   handshake, authentication, a read and a write, frees the place and leaks no
+   descriptor or memory. The pool stays usable.
 3. **Waiting:** a parked `acquire` wakes when a place is freed, without blocking
-   its stage and with bounded, first-come order.
-4. **Shutdown:** stage shutdown and pool closure each finish while leases and
-   waiters exist.
-5. **Cost:** acquire and release time, memory per idle TCP and TLS connection,
-   and TLS throughput compared with a session in the actor's heap.
+   its stage and with bounded, first-come order across threads and actors.
+4. **Shutdown:** stage shutdown and pool closure each finish while slots, leases
+   and waiters exist.
+5. **Reuse:** a TLS 1.3 connection that received session tickets while idle is
+   lent again. One that received application data is not.
+6. **Cost:** acquire and release time including the idle check, memory per idle
+   TCP and TLS connection, and TLS throughput compared with a session in the
+   actor's heap.
 
 TLS carries the main risk. rustls would allocate from the process heap instead
 of the actor's heap. An allocation failure inside it would then stop the
-process, where today it traps one actor. In return, all connections could share
-one parsed configuration. If this trade is unacceptable, use a pool actor for
-TLS connections and leases for TCP.
+process, where today it traps one actor. If this is unacceptable, use a pool
+actor for TLS connections and leases for TCP.
 
 ## Relation to existing pools
 
-The HTTP client's pool is behind a mutex, which actor handlers may not acquire.
-Consider moving it to this pool after the prototype. That would let handlers
-use `std.http.client` directly instead of a blocking worker.
+This pool does not by itself make `std.http.client` usable in actor handlers.
+Besides its mutex-guarded pool, that client has:
+
+- shared atomic counters and `str` configuration fields, which an actor node
+  cannot hold;
+- one pool for many origins, with a limit for each, while this pool serves one
+  endpoint;
+- system trust roots, which handlers may not load, unless the program supplies
+  a configuration.
+
+An HTTP client for actors needs its own design. It could reuse the lease and
+the pool's storage.

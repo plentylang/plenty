@@ -23,8 +23,8 @@ or final public declarations.
 Plenty supports both sequential networking and supervised actor networking.
 A protocol implementation should not need separate copies of its framing,
 validation, exchange state, close rules and retransmission logic for each.
-Generic socket wrappers help share code across TCP and TLS, but do not remove
-the assumption that a protocol operation can wait on its caller's stack.
+Generic socket wrappers help share code across TCP and TLS, but do not let an
+actor that is waiting for its peer process mailbox messages at the same time.
 
 Adopt three layers for new networking protocols in which either side may send
 at any time. A request/response protocol needs only a
@@ -168,7 +168,7 @@ required for this design.
 Use WebSocket to validate a complete shared session and both drivers. This is
 not approval to rewrite HTTP, introduce every common protocol, or change the
 actor scheduler. Existing modules migrate only with retained behavior and
-protocol-specific evidence. A future MQTT or QUIC design should use
+protocol-specific evidence. A future DNS, MQTT or QUIC design should use
 the same separation while choosing its own session shape.
 
 Benefits are a single location for protocol fixes, deterministic state-machine
