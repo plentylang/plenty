@@ -26,7 +26,11 @@ validation, exchange state, close rules and retransmission logic for each.
 Generic socket wrappers help share code across TCP and TLS, but do not remove
 the assumption that a protocol operation can wait on its caller's stack.
 
-Adopt three layers for new stateful networking protocols:
+Adopt three layers for new networking protocols in which either side may send
+at any time. A request/response protocol needs only a
+[sequential client](protocol-clients.md), since an actor handler can
+[wait for a socket](../design/stdlib/actor.md#waiting-for-socket-io) without
+blocking its stage. The three layers are:
 
 1. **Codec:** parse and serialize protocol representations incrementally.
 2. **Session:** own protocol state and advance it from explicit inputs without
@@ -148,7 +152,7 @@ justification or must not be adopted.
 
 | Alternative | Useful for | Why it is not the general answer |
 | --- | --- | --- |
-| Generic `Reader`/`Writer` or transport | Sharing a sequential driver across TCP, TLS and memory | A blocked read or `WouldBlock` does not preserve an actor callback's execution position |
+| Generic `Reader`/`Writer` or transport | Sharing a sequential driver across TCP, TLS and memory | An actor handler can park in a read, but receives no mail until it returns; suits [request/response protocols](protocol-clients.md) |
 | Shared codecs only | Simple framing and stateless request formats | Stateful validation and automatic responses can still diverge between drivers |
 | One dedicated protocol actor behind every API | Actor-native services | Sequential callers acquire an implicit runtime, mailbox and failure model |
 | Worker offload of blocking implementations | Existing libraries without incremental interfaces | Waiting still consumes a worker; it is compatibility, not shared nonblocking protocol machinery |
@@ -164,7 +168,7 @@ required for this design.
 Use WebSocket to validate a complete shared session and both drivers. This is
 not approval to rewrite HTTP, introduce every common protocol, or change the
 actor scheduler. Existing modules migrate only with retained behavior and
-protocol-specific evidence. A future DNS, MQTT, SMTP or QUIC design should use
+protocol-specific evidence. A future MQTT or QUIC design should use
 the same separation while choosing its own session shape.
 
 Benefits are a single location for protocol fixes, deterministic state-machine

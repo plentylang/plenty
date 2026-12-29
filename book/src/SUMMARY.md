@@ -787,6 +787,8 @@
     - [Exploring Go-style scoped tasks](proposals/stackful-tasks.md)
         - [Stack, scheduler and allocation choices](proposals/stackful-tasks/runtime.md)
         - [Native stackful-task spike evidence](proposals/stackful-tasks/evidence.md)
+    - [Protocol clients shared by threads and actors](proposals/protocol-clients.md)
+        - [A connection pool for threads and actors](proposals/protocol-clients/connection-pool.md)
     - [Runtime-independent networking protocols](proposals/sans-io-protocols.md)
         - [Session progress, ownership and resource contract](proposals/sans-io-protocols/contract.md)
         - [Blocking and actor protocol drivers](proposals/sans-io-protocols/drivers.md)
