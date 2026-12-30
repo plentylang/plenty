@@ -118,6 +118,7 @@ mod lending {
              again mine old=True\n\
              dropped mine old=False\n\
              timeout Transport(Net(TimedOut))\n\
+             held 1 Transport(Closed)\n\
              Closed mine old=False\n\
              cancelled Transport(Net(Cancelled))\n\
              Closed mine old=False\n\

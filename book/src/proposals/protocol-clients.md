@@ -7,8 +7,8 @@
 > Actor handlers can draw [secret bytes](../design/stdlib/secrets.md#actor-handlers)
 > and derive [PBKDF2 keys](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256),
 > and can be [built from a value](../design/stdlib/actor-http-server.md#factories-with-settings) such as
-> a pool's handle. The Redis client is complete and the PostgreSQL client logs
-> in; the rest is proposed.
+> a pool's handle. The Redis and PostgreSQL clients are complete; the MySQL
+> client is proposed.
 > B103 in the [backlog](../backlog.md) tracks the work.
 
 Plenty should support many network protocols, starting with Redis and
