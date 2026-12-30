@@ -8,7 +8,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{HandshakeKind, RootCertStore, ServerConfig, ServerConnection};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/tls/");
 
@@ -353,4 +353,41 @@ fn a_blocked_write_resumes_where_it_stopped() {
         heard.extend(peer.heard());
     }
     assert!(heard == data);
+}
+
+/// The caller waits for the socket after an attempt, so a record that has
+/// arrived whole must be reported even if it took every read that one call
+/// makes.
+#[test]
+fn a_record_that_arrives_in_pieces_is_read_without_more_input() {
+    let client = client(ARENA);
+    let (mut session, socket, mut peer) = connected(&client, server(&rustls::version::TLS13, 0));
+    let mut target = [0; 16];
+    // The session tickets come first.
+    assert!(waits(session.read(socket.as_raw_fd(), &mut target)));
+    peer.connection.writer().write_all(b"whole").unwrap();
+    let mut record = Vec::new();
+    peer.connection.write_tls(&mut record).unwrap();
+    // Datagrams keep their bounds, so each read gets one piece.
+    let (ours, theirs) = UnixDatagram::pair().unwrap();
+    for piece in record.chunks(record.len().div_ceil(ATTEMPTS)) {
+        theirs.send(piece).unwrap();
+    }
+    assert!(matches!(session.read(ours.as_raw_fd(), &mut target), Ok(5)));
+    assert_eq!(&target[..5], b"whole");
+    assert!(waits(session.read(ours.as_raw_fd(), &mut target)));
+}
+
+/// The program recognises a socket that is not ready by its code.
+#[test]
+fn a_full_socket_is_reported_with_its_code() {
+    let client = client(ARENA);
+    let (mut session, socket, _peer) = connected(&client, server(&rustls::version::TLS13, 0));
+    let data = pattern(FRAGMENT);
+    let error = loop {
+        if let Err(error) = session.write(socket.as_raw_fd(), &data) {
+            break error;
+        }
+    };
+    assert!(matches!(error, Fault::Io(error) if error.raw_os_error() == Some(libc::EAGAIN)));
 }
