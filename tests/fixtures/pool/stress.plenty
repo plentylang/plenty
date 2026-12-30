@@ -63,7 +63,13 @@ def told(lease: &mut Lease, verb: &str, id: i64, tally: &mut Tally, deadline: &D
     state = lease.state()?
     previous = "0" if len(state) == 0 else std.bytes.to_text(&state[:]).unwrap()
     line = raw(f"{verb} {id}\r\n".unwrap())
-    reply = ask(lease, &line[:], deadline, cancel).map_error(LeaseError.Transport)?
+    # Some requests arrive in two pieces, cut before the last 1 to 7 bytes, so
+    # also inside the CRLF.
+    mut sent = 0
+    if id % 4 == 0:
+        sent = len(line).wrapping_sub(id // 4 % 7).wrapping_sub(1)
+        lease.write_all_before(&line[:sent], deadline, cancel).map_error(LeaseError.Transport)?
+    reply = ask(lease, &line[sent:], deadline, cancel).map_error(LeaseError.Transport)?
     expected = f"{id} {previous}".unwrap()
     if reply == expected:
         tally.exchanged = tally.exchanged.wrapping_add(1)
@@ -191,6 +197,22 @@ def threaded(pool: Handle, seed: u64, first: i64, stop: &CancellationToken) -> T
         i = i.wrapping_add(1)
     total
 
+# Reads one request, up to its CRLF, into `buffer` and returns its size without
+# the CRLF. Nothing at the end of the input, also in the middle of a request. A
+# borrower sends nothing after a request until it has the reply.
+def request(wire: &mut Wire, buffer: &mut Bytes, deadline: &Deadline, cancel: &CancellationToken) -> Option[i64]:
+    room = len(buffer)
+    mut size = 0
+    while True:
+        match wire.read_before(buffer, size, room, deadline, cancel):
+            case Err(_) | Ok(0):
+                return Nothing
+            case Ok(count):
+                size = size.wrapping_add(count)
+        end = size.wrapping_sub(2)
+        if end >= 0 and buffer[end] == 13u8 and buffer[end.wrapping_add(1)] == 10u8:
+            return Some(end)
+
 # Answers one connection at a time.
 def serve(listener: &TcpListener, stop: &CancellationToken) -> ():
     deadline = soon(600u32)
@@ -204,14 +226,13 @@ def serve(listener: &TcpListener, stop: &CancellationToken) -> ():
                 mut previous = "0"
                 mut open = True
                 while open:
-                    match wire.read_before(&mut buffer, 0, 4096, &deadline, stop):
-                        case Err(_):
+                    match request(&mut wire, &mut buffer, &deadline, stop):
+                        case Nothing:
                             open = False
-                        case Ok(size):
-                            # A request is short enough to arrive in one piece.
+                        case Some(size):
                             text = std.bytes.to_text(&buffer[:size]).unwrap()
-                            words = text.strip().unwrap().split(" ").unwrap()
-                            if size == 0 or words[0] == "close":
+                            words = text.split(" ").unwrap()
+                            if words[0] == "close":
                                 open = False
                             else:
                                 id = f"{words[1]}".unwrap()
