@@ -2946,6 +2946,122 @@ print(",".join(&out).unwrap()).unwrap()
         "conflicting borrow",
     );
 
+    // Rvalue view lists with a later borrowing operand (descending, slice
+    // bound, index, or sibling call argument) must keep the list's own origin
+    // instead of stealing the later operand's loan or allowing mutation.
+    for source in [
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy = [1, 2].unwrap()
+mut out: list[&strview] = [].unwrap()
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = sorted(make(&a).unwrap(), len(&dummy) > 0).unwrap()
+print(",".join(&out).unwrap()).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy = [1].unwrap()
+mut out: list[&strview] = [].unwrap()
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = make(&a).unwrap()[0:len(&dummy)].unwrap()
+print(",".join(&out).unwrap()).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy: list[i64] = [].unwrap()
+mut out: Option[&strview] = Nothing
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = Some(make(&a).unwrap()[len(&dummy)])
+if Some(s) = out:
+    print(s).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy = [1].unwrap()
+mut out: list[&strview] = [].unwrap()
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = make(&a).unwrap().slice(0, len(&dummy)).unwrap()
+print(",".join(&out).unwrap()).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy: list[i64] = [].unwrap()
+mut out: Option[&strview] = Nothing
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = make(&a).unwrap().get(len(&dummy))
+if Some(s) = out:
+    print(s).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+def smash(a: &mut str) -> i64:
+    *a = "completely new heap string allocation!!"
+    0
+
+def read_both(xs: &list[&strview], _n: i64) -> Result[(), IoError]:
+    print(xs[0])
+
+mut a = "original long heap string that gets freed!!"
+read_both(&make(&a).unwrap(), smash(&mut a)).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+def smash(a: &mut str) -> i64:
+    *a = "completely new heap string allocation!!"
+    0
+
+def read_both(xs: &list[&strview], _n: i64) -> Result[(), IoError]:
+    print(xs[0])
+
+mut a = "original long heap string that gets freed!!"
+read_both(make(&a).unwrap(), smash(&mut a)).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+def smash(a: &mut str) -> bool:
+    *a = "completely new heap string allocation!!"
+    True
+
+mut a = "original long heap string that gets freed!!"
+ys = sorted(make(&a).unwrap(), smash(&mut a)).unwrap()
+print(",".join(&ys).unwrap()).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+def smash(a: &mut str) -> i64:
+    *a = "completely new heap string allocation!!"
+    0
+
+mut a = "original long heap string that gets freed!!"
+print(make(&a).unwrap()[smash(&mut a)]).unwrap()
+"#,
+    ] {
+        reject_views(source, "conflicting borrow");
+    }
+
     // Owned forward and reverse iteration, unhinted sorted/join, len on
     // rvalues, `&a in &xs` on list[&T], and heap-allocated held literals.
     run_views(

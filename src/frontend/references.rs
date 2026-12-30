@@ -415,9 +415,19 @@ impl Lower<'_> {
             ops.push(Op::Reborrow(ty.clone()));
             return Ok((ty, loan));
         }
+        let carried = if ty.is_view_list() || ty.is_view_class() {
+            Some(self.reference_origin(e, ops)?)
+        } else if ty.lends_frame() {
+            self.frame_argument(e, ops)
+        } else {
+            None
+        };
         let slot = self.slot(ty.clone(), &e.at)?;
         ops.push(Op::StoreLocal(slot));
         self.expression_temps.push(slot);
+        if let Some(origin) = carried {
+            self.reference_locals.insert(slot, origin);
+        }
         let loan = self.new_loan(slot, false, None, ops);
         ops.push(Op::BorrowLocal(slot, false));
         Ok((Ty::Ref(Ty::arc(ty), false), loan))
@@ -2828,6 +2838,7 @@ impl Lower<'_> {
                 let ty = self.expr_expected(e, expected, ops)?;
                 let ty = self.stored(ty, ops);
                 if matches!(ty, Ty::KeyView(_) | Ty::DictView(..) | Ty::View(..))
+                    || ty.is_view_list()
                     || method_receiver && classes::receiver_reference(&ty)
                 {
                     let loan = self.reference_origin(e, ops)?;
