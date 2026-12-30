@@ -110,13 +110,13 @@ A type over another kind of connection can use these for its input half.
 | `Source` | Protocol with one method, `receive(target: &mut Bytes, start: i64, stop: i64, deadline, cancel) -> Result[i64, TransportError]`: one read into `target[start:stop]`, or 0 at the end of input |
 | `input_buffer()` | `Result[InputBuffer, TransportError]`: an empty 16 KiB buffer |
 | `InputBuffer.pending()`, `consume(count: i64)` | As in `Transport` |
-| `InputBuffer.fill_from(source: &mut S, deadline, cancel)` | `Transport.fill_before` over one read from `source` |
+| `InputBuffer.fill_from(source: &mut S, deadline, cancel)` | `Transport.fill_before` over one read from `source`. An error from it leaves nothing pending |
 | `InputBuffer.read_exact_from(source: &mut S, target, start, stop, deadline, cancel)` | `Transport.read_exact_before` over reads from `source` |
 | `InputBuffer.clear()` | Drops all pending input |
 | `from_net_error(error)`, `from_tls_error(error)` | The `TransportError` that names a `NetError` or `TlsError` |
 
 `InputBuffer` does not remember a failure. The transport must reject later calls
-itself.
+itself, and call `clear` after a failed write.
 
 ## Errors
 
@@ -133,6 +133,8 @@ itself.
 
 A timeout also ends the transport: part of a request may have been sent, or
 part of a reply received, and the next exchange could not tell where it starts.
+An unusable transport has no pending input, and its other operations return
+`Closed`.
 
 ## Costs and limits
 

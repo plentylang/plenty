@@ -307,6 +307,12 @@ impl Session {
     }
 }
 
+/// The error of a socket that is not ready. `ErrorKind::WouldBlock.into()` has
+/// no code, and the program would not recognise it as a reason to wait.
+fn would_block() -> io::Error {
+    io::Error::from_raw_os_error(libc::EAGAIN)
+}
+
 /// Whether decrypted data or the end of the peer's output is waiting.
 fn state(connection: &mut ClientConnection) -> Result<bool, i64> {
     connection
@@ -350,7 +356,8 @@ impl Secured for Session {
     }
 
     fn read(&mut self, fd: i32, target: &mut [u8]) -> Result<i64, Fault> {
-        for _ in 0..ATTEMPTS {
+        let mut fills = 0;
+        loop {
             let read = self.run(|connection| match connection.reader().read(target) {
                 Ok(count) => Ok(Some(count as i64)),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
@@ -362,18 +369,25 @@ impl Secured for Session {
             if self.advance()? {
                 continue;
             }
-            match self.fill(fd) {
-                Ok(0) => return Err(Fault::Tls(TRUNCATED)),
-                Ok(_) => self.advance()?,
-                Err(error) => {
-                    // A reply to a control record. What the socket does not
-                    // take now goes out before the next data.
-                    self.flush(fd)?;
-                    return Err(error.into());
+            let error = if fills == ATTEMPTS {
+                would_block()
+            } else {
+                match self.fill(fd) {
+                    Ok(0) => return Err(Fault::Tls(TRUNCATED)),
+                    Ok(_) => {
+                        fills += 1;
+                        // The caller may now wait for the socket, so nothing
+                        // that has arrived may stay unread here.
+                        continue;
+                    }
+                    Err(error) => error,
                 }
             };
+            // A reply to a control record. What the socket does not take now
+            // goes out before the next data.
+            self.flush(fd)?;
+            return Err(error.into());
         }
-        Err(Fault::Io(ErrorKind::WouldBlock.into()))
     }
 
     fn write(&mut self, fd: i32, source: &[u8]) -> Result<i64, Fault> {
@@ -389,7 +403,7 @@ impl Secured for Session {
             self.unsent = true;
         }
         if !self.flush(fd)? {
-            return Err(Fault::Io(ErrorKind::WouldBlock.into()));
+            return Err(Fault::Io(would_block()));
         }
         Ok(std::mem::take(&mut self.accepted).min(source.len()) as i64)
     }
