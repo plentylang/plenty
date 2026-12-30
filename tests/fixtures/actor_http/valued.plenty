@@ -1,0 +1,100 @@
+# A handler that gets its settings, including a pool handle, from a value.
+import std.net.pool
+from std.actor.http.server import HandlerFactory, ScopedRequest, serve_scoped_with, serve_with
+from std.net.pool import Acquired, Handle, Lease, LeaseError
+from std.net.transport import TransportError
+from std.time import deadline_after, milliseconds, monotonic_now
+from std.tls import ServerConfig
+
+const scoped: bool = False
+const backend: u16 = 0u16
+
+type ValueError = AppError | LeaseError | TransportError
+
+def shout(text: &[u8]) -> Result[Bytes, AllocError]:
+    mut out = std.bytes.with_capacity(8)?
+    out.extend(text)?
+    out.extend(b"!")?
+    Ok(out)
+
+pub class Settings:
+    store: Handle
+    greeting: Bytes
+    decorate: Callable[[&[u8]], Result[Bytes, AllocError]]
+
+    pub def create(self) -> Result[Valued, AllocError]:
+        Ok(Valued(self.store, self.greeting.copy()?, self.decorate, 0))
+
+    pub def duplicate(self) -> Result[Settings, AllocError]:
+        Ok(Settings(self.store, self.greeting.copy()?, self.decorate))
+
+pub class Valued:
+    store: Handle
+    greeting: Bytes
+    decorate: Callable[[&[u8]], Result[Bytes, AllocError]]
+    calls: i64
+
+    def answer(self: &mut Valued, path: &str, response: &mut Response) -> Result[(), ValueError]:
+        self.calls += 1
+        if path == "/stop":
+            response.shutdown_server()
+            response.send_text(200, "stopping")?
+            return Ok(())
+        never = CancellationToken()?
+        deadline = deadline_after(&monotonic_now(), &milliseconds(5000u32)).unwrap()
+        mut lease = match self.store.acquire(&deadline, &never)?:
+            case Acquired.Ready(ready):
+                ready
+            case Acquired.Empty(slot):
+                slot.open(&deadline, &never)?
+        lease.write_all_before(b"next\n", &deadline, &never)?
+        # The backend answers with one digit for the connection and one for
+        # the request.
+        mut digits = std.bytes.with_capacity(2)?
+        digits.resize(2, 0u8)?
+        lease.read_exact_before(&mut digits, 0, 2, &deadline, &never)?
+        lease.release(b"")?
+        decorated = (self.decorate)(&self.greeting[:])?
+        response.send_text(200, &f"{decorated.to_text()?} {self.calls} {digits.to_text()?}"?)?
+        Ok(())
+
+# The two kinds of handler, made from the same settings.
+pub class WholeSettings:
+    inner: Settings
+
+    pub def create(self) -> Result[WholeHandler, AllocError]:
+        Ok(WholeHandler(self.inner.create()?))
+
+    pub def duplicate(self) -> Result[WholeSettings, AllocError]:
+        Ok(WholeSettings(self.inner.duplicate()?))
+
+pub class WholeHandler:
+    inner: Valued
+
+    pub def handle(self: &mut WholeHandler, request: Request, response: &mut Response) -> Result[(), ValueError]:
+        self.inner.answer(&request.target.path, response)
+
+pub class ScopedSettings:
+    inner: Settings
+
+    pub def create(self) -> Result[ScopedValued, AllocError]:
+        Ok(ScopedValued(self.inner.create()?))
+
+    pub def duplicate(self) -> Result[ScopedSettings, AllocError]:
+        Ok(ScopedSettings(self.inner.duplicate()?))
+
+pub class ScopedValued:
+    inner: Valued
+
+    pub def handle(self: &mut ScopedValued, request: &ScopedRequest, response: &mut Response) -> Result[(), ValueError]:
+        self.inner.answer(&request.head.destination.path, response)
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    store = std.net.pool.create(std.net.pool.config("127.0.0.1", backend).unwrap()).unwrap()
+    settings = Settings(store.handle(), std.bytes.from_text("hello").unwrap(), shout)
+    mut tls: Option[ServerConfig] = Nothing
+    if secure:
+        tls = Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
+    if scoped:
+        return serve_scoped_with(listener, tls, ScopedSettings(settings), config, stop).unwrap()
+    serve_with(listener, tls, WholeSettings(settings), config, stop).unwrap()

@@ -1,8 +1,8 @@
 
 pub def qualification_lost_http_admission[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](closed: TcpListener, healthy: TcpListener, factory: F, config: &Config) -> Result[ParallelReport, ServerError]:
     slots, clocks = server_sizes(config)?
-    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    lost_admission[SimpleFactory[F, H, FE, HE], Whole[H, HE]](closed, healthy, create, config, slots, clocks)
+    create = SimpleFactory[NamedFactory[F, H, FE], H, FE, HE](NamedFactory[F, H, FE](factory), storage(copy(&config.limits))?)
+    lost_admission[SimpleFactory[NamedFactory[F, H, FE], H, FE, HE], Whole[H, HE]](closed, healthy, create, config, slots, clocks)
 
 def lost_admission[F, H](closed: TcpListener, healthy: TcpListener, create: F, config: &Config, slots: i64, clocks: i64) -> Result[ParallelReport, ServerError]:
     mut actors = network(std.actor.http_workers[Node[F, H], Notice[i64], ServerError](slots, 2, clocks))?

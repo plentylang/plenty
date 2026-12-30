@@ -106,5 +106,5 @@ def exercise[F, H](create: F) -> ():
         drop(client.join())
 
 def main() -> ():
-    create = SimpleFactory[Callable[[], Result[App, ServerError]], App, ServerError, ServerError](factory, std.http.limits())
-    exercise[SimpleFactory[Callable[[], Result[App, ServerError]], App, ServerError, ServerError], Whole[App, ServerError]](create)
+    create = SimpleFactory[NamedFactory[Callable[[], Result[App, ServerError]], App, ServerError], App, ServerError, ServerError](NamedFactory[Callable[[], Result[App, ServerError]], App, ServerError](factory), std.http.limits())
+    exercise[SimpleFactory[NamedFactory[Callable[[], Result[App, ServerError]], App, ServerError], App, ServerError, ServerError], Whole[App, ServerError]](create)

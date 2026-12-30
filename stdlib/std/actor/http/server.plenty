@@ -1816,6 +1816,30 @@ pub protocol RequestHandler[E]:
     def handle(self: &mut RequestHandler[E], request: Request, response: &mut Response) -> Result[(), E]:
         pass
 
+# Builds the handler of each connection from settings that the program computed,
+# such as a std.net.pool.Handle. The value stays in the server; each connection
+# reads its own duplicate, so that no allocation is shared between actor heaps.
+# Like every actor value it can hold numbers, Bytes and named functions, but
+# not str or closures.
+pub protocol HandlerFactory[H, E]:
+    # The handler of one connection, in that connection's heap.
+    def create(self) -> Result[H, E]:
+        pass
+    # Runs for every admitted connection, so it costs each of them a copy of
+    # the settings. Keep the value small.
+    def duplicate(self) -> Result[HandlerFactory, AllocError]:
+        pass
+
+# The factory made of one function.
+class NamedFactory[F, H, E]:
+    pub factory: F
+
+    pub def duplicate(self) -> Result[NamedFactory[F, H, E], AllocError]:
+        copy(self)
+
+    pub def create(self) -> Result[H, E]:
+        self.factory()
+
 class StreamingFactory[F, H, E]:
     pub factory: F
 
@@ -1864,7 +1888,7 @@ class SimpleFactory[F, H, FE, HE]:
     pub limits: Limits
 
     pub def duplicate(self) -> Result[SimpleFactory[F, H, FE, HE], AllocError]:
-        copy(self)
+        Ok(SimpleFactory[F, H, FE, HE](self.factory.duplicate()?, copy(&self.limits)?))
 
     pub def is_scoped(self) -> bool:
         False
@@ -1879,7 +1903,7 @@ class SimpleFactory[F, H, FE, HE]:
         handler.complete(head, target, body, reply)
 
     pub def create(self) -> Result[Whole[H, HE], FE | BytesError | AllocError]:
-        Ok(Whole[H, HE](self.factory()?, std.bytes.empty()?, BufferedBody(std.bytes.empty()?, std.bytes.empty()?, copy(&self.limits)?)))
+        Ok(Whole[H, HE](self.factory.create()?, std.bytes.empty()?, BufferedBody(std.bytes.empty()?, std.bytes.empty()?, copy(&self.limits)?)))
 
 class BufferedBody:
     bytes: Bytes
@@ -1958,7 +1982,7 @@ class ScopedFactory[F, H, FE, HE]:
     pub limits: Limits
 
     pub def duplicate(self) -> Result[ScopedFactory[F, H, FE, HE], AllocError]:
-        copy(self)
+        Ok(ScopedFactory[F, H, FE, HE](self.factory.duplicate()?, copy(&self.limits)?))
 
     pub def is_scoped(self) -> bool:
         True
@@ -1978,7 +2002,7 @@ class ScopedFactory[F, H, FE, HE]:
                 Ok(())
 
     pub def create(self) -> Result[Scoped[H, HE], FE | BytesError | AllocError]:
-        Ok(Scoped[H, HE](self.factory()?, Nothing, BufferedBody(std.bytes.empty()?, std.bytes.empty()?, copy(&self.limits)?)))
+        Ok(Scoped[H, HE](self.factory.create()?, Nothing, BufferedBody(std.bytes.empty()?, std.bytes.empty()?, copy(&self.limits)?)))
 
 class Scoped[H, E]:
     pub handler: H
@@ -2009,21 +2033,28 @@ class Scoped[H, E]:
         finish_response(response)?
         Ok(())
 
+# As serve_with, for handlers that borrow each request.
+pub def serve_scoped_with[A: HandlerFactory[H, FE], H: ScopedHandler[HE], FE, HE](listener: TcpListener, tls: Option[ServerConfig], factory: A, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
+    create = ScopedFactory[A, H, FE, HE](factory, storage(copy(&config.limits))?)
+    network(run[ScopedFactory[A, H, FE, HE], Scoped[H, HE], i64](listener, create, tls, config, stop))
+
 pub def serve_scoped[F: Callable[[], Result[H, FE]], H: ScopedHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
-    create = ScopedFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    network(run[ScopedFactory[F, H, FE, HE], Scoped[H, HE], i64](listener, create, Nothing, config, stop))
+    serve_scoped_with(listener, Nothing, NamedFactory[F, H, FE](factory), config, stop)
 
 pub def serve_tls_scoped[F: Callable[[], Result[H, FE]], H: ScopedHandler[HE], FE, HE](listener: TcpListener, tls: ServerConfig, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
-    create = ScopedFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    network(run[ScopedFactory[F, H, FE, HE], Scoped[H, HE], i64](listener, create, Some(tls), config, stop))
+    serve_scoped_with(listener, Some(tls), NamedFactory[F, H, FE](factory), config, stop)
+
+# Serves whole requests, over TLS if `tls` is given, with a handler that
+# `factory` creates for each connection.
+pub def serve_with[A: HandlerFactory[H, FE], H: RequestHandler[HE], FE, HE](listener: TcpListener, tls: Option[ServerConfig], factory: A, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
+    create = SimpleFactory[A, H, FE, HE](factory, storage(copy(&config.limits))?)
+    network(run[SimpleFactory[A, H, FE, HE], Whole[H, HE], i64](listener, create, tls, config, stop))
 
 pub def serve[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
-    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    network(run[SimpleFactory[F, H, FE, HE], Whole[H, HE], i64](listener, create, Nothing, config, stop))
+    serve_with(listener, Nothing, NamedFactory[F, H, FE](factory), config, stop)
 
 pub def serve_tls[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, tls: ServerConfig, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
-    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    network(run[SimpleFactory[F, H, FE, HE], Whole[H, HE], i64](listener, create, Some(tls), config, stop))
+    serve_with(listener, Some(tls), NamedFactory[F, H, FE](factory), config, stop)
 
 pub def serve_events[F: Callable[[], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
     create = StreamingFactory[F, H, FE](factory)
