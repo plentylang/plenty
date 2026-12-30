@@ -328,7 +328,13 @@ pub class Connection:
     # disconnects, and lets its query run on.
     _ended: bool
 
+    def is_open(self) -> bool:
+        self._hold.is_some() and not self._ended
+
+    # Ends the connection's use. A second failure must not close an ended one.
     def failed(self: &mut Connection, error: TransportError) -> TransportError:
+        if self._ended:
+            return error
         if error == TransportError.Net(NetError.TimedOut) or error == TransportError.Net(NetError.Cancelled):
             self._ended = True
         else:
@@ -379,11 +385,19 @@ pub class Connection:
 
     # Whether one of the runtime's yes-or-no facts holds for the connection.
     def has(self, which: u8) -> bool:
+        if self._ended:
+            return False
         match &self._hold:
             case Some(hold):
                 __pool_hold_number(hold, which).unwrap_or(0) == 1
             case Nothing:
                 False
+
+# Checked before every attempt, since a small transfer rarely waits.
+def permitted(cancel: &CancellationToken) -> Result[(), TransportError]:
+    if cancel.is_cancelled():
+        return Err(TransportError.Net(NetError.Cancelled))
+    Ok(())
 
 # Waits to repeat a transfer that would have blocked. Any other error is
 # returned.
@@ -409,6 +423,7 @@ def awaited(hold: &ByteStorage, interest: u8, deadline: &Deadline, cancel: &Canc
 
 def received(hold: &mut ByteStorage, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
     while True:
+        permitted(cancel)?
         match __pool_read(target, start, stop, hold):
             case Ok(count):
                 return outcome(count)
@@ -418,6 +433,7 @@ def received(hold: &mut ByteStorage, target: &mut Bytes, start: i64, stop: i64, 
 # The handshake checks the server's certificate and name.
 def encrypted(hold: &mut ByteStorage, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
     while True:
+        permitted(cancel)?
         match __pool_start_tls(hold):
             case Ok(status):
                 step = outcome(status)?
@@ -432,6 +448,7 @@ def sent(hold: &mut ByteStorage, source: &[u8], deadline: &Deadline, cancel: &Ca
     unchecked:
         mut at = 0
         while at < len(source):
+            permitted(cancel)?
             match __pool_write(&source[at:], hold):
                 case Ok(count):
                     at += outcome(count)?
@@ -457,6 +474,8 @@ pub class Lease:
         self._input.fill_from(&mut self._connection, deadline, cancel)
 
     pub def read_exact_before(self: &mut Lease, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if not self._connection.is_open():
+            return Err(TransportError.Closed)
         match self._input.read_exact_from(&mut self._connection, target, start, stop, deadline, cancel):
             case Ok(_):
                 Ok(())
@@ -464,13 +483,18 @@ pub class Lease:
                 Err(self._connection.failed(error))
 
     pub def write_all_before(self: &mut Lease, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        self._connection.send(source, deadline, cancel)
+        match self._connection.send(source, deadline, cancel):
+            case Ok(_):
+                Ok(())
+            case Err(error):
+                self._input.clear()
+                Err(error)
 
     pub def start_tls(self: &mut Lease, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if not self._connection.is_open():
+            return Err(TransportError.Closed)
         if self.is_encrypted():
             return Err(TransportError.AlreadyEncrypted)
-        if self._connection._hold.is_none():
-            return Err(TransportError.Closed)
         if not self._connection.has(3u8):
             return Err(TransportError.NoTlsConfig)
         # Plaintext that arrived with the server's last reply was not part of it.
