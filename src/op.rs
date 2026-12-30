@@ -245,7 +245,8 @@ impl Ty {
             Self::Class(_) | Self::Array(..) | Self::Slots(..)
         ) && self.has_inline_storage()
     }
-    /// The bytes a field of this type takes in its owner's record.
+    /// Width in a tuple or variant, also used by class fields without a
+    /// native scalar representation (see `ClassLayout`).
     pub fn field_bytes(&self) -> usize {
         if self.flat_field() {
             self.inline_bytes()

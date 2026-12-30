@@ -278,16 +278,14 @@ impl Lowerer<'_, '_> {
         let Ty::Class(t) = ty else {
             unreachable!("record fixes apply to classes")
         };
-        let mut offset = t.get().state_bytes() as i32;
-        for (_, field) in &t.get().fields {
-            self.fix_field(field, base, offset);
-            offset += field.field_bytes() as i32;
+        for (offset, field) in t.get().field_layout() {
+            self.fix_field(field, base, offset as i32);
         }
     }
 
     /// `fix_record` for the payload of a sum variant just copied to `base`.
-    /// A single field is the payload itself; several form a record laid out
-    /// as a class's.
+    /// A single field is the payload itself. Several form a variant record
+    /// with full slots for scalar fields.
     fn fix_variant(&mut self, fields: &[Ty], base: NativeValue) {
         match payload_fields(fields) {
             [] => {}
@@ -382,9 +380,9 @@ impl Lowerer<'_, '_> {
         self.bcx.ins().brif(base, release, &[], done, &[]);
         self.bcx.switch_to_block(release);
         self.bcx.seal_block(release);
-        let mut offset = t.get().state_bytes() as i32;
-        for (_, field) in &t.get().fields {
+        for (offset, field) in t.get().field_layout() {
             if field.managed() {
+                let offset = offset as i32;
                 let packed = if field.flat_field() {
                     let record = self.bcx.ins().iadd_imm_s(base, offset as i64);
                     self.bcx.ins().uextend(types::I128, record)
@@ -411,7 +409,6 @@ impl Lowerer<'_, '_> {
                     self.bcx.seal_block(next);
                 }
             }
-            offset += field.field_bytes() as i32;
         }
         self.bcx.ins().jump(done, &[]);
         self.bcx.switch_to_block(done);

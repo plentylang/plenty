@@ -6,6 +6,40 @@ mod support;
 use support::assert_visible_stdout as native;
 
 #[test]
+fn compact_fields_survive_mutation_copy_and_consuming_patterns() {
+    native(
+        r#"
+class Sample:
+    value: i8
+
+class Row:
+    flag: bool
+    code: Sample
+    scale: u16
+    value: f32
+    count: i64
+    name: str
+
+def change(code: &mut Sample, scale: &mut u16) -> ():
+    code.value = -128i8
+    *scale = 65535u16
+
+def main() -> Result[(), IoError | AllocError]:
+    mut row = Row(True, Sample(1i8), 3u16, -0.0f32, 99, ("na" + "me")?)
+    change(&mut row.code, &mut row.scale)
+    rows = [row]?
+    more = copy(&rows)?
+    print(rows == more, rows[0])?
+    match copy(&more[0])?:
+        case Row(flag, code, scale, value, count, name):
+            print(flag, code.value, scale, value, count, name)?
+    Ok(())
+"#,
+        "True Row(flag=True, code=Sample(value=-128), scale=65535, value=-0.0, count=99, name=\"name\")\nTrue -128 65535 -0.0 99 name",
+    );
+}
+
+#[test]
 fn nested_fields_read_write_move_and_borrow_three_levels_deep() {
     native(
         r#"

@@ -394,8 +394,8 @@ pub(crate) enum Fields<'a> {
     Variant(&'a [&'static Type]),
     Array(&'static Type, &'a ArrayLayout),
 }
-/// Typed field slots inside their owner's storage. Each slot reserves its
-/// type's complete inline payload. A field of a class, tuple or multi-field
+/// Typed fields inside their owner's storage. Class scalars use their native
+/// width and alignment. A field of a class, tuple or multi-field
 /// variant whose type is an array or class record is flat instead: its bytes
 /// sit at the field's offset, with no value word (see [`Type::flat_field`]). A class with `__del__` keeps one state
 /// word before its fields: bit 0 marks a completed initializer, and the
@@ -427,21 +427,21 @@ impl Record<'_> {
             Fields::Array(element, _) => element,
         }
     }
-    /// Storage size in 16-byte words, including any state word.
+    /// Arrays have an exact byte stride. Records occupy whole words.
     pub(crate) fn bytes(&self) -> usize {
-        match self.fields {
-            Fields::Array(_, layout) => layout.bytes(),
-            _ => self.words() * 16,
-        }
-    }
-    pub(crate) fn words(&self) -> usize {
         if let Fields::Array(_, layout) = self.fields {
-            return layout.bytes().div_ceil(16);
+            return layout.bytes();
         }
-        usize::from(self.state)
-            + (0..self.len())
-                .map(|i| self.width(self.ty(i)))
-                .sum::<usize>()
+        let mut layout = crate::record_layout::ClassLayout::new(self.state);
+        for index in 0..self.len() {
+            self.place(&mut layout, self.ty(index));
+        }
+        layout.bytes()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn words(&self) -> usize {
+        self.bytes().div_ceil(16)
     }
     /// Class records, tuples and multi-field variants all store class fields
     /// with records flat.
@@ -450,12 +450,19 @@ impl Record<'_> {
         // row does, so a slice view reads it as one.
         !matches!(self.fields, Fields::Array(_, layout) if layout.rows != 0) && ty.flat_field()
     }
-    fn width(&self, ty: &Type) -> usize {
-        if self.flat(ty) {
-            ty.field_words()
-        } else {
-            ty.slot_words()
-        }
+    /// Tuple and variant payloads keep their full slots. Only classes
+    /// share the native scalar storage used by arrays and dense lists.
+    fn place(
+        &self,
+        layout: &mut crate::record_layout::ClassLayout,
+        ty: &'static Type,
+    ) -> (usize, Option<&'static Type>) {
+        let scalar = match self.fields {
+            Fields::Class(_) => crate::entries::scalar_bytes(ty),
+            _ => None,
+        };
+        let offset = layout.place(scalar, ty.field_words() * 16);
+        (offset, scalar.map(|_| ty))
     }
     pub(crate) fn moved_to(&self, base: *mut u128) -> Self {
         Self { base, ..*self }
@@ -463,29 +470,27 @@ impl Record<'_> {
     /// Visit fields in declaration order with one width lookup per field.
     /// Raw pointers avoid borrowing payloads that callers may move or release.
     pub(crate) fn slots(&self) -> impl Iterator<Item = (Field, &'static Type)> + Clone + '_ {
-        (0..self.len()).scan(usize::from(self.state), move |offset, index| {
+        let layout = crate::record_layout::ClassLayout::new(self.state);
+        (0..self.len()).scan(layout, move |layout, index| {
             let ty = self.ty(index);
-            // SAFETY: the owner reserved `words()` words at `base`.
-            let at = unsafe {
-                if let Fields::Array(_, layout) = self.fields {
-                    self.base
-                        .cast::<u8>()
-                        .add(layout.header() + index * layout.stride)
-                        .cast()
-                } else {
-                    self.base.add(*offset)
-                }
+            let (offset, scalar) = match self.fields {
+                Fields::Array(_, array) => (
+                    array.header() + index * array.stride,
+                    crate::entries::scalar_bytes(ty).map(|_| ty),
+                ),
+                _ => self.place(layout, ty),
             };
-            let flat = self.flat(ty);
-            *offset += if flat {
-                ty.field_words()
-            } else {
-                ty.slot_words()
-            };
-            let scalar = matches!(self.fields, Fields::Array(..))
-                .then_some(ty)
-                .filter(|t| crate::entries::scalar_bytes(t).is_some());
-            Some((Field { at, flat, scalar }, ty))
+            // SAFETY: the owner reserves the record's full extent. Scalar
+            // fields may be less than word-aligned and use typed accesses.
+            let at = unsafe { self.base.byte_add(offset) };
+            Some((
+                Field {
+                    at,
+                    flat: self.flat(ty),
+                    scalar,
+                },
+                ty,
+            ))
         })
     }
     /// The field at `index`: constant time for an array record, a scan of
@@ -588,10 +593,10 @@ impl Record<'_> {
     }
 }
 
-/// A field's place in its owner's record: a slot, or a flat class record.
+/// A field's place in its owner's record: a scalar, a slot or a flat record.
 #[derive(Clone, Copy)]
 pub(crate) struct Field {
-    /// The slot, or the first byte of a flat field's record.
+    /// The first byte of the field. Only a slot may be accessed as a u128.
     pub(crate) at: *mut u128,
     pub(crate) flat: bool,
     pub(crate) scalar: Option<&'static Type>,
@@ -3202,7 +3207,11 @@ unsafe fn try_copy_collection(
             } else {
                 (*result).try_store(entry.key, entry.value)?;
             }
-            if ty.kind == b'L' && ty.key().owns_nothing() {
+            // Insertion already relocated the record into its own row.
+            // A class with no owned children needs no second field walk.
+            if ty.kind == b'L'
+                && (ty.key().owns_nothing() || ty.key().kind == b'C' && ty.key().ownerless)
+            {
                 continue;
             }
             let row = (*result).entries.len() - 1;

@@ -105,7 +105,7 @@ mod last_use;
 mod matching;
 mod metadata;
 mod scan_simd;
-pub(crate) use metadata::list_row_bytes;
+pub(crate) use metadata::{list_row_bytes, scalar_bytes};
 mod mutex;
 mod numeric;
 mod ordering;

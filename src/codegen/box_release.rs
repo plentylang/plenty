@@ -71,14 +71,14 @@ fn children(content: &Ty, providers: ProviderEffects) -> Option<Children> {
         return None;
     }
     let mut fields = Vec::new();
-    for (index, (_, field)) in class.fields.iter().enumerate() {
+    for (offset, field) in class.field_layout() {
         if !field.managed() {
             continue;
         }
         if field.flat_field() || !(heap_handle(field) || heap_payload(field).is_some()) {
             return None;
         }
-        fields.push((class.field_offset(index) as i32, field.clone()));
+        fields.push((offset as i32, field.clone()));
     }
     Some(Children::Record(fields))
 }
