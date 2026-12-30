@@ -2497,6 +2497,177 @@ def main() -> Result[(), AllocError | IoError | PoolError | ScheduleError]:
 }
 
 #[test]
+fn race_ok_checks_the_callers_receiver_and_lock_before_waiting() {
+    let channel = r#"from std.sync import race_ok
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    stop = CancellationToken()?
+    sender, receiver = channel[i64](1)?
+    sender.send(1).unwrap()
+    with ThreadPoolExecutor(2, 2)? as pool:
+        a = def once [sender]() -> Result[i64, str]:
+            drop(sender.send(2))
+            Ok(10)
+        b = def once () -> Result[i64, str]:
+            Err("no answer")
+        value = race_ok(pool, a, b, &stop).unwrap()
+        drop(receiver)
+        print(value)?
+    Ok(())
+"#;
+    let error = support::check_source(channel).unwrap_err().to_string();
+    assert!(
+        error.contains("can wait for the result of a job that holds `Sender[i64]`"),
+        "{error}"
+    );
+    assert!(
+        error.contains("`receiver` still holds `Receiver[i64]`"),
+        "{error}"
+    );
+    runs(
+        &channel
+            .replace("        drop(receiver)\n", "")
+            .replace("        value =", "        drop(receiver)\n        value ="),
+        "10\n",
+    );
+
+    // The loser cooperates with cancellation, then needs the caller's lock
+    // for cleanup. The scope cannot unlock until the race returns.
+    let locked = r#"from std.sync import race_ok, Mutex
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    stop = CancellationToken()?
+    started = CancellationToken()?
+    lock = Shared(Mutex(10))?
+    shared = lock.share()
+    signal = started.share()
+    cancel = stop.share()
+    with ThreadPoolExecutor(2, 2)? as pool:
+        a = def once [shared, signal, cancel]() -> Result[i64, str]:
+            signal.cancel()
+            cancel.wait()
+            with shared.lock():
+                Err("stopped")
+        b = def once [started]() -> Result[i64, str]:
+            started.wait()
+            Ok(42)
+        with lock.lock():
+            print(race_ok(pool, a, b, &stop).unwrap())?
+    Ok(())
+"#;
+    let error = support::check_source(locked).unwrap_err().to_string();
+    assert!(
+        error.contains("can wait for the result of a job that can lock a `Mutex[i64]`"),
+        "{error}"
+    );
+    assert!(error.contains("before the call"), "{error}");
+    runs(
+        &locked.replace("        with lock.lock():\n    ", ""),
+        "42\n",
+    );
+}
+
+#[test]
+fn helper_submission_waits_follow_calls_and_match_future_result_types() {
+    let source = format!(
+        "{PRODUCE}
+def join(pool: &ThreadPoolExecutor, sender: Sender[i64]) -> ():
+    future = pool.submit(produce, sender).unwrap()
+    drop(future.result())
+
+def relay(pool: &ThreadPoolExecutor, sender: Sender[i64]) -> ():
+    join(pool, sender)
+
+def main() -> Result[(), AllocError | PoolError]:
+    sender, receiver = channel[i64](1)?
+    with ThreadPoolExecutor(2, 2)? as pool:
+        relay(pool, sender)
+        drop(receiver)
+    Ok(())
+"
+    );
+    let error = support::check_source(&source).unwrap_err().to_string();
+    assert!(
+        error.contains("this call to `relay` can wait for the result"),
+        "{error}"
+    );
+    // The waited job returns i64. Only the unrelated () job can send.
+    runs(
+        &source.replace(
+            "drop(future.result())",
+            "drop(future)\n    drop(pool.submit(def once () -> i64: 1).unwrap().result())",
+        ),
+        "",
+    );
+}
+
+#[test]
+fn race_ok_binds_named_replicas_and_returns_them_on_rejection() {
+    runs(
+        r#"from std.sync import race_ok as race, RaceError
+
+def local() -> Result[i64, str]:
+    Err("gone")
+
+def remote() -> Result[i64, str]:
+    Ok(42)
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    stop = CancellationToken()?
+    pool = ThreadPoolExecutor(2, 2)?
+    print(race(&pool, local, remote, &stop).unwrap())?
+    again = CancellationToken()?
+    pool.shutdown()
+    match race(&pool, second=remote, first=local, stop=&again):
+        case Err(RaceError.First(SubmitError.Shutdown(first), second)):
+            print(first().is_err(), second().unwrap())?
+        case _ as other:
+            drop(other)
+    Ok(())
+"#,
+        "42\nTrue 42\n",
+    );
+}
+
+#[test]
+fn race_ok_requires_known_zero_argument_workers() {
+    let source = r#"from std.sync import race_ok
+
+def remote() -> Result[i64, str]:
+    Ok(42)
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    stop = CancellationToken()?
+    with ThreadPoolExecutor(2, 2)? as pool:
+        local = def once () -> Result[i64, str]:
+            Err("gone")
+        print(race_ok(pool, local, remote, &stop).unwrap())?
+    Ok(())
+"#;
+    runs(source, "42\n");
+    let indirect = source
+        .replace("        print(", "        job = remote\n        print(")
+        .replace("local, remote,", "local, job,");
+    let error = support::check_source(&indirect).unwrap_err().to_string();
+    assert!(error.contains("indirect Callable"), "{error}");
+    let arity = source.replace("remote()", "remote(value: i64)");
+    let error = support::check_source(&arity).unwrap_err().to_string();
+    assert!(error.contains("must take no arguments"), "{error}");
+}
+
+#[test]
+fn user_code_cannot_claim_a_future_is_ready() {
+    let source = r#"def main() -> Result[(), AllocError | PoolError]:
+    with ThreadPoolExecutor(1, 1)? as pool:
+        future = pool.submit(def once () -> i64: 42).unwrap()
+        drop(future.__ready_result())
+    Ok(())
+"#;
+    let error = support::check_source(source).unwrap_err().to_string();
+    assert!(error.contains("Future supports result()"), "{error}");
+}
+
+#[test]
 fn race_ok_waits_past_an_error_and_keeps_both_failures_in_input_order() {
     runs(
         r#"from std.sync import race_ok, RaceError, RaceFailure

@@ -538,15 +538,10 @@ impl<'p> Program<'p> {
         hazards
     }
 
-    /// What the jobs that a call to `callee` can submit can block on, when
-    /// the call can also shut down a pool, so that the jobs can still be
-    /// running at that shutdown inside the call although it is handed no
-    /// pool (issue #860). Only senders and mutexes of types that the call's
-    /// arguments, or a closure's `captures`, can reach count: a job of a
-    /// pool the callee makes can hold a caller's endpoint only through them.
-    /// The call is not checked to submit before it shuts down, nor to shut
-    /// down the pool it submitted to.
-    pub(super) fn own_pool_submissions(&self, callee: &str, captures: &[Ty]) -> Vec<Hazard> {
+    /// Jobs a callee can submit and then wait for itself, through either
+    /// pool shutdown (issue #860) or a matching future result. Only hazards
+    /// reachable from its inputs or captures can involve the caller.
+    pub(super) fn blocking_submissions(&self, callee: &str, captures: &[Ty]) -> Vec<Hazard> {
         let Some(function) = self.definitions().get(callee) else {
             return Vec::new();
         };
@@ -565,17 +560,26 @@ impl<'p> Program<'p> {
         if sends.is_empty() && locks.is_empty() {
             return Vec::new();
         }
-        let hazards: Vec<Hazard> = self
-            .pool_submissions(Some(callee))
-            .into_iter()
-            .filter(|hazard| match hazard {
+        let jobs = self.reached_jobs(Some(callee));
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        let effects = self.effects(Some(callee));
+        let mut hazards = Vec::new();
+        for (result, hazard) in jobs.iter() {
+            // An unknown callback can wait on a future it receives, but
+            // that alone is no evidence it receives a locally created one.
+            if !effects.shuts() && !effects.results.contains(result) {
+                continue;
+            }
+            let reachable = match hazard {
                 Hazard::Sends(message) => sends.contains(message),
                 Hazard::Locks(element) => locks.contains(element),
                 Hazard::Cancels(_) => false,
-            })
-            .collect();
-        if hazards.is_empty() || !self.effects(Some(callee)).shuts() {
-            return Vec::new();
+            };
+            if reachable && !hazards.contains(hazard) {
+                hazards.push(hazard.clone());
+            }
         }
         hazards
     }

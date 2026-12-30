@@ -152,6 +152,12 @@ When one succeeds, the race signals the token and waits for the other job
 to finish. `recv_before` observes that signal even if the channel stays
 empty. A plain `recv` could leave the caller waiting forever.
 
+The closures carry the receivers, deadlines and tokens. For jobs that need
+no inputs, pass function names directly, as in
+`race_ok(pool, local_lookup, remote_lookup, &stop)`. End any lock scope
+the jobs need before starting the race. Even a cancelled job may need that
+lock to finish cleanup.
+
 This example exits with status 1 on failure. If you need to recover
 resources, match [`RaceError`](../../design/stdlib/sync.md#first-successful-result).
 It keeps both failures in input order or gives back any unsubmitted jobs.

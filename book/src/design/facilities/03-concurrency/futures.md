@@ -95,6 +95,14 @@ Matching by type means a callee that waits for a different `Future[T]` also
 counts. A call through a `Callable`, closure, or boxed callable value, or to a
 function that makes one, is assumed to wait.
 
+A helper can both submit a job and wait for its result, as
+[`std.sync.race_ok`](../../stdlib/sync.md#first-successful-result) does.
+The compiler checks the caller's live receivers and held locks at that
+call too. It follows known calls and compares the submitted result type
+with the types retrieved by `result()`. Only senders and mutexes reachable
+through arguments or captures count. The check can reject a wait on an
+unrelated job of the same result type.
+
 A future returned from a call keeps its jobs. When the call's result can hold a
 `Future[T]`, directly or in a `Result`, `Option`, or other aggregate, it is
 assumed to hold every future of the same `T` that its arguments carry, and

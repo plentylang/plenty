@@ -1405,8 +1405,10 @@ This is a concluded decision, not an implementation waiting in the backlog.
 ## B22: Native concurrency
 
 [`std.sync.race_ok`](../design/stdlib/sync.md#first-successful-result) takes
-two pool jobs, waits past an early error and cancels and collects the loser
-on success. It preserves both failures in input order and returns unsubmitted
+two named functions or owned closures, waits past an early error and
+cancels and collects the loser on success. The compiler checks the caller's
+live receivers and locks when a helper submits and collects work.
+The race preserves both failures in input order and returns unsubmitted
 jobs on setup or queue failure. The [replica example](../tutorial/11-concurrency/scheduler-window.md#wait-for-the-first-success)
 compares this with taking the first completion.
 

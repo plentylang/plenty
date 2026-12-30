@@ -218,16 +218,22 @@ reintroduces the cycle; return the value instead.
 ## First successful result
 
 `race_ok(&pool, first, second, &stop) -> Result[T, RaceError[T, E, F, G]]`
-runs two owned jobs of types `F` and `G` on a borrowed executor. Both must
-satisfy `OnceCallable[[], Result[T, E]]` and the
-[pool job rules](../facilities/03-concurrency/executors.md). See the
-[two-replica example](../../tutorial/11-concurrency/scheduler-window.md#wait-for-the-first-success).
+runs two [pool jobs](../facilities/03-concurrency/executors.md) on a
+borrowed executor. Each job takes no arguments and returns `Result[T, E]`.
+Pass an owned closure or name a function directly, as in
+`race_ok(&pool, local, remote, &stop)`. Each named function becomes a
+one-shot job, so you can invoke it if submission fails. An indirect
+`Callable` lacks the worker identity needed for the safety checks.
+See the [two-replica example](../../tutorial/11-concurrency/scheduler-window.md#wait-for-the-first-success).
 
 Use a fresh `CancellationToken` for `stop`. Give each job a share and pass
 it to cancellable operations such as `recv_before` or
 [`TcpStream.read_before`](net.md). Give I/O a deadline too. A running job
 must cooperate and return. A blocking call that ignores the token can delay
 the race indefinitely. Allow two free workers for concurrent progress.
+Before calling, release any mutex the jobs may need, including during
+cleanup. The [result wait checks](../facilities/03-concurrency/futures.md#result-waits-and-live-receivers)
+also cover a caller holding a receiver that can block a job's send.
 
 The first observed `Ok` wins. If both are ready on the same scan, the first
 argument has priority. An error leaves the other job running. On success

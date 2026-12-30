@@ -164,7 +164,9 @@ pub class Completions[T]:
         future = pool.submit(job)?
         match replace(self._slots[index], Some(future)):
             case Some(previous):
-                Ok(Some(previous.result()))
+                # wait_finished observed this slot before we submitted job.
+                # Only the previous future is known to have finished.
+                Ok(Some(previous.__ready_result()))
             case Nothing:
                 __trap("Completions.submit: finished slot is empty")
 
