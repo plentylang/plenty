@@ -10,6 +10,7 @@ mod support;
 ))]
 mod lending {
     use super::support;
+    use std::path::PathBuf;
     use std::process::Command;
     use std::time::Duration;
 
@@ -25,10 +26,25 @@ mod lending {
     }
 
     fn check_mode(body: &str, mode: i64, expected: &str) {
-        let source = concat_source(body, mode);
         for optimize in [false, true] {
+            let fixture = Fixture::compile(body, mode, optimize);
+            assert_eq!(
+                fixture.run(&[]),
+                expected,
+                "mode={mode} optimize={optimize}"
+            );
+        }
+    }
+
+    struct Fixture {
+        executable: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn compile(body: &str, mode: i64, optimize: bool) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let input = support::write_main(dir.path(), &source);
+            let input = support::write_main(dir.path(), &concat_source(body, mode));
             let executable = dir.path().join("pool");
             let options = plenty::CompileOptions {
                 optimize,
@@ -36,18 +52,25 @@ mod lending {
             };
             plenty::compile_file_to_executable_with_options(&input, &executable, None, &options)
                 .unwrap();
+            Fixture {
+                executable,
+                _dir: dir,
+            }
+        }
+
+        /// The output, without the modules of the errors in it.
+        fn run(&self, arguments: &[String]) -> String {
             let output = support::output_within(
-                &mut Command::new(executable),
+                Command::new(&self.executable).args(arguments),
                 b"",
                 Duration::from_secs(120),
             );
-            let output = String::from_utf8(support::assert_success(output).stdout)
+            String::from_utf8(support::assert_success(output).stdout)
                 .unwrap()
                 .replace("std.net.pool.LeaseError.", "")
                 .replace("std.net.transport.TransportError.", "")
                 .replace("std.net.NetError.", "")
-                .replace("std.tls.TlsError.", "");
-            assert_eq!(output, expected, "mode={mode} optimize={optimize}");
+                .replace("std.tls.TlsError.", "")
         }
     }
 
@@ -151,6 +174,30 @@ mod lending {
             &[DIRECT, UPGRADED],
             "trapped True stopped True\ndescriptors True\nmemory True\n",
         );
+    }
+
+    /// `PLENTY_POOL_STRESS_SEEDS` sets the number of seeds for longer runs.
+    #[test]
+    fn random_loans_never_mix_replies_or_leak() {
+        let seeds: u64 = match std::env::var("PLENTY_POOL_STRESS_SEEDS") {
+            Ok(count) => count.parse().unwrap(),
+            Err(_) => 1,
+        };
+        for mode in [PLAIN, DIRECT, UPGRADED] {
+            let stress = Fixture::compile(include_str!("fixtures/pool/stress.plenty"), mode, true);
+            for seed in 1..=seeds {
+                assert_eq!(
+                    stress.run(&[seed.to_string()]),
+                    "wrong 0 0\n\
+                     unexpected 0 0 unfinished 0\n\
+                     busy True\n\
+                     lent 0 waiting 0 side 0 idle True\n\
+                     close ok\n\
+                     descriptors 0 heaps 0\n",
+                    "mode={mode} seed={seed}"
+                );
+            }
+        }
     }
 
     #[test]

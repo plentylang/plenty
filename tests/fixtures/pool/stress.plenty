@@ -1,0 +1,291 @@
+# Actors on four workers and two threads borrow at random from one pool, while
+# the server delays, closes and sends stray data. Some borrowers trap, and some
+# are discarded while they wait. No borrower may see another one's reply or
+# state, no patient request may time out, and nothing may be left at the end.
+#
+# The first argument is the seed, and the second the number of batches.
+import std.random
+from std.actor import StageCounter
+from std.random import Rng
+
+const actors_per_batch: i64 = 24
+const turns_per_actor: i64 = 12
+const server_threads: i64 = 16
+
+# What a borrower observed.
+class Tally:
+    # Exchanges with the right reply on the right connection.
+    exchanged: i64
+    # Those on a connection that an earlier borrower had opened.
+    reused: i64
+    # Requests that their borrower gave up on.
+    abandoned: i64
+    # Replies or states that belong to another request.
+    wrong: i64
+    # Errors that neither the borrower nor the server caused.
+    unexpected: i64
+    trap: bool
+
+def untouched() -> Tally:
+    Tally(0, 0, 0, 0, 0, False)
+
+def add(total: &mut Tally, part: Tally) -> ():
+    unchecked:
+        total.exchanged += part.exchanged
+        total.reused += part.reused
+        total.abandoned += part.abandoned
+        total.wrong += part.wrong
+        total.unexpected += part.unexpected
+
+def raw(text: str) -> Bytes:
+    std.bytes.from_text(&text).unwrap()
+
+def up_to(rng: &mut Rng, bound: u64) -> u32:
+    u32(rng.below(bound).unwrap())
+
+# Whether the server's behavior explains an error of a patient borrower.
+def server_ended(error: &LeaseError) -> bool:
+    match error:
+        case LeaseError.Unread | LeaseError.Transport(TransportError.Closed):
+            True
+        case LeaseError.Transport(TransportError.Net(NetError.Reset)):
+            True
+        case LeaseError.Transport(TransportError.Net(NetError.Stream(_))):
+            True
+        case LeaseError.Transport(TransportError.Tls(std.tls.TlsError.Truncated)):
+            True
+        case _:
+            False
+
+# Sends `verb id` and checks the reply, `id previous`. `previous` is the last
+# request that the server answered on the connection, which its state records.
+def told(lease: &mut Lease, verb: &str, id: i64, tally: &mut Tally, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LeaseError]:
+    state = lease.state()?
+    previous = "0" if len(state) == 0 else std.bytes.to_text(&state[:]).unwrap()
+    line = raw(f"{verb} {id}\r\n".unwrap())
+    reply = ask(lease, &line[:], deadline, cancel).map_error(LeaseError.Transport)?
+    expected = f"{id} {previous}".unwrap()
+    if reply == expected:
+        tally.exchanged = tally.exchanged.wrapping_add(1)
+        return Ok(())
+    # Late stray data may arrive just after the pool has checked a connection.
+    if reply != "junk":
+        tally.wrong = tally.wrong.wrapping_add(1)
+    Err(LeaseError.Unread)
+
+def finished(lease: Lease, id: i64) -> Result[(), LeaseError]:
+    state = raw(f"{id}".unwrap())
+    lease.release(&state[:])
+
+# One loan. `id` is unique in the process.
+def turn(pool: Handle, rng: &mut Rng, id: i64, tally: &mut Tally) -> Result[(), LeaseError]:
+    patient = soon(60u32)
+    never = token()
+    choice = up_to(rng, 100u64)
+    # The caller gives up at a random moment, which may be at once.
+    if choice < 12u32:
+        tally.abandoned = tally.abandoned.wrapping_add(1)
+        hurry = briefly(up_to(rng, 4u64))
+        match pool.acquire(&hurry, &never):
+            case Ok(Acquired.Ready(lease)):
+                mut found = lease
+                if told(&mut found, "slow", id, tally, &hurry, &never).is_ok():
+                    drop(finished(found, id))
+            case Ok(Acquired.Empty(slot)):
+                drop(slot.open(&hurry, &never))
+            case Err(_):
+                pass
+        return Ok(())
+    if choice < 16u32:
+        tally.abandoned = tally.abandoned.wrapping_add(1)
+        cancelled = token()
+        cancelled.cancel()
+        drop(pool.acquire(&patient, &cancelled))
+        return Ok(())
+    if choice < 20u32:
+        # A few side connections may be open at a time.
+        match pool.side(&patient, &never):
+            case Err(LeaseError.QueueFull):
+                return Ok(())
+            case Err(error):
+                return Err(error)
+            case Ok(lease):
+                drop(lease)
+                return Ok(())
+    (found, reused) = take(pool, &patient, &never)?
+    mut lease = found
+    if reused:
+        tally.reused = tally.reused.wrapping_add(1)
+    if choice < 26u32:
+        # Dropped before, or in the middle of, an exchange.
+        tally.abandoned = tally.abandoned.wrapping_add(1)
+        if choice < 23u32:
+            line = raw(f"echo {id}\r\n".unwrap())
+            drop(lease.write_all_before(&line[:], &patient, &never))
+        return Ok(())
+    if choice < 30u32:
+        cancelled = token()
+        cancelled.cancel()
+        tally.abandoned = tally.abandoned.wrapping_add(1)
+        drop(told(&mut lease, "echo", id, tally, &patient, &cancelled))
+        return Ok(())
+    if tally.trap and choice < 36u32:
+        nothing: Option[i64] = Nothing
+        drop(nothing.unwrap())
+    mut verb = "echo"
+    if choice >= 92u32:
+        verb = ["slow", "stray", "late", "close", "bye"].unwrap()[i64(up_to(rng, 5u64))]
+    told(&mut lease, verb, id, tally, &patient, &never)?
+    finished(lease, id)
+
+def turns(pool: Handle, seed: u64, first: i64, count: i64, trap: bool) -> Tally:
+    mut rng = std.random.seeded(seed)
+    mut tally = untouched()
+    tally.trap = trap
+    for i in range(count):
+        match turn(pool, &mut rng, first.wrapping_add(i), &mut tally):
+            case Ok(_):
+                pass
+            case Err(error):
+                if not server_ended(&error):
+                    tally.unexpected = tally.unexpected.wrapping_add(1)
+    tally
+
+@copy
+class Counters:
+    exchanged: StageCounter
+    wrong: StageCounter
+    unexpected: StageCounter
+
+pub class Borrower:
+    pool: Handle
+    counters: Counters
+    seed: u64
+    first: i64
+
+    # Counts each turn at once, since a trap may follow.
+    pub def started(self: &mut Borrower, ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        for i in range(turns_per_actor):
+            tally = turns(self.pool, self.seed.wrapping_add(u64(i)), self.first.wrapping_add(i), 1, True)
+            if tally.exchanged > 0:
+                ctx.increment(self.counters.exchanged)
+            if tally.wrong > 0:
+                ctx.increment(self.counters.wrong)
+            if tally.unexpected > 0:
+                ctx.increment(self.counters.unexpected)
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Borrower, mail: Mail[(), LeaseError], ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), LeaseError]) -> Result[Option[Borrower], LeaseError]:
+        Ok(Nothing)
+
+# Borrows from a plain thread until `stop`.
+def threaded(pool: Handle, seed: u64, first: i64, stop: &CancellationToken) -> Tally:
+    mut total = untouched()
+    mut i = 0
+    while not stop.is_cancelled():
+        add(&mut total, turns(pool, seed.wrapping_add(u64(i)), first.wrapping_add(i), 1, False))
+        i = i.wrapping_add(1)
+    total
+
+# Answers one connection at a time.
+def serve(listener: &TcpListener, stop: &CancellationToken) -> ():
+    deadline = soon(600u32)
+    mut buffer = zeroed(4096)
+    while True:
+        match accepted(listener, &deadline, stop):
+            case Err(_):
+                return
+            case Ok(found):
+                mut wire = found
+                mut previous = "0"
+                mut open = True
+                while open:
+                    match wire.read_before(&mut buffer, 0, 4096, &deadline, stop):
+                        case Err(_):
+                            open = False
+                        case Ok(size):
+                            # A request is short enough to arrive in one piece.
+                            text = std.bytes.to_text(&buffer[:size]).unwrap()
+                            words = text.strip().unwrap().split(" ").unwrap()
+                            if size == 0 or words[0] == "close":
+                                open = False
+                            else:
+                                id = f"{words[1]}".unwrap()
+                                if words[0] == "slow":
+                                    sleep(&milliseconds(2u32))
+                                extra = "junk\r\n" if words[0] == "stray" else ""
+                                reply = raw(f"{id} {previous}\r\n{extra}".unwrap())
+                                open = wire.write_all_before(&reply[:], &deadline, stop).is_ok() and words[0] != "bye"
+                                if words[0] == "late":
+                                    sleep(&milliseconds(1u32))
+                                    open = wire.write_all_before(b"junk\r\n", &deadline, stop).is_ok()
+                                previous = id
+
+# Runs `work` with `count` server threads.
+def served(count: i64, listener: &TcpListener, stop: &CancellationToken, seed: u64, batches: i64) -> ():
+    if count == 0:
+        with stop.cancel_on_exit():
+            work(listener, seed, batches)
+        return
+    with spawn(serve, listener, stop).unwrap() as server:
+        served(count.wrapping_sub(1), listener, stop, seed, batches)
+
+def work(listener: &TcpListener, seed: u64, batches: i64) -> ():
+    mut settings = local(listener)
+    settings.max_connections = 6
+    settings.max_side = 2
+    settings.max_idle = milliseconds(20u32)
+    mut pool = std.net.pool.create(settings).unwrap()
+    shared = pool.handle()
+    mut rng = std.random.seeded(seed)
+    done = token()
+    mut actors = parallel_stage[Borrower, (), LeaseError](32, 1, 8, 4).unwrap()
+    counters = Counters(actors.add_counter().unwrap(), actors.add_counter().unwrap(), actors.add_counter().unwrap())
+    mut total = untouched()
+    mut unfinished = 0
+    with spawn(threaded, shared, rng.next_u64(), 1000000000, &done).unwrap() as one, spawn(threaded, shared, rng.next_u64(), 2000000000, &done).unwrap() as two:
+        with done.cancel_on_exit():
+            for batch in range(batches):
+                for i in range(actors_per_batch):
+                    first = batch.wrapping_mul(1000).wrapping_add(i.wrapping_mul(turns_per_actor)).wrapping_add(1)
+                    drop(actors.start(Borrower(shared, counters, rng.next_u64(), first), 1048576).unwrap())
+                if batch % 4 == 3:
+                    # Discards the actors wherever they are.
+                    drop(actors.run(&briefly(up_to(&mut rng, 10u64)), &done))
+                    actors.shutdown().unwrap()
+                else:
+                    if actors.run(&soon(60u32), &done).is_err():
+                        unfinished = unfinished.wrapping_add(1)
+        add(&mut total, one.join())
+        add(&mut total, two.join())
+    exchanged = i64(actors.counter_value(counters.exchanged).unwrap())
+    print("wrong", total.wrong, actors.counter_value(counters.wrong).unwrap()).unwrap()
+    print("unexpected", total.unexpected, actors.counter_value(counters.unexpected).unwrap(), "unfinished", unfinished).unwrap()
+    # Enough of everything happened.
+    busy = total.exchanged > batches and exchanged > batches.wrapping_mul(20) and total.reused > 0
+    print("busy", busy and total.abandoned > 0 and actors.stats().trapped > batches).unwrap()
+    left = pool.stats()
+    print("lent", left.lent, "waiting", left.waiting, "side", left.side, "idle", left.idle <= 6).unwrap()
+    # The pool can still lend all its places.
+    mut leases: list[Lease] = [].unwrap()
+    for _ in range(6):
+        (lease, _) = take(shared, &soon(5u32), &token()).unwrap()
+        leases.append(lease).unwrap()
+    drop(leases)
+    print("close", name(pool.close(&soon(5u32), &token()))).unwrap()
+
+def main() -> ():
+    before = descriptors()
+    listener = listen(&loopback_v4(0u16), 64).unwrap()
+    arguments = args().unwrap()
+    seed = u64.parse(arguments[1]).unwrap() if len(arguments) > 1 else 1u64
+    batches = i64.parse(arguments[2]).unwrap() if len(arguments) > 2 else 24
+    stop = token()
+    served(server_threads, &listener, &stop, seed, batches)
+    drop(listener)
+    drop(stop)
+    print("descriptors", descriptors().wrapping_sub(before), "heaps", heaps_live()).unwrap()

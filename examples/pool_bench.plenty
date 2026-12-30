@@ -1,0 +1,290 @@
+# The cost of borrowing a connection from a std.net.pool. Start the server in
+# one process and measure in another:
+#
+#     pool_bench server 7400
+#     pool_bench loans 7400
+#
+# The other measurements are `memory`, `messages` and `requests`. For the exact
+# commands and results, see book/src/development/connection-pool-qualification.md.
+import std.bytes
+import std.net.pool
+import std.net.transport
+import std.tls
+from std.actor import Address, Context, Mail, StageCounter, stage
+from std.bytes import Bytes
+from std.net import NetError, TcpListener, TcpStream, listen, loopback_v4
+from std.net.pool import Acquired, Handle, Lease, LeaseError, Pool, Slot
+from std.net.transport import TlsSettings, Transport, TransportError, require_before
+from std.sync import CancellationToken
+from std.time import Deadline, Instant, deadline_after, monotonic_now, seconds
+
+const samples: i64 = 1001
+const loans_per_sample: i64 = 100
+const idle_connections: i64 = 1000
+const message_size: i64 = 16384
+const messages_per_sample: i64 = 2000
+const requests_per_kind: i64 = 2001
+
+def soon() -> Deadline:
+    deadline_after(&monotonic_now(), &seconds(600u32)).unwrap()
+
+def token() -> CancellationToken:
+    CancellationToken().unwrap()
+
+def zeroed(count: i64) -> Bytes:
+    mut out = std.bytes.with_capacity(count).unwrap()
+    out.resize(count, 0u8).unwrap()
+    out
+
+def server_config() -> std.tls.ServerConfig:
+    std.tls.server_config(&read_text("tests/fixtures/tls/leaf.pem").unwrap(), &read_text("tests/fixtures/tls/leaf.key").unwrap()).unwrap()
+
+def trusting() -> TlsSettings:
+    roots = std.tls.roots_from_pem(&read_text("tests/fixtures/tls/ca.pem").unwrap()).unwrap()
+    TlsSettings(std.tls.client_config(&roots).unwrap(), "localhost")
+
+# Echoes what it reads.
+def echo_plain(port: u16) -> ():
+    listener = listen(&loopback_v4(port), 64).unwrap()
+    never = token()
+    mut buffer = zeroed(65536)
+    while True:
+        mut stream = listener.accept(&soon(), &never).unwrap()
+        mut open = True
+        while open:
+            size = stream.read_before(&mut buffer, 0, 65536, &soon(), &never).unwrap_or(0)
+            open = size > 0 and stream.write_all_before(&buffer[:size], &soon(), &never).is_ok()
+
+def echo_tls(port: u16) -> ():
+    listener = listen(&loopback_v4(port), 64).unwrap()
+    config = server_config()
+    never = token()
+    mut buffer = zeroed(65536)
+    while True:
+        tcp = listener.accept(&soon(), &never).unwrap()
+        match std.tls.accept(tcp, &config, &soon(), &never):
+            case Err(_):
+                pass
+            case Ok(accepted):
+                mut stream = accepted
+                mut open = True
+                while open:
+                    size = stream.read_before(&mut buffer, 0, 65536, &soon(), &never).unwrap_or(0)
+                    open = size > 0 and stream.write_all_before(&buffer[:size], &soon(), &never).is_ok()
+
+# Keeps every connection open and silent.
+def hold_plain(port: u16) -> ():
+    listener = listen(&loopback_v4(port), 64).unwrap()
+    never = token()
+    mut held: list[TcpStream] = [].unwrap()
+    while True:
+        held.append(listener.accept(&soon(), &never).unwrap()).unwrap()
+
+def hold_tls(port: u16) -> ():
+    listener = listen(&loopback_v4(port), 64).unwrap()
+    config = server_config()
+    never = token()
+    mut held: list[std.tls.TlsStream] = [].unwrap()
+    while True:
+        tcp = listener.accept(&soon(), &never).unwrap()
+        held.append(std.tls.accept(tcp, &config, &soon(), &never).unwrap()).unwrap()
+
+def server(port: u16) -> ():
+    with spawn(echo_plain, port).unwrap() as a, spawn(echo_tls, port.wrapping_add(1u16)).unwrap() as b:
+        with spawn(hold_plain, port.wrapping_add(2u16)).unwrap() as c, spawn(hold_tls, port.wrapping_add(3u16)).unwrap() as d:
+            print("listening").unwrap()
+
+def pool_of(port: u16, encrypted: bool, connections: i64) -> Pool:
+    mut settings = std.net.pool.config("127.0.0.1", port).unwrap()
+    settings.max_connections = Positive.try_from(connections).unwrap()
+    settings.max_idle = seconds(600u32)
+    if encrypted:
+        settings.tls = Some(trusting())
+    std.net.pool.create(settings).unwrap()
+
+def opened(slot: Slot, encrypted: bool, deadline: &Deadline, cancel: &CancellationToken) -> Result[Lease, LeaseError]:
+    mut lease = slot.open(deadline, cancel)?
+    if encrypted:
+        lease.start_tls(deadline, cancel).map_error(LeaseError.Transport)?
+    Ok(lease)
+
+def take(pool: Handle, encrypted: bool, deadline: &Deadline, cancel: &CancellationToken) -> Result[Lease, LeaseError]:
+    match pool.acquire(deadline, cancel)?:
+        case Acquired.Ready(lease):
+            Ok(lease)
+        case Acquired.Empty(slot):
+            opened(slot, encrypted, deadline, cancel)
+
+def elapsed(start: &Instant) -> i64:
+    i64(monotonic_now().duration_since(start).unwrap().as_nanoseconds())
+
+def median(times: &mut list[i64]) -> i64:
+    times.sort()
+    times[len(times) // 2]
+
+# Nanoseconds for one `acquire` and `release` of an idle connection.
+def loan(pool: Handle, encrypted: bool) -> Result[i64, LeaseError]:
+    deadline = soon()
+    never = token()
+    take(pool, encrypted, &deadline, &never)?.release(b"")?
+    mut times = list[i64].with_capacity(samples).map_error(LeaseError.Allocation)?
+    for _ in range(samples):
+        start = monotonic_now()
+        for _ in range(loans_per_sample):
+            match pool.acquire(&deadline, &never)?:
+                case Acquired.Ready(lease):
+                    lease.release(b"")?
+                case Acquired.Empty(_):
+                    return Err(LeaseError.Closed)
+        times.append(elapsed(&start)).map_error(LeaseError.Allocation)?
+    Ok(median(&mut times) // loans_per_sample)
+
+# The same in an actor, which reports the result through a stage counter.
+pub class Borrower:
+    pool: Handle
+    encrypted: bool
+    result: StageCounter
+
+    pub def started(self: &mut Borrower, ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        for _ in range(loan(self.pool, self.encrypted)?):
+            ctx.increment(self.result)
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Borrower, mail: Mail[(), LeaseError], ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), LeaseError]) -> Result[Option[Borrower], LeaseError]:
+        Ok(Nothing)
+
+def loans(port: u16) -> ():
+    for encrypted in [False, True].unwrap():
+        pool = pool_of(port.wrapping_add(3u16 if encrypted else 2u16), encrypted, 4)
+        kind = "TLS" if encrypted else "TCP"
+        print(kind, "acquire + release, thread:", loan(pool.handle(), encrypted).unwrap(), "ns").unwrap()
+        mut actors = stage[Borrower, (), LeaseError](1, 1, 1).unwrap()
+        result = actors.add_counter().unwrap()
+        drop(actors.start(Borrower(pool.handle(), encrypted, result), 4194304).unwrap())
+        actors.run(&soon(), &token()).unwrap()
+        print(kind, "acquire + release, actor:", actors.counter_value(result).unwrap(), "ns").unwrap()
+
+# Resident bytes of this process.
+def resident() -> i64:
+    text = read_text("/proc/self/statm").unwrap()
+    fields = text.split(" ").unwrap()
+    i64.parse(fields[1]).unwrap().wrapping_mul(4096)
+
+# An upper bound: it includes the `Slot` objects, which each loan needs only
+# while it lasts.
+def memory(port: u16) -> ():
+    for encrypted in [False, True].unwrap():
+        deadline = soon()
+        never = token()
+        target = port.wrapping_add(3u16 if encrypted else 2u16)
+        # Makes shared code and buffers resident.
+        warm = pool_of(target, encrypted, 1)
+        take(warm.handle(), encrypted, &deadline, &never).unwrap().release(b"").unwrap()
+        before = resident()
+        pool = pool_of(target, encrypted, idle_connections)
+        mut slots = list[Slot].with_capacity(idle_connections).unwrap()
+        for _ in range(idle_connections):
+            match pool.handle().acquire(&deadline, &never).unwrap():
+                case Acquired.Empty(slot):
+                    slots.append(slot).unwrap()
+                case Acquired.Ready(_):
+                    return
+        for slot in slots:
+            opened(slot, encrypted, &deadline, &never).unwrap().release(b"").unwrap()
+        grown = resident().wrapping_sub(before)
+        print("TLS" if encrypted else "TCP", "idle", pool.stats().idle, "resident bytes per connection", grown // idle_connections).unwrap()
+
+# Nanoseconds for a batch of messages, each sent and echoed.
+def exchange[T: Transport](stream: &mut T, message: &[u8], count: i64) -> Result[i64, TransportError]:
+    deadline = soon()
+    never = token()
+    start = monotonic_now()
+    for _ in range(count):
+        stream.write_all_before(message, &deadline, &never)?
+        require_before(stream, len(message), &deadline, &never)?
+        stream.consume(len(message))
+    Ok(elapsed(&start))
+
+def direct(port: u16, settings: &TlsSettings, encrypted: bool) -> Result[std.net.transport.Stream, TransportError]:
+    deadline = soon()
+    never = token()
+    if not encrypted:
+        return std.net.transport.connect("127.0.0.1", port, Nothing, &deadline, &never)
+    mut stream = std.net.transport.connect("127.0.0.1", port, Some(settings), &deadline, &never)?
+    stream.start_tls(&deadline, &never)?
+    Ok(stream)
+
+def messages(port: u16) -> ():
+    message = zeroed(message_size)
+    settings = trusting()
+    for encrypted in [False, True].unwrap():
+        target = port.wrapping_add(1u16 if encrypted else 0u16)
+        kind = "TLS" if encrypted else "TCP"
+        # Alternating runs, so that both see the same conditions. The server
+        # answers one connection at a time.
+        mut pooled_times: list[i64] = [].unwrap()
+        mut direct_times: list[i64] = [].unwrap()
+        for _ in range(21):
+            pool = pool_of(target, encrypted, 1)
+            mut lease = take(pool.handle(), encrypted, &soon(), &token()).unwrap()
+            exchange(&mut lease, &message[:], 200).unwrap()
+            pooled_times.append(exchange(&mut lease, &message[:], messages_per_sample).unwrap()).unwrap()
+            drop(lease)
+            drop(pool)
+            mut stream = direct(target, &settings, encrypted).unwrap()
+            exchange(&mut stream, &message[:], 200).unwrap()
+            direct_times.append(exchange(&mut stream, &message[:], messages_per_sample).unwrap()).unwrap()
+            drop(stream)
+        pooled = median(&mut pooled_times)
+        alone = median(&mut direct_times)
+        relative = f64(alone) / f64(pooled)
+        print(kind, "16 KiB echo: pooled", pooled // messages_per_sample, "ns, own stream", alone // messages_per_sample, "ns, relative throughput", relative).unwrap()
+
+def requests(port: u16) -> ():
+    settings = trusting()
+    for encrypted in [False, True].unwrap():
+        target = port.wrapping_add(1u16 if encrypted else 0u16)
+        kind = "TLS" if encrypted else "TCP"
+        deadline = soon()
+        never = token()
+        mut times: list[i64] = [].unwrap()
+        for _ in range(requests_per_kind):
+            start = monotonic_now()
+            mut stream = direct(target, &settings, encrypted).unwrap()
+            exchange(&mut stream, b"0123456789abcdef", 1).unwrap()
+            drop(stream)
+            times.append(elapsed(&start)).unwrap()
+        fresh = median(&mut times)
+        pool = pool_of(target, encrypted, 1)
+        times.clear()
+        for _ in range(requests_per_kind):
+            start = monotonic_now()
+            mut lease = take(pool.handle(), encrypted, &deadline, &never).unwrap()
+            exchange(&mut lease, b"0123456789abcdef", 1).unwrap()
+            lease.release(b"").unwrap()
+            times.append(elapsed(&start)).unwrap()
+        print(kind, "16-byte request: new connection", fresh, "ns, pooled", median(&mut times), "ns").unwrap()
+
+def main() -> ():
+    arguments = args().unwrap()
+    if len(arguments) != 3:
+        print("usage: pool_bench server|loans|memory|messages|requests PORT").unwrap()
+        return
+    port = u16.parse(arguments[2]).unwrap()
+    match arguments[1]:
+        case "server":
+            server(port)
+        case "loans":
+            loans(port)
+        case "memory":
+            memory(port)
+        case "messages":
+            messages(port)
+        case "requests":
+            requests(port)
+        case _:
+            print("unknown measurement").unwrap()

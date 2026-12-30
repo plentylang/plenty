@@ -703,3 +703,7 @@ pub(crate) fn reclaim(heap: usize) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod tests;

@@ -2,8 +2,9 @@
 
 > **Status: Partly implemented.** The common
 > [transport](../design/stdlib/net-transport.md) and
-> [connection pool](../design/stdlib/net-pool.md) exist. The pool's
-> measurements, actor-safe entropy and the clients are proposed.
+> [connection pool](../design/stdlib/net-pool.md) exist, and the pool
+> [passed its gates](../development/connection-pool-qualification.md).
+> Actor-safe entropy and the clients are proposed.
 > B103 in the [backlog](../backlog.md) tracks the work.
 
 Plenty should support many network protocols, starting with Redis and
