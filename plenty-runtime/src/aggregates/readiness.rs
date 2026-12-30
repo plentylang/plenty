@@ -301,11 +301,26 @@ pub(super) mod native {
                         Ok(0)
                     }
                 }
+                #[cfg(all(
+                    target_env = "gnu",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                429 => crate::actor_heap::set_peer(&*(a as *const crate::files::File), file(a)?),
+                #[cfg(all(
+                    target_env = "gnu",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                430 => crate::actor_heap::peer_token(),
+                #[cfg(all(
+                    target_env = "gnu",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                431 => crate::actor_heap::forget_peer(),
                 #[cfg(not(all(
                     target_env = "gnu",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 )))]
-                427 | 428 => Err(Kind::Unsupported.into()),
+                427..=431 => Err(Kind::Unsupported.into()),
                 423 => Ok(file(a)? as u128),
                 _ => crate::fail("invalid readiness operation"),
             }

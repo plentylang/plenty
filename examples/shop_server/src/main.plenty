@@ -27,9 +27,10 @@ pub class Shop:
         # One deadline for all the work of a request, waits for a connection
         # included.
         deadline = deadline_after(&monotonic_now(), &seconds(2)).unwrap()
-        never = CancellationToken()?
         if request.head.method == "GET":
-            match self.stock.amount(item, &deadline, &never):
+            # Nobody needs the amount once the client has gone.
+            gone = response.disconnected()?
+            match self.stock.amount(item, &deadline, &gone):
                 case Ok(Some(amount)):
                     response.send_text(200, &f"{amount} left\n"?)?
                 case Ok(Nothing):
@@ -37,6 +38,8 @@ pub class Shop:
                 case Err(error):
                     refuse(error, response)?
         elif request.head.method == "POST":
+            # A sale that has begun goes on without its client.
+            never = CancellationToken()?
             match self.stock.sell(item, &deadline, &never):
                 case Ok(Sale.Sold):
                     response.send_text(200, "sold\n")?

@@ -1,0 +1,62 @@
+# `disconnected` outside a plain request: in a held response, whose client can
+# be gone before the call, and on a WebSocket.
+import std.http.websocket.session
+from std.actor import Stats
+from std.actor.http.server import Message
+
+const workers: i64 = 0
+
+pub class App:
+    # Waits for the loss, and tells whether it came.
+    pub def lost(self: &mut App, response: &mut Response) -> Result[bool, AppError]:
+        # Nobody connects to this listener.
+        silent = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+        limit = std.time.deadline_after(&std.time.monotonic_now(), &std.time.seconds(5u32)).unwrap()
+        gone = response.disconnected()?
+        drop(silent.accept(&limit, &gone))
+        Ok(gone.is_cancelled())
+
+    pub def receive(self: &mut App, event: Event[i64], response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(head, target):
+                if target.path == "/hold":
+                    response.hold(True)
+                    # By then the client has gone and the server has closed.
+                    drop(context.after(&std.time.milliseconds(300u32), 1).unwrap())
+                else:
+                    drop(response.accept_websocket(&head, &std.http.websocket.session.config())?)
+            case Event.Actor(Mail.Timer(_)):
+                for _ in range(2):
+                    observations.note(1u64 if self.lost(response)? else 9u64)
+                response.hold(False)
+            case Event.WebSocket(Message.Text, _):
+                observations.note(2u64 if self.lost(response)? else 9u64)
+            case _:
+                pass
+        Ok(())
+
+def factory() -> Result[App, AppError]:
+    Ok(App())
+
+# One digit for each wait: 1 or 2 if the loss ended it, and 9 if not.
+def show() -> ():
+    observations.record(&f"events {observations.notes()}".unwrap())
+    observations.flush()
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    if workers == 0:
+        report = if secure:
+            tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+            std.actor.http.server.serve_tls_events(listener, tls, factory, config, stop)
+        else:
+            std.actor.http.server.serve_events(listener, factory, config, stop)
+        show()
+        return report.unwrap()
+    ran = if secure:
+        tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+        std.actor.http.server.serve_tls_events_parallel(listener, tls, factory, config, stop, workers)
+    else:
+        std.actor.http.server.serve_events_parallel(listener, factory, config, stop, workers)
+    served = ran.unwrap()
+    show()
+    std.actor.http.server.Report(Stats(0, 0, i64(served.failed), 0, 0, 0, 0, 0, 0), served.requests, served.rejected, served.protocol_errors)

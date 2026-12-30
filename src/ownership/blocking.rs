@@ -230,6 +230,9 @@ fn never_blocks(op: &CollectionOp) -> bool {
                     | NetOp::SetOption
                     | NetOp::SelectorOpen
                     | NetOp::ActorWatch
+                    | NetOp::Peer
+                    | NetOp::PeerToken
+                    | NetOp::PeerForget
                     | NetOp::SelectorWatch
             )
     ) || matches!(op, CollectionOp::Pool(op) if *op != crate::pool::PoolOp::Wait)

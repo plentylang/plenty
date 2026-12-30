@@ -8,7 +8,7 @@ from std.actor import Address, Context, Exit, Mail, StageCounter, Stats, Timer, 
 from std.actor.net import Connection, Expired
 from std.actor.tls import TlsConnection
 from std.http.decoder import Decoder
-from std.net import NetError, TcpListener, TcpStream
+from std.net import NetError, TcpListener, TcpStream, from_io_error
 from std.ready import Interest, Readiness, WaitError
 from std.sync import CancellationToken
 from std.tls import ServerConfig, Session, TlsError, server_session
@@ -204,6 +204,8 @@ pub class Response:
     _ended: bool
     # The handler has work that must outlast its client.
     _held: bool
+    # The running handler has asked for the token of `disconnected`.
+    _watched: bool
 
     pub def is_stopping(self) -> bool:
         self._stopping
@@ -219,6 +221,19 @@ pub class Response:
     # zero, or drain_timeout. A new request starts without a hold.
     pub def hold(self: &mut Response, held: bool) -> ():
         self._held = held
+
+    # A token that is cancelled when the client closes its connection, or only
+    # its sending side. Pass it to waits whose result nobody else needs. It
+    # belongs to this call of the handler: calls within it return the same
+    # token, and once the handler returns it is never cancelled. A client that
+    # vanishes without closing is not noticed.
+    pub def disconnected(self: &mut Response) -> Result[CancellationToken, ServerError]:
+        match __ready_peer_token():
+            case Ok(token):
+                self._watched = True
+                Ok(token)
+            case Err(error):
+                Err(ServerError.Net(from_io_error(error)))
 
     # Asks for one Event.Writable on an open WebSocket or event stream, for
     # work that waits for something other than this connection's queue. It
@@ -776,7 +791,7 @@ def lingering_after(current: i64, count: i64) -> i64:
         current + (count if count < remaining else remaining)
 
 def response(limit: i64) -> Result[Response, BytesError]:
-    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing, False, False, Nothing, False, 0, False, False))
+    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing, False, False, Nothing, False, 0, False, False, False))
 
 # The same driver uses TCP or TLS. Both transports advance only on available
 # bytes and return back-pressure rather than waiting.
@@ -1097,6 +1112,8 @@ class Client[F, H]:
                 context.stop()
                 return Ok(())
         drop(socket.set_no_delay(True))
+        # Only `Response.disconnected` needs this, and reports a failure.
+        drop(__ready_peer(socket.descriptor()))
         limits = std.actor.net.Limits(configured(self.config.input_buffer)?, configured(self.config.output_buffer)?, seconds(0u32), nanoseconds(self.config.write_timeout.as_nanoseconds()))
         net = network(std.actor.net.connection_with_initial_output(socket, &limits, 4096))?
         mut wire = match replace(self.session, Nothing):
@@ -1388,6 +1405,9 @@ class Client[F, H]:
         Ok(False)
 
     def after_call[M](self: &mut Client[F, H], failed: bool, reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        if reply._watched:
+            reply._watched = False
+            drop(__ready_peer_forget())
         if reply._shutdown:
             self.shutdown_pending = True
             reply._shutdown = False

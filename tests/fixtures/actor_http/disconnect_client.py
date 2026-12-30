@@ -1,0 +1,169 @@
+# Clients that leave while a handler waits on a slow server: PORT CA True|False.
+import os, socket, ssl, struct, sys, threading, time
+
+port, ca, secure = int(sys.argv[1]), sys.argv[2], sys.argv[3] == "True"
+WAIT = 8
+# The handler's own limit is 30 s. This leaves room for a loaded machine.
+SOON = 2
+context = ssl.create_default_context(cafile=ca)
+
+
+def connect():
+    raw = socket.create_connection(("127.0.0.1", port), timeout=WAIT)
+    raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return context.wrap_socket(raw, server_hostname="localhost") if secure else raw
+
+
+def request(path, more=""):
+    return f"GET {path} HTTP/1.1\r\nHost: x\r\n{more}\r\n".encode()
+
+
+def read(stream):
+    status = stream.readline()
+    assert status.startswith(b"HTTP/1.1 200 "), status
+    size = 0
+    while (line := stream.readline()) != b"\r\n":
+        name, _, value = line.partition(b":")
+        if name.lower() == b"content-length":
+            size = int(value)
+    return stream.read(size).decode()
+
+
+class Client:
+    def __init__(self):
+        self.socket = connect()
+        self.stream = self.socket.makefile("rb")
+
+    def send(self, *paths):
+        self.socket.sendall(b"".join(map(request, paths)))
+
+    def expect(self, *answers):
+        for answer in answers:
+            got = read(self.stream)
+            assert got == answer, (got, answer)
+
+    def ask(self, path):
+        self.send(path)
+        return read(self.stream)
+
+    def reset(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        self.close()
+
+    def close(self):
+        self.stream.close()
+        self.socket.close()
+
+
+observer = Client()
+
+
+def until(answer, limit=WAIT):
+    start = time.monotonic()
+    while observer.ask("/free") != answer:
+        assert time.monotonic() < start + limit, f"not {answer}"
+        time.sleep(0.002)
+    return time.monotonic() - start
+
+
+def waiting(*before):
+    client = Client()
+    client.send(*before, "/query")
+    until("busy")
+    return client
+
+
+# A close and a reset free the pool's only connection.
+times = []
+for leave in (Client.close, Client.reset) * 5:
+    client = waiting()
+    leave(client)
+    times.append(until("free", SOON))
+print(f"slowest {max(times) * 1000:.1f} ms", file=sys.stderr)
+
+# The end of the client's sending side counts, and the answer still arrives.
+client = waiting()
+if secure:
+    # The socket's event, not the TLS close alert, tells the server.
+    os_socket = socket.socket(fileno=os.dup(client.socket.fileno()))
+    os_socket.shutdown(socket.SHUT_WR)
+    os_socket.close()
+else:
+    client.socket.shutdown(socket.SHUT_WR)
+start = time.monotonic()
+client.expect("cancelled")
+assert time.monotonic() < start + SOON
+client.close()
+until("free")
+
+# Input that arrives meanwhile is no end, and is not lost.
+client = Client()
+client.send("/patient")
+until("busy")
+client.send("/other", "/patient", "/twice", "/other")
+client.expect("timed out", "other", "timed out", "same", "other")
+
+# Each request has its own token, and one connection's end leaves others alone.
+# "/twice" cancels its token itself.
+client.send("/twice", "/patient", "/twice")
+client.expect("same", "timed out", "same")
+client.close()
+
+# A handler that did not ask waits until its deadline.
+client = Client()
+client.send("/deaf")
+until("busy")
+client.close()
+time.sleep(0.05)
+assert observer.ask("/free") == "busy"
+until("free")
+
+# A trap ends the watch with the connection.
+for _ in range(3):
+    client = Client()
+    client.send("/trap")
+    assert client.stream.read() == b""
+    client.close()
+until("free")
+
+# Clients come and go around some that stay, so descriptor numbers are reused.
+# Nobody who stays sees a cancelled wait.
+failures = []
+
+
+def leave_often():
+    try:
+        for turn in range(40):
+            client = Client()
+            if turn % 2:
+                assert client.ask("/twice") == "same"
+            client.send("/patient")
+            if turn % 3:
+                client.reset()
+            else:
+                client.close()
+    except Exception as error:
+        failures.append(repr(error))
+
+
+def stay():
+    try:
+        for _ in range(3):
+            client = Client()
+            for _ in range(4):
+                answer = client.ask("/patient")
+                assert answer in ("timed out", "busy"), answer
+                assert client.ask("/other") == "other"
+            client.close()
+    except Exception as error:
+        failures.append(repr(error))
+
+
+threads = [threading.Thread(target=run) for run in (leave_often, stay) * 4]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+assert not failures, failures
+until("free")
+observer.close()

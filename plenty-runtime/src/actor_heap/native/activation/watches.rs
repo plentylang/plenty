@@ -1,13 +1,14 @@
 //! A home-owned file can report readiness directly on its worker selector.
 //! Other public watches share an epoll group. Before parking on private I/O,
 //! the actor groups its direct watch so both public paths can be muted together.
+//! A peer-loss watch (`peer.rs`) takes over the direct key while it exists.
 use super::*;
 use crate::text_io::Error;
 use std::os::fd::{AsRawFd, FromRawFd};
 
 const GROUP: u64 = 1 << 62;
 const PRIVATE: u64 = 1 << 63;
-const DIRECT: u64 = GROUP | PRIVATE;
+pub(super) const DIRECT: u64 = GROUP | PRIVATE;
 const HEAP_BITS: u32 = 10;
 const _: () = assert!(MAX_HEAPS == 1 << HEAP_BITS);
 
@@ -38,7 +39,13 @@ pub(super) struct DirectWatch {
     bits: u8,
 }
 
-fn direct_control(selector: i32, fd: i32, op: i32, key: u64, bits: u8) -> Result<(), Error> {
+pub(super) fn direct_control(
+    selector: i32,
+    fd: i32,
+    op: i32,
+    key: u64,
+    bits: u8,
+) -> Result<(), Error> {
     let events = (if bits & 1 != 0 { libc::EPOLLIN } else { 0 })
         | (if bits & 2 != 0 { libc::EPOLLOUT } else { 0 });
     let mut event = libc::epoll_event {
@@ -53,11 +60,14 @@ fn direct_control(selector: i32, fd: i32, op: i32, key: u64, bits: u8) -> Result
 
 pub(in crate::actor_heap::native) fn closing_file(heap: usize, file: *const crate::files::File) {
     // Only the owning worker installs direct watches on its own files.
-    if let Some(actor) = unsafe { record(heap as i64).as_mut() }
-        && actor
-            .direct_watch
-            .as_ref()
-            .is_some_and(|watch| watch.file == file)
+    let Some(actor) = (unsafe { record(heap as i64).as_mut() }) else {
+        return;
+    };
+    peer::closing(actor, file);
+    if actor
+        .direct_watch
+        .as_ref()
+        .is_some_and(|watch| watch.file == file)
     {
         let watch = actor.direct_watch.take().unwrap();
         let _ = direct_control(actor.selector, watch.fd, libc::EPOLL_CTL_DEL, 0, 0);
@@ -123,6 +133,7 @@ pub(crate) fn actor_watch(
                 && actor.direct_watch.is_none()
                 && actor.watches.is_none()
                 && actor.wait.is_none()
+                && !actor.peer.is_watched()
                 && super::super::owner(std::ptr::from_ref(file).cast()) == Some(heap)
                 && direct_control(
                     selector,
@@ -242,6 +253,13 @@ pub(crate) fn expand_event(
         return None;
     }
     if tag == DIRECT {
+        if actor.peer.is_watched() {
+            // An earlier direct watch used this key for other readiness.
+            if event.events & peer::LOSS != 0 {
+                peer::lost(actor);
+            }
+            return Some(Ok(0));
+        }
         let watch = actor.direct_watch.as_ref()?;
         out[0] = libc::epoll_event {
             events: event.events,

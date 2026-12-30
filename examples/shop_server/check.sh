@@ -106,6 +106,26 @@ expect "a database that does not answer" "503 try again later" "$(request GET ap
 docker unpause "$database" >/dev/null
 expect "the database again" "200 0 left" "$(request GET apple)"
 
+# The table stays locked for longer than the request's deadline of 2 seconds.
+docker exec --detach "$database" psql --username shop --command 'begin; lock table stock; select pg_sleep(4)'
+waiting() {
+    docker exec "$database" psql --username shop --tuples-only --no-align --command \
+        "select count(*) from pg_stat_activity where wait_event_type = 'Lock'"
+}
+locked() {
+    [ "$(docker exec "$database" psql --username shop --tuples-only --no-align --command \
+        "select count(*) from pg_locks where mode = 'AccessExclusiveLock' and relation = 'stock'::regclass")" = 1 ]
+}
+wait_for locked
+curl --silent --max-time 10 "http://127.0.0.1:$SHOP_PORT/apple" &
+client=$!
+wait_for eval '[ "$(waiting)" = 1 ]'
+kill "$client"
+wait "$client" || true
+sleep 0.2
+expect "a client that leaves ends its query" 0 "$(waiting)"
+expect "a request after the lock" "200 0 left" "$(sleep 4; request GET apple)"
+
 kill -TERM "$server"
 status=0
 wait "$server" || status=$?

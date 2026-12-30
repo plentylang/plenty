@@ -1,0 +1,106 @@
+# Handlers that wait on a slow server through a pool of one connection, for a
+# client that may leave. Nothing ever answers on that connection, so only the
+# token of `disconnected`, or a deadline, ends the wait.
+import std.net.pool
+import std.net.transport
+from std.actor import Stats
+from std.net import NetError
+from std.net.pool import Acquired, Handle, LeaseError
+from std.net.transport import TransportError
+from std.time import deadline_after, milliseconds, monotonic_now
+
+const workers: i64 = 0
+
+pub class App:
+    pool: Handle
+
+    pub def query(self: &mut App, wait_ms: u32, cancel: &CancellationToken) -> Result[str, AppError]:
+        deadline = deadline_after(&monotonic_now(), &milliseconds(wait_ms)).unwrap()
+        mut lease = match self.pool.acquire(&deadline, cancel):
+            case Ok(Acquired.Ready(ready)):
+                ready
+            case Ok(Acquired.Empty(slot)):
+                match slot.open(&deadline, cancel):
+                    case Ok(opened):
+                        opened
+                    case Err(_):
+                        return Ok("unopened")
+            case Err(LeaseError.TimedOut):
+                return Ok("busy")
+            case Err(LeaseError.Cancelled):
+                return Ok("cancelled while queued")
+            case Err(_):
+                return Ok("refused")
+        match lease.fill_before(&deadline, cancel):
+            case Err(TransportError.Net(NetError.Cancelled)):
+                Ok("cancelled")
+            case Err(TransportError.Net(NetError.TimedOut)):
+                Ok("timed out")
+            case _:
+                Ok("unexpected")
+
+    pub def handle(self: &mut App, request: Request, response: &mut Response) -> Result[(), AppError]:
+        path = &request.target.path
+        never = CancellationToken()?
+        answer = if path == "/query":
+            gone = response.disconnected()?
+            self.query(30000u32, &gone)?
+        elif path == "/deaf":
+            # Did not ask, so only the deadline ends the wait.
+            self.query(300u32, &never)?
+        elif path == "/patient":
+            gone = response.disconnected()?
+            self.query(300u32, &gone)?
+        elif path == "/free":
+            # Whether the only place of the pool is free, without a wait.
+            deadline = deadline_after(&monotonic_now(), &milliseconds(0u32)).unwrap()
+            match self.pool.acquire(&deadline, &never):
+                case Ok(_):
+                    "free"
+                case Err(_):
+                    "busy"
+        elif path == "/trap":
+            gone = response.disconnected()?
+            drop(self.query(1u32, &gone)?)
+            nothing: Option[str] = Nothing
+            nothing.unwrap()
+        elif path == "/twice":
+            first = response.disconnected()?
+            second = response.disconnected()?
+            before = first.is_cancelled() or second.is_cancelled()
+            first.cancel()
+            "same" if second.is_cancelled() and not before else "different"
+        else:
+            "other"
+        response.send_text(200, &answer)?
+        Ok(())
+
+pub class Apps:
+    pool: Handle
+
+    pub def create(self) -> Result[App, AppError]:
+        Ok(App(self.pool))
+
+    pub def duplicate(self) -> Result[Apps, AllocError]:
+        Ok(Apps(self.pool))
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    # Connections complete in its backlog, and nothing accepts them.
+    silent = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    mut settings = std.net.pool.config("127.0.0.1", silent.local_address().unwrap().port).unwrap()
+    settings.max_connections = 1
+    mut pool = std.net.pool.create(settings).unwrap()
+    tls = if secure:
+        Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
+    else:
+        Nothing
+    report = if workers == 0:
+        std.actor.http.server.serve_with(listener, tls, Apps(pool.handle()), config, stop).unwrap()
+    else:
+        served = std.actor.http.server.serve_with_parallel(listener, tls, Apps(pool.handle()), config, stop, workers).unwrap()
+        std.actor.http.server.Report(Stats(0, 0, i64(served.failed), 0, 0, 0, 0, 0, 0), served.requests, served.rejected, served.protocol_errors)
+    ended = pool.stats()
+    print("lent", ended.lent).unwrap()
+    print("waiting", ended.waiting).unwrap()
+    drop(silent)
+    report

@@ -672,14 +672,25 @@ def main() -> ():
         let mut source =
             fs::read_to_string(repo.join("stdlib/std/actor/http/server.plenty")).unwrap();
         // This fixture runs a copy of the HTTP source outside the built-in
-        // module. Use its test-only bridge to the same reserved wake.
-        let private_call = "std.actor.http_retry(context, resume)";
-        assert_eq!(source.matches(private_call).count(), 1);
-        source = source.replacen(
-            private_call,
-            "std.actor.qualification_http_retry(context, resume)",
-            1,
-        );
+        // module, where reserved primitives are rejected. Use the test-only
+        // bridge to the retry wake. No fixture asks whether its client left,
+        // so the copy has no peer watch.
+        for (private_call, replacement) in [
+            (
+                "std.actor.http_retry(context, resume)",
+                "std.actor.qualification_http_retry(context, resume)",
+            ),
+            ("        drop(__ready_peer(socket.descriptor()))\n", ""),
+            ("            drop(__ready_peer_forget())\n", ""),
+            ("match __ready_peer_token():", "match CancellationToken():"),
+            (
+                "ServerError.Net(from_io_error(error))",
+                "ServerError.Allocation(error)",
+            ),
+        ] {
+            assert_eq!(source.matches(private_call).count(), 1, "{private_call}");
+            source = source.replacen(private_call, replacement, 1);
+        }
         source.push_str(&fs::read_to_string(fixture.join("probe.plenty")).unwrap());
         fs::write(dir.path().join("main.plenty"), source).unwrap();
         for file in ["threads.c", "hooks.plentyi"] {

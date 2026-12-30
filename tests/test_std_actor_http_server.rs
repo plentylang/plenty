@@ -1443,13 +1443,25 @@ fn actor_http_idle_application_message_cannot_publish_another_response() {
 }
 
 /// Standalone probes splice their own declarations into the HTTP module source.
-/// Only the embedded module can call the private pinned retry operation. The
-/// serial branch of that operation returns false before touching any actor state.
+/// Only the embedded module can call private operations. The serial branch of the
+/// pinned retry returns false before touching any actor state. No probe asks
+/// whether its client left, so the copy has no peer watch.
 pub(super) fn serial_probe_source() -> String {
-    let source = include_str!("../stdlib/std/actor/http/server.plenty");
-    let private_call = "std.actor.http_retry(context, resume)";
-    assert_eq!(source.matches(private_call).count(), 1);
-    source.replacen(private_call, "False", 1)
+    let mut source = include_str!("../stdlib/std/actor/http/server.plenty").to_owned();
+    for (private_call, replacement) in [
+        ("std.actor.http_retry(context, resume)", "False"),
+        ("        drop(__ready_peer(socket.descriptor()))\n", ""),
+        ("            drop(__ready_peer_forget())\n", ""),
+        ("match __ready_peer_token():", "match CancellationToken():"),
+        (
+            "ServerError.Net(from_io_error(error))",
+            "ServerError.Allocation(error)",
+        ),
+    ] {
+        assert_eq!(source.matches(private_call).count(), 1, "{private_call}");
+        source = source.replacen(private_call, replacement, 1);
+    }
+    source
 }
 
 #[cfg(all(
