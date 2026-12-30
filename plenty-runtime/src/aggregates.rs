@@ -2338,6 +2338,26 @@ fn storage_layout(ty: &Type) -> Option<&Type> {
     None
 }
 
+/// Decode a referenced value (`b'r'`) into the `u128` representation `equal`,
+/// `order`, and `render` expect for `target`.
+///
+/// # Safety
+/// `value` is a live shared reference descriptor for `target`.
+unsafe fn deref_value(value: u128, target: &Type) -> u128 {
+    unsafe {
+        if crate::entries::scalar_bytes(target).is_some() {
+            return crate::entries::read_scalar(value as u64 as *const u8, target);
+        }
+        if target.flat_field() {
+            return value as u64 as u128 + 16;
+        }
+        let slot = (value as u64 as *const u128).read();
+        let shift = (value >> 64) as u32;
+        let tags = (slot >> 64).checked_shr(shift).unwrap_or(0);
+        (slot & u64::MAX as u128) | (tags << 64)
+    }
+}
+
 /// Structural equality. Every value has one owner, so traversal is bounded by
 /// the value's own size; nothing is shared except immutable strings.
 unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
@@ -2441,6 +2461,36 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
                 }
                 true
             }
+            b't' => text_views::text(a) == text_views::text(b),
+            b'T' => {
+                let bytes = |v: u128| match (v >> 64) as usize {
+                    0 => &[][..],
+                    count => std::slice::from_raw_parts(v as u64 as *const u8, count),
+                };
+                bytes(a) == bytes(b)
+            }
+            b'V' => {
+                let count = (a >> 64) as usize;
+                if count != (b >> 64) as usize {
+                    return false;
+                }
+                let element = ty.key();
+                let stride = crate::list_layout::row_bytes(
+                    element.kind,
+                    element.inline_bytes as usize,
+                    element.has_inline_range(),
+                );
+                let (left, right) = (a as u64 as *const u8, b as u64 as *const u8);
+                for i in 0..count {
+                    let va = crate::entries::dense_element(left.add(i * stride), element);
+                    let vb = crate::entries::dense_element(right.add(i * stride), element);
+                    if !equal(va, vb, element) {
+                        return false;
+                    }
+                }
+                true
+            }
+            b'r' => equal(deref_value(a, ty.key()), deref_value(b, ty.key()), ty.key()),
             _ => a == b,
         }
     }
@@ -2520,6 +2570,14 @@ unsafe fn order<const TOTAL: bool>(a: u128, b: u128, ty: &Type) -> Option<Orderi
             b'd' => return float::<TOTAL>(f64::from_bits(a as u64), f64::from_bits(b as u64)),
             // UTF-8 byte order is code point order.
             b's' => strings::bytes(&(a as *const Text)).cmp(strings::bytes(&(b as *const Text))),
+            b't' => text_views::text(a).cmp(text_views::text(b)),
+            b'r' => {
+                return order::<TOTAL>(
+                    deref_value(a, ty.key()),
+                    deref_value(b, ty.key()),
+                    ty.key(),
+                );
+            }
             b'B' => {
                 return match (ty.record(a), ty.record(b)) {
                     (Some(left), Some(right)) => left

@@ -755,6 +755,38 @@ pub(crate) unsafe fn join_range(
     }
 }
 
+/// Join borrowed UTF-8 slices in two passes with one output allocation.
+pub(crate) fn try_join_str_slices<'a>(
+    separator: &str,
+    pieces: impl Clone + Iterator<Item = &'a str>,
+    allocator: Option<&Allocator>,
+) -> Result<*mut Text, AllocError> {
+    let separator_scalars = separator.chars().count() as u64;
+    let (mut total, mut scalars) = (0, 0);
+    let mut first = true;
+    for piece in pieces.clone() {
+        if !first {
+            total = add_length(total, separator.len() as u64)?;
+            scalars = add_length(scalars, separator_scalars)?;
+        }
+        total = add_length(total, piece.len() as u64)?;
+        scalars = add_length(scalars, piece.chars().count() as u64)?;
+        first = false;
+    }
+    try_build_in(allocator, total, scalars, |out| {
+        let mut offset = 0;
+        let mut first = true;
+        for piece in pieces {
+            if !first {
+                offset = put(out, offset, separator.as_bytes());
+            }
+            offset = put(out, offset, piece.as_bytes());
+            first = false;
+        }
+        debug_assert_eq!(offset, total as usize);
+    })
+}
+
 /// Insert the separator between consecutive Unicode scalars, as iterating the
 /// text yields them. The size is known before the one output allocation.
 pub(crate) unsafe fn try_join_scalars(

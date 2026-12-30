@@ -71,7 +71,7 @@ pub(super) fn carriable(ty: &Ty) -> bool {
     match ty {
         Ty::Ref(inner, _) => !inner.contains_reference() && inner.storage_barrier().is_none(),
         Ty::View(..) => true,
-        ty if ty.is_view_class() => true,
+        ty if ty.is_view_class() || ty.is_view_list() => true,
         // One sum tag fits in the unused sign bit of a view's count.
         // A second would truncate a valid length in the packed ABI.
         ty => matches!(ty.carried_reference(), Some(Ty::Ref(..))),
@@ -92,17 +92,18 @@ pub(super) fn loan_free(e: &Expr) -> bool {
     }
 }
 
-/// Only shared, unwrapped views can extend the usual first-input contract.
-/// A signature with two shared view parameters may need its body checked
-/// before a caller can decide which loans to keep.
-fn may_select_view(sig: &FnSig) -> bool {
-    matches!(sig.outputs.first(), Some(Ty::View(_, false)))
-        && sig
-            .inputs
-            .iter()
-            .filter(|(_, ty)| matches!(ty, Ty::View(_, false)))
-            .nth(1)
-            .is_some()
+/// Any function returning a borrow with at least two compatible lending
+/// parameters may infer extra return origins from its body.
+fn may_infer_multiple_origins(sig: &FnSig) -> bool {
+    let Some(output) = sig.outputs.first().filter(|ty| ty.carries_loan()) else {
+        return false;
+    };
+    let mutable = output.carries_mutable_loan();
+    sig.inputs
+        .iter()
+        .filter(|(_, ty)| returns_through(ty) && (!mutable || lends_mutably(ty)))
+        .nth(1)
+        .is_some()
 }
 
 /// Whether a parameter of type `ty` lends a borrow the call's result may
@@ -278,13 +279,15 @@ impl BranchJoin {
 const RETURNED_FRAME_ORIGIN: &str =
     "a returned generator may borrow only through the function's reference parameters";
 
-/// Delay a parameter-order hint until every path has been checked. The first
-/// mismatch can precede a return borrowing the declared origin (issue #1139).
+/// Delay origin validation until every return path has been checked. A body
+/// borrowing both the declared first origin and later lending parameters
+/// infers multiple origins; a mismatch without the declared origin reports a
+/// parameter-order hint when valid (issue #1139, #1170).
 #[derive(Clone, Default)]
 pub(super) struct ReturnedSources {
     declared: bool,
     recursive: bool,
-    later: Option<Box<(u8, Token)>>,
+    later: Vec<(u8, Token)>,
     checked_selections: HashSet<usize>,
 }
 
@@ -369,14 +372,19 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, usize)> {
-        // Text-view indexing produces an owned one-scalar string, rather than
-        // an addressable element slot. Lend that result as a full-expression
-        // temporary, just as an owned string returned by a call is lent.
-        let scalar_text = matches!(
+        // Text-view indexing produces an owned one-scalar string, and indexing
+        // a view list produces a shared borrow descriptor directly; neither is
+        // an addressable element slot to borrow by reference.
+        let non_addressable = matches!(
             &ungroup(e).kind,
-            Expression::Index(base, _) if self.slice_view_type(base, false) == Some(text_view())
+            Expression::Index(base, _)
+                if self.slice_view_type(base, false) == Some(text_view())
+                    || self
+                        .place_type(base)
+                        .map(classes::unbox)
+                        .is_some_and(|ty| ty.is_view_list())
         );
-        if !scalar_text && (self.place_type(e).is_some() || self.is_function_place(e)) {
+        if !non_addressable && (self.place_type(e).is_some() || self.is_function_place(e)) {
             return self.borrow(e, false, ops);
         }
         // A unit argument still needs an addressable temporary to lend.
@@ -531,6 +539,9 @@ impl Lower<'_> {
         if !matches!(
             &ungroup(value).kind,
             Expression::Call(..)
+                | Expression::Collection { kind: "list", .. }
+                | Expression::Index(..)
+                | Expression::Slice(..)
                 | Expression::Block(..)
                 | Expression::Match(..)
                 | Expression::Conditional { .. }
@@ -887,7 +898,7 @@ impl Lower<'_> {
         Ok(())
     }
 
-    fn assign_holder(
+    pub(super) fn assign_holder(
         &mut self,
         held: usize,
         origin: usize,
@@ -905,8 +916,28 @@ impl Lower<'_> {
             self.check_frame_sources(origin, at)?;
         }
         // A loan of its own, emitted here, so the checker sees it marked.
+        // Flatten any non-holder dependencies into separate holder-tagged
+        // loans so `uncreated_dead` scopes every dependency to paths that
+        // actually execute this assignment (such as inside `if` or a list
+        // display's allocation check).
+        let mut raw_deps = Vec::new();
+        let mut holder_deps = Vec::new();
+        let mut seen = HashSet::default();
+        let mut work = self.loans[origin].dependencies.clone();
+        while let Some(dep) = work.pop() {
+            if !seen.insert(dep) {
+                continue;
+            }
+            if self.loans[dep].holder.is_some() {
+                holder_deps.push(dep);
+            } else {
+                raw_deps.push(dep);
+                work.extend(self.loans[dep].dependencies.iter().copied());
+            }
+        }
         let mutable = self.loans[origin].mutable;
         let loan = self.new_loan(self.loans[origin].root, mutable, Some(origin), ops);
+        self.loans[loan].dependencies = holder_deps;
         self.loans[loan].holder = Some(crate::ownership::Assigned {
             holder: held,
             kind: crate::ownership::Joined::Assignment,
@@ -925,6 +956,27 @@ impl Lower<'_> {
             .expect("holder")
             .assigned
             .push(loan);
+        for dep in raw_deps {
+            let dep_mutable = self.loans[dep].mutable;
+            let dep_loan = self.new_loan(self.loans[dep].root, dep_mutable, Some(dep), ops);
+            self.loans[dep_loan].dependencies.clear();
+            self.loans[dep_loan].holder = Some(crate::ownership::Assigned {
+                holder: held,
+                kind: crate::ownership::Joined::Assignment,
+            });
+            if let Some(Op::Loan(fact)) = ops
+                .iter_mut()
+                .rev()
+                .find(|op| matches!(op, Op::Loan(l) if l.id == dep_loan))
+            {
+                *fact = self.loans[dep_loan].clone();
+            }
+            self.holders
+                .get_mut(&held)
+                .expect("holder")
+                .assigned
+                .push(dep_loan);
+        }
         Ok(())
     }
 
@@ -1040,9 +1092,11 @@ impl Lower<'_> {
                 &ungroup(e).kind,
                 Expression::Call(..)
                     | Expression::Collection {
-                        kind: "generator",
+                        kind: "generator" | "list",
                         ..
                     }
+                    | Expression::Index(..)
+                    | Expression::Slice(..)
                     | Expression::Block(..)
                     | Expression::Match(..)
                     | Expression::Conditional { .. }
@@ -1443,11 +1497,8 @@ impl Lower<'_> {
                 Some(Joined::Method(method)) => format!("fallback of `{}`", method.name()),
                 _ => String::new(),
             };
-            let pending = self.returned_sources.later.is_some();
             let checked = self.check_returned_value(assigned, at);
-            if !operand.is_empty()
-                && (checked.is_err() || !pending && self.returned_sources.later.is_some())
-            {
+            if !operand.is_empty() && checked.is_err() {
                 let origin = self
                     .return_origin
                     .and_then(|slot| self.slot_names.get(slot as usize).cloned().flatten());
@@ -1486,39 +1537,39 @@ impl Lower<'_> {
         let Some(origin) = self.return_origin else {
             return Ok(());
         };
-        if root == origin || self.item_referents.get(&origin) == Some(&root) {
+        let origin_param = self
+            .referent_parameters
+            .get(&origin)
+            .copied()
+            .unwrap_or(origin);
+        let param_slot = self.referent_parameters.get(&root).copied().or_else(|| {
+            self.sigs
+                .get(&self.function_name)
+                .and_then(|sig| sig.inputs.get(root as usize))
+                .is_some_and(|(_, ty)| matches!(ty, Ty::Ref(..) | Ty::View(..)))
+                .then_some(root)
+        });
+        if root == origin
+            || self.item_referents.get(&origin) == Some(&root)
+            || param_slot == Some(origin_param)
+        {
             self.returned_sources.declared = true;
             return Ok(());
         }
-        let parameter = self.parameter_referents.contains(&root)
-            || self.sigs.get(&self.function_name).is_some_and(|sig| {
-                sig.inputs
-                    .get(root as usize)
-                    .is_some_and(|(_, ty)| lends(ty))
-            });
-        if !parameter {
+        let Some(param_slot) = param_slot else {
             let mut message = self.return_origin_message();
             if let Some(Some(name)) = self.slot_names.get(root as usize) {
                 message.push_str(&format!("; `{name}` is owned by this call"));
             }
             return Err(at.error(format!("{message}; return an owned value instead")));
-        }
-        if let Some((source, token)) = self.returned_sources.later.as_deref() {
-            if *source != root {
-                if self
-                    .sigs
-                    .get(&self.function_name)
-                    .is_some_and(|sig| may_select_view(sig))
-                {
-                    return Err(token.error(format!(
-                        "{} or one other shared view parameter. Choose between further sources at the caller or return an owned value",
-                        self.return_origin_message()
-                    )));
-                }
-                return Err(self.return_parameter_error(*source, token, Some(root)));
-            }
-        } else {
-            self.returned_sources.later = Some(Box::new((root, at.clone())));
+        };
+        if !self
+            .returned_sources
+            .later
+            .iter()
+            .any(|(slot, _)| *slot == param_slot)
+        {
+            self.returned_sources.later.push((param_slot, at.clone()));
         }
         Ok(())
     }
@@ -1562,49 +1613,64 @@ impl Lower<'_> {
         at.error(message)
     }
 
-    /// Returns the extra argument loan of a directly called function. A
-    /// provisional answer causes the enclosing body to be lowered again.
-    pub(super) fn second_view_input(&mut self, name: &str, at: &Token) -> Result<Option<usize>> {
+    /// Returns the extra argument loans of a directly called function beyond
+    /// its declared first origin. A provisional answer causes the enclosing
+    /// body to be lowered again.
+    pub(super) fn extra_return_origins(&mut self, name: &str, at: &Token) -> Result<Vec<usize>> {
         let Some(sig) = self.sigs.get(name) else {
             // An indirect call has only its Callable signature.
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        if !may_select_view(sig) || sig.inputs.iter().any(|(_, ty)| ty.unresolved_generator()) {
-            return Ok(None);
+        if !may_infer_multiple_origins(sig)
+            || sig.inputs.iter().any(|(_, ty)| ty.unresolved_generator())
+        {
+            return Ok(Vec::new());
         }
         let symbol = self.sigs.symbol(name).expect("a registered function");
         if self.sigs.lowered(symbol) {
-            return Ok(self.sigs.second_view_inputs.get(&symbol).copied());
+            return Ok(self
+                .sigs
+                .extra_return_origins
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_default());
+        }
+        if self.operand_memo.is_some() {
+            return Ok(Vec::new());
         }
         // A recursive cycle may rely on the usual first-input contract,
-        // but cannot infer a second origin from an unfinished body.
+        // but cannot infer multiple origins from an unfinished body.
         if self.generics.active.contains(&symbol) {
-            self.generics.recursive_views.insert(symbol);
+            self.generics.recursive_origins.insert(symbol);
             if symbol != self.symbol {
                 self.generics
-                    .recursive_views
-                    .extend(&self.generics.view_path);
-                self.generics.recursive_views.insert(self.symbol);
+                    .recursive_origins
+                    .extend(&self.generics.origin_path);
+                self.generics.recursive_origins.insert(self.symbol);
             }
-        } else if let Some(start) = self.generics.view_path.iter().position(|&s| s == symbol) {
+        } else if let Some(start) = self.generics.origin_path.iter().position(|&s| s == symbol) {
             self.generics
-                .recursive_views
-                .extend(&self.generics.view_path[start..]);
-            self.generics.recursive_views.insert(self.symbol);
+                .recursive_origins
+                .extend(&self.generics.origin_path[start..]);
+            self.generics.recursive_origins.insert(self.symbol);
         } else {
             let outer = self.generics.required.get(&self.symbol).cloned();
             self.generics
                 .demand_method(name, || Some(at.position()), outer.as_ref());
             self.generics.claim_deferred_std(symbol, self.sigs);
+            let Some(body) = self
+                .sigs
+                .declared_at(symbol)
+                .and_then(|d| d.function.clone())
+            else {
+                // Foreign, synthetic, or adapter functions have no Plenty body
+                // to infer extra origins from and keep the single-origin rule.
+                return Ok(Vec::new());
+            };
             // Resolve one level immediately to avoid repeating the common
             // case of a call to a later helper. Deeper chains use the
             // worklist so stack usage is independent of declaration depth.
-            if self.generics.active.len() == 1 && self.generics.view_path.is_empty() {
-                let body = self
-                    .sigs
-                    .declared_at(symbol)
-                    .and_then(|d| d.function.clone())
-                    .expect("an unfinished view dependency retains its body");
+            if self.generics.active.len() == 1 && self.generics.origin_path.is_empty() {
                 lower_function(
                     symbol,
                     body,
@@ -1614,39 +1680,65 @@ impl Lower<'_> {
                     self.aliases,
                     self.access,
                 )?;
-                return Ok(self.sigs.second_view_inputs.get(&symbol).copied());
+                return Ok(self
+                    .sigs
+                    .extra_return_origins
+                    .get(&symbol)
+                    .cloned()
+                    .unwrap_or_default());
             }
-            self.generics.pending_views.push(symbol);
+            self.generics.pending_origins.push(symbol);
         }
-        Ok(None)
+        Ok(Vec::new())
     }
 
     pub(super) fn finish_returned_sources(&mut self, sig: &FnSig) -> Result<()> {
-        if let Some((source, at)) = self.returned_sources.later.as_deref() {
-            let other = self
-                .return_origin
-                .filter(|_| self.returned_sources.declared);
-            if let Some(first) = other
-                && may_select_view(sig)
-                && [first, *source]
-                    .iter()
-                    .all(|&slot| matches!(self.parameter_type(slot), Some(Ty::View(_, false))))
-            {
-                if self.generics.recursive_views.contains(&self.symbol) {
-                    return Err(
-                        at.error("a recursive call cannot infer two origins for a returned view")
-                    );
-                }
-                let index = sig.inputs[..*source as usize]
-                    .iter()
-                    .filter(|(_, ty)| returns_through(ty))
-                    .count();
-                self.sigs.second_view_inputs.insert(self.symbol, index);
-                return Ok(());
-            }
-            return Err(self.return_parameter_error(*source, at, other));
+        if self.returned_sources.later.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let declared = self.returned_sources.declared;
+        let mutable = sig.outputs.first().is_some_and(Ty::carries_mutable_loan);
+        let valid_extra = |slot: u8| {
+            sig.inputs
+                .get(slot as usize)
+                .is_some_and(|(_, ty)| returns_through(ty) && (!mutable || lends_mutably(ty)))
+        };
+        if declared
+            && may_infer_multiple_origins(sig)
+            && self
+                .returned_sources
+                .later
+                .iter()
+                .all(|(slot, _)| valid_extra(*slot))
+        {
+            if self.generics.recursive_origins.contains(&self.symbol) {
+                let (_, at) = &self.returned_sources.later[0];
+                return Err(at.error(
+                    "a recursive call cannot infer multiple origins for a returned borrow",
+                ));
+            }
+            let mut indices: Vec<usize> = self
+                .returned_sources
+                .later
+                .iter()
+                .map(|(source, _)| {
+                    sig.inputs[..*source as usize]
+                        .iter()
+                        .filter(|(_, ty)| returns_through(ty))
+                        .count()
+                })
+                .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            self.sigs.extra_return_origins.insert(self.symbol, indices);
+            return Ok(());
+        }
+        let (source, at) = &self.returned_sources.later[0];
+        let other = self
+            .return_origin
+            .filter(|_| declared)
+            .or_else(|| self.returned_sources.later.get(1).map(|(slot, _)| *slot));
+        Err(self.return_parameter_error(*source, at, other))
     }
 
     pub(super) fn call_reference_result(
@@ -1684,16 +1776,21 @@ impl Lower<'_> {
             };
             let mutable = output.carries_mutable_loan();
             let id = self.new_loan(self.loans[parent].root, mutable, Some(parent), ops);
-            if matches!(output, Ty::View(_, false))
-                && let Some(index) = self.second_view_input(name, at)?
-            {
+            let extra = self.extra_return_origins(name, at)?;
+            let mut extra_loans = Vec::with_capacity(extra.len());
+            for index in extra {
+                if index == origin {
+                    continue;
+                }
                 let &additional = loans.get(index).ok_or_else(|| {
-                    at.error("internal compiler error: missing second view argument loan")
+                    at.error("internal compiler error: missing additional argument loan")
                 })?;
                 self.loans[id].dependencies.push(additional);
-                self.pipeline
-                    .extra_item_origins
-                    .insert(id, vec![additional]);
+                extra_loans.push(additional);
+            }
+            if !extra_loans.is_empty() {
+                self.pipeline.extra_item_origins.insert(id, extra_loans);
+                self.loans[id].precise = false;
             }
             let strict_receiver = sig.inputs.first().is_some_and(|(parameter, ty)| {
                 parameter == "self" && matches!(ty, Ty::Ref(inner, _) if inner.is_view_class())
@@ -1739,6 +1836,98 @@ impl Lower<'_> {
         }
     }
 
+    /// Derives a loan for a value read or copied out of a borrowing list
+    /// (`list[&T]`, `list[&[T]]`, `list[&strview]`). For a local list binding,
+    /// derive from its carried holder loan so the list container itself is free
+    /// to mutate or drop while the extracted borrow keeps the underlying
+    /// sources alive. For a borrowed `&list[...]` parameter or reference,
+    /// derive from the borrow loan so the caller's list and its sources stay
+    /// alive.
+    pub(super) fn view_list_origin(
+        &mut self,
+        base: &Expr,
+        loans: &[usize],
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<usize> {
+        let place = match &ungroup(base).kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => ungroup(inner),
+            _ => ungroup(base),
+        };
+        let parent = if let Expression::Name(name) = &place.kind
+            && let Some(local) = self.names.get(name)
+            && local.ty.is_view_list()
+            && let Some(&carried) = self.reference_locals.get(&local.slot)
+        {
+            carried
+        } else if let Some(&loan) = loans.first() {
+            loan
+        } else {
+            self.reference_origin(base, ops)?
+        };
+        let id = self.new_loan(self.loans[parent].root, false, Some(parent), ops);
+        self.loans[id].precise = false;
+        if let Some(Op::Loan(fact)) = ops.last_mut() {
+            *fact = self.loans[id].clone();
+        }
+        let _ = at;
+        Ok(id)
+    }
+
+    /// Attaches an inserted element's loan to a local mutable view list's
+    /// holder loan. Rejects full-expression temporaries and fails closed if
+    /// the target has no mutable holder loan.
+    pub(super) fn record_view_list_element(
+        &mut self,
+        list_loan: usize,
+        elem_loan: usize,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<()> {
+        self.check_stored_reference(elem_loan, at)?;
+        let root = self.loans[list_loan].root;
+        let Some(&held) = self.reference_locals.get(&root) else {
+            return Err(at.error(
+                "cannot insert borrowed elements into this list: mutable insertion requires a local `mut` list binding",
+            ));
+        };
+        if !self.absent_loan(held) || self.loans[held].precise {
+            return Err(at.error(
+                "cannot insert borrowed elements into this list: mutable insertion requires a local `mut` list binding",
+            ));
+        }
+        self.assign_holder(held, elem_loan, at, ops)
+    }
+
+    /// Lowers an element being placed into a borrowing list (`[a, b]?`,
+    /// `append`, `xs[i] = v`), supporting view coercion and capturing the
+    /// element's loan.
+    pub(super) fn lower_view_list_element(
+        &mut self,
+        arg: &Expr,
+        expected: Option<Ty>,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, usize)> {
+        match expected {
+            Some(Ty::View(element, false)) => {
+                let text = *element == Ty::Text;
+                let hint = (!text).then_some(&element);
+                self.view_call_argument(arg, false, text, false, hint, ops)
+            }
+            Some(Ty::Ref(inner, false)) => {
+                self.call_borrow(arg, false, Some((*inner).clone()), ops)
+            }
+            expected => {
+                let (ty, loan) = self.binding_value(arg, expected, ops)?;
+                let loan = match loan {
+                    Some(loan) => loan,
+                    None => self.reference_origin(arg, ops)?,
+                };
+                Ok((ty, loan))
+            }
+        }
+    }
+
     pub(super) fn new_loan(
         &mut self,
         root: u8,
@@ -1761,8 +1950,8 @@ impl Lower<'_> {
                 })
                 .and_then(|ty| match ty {
                     Ty::Closure(t) => self.closure_loans.get(&t.name).cloned(),
-                    // Borrowing a generator that borrows keeps its loan.
-                    ty if ty.lends_frame() || ty.is_view_class() => {
+                    // Borrowing a generator, view class, or view list keeps its loan.
+                    ty if ty.lends_frame() || ty.is_view_class() || ty.is_view_list() => {
                         self.reference_locals.get(&root).map(|&loan| {
                             let mut loans = vec![loan];
                             loans.extend_from_slice(&self.loans[loan].dependencies);
@@ -2095,6 +2284,11 @@ impl Lower<'_> {
                 return Ok((Ty::Ref(element.clone(), mutable), loan));
             }
             let key = match &collection {
+                Ty::List(element) if element.carries_loan() => {
+                    return Err(e.at.error(
+                        "cannot take a reference to a borrowed element; read `xs[i]` directly, which copies the shared borrow without copying its data",
+                    ));
+                }
                 Ty::List(_) | Ty::Array(..) => Ty::I64,
                 Ty::Dict(_, _) if mutable => return Err(e.at.error(DICT_INDEX_BORROW)),
                 Ty::Dict(key, _) => (**key).clone(),
@@ -2728,6 +2922,15 @@ impl Lower<'_> {
             };
             return self.observe_inner(&element, expected, false, ops);
         }
+        if self
+            .place_type(base)
+            .map(classes::unbox)
+            .is_some_and(|ty| ty.is_view_list())
+        {
+            let ty = self.index(e, ops)?;
+            let loan = self.reference_origin(e, ops)?;
+            return Ok((ty, vec![loan]));
+        }
         // Arrays, slot stores and tuples use element references rather than
         // heap collection reads. Literal list indices also keep disjoint
         // element loans.
@@ -2855,12 +3058,18 @@ impl Lower<'_> {
         let (ty, loans) = self.observe(arg, ops)?;
         Self::check_explicit_copy(&ty, at)?;
         let result = crate::sum::result(ty.clone(), crate::sum::alloc_error());
-        self.emit_factory(CollectionOp::TryCopy(ty), &result, at, ops)?;
-        Self::end_reads(loans, ops);
+        self.emit_factory(CollectionOp::TryCopy(ty.clone()), &result, at, ops)?;
+        Self::end_reads(loans.clone(), ops);
+        if ty.is_view_list() {
+            self.view_list_origin(place, &loans, at, ops)?;
+        }
         Ok(Some(result))
     }
 
     pub(super) fn check_explicit_copy(ty: &Ty, at: &Token) -> Result<()> {
+        if ty.is_view_list() {
+            return Ok(());
+        }
         if matches!(ty, Ty::View(..)) {
             return Err(at.error(
                 "copy() does not take a slice view; copy its elements into a list with `list(v)?` or `v[a:b]?`",

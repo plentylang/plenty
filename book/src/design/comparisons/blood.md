@@ -26,8 +26,8 @@ the safety of a particular compiler build.
 
 | If the job is to… | Good fit | Deciding factor |
 |---|---|---|
-| [Borrow a result from either input](#borrowing-a-result-from-either-input) | Both | Plenty checks two shared views at direct calls. Blood can describe a larger set of possible sources |
-| Keep fields from one buffer without copying their text | Both | Plenty indexes field boundaries. Blood stores views and can also mix sources in one collection |
+| [Borrow a result from multiple inputs](#borrowing-a-result-from-either-input) | Both | Plenty infers multiple origins from function bodies at direct calls with no extra signature syntax. Blood can also name origins explicitly on signatures |
+| Keep fields from one or more buffers without copying their text | Both | Both store shared views in lists (`list[&strview]`, `Vec<view str>`) and mix sources in one collection; Plenty also offers indexed field tables (`std.text.fields`) |
 | [Store many labels](#the-cost-of-text) | Depends | Blood fits 23 bytes inline on 64-bit targets. Plenty fits seven and shares long text when copied |
 | Keep serving requests after an allocation fails | Plenty | Recoverable growth errors, allocator selection and bounded storage |
 | Require a resource to be explicitly consumed | Blood | Linear types and checked obligations on exit |
@@ -79,8 +79,12 @@ escape. A `Vec<view str>` can keep several such loans alive. For example,
 `std.text.split_views` can build a collection of fields without copying the
 text of every field. The vector itself may need storage.
 
-Plenty checks both sources of a [returned shared view](../language/05-ownership/04-returned-references.md#choosing-between-two-shared-views)
-at direct calls.
+Plenty infers the returned origins of a
+[returned borrow](../language/05-ownership/04-returned-references.md#choosing-between-multiple-inputs)
+at direct calls across `&strview`, `&[T]`, `&T`, `&mut T`, `Option`, `Result`,
+and [lists of shared borrows](../language/05-ownership/04-returned-references.md#lists-of-shared-borrows)
+(`list[&strview]`, `list[&T]`, `list[&[T]]`), without adding origin syntax to
+signatures.
 
 ```plenty
 def label(fallback: &strview, override_text: &strview, use_override: bool) -> &strview:
@@ -88,22 +92,28 @@ def label(fallback: &strview, override_text: &strview, use_override: bool) -> &s
         return override_text
     fallback
 
-def main() -> Result[(), IoError]:
-    print(label("default", "custom", True))?
+def main() -> Result[(), AllocError | IoError]:
+    a = "default"
+    b = "custom"
+    chosen = [label(a, b, False), label(a, b, True)]?
+    print(",".join(&chosen)?)?
     Ok(())
 ```
 ```output
-custom
+default,custom
 ```
 
-Both inputs must stay valid through the last use of the result. A parameter
-used only as a lookup key is free after the call. Plenty limits this choice
-to two shared view parameters, including the first reference parameter.
-Ordinary references and exclusive views have one origin. For a parser over
-one input, [`std.text.fields`](../stdlib/text.md#borrowed-fields) keeps
-the buffer borrowed alongside a byte index. Repeated lookups borrow each
-field in place. The [view class](../language/05-ownership/view-classes.md)
-ties the index and every result to that single source.
+Every returned origin stays valid through the last use of the result, while a
+parameter used only as a lookup key is free after the call. Multi-origin
+inference requires a direct call and includes the first reference parameter;
+recursive calls, `Callable` values, and boxed protocols keep the single-origin
+rule. A `list[&strview]` or `list[&T]` unions the origins of every element
+inserted into it, can be read across calls via `&list[...]` or returned by
+value, and rejects `&mut list[...]` parameters to keep container mutation
+sound without lifetime variables. For a parser over one buffer that wants no
+per-field descriptor array, [`std.text.fields`](../stdlib/text.md#borrowed-fields)
+also indexes field boundaries in a single-origin
+[view class](../language/05-ownership/view-classes.md).
 
 ### Ownership at the call site
 

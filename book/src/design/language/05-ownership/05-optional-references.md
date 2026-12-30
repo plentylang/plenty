@@ -5,14 +5,17 @@ A function may return `Option[&T]`, `Option[&mut T]`, `Result[&T, E]`, or
 payload may also be another such enum, as in `Result[Option[&T], E]`. These
 *reference-carrying* results follow the
 [returned-reference rule](04-returned-references.md): the payload borrows the
-first reference parameter, a function without one is rejected, and
-`Option[&mut T]` requires an `&mut` origin.
+first reference parameter (and at direct calls may also borrow additional
+compatible lending parameters), a function without a lending parameter is
+rejected, and `Option[&mut T]` requires an `&mut` origin.
 
-A slice or substring view may also be the success payload:
-`Option[&[T]]`, `Option[&mut [T]]`, `Option[&strview]`, and their `Result`
-counterparts keep the same origin loan. Only one `Option` or `Result` layer
-may carry a view: `Option[Option[&[T]]]` and `Result[Option[&strview], E]`
-are rejected. The packed representation reserves one bit from a view's
+A slice view, substring view, view class, or
+[list of shared borrows](04-returned-references.md#lists-of-shared-borrows)
+may also be the success payload: `Option[&[T]]`, `Option[&mut [T]]`,
+`Option[&strview]`, `Option[list[&strview]]`, and their `Result` counterparts
+keep the same origin loan. Only one `Option` or `Result` layer may carry a
+view or borrowing list: `Option[Option[&[T]]]` and
+`Result[Option[&strview], E]` are rejected. The packed representation reserves one bit from a view's
 nonnegative length for the tag; further tags could truncate that length.
 This restriction does not apply to nested ordinary references.
 

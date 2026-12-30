@@ -221,6 +221,11 @@ impl Lower<'_> {
                     "a `str` is immutable, so a substring view is shared only; write `&s[a:b]`",
                 ));
             }
+            Some(ty) if ty.is_view_list() => {
+                return Err(base.at.error(
+                    "slice views of borrowed lists are not supported; borrow the list as `&list[...]` or copy a sub-list with `xs[a:b]?`",
+                ));
+            }
             Some(Ty::List(_) | Ty::View(..) | Ty::Slots(..)) => {}
             Some(_) if bytes.is_some() => {}
             Some(Ty::ByteStr) if mutable => {
@@ -527,12 +532,15 @@ impl Lower<'_> {
     /// A `bytes` or `str` literal held in a hidden local, to be viewed. The
     /// literal is static data, so the local lives to the end of its scope
     /// like a written binding, and a view of it may be bound.
-    fn held_literal(&mut self, e: &Expr, ops: &mut Vec<Op>) -> Result<Expr> {
+    fn held_literal(&mut self, e: &Expr, _ops: &mut Vec<Op>) -> Result<Expr> {
+        let mut init = Vec::new();
         let ty = self
-            .expr(e, ops)?
+            .expr(e, &mut init)?
             .ok_or_else(|| e.at.error("expected a value, got ()"))?;
         let slot = self.slot(ty.clone(), &e.at)?;
-        ops.push(Op::StoreLocal(slot));
+        init.push(Op::StoreLocal(slot));
+        self.function_initializers.extend(init);
+        self.literal_holders.insert(slot);
         let name = format!("$viewed{slot}");
         self.bind(
             name.clone(),

@@ -1265,6 +1265,9 @@ impl Lower<'_> {
                     )?;
                     let callee = crate::record::method(owner, &selected);
                     self.ensure_concrete_output(&callee, at)?;
+                    if !self.extra_return_origins(&callee, at)?.is_empty() {
+                        return Err(at.error("a boxed protocol method cannot return a borrow from more than one parameter; call the concrete method directly"));
+                    }
                     self.generics
                         .demand_method(&callee, || Some(at.position()), None);
                     body.push(Op::Call(callee));

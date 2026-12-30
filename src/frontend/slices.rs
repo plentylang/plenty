@@ -208,10 +208,14 @@ impl Lower<'_> {
         };
         let reads = self.slice_operands(bounds, ops)?;
         self.mark(&e.at, ops);
+        let view_list = ty.is_view_list();
         let output = operation.signature().1;
         self.emit_factory(operation, &output, &e.at, ops)?;
         Self::end_reads(reads, ops);
-        Self::end_reads(loans, ops);
+        Self::end_reads(loans.clone(), ops);
+        if view_list {
+            self.view_list_origin(base, &loans, &e.at, ops)?;
+        }
         if let Some(class) = byte_buffers::byte_buffer(&result) {
             return self.wrap_bytes_slice(&class, output, &e.at, ops);
         }
@@ -311,7 +315,7 @@ impl Lower<'_> {
     /// `copy()` does, or a `Shared` owner as `share()` does; `None` when it
     /// can.
     pub(super) fn uncopyable_element(element: &Ty, at: &Token) -> Result<Option<String>> {
-        if matches!(element, Ty::Shared(_)) {
+        if matches!(element, Ty::Shared(_)) || element.shared_list_element() {
             return Ok(None);
         }
         let facts = element.copy_facts();

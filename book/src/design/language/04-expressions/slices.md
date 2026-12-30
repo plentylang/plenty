@@ -472,11 +472,13 @@ not. Cache `len(v)` locally when a loop needs it repeatedly.
 All text methods above accept either strings or views in their text operands,
 including methods called on an owning string. They read the selected UTF-8
 range directly and allocate only an owned result when required. A view cannot
-stand in for an owning `str` argument to an arbitrary function, or be stored in
-a collection. It may be returned under the
+stand in for an owning `str` argument to an arbitrary function. Shared views
+may be stored in a
+[borrowing list](../05-ownership/04-returned-references.md#lists-of-shared-borrows)
+(`list[&strview]`, `list[&[T]]`), joined directly with `sep.join(&parts)?`, and
+returned under the
 [origin rule](../05-ownership/04-returned-references.md#returning-views).
-Joining collections or generators of views therefore
-remains unsupported. String repetition uses `repeat(n)?`; `*` is rejected for
+String repetition uses `repeat(n)?`; `*` is rejected for
 both strings and views. `str.from` converts numeric and boolean values, rather
 than copying text, and there is no `str.format` method: formatting uses f-strings
 and `std.fmt.Formatter`.
@@ -487,11 +489,11 @@ to any `&[u8]` reader, narrowed by byte positions, indexed, and iterated as an
 ordinary byte view. It grants no mutable access to string storage. A function
 may return this byte view under the same
 [origin rules](../05-ownership/04-returned-references.md#returning-views)
-as a narrowed slice, including a choice between two shared views.
+as a narrowed slice, including a choice across multiple shared view inputs.
 
 A substring view borrows its string as other views borrow their owner: while
 live, the string cannot be reassigned or moved. Returning the view keeps that
-loan in the caller; storing it in a collection, tuple, or user enum is
+loan in the caller; storing it in a `dict`, `set`, tuple, or user enum is
 unsupported.
 
 ## Limits

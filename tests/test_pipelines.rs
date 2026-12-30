@@ -2938,12 +2938,12 @@ def main() -> Result[(), AllocError | IoError]:
             "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
         ),
         (
-            "def bad(a: &list[str], b: &list[str]) -> Option[&str]:\n    iter(a).chain(b).find(def(s: &str) -> bool: True)\n",
-            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+            "def find_both(a: &list[str], b: &list[str]) -> Option[&str]:\n    iter(a).chain(b).find(def(s: &str) -> bool: True)\ndef main() -> Result[(), AllocError | IoError]:\n    a = [\"x\"]?\n    mut b = [\"yy\"]?\n    found = find_both(&a, &b)\n    b.clear()\n    print(found)?\n    Ok(())\n",
+            "cannot modify or exclusively borrow `b` while it is borrowed",
         ),
         (
-            "def bad(a: &list[str], b: &list[str]) -> Option[&str]:\n    mut p = iter(a).chain(b)\n    next(p)\n",
-            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+            "def next_both(a: &list[str], b: &list[str]) -> Option[&str]:\n    mut p = iter(a).chain(b)\n    next(p)\ndef main() -> Result[(), AllocError | IoError]:\n    a = [\"x\"]?\n    mut b = [\"yy\"]?\n    found = next_both(&a, &b)\n    b.clear()\n    print(found)?\n    Ok(())\n",
+            "cannot modify or exclusively borrow `b` while it is borrowed",
         ),
         (
             "def bad(a: &list[str]) -> Result[Option[&str], AllocError]:\n    local = [\"x\"]?\n    Ok(iter(a).chain(&local).find(def(s: &str) -> bool: True))\n",
@@ -2962,12 +2962,12 @@ def main() -> Result[(), AllocError | IoError]:
             "find cannot return a reference to temporary pipeline state",
         ),
         (
-            "def bad(a: &list[str], b: &list[str], flag: bool) -> Option[&str]:\n    first = a if flag else a\n    iter(first).chain(b).find(def(s: &str) -> bool: True)\n",
-            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+            "def pick_chain(a: &list[str], b: &list[str], flag: bool) -> Option[&str]:\n    first = a if flag else a\n    iter(first).chain(b).find(def(s: &str) -> bool: True)\ndef main() -> Result[(), AllocError | IoError]:\n    a = [\"x\"]?\n    mut b = [\"yy\"]?\n    found = pick_chain(&a, &b, True)\n    b.clear()\n    print(found)?\n    Ok(())\n",
+            "cannot modify or exclusively borrow `b` while it is borrowed",
         ),
         (
-            "def bad(a: &list[str], b: &list[str], flag: bool) -> Option[&str]:\n    second = a if flag else b\n    iter(a).chain(second).find(def(s: &str) -> bool: True)\n",
-            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+            "def pick_chain2(a: &list[str], b: &list[str], flag: bool) -> Option[&str]:\n    second = a if flag else b\n    iter(a).chain(second).find(def(s: &str) -> bool: True)\ndef main() -> Result[(), AllocError | IoError]:\n    a = [\"x\"]?\n    mut b = [\"yy\"]?\n    found = pick_chain2(&a, &b, False)\n    b.clear()\n    print(found)?\n    Ok(())\n",
+            "cannot modify or exclusively borrow `b` while it is borrowed",
         ),
         (
             "def gen(a: &list[i64], flag: bool) -> Generator[&i64]:\n    first = a if flag else a\n    local: array[i64, 2] = [10, 20]\n    for x in iter(first).chain(&local):\n        yield x\n",
@@ -3010,8 +3010,8 @@ def main() -> Result[(), AllocError | IoError]:
             "a yielded reference must borrow through the generator's shared reference",
         ),
         (
-            "def both(a: &list[str], b: &list[str]) -> Generator[&str]:\n    for s in a:\n        yield s\n    for s in b:\n        yield s\ndef bad(a: &list[str], b: &list[str]) -> Option[&str]:\n    both(a, b).find(def(s: &str) -> bool: len(s) == 4)\n",
-            "returned reference must originate from the first reference parameter, `a`; this one borrows `b`",
+            "def both(a: &list[str], b: &list[str]) -> Generator[&str]:\n    for s in a:\n        yield s\n    for s in b:\n        yield s\ndef find_gen(a: &list[str], b: &list[str]) -> Option[&str]:\n    both(a, b).find(def(s: &str) -> bool: len(s) == 4)\ndef main() -> Result[(), AllocError | IoError]:\n    a = [\"x\"]?\n    mut b = [\"yyyy\"]?\n    found = find_gen(&a, &b)\n    b.clear()\n    print(found)?\n    Ok(())\n",
+            "cannot modify or exclusively borrow `b` while it is borrowed",
         ),
         (
             "def both(a: &list[str], b: &list[str]) -> Generator[&str]:\n    for s in a:\n        yield s\n    for s in b:\n        yield s\ndef main() -> Result[(), AllocError | IoError]:\n    mut a = [\"x\"]?\n    mut b = [\"yy\"]?\n    mut found = iter(&a).find(def(s: &str) -> bool: len(s) == 1)\n    found = both(&a, &b).find(def(s: &str) -> bool: len(s) == 2)\n    drop(b)\n    print(found)?\n    Ok(())\n",

@@ -45,8 +45,20 @@ impl Lower<'_> {
         if !receiver_text {
             return None;
         }
+        let join_view_list = name == "join"
+            && args.first().is_some_and(|arg| {
+                let target = match &ungroup(arg).kind {
+                    Expression::Unary(op, inner) if op == "&" || op == "&mut" => ungroup(inner),
+                    _ => ungroup(arg),
+                };
+                self.place_type(target)
+                    .or_else(|| self.expression_type_hint(target))
+                    .map(Ty::referent_or_self)
+                    .is_some_and(|t| matches!(t, Ty::List(e) if *e == text_view()))
+            });
         let needs_range = receiver_view
             || args.iter().any(|arg| self.is_text_view(arg))
+            || join_view_list
             || name == "join" && args.first().is_some_and(|arg| self.is_view(arg));
         let needs_range =
             needs_range || factory_result(name).is_some() && self.scoped_policy(&base.at).is_some();

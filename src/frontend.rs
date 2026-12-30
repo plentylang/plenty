@@ -599,11 +599,24 @@ impl TypeRef {
                 .iter()
                 .map(|t| Ok(t.resolve(aliases)?.unwrap_or(Ty::Unit)))
                 .collect::<Result<_>>()?;
+            if name == "list" {
+                let element = &args[0];
+                if !element.shared_list_element() {
+                    if matches!(element, Ty::Ref(_, true) | Ty::View(_, true)) {
+                        return Err(self.at.error(
+                            "lists cannot store mutable references or exclusive views; store shared `&T`, `&[T]`, or `&strview` instead",
+                        ));
+                    }
+                    if let Some(barrier) = element.storage_barrier() {
+                        return Err(self.at.error(barrier.message("collections")));
+                    }
+                }
+                return Ok(Some(Ty::List(Ty::arc(args[0].clone()))));
+            }
             if let Some(barrier) = args.iter().find_map(Ty::storage_barrier) {
                 return Err(self.at.error(barrier.message("collections")));
             }
             return Ok(Some(match name.as_str() {
-                "list" => Ty::List(Ty::arc(args[0].clone())),
                 "set" => {
                     aliases.check_key(&args[0], "set elements must satisfy KeyType", &self.at)?;
                     Ty::Set(Ty::arc(args[0].clone()))
@@ -1315,11 +1328,18 @@ struct Lower<'a> {
     /// Slots that stand for the absent referent of an empty reference-carrying
     /// holder; see [`Lower::empty_holder_loan`].
     absent_referents: HashSet<u8>,
+    /// Function-scoped slots holding static `str` / `bytes` literals for views.
+    /// Initialized once at function entry and kept alive past inner block cleanups.
+    literal_holders: HashSet<u8>,
     /// Slots that stand for the caller's place borrowed by a parameter that
     /// carries a reference. Rooting its loan at the parameter's own slot
     /// would make moving an affine `Option[&mut T]` parameter conflict with
     /// that parameter's own loan.
     parameter_referents: HashSet<u8>,
+    /// Maps each hidden `parameter_referent` or `item_referent` slot back to
+    /// its source parameter slot, so multi-origin inference can identify which
+    /// parameter a returned loan came from.
+    referent_parameters: HashMap<u8, u8>,
     /// Loans of reference items taken from a generator. Each borrows the
     /// data its frame's loans keep, not the frame (issue #912).
     generator_items: HashSet<usize>,
@@ -3009,7 +3029,16 @@ impl Lower<'_> {
             return Ok(Some(Ty::Bool));
         }
         Ok({
-            let (a, mut loans) = self.observe(left, ops)?;
+            let expected_left = self
+                .place_type(right)
+                .or_else(|| self.expression_type_hint(right))
+                .map(Ty::referent_or_self)
+                .filter(Ty::is_view_list)
+                .and_then(|t| t.element());
+            let (a, mut loans) = match expected_left {
+                Some(expected) => self.observed_argument(left, expected, ops)?,
+                None => self.observe(left, ops)?,
+            };
             let (b, other_loans) = self.observe(right, ops)?;
             loans.extend(other_loans);
             if b == text_view() {
@@ -3042,7 +3071,7 @@ impl Lower<'_> {
                     "`{op}` on a `str` looks for a `str`; search for a `&strview` with `&s[:]`, as `v in &s[:]`"
                 )));
             }
-            if b.restricted_storage() && !matches!(b, Ty::KeyView(_)) {
+            if b.restricted_storage() && !matches!(b, Ty::KeyView(_)) && !b.is_view_list() {
                 return Err(e
                     .at
                     .error("membership does not consume generators; use a loop"));
@@ -4206,7 +4235,7 @@ impl Lower<'_> {
             finish_return(&mut returned);
         } else {
             self.finish_statement_temporaries(temporary_start, &mut returned);
-            self.leaving(0, &mut returned);
+            self.leaving_function(&mut returned);
             if let Some(loan) = returned_loan {
                 returned.push(Op::UseLoan(loan));
             }
@@ -4893,26 +4922,43 @@ impl Lower<'_> {
                         if annotation.is_none() {
                             ide::inferred_binding(&stmt.at, name, &ty);
                         }
+                        let is_view_list = ty.is_view_list();
                         self.bind(
                             name.clone(),
                             Local {
                                 slot,
-                                ty,
+                                ty: ty.clone(),
                                 mutable: *mutable,
                             },
                         );
                         if let Some(origin) = origin {
                             self.check_stored_reference(origin, &value.at)?;
-                            self.bind_reference(slot, origin, *mutable, ops);
-                            if *mutable && self.absent_loan(origin) {
-                                // A holder that started empty; see
-                                // [`Lower::retarget_reference`].
-                                self.holders.entry(origin).or_default();
-                            }
-                            if self.absent_loan(origin) && self.loans[origin].parent.is_none() {
-                                // Conflicts on the hidden referent name the
-                                // holder rather than a temporary value.
-                                self.name_slot(self.loans[origin].root, name);
+                            if *mutable && is_view_list {
+                                let held = if self.absent_loan(origin)
+                                    && self.loans[origin].parent.is_none()
+                                {
+                                    origin
+                                } else {
+                                    let held = self.empty_holder_loan(&ty, &stmt.at, ops)?;
+                                    self.holders.entry(held).or_default();
+                                    self.assign_holder(held, origin, &value.at, ops)?;
+                                    held
+                                };
+                                self.bind_reference(slot, held, true, ops);
+                                self.holders.entry(held).or_default();
+                                self.name_slot(self.loans[held].root, name);
+                            } else {
+                                self.bind_reference(slot, origin, *mutable, ops);
+                                if *mutable && self.absent_loan(origin) {
+                                    // A holder that started empty; see
+                                    // [`Lower::retarget_reference`].
+                                    self.holders.entry(origin).or_default();
+                                }
+                                if self.absent_loan(origin) && self.loans[origin].parent.is_none() {
+                                    // Conflicts on the hidden referent name the
+                                    // holder rather than a temporary value.
+                                    self.name_slot(self.loans[origin].root, name);
+                                }
                             }
                         }
                         slot
@@ -5689,10 +5735,18 @@ fn immutable_origin(output: &Ty) -> String {
 /// References to reference-carrying values remain B11 work; pass the holder itself.
 fn check_carried_parameters(f: &Function, inputs: &[(String, Ty)]) -> Result<()> {
     for ((name, ty), (_, written)) in inputs.iter().zip(&f.inputs) {
-        if let Ty::Ref(inner, _) = ty
+        if let Ty::Ref(inner, mutable) = ty
             && inner.carried_reference().is_some()
             && !inner.is_view_class()
         {
+            if inner.is_view_list() && !*mutable {
+                continue;
+            }
+            if inner.is_view_list() {
+                return Err(written.at.error(format!(
+                    "parameter `{name}` cannot be {ty}: pass `&{inner}` to read it, or pass and return `{inner}` to add borrowed elements"
+                )));
+            }
             return Err(written.at.error(format!(
                 "parameter `{name}` cannot be {ty}: pass the {inner} itself, which lends its borrow to the call"
             )));
@@ -5875,17 +5929,17 @@ fn lower_function(
     if sigs.lowered(symbol) {
         return Ok(());
     }
-    // A view-selecting call needs its callee's checked origins. Visit those
+    // A multi-origin call needs its callee's checked origins. Visit those
     // bodies first, without recursing down a chain of forward declarations.
     // A generator factory can enter this driver during another body's pass.
-    let outer = std::mem::take(&mut generics.pending_views);
-    let depth = generics.view_path.len();
+    let outer = std::mem::take(&mut generics.pending_origins);
+    let depth = generics.origin_path.len();
     let mut work = Vec::new();
     let mut next = Some((symbol, f, false));
     let mut result = Ok(());
     while let Some((symbol, f, resume)) = next.take().or_else(|| work.pop()) {
         if resume {
-            generics.view_path.pop();
+            generics.origin_path.pop();
         }
         if sigs.lowered(symbol) {
             continue;
@@ -5894,17 +5948,17 @@ fn lower_function(
         if result.is_err() {
             break;
         }
-        if !generics.pending_views.is_empty() {
-            generics.view_path.push(symbol);
+        if !generics.pending_origins.is_empty() {
+            generics.origin_path.push(symbol);
             let body = |s| {
                 sigs.declared_at(s)
                     .and_then(|declared| declared.function.clone())
-                    .expect("an unfinished view dependency retains its body")
+                    .expect("an unfinished origin dependency retains its body")
             };
             work.push((symbol, body(symbol), true));
             work.extend(
                 generics
-                    .pending_views
+                    .pending_origins
                     .drain(..)
                     .rev()
                     .filter(|&s| !sigs.lowered(s))
@@ -5912,8 +5966,8 @@ fn lower_function(
             );
         }
     }
-    generics.view_path.truncate(depth);
-    generics.pending_views = outer;
+    generics.origin_path.truncate(depth);
+    generics.pending_origins = outer;
     result
 }
 
@@ -6108,7 +6162,9 @@ fn lower_body(
                 reference_locals: HashMap::default(),
                 view_holders: HashMap::default(),
                 absent_referents: HashSet::default(),
+                literal_holders: HashSet::default(),
                 parameter_referents: HashSet::default(),
+                referent_parameters: HashMap::default(),
                 generator_items: HashSet::default(),
                 item_referents: HashMap::default(),
                 held_origins: HashMap::default(),
@@ -6179,6 +6235,17 @@ fn lower_body(
             lower.mark(&f.at, &mut body);
             for (i, (name, ty)) in sig.inputs.iter().enumerate() {
                 if yield_type.is_some()
+                    && (ty.is_view_list()
+                        || ty
+                            .carried_reference()
+                            .is_some_and(|inner| inner.is_view_list())
+                        || matches!(ty, Ty::Ref(inner, _) if inner.is_view_list()))
+                {
+                    return Err(f
+                        .at
+                        .error("lists of borrowed views cannot be stored in generator frames"));
+                }
+                if yield_type.is_some()
                     && (ty.is_view_class()
                         || ty
                             .carried_reference()
@@ -6205,6 +6272,7 @@ fn lower_body(
                     body.extend([Op::PushUnit, Op::StoreLocal(referent)]);
                     lower.name_slot(referent, name);
                     lower.parameter_referents.insert(referent);
+                    lower.referent_parameters.insert(referent, i as u8);
                     lower.item_referents.insert(i as u8, referent);
                     // Items borrow the caller's sources, which stay borrowed
                     // while this frame lives, so they may be held across
@@ -6227,6 +6295,7 @@ fn lower_body(
                         body.extend([Op::PushUnit, Op::StoreLocal(referent)]);
                         lower.name_slot(referent, name);
                         lower.parameter_referents.insert(referent);
+                        lower.referent_parameters.insert(referent, i as u8);
                         if lower.return_origin == Some(i as u8) {
                             lower.return_origin = Some(referent);
                         }
@@ -6273,7 +6342,7 @@ fn lower_body(
     );
     // The provisional first-origin contract must never reach ownership
     // checking or code generation. Repeat this body once callees are known.
-    if !lower.generics.pending_views.is_empty() {
+    if !lower.generics.pending_origins.is_empty() {
         lower.generics.active.remove(&symbol);
         return Ok(());
     }
