@@ -12,6 +12,8 @@ pub enum StreamOp {
     StdWrite,
     FileSeek,
     EntropyRead,
+    /// Fails instead of waiting for an uninitialized generator.
+    EntropyNow,
     Wait,
     /// A readiness check that never blocks, so it is not a wait for the
     /// live-endpoint join rule.
@@ -27,6 +29,7 @@ impl StreamOp {
             "__io_std_write" => Self::StdWrite,
             "__io_file_seek" => Self::FileSeek,
             "__io_entropy_read" => Self::EntropyRead,
+            "__io_entropy_now" => Self::EntropyNow,
             "__io_wait" => Self::Wait,
             "__io_poll" => Self::Poll,
             _ => return None,
@@ -39,7 +42,7 @@ impl StreamOp {
             Self::FileRead => [range(), vec![Ty::File]].concat(),
             // Writes read a `&[u8]` view (B90).
             Self::FileWrite => vec![crate::bytes::byte_view(), Ty::File],
-            Self::StdinRead | Self::EntropyRead => range(),
+            Self::StdinRead | Self::EntropyRead | Self::EntropyNow => range(),
             Self::StdWrite => vec![crate::bytes::byte_view(), Ty::U8],
             Self::FileSeek => vec![Ty::File, Ty::U8, Ty::I64],
             // Interest mask and a timeout in nanoseconds; readiness only
@@ -56,7 +59,7 @@ impl StreamOp {
         match self {
             Self::FileRead => operand == 0 || operand == 3,
             Self::FileWrite => operand == 1,
-            Self::StdinRead | Self::FileSeek | Self::EntropyRead => operand == 0,
+            Self::StdinRead | Self::FileSeek | Self::EntropyRead | Self::EntropyNow => operand == 0,
             Self::StdWrite | Self::Wait | Self::Poll => false,
         }
     }
@@ -65,6 +68,7 @@ impl StreamOp {
         match self {
             // Outside the contiguous stream block, which later opcodes follow.
             Self::EntropyRead => 248,
+            Self::EntropyNow => 249,
             Self::Wait => 390,
             Self::Poll => 391,
             _ => 188 + self as i64,

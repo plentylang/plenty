@@ -4,7 +4,8 @@
 > [transport](../design/stdlib/net-transport.md) and
 > [connection pool](../design/stdlib/net-pool.md) exist, and the pool
 > [passed its gates](../development/connection-pool-qualification.md).
-> Actor-safe entropy and the clients are proposed.
+> Actor handlers can draw [secret bytes](../design/stdlib/secrets.md#actor-handlers).
+> The clients are proposed.
 > B103 in the [backlog](../backlog.md) tracks the work.
 
 Plenty should support many network protocols, starting with Redis and
@@ -47,7 +48,7 @@ server that sent its reply in three delayed pieces. One generic function,
 | `ping` over TCP from `main` and from an actor | Both succeeded; another actor's 50 ms timer ran nine times during the actor's call |
 | `ping` over `TlsStream` from an actor | Succeeded, with nine timer runs |
 | `std.http.client` in a handler | Rejected: its pool acquires a mutex |
-| `std.secrets` in a handler | Rejected: the entropy read can wait |
+| `std.secrets.os()` in a handler | Rejected: the entropy read can wait |
 | A `TcpStream` in a message, on serial and parallel stages | Rejected: sockets cannot be copied |
 
 The probes show that the structure works. They do not measure throughput,
@@ -76,18 +77,19 @@ programs without adding a capability.
 ### Entropy
 
 PostgreSQL SCRAM authentication and WebSocket masking need secure random bytes.
-Add one operation for threads and actors that never waits and never falls back
-to a weaker source:
+[`std.secrets.os_now()`](../design/stdlib/secrets.md#actor-handlers) supplies
+them to threads and actors. It never waits and never falls back to a weaker
+source:
 
 | Platform | Call |
 | --- | --- |
 | Linux | `getrandom` with `GRND_NONBLOCK`; an error if the system generator is not yet initialized |
-| macOS | `getentropy`, as `std.secrets` uses now |
-| Windows | `BCryptGenRandom`, as `std.secrets` uses now |
+| macOS | `getentropy`, as `std.secrets.os()` uses |
+| Windows | `BCryptGenRandom`, as `std.secrets.os()` uses |
 
-The macOS and Windows calls have no option to refuse a wait. Confirm that they
-are acceptable in a handler before supporting clients there. This operation also
-supplies the masking keys that an actor WebSocket client lacks.
+The macOS and Windows calls have no option to refuse a wait, but those systems
+initialize their generators during startup. The same operation can supply the
+masking keys that an actor WebSocket client needs.
 
 ### Cryptography
 

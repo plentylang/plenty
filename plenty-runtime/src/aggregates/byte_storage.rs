@@ -486,10 +486,15 @@ pub(super) unsafe fn call(
                 bytes[index] = c as u8;
                 0
             }
-            248 => {
+            248 | 249 => {
                 let bytes = target(a);
                 let within = range(b, c, bytes.len());
-                crate::io::io_result(crate::entropy::read(&mut bytes[within]))
+                let read = if op == 248 {
+                    crate::entropy::read
+                } else {
+                    crate::entropy::read_now
+                };
+                crate::io::io_result(read(&mut bytes[within]))
             }
             _ => unreachable!("byte storage opcode"),
         }

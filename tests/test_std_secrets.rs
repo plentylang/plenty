@@ -393,3 +393,138 @@ fn the_native_primitive_is_reserved_for_std() {
         "{error}"
     );
 }
+
+/// Draws from `source` in an actor on each kind of stage.
+fn in_actors(source: &str) -> String {
+    format!(
+        r#"import std.secrets
+from std.actor import Address, Context, Mail, StageCounter, parallel_stage, stage
+from std.secrets import SecretsError
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub class Drawer:
+    pub right: StageCounter
+
+    pub def started(self: &mut Drawer, ctx: &mut Context[(), SecretsError]) -> Result[(), SecretsError]:
+        mut source = {source}
+        token = source.token_bytes(32)?
+        text = source.token_hex(8)?
+        roll = source.below(6u64)?
+        if len(token) == 32 and len(text) == 16 and roll < 6u64:
+            ctx.increment(self.right)
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Drawer, mail: Mail[(), SecretsError], ctx: &mut Context[(), SecretsError]) -> Result[(), SecretsError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), SecretsError]) -> Result[Option[Drawer], SecretsError]:
+        Ok(Nothing)
+
+def main() -> ():
+    deadline = deadline_after(&monotonic_now(), &seconds(30u32)).unwrap()
+    never = CancellationToken().unwrap()
+    mut serial = stage[Drawer, (), SecretsError](4, 1, 4).unwrap()
+    counter = serial.add_counter().unwrap()
+    for _ in range(4):
+        drop(serial.start(Drawer(counter), 65536).unwrap())
+    serial.run(&deadline, &never).unwrap()
+    print(serial.counter_value(counter).unwrap()).unwrap()
+    drop(serial)
+    mut parallel = parallel_stage[Drawer, (), SecretsError](4, 1, 4, 2).unwrap()
+    shared = parallel.add_counter().unwrap()
+    for _ in range(4):
+        drop(parallel.start(Drawer(shared), 65536).unwrap())
+    parallel.run(&deadline, &never).unwrap()
+    print(parallel.counter_value(shared).unwrap()).unwrap()
+"#
+    )
+}
+
+#[test]
+fn only_the_source_that_never_waits_works_in_actors() {
+    assert_eq!(output(&in_actors("std.secrets.os_now()")), "4\n4");
+    let error = rejected(&in_actors("std.secrets.os()"));
+    assert!(error.contains("__io_entropy_read"), "{error}");
+}
+
+/// The filter makes `getrandom` behave as it does before the kernel has
+/// initialized its generator.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn an_uninitialized_generator_is_reported_without_waiting() {
+    use std::os::unix::process::CommandExt;
+    const fn step(code: u32, on_match: u8, otherwise: u8, k: u32) -> libc::sock_filter {
+        libc::sock_filter {
+            code: code as u16,
+            jt: on_match,
+            jf: otherwise,
+            k,
+        }
+    }
+    let source = program(
+        r#"
+mut target = std.bytes.empty()?
+target.resize(6, 9u8)?
+mut source = std.secrets.os_now()
+print(str.repr(source.fill(&mut target, 1, 5))?, target.to_list()?)?
+print(str.repr(source.token_bytes(32))?)?
+"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.plenty");
+    let executable = dir.path().join("program");
+    std::fs::write(&path, source).unwrap();
+    plenty::compile_file_to_executable(&path, &executable, None).unwrap();
+    let filter = [
+        // The system call number is the first field.
+        step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        step(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            0,
+            1,
+            libc::SYS_getrandom as u32,
+        ),
+        step(
+            libc::BPF_RET | libc::BPF_K,
+            0,
+            0,
+            libc::SECCOMP_RET_ERRNO | libc::EAGAIN as u32,
+        ),
+        step(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let mut command = std::process::Command::new(executable);
+    // SAFETY: the closure makes only async-signal-safe system calls.
+    unsafe {
+        command.pre_exec(move || {
+            let program = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_ptr().cast_mut(),
+            };
+            let refused = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const program,
+                ) != 0;
+            if refused {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = support::output_within(&mut command, b"", std::time::Duration::from_secs(30));
+    let output = String::from_utf8(support::assert_success(output).stdout).unwrap();
+    assert_eq!(
+        output
+            .replace("std.secrets.SecretsError", "E")
+            .replace("std.io.StreamError", "S")
+            .replace("std.bytes.Bytes", "Bytes"),
+        "Result[(), E].Err(E.Entropy(S.Io(IoError.System(11)))) [9, 0, 0, 0, 0, 9]\n\
+         Result[Bytes, E].Err(E.Entropy(S.Io(IoError.System(11))))\n"
+    );
+}

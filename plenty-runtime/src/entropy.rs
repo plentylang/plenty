@@ -16,7 +16,19 @@ unsafe extern "C" {
 #[cfg(target_os = "linux")]
 pub(crate) fn read(target: &mut [u8]) -> io::Result<u128> {
     // Flags 0 selects the urandom pool and blocks until it is initialized.
-    read_with(getrandom, target)
+    read_with(getrandom, target, 0)
+}
+
+/// Like `read`, but fails with `EAGAIN` where `read` would wait.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_now(target: &mut [u8]) -> io::Result<u128> {
+    read_with(getrandom, target, libc::GRND_NONBLOCK)
+}
+
+/// These generators are ready once the system has started.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn read_now(target: &mut [u8]) -> io::Result<u128> {
+    read(target)
 }
 
 #[cfg(target_vendor = "apple")]
@@ -75,12 +87,12 @@ pub(crate) fn read(_target: &mut [u8]) -> io::Result<u128> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_with(source: Source, target: &mut [u8]) -> io::Result<u128> {
+fn read_with(source: Source, target: &mut [u8], flags: u32) -> io::Result<u128> {
     if target.is_empty() {
         return Ok(0);
     }
     // SAFETY: the pointer and length describe one exclusively borrowed slice.
-    let count = unsafe { source(target.as_mut_ptr(), target.len(), 0) };
+    let count = unsafe { source(target.as_mut_ptr(), target.len(), flags) };
     match usize::try_from(count) {
         Ok(count) if count <= target.len() => Ok(count as u128),
         // A count beyond the request cannot be trusted as progress.
@@ -127,7 +139,7 @@ mod tests {
     #[test]
     fn short_read_reports_only_the_bytes_written() {
         let mut target = [0u8; 8];
-        assert_eq!(read_with(short, &mut target).unwrap(), 3);
+        assert_eq!(read_with(short, &mut target, 0).unwrap(), 3);
         assert_eq!(target, [0xA5, 0xA5, 0xA5, 0, 0, 0, 0, 0]);
     }
 
@@ -135,22 +147,38 @@ mod tests {
     fn failures_keep_their_os_code_and_write_nothing() {
         for (source, code) in [(interrupted as Source, 4), (unavailable as Source, 38)] {
             let mut target = [7u8; 4];
-            let error = read_with(source, &mut target).unwrap_err();
+            let error = read_with(source, &mut target, 0).unwrap_err();
             assert_eq!(error.raw_os_error(), Some(code));
             assert_eq!(target, [7; 4]);
         }
     }
 
+    /// The kernel before its generator is ready.
+    unsafe extern "C" fn uninitialized(_buffer: *mut u8, _length: usize, flags: u32) -> isize {
+        assert_eq!(flags, libc::GRND_NONBLOCK, "any other call would wait");
+        // SAFETY: errno is this thread's own slot.
+        unsafe { *__errno_location() = libc::EAGAIN };
+        -1
+    }
+
+    #[test]
+    fn an_uninitialized_generator_is_an_error() {
+        let mut target = [0u8; 4];
+        let error = read_with(uninitialized, &mut target, libc::GRND_NONBLOCK).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EAGAIN));
+        assert_eq!(target, [0; 4]);
+    }
+
     #[test]
     fn impossible_progress_is_an_error() {
         let mut target = [0u8; 4];
-        let error = read_with(excessive, &mut target).unwrap_err();
+        let error = read_with(excessive, &mut target, 0).unwrap_err();
         assert_eq!(error.raw_os_error(), None);
     }
 
     #[test]
     fn empty_range_makes_no_call() {
-        assert_eq!(read_with(untouched, &mut []).unwrap(), 0);
+        assert_eq!(read_with(untouched, &mut [], 0).unwrap(), 0);
     }
 }
 
@@ -164,7 +192,7 @@ mod native_tests {
         let mut first = [0u8; 32];
         let mut second = [0u8; 32];
         assert_eq!(read(&mut first).unwrap(), 32);
-        assert_eq!(read(&mut second).unwrap(), 32);
+        assert_eq!(read_now(&mut second).unwrap(), 32);
         assert_ne!(first, second);
     }
 

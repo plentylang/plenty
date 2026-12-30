@@ -738,6 +738,7 @@ fn std_only_intrinsic(name: &str) -> bool {
         || name == KEY_EQUAL
         || crate::numeric::FloatBits::named(name).is_some()
         || name == "__io_entropy_read"
+        || name == "__io_entropy_now"
         || [
             "__crypto_",
             "__compress_",

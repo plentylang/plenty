@@ -10,10 +10,10 @@ modules share no state and no code path.
 > **Entropy comes from the operating system.** Plenty implements no random
 > generator for secrets: native OS services supply every byte.
 
-Policy is checked Plenty code over one native primitive, the intrinsic
-`__io_entropy_read`, which is
-[reserved for the standard library](bytes.md#transport) and makes a single OS
-request. Linux uses `getrandom(2)` (glibc 2.25 or later, Linux 3.17 or later).
+Policy is checked Plenty code over two intrinsics,
+`__io_entropy_read` and `__io_entropy_now`, which are
+[reserved for the standard library](bytes.md#transport) and each make a single
+OS request. Linux uses `getrandom(2)` (glibc 2.25 or later, Linux 3.17 or later).
 The macOS runtime uses `getentropy`, with at most 256 bytes per request;
 Windows uses the system-preferred `BCryptGenRandom` generator, with at most
 `u32::MAX` bytes per request. Short counts are normal and the Plenty layer
@@ -60,7 +60,8 @@ forms use the [`std.encoding`](encoding.md) codecs.
   `SecretsError.Entropy`. It never substitutes the clock, an address, a seeded
   generator, or `/dev/urandom`.
 - **Blocking.** Linux waits until its kernel generator has been initialized,
-  which matters only very early in boot. The API has no nonblocking form.
+  which matters only very early in boot. [`os_now()`](#actor-handlers) returns
+  an error instead.
 - **Short and interrupted requests are retried** until the range is full. A
   request that reports zero bytes for a nonempty range is `UnexpectedEof`; a
   count larger than the request is `InvalidProgress`.
@@ -80,6 +81,7 @@ the same policy to any byte reader.
 | Item | Contract |
 |---|---|
 | `os()` | `Source[OsEntropy]`, the operating-system source |
+| `os_now()` | `Source[OsEntropyNow]`, the same generator, without waiting |
 | `source_from[R: Reader](inner: R)` | `Source[R]` over a [`std.io`](io.md) reader |
 | `Source[R].fill`, `token_bytes`, `token_hex`, `token_urlsafe`, `next_u64`, `below` | As the functions above, with `self: &mut Source[R]`; `next_u64` is `random_u64` |
 | `Source[R].inner` | The reader, public so its owner can inspect or replace it |
@@ -87,13 +89,28 @@ the same policy to any byte reader.
 
 `source_from` exists to test code against scripted short reads and failures,
 and to use a hardware device opened as a stream. The secrecy of its output is
-exactly that of the reader supplied; only `os()` is backed by the kernel
-generator. `OsEntropy` has a private field and can only be made by
-`os_entropy()` and `os()`.
+exactly that of the reader supplied; only `os()` and `os_now()` are backed by
+the kernel generator. `OsEntropy` and `OsEntropyNow` have a private field, so
+only `os_entropy()`, `os()` and `os_now()` can make them.
 
 `next_u64` reads eight bytes as a little-endian integer. `below` draws
 `next_u64()` until the value is at least `2^64 mod bound` and returns it modulo
 `bound`.
+
+### Actor handlers
+
+An [actor](actor.md) handler must not wait, so the compiler rejects `os()` and
+the module functions there. Use `os_now()`:
+
+```plenty fragment
+mut source = std.secrets.os_now()
+nonce = source.token_bytes(24)?
+```
+
+If Linux has not initialized its generator, the call returns
+`Entropy(StreamError.Io(IoError.System(11)))` (`EAGAIN`). It does not retry or
+use a weaker source. On macOS and Windows `os_now()` makes the same request as
+`os()`; those systems initialize their generators during startup.
 
 ## Errors
 
@@ -149,7 +166,7 @@ Throughput has not been measured on an idle machine.
 
 - Linux only, through `getrandom(2)`; there is no `/dev/urandom` path for
   kernels older than 3.17.
-- No nonblocking or deadline-bounded request.
+- No deadline-bounded request.
 - No key derivation; see [backlog](../../backlog.md) B67. Digests, HMAC, and
   constant-time comparison are in [`std.crypto`](crypto.md).
 - No zero-on-drop buffer type.
