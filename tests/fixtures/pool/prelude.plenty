@@ -8,7 +8,7 @@ from std.actor import Address, Context, Mail, heaps_live, parallel_stage, stage
 from std.bytes import Bytes
 from std.net import NetError, TcpListener, listen, loopback_v4
 from std.net.pool import Acquired, Config, Handle, Lease, LeaseError, Pool, Slot
-from std.net.transport import TransportError, require_line_before
+from std.net.transport import TransportError, require_before, require_line_before
 from std.sync import CancellationToken
 from std.time import Deadline, Duration, deadline_after, milliseconds, monotonic_now, seconds, sleep
 

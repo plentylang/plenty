@@ -97,6 +97,26 @@ mod lending {
     }
 
     #[test]
+    fn a_cancelled_command_is_never_sent_and_ends_the_lease() {
+        check(
+            include_str!("fixtures/pool/cancelled.plenty"),
+            "write Transport(Net(Cancelled)) 0\n\
+             Transport(Closed)\n\
+             Transport(Closed)\n\
+             Transport(Closed) Transport(Closed) Transport(Closed)\n\
+             Closed 0\n\
+             lent 0 idle 0 waiting 0 side 0 opened 1\n\
+             read Transport(Net(Cancelled)) 0\n\
+             Transport(Closed)\n\
+             Transport(Closed)\n\
+             Transport(Closed) Transport(Closed) Transport(Closed)\n\
+             Closed 0\n\
+             lent 0 idle 0 waiting 0 side 0 opened 2\n\
+             received 0\n",
+        );
+    }
+
+    #[test]
     fn closing_a_pool_ends_every_loan_and_wait() {
         check(
             include_str!("fixtures/pool/closing.plenty"),
