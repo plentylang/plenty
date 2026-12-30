@@ -340,8 +340,8 @@ extracted view stays valid.
   `sort`, `sorted`, `copy`, copy slices (`xs[a:b]?`), `==`/`!=`, `in`,
   `count`, `find`, `rfind`, `print`, `for v in &xs:`, `for v in xs:`, and
   `sep.join(&xs)?` for `list[&strview]`.
-- **Boundaries:** `&xs[i]`, `get_ref`, `get_mut`, `insert`, `replace`, slice
-  views (`&xs[a:b]`), and `for v in &mut xs:` are unsupported on borrowing
-  lists. Borrowing lists cannot enter nested collections (`list[list[...]]`,
-  `dict`, `set`), tuples, `Box`, `Shared`, channels, futures, class fields,
-  general enum payloads, or generator frames.
+- **Boundaries:** `&xs[i]`, `get_ref`, `get_mut`, `insert`, `replace`,
+  `sort_by_key`, slice views (`&xs[a:b]`), and `for v in &mut xs:` are
+  unsupported on borrowing lists. Borrowing lists cannot enter nested
+  collections (`list[list[...]]`, `dict`, `set`), tuples, `Box`, `Shared`,
+  channels, futures, class fields, general enum payloads, or generator frames.

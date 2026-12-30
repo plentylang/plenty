@@ -3029,9 +3029,14 @@ impl Lower<'_> {
             return Ok(Some(Ty::Bool));
         }
         Ok({
+            let right_target = match &ungroup(right).kind {
+                Expression::Unary(op, inner) if op == "&" || op == "&mut" => ungroup(inner),
+                _ => ungroup(right),
+            };
             let expected_left = self
-                .place_type(right)
-                .or_else(|| self.expression_type_hint(right))
+                .place_type(right_target)
+                .or_else(|| self.expression_type_hint(right_target))
+                .or_else(|| self.standalone_operand_type(right_target))
                 .map(Ty::referent_or_self)
                 .filter(Ty::is_view_list)
                 .and_then(|t| t.element());

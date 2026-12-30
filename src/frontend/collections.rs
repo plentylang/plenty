@@ -2408,6 +2408,7 @@ impl Lower<'_> {
                 Some(loan) => loan,
                 None => self.reference_origin(key, ops)?,
             };
+            self.check_stored_reference(elem_loan, &key.at)?;
             let held = match *holder {
                 Some(held) => held,
                 None => {
@@ -2486,12 +2487,13 @@ impl Lower<'_> {
         }
         let temporaries = self.expression_temps.len();
         let mut ty = expected;
+        let mut holder = None;
         let target = self.comprehension_entry(
             key,
             value.as_ref(),
             kind,
             &mut ty,
-            &mut None,
+            &mut holder,
             &mut iteration.body,
         )?;
         let item = match &target {
@@ -2519,8 +2521,25 @@ impl Lower<'_> {
         }
         iteration.target = slot;
         self.locals[owner as usize - self.parameters] = target.clone();
-        let output = self.collect_iteration(iteration, target, None, owner, at, ops)?;
+        if let Some(held) = holder {
+            ops.push(Op::Loan(self.loans[held].clone()));
+        }
+        let view_list = target.is_view_list();
+        let output = self.collect_iteration(iteration, target.clone(), None, owner, at, ops)?;
         self.cleanup(start, ops);
+        if let Some(held) = holder {
+            let result_loan = self.new_loan(self.loans[held].root, false, Some(held), ops);
+            self.loans[result_loan].precise = false;
+            if let Some(Op::Loan(fact)) = ops.last_mut() {
+                *fact = self.loans[result_loan].clone();
+            }
+        } else if view_list {
+            let held = self.empty_holder_loan(&target, at, ops)?;
+            self.loans[held].precise = false;
+            if let Some(Op::Loan(fact)) = ops.last_mut() {
+                *fact = self.loans[held].clone();
+            }
+        }
         Ok(Some(output))
     }
 
@@ -3293,9 +3312,9 @@ impl Lower<'_> {
         if matches!(ty, Ty::Array(..))
             || ty.element() != Some(Ty::Str)
                 && !borrowed_text
+                && !text_view_list
                 && !(range
                     && (ty == text_view()
-                        || text_view_list
                         || matches!(&ty, Ty::View(element, _) if **element == Ty::Str)))
         {
             return Err(argument.at.error(format!(
@@ -3710,7 +3729,7 @@ impl Lower<'_> {
         let source = self.slot(ty.clone(), at)?;
         let target = self.slot(element.clone(), at)?;
         ops.push(Op::StoreLocal(source));
-        if ty.restricted_storage() {
+        if ty.restricted_storage() && !ty.is_view_list() {
             let option = crate::sum::option(element.clone());
             let Ty::Enum(enum_type) = &option else {
                 unreachable!()
@@ -3850,7 +3869,7 @@ impl Lower<'_> {
             } else if hashed {
                 CollectionOp::HashIterGet(ty.clone())
             } else {
-                if element.affine() {
+                if element.affine() && !ty.is_view_list() {
                     CollectionOp::IterTake(ty.clone())
                 } else {
                     CollectionOp::IterGet(ty.clone())
@@ -3928,7 +3947,7 @@ impl Lower<'_> {
             Op::LoadLocal(row_bytes),
             Op::LoadLocal(index),
         ];
-        if element.affine() {
+        if element.affine() && !ty.is_view_list() {
             // The taken row is left empty, so the list's drop skips it.
             body.push(Op::Collection(CollectionOp::ListRowTake(ty)));
         } else {
@@ -7294,7 +7313,9 @@ impl Lower<'_> {
             Self::end_reads(vec![loan], ops);
             return Ok(Length::Collection);
         }
-        if ty.element().is_none() || ty.restricted_storage() && !matches!(ty, Ty::KeyView(_)) {
+        if ty.element().is_none()
+            || ty.restricted_storage() && !matches!(ty, Ty::KeyView(_)) && !ty.is_view_list()
+        {
             return Err(at.error(format!("len() is not defined for `{ty}`; use a collection or slice view with a known length")));
         }
         Self::push_query(CollectionOp::Len(ty), ops);

@@ -5463,10 +5463,21 @@ pub(crate) unsafe fn collection_at(
                         ),
                         _ => {
                             let source = &*(b as *const Collection);
-                            strings::try_join(
-                                Some(separator),
-                                source.entries.iter().map(|entry| entry.key as *const Text),
-                            )
+                            if (*descriptor).key.is_some_and(|item| item.kind == b't') {
+                                strings::try_join_str_slices(
+                                    strings::utf8(&separator),
+                                    source
+                                        .entries
+                                        .iter()
+                                        .map(|entry| text_views::text(entry.key)),
+                                    None,
+                                )
+                            } else {
+                                strings::try_join(
+                                    Some(separator),
+                                    source.entries.iter().map(|entry| entry.key as *const Text),
+                                )
+                            }
                         }
                     }
                 };

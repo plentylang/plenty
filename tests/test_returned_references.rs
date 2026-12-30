@@ -2849,7 +2849,164 @@ print(xs).unwrap()
             "mut xs = [&\"a\"[:]].unwrap()\nfor v in &mut xs:\n    pass\n",
             "mutable iteration over a list of shared borrows is not supported",
         ),
+        (
+            "mut xs = [&\"a\"[:]].unwrap()\nxs.sort_by_key(def(v: &strview) -> i64: len(v)).unwrap()\n",
+            "sort_by_key is not supported on a list of borrowed views",
+        ),
     ] {
         reject_views(source, expected);
     }
+}
+
+#[test]
+fn shared_view_list_comprehensions_pipelines_owned_iteration_and_unhinted_ops() {
+    // Unhinted generic call in comprehension must preserve the element's origin
+    // and never steal an unrelated loan from the loop iterable.
+    reject_views(
+        r#"
+def id_ref[T](x: &T) -> &T:
+    x
+
+dummy = [1, 2].unwrap()
+mut out: list[&str] = [].unwrap()
+if True:
+    inner = "inner heap string freed when leaving if block!!"
+    xs = [id_ref(&inner) for _ in &dummy].unwrap()
+    out = xs
+print(*out[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+def id_ref[T](x: &T) -> &T:
+    x
+
+dummy = [1, 2].unwrap()
+mut s = "secret heap allocated string that will be freed!"
+xs = [id_ref(&s) for _ in &dummy].unwrap()
+s = "overwritten completely different allocation now!"
+print(*xs[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+def id_ref[T](x: &T) -> &T:
+    x
+
+dummy = [1, 2].unwrap()
+mut out: list[&str] = [].unwrap()
+if True:
+    inner = "inner heap string freed when leaving if block!!"
+    xs = [id_ref(&inner) for x in &dummy if *x > 0].unwrap()
+    out = xs
+print(*out[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+
+    // Pipeline collect() on view lists must keep the pipeline source's loan
+    // even when later stages (take/skip) emit unrelated loans.
+    reject_views(
+        r#"
+dummy = [1, 2].unwrap()
+mut out: list[&str] = [].unwrap()
+if True:
+    a = ["alpha long heap string freed when leaving if!!"].unwrap()
+    zs: list[&str] = iter(&a).take(len(&dummy)).collect().unwrap()
+    out = zs
+print(*out[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+dummy: list[i64] = [].unwrap()
+mut out: list[&str] = [].unwrap()
+if True:
+    a = ["alpha long heap string freed when leaving if!!"].unwrap()
+    zs: list[&str] = iter(&a).skip(len(&dummy)).collect().unwrap()
+    out = zs
+print(*out[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+dummy = [1, 2].unwrap()
+mut out: list[&strview] = [].unwrap()
+if True:
+    s = "alpha long heap string freed when leaving if!!"
+    xs = [&s[:]].unwrap()
+    zs: list[&strview] = iter(&xs).take(len(&dummy)).collect().unwrap()
+    out = zs
+print(",".join(&out).unwrap()).unwrap()
+"#,
+        "conflicting borrow",
+    );
+
+    // Owned forward and reverse iteration, unhinted sorted/join, len on
+    // rvalues, `&a in &xs` on list[&T], and heap-allocated held literals.
+    run_views(
+        r#"
+def id_ref[T](x: &T) -> &T:
+    x
+
+def id_val[T](x: T) -> T:
+    x
+
+class Bag:
+    a: str
+    b: str
+    def views(self) -> Result[list[&strview], AllocError]:
+        Ok([&self.a[:], &self.b[:]]?)
+
+def held_literal_ok(flag: bool) -> Result[i64, AllocError]:
+    a = "alpha"
+    xs: list[&strview] = [&a[:], "this is a long heap-allocated string literal"]?
+    if flag:
+        return Ok(len(xs))
+    Ok(0)
+
+a = "alpha"
+b = "beta"
+mut out = ""
+for v in [&a[:], &b[:]].unwrap():
+    out = out.concat(v.to_str().unwrap()).unwrap()
+print(out).unwrap()
+
+mut rev = ""
+for v in reversed([&a[:], &b[:]].unwrap()):
+    rev = rev.concat(v.to_str().unwrap()).unwrap()
+print(rev).unwrap()
+
+x = 10
+y = 20
+mut sum = 0
+for r in [&x, &y].unwrap():
+    sum = sum.wrapping_add(*r)
+print(sum).unwrap()
+
+xs_ref = [&x, &y].unwrap()
+print(&x in &xs_ref).unwrap()
+print(len([&a[:], &b[:]].unwrap())).unwrap()
+
+bag = Bag("zeta", "alpha")
+print(",".join(sorted(bag.views().unwrap()).unwrap()).unwrap()).unwrap()
+print(",".join(bag.views().unwrap()).unwrap()).unwrap()
+print(",".join(id_val([&a[:], &b[:]].unwrap())).unwrap()).unwrap()
+
+xs1 = [&b[:], &a[:]].unwrap()
+xs2 = [&b[:]].unwrap()
+print(",".join(sorted(xs1 if True else xs2).unwrap()).unwrap()).unwrap()
+
+dummy = [1, 2].unwrap()
+good = [id_ref(&x) for _ in &dummy].unwrap()
+print(*good[0], len(good)).unwrap()
+
+print(held_literal_ok(True).unwrap(), held_literal_ok(False).unwrap()).unwrap()
+"#,
+        "alphabeta\nbetaalpha\n30\nTrue\n2\nalpha,zeta\nzeta,alpha\nalpha,beta\nalpha,beta\n10 2\n2 0\n",
+    );
 }
