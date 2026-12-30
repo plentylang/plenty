@@ -35,6 +35,9 @@ pub enum CryptoOp {
     RsaVerify = 46,
     P256Verify = 47,
     P256Check = 48,
+    // PBKDF2 takes the opcodes left at the end of each block.
+    Pbkdf2New = 19,
+    Pbkdf2Step = 49,
 }
 
 impl CryptoOp {
@@ -68,6 +71,8 @@ impl CryptoOp {
             "__crypto_rsa_verify" => Self::RsaVerify,
             "__crypto_p256_verify" => Self::P256Verify,
             "__crypto_p256_check" => Self::P256Check,
+            "__crypto_pbkdf2_new" => Self::Pbkdf2New,
+            "__crypto_pbkdf2_step" => Self::Pbkdf2Step,
             _ => return None,
         })
     }
@@ -107,6 +112,9 @@ impl CryptoOp {
             Self::RsaVerify => (vec![view(), Ty::I64, view(), view()], Ty::I64),
             Self::P256Verify => (vec![view(), view(), view()], Ty::I64),
             Self::P256Check => (vec![view()], Ty::I64),
+            Self::Pbkdf2New => (vec![view()], state()),
+            // The state, salt, iterations and output; true once complete.
+            Self::Pbkdf2Step => (vec![storage(), view(), Ty::I64, storage()], Ty::Bool),
         }
     }
 
@@ -123,7 +131,9 @@ impl CryptoOp {
             | Self::KeySize
             | Self::RsaVerify
             | Self::P256Verify
-            | Self::P256Check => false,
+            | Self::P256Check
+            | Self::Pbkdf2New => false,
+            Self::Pbkdf2Step => operand == 0 || operand == 3,
             Self::RsaLoad | Self::P256Load => operand == 0,
             Self::KeyPublic => operand == 1,
             Self::KeySign => operand == 3,

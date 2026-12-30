@@ -289,7 +289,7 @@ code-size growth.
 | ID | Remaining work | Scope / dependency |
 | --- | --- | --- |
 | B94 | Sans-I/O networking protocols | [Codec/session/driver direction](proposals/sans-io-protocols.md), with a [WebSocket session](completed-work/libraries.md#websocket-session-with-blocking-and-actor-server-drivers) shared by the blocking and actor server drivers. Remaining [acceptance gates](proposals/sans-io-protocols/websocket.md): an actor WebSocket client, which can take masking keys from [`std.secrets.os_now()`](design/stdlib/secrets.md#actor-handlers); coverage-guided fuzzing of the session; allocation-failure injection; and throughput, memory and fairness measurements with many idle and busy connections. Then decide the general convention from the [session contract](proposals/sans-io-protocols/contract.md). No universal protocol interface, new scheduler or wholesale HTTP rewrite. Broader protocols need separate scope under B38. |
-| B103 | Protocol clients for threads and actors | [Proposal](proposals/protocol-clients.md), planned as issues #1152–#1168. [Transport and pool delivered](completed-work/libraries.md#protocol-clients). Shared parts: PBKDF2 (#1157), which B67 can use; HTTP entry points that accept a value (#1158). Client packages: Redis (#1159, #1160), PostgreSQL (#1161–#1163), MySQL/MariaDB (#1164, #1165). Then documentation (#1166), an operation that ends one suspended actor (#1168) and optional cancellation when an HTTP client disconnects (#1167). |
+| B103 | Protocol clients for threads and actors | [Proposal](proposals/protocol-clients.md), planned as issues #1152–#1168. [Transport and pool delivered](completed-work/libraries.md#protocol-clients). Shared part: HTTP entry points that accept a value (#1158). Client packages: Redis (#1159, #1160), PostgreSQL (#1161–#1163), MySQL/MariaDB (#1164, #1165). Then documentation (#1166), an operation that ends one suspended actor (#1168) and optional cancellation when an HTTP client disconnects (#1167). |
 
 ### Standard library follow-ups
 
@@ -321,7 +321,7 @@ follow-up, and all candidates require scope and acceptance checks.
 | B64 | HTTP server | SSE client reader; waking SSE streams from channel messages rather than polling. |
 | B65 | HTTP helpers | Static-file `Range` requests and directory indexes. |
 | B66 | HTTP qualification | Generated route dispatch without user `match` waits on enum methods or existential protocol values; preserve existing qualification suites and [proxy fixture ownership](development/http/http-qualification.md#reverse-proxies) (issue #719). |
-| B67 | Crypto | P-384/JWT ES384 and SHA-384 HMAC/JWT HS384; password KDFs need separate use-case and API review. |
+| B67 | Crypto | P-384/JWT ES384 and SHA-384 HMAC/JWT HS384; password storage (salt format, verification, parameter upgrades, Argon2) needs separate use-case and API review; [`pbkdf2_sha256`](design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256) can serve it. |
 | B68 | Compression | Gzip header access, zstd and trailing-zero tolerance; archives remain B69. |
 | B69 | Archives | Policy-controlled link creation, mode/time restoration and streaming ZIP writes with data descriptors. |
 | B70 | SQLite | Runtime allocator integration for accounting/failure injection, user-defined functions and backup API. |

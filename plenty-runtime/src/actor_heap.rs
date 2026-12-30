@@ -1881,6 +1881,17 @@ pub(crate) fn park_io(
     }
 }
 
+/// Make the running actor yield at its next checkpoint, after native work that
+/// took as long as many ordinary checkpoints. Does nothing outside an actor.
+pub(crate) fn end_turn() {
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    native::activation::end_turn();
+}
+
 pub(crate) fn stack_bounds() -> Option<(usize, usize)> {
     #[cfg(all(
         target_os = "linux",

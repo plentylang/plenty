@@ -376,6 +376,30 @@ pub def hkdf_sha256(salt: &[u8], key_material: &[u8], info: &[u8], size: NonNega
     hkdf_sha256_into(salt, key_material, info, &mut target)?
     Ok(target)
 
+# PBKDF2-HMAC-SHA-256, for protocols that specify it, such as SCRAM. It is not
+# a recommendation for storing passwords. An actor yields between short steps,
+# so a high iteration count does not hold its stage. Limit a count that a peer
+# chooses. The `_into` form fills the target, at most 1024 bytes.
+pub def pbkdf2_sha256_into(password: &[u8], salt: &[u8], iterations: Positive[i64] __max(4294967295), target: &mut Bytes) -> Result[(), AdvancedError]:
+    if iterations.get() > 4294967295:
+        __trap("std.crypto.pbkdf2_sha256_into: iterations is above 4294967295")
+    if target.len() > 1024:
+        return Err(AdvancedError.InvalidLength)
+    mut state = advanced_state(__crypto_pbkdf2_new(password))?
+    # Each step asks for the actor's turn to end at the loop's next checkpoint.
+    while not __crypto_pbkdf2_step(state, salt, iterations.get(), target):
+        pass
+    Ok(())
+
+pub def pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: Positive[i64] __max(4294967295), size: NonNegative[i64] __max(1024)) -> Result[Bytes, AdvancedError]:
+    if iterations.get() > 4294967295:
+        __trap("std.crypto.pbkdf2_sha256: iterations is above 4294967295")
+    if size.get() > 1024:
+        __trap("std.crypto.pbkdf2_sha256: size is above 1024")
+    mut target = advanced_output(size.get())?
+    pbkdf2_sha256_into(password, salt, iterations, &mut target)?
+    Ok(target)
+
 # OS-generated ephemeral X25519 private key. One agreement attempt consumes
 # it, even if the peer key is invalid. Length errors do not consume it.
 @redacted

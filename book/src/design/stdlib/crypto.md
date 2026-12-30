@@ -19,7 +19,7 @@ Read-only text inputs accept whole strings and scalar-aligned substring views; s
 The digest and HMAC operations use `CryptoError`.
 
 The module also provides [authenticated encryption, Ed25519 signatures,
-X25519 key agreement, and HKDF](crypto-advanced.md) and
+X25519 key agreement, HKDF, and PBKDF2](crypto-advanced.md) and
 [RSA and ECDSA signatures with key import](crypto-keys.md), with
 `AdvancedError`.
 
@@ -216,7 +216,8 @@ only through its own runtime entry symbols, so a program that does not use
 
 ## Limits
 
-- No password hashing or password KDFs (PBKDF2, Argon2).
+- No password storage or Argon2. [PBKDF2](crypto-advanced.md#pbkdf2-hmac-sha-256)
+  is a building block for protocols.
 - No MD5, SHA-3, BLAKE2, or truncated SHA-512 variants.
 - No zero-on-drop buffer type; see [Key material](#key-material).
 - One target, x86-64 Linux GNU.
@@ -244,4 +245,4 @@ invalid offset traps.
 
 - Includes RustCrypto [`cmov`](https://github.com/RustCrypto/utils) 0.5.4 for constant-time operations used by `ctutils` (MIT OR Apache-2.0).
 
-- Wraps [`ring`](https://github.com/briansmith/ring) 0.17.14 (Apache-2.0 AND ISC) for [AEAD, Ed25519, X25519, and HKDF](crypto-advanced.md) and [RSA and ECDSA](crypto-keys.md#acknowledgements), using the runtime’s existing vendored copy.
+- Wraps [`ring`](https://github.com/briansmith/ring) 0.17.14 (Apache-2.0 AND ISC) for [AEAD, Ed25519, X25519, HKDF, and PBKDF2's HMAC](crypto-advanced.md) and [RSA and ECDSA](crypto-keys.md#acknowledgements), using the runtime’s existing vendored copy.

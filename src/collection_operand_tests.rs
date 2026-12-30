@@ -56,7 +56,8 @@ fn scratch_operand_contract_matches_typed_primitives() {
     check_family!(CryptoOp: New, NewKeyed, Update, UpdateText, Finish, Verify,
         Equal, NewDeriveKey, AesSeal, AesOpen, ChaChaSeal, ChaChaOpen, EdPublic,
         EdSign, EdVerify, Hkdf, XNew, XPublic, XAgree, KeyNew, RsaLoad, P256Load,
-        KeySize, KeyPublic, KeySign, RsaVerify, P256Verify, P256Check);
+        KeySize, KeyPublic, KeySign, RsaVerify, P256Verify, P256Check,
+        Pbkdf2New, Pbkdf2Step);
     check_family!(CompressOp: New, Step, Flush, Ended, Restart, Crc32);
     check_family!(StreamOp: FileRead, FileWrite, StdinRead, StdWrite, FileSeek,
         EntropyRead, EntropyNow, Wait, Poll);

@@ -449,6 +449,12 @@ pub extern "C" fn plenty_actor_checkpoint() {
     }
 }
 
+pub(in crate::actor_heap) fn end_turn() {
+    if REMAINING.get() > 1 {
+        REMAINING.set(1);
+    }
+}
+
 // Most entries only decrement a counter. Keep stack and register saves for
 // yielding on the exhausted-budget path.
 #[cold]
