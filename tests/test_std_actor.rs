@@ -509,6 +509,19 @@ fn kill_races_with_stops_traps_and_other_kills() {
     );
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn a_kill_wakes_a_worker_that_is_about_to_sleep() {
+    check_actor_fixture(
+        include_str!("fixtures/actor/kill_wake.plenty"),
+        "ended True killed 2000\n",
+    );
+}
+
 /// Three children of one supervisor: one exhausts its heap, one replies with
 /// text built in its own heap and stops, one traps. Then mailbox overflow and
 /// sends to a stopped actor.

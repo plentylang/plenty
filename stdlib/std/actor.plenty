@@ -2935,6 +2935,10 @@ class PinnedWorker[N, M, E]:
             mut deadline = 0
             with self.shared.directory.lock() as slots:
                 running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
+                # A kill since `take_kill` found no sleeper to signal, so this
+                # worker must not become one before it has ended the actor.
+                if running and slots.kills[self.home] >= 0:
+                    continue
                 if running:
                     if scan:
                         self.blocking_epoch = observed
