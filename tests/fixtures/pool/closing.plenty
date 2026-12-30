@@ -1,0 +1,69 @@
+# Closing a pool ends a parked read, a wait and a connection attempt.
+pub class Reader:
+    pool: Handle
+
+    # Nothing ever answers, so only the pool can end this.
+    pub def started(self: &mut Reader, ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        (found, _) = take(self.pool, &soon(30u32), &token())?
+        mut lease = found
+        match ask(&mut lease, b"hello\r\n", &soon(30u32), &token()):
+            case Err(TransportError.Closed):
+                ctx.stop()
+                Ok(())
+            case _:
+                Err(LeaseError.Unread)
+
+    pub def receive(self: &mut Reader, mail: Mail[(), LeaseError], ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), LeaseError]) -> Result[Option[Reader], LeaseError]:
+        Ok(Nothing)
+
+def waits(pool: Handle) -> str:
+    name(pool.acquire(&soon(30u32), &token()))
+
+# Two borrowers use the pool and one waits. One of them never lets go in time.
+def shut(pool: Pool) -> Pool:
+    mut closing = pool
+    queued(&closing, 1)
+    show(&closing)
+    print("close", name(closing.close(&briefly(100u32), &token()))).unwrap()
+    closing
+
+def main() -> ():
+    before = descriptors()
+    listener = listen(&loopback_v4(0u16), 16).unwrap()
+    mut settings = local(&listener)
+    settings.max_connections = 2
+    pool = std.net.pool.create(settings).unwrap()
+    shared = pool.handle()
+    mut actors = stage[Reader, (), LeaseError](1, 1, 1).unwrap()
+    slot = match shared.acquire(&soon(5u32), &token()).unwrap():
+        case Acquired.Empty(slot):
+            slot
+        case Acquired.Ready(_):
+            return
+    drop(actors.start(Reader(shared), 1048576).unwrap())
+    mut closed = with spawn(waits, shared).unwrap() as waiter, spawn(shut, pool).unwrap() as closer:
+        actors.run(&soon(30u32), &token()).unwrap()
+        print("reader", actors.stats().stopped, "waiter", waiter.join()).unwrap()
+        closer.join()
+    print("open", name(slot.open(&soon(5u32), &token()))).unwrap()
+    print("close", name(closed.close(&soon(5u32), &token()))).unwrap()
+    print("close", name(closed.close(&soon(5u32), &token()))).unwrap()
+    show(&closed)
+
+    # A handle never reaches a later pool, though this one takes the same slot.
+    other = std.net.pool.create(local(&listener)).unwrap()
+    print("stale", name(shared.acquire(&soon(5u32), &token())), name(shared.setup())).unwrap()
+
+    # Dropping a pool shuts its connections down and does not wait.
+    (found, _) = take(other.handle(), &soon(5u32), &token()).unwrap()
+    mut lease = found
+    drop(other)
+    print("dropped", name(ask(&mut lease, b"x\r\n", &soon(5u32), &token()).map_error(LeaseError.Transport))).unwrap()
+    print(name(lease.release(b""))).unwrap()
+    drop(closed)
+    drop(actors)
+    drop(listener)
+    print("descriptors", descriptors().wrapping_sub(before)).unwrap()

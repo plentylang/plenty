@@ -1,0 +1,155 @@
+# Actors end without running destructors in every state of a loan: some trap, and
+# others are discarded with their stage while parked. The pool then has all its
+# places back, and nothing stays open.
+const rounds: i64 = 1000
+
+@copy
+pub enum End:
+    # Traps.
+    Slot
+    Ready
+    Side
+    Waited
+    Owner
+    # Parks until the stage shuts down.
+    Lookup
+    Connect
+    Read
+    Write
+    Wait
+
+pub class Victim:
+    pool: Handle
+    port: u16
+    end: End
+
+    pub def started(self: &mut Victim, ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        deadline = soon(60u32)
+        cancel = token()
+        nothing: Option[i64] = Nothing
+        match self.end:
+            case End.Slot:
+                slot = self.pool.acquire(&deadline, &cancel)?
+                drop(nothing.unwrap())
+                drop(slot)
+            case End.Ready:
+                found = take(self.pool, &deadline, &cancel)?
+                drop(nothing.unwrap())
+                drop(found)
+            case End.Side:
+                found = self.pool.side(&deadline, &cancel)?
+                drop(nothing.unwrap())
+                drop(found)
+            case End.Waited:
+                found = take(self.pool, &deadline, &cancel)?
+                refused = self.pool.acquire(&briefly(0u32), &cancel)
+                drop(nothing.unwrap())
+                drop(found)
+                drop(refused)
+            case End.Owner:
+                mut settings = std.net.pool.config("127.0.0.1", self.port)?
+                settings.setup.resize(65536, 1u8).map_error(LeaseError.Allocation)?
+                mine = std.net.pool.create(settings)?
+                found = take(mine.handle(), &deadline, &cancel)?
+                drop(nothing.unwrap())
+                drop(found)
+                drop(mine)
+            case End.Lookup:
+                drop(take(self.pool, &deadline, &cancel)?)
+            case End.Connect:
+                drop(take(self.pool, &deadline, &cancel)?)
+            case End.Read:
+                (found, _) = take(self.pool, &deadline, &cancel)?
+                mut lease = found
+                lease.fill_before(&deadline, &cancel).map_error(LeaseError.Transport)?
+            case End.Write:
+                (found, _) = take(self.pool, &deadline, &cancel)?
+                mut lease = found
+                block = zeroed(32768)
+                while True:
+                    lease.write_all_before(&block[:], &deadline, &cancel).map_error(LeaseError.Transport)?
+            case End.Wait:
+                found = take(self.pool, &deadline, &cancel)?
+                drop(self.pool.acquire(&deadline, &cancel)?)
+                drop(found)
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Victim, mail: Mail[(), LeaseError], ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), LeaseError]) -> Result[Option[Victim], LeaseError]:
+        Ok(Nothing)
+
+# Resident pages.
+def resident() -> i64:
+    text = read_text("/proc/self/statm").unwrap()
+    fields = text.split(" ").unwrap()
+    i64.parse(fields[1]).unwrap()
+
+# Open descriptors once abandoned lookups have finished: each holds some on its
+# own thread for a moment.
+def settled() -> i64:
+    mut least = descriptors()
+    for _ in range(50):
+        sleep(&milliseconds(2u32))
+        now = descriptors()
+        if now < least:
+            least = now
+    least
+
+def main() -> ():
+    listener = listen(&loopback_v4(0u16), 64).unwrap()
+    port = listener.local_address().unwrap().port
+    # A listener whose queue is full, so that connecting to it never ends.
+    busy = listen(&loopback_v4(0u16), 0).unwrap()
+    mut one = std.net.pool.config("localhost", port).unwrap()
+    one.max_connections = 1
+    lookup = std.net.pool.create(one).unwrap()
+    mut two = local(&listener)
+    two.max_connections = 1
+    pool = std.net.pool.create(two).unwrap()
+    mut three = local(&busy)
+    three.max_connections = 1
+    three.max_side = 2
+    stuck = std.net.pool.create(three).unwrap()
+    # The queue has room for one or two, depending on the system.
+    filler = stuck.handle().side(&soon(5u32), &token()).unwrap()
+    second = stuck.handle().side(&briefly(100u32), &token())
+    sides = stuck.stats().side
+    ends = [End.Slot, End.Ready, End.Side, End.Waited, End.Owner, End.Lookup, End.Connect, End.Read, End.Write, End.Wait].unwrap()
+    mut actors = stage[Victim, (), LeaseError](1, 1, 1).unwrap()
+    never = token()
+    mut baseline = 0
+    mut memory = 0
+    mut parked = 0
+    for i in range(rounds):
+        end = ends[i % 10]
+        target = match end:
+            case End.Lookup:
+                &lookup
+            case End.Connect:
+                &stuck
+            case _:
+                &pool
+        id = actors.start(Victim(target.handle(), port, end), 1048576).unwrap()
+        # A local lookup may finish before the handler waits for it.
+        if actors.heap_used(id).is_some() and end != End.Lookup:
+            parked = parked.wrapping_add(1)
+        actors.shutdown()
+        used = target.stats()
+        if used.lent != 0 or used.idle != 0 or used.waiting != 0 or used.side != (sides if end == End.Connect else 0):
+            print("left over after", end).unwrap()
+            show(target)
+        # Clear the listener's queue.
+        while listener.accept_now().is_ok():
+            pass
+        if i == 99:
+            baseline = settled()
+            memory = resident()
+    print("trapped", actors.stats().trapped, "parked", parked).unwrap()
+    print("descriptors", settled().wrapping_sub(baseline)).unwrap()
+    # The owners' 64 KiB of settings alone would be 1,440 pages.
+    print("memory", resident().wrapping_sub(memory) < 512).unwrap()
+    drop(filler)
+    drop(second)

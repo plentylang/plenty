@@ -1,8 +1,8 @@
 //! Cross-check shared native scratch arity against independently typed APIs.
 //! Exhaustive matches make a newly added primitive require a test decision.
 use crate::{
-    bytes::BytesOp, compress::CompressOp, crypto::CryptoOp, net::NetOp, process::ProcessOp,
-    sqlite::SqliteOp, stream::StreamOp, tls::TlsOp,
+    bytes::BytesOp, compress::CompressOp, crypto::CryptoOp, net::NetOp, pool::PoolOp,
+    process::ProcessOp, sqlite::SqliteOp, stream::StreamOp, tls::TlsOp,
 };
 
 #[test]
@@ -63,6 +63,8 @@ fn scratch_operand_contract_matches_typed_primitives() {
     check_family!(NetOp: Open, Accept, FinishConnect, Address, Shutdown,
         SetOption, SendTo, ReceiveFrom, Resolve, ReadyWait, SelectorOpen,
         SelectorWatch, Select, ReadyNumber, ErrorClass, ReadNow, WriteNow, ActorWatch, WorkerWait);
+    check_family!(PoolOp: Open, Hold, Acquire, Wait, Connect, Connected, Read,
+        Write, Number, Copy, HoldNumber, State, Release, Close);
     check_family!(TlsOp: Roots, RootsCount, ClientConfig, ServerConfig, Client,
         Server, Feed, Take, Read, Write, State, Close, Builder, BuilderRoots,
         BuilderCertificate, BuilderProtocol, BuilderVersion, BuilderSuite,

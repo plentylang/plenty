@@ -33,6 +33,7 @@ mod hashing;
 pub(crate) mod net;
 #[cfg(test)]
 mod operand_tests;
+pub(crate) mod pool;
 mod process;
 mod readiness;
 // Native selected-owner constructors; compiler bindings are still absent.
@@ -4155,6 +4156,10 @@ operation_entries! {
 operation_entries! {
     410 411 412 413 414 415 416 417 418 424
 }
+// `std.net.pool`.
+operation_entries! {
+    770 771 772 773 774 775 776 777 778 779 780 781 782 783
+}
 // `std.ready`.
 operation_entries! {
     419 420 421 422 423 427 428
@@ -4518,6 +4523,11 @@ pub(crate) unsafe fn operation(
         if (410..440).contains(&op) {
             let operands = read_operands::<5>(op, args);
             out.write(net::call(op, operands, descriptor));
+            return;
+        }
+        if (770..784).contains(&op) {
+            let operands = read_operands::<5>(op, args);
+            out.write(pool::call(op, operands));
             return;
         }
         if op == 24 {

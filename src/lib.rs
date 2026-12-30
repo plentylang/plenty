@@ -83,6 +83,7 @@ mod op;
 mod ordering;
 mod ownership;
 mod parallel;
+mod pool;
 mod process;
 #[cfg(feature = "profile")]
 pub mod profile;

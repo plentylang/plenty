@@ -19,7 +19,7 @@ pub(crate) mod windows;
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
 ))]
-mod native {
+pub(super) mod native {
     #[cfg(target_os = "linux")]
     use super::super::byte_storage::{self, Storage};
     use super::*;
@@ -219,17 +219,34 @@ mod native {
                 // SAFETY: a native address of the stated length.
                 checked(unsafe { bind(fd, &address, length) })?;
             }
-            _ => {
-                // SAFETY: a native address of the stated length.
-                if unsafe { connect(fd, &address, length) } < 0 {
-                    let error = std::io::Error::last_os_error();
-                    if error.raw_os_error() != Some(EINPROGRESS) {
-                        return Err(error.into());
-                    }
-                }
-            }
+            _ => start_connect(fd, &address, length)?,
         }
         crate::files::adopt_socket(std::fs::File::from(owned), ty)
+    }
+
+    fn start_connect(fd: i32, address: &SocketAddress, length: u32) -> Result<(), Error> {
+        // SAFETY: a native address of the stated length.
+        if unsafe { connect(fd, address, length) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(EINPROGRESS) {
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// A stream socket without Nagle's algorithm that is connecting to an
+    /// encoded address. `finish_connect` tells how it went.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn connecting(encoded: &[u8]) -> Result<OwnedFd, Error> {
+        let (address, length, family) = native_address(encoded)?;
+        // SAFETY: plain integer arguments.
+        let fd = checked(unsafe { socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) })?;
+        // SAFETY: the descriptor was just created and is owned here only.
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        option(fd, IPPROTO_TCP, TCP_NODELAY, 1)?;
+        start_connect(fd, &address, length)?;
+        Ok(owned)
     }
 
     /// Keep accepted streams nonblocking even if readiness becomes stale.
@@ -261,7 +278,7 @@ mod native {
 
     /// Reports a failed connection attempt without changing descriptor mode.
     /// A connection still in progress is EAGAIN.
-    fn finish_connect(fd: i32) -> Result<u128, Error> {
+    pub(crate) fn finish_connect(fd: i32) -> Result<u128, Error> {
         let (mut error, mut length) = (0i32, 4u32);
         // SAFETY: a four-byte integer option.
         checked(unsafe { getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut error, &mut length) })?;

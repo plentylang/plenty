@@ -1623,6 +1623,7 @@ impl Lowerer<'_, '_> {
             | CollectionOp::Sqlite(_)
             | CollectionOp::Tls(_)
             | CollectionOp::Net(_)
+            | CollectionOp::Pool(_)
             | CollectionOp::Process(_) => Some(&output),
             CollectionOp::Args
             | CollectionOp::ArgsBytes

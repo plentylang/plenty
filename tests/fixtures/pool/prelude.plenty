@@ -1,0 +1,91 @@
+# Shared start of the `std.net.pool` fixtures.
+import std.bytes
+import std.fs
+import std.net
+import std.net.pool
+import std.path
+from std.actor import Address, Context, Mail, heaps_live, parallel_stage, stage
+from std.bytes import Bytes
+from std.net import NetError, TcpListener, listen, loopback_v4
+from std.net.pool import Acquired, Config, Handle, Lease, LeaseError, Pool, Slot
+from std.net.transport import TransportError, require_line_before
+from std.sync import CancellationToken
+from std.time import Deadline, Duration, deadline_after, milliseconds, monotonic_now, seconds, sleep
+
+def soon(count: u32) -> Deadline:
+    deadline_after(&monotonic_now(), &seconds(count)).unwrap()
+
+def briefly(count: u32) -> Deadline:
+    deadline_after(&monotonic_now(), &milliseconds(count)).unwrap()
+
+def token() -> CancellationToken:
+    CancellationToken().unwrap()
+
+def local(listener: &TcpListener) -> Config:
+    std.net.pool.config("127.0.0.1", listener.local_address().unwrap().port).unwrap()
+
+# A connection, and whether an earlier borrower had opened it.
+def take(pool: Handle, deadline: &Deadline, cancel: &CancellationToken) -> Result[(Lease, bool), LeaseError]:
+    match pool.acquire(deadline, cancel)?:
+        case Acquired.Ready(lease):
+            Ok((lease, True))
+        case Acquired.Empty(slot):
+            Ok((slot.open(deadline, cancel)?, False))
+
+# Sends one line and receives one.
+def ask(lease: &mut Lease, line: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[str, TransportError]:
+    lease.write_all_before(line, deadline, cancel)?
+    size = require_line_before(lease, 1000, deadline, cancel)?
+    view = lease.pending()
+    text = std.bytes.to_text(&view[:size]).unwrap()
+    unchecked:
+        lease.consume(size + 2)
+    Ok(text)
+
+def zeroed(count: i64) -> Bytes:
+    mut out = std.bytes.with_capacity(count).unwrap()
+    out.resize(count, 0u8).unwrap()
+    out
+
+# Echoes everything on one connection after another until `count` have ended.
+def echo(listener: TcpListener, count: i64) -> i64:
+    never = token()
+    deadline = soon(60u32)
+    mut buffer = zeroed(4096)
+    for i in range(count):
+        mut stream = listener.accept(&deadline, &never).unwrap()
+        mut open = True
+        while open:
+            match stream.read_before(&mut buffer, 0, 4096, &deadline, &never):
+                case Ok(size):
+                    if size == 0:
+                        open = False
+                    else:
+                        open = stream.write_all_before(&buffer[:size], &deadline, &never).is_ok()
+                case Err(_):
+                    open = False
+    count
+
+def descriptors() -> i64:
+    mut entries = std.fs.read_dir(&std.path.from_text("/proc/self/fd").unwrap()).unwrap()
+    mut total = 0
+    while entries.next().unwrap().is_some():
+        total = total.wrapping_add(1)
+    total
+
+def show(pool: &Pool) -> ():
+    s = pool.stats()
+    print("lent", s.lent, "idle", s.idle, "waiting", s.waiting, "side", s.side, "opened", s.opened).unwrap()
+
+# Waits until `count` callers are queued.
+def queued(pool: &Pool, count: i64) -> ():
+    while pool.stats().waiting != count:
+        sleep(&milliseconds(1u32))
+
+def name[T](result: Result[T, LeaseError]) -> str:
+    match result:
+        case Ok(_):
+            "ok"
+        case Err(error):
+            f"{error}".unwrap()
+

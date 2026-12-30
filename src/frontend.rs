@@ -769,6 +769,7 @@ pub(crate) fn builtin(name: &str) -> bool {
         || crate::sqlite::SqliteOp::named(name).is_some()
         || crate::tls::TlsOp::named(name).is_some()
         || crate::net::NetOp::named(name).is_some()
+        || crate::pool::PoolOp::named(name).is_some()
         || matches!(
             name,
             "print"
@@ -3447,6 +3448,13 @@ impl Lower<'_> {
             if let Some(operation) = crate::net::NetOp::named(name) {
                 let exclusive = |index| operation.exclusive(index);
                 let call = CollectionOp::Net(operation);
+                return self
+                    .exclusive_call(call, &exclusive, args, &e.at, ops)
+                    .map(Some);
+            }
+            if let Some(operation) = crate::pool::PoolOp::named(name) {
+                let exclusive = |index| operation.exclusive(index);
+                let call = CollectionOp::Pool(operation);
                 return self
                     .exclusive_call(call, &exclusive, args, &e.at, ops)
                     .map(Some);

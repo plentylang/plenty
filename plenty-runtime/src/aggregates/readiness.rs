@@ -16,7 +16,7 @@ use crate::text_io::{self, Kind};
 const EVENT_SIZE: usize = 16;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-mod native {
+pub(super) mod native {
     use super::super::byte_storage::Storage;
     use super::*;
     use crate::control::{Wake, wake};
@@ -78,14 +78,29 @@ mod native {
     }
 
     unsafe fn wait(file: u128, bits: u8, timeout: u64, token: u128) -> Result<u128, Error> {
-        let events = interest(bits)?;
         // SAFETY: compiler-checked loans of a file and a token.
         unsafe {
-            let fd = crate::files::descriptor(file as *const _)?;
-            Ok(crate::files::readiness_bits(poll(
-                fd, events, timeout, token,
-            )?))
+            interest(bits)?;
+            wait_descriptor(
+                crate::files::descriptor(file as *const _)?,
+                bits,
+                timeout,
+                token,
+            )
         }
+    }
+
+    /// Waits for an open descriptor; `token` is a live loan. Returns readiness
+    /// bits, or 0 after a timeout or cancellation.
+    pub(crate) unsafe fn wait_descriptor(
+        fd: i32,
+        bits: u8,
+        timeout: u64,
+        token: u128,
+    ) -> Result<u128, Error> {
+        // SAFETY: forwarded.
+        let ready = unsafe { poll(fd, interest(bits)?, timeout, token)? };
+        Ok(crate::files::readiness_bits(ready))
     }
 
     fn open(ty: &'static Type) -> Result<u128, Error> {

@@ -162,6 +162,7 @@ impl CollectionOp {
             ) => Effect::Handle,
             Tls(op) => op.effect(),
             Net(op) => op.effect(),
+            Pool(op) => op.effect(),
             Time(_) => Effect::Clock,
             System(_) => Effect::Environment,
             SerialStackReady { .. } => Effect::Environment,
