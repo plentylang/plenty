@@ -26,20 +26,30 @@ first sample of each run. They exclude compilation and report writing.
 ## Native-width class fields
 
 B19 delivered [naturally aligned class fields](../design/toolchain/02-architecture/values.md#class-field-layout).
-An ordinary list adds a 16-byte slot to each of these records.
+An ordinary list adds a 16-byte slot to each record. Smaller rows reduced
+scan times in all three cases.
 
-| Fields in declaration order | Record bytes | List stride in bytes | 16 copies and drops (ms) | 64 scans (ms) |
+| Fields in declaration order | Record bytes | List stride in bytes | 64 scans, original → layout only (ms) |
+| --- | ---: | ---: | ---: |
+| `bool, i8, u16, f32, i64` | 80 → 16 | 96 → 32 | 30.0 → 5.6 |
+| `i64, i64` | 32 → 16 | 48 → 32 | 12.2 → 6.0 |
+| `u8, i64, u8` | 48 → 32 | 64 → 48 | 19.0 → 10.9 |
+
+The copy speedup came from skipping a second field walk. List insertion
+already relocates inline payloads, so records without owned children need
+no further copying. Changing the layout alone made copies slower in these
+measurements.
+
+| Fields | 16 copies and drops, original (ms) | Layout only (ms) | Skip second walk only (ms) | Both (ms) |
 | --- | ---: | ---: | ---: | ---: |
-| `bool, i8, u16, f32, i64` | 80 → 16 | 96 → 32 | 987 → 327 | 48 → 19 |
-| `i64, i64` | 32 → 16 | 48 → 32 | 579 → 253 | 22 → 16 |
-| `u8, i64, u8` | 48 → 32 | 64 → 48 | 732 → 316 | 31 → 26 |
+| `bool, i8, u16, f32, i64` | 469 | 555 | 145 | 141 |
+| `i64, i64` | 289 | 299 | 121 | 116 |
+| `u8, i64, u8` | 351 | 386 | 122 | 129 |
 
-Each run built 250,000 rows before timing, copied the list 16 times,
-then summed one `i64` field over 64 passes. Checksums matched. Times are
-medians of seven runs after warmup, alternating builds on one pinned CPU.
-The host was busy and the baseline used a previously built local compiler,
-so treat timings as indicative. Copies also benefited from skipping a
-second field walk for records without owned children.
+Each run built 250,000 rows before timing, read the last row of each
+copy and summed one `i64` field per scan. All checksums matched. Times are
+local medians of eight runs after warmup on one pinned x86-64 CPU. Each
+build ran twice in each position in the four-build sequence.
 
 See [remaining layout work](../backlog.md#remaining-performance-work).
 

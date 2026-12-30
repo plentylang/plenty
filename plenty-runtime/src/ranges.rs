@@ -106,7 +106,8 @@ impl Type {
             || self.kind == b'C' && (self.inline_bytes != 0 || !self.variants.is_empty())
     }
 
-    /// Words a class field of this type takes in a class record.
+    /// Width of a slot or flat payload in 16-byte words. Class layout
+    /// overrides this width for scalars, which can share a word.
     pub(crate) fn field_words(&self) -> usize {
         if self.flat_field() {
             self.payload_bytes() / 16

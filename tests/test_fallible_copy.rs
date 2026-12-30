@@ -31,6 +31,48 @@ print(str.repr(copy({1, 2}.unwrap())).unwrap()).unwrap()
     );
 }
 
+// List insertion must relocate inline ranges even when no field needs
+// cleanup and copying skips the second field walk. Overwriting the source
+// before dropping it makes any stale pointers observable while still live.
+#[test]
+fn copied_ownerless_records_relocate_nested_ranges_on_copy_and_growth() {
+    native(
+        r#"
+from std.alloc import StaticList
+
+class Span:
+    flag: bool
+    code: i8
+    bounds: range[i64]
+    history: array[range[i64], 2]
+    selected: Option[range[i64]]
+
+class Row:
+    tag: u8
+    count: u16
+    spans: StaticList[Span, 2]
+
+def row(n: i64) -> Row:
+    mut spans = StaticList[Span, 2]()
+    history: array[range[i64], 2] = [range(1, n), range(2, n)]
+    spans.append(Span(True, -7i8, range(n), history, Some(range(3, n)))).unwrap()
+    Row(9u8, 320u16, spans)
+
+def main() -> Result[(), IoError | AllocError]:
+    mut source = [row(37)]?
+    mut copied = copy(&source)?
+    source[0] = row(99)
+    print(copied[0] == row(37), source[0] == row(99))?
+    drop(source)
+    copied.reserve(copied.capacity())?
+    copied.append(row(42))?
+    print(copied[0] == row(37), copied[1] == row(42))?
+    Ok(())
+"#,
+        "True True\nTrue True",
+    );
+}
+
 /// Copies, and full slices, of lists of every element layout equal the source
 /// and stay independent when either side changes. Lengths include zero, and one
 /// source has just been popped, which can leave a dead row in its buffer.
