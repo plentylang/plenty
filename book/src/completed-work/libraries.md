@@ -1430,3 +1430,13 @@ preserves the old text. Backend selection is unchanged. The egui std package now
 The native loop borrows one private driver for the duration of `run` and never
 owns the application model. The iced std package likewise accepts `create`, read-only `view`, and optional
 mutable `update` function values. Both external-binding experiments retain their original ABIs.
+
+## Protocol clients
+
+[`std.net.transport`](../design/stdlib/net-transport.md) (issue #1152) gives
+protocol clients one interface over TCP and TLS: a buffered input view, exact
+reads, complete writes and an upgrade to TLS on the open connection. The tests
+run one generic client over TCP, TLS and upgraded TCP from `main`, a serial
+actor and a parallel actor; split its input at every byte; and check timeout,
+cancellation, close and reset while connecting, in the handshake, and in reads
+and writes. The remaining work is B103 in the [backlog](../backlog.md).

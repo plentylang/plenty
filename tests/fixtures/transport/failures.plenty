@@ -1,0 +1,209 @@
+# Every way a connection can fail, at each step of a client's use of it.
+import std.bytes
+import std.net.transport
+import std.tls
+from std.bytes import Bytes
+from std.io import StreamError
+from std.net import NetError, TcpListener, listen, loopback_v4
+from std.net.transport import Stream, TlsSettings, Transport, TransportError, require_before, require_line_before
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, milliseconds, monotonic_now, seconds, sleep
+
+const ca_pem: str = "CA_PEM"
+
+const reply: bytes = b"VALUE\r\nok 0123456789"
+
+# What the server does with its one connection.
+@copy
+enum Peer:
+    # Sends and reads nothing until told to finish.
+    Silent
+    # Reads once, then closes.
+    Close
+    # Closes with input unread, which resets the connection.
+    Reset
+    # Sends one byte, then reads to the end and reports the bytes received.
+    Greet
+    # Sends `reply` in two parts.
+    Split(i64)
+    # Sends a CRLF-free run longer than a transport's buffer.
+    Flood
+
+@copy
+enum Step:
+    Handshake
+    Read
+    Write
+
+def serve(listener: &TcpListener, peer: Peer, finish: &CancellationToken) -> i64:
+    never = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(20)).unwrap()
+    mut tcp = listener.accept(&deadline, &never).unwrap()
+    tcp.set_no_delay(True).unwrap()
+    mut input = std.bytes.with_capacity(4096).unwrap()
+    input.resize(4096, 0u8).unwrap()
+    mut received = 0
+    match peer:
+        case Peer.Silent:
+            while not finish.is_cancelled():
+                sleep(&milliseconds(5))
+        case Peer.Close:
+            received = tcp.read_before(&mut input, 0, 4096, &deadline, &never).unwrap()
+        case Peer.Reset:
+            sleep(&milliseconds(100))
+        case Peer.Greet:
+            tcp.write_all_before(b"!", &deadline, &never).unwrap()
+            while True:
+                count = tcp.read_before(&mut input, 0, 4096, &deadline, &never).unwrap()
+                if count == 0:
+                    break
+                unchecked:
+                    received += count
+        case Peer.Split(at):
+            data = reply
+            tcp.write_all_before(&data[:at], &deadline, &never).unwrap()
+            sleep(&milliseconds(3))
+            tcp.write_all_before(&data[at:], &deadline, &never).unwrap()
+        case Peer.Flood:
+            input.resize(20000, 120u8).unwrap()
+            tcp.write_all_before(&input[:], &deadline, &never).unwrap()
+            while not finish.is_cancelled():
+                sleep(&milliseconds(5))
+    received
+
+def cancel_later(cancel: &CancellationToken) -> ():
+    sleep(&milliseconds(50))
+    cancel.cancel()
+
+def opened(port: u16) -> Stream:
+    roots = std.tls.roots_from_pem(&ca_pem).unwrap()
+    settings = TlsSettings(std.tls.client_config(&roots).unwrap(), "localhost")
+    std.net.transport.connect("127.0.0.1", port, Some(&settings), &soon(20000), &CancellationToken().unwrap()).unwrap()
+
+def soon(count: u32) -> Deadline:
+    deadline_after(&monotonic_now(), &milliseconds(count)).unwrap()
+
+def attempt[T: Transport](wire: &mut T, step: Step, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+    mut block = std.bytes.with_capacity(65536).unwrap()
+    block.resize(65536, 0u8).unwrap()
+    match step:
+        case Step.Handshake:
+            wire.start_tls(deadline, cancel)
+        case Step.Read:
+            wire.write_all_before(b"x", deadline, cancel)?
+            wire.read_exact_before(&mut block, 0, 1, deadline, cancel)
+        case Step.Write:
+            while True:
+                wire.write_all_before(&block[:], deadline, cancel)?
+
+# The kernel decides whether a write to a closed connection reports a reset or
+# a broken pipe.
+def described[T](result: Result[T, TransportError]) -> str:
+    match result:
+        case Err(TransportError.Net(NetError.Stream(_) | NetError.Reset)):
+            f"lost".unwrap()
+        case Err(error):
+            f"{error}".unwrap()
+        case Ok(_):
+            f"ok".unwrap()
+
+def fail(peer: Peer, step: Step, limit: u32, cancelled: bool) -> Result[(), IoError | AllocError | SpawnError[()]]:
+    finish = CancellationToken()?
+    cancel = CancellationToken()?
+    unused = CancellationToken()?
+    listener = listen(&loopback_v4(0u16), 4).unwrap()
+    with spawn(serve, &listener, peer, &finish)? as server, finish.cancel_on_exit():
+        mut wire = opened(listener.local_address().unwrap().port)
+        with spawn(cancel_later, &cancel if cancelled else &unused)? as _:
+            result = attempt(&mut wire, step, &soon(limit), &cancel)
+            after = wire.write_all_before(b"y", &soon(5000), &unused)
+            print(f"{step}"?, described(result), described(after), wire.is_encrypted())?
+    Ok(())
+
+def refuse_early_input() -> Result[(), IoError | AllocError | SpawnError[()]]:
+    finish = CancellationToken()?
+    listener = listen(&loopback_v4(0u16), 4).unwrap()
+    with spawn(serve, &listener, Peer.Greet, &finish)? as server, finish.cancel_on_exit():
+        mut wire = opened(listener.local_address().unwrap().port)
+        require_before(&mut wire, 1, &soon(5000), &finish).unwrap()
+        print(described(wire.start_tls(&soon(5000), &finish)), len(wire.pending()))?
+        wire.write_all_before(b"ab", &soon(5000), &finish).unwrap()
+        wire.close_before(&soon(5000), &finish).unwrap()
+        wire.close_before(&soon(5000), &finish).unwrap()
+        # Only the two plaintext bytes arrived.
+        finish.cancel()
+        print(server.join())?
+    Ok(())
+
+def split(at: i64) -> Result[bool, IoError | AllocError | SpawnError[()]]:
+    finish = CancellationToken()?
+    listener = listen(&loopback_v4(0u16), 4).unwrap()
+    with spawn(serve, &listener, Peer.Split(at), &finish)? as server, finish.cancel_on_exit():
+        deadline = soon(10000)
+        mut wire = opened(listener.local_address().unwrap().port)
+        size = require_line_before(&mut wire, 5, &deadline, &finish).unwrap()
+        line = std.bytes.starts_with(wire.pending(), b"VALUE\r\n")
+        wire.consume(7)
+        require_before(&mut wire, 3, &deadline, &finish).unwrap()
+        field = std.bytes.starts_with(wire.pending(), b"ok ")
+        wire.consume(3)
+        mut value = std.bytes.with_capacity(10)?
+        value.resize(10, 0u8)?
+        wire.read_exact_before(&mut value, 0, 10, &deadline, &finish).unwrap()
+        ended = wire.fill_before(&deadline, &finish).unwrap()
+        finish.cancel()
+        drop(server.join())
+        return Ok(size == 5 and line and field and value.to_text().unwrap() == "0123456789" and ended == 0)
+
+def limits() -> Result[(), IoError | AllocError | SpawnError[()]]:
+    finish = CancellationToken()?
+    listener = listen(&loopback_v4(0u16), 4).unwrap()
+    with spawn(serve, &listener, Peer.Flood, &finish)? as server, finish.cancel_on_exit():
+        deadline = soon(10000)
+        mut wire = opened(listener.local_address().unwrap().port)
+        print(described(require_line_before(&mut wire, 100, &deadline, &finish)))?
+        print(described(require_line_before(&mut wire, 1000000, &deadline, &finish)))?
+        print(described(require_before(&mut wire, 16385, &deadline, &finish)), len(wire.pending()))?
+        # None of these made the stream unusable.
+        wire.consume(16384)
+        require_before(&mut wire, 3616, &deadline, &finish).unwrap()
+        print(len(wire.pending()))?
+    Ok(())
+
+def connecting() -> Result[(), IoError | AllocError | SpawnError[()]]:
+    never = CancellationToken()?
+    cancel = CancellationToken()?
+    mut listener = listen(&loopback_v4(0u16), 1).unwrap()
+    port = listener.local_address().unwrap().port
+    mut wire = std.net.transport.connect("localhost", port, Nothing, &soon(5000), &never).unwrap()
+    print(described(wire.start_tls(&soon(5000), &never)))?
+    # Nothing accepts, so connections stop completing once the queue is full.
+    mut queued: list[Stream] = []?
+    while True:
+        match std.net.transport.connect("127.0.0.1", port, Nothing, &soon(200), &never):
+            case Ok(stream):
+                queued.append(stream)?
+            case Err(error):
+                print(error)?
+                break
+    with spawn(cancel_later, &cancel)? as _:
+        print(described(std.net.transport.connect("127.0.0.1", port, Nothing, &soon(20000), &cancel)))?
+    listener.close().unwrap()
+    print(described(std.net.transport.connect("127.0.0.1", port, Nothing, &soon(5000), &never)))?
+    print(described(std.net.transport.connect("localhost", port, Nothing, &soon(0), &never)))?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | SpawnError[()]]:
+    connecting()?
+    for step in [Step.Handshake, Step.Read, Step.Write]?:
+        fail(Peer.Silent, step, 50u32, False)?
+        fail(Peer.Silent, step, 20000u32, True)?
+        fail(Peer.Close, step, 20000u32, False)?
+        fail(Peer.Reset, step, 20000u32, False)?
+    refuse_early_input()?
+    data = reply
+    mut same = True
+    for at in range(len(data)):
+        same = split(at)? and same
+    print(same)?
+    limits()

@@ -97,6 +97,7 @@ toolchain and locked native dependencies.
 | [`std.math`](math.md) | Floating-point functions, checked rounding, integer algorithms, integer and float helpers, and constants | `MathError`, `OverflowError[T]` |
 | [`std.mime`](mime.md) | RFC 9110 media types, parameters, range matching and file extensions | `ParseError`, `AllocError` |
 | [`std.net`](net.md) | TCP listeners and streams, UDP sockets, IP addresses and name lookup, with deadlines and cancellation | `NetError` |
+| [`std.net.transport`](net-transport.md) | One byte stream for protocol clients over TCP or TLS, with buffered input and an upgrade to TLS | `TransportError` |
 | [`std.numeric`](numeric.md) | Shared `NumericError`/`Report` and accurate `f64` grids, summation (`fsum`), dot product, norm, differences, polynomial evaluation, fitting (`polyfit`) and roots (`roots`) | `NumericError` |
 | [`std.numeric.differentiate`](numeric-differentiate.md) | Scalar Ridders/Richardson differentiation (orders 1–4) plus finite-difference `gradient`, `jacobian` and `hessian` | `NumericError` |
 | [`std.numeric.fft`](numeric-fft.md) | Arbitrary-length complex and real Fast Fourier Transforms (`fft`, `ifft`, `rfft`, `irfft`) and frequency grids (`fftfreq`, `rfftfreq`) | `NumericError` |

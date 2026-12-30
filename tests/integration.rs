@@ -732,6 +732,8 @@ mod test_std_math;
 mod test_std_mime;
 #[path = "test_std_net.rs"]
 mod test_std_net;
+#[path = "test_std_net_transport.rs"]
+mod test_std_net_transport;
 #[path = "test_std_plot.rs"]
 mod test_std_plot;
 #[path = "test_std_random.rs"]

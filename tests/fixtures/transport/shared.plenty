@@ -1,0 +1,169 @@
+# One client, generic over its transport, called from main, a serial actor and
+# a parallel actor, over TCP, TLS and TCP upgraded to TLS.
+import std.bytes
+import std.net.transport
+import std.tls
+from std.actor import Address, Context, Mail, StageCounter, heaps_live, parallel_stage, stage
+from std.bytes import Bytes
+from std.net import NetError, TcpListener, TcpStream, listen, loopback_v4
+from std.net.transport import TlsSettings, Transport, TransportError, require_before, require_line_before
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+from std.tls import ServerConfig, TlsError, TlsStream
+
+const ca_pem: str = "CA_PEM"
+const leaf_pem: str = "LEAF_PEM"
+const leaf_key: str = "LEAF_KEY"
+
+const plain: i64 = 0
+const secure: i64 = 1
+const upgraded: i64 = 2
+
+# Longer than a transport's input buffer and a TLS record.
+const long_value: i64 = 50000
+
+type ClientFault = AllocError | TransportError | OverflowError[i64]
+
+# Sends `count` and receives a line, a two-byte field and `count` bytes.
+def fetch[T: Transport](wire: &mut T, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), ClientFault]:
+    wire.write_all_before(b"GET\r\n", deadline, cancel)?
+    size = require_line_before(wire, 16, deadline, cancel)?
+    line = wire.pending()
+    if not std.bytes.starts_with(line, b"VALUE") or size != 5:
+        return Err(TransportError.Closed)
+    wire.consume(size + 2)
+    require_before(wire, 2, deadline, cancel)?
+    field = wire.pending()
+    if not std.bytes.starts_with(field, b"ok"):
+        return Err(TransportError.Closed)
+    wire.consume(2)
+    mut value = std.bytes.with_capacity(long_value)?
+    value.resize(long_value, 0u8)?
+    wire.read_exact_before(&mut value, 0, long_value, deadline, cancel)?
+    if std.bytes.count_byte(&value[:], 120u8) != long_value or len(wire.pending()) != 0:
+        return Err(TransportError.Closed)
+    Ok(())
+
+def session(port: u16, mode: i64) -> Result[(), ClientFault]:
+    cancel = CancellationToken()?
+    deadline = deadline_after(&monotonic_now(), &seconds(20)).unwrap()
+    roots = std.tls.roots_from_pem(&ca_pem).map_error(TransportError.Tls)?
+    settings = TlsSettings(std.tls.client_config(&roots).map_error(TransportError.Tls)?, "localhost")
+    chosen: Option[&TlsSettings] = Nothing if mode == plain else Some(&settings)
+    mut wire = std.net.transport.connect("127.0.0.1", port, chosen, &deadline, &cancel)?
+    if mode == upgraded:
+        fetch(&mut wire, &deadline, &cancel)?
+    if mode != plain:
+        wire.start_tls(&deadline, &cancel)?
+    if wire.is_encrypted() != (mode != plain):
+        return Err(TransportError.Closed)
+    fetch(&mut wire, &deadline, &cancel)?
+    fetch(&mut wire, &deadline, &cancel)?
+    wire.close_before(&deadline, &cancel)?
+    Ok(())
+
+# The server's end of either stream.
+protocol Peer:
+    def take(self: &mut Peer, buffer: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> i64:
+        pass
+
+    def give(self: &mut Peer, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> ():
+        pass
+
+class PlainPeer:
+    stream: TcpStream
+
+    def take(self: &mut PlainPeer, buffer: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> i64:
+        self.stream.read_before(buffer, start, stop, deadline, cancel).unwrap()
+
+    def give(self: &mut PlainPeer, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> ():
+        self.stream.write_all_before(source, deadline, cancel).unwrap()
+
+class SecurePeer:
+    stream: TlsStream
+
+    def take(self: &mut SecurePeer, buffer: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> i64:
+        self.stream.read_before(buffer, start, stop, deadline, cancel).unwrap()
+
+    def give(self: &mut SecurePeer, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> ():
+        self.stream.write_all_before(source, deadline, cancel).unwrap()
+
+def answer[P: Peer](peer: &mut P, reply: &Bytes, deadline: &Deadline, cancel: &CancellationToken) -> bool:
+    mut request = std.bytes.with_capacity(5).unwrap()
+    request.resize(5, 0u8).unwrap()
+    mut at = 0
+    while at < 5:
+        count = peer.take(&mut request, at, 5, deadline, cancel)
+        if count == 0:
+            return False
+        unchecked:
+            at += count
+    peer.give(&reply[:], deadline, cancel)
+    True
+
+def serve(listener: &TcpListener, config: &ServerConfig, mode: i64, deadline: &Deadline, cancel: &CancellationToken) -> ():
+    mut reply = std.bytes.from_text("VALUE\r\nok").unwrap()
+    reply.resize(long_value + 9, 120u8).unwrap()
+    tcp = listener.accept(deadline, cancel).unwrap()
+    mut peer = PlainPeer(tcp)
+    if mode == plain:
+        while answer(&mut peer, &reply, deadline, cancel):
+            pass
+        return
+    if mode == upgraded:
+        drop(answer(&mut peer, &reply, deadline, cancel))
+    mut safe = SecurePeer(std.tls.accept(peer.stream, config, deadline, cancel).unwrap())
+    while answer(&mut safe, &reply, deadline, cancel):
+        pass
+
+pub class Caller:
+    port: u16
+    mode: i64
+    passed: StageCounter
+
+    pub def started(self: &mut Caller, ctx: &mut Context[(), ClientFault]) -> Result[(), ClientFault]:
+        session(self.port, self.mode)?
+        drop(ctx.increment(self.passed))
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Caller, mail: Mail[(), ClientFault], ctx: &mut Context[(), ClientFault]) -> Result[(), ClientFault]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), ClientFault]) -> Result[Option[Caller], ClientFault]:
+        Ok(Nothing)
+
+def from_serial(port: u16, mode: i64, deadline: &Deadline, cancel: &CancellationToken) -> bool:
+    mut actors = stage[Caller, (), ClientFault](1, 1, 1).unwrap()
+    passed = actors.add_counter().unwrap()
+    drop(actors.start(Caller(port, mode, passed), 1048576).unwrap())
+    actors.run(deadline, cancel).unwrap()
+    actors.counter_value(passed).unwrap() == 1u64
+
+def from_parallel(port: u16, mode: i64, deadline: &Deadline, cancel: &CancellationToken) -> bool:
+    mut actors = parallel_stage[Caller, (), ClientFault](1, 1, 1, 2).unwrap()
+    passed = actors.add_counter().unwrap()
+    drop(actors.start(Caller(port, mode, passed), 1048576).unwrap())
+    actors.run(deadline, cancel).unwrap()
+    actors.counter_value(passed).unwrap() == 1u64
+
+def main() -> Result[(), IoError | AllocError | SpawnError[()]]:
+    cancel = CancellationToken()?
+    deadline = deadline_after(&monotonic_now(), &seconds(30)).unwrap()
+    config = std.tls.server_config(&leaf_pem, &leaf_key).unwrap()
+    for mode in range(3):
+        for caller in range(3):
+            listener = listen(&loopback_v4(0u16), 4).unwrap()
+            port = listener.local_address().unwrap().port
+            with spawn(serve, &listener, &config, mode, &deadline, &cancel)? as worker:
+                passed = match caller:
+                    case 0:
+                        session(port, mode).is_ok()
+                    case 1:
+                        from_serial(port, mode, &deadline, &cancel)
+                    case _:
+                        from_parallel(port, mode, &deadline, &cancel)
+                print(mode, caller, passed)?
+                worker.join()
+    print(heaps_live())?
+    Ok(())
