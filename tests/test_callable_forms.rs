@@ -193,7 +193,8 @@ def main() -> Result[(), AllocError | IoError]:
 
 #[test]
 fn borrowed_scalar_diagnostics_suggest_dereferencing() {
-    let error = check_diagnostic("xs = [1, 2].unwrap()\nys = [x for x in &xs].unwrap()");
+    let error =
+        check_diagnostic("xs = [1, 2].unwrap()\nys = {i: x for i, x in enumerate(&xs)}.unwrap()");
     assert!(
         error.contains("references cannot be stored in collections; store a copy with `*x`"),
         "{error}"
