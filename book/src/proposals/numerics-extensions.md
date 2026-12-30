@@ -39,6 +39,50 @@ Any extension added here keeps the core numerics rules:
 
 ## Candidate areas
 
+### Automatic differentiation (`std.numeric.autodiff`)
+
+Supply derivatives to [Newton's method and the BFGS solvers](../design/stdlib/numeric-optimize.md)
+without asking users to maintain a second formula or choose a finite-difference
+step. For `1e12 + x*x` at `x = 1`, the default step in
+`std.numeric.differentiate.gradient` gives two samples that round to the
+same `f64`, yielding a gradient of `0`. Propagating the derivative through
+the multiplication and addition gives `2`.
+
+**First milestone — forward mode in pure Plenty.** Follow the
+[dual number approach in ForwardDiff](https://juliadiff.org/ForwardDiff.jl/stable/dev/how_it_works/).
+An `@copy` class `Dual` carries two `f64` fields, a value and its directional
+derivative (the tangent). Arithmetic operators and elementary functions
+such as `sin`, `cos`, `exp`, `log` and `sqrt` propagate the tangent by the
+chain rule. Scalar operations need no heap storage or compiler changes.
+
+The differentiated callback must accept `Dual` values and use operations
+that propagate tangents. Solver inputs and outputs stay in the shared
+numeric types. Keep [finite differences](../design/stdlib/numeric-differentiate.md)
+available for callbacks that only accept `f64`.
+
+| Proposed operation | Evaluation and storage |
+| --- | --- |
+| `value_and_derivative` | Seed the input tangent with `1` and return the value and derivative together in one call for `newton`. |
+| `jvp` | Seed the input tangents with a direction `v` and write the Jacobian-vector product `J(x)v` in one pass without building the matrix. |
+| `value_and_gradient` | Write one gradient entry per pass into the buffer supplied by BFGS or L-BFGS-B. Return the objective value from the first pass. |
+| `jacobian` | Write one column per pass into a caller-owned `la.Matrix`. |
+
+For a full gradient or Jacobian with `n` inputs, run the same callback `n`
+times, setting one tangent to `1` and the rest to `0` on each pass. Reuse
+the dual input and output buffers. Specify how to report undefined derivatives,
+including `sqrt` at zero, before fixing the API.
+
+Compare accuracy, elapsed time and allocations against handwritten derivatives
+and finite differences on `cos(x) - x` with Newton's method and the
+two-variable Rosenbrock function with BFGS. Include the large-offset example
+above and check that callback errors propagate unchanged.
+
+For scalar objectives with many inputs, evaluate
+[reverse mode](https://docs.jax.dev/en/latest/jacobian-vector-products.html)
+separately. It can compute the gradient in one backward pass but needs a plan
+for storing or recomputing intermediate values. An explicit, reusable tape
+and compiler-generated derivatives are outside the first milestone.
+
 ### ODEs and multidimensional integration (`std.numeric.integrate`)
 
 The core ships `quad` (finite and infinite 1-D), sample rules (`trapezoid`,
