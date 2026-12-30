@@ -5,6 +5,9 @@ threads and [actors](actor.md) in turn, so that a borrower does not wait for a
 new connection and login. A borrowed connection is a
 [`Transport`](net-transport.md#the-transport-protocol), so the same client code
 runs over it and over a connection of its own.
+The [database packages](client-packages.md) have pools ready to use;
+[writing a protocol client](protocol-clients.md#support-the-pool) explains how
+to add one.
 
 ```plenty
 import std.bytes

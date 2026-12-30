@@ -1,0 +1,9 @@
+manifest-version = 1
+
+[package]
+name = "shop"
+version = "0.1.0"
+
+[dependencies]
+postgres = { git = "https://github.com/plentylang/postgres.git", tag = "v0.1.0" }
+redis = { git = "https://github.com/plentylang/redis.git", tag = "v0.1.0" }

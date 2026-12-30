@@ -149,6 +149,9 @@ introduces the library in
 [Enumerate and classify paths](../../tutorial/08-resources/21-directories.md), and
 [Prune before descending](../../tutorial/08-resources/22-walking.md).
 
+Clients for PostgreSQL, MySQL, MariaDB, Redis and Valkey are
+[packages](client-packages.md) outside `std`.
+
 ## Importing a standard module
 
 Standard modules use the ordinary

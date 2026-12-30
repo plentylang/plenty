@@ -1,0 +1,123 @@
+# GET /ITEM shows how many are left; POST /ITEM sells one.
+import postgres
+import redis
+import std.env
+import std.http
+import std.net
+import std.ready
+import std.signal
+from postgres import PgError
+from redis import RedisError
+from std.actor.http.server import Request, Response, ServerError, config, serve_with_parallel
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+from stock import Sale, Stock
+
+type HandlerError = AllocError | std.http.HttpError | ServerError | PgError
+
+pub class Shop:
+    stock: Stock
+
+    pub def handle(
+        self: &mut Shop,
+        request: Request,
+        response: &mut Response
+    ) -> Result[(), HandlerError]:
+        item = request.target.path.removeprefix("/")?
+        # One deadline for all the work of a request, waits for a connection
+        # included.
+        deadline = deadline_after(&monotonic_now(), &seconds(2)).unwrap()
+        never = CancellationToken()?
+        if request.head.method == "GET":
+            match self.stock.amount(item, &deadline, &never):
+                case Ok(Some(amount)):
+                    response.send_text(200, &f"{amount} left\n"?)?
+                case Ok(Nothing):
+                    response.send_text(404, "no such item\n")?
+                case Err(error):
+                    refuse(error, response)?
+        elif request.head.method == "POST":
+            match self.stock.sell(item, &deadline, &never):
+                case Ok(Sale.Sold):
+                    response.send_text(200, "sold\n")?
+                case Ok(Sale.NoneLeft):
+                    response.send_text(409, "none left\n")?
+                case Ok(Sale.NoSuchItem):
+                    response.send_text(404, "no such item\n")?
+                case Err(error):
+                    refuse(error, response)?
+        else:
+            mut head = std.http.response(405, "Method Not Allowed")?
+            head.add("Allow", "GET, POST")?
+            response.respond(head, b"")?
+        Ok(())
+
+# The answer to a request whose database work failed.
+def refuse(error: PgError, response: &mut Response) -> Result[(), HandlerError]:
+    match error:
+        # PostgreSQL understood the statement and rejected it: a mistake in
+        # this program. The HTTP server answers 500.
+        case PgError.Server(mistake):
+            Err(PgError.Server(mistake))
+        # Busy, unreachable or too slow. The client may try again.
+        case _:
+            response.send_text(503, "try again later\n")?
+            Ok(())
+
+# Makes the handler of each connection.
+pub class Shops:
+    stock: Stock
+
+    pub def create(self) -> Result[Shop, AllocError]:
+        Ok(Shop(self.stock))
+
+    pub def duplicate(self) -> Result[Shops, AllocError]:
+        Ok(Shops(self.stock))
+
+def port(name: &str, default: u16) -> Result[u16, IoError | ParseError]:
+    match std.env.get(name)?:
+        case Some(text):
+            Ok(u16.parse(&text)?)
+        case Nothing:
+            Ok(default)
+
+type SetupError = AllocError | IoError | ParseError | SpawnError[()] | std.net.NetError | std.signal.SignalError | std.ready.WaitError
+
+type MainError = SetupError | ServerError | PgError | RedisError
+
+def main() -> Result[(), MainError]:
+    signals = std.signal.listen()?
+    stop = CancellationToken()?
+    mut settings = postgres.settings("shop", "shop")
+    settings.password = std.env.get("SHOP_DATABASE_PASSWORD")?
+    mut database = postgres.open_pool(
+        "127.0.0.1",
+        port("SHOP_DATABASE_PORT", 5432)?,
+        Nothing,
+        settings,
+        postgres.pool_limits()
+    )?
+    mut cache = redis.open_pool(
+        "127.0.0.1",
+        port("SHOP_CACHE_PORT", 6379)?,
+        Nothing,
+        redis.settings(),
+        redis.pool_limits()
+    )?
+    listener = std.net.listen(&std.net.loopback_v4(port("SHOP_PORT", 8080)?), 128)?
+    shops = Shops(Stock(database.database(), cache.database()))
+    with spawn(
+        std.signal.cancel_on,
+        signals,
+        stop.share()
+    ).drop_job()? as watcher, stop.cancel_on_exit():
+        served = serve_with_parallel(listener, Nothing, shops, &config(), &stop, 4)
+        stop.cancel()
+        drop(watcher.join()?)
+        print("requests:", served?.requests)?
+    # No handler is left, so this returns at once.
+    deadline = deadline_after(&monotonic_now(), &seconds(1)).unwrap()
+    never = CancellationToken()?
+    database.close(&deadline, &never)?
+    cache.close(&deadline, &never)?
+    Ok(())

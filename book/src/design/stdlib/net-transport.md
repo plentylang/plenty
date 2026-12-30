@@ -5,6 +5,7 @@ buffered input, complete writes and an upgrade to TLS on the open connection.
 A client written as a function or class over `Transport` runs over TCP or TLS,
 on a thread or inside an [actor handler](actor.md), without change. Every wait
 takes a deadline and a cancellation token.
+[Writing a protocol client](protocol-clients.md) explains how to structure one.
 
 ```plenty
 import std.bytes

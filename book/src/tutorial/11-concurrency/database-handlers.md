@@ -1,0 +1,90 @@
+# Use databases from HTTP handlers
+
+A handler of the [actor HTTP server](actor-http-server.md) can query a
+database directly. While it waits for an answer, other handlers run on the same
+worker. This lesson builds a small shop: `GET /apple` shows how many apples are
+left and `POST /apple` sells one. PostgreSQL keeps the stock, and Redis caches
+it.
+
+The clients are [packages](../../design/stdlib/client-packages.md), so the
+program is a [package with dependencies](../07-modules/16-packages.md) too:
+
+```toml
+{{#include ../../../../examples/shop_server/plenty.toml}}
+```
+
+The database has two tables:
+
+```sql
+{{#include ../../../../examples/shop_server/schema.sql}}
+```
+
+## The stock
+
+`src/stock.plenty` does the database work and knows nothing about HTTP:
+
+```plenty fragment
+{{#include ../../../../examples/shop_server/src/stock.plenty}}
+```
+
+- **Borrow, use, release.** `acquire` borrows a connection that is already
+  logged in, and `release` gives it back. An early return with `?` drops the
+  client instead, which closes its connection. The next request then never sees
+  half an answer or an open transaction.
+- **Transactions.** `sell_in` changes two tables. If anything fails before
+  `commit`, the client is dropped and PostgreSQL undoes both changes.
+- **Stale connections.** A server may close an idle connection just as it is
+  borrowed. The first statement then fails with `Stale`, and trying again is
+  safe: a query changes nothing, and after a failed `begin` no change was sent.
+- **The cache may fail.** Each use of Redis gets 100 ms, and its errors are
+  ignored. Without Redis the shop is slower but works.
+- **The cache may be old.** A `GET` can read the stock just before a sale and
+  store the amount just after it. The entry expires after 5 seconds, which
+  limits how long the page can be wrong. `sell` never trusts the cache.
+
+## The server
+
+`src/main.plenty` turns requests into calls on the stock:
+
+```plenty fragment
+{{#include ../../../../examples/shop_server/src/main.plenty}}
+```
+
+- **Two pools for the program.** `main` owns them. `Database` is a small
+  copyable value, so every handler can hold one, on any worker.
+- **One deadline for a request.** It covers the wait for a free connection and
+  every statement. Two seconds is less than the server's
+  [`drain_timeout`](../../design/stdlib/actor-http-server.md) of 5 seconds, so
+  a request that is running at shutdown can finish.
+- **Answers for failures.** A database that is busy, slow or unreachable gives
+  `503`, and the client can try again later. An error that PostgreSQL reports
+  about the SQL is a mistake in the program: the handler returns it, and the
+  server answers `500`.
+- **An unknown result.** If the deadline passes during `commit`, the sale may
+  have happened although the answer is `503`. A real shop would give each order
+  a unique number and look it up before trying again.
+- **Shutdown.** `SIGTERM` or Ctrl-C cancels `stop`. The server finishes its
+  requests and returns, and only then does `main` close the pools.
+
+## Run it
+
+From `examples/shop_server`, load `schema.sql` into a database named `shop`
+that belongs to a user `shop`, start Redis, and run:
+
+```sh
+SHOP_DATABASE_PASSWORD=... plenty run
+```
+
+In another terminal:
+
+```sh
+curl http://127.0.0.1:8080/apple          # 3 left
+curl -X POST http://127.0.0.1:8080/apple  # sold
+curl http://127.0.0.1:8080/apple          # 2 left
+```
+
+`examples/shop_server/check.sh` does all of this in Docker, and also stops
+Redis and suspends PostgreSQL to check the answers described above.
+
+To choose the size of a pool, or to decide whether you also need PgBouncer, see
+[pools and PgBouncer](../../design/stdlib/client-packages.md#a-pool-pgbouncer-or-both).

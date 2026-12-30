@@ -356,6 +356,7 @@ See [errors](references/errors.md), [ownership](references/ownership.md), and
 |---|---|
 | [Cheat sheet](../../../book/src/design/examples/cheatsheet.md) | Every everyday form, with the Python habits Plenty rejects |
 | [Standard library](../../../book/src/design/stdlib/index.md) | Module table; one page per module |
+| [Database client packages](../../../book/src/design/stdlib/client-packages.md) | PostgreSQL, MySQL, MariaDB, Redis and Valkey, for threads and actors |
 | [Language reference](../../../book/src/design/language/index.md) | Types, control flow, generics, ownership and arithmetic contracts |
 | [Builtins](../../../book/src/design/facilities/01-builtins/index.md) | Prelude text, numbers, and collections |
 | [I/O](../../../book/src/design/facilities/02-io/index.md) | Prelude files, streams, arguments |

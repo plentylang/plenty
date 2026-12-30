@@ -1,15 +1,9 @@
 # Protocol clients shared by threads and actors
 
-> **Status: Partly implemented.** The common
-> [transport](../design/stdlib/net-transport.md) and
-> [connection pool](../design/stdlib/net-pool.md) exist, and the pool
-> [passed its gates](../development/connection-pool-qualification.md).
-> Actor handlers can draw [secret bytes](../design/stdlib/secrets.md#actor-handlers)
-> and derive [PBKDF2 keys](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256),
-> and can be [built from a value](../design/stdlib/actor-http-server.md#factories-with-settings) such as
-> a pool's handle. The Redis, PostgreSQL and MySQL clients are
-> complete.
-> B103 in the [backlog](../backlog.md) tracks the work.
+> **Status: Partly implemented.** Only step 7 of the [delivery order](#delivery-order) remains.
+> [Writing a protocol client](../design/stdlib/protocol-clients.md) describes the
+> result, and [Database client packages](../design/stdlib/client-packages.md)
+> lists the clients. B103 in the [backlog](../backlog.md) tracks the rest.
 
 Plenty should support many network protocols, starting with Redis and
 PostgreSQL. Each client must work in an ordinary program and in an actor, such
