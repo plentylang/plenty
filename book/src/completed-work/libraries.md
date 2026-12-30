@@ -1502,4 +1502,9 @@ The `mysql` package (issue #1164) connects and logs in to MySQL 8.4 and 9.7 and
 MariaDB 11.8 and 12.3, over TCP or TLS, with `caching_sha2_password` or
 `mysql_native_password`. It never sends a password over an unencrypted
 connection: when the server asks for one there, `connect` returns `TlsRequired`.
-It needed no change to the compiler, the common transport or the pool.
+
+It runs parameterized statements, with transactions, a pool and cancellation
+(issue #1165), under the names and rules of the PostgreSQL client. When a
+deadline ends a statement, the client sends `KILL QUERY` over a second
+connection. The package needed no change to the compiler, the common transport
+or the pool.

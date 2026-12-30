@@ -7,8 +7,8 @@
 > Actor handlers can draw [secret bytes](../design/stdlib/secrets.md#actor-handlers)
 > and derive [PBKDF2 keys](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256),
 > and can be [built from a value](../design/stdlib/actor-http-server.md#factories-with-settings) such as
-> a pool's handle. The Redis and PostgreSQL clients are complete; the MySQL
-> client logs in.
+> a pool's handle. The Redis, PostgreSQL and MySQL clients are
+> complete.
 > B103 in the [backlog](../backlog.md) tracks the work.
 
 Plenty should support many network protocols, starting with Redis and
@@ -129,7 +129,7 @@ connections to threads and actors.
 
 PostgreSQL did change the shared parts, twice: `can_start_tls` on a transport,
 and a lease that keeps its connection after a timeout until it is dropped, so
-that the client can cancel its query first. MySQL's login needed nothing more.
+that the client can cancel its query first. MySQL needed nothing more.
 
 The transport comes first because the pool's lease implements it. Step 3 does
 not depend on the others. B103 in the [backlog](../backlog.md) lists the issues.
