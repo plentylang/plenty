@@ -5,8 +5,8 @@
 #   examples/shop_server/check.sh [POSTGRES_PACKAGE REDIS_PACKAGE]
 #
 # The arguments are checkouts of the two client packages; without them, the
-# versions in plenty.toml are fetched. Needs Docker and curl. PLENTY names the
-# compiler (default: plenty).
+# versions in plenty.toml are fetched. Needs Docker, curl and Python 3. PLENTY
+# names the compiler (default: plenty).
 set -euo pipefail
 
 POSTGRES_IMAGE=postgres:19.0-alpine3.25
@@ -16,9 +16,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 containers=()
 server=
+proxy=
 
 finish() {
     [ -z "$server" ] || kill -KILL "$server" 2>/dev/null || true
+    [ -z "$proxy" ] || kill -KILL "$proxy" 2>/dev/null || true
     [ "${#containers[@]}" -eq 0 ] || docker rm --force --volumes "${containers[@]}" >/dev/null
     rm -rf "$work"
 }
@@ -71,7 +73,50 @@ wait_for docker exec "$database" pg_isready --quiet --host 127.0.0.1
 wait_for docker exec "$cache" redis-cli ping
 docker exec --interactive "$database" psql --quiet --username shop < "$here/schema.sql"
 
-SHOP_DATABASE_PORT=$(published "$database" 5432)
+# A proxy between the shop and PostgreSQL. While $work/open exists, it makes
+# the answer to COMMIT say that a transaction is open, so the commit succeeds
+# but the connection cannot return to the pool.
+cat > "$work/proxy.py" <<'END'
+import os, socket, sys, threading
+
+target, flag = int(sys.argv[1]), sys.argv[2]
+done = b"C\0\0\0\x0bCOMMIT\0Z\0\0\0\x05"
+
+def asked(data, state):
+    return data
+
+def answered(data, state):
+    if os.path.exists(flag):
+        return data.replace(done + b"I", done + b"T")
+    return data
+
+
+def pump(source, sink, change, state):
+    try:
+        while data := source.recv(65536):
+            sink.sendall(change(data, state))
+    except OSError:
+        pass
+    for end in (source, sink):
+        try:
+            end.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+listener = socket.create_server(("127.0.0.1", 0))
+print(listener.getsockname()[1], flush=True)
+while True:
+    client, _ = listener.accept()
+    server = socket.create_connection(("127.0.0.1", target))
+    state = {}
+    threading.Thread(target=pump, args=(client, server, asked, state), daemon=True).start()
+    threading.Thread(target=pump, args=(server, client, answered, state), daemon=True).start()
+END
+python3 "$work/proxy.py" "$(published "$database" 5432)" "$work/open" > "$work/port" &
+proxy=$!
+wait_for test -s "$work/port"
+
+SHOP_DATABASE_PORT=$(cat "$work/port")
 SHOP_CACHE_PORT=$(published "$cache" 6379)
 SHOP_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 export SHOP_DATABASE_PORT SHOP_CACHE_PORT SHOP_PORT SHOP_DATABASE_PASSWORD=plenty-test
@@ -83,6 +128,14 @@ expect "an item" "200 3 left" "$(request GET apple)"
 expect "the cache holds the amount" 3 "$(docker exec "$cache" redis-cli get apple)"
 expect "a sale" "200 sold" "$(request POST apple)"
 expect "a sale clears the cache" "200 2 left" "$(request GET apple)"
+
+touch "$work/open"
+expect "a sale whose connection is lost afterwards" "200 sold" "$(request POST apple)"
+rm "$work/open"
+expect "that sale clears the cache" "200 1 left" "$(request GET apple)"
+docker exec "$database" psql --quiet --username shop --command "update stock set amount = 2 where item = 'apple'"
+docker exec "$cache" redis-cli del apple >/dev/null
+
 expect "a sold-out item" "409 none left" "$(request POST pear)"
 expect "an unknown item" "404 no such item" "$(request GET plum)"
 expect "a sale of an unknown item" "404 no such item" "$(request POST plum)"
@@ -99,7 +152,7 @@ expect "the failed sale was undone" "200 1 left" "$(request GET apple)"
 
 for _ in 1 2 3 4 5 6 7 8; do request POST apple >> "$work/race" & racers+=($!); done
 wait "${racers[@]}"
-expect "sales recorded" 3 "$(docker exec "$database" psql --username shop --tuples-only --no-align --command 'select count(*) from sales')"
+expect "sales recorded" 4 "$(docker exec "$database" psql --username shop --tuples-only --no-align --command 'select count(*) from sales')"
 
 docker pause "$database" >/dev/null
 expect "a database that does not answer" "503 try again later" "$(request GET apple)"
