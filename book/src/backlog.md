@@ -32,7 +32,7 @@ CLI/data, JSON-service, mutual-TLS and HTTP qualification checks.
 | ---: | --- | --- |
 | 1 | [B13 — allocator coverage](#b13-coverage-checklist) | Check typed serialization against provider stack bounds separately from [JSON encoder storage](design/stdlib/json.md#choose-encoder-storage). |
 | 2 | B11 — returning a borrow chosen from several parameters | Assess extending [two-source shared views](completed-work/language-and-tooling.md#b11-borrowing) to ordinary references and wrapped returns. Preserve independent lookup keys. |
-| 3 | [B19 — record layout](#remaining-performance-work) | Measure natural field packing against 16-byte slots on representative records. Compare size, copy cost and elapsed time before deciding how to represent compact sums such as `Option[Box[T]]`. |
+| 3 | [B19 — record layout](#remaining-performance-work) | Use the [class field measurements](completed-work/performance.md#native-width-class-fields) to evaluate compact sum representations such as `Option[Box[T]]`. Compare size, copy cost and elapsed time. |
 | 4 | B85 — actor HTTPS throughput | Improve the one-worker small GET and recheck all six cases on an idle host. Follow with mixed-load tail latency and native ARM qualification. |
 | 5 | B96 — integer intervals | Build on `min`, `max` and enumeration bounds. Extend [comparison narrowing](design/language/03-types/intervals.md#limits) to `if` expressions, then consider `match` arms separately. |
 | 6 | B76 — analytical workloads | Use large or rejection-heavy sales reports to decide where streaming multiple outputs pays off. |
@@ -216,10 +216,10 @@ code-size growth.
   loop-carried bounds for unsigned locals written by constant remainder, and
   `Bounded` intervals with negative lower bounds. Plain integer fields receive
   no inferred bound (whole-program inference was rejected).
-- **Layout and cleanup:** natural record-field packing beyond 16-byte slots,
-  compact sum tags and niches (including `Option[Box[T]]`, which waits on record
-  packing), relocation/release plans for records holding ranges, sums or managed
-  fields, records over 192 bytes, and tuple release plans. Measure inline copies
+- **Layout and cleanup:** packing for tuple and multi-field variant payloads,
+  compact sum tags and niches (including `Option[Box[T]]`), relocation/release
+  plans for records holding ranges, sums or managed fields, records over
+  192 bytes, and tuple release plans. Measure inline copies
   beyond current runtime-copy paths; owned temporaries and nonscalar list rows
   still use runtime helpers. See the [inline text study](completed-work/performance.md#inline-text-in-records)
   for the trade-off between field width and allocation requests.

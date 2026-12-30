@@ -43,7 +43,11 @@ pub(super) unsafe fn stage(list: &mut Collection, mode: i64, value: u128) {
                 if let Some(record) = record {
                     let (field, t) = record.slots().nth(i as usize).expect("reserved field");
                     assert!(!field.flat);
-                    ranges::store(field.at, value, t);
+                    if field.scalar.is_some() {
+                        field.write(value, t);
+                    } else {
+                        ranges::store(field.at, value, t);
+                    }
                 } else {
                     assert_eq!(i, 0);
                     if crate::entries::scalar_bytes(ty).is_some() {

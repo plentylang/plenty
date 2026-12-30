@@ -23,6 +23,26 @@ These are local overhead measurements on a busy machine, using C `clock()`
 on one pinned CPU, three runs of 17 samples per variant, discarding the
 first sample of each run. They exclude compilation and report writing.
 
+## Native-width class fields
+
+B19 delivered [naturally aligned class fields](../design/toolchain/02-architecture/values.md#class-field-layout).
+An ordinary list adds a 16-byte slot to each of these records.
+
+| Fields in declaration order | Record bytes | List stride in bytes | 16 copies and drops (ms) | 64 scans (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `bool, i8, u16, f32, i64` | 80 → 16 | 96 → 32 | 987 → 327 | 48 → 19 |
+| `i64, i64` | 32 → 16 | 48 → 32 | 579 → 253 | 22 → 16 |
+| `u8, i64, u8` | 48 → 32 | 64 → 48 | 732 → 316 | 31 → 26 |
+
+Each run built 250,000 rows before timing, copied the list 16 times,
+then summed one `i64` field over 64 passes. Checksums matched. Times are
+medians of seven runs after warmup, alternating builds on one pinned CPU.
+The host was busy and the baseline used a previously built local compiler,
+so treat timings as indicative. Copies also benefited from skipping a
+second field walk for records without owned children.
+
+See [remaining layout work](../backlog.md#remaining-performance-work).
+
 ## Inline text in records
 
 B19 (issue #1146) kept the seven-byte inline limit. The

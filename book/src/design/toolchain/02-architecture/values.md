@@ -11,23 +11,38 @@ constant count/stride describe their headerless payload. Primitive strides use
 native widths; a nested array's stride is its exact logical payload width,
 separate from the outer ABI's 16-byte storage reservation. Copying and clearing
 packed nested arrays use that exact byte count; scalar runtime fields decode
-only their declared width. Existing class/enum layouts keep their field widths.
-Zero-width arrays retain their declared count during traversal, even though
-they reserve no payload bytes. See [arrays](../../language/03-types/arrays.md).
+only their declared width. Zero-width arrays retain their declared count during
+traversal, even though they reserve no payload bytes.
+See [arrays](../../language/03-types/arrays.md).
 
-Runtime record traversal advances a running slot offset, including each field's
-inline payload and any class cleanup state word. A complete pass takes one width
-lookup per field, without allocating an offset table. Hashing, equality, ordering,
-formatting, copying, relocation, and retain/release use this traversal. Copy
-failure cleanup walks the completed prefix backwards with a decreasing offset.
-This bounds offset work per pass; nested payload work and repeated visits while
-queued destruction resumes remain separate costs. Strings, the most common heap
-field, are freed during the pass and cause no resumption.
+## Class field layout
 
-A class with exactly one field and no `__del__` is represented as that field:
-same slot, same bytes, no record and no internal address. Constructing it,
-reading or moving its field, copying it, and releasing it are the field's own
-operations; `Wrap(file)` costs nothing beyond `file`. Its runtime descriptor
+Class records preserve declaration order. A class with `__del__` reserves a
+16-byte state word first. Each subsequent offset rounds up to the field's
+alignment.
+
+| Field representation | Size | Alignment |
+| --- | --- | --- |
+| Scalar, including a scalar-backed wrapper or atomic | Native width of 1, 2, 4 or 8 bytes | Same as width |
+| Flat record, array or static collection store | Inline reservation | 16 bytes |
+| Other field | 16-byte slot plus inline payload | 16 bytes |
+
+The record rounds up to a multiple of 16 bytes. For example, without a
+destructor, `u8, u64, u8` starts at offsets 0, 8 and 16 and reserves 32 bytes.
+Grouping the two bytes first gives offsets 0, 1 and 8 and reserves 16 bytes.
+An ordinary list row adds a 16-byte value slot to either record. Tuples and
+multi-field enum variants use full slots for scalar fields.
+
+Runtime traversal computes byte offsets as it visits fields, without an
+offset table. Hashing, equality, ordering, formatting, copying, relocation
+and cleanup use the same walk. On copy failure the runtime revisits completed
+fields in reverse order. A queued destruction can resume the walk after a
+heap child finishes.
+
+A non-view class with exactly one field and no `__del__` shares that field's
+slot and bytes. It has no separate record or internal address. Construction,
+reads, moves, copies and releases use the field's own operations.
+`Wrap(file)` costs nothing beyond `file`. Its runtime descriptor
 carries the field's layout under the class's name, so formatting still prints
 `Wrap(x=1)` and columnar lists still see one column. A one-field class with
 `__del__` needs the cleanup state word and keeps the record layout, as do

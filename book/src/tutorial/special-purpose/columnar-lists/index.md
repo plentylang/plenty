@@ -4,7 +4,11 @@
 (**structure of arrays / SoA**) instead of grouping fields by record (**array
 of structures / AoS**; see
 [Wikipedia's AoS and SoA explanation](https://en.wikipedia.org/wiki/AoS_and_SoA)).
-The layout belongs to the `clist`; `T` keeps its usual layout everywhere else.
+In an ordinary [class record](../../../design/language/03-types/classes.md),
+scalar fields use their native widths with padding for alignment. For example,
+placing two `u8` fields together before a `u64` saves space compared with
+putting one on either side. A `clist` stores each column separately, so
+reordering fields offers no such saving there.
 
 Use `clist[T]` when hot loops visit many wide records but touch only a few
 fields — contiguous columns pack more active fields into CPU cache lines for

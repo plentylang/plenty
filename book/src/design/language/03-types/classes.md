@@ -17,6 +17,12 @@ Without `__init__`, the generated constructor takes fields in declaration order.
 allocates nothing; arguments and initializer operations retain their own error
 contracts. `new` is a reserved class member.
 
+The compiler stores fields in declaration order. In a class record, a `bool`
+uses one byte and each integer or float uses its declared width. Padding
+aligns each scalar to its width, so grouping small fields can save space.
+The [record layout](../../toolchain/02-architecture/values.md#class-field-layout)
+is private to Plenty. Use explicit encodings for files and network messages.
+
 A class name without arguments is a [function value](../06-functions/02-function-values.md)
 with the constructor's positional signature: `make = Point` lets
 `make(3, 4)` construct a point. A generic class needs an explicit instance,

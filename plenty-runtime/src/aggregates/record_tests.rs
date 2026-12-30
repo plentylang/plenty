@@ -29,6 +29,7 @@ static INTEGER: Type = Type {
     array: None,
 };
 static WIDE: Type = Type {
+    kind: b'v',
     inline_bytes: 64,
     ..INTEGER
 };
@@ -71,7 +72,7 @@ fn copy_failure_clears_mixed_width_fields_without_consuming_source() {
             crate::accounting::fail_after(None);
         }
     }
-    // SAFETY: fields own their boxes, and the WIDE scalar reserves its payload
+    // SAFETY: fields own their boxes, and the synthetic WIDE slot reserves its payload
     // without embedded pointers. EMPTY has no payload, but still has a value slot.
     unsafe {
         let mut source = [0u128; 9];
@@ -162,8 +163,62 @@ fn record_slots_cover_variable_widths_and_class_state() {
 }
 
 #[test]
+fn scalar_fields_share_a_word_without_touching_neighbors() {
+    static BYTE: Type = Type {
+        kind: b'1',
+        ..INTEGER
+    };
+    static HALF: Type = Type {
+        kind: b'6',
+        ..INTEGER
+    };
+    static FIELDS: &[Variant] = &[
+        Variant {
+            name: "a",
+            fields: &[&BYTE],
+        },
+        Variant {
+            name: "b",
+            fields: &[&BYTE],
+        },
+        Variant {
+            name: "c",
+            fields: &[&HALF],
+        },
+        Variant {
+            name: "d",
+            fields: &[&INTEGER],
+        },
+    ];
+    let mut storage = [u128::MAX; 3];
+    let record = Record {
+        fields: Fields::Class(FIELDS),
+        state: true,
+        base: storage.as_mut_ptr(),
+    };
+    assert_eq!(record.bytes(), 32);
+    let base = storage.as_mut_ptr().cast::<u8>();
+    for ((field, ty), offset) in record.slots().zip([16, 17, 18, 24]) {
+        assert_eq!(field.at.cast::<u8>(), base.wrapping_add(offset));
+        // SAFETY: each descriptor names a naturally aligned field in storage.
+        unsafe {
+            field.clear(ty);
+            assert!(field.is_clear(ty));
+        }
+    }
+    assert_eq!(storage, [u128::MAX, 0xffff_ffff_0000_0000, u128::MAX]);
+    let (field, ty) = record.slot(1).unwrap();
+    // SAFETY: the second field holds one signed byte.
+    unsafe {
+        field.write(0x80, ty);
+        assert_eq!(field.read(), -128i64 as u64 as u128);
+    }
+    assert_eq!(storage[1], 0xffff_ffff_0000_8000);
+}
+
+#[test]
 fn variant_records_store_class_records_flat() {
-    // A class with a two-word record, such as `Point(x: i64, y: i64)`.
+    // A class with a two-word record, such as three i64 fields.
     static POINT: Type = Type {
         kind: b'C',
         inline_bytes: 32,

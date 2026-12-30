@@ -307,11 +307,10 @@ impl Lowerer<'_, '_> {
                         self.bcx.ins().iconcat(word, some)
                     }
                     ClistOp::CopyRow(_) => {
-                        // Fresh destination is already a snapshot. Store tagged
-                        // row slots once, preserving the primitive's exact bits.
-                        let storage = self.inline_storage(output.inline_bytes());
+                        // Initialize alignment gaps as well as the column bytes.
+                        let storage = self.record_storage(output.inline_bytes());
                         let mut prefix = 0;
-                        for (field, (_, ty)) in fields.iter().enumerate() {
+                        for (offset, ty) in row.get().field_layout() {
                             let address =
                                 self.clist_field_address(owner, capacity, prefix, index, ty);
                             let value = self.bcx.ins().load(
@@ -320,12 +319,11 @@ impl Lowerer<'_, '_> {
                                 address,
                                 0,
                             );
-                            let packed = self.pack(value, ty);
                             self.bcx.ins().store(
                                 MemFlagsData::trusted(),
-                                packed,
+                                value,
                                 storage,
-                                (field * 16) as i32,
+                                offset as i32,
                             );
                             prefix += clist::width(ty);
                         }
