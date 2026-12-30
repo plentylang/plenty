@@ -55,7 +55,9 @@ pub class Stock:
                     # connection, and the server undoes the transaction.
                     sale = sell_in(&mut client, item, deadline, cancel)?
                     client.commit(deadline, cancel)?
-                    postgres.release(client)?
+                    # The sale stands even if this fails, which only closes the
+                    # connection.
+                    drop(postgres.release(client))
                     if sale == Sale.Sold:
                         drop(self.forget(item, cancel))
                     return Ok(sale)
@@ -85,7 +87,7 @@ pub class Stock:
                         cancel
                     )? else Nothing
                     client.finish(deadline, cancel)?
-                    postgres.release(client)?
+                    drop(postgres.release(client))
                     return Ok(amount)
 
     def cached(
