@@ -164,7 +164,7 @@ mod lending {
         check(
             include_str!("fixtures/pool/traps.plenty"),
             &[PLAIN],
-            "trapped 500 parked 400\ndescriptors 0\nmemory True\n",
+            "trapped 500 100 parked 500\ndescriptors 0\nmemory True\n",
         );
     }
 

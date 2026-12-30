@@ -1518,3 +1518,12 @@ client (issue #1166). The [packages page](../design/stdlib/client-packages.md)
 lists tested servers and compares the pool with PgBouncer. The lesson's program
 is `examples/shop_server`. Its `check.sh` runs it against real servers in
 Docker, including without Redis and with PostgreSQL suspended.
+
+### Ending one actor
+
+[`kill`](../design/stdlib/actor.md#killing-an-actor) (issue #1168) ends an
+actor that is suspended, running, idle or not yet built, on serial and parallel
+stages. The parent receives `Exit.Killed`. A pooled connection that the actor
+had borrowed is closed and its place freed. The operation adds one comparison
+to a serial turn; a parallel worker checks its list of killed actors where it
+already holds the stage's lock.

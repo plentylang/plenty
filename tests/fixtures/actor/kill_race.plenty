@@ -1,0 +1,129 @@
+# Parents end their children from their own worker and from another, while the
+# children stop, trap, wait or run. Each child gives its parent one `Down`.
+import std.bytes
+from std.actor import Address, Context, Exit, Mail, StageCounter, Stats, heaps_live, parallel_stage, stage
+from std.net import bind_udp, loopback_v4
+from std.sync import CancellationToken
+from std.time import deadline_after, microseconds, monotonic_now, seconds
+
+const parents: i64 = 8
+const rounds: i64 = 400
+
+@copy
+pub class Counts:
+    # Calls of `kill` that returned `True`, and children that ended that way.
+    accepted: StageCounter
+    killed: StageCounter
+    downs: StageCounter
+    wrong: StageCounter
+
+pub class Node:
+    # 0 is a parent. A child's role is how it ends or waits.
+    role: i64
+    counts: Counts
+    peer: Option[Address]
+    child: Option[Address]
+    step: u64
+
+    def expect(self, holds: bool, ctx: &mut Context[Address, AllocError]) -> ():
+        if not holds:
+            drop(ctx.increment(self.counts.wrong))
+
+    def kill(self, to: Address, ctx: &mut Context[Address, AllocError]) -> ():
+        if ctx.kill(to):
+            drop(ctx.increment(self.counts.accepted))
+
+    def next(self: &mut Node, ctx: &mut Context[Address, AllocError]) -> Result[(), AllocError]:
+        self.step = self.step.wrapping_add(1u64)
+        role = i64(self.step.wrapping_mul(2654435761u64) % 5u64).wrapping_add(1)
+        child = ctx.spawn_isolated(role, 131072).unwrap()
+        self.child = Some(child)
+        match self.peer:
+            case Some(peer):
+                # A busy peer misses some of these.
+                drop(ctx.send(peer, child))
+            case Nothing:
+                pass
+        if self.step % 7u64 == 0u64:
+            # Before it is built.
+            self.kill(child, ctx)
+        else:
+            drop(ctx.after(&microseconds(u32(self.step % 5u64).wrapping_mul(50u32)), 1).unwrap())
+        Ok(())
+
+    pub def started(self: &mut Node, ctx: &mut Context[Address, AllocError]) -> Result[(), AllocError]:
+        nothing: Option[i64] = Nothing
+        match self.role:
+            case 0:
+                self.next(ctx)?
+            case 1:
+                ctx.stop()
+            case 2:
+                drop(nothing.unwrap())
+            case 3:
+                mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+                mut data = std.bytes.with_capacity(1)?
+                data.resize(1, 0u8)?
+                deadline = deadline_after(&monotonic_now(), &seconds(3600u32)).unwrap()
+                socket.receive_from(&mut data, 0, 1, &deadline, &CancellationToken()?).unwrap()
+            case 4:
+                while True:
+                    pass
+            case _:
+                pass
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[Address, AllocError], ctx: &mut Context[Address, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(other):
+                # Another parent's child, which may have ended long ago.
+                self.kill(other, ctx)
+            case Mail.Timer(_):
+                self.kill(self.child.unwrap(), ctx)
+            case Mail.Down(child, role, exit):
+                drop(ctx.increment(self.counts.downs))
+                self.expect(child == self.child.unwrap(), ctx)
+                self.expect(not ctx.kill(child), ctx)
+                match exit:
+                    case Exit.Killed:
+                        drop(ctx.increment(self.counts.killed))
+                    case Exit.Stopped:
+                        self.expect(role == 1, ctx)
+                    case Exit.Trapped(_):
+                        self.expect(role == 2, ctx)
+                    case Exit.Failed(_):
+                        self.expect(False, ctx)
+                if self.step == u64(rounds):
+                    ctx.stop()
+                else:
+                    self.next(ctx)?
+            case _:
+                self.expect(False, ctx)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Address, AllocError]) -> Result[Option[Node], AllocError]:
+        Ok(Some(Node(tag, self.counts, Nothing, Nothing, 0u64)))
+
+def main() -> ():
+    never = CancellationToken().unwrap()
+    mut many = parallel_stage[Node, Address, AllocError](16, 4, 8, 4).unwrap()
+    many.add_timers(64).unwrap()
+    a = Counts(many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap())
+    mut peer: Option[Address] = Nothing
+    for i in range(parents):
+        peer = Some(many.start(Node(0, a, peer, Nothing, 0u64), 65536).unwrap())
+    many.run(&deadline_after(&monotonic_now(), &seconds(60u32)).unwrap(), &never).unwrap()
+    report(&many.stats(), many.counter_value(a.accepted).unwrap(), many.counter_value(a.killed).unwrap(), many.counter_value(a.downs).unwrap(), many.counter_value(a.wrong).unwrap(), many.live())
+    mut one = stage[Node, Address, AllocError](16, 4, 8).unwrap()
+    one.add_timers(64).unwrap()
+    b = Counts(one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap())
+    peer = Nothing
+    for i in range(parents):
+        peer = Some(one.start(Node(0, b, peer, Nothing, 0u64), 65536).unwrap())
+    one.run(&deadline_after(&monotonic_now(), &seconds(60u32)).unwrap(), &never).unwrap()
+    report(&one.stats(), one.counter_value(b.accepted).unwrap(), one.counter_value(b.killed).unwrap(), one.counter_value(b.downs).unwrap(), one.counter_value(b.wrong).unwrap(), one.live())
+
+def report(s: &Stats, accepted: u64, killed: u64, downs: u64, wrong: u64, live: i64) -> ():
+    print("downs", downs, "wrong", wrong).unwrap()
+    print("some killed", killed > 0u64, "none unasked", killed <= accepted).unwrap()
+    print("ended", s.started == s.stopped.wrapping_add(s.trapped), "failed", s.failed, "live", live, "heaps", heaps_live()).unwrap()

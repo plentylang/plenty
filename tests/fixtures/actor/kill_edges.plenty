@@ -1,0 +1,191 @@
+# What a killed actor leaves for its parent, its children, its requesters and
+# the controller, on a serial stage and a parallel one.
+import std.bytes
+from std.actor import Address, Context, Exit, Mail, Reply, StageCounter, heaps_live, parallel_stage, stage
+from std.net import bind_udp, loopback_v4
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, milliseconds, monotonic_now, seconds
+
+@copy
+pub enum Role:
+    # Parents.
+    Supervised
+    Requesting
+    SelfKiller
+    Orphaning
+    Eager
+    Rebuilding
+    # Children.
+    Idle
+    KillsItself
+    Middle
+    KillsItsParent
+    Fails
+    # Kills the address it is sent, some time later.
+    Killer
+
+@copy
+pub class Counts:
+    killed: StageCounter
+    stopped: StageCounter
+    other: StageCounter
+    gone: StageCounter
+    hooks: StageCounter
+    after: StageCounter
+
+pub class Node:
+    role: Role
+    counts: Counts
+    other: Option[Address]
+    helper: Option[Address]
+
+    # Suspends the handler.
+    def pause(self, count: u32) -> ():
+        mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+        mut data = std.bytes.with_capacity(1).unwrap()
+        data.resize(1, 0u8).unwrap()
+        deadline = deadline_after(&monotonic_now(), &milliseconds(count)).unwrap()
+        drop(socket.receive_from(&mut data, 0, 1, &deadline, &CancellationToken().unwrap()))
+
+    # Stops at the last mail that the role expects. The reply and `Down` of
+    # one kill come in either order.
+    def settle(self: &mut Node, ctx: &mut Context[Address, AllocError]) -> ():
+        if self.role == Role.Requesting and self.other.is_some():
+            self.other = Nothing
+        else:
+            ctx.stop()
+
+    def child(self: &mut Node, tag: i64, ctx: &mut Context[Address, AllocError]) -> Address:
+        found = ctx.spawn_isolated(tag, 131072).unwrap()
+        self.other = Some(found)
+        found
+
+    pub def started(self: &mut Node, ctx: &mut Context[Address, AllocError]) -> Result[(), AllocError]:
+        match self.role:
+            case Role.Supervised:
+                found = self.child(0, ctx)
+                drop(ctx.restart(found, 5, &seconds(60u32)))
+                drop(ctx.after(&milliseconds(30u32), 1).unwrap())
+            case Role.Requesting:
+                drop(self.child(0, ctx))
+                drop(ctx.after(&milliseconds(30u32), 1).unwrap())
+            case Role.SelfKiller:
+                drop(self.child(1, ctx))
+            case Role.Orphaning:
+                drop(self.child(2, ctx))
+                drop(ctx.after(&milliseconds(30u32), 1).unwrap())
+            case Role.Eager:
+                found = self.child(0, ctx)
+                drop(ctx.kill(found))
+                self.pause(20u32)
+            case Role.Rebuilding:
+                found = self.child(4, ctx)
+                drop(ctx.restart(found, 5, &seconds(60u32)))
+                drop(ctx.after(&milliseconds(30u32), 1).unwrap())
+            case Role.KillsItself:
+                if ctx.kill(ctx.address()):
+                    drop(ctx.increment(self.counts.after))
+            case Role.Middle:
+                drop(ctx.spawn_isolated(3, 131072).unwrap())
+            case Role.KillsItsParent:
+                # The parent is dead by now. Its children live on.
+                drop(ctx.after(&milliseconds(200u32), 1).unwrap())
+            case Role.Fails:
+                drop(ctx.after(&milliseconds(60u32), 1).unwrap())
+            case _:
+                pass
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[Address, AllocError], ctx: &mut Context[Address, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(victim):
+                self.pause(200u32)
+                if ctx.kill(victim):
+                    drop(ctx.increment(self.counts.after))
+                ctx.stop()
+            case Mail.Timer(_):
+                match self.role:
+                    case Role.Requesting:
+                        # Never answered, so only the kill can end it.
+                        drop(ctx.request(self.other.unwrap(), ctx.address(), &seconds(3600u32)))
+                        drop(ctx.kill(self.other.unwrap()))
+                    case Role.Rebuilding:
+                        # The child fails during this pause and waits for a
+                        # rebuild, which this actor would have to run.
+                        ctx.send(self.helper.unwrap(), self.other.unwrap()).unwrap()
+                        self.pause(600u32)
+                    case Role.KillsItsParent:
+                        drop(ctx.increment(self.counts.after))
+                        ctx.stop()
+                    case Role.Fails:
+                        return Err(AllocError.CapacityOverflow)
+                    case _:
+                        drop(ctx.kill(self.other.unwrap()))
+            case Mail.Reply(_, reply):
+                match reply:
+                    case Reply.Gone:
+                        drop(ctx.increment(self.counts.gone))
+                        self.settle(ctx)
+                    case _:
+                        drop(ctx.increment(self.counts.other))
+            case Mail.Down(_, _, exit):
+                match exit:
+                    case Exit.Killed:
+                        drop(ctx.increment(self.counts.killed))
+                    case Exit.Stopped:
+                        drop(ctx.increment(self.counts.stopped))
+                    case _:
+                        drop(ctx.increment(self.counts.other))
+                # Leaves time for a second `Down`, which must not come.
+                self.pause(5u32)
+                self.settle(ctx)
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Address, AllocError]) -> Result[Option[Node], AllocError]:
+        drop(ctx.increment(self.counts.hooks))
+        roles = [Role.Idle, Role.KillsItself, Role.Middle, Role.KillsItsParent, Role.Fails]?
+        Ok(Some(Node(roles[tag], self.counts, Some(ctx.address()), Nothing)))
+
+def soon() -> Deadline:
+    deadline_after(&monotonic_now(), &seconds(10u32)).unwrap()
+
+def main() -> ():
+    never = CancellationToken().unwrap()
+    roles = [Role.Supervised, Role.Requesting, Role.SelfKiller, Role.Orphaning, Role.Eager, Role.Rebuilding].unwrap()
+    for role in &roles:
+        mut one = stage[Node, Address, AllocError](4, 2, 4).unwrap()
+        one.add_timers(8).unwrap()
+        a = Counts(one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap())
+        mut helper: Option[Address] = Nothing
+        if *role == Role.Rebuilding:
+            helper = Some(one.start(Node(Role.Killer, a, Nothing, Nothing), 131072).unwrap())
+        drop(one.start(Node(*role, a, Nothing, helper), 131072).unwrap())
+        one.run(&soon(), &never).unwrap()
+        s = one.stats()
+        print(*role, "killed", one.counter_value(a.killed).unwrap(), "stopped", one.counter_value(a.stopped).unwrap(), "other", one.counter_value(a.other).unwrap(), "gone", one.counter_value(a.gone).unwrap(), "hooks", one.counter_value(a.hooks).unwrap(), "after", one.counter_value(a.after).unwrap(), "stats", s.started, s.stopped, s.failed, s.trapped, s.restarted, s.lost).unwrap()
+        mut many = parallel_stage[Node, Address, AllocError](4, 2, 4, 2).unwrap()
+        many.add_timers(8).unwrap()
+        b = Counts(many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap())
+        mut assistant: Option[Address] = Nothing
+        if *role == Role.Rebuilding:
+            assistant = Some(many.start(Node(Role.Killer, b, Nothing, Nothing), 131072).unwrap())
+        drop(many.start(Node(*role, b, Nothing, assistant), 131072).unwrap())
+        many.run(&soon(), &never).unwrap()
+        t = many.stats()
+        print(*role, "killed", many.counter_value(b.killed).unwrap(), "stopped", many.counter_value(b.stopped).unwrap(), "other", many.counter_value(b.other).unwrap(), "gone", many.counter_value(b.gone).unwrap(), "hooks", many.counter_value(b.hooks).unwrap(), "after", many.counter_value(b.after).unwrap(), "stats", t.started, t.stopped, t.failed, t.trapped, t.restarted, t.lost).unwrap()
+    # The controller ends an idle actor and a suspended one.
+    mut one = stage[Node, Address, AllocError](4, 2, 4).unwrap()
+    a = Counts(one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap(), one.add_counter().unwrap())
+    idle = one.start(Node(Role.Idle, a, Nothing, Nothing), 131072).unwrap()
+    print("controller", one.kill(idle), one.kill(idle), one.live()).unwrap()
+    parked = one.start(Node(Role.Eager, a, Nothing, Nothing), 131072).unwrap()
+    print("suspended", one.node(parked).is_none(), one.live(), one.kill(parked), one.kill(parked), one.live()).unwrap()
+    mut many = parallel_stage[Node, Address, AllocError](4, 2, 4, 2).unwrap()
+    b = Counts(many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap(), many.add_counter().unwrap())
+    first = many.start(Node(Role.Idle, b, Nothing, Nothing), 131072).unwrap()
+    second = many.start(Node(Role.Eager, b, Nothing, Nothing), 131072).unwrap()
+    print("controller", many.kill(first), many.kill(first), many.kill(second), many.kill(second)).unwrap()
+    many.run(&soon(), &never).unwrap()
+    print("live", many.live(), "heaps", heaps_live()).unwrap()

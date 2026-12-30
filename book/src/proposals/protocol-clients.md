@@ -1,6 +1,6 @@
 # Protocol clients shared by threads and actors
 
-> **Status: Partly implemented.** Only step 7 of the [delivery order](#delivery-order) remains.
+> **Status: Partly implemented.** Of the [delivery order](#delivery-order), only the second half of step 7 remains: cancellation when an HTTP client disconnects.
 > [Writing a protocol client](../design/stdlib/protocol-clients.md) describes the
 > result, and [Database client packages](../design/stdlib/client-packages.md)
 > lists the clients. B103 in the [backlog](../backlog.md) tracks the rest.

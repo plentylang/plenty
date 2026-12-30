@@ -1,0 +1,156 @@
+# Kills actors suspended in each kind of wait, running without a wait, idle,
+# or not built yet. Every slot is reused, so a stale address must not reach
+# the actor that has it now.
+import std.bytes
+import std.fs
+import std.path
+import std.ready
+from std.actor import Address, Context, Exit, Mail, StageCounter, Undelivered, heaps_live, parallel_stage, stage
+from std.io import write_all
+from std.net import bind_udp, connect, listen, loopback_v4
+from std.ready import Interest
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, milliseconds, monotonic_now, seconds
+
+const boss: i64 = -1
+const reading: i64 = 0
+const accepting: i64 = 1
+const writing: i64 = 2
+const connecting: i64 = 3
+const waiting: i64 = 4
+const looping: i64 = 5
+const idle: i64 = 6
+const kinds: i64 = 7
+const rounds: i64 = 3
+
+def soon(count: u32) -> Deadline:
+    deadline_after(&monotonic_now(), &seconds(count)).unwrap()
+
+def descriptors() -> i64:
+    mut entries = std.fs.read_dir(&std.path.from_text("/proc/self/fd").unwrap()).unwrap()
+    mut total = 0
+    while entries.next().unwrap().is_some():
+        total = total.wrapping_add(1)
+    total
+
+@copy
+pub class Counts:
+    dropped: StageCounter
+    killed: StageCounter
+    wrong: StageCounter
+
+pub class Node:
+    kind: i64
+    counts: Counts
+    victim: Option[Address]
+    step: i64
+
+    def expect(self, holds: bool, ctx: &mut Context[i64, AllocError]) -> ():
+        if not holds:
+            drop(ctx.increment(self.counts.wrong))
+
+    # Holds a socket, a watch, a timer, and a wait that lasts an hour.
+    def block(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        token = CancellationToken()?
+        deadline = soon(3600u32)
+        mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+        ctx.watch(&socket, Interest.Read).unwrap()
+        drop(ctx.after(&seconds(3600u32), 1).unwrap())
+        mut data = std.bytes.with_capacity(65536)?
+        data.resize(65536, 0u8)?
+        listener = listen(&loopback_v4(0u16), 1).unwrap()
+        address = listener.local_address().unwrap()
+        if self.kind == reading:
+            socket.receive_from(&mut data, 0, 1, &deadline, &token).unwrap()
+        elif self.kind == accepting:
+            listener.accept(&deadline, &token).unwrap()
+        elif self.kind == writing:
+            mut client = connect(&address, &deadline, &token).unwrap()
+            while True:
+                write_all(&mut client, &data).unwrap()
+        elif self.kind == connecting:
+            # The kernel drops a handshake that a full backlog cannot hold.
+            first = connect(&address, &deadline, &token).unwrap()
+            second = connect(&address, &deadline, &token).unwrap()
+            third = connect(&address, &deadline, &token).unwrap()
+        elif self.kind == waiting:
+            std.ready.wait(socket.descriptor(), Interest.Read, &deadline, &token).unwrap()
+        else:
+            while True:
+                pass
+        # Every wait above outlasts the test.
+        drop(ctx.increment(self.counts.wrong))
+        Ok(())
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.kind == boss:
+            self.victim = Some(ctx.spawn_isolated(0, 1048576).unwrap())
+            drop(ctx.after(&milliseconds(10u32), 1).unwrap())
+        elif self.kind == idle:
+            drop(ctx.after(&seconds(3600u32), 1).unwrap())
+        else:
+            self.block(ctx)?
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Timer(_):
+                victim = self.victim.unwrap()
+                kind = self.step // rounds
+                if kind != idle:
+                    self.expect(ctx.send(victim, 1).is_ok(), ctx)
+                    self.expect(not ctx.stop_actor(victim), ctx)
+                self.expect(ctx.kill(victim), ctx)
+                self.expect(not ctx.kill(victim), ctx)
+                match ctx.send(victim, 1):
+                    case Err(Undelivered.Gone(_)):
+                        pass
+                    case _:
+                        self.expect(False, ctx)
+            case Mail.Down(child, _, exit):
+                match exit:
+                    case Exit.Killed:
+                        drop(ctx.increment(self.counts.killed))
+                    case _:
+                        self.expect(False, ctx)
+                self.expect(child == self.victim.unwrap(), ctx)
+                self.step = self.step.wrapping_add(1)
+                if self.step == kinds * rounds:
+                    ctx.stop()
+                    return Ok(())
+                self.victim = Some(ctx.spawn_isolated(self.step // rounds, 1048576).unwrap())
+                # Killed already, so nothing may reach the slot's new actor.
+                self.expect(not ctx.kill(child), ctx)
+                drop(ctx.after(&milliseconds(10u32), 1).unwrap())
+            case _:
+                self.expect(False, ctx)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        Ok(Some(Node(tag, self.counts, Nothing, 0)))
+
+def serial() -> ():
+    mut actors = stage[Node, i64, AllocError](2, 1, 4).unwrap()
+    actors.add_timers(4).unwrap()
+    counts = Counts(actors.add_counter().unwrap(), actors.add_counter().unwrap(), actors.add_counter().unwrap())
+    drop(actors.start(Node(boss, counts, Nothing, 0), 65536).unwrap())
+    actors.run(&soon(30u32), &CancellationToken().unwrap()).unwrap()
+    s = actors.stats()
+    print("serial killed", actors.counter_value(counts.killed).unwrap(), "wrong", actors.counter_value(counts.wrong).unwrap(), "stopped", s.stopped, "other", s.failed, s.trapped, "live", actors.live()).unwrap()
+
+def parallel(workers: Positive[i64]) -> ():
+    mut actors = parallel_stage[Node, i64, AllocError](2, 1, 4, workers).unwrap()
+    actors.add_timers(4).unwrap()
+    counts = Counts(actors.add_counter().unwrap(), actors.add_counter().unwrap(), actors.add_counter().unwrap())
+    drop(actors.start(Node(boss, counts, Nothing, 0), 65536).unwrap())
+    actors.run(&soon(30u32), &CancellationToken().unwrap()).unwrap()
+    s = actors.stats()
+    print("parallel killed", actors.counter_value(counts.killed).unwrap(), "wrong", actors.counter_value(counts.wrong).unwrap(), "stopped", s.stopped, "other", s.failed, s.trapped, "live", actors.live()).unwrap()
+
+def main() -> ():
+    before = descriptors()
+    serial()
+    print("extra descriptors", descriptors().wrapping_sub(before), "heaps", heaps_live()).unwrap()
+    parallel(1)
+    parallel(2)
+    print("extra descriptors", descriptors().wrapping_sub(before), "heaps", heaps_live()).unwrap()

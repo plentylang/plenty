@@ -165,6 +165,8 @@ pub enum Exit[E]:
     Failed(E)
     # A handler trapped or exhausted its heap. The heap was discarded.
     Trapped(TrapKind)
+    # Ended by `kill`. A killed actor is not restarted.
+    Killed
 
 # Why an actor trapped. The runtime prints the trap's message and position.
 @copy
@@ -245,6 +247,7 @@ pub class Stats:
     # Includes isolated construction attempts, even if their hook fails
     # before a node can run `started`.
     pub started: i64
+    # Includes killed actors.
     pub stopped: i64
     pub failed: i64
     pub trapped: i64
@@ -346,6 +349,9 @@ class Mailbox[M, E]:
     blocking_pending: bool
     blocking_turn: bool
     blocking_cursor: i64
+    # Accepts nothing more; the stage ends it once no handler runs.
+    killed: bool
+    kill_next: i64
 
 # A timer or a pending request. Records live outside every actor heap, are
 # allocated by `Stage.add_timers`, and are linked by index, so handlers use
@@ -451,6 +457,19 @@ pub class Context[M, E]:
             mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             return __actor_operation(&mut witness, "stop_actor", to)
         __actor_operation(&mut self._witness, "stop_actor", to)
+
+    # Ends the actor at `to` without asking it: a suspended handler is
+    # abandoned, queued mail is dropped, and its parent receives
+    # `Exit.Killed`. Needs no mailbox room. False when it has already
+    # stopped. An actor that kills itself stops as with `stop`.
+    pub def kill(self: &mut Context[M, E], to: Address) -> bool:
+        if to == self._identity:
+            self.stop()
+            return True
+        if self._parallel:
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
+            return __actor_operation(&mut witness, "kill", to)
+        __actor_operation(&mut self._witness, "kill", to)
 
     # Reserves a child slot, a heap of `limit` bytes and a mailbox. After the
     # handler returns, the stage calls the parent's `spawn(tag, child,
@@ -761,6 +780,10 @@ class RemoteInbox[M]:
     blocking_pending: bool
     blocking_turn: bool
     blocking_cursor: i64
+    # Accepts no new mail. `kill_linked` while its home has yet to end it.
+    killed: bool
+    kill_linked: bool
+    kill_next: i64
 
     def fallback(self) -> InboxItem:
         if self.notice_head >= 0:
@@ -1047,6 +1070,8 @@ class ParallelDirectory[M, E]:
     rebuilds: list[Option[Rebuild[E]]]
     clocks: WorkerClocks
     stats: Stats
+    # The first killed actor of each home, linked through `kill_next`.
+    kills: list[i64]
 
     def collect_blocking(self: &mut ParallelDirectory[M, E], home: i64) -> bool:
         mut full = False
@@ -1078,13 +1103,90 @@ class ParallelDirectory[M, E]:
 
     def record_exit(self: &mut ParallelDirectory[M, E], reason: &Exit[E]) -> ():
         match reason:
-            case Exit.Stopped:
+            case Exit.Stopped | Exit.Killed:
                 self.stats.stopped = count_event(self.stats.stopped)
             case Exit.Failed(_):
                 self.stats.failed = count_event(self.stats.failed)
             case Exit.Trapped(_):
                 self.stats.trapped = count_event(self.stats.trapped)
 
+    # Marks a live actor and asks its home to end it. A provisional child
+    # belongs to its parent's worker, which checks the mark before it builds
+    # the child and links it when it publishes the child.
+    def kill(self: &mut ParallelDirectory[M, E], to: Address) -> bool:
+        if self.key(to) < 0:
+            return False
+        index = slot_of(to.key())
+        match &mut self.inboxes[index]:
+            case Some(box):
+                if box.killed:
+                    return False
+                box.killed = True
+            case Nothing:
+                return False
+        if self.ready.links[index].state != DispatchState.Constructing:
+            self.link_kill(index)
+        True
+
+    def link_kill(self: &mut ParallelDirectory[M, E], index: i64) -> ():
+        home = self.placements.slots[index].worker
+        match &mut self.inboxes[index]:
+            case Some(box):
+                box.kill_linked = True
+                box.kill_next = self.kills[home]
+            case Nothing:
+                return
+        self.kills[home] = index
+        self.ready.changes.flags[home].store(True, Ordering.Release)
+        self.signal(home)
+
+    # The next killed actor of this home. The home calls this between turns,
+    # so a running state means a ticket that the home has not dispatched.
+    def take_kill(self: &mut ParallelDirectory[M, E], home: i64) -> Option[Address]:
+        index = self.kills[home]
+        if index < 0:
+            return Nothing
+        match &mut self.inboxes[index]:
+            case Some(box):
+                self.kills[home] = box.kill_next
+                box.kill_linked = False
+            case Nothing:
+                __trap("missing killed actor")
+        Some(address(index, self.placements.slots[index].generation))
+
+    # An actor that ends by itself first leaves the list before its slot
+    # can be reused.
+    def unlink_kill(self: &mut ParallelDirectory[M, E], index: i64) -> ():
+        mut following = -1
+        match &mut self.inboxes[index]:
+            case Some(box):
+                if not box.kill_linked:
+                    return
+                box.kill_linked = False
+                following = box.kill_next
+            case Nothing:
+                return
+        home = self.placements.slots[index].worker
+        mut at = self.kills[home]
+        if at == index:
+            self.kills[home] = following
+            return
+        while at >= 0:
+            match &mut self.inboxes[at]:
+                case Some(box):
+                    if box.kill_next == index:
+                        box.kill_next = following
+                        return
+                    at = box.kill_next
+                case Nothing:
+                    return
+
+    def is_killed(self, index: i64) -> bool:
+        match &self.inboxes[index]:
+            case Some(box):
+                box.killed
+            case Nothing:
+                False
 
     def reserve(self: &mut ParallelDirectory[M, E]) -> Option[Placement]:
         if self.closing:
@@ -1227,7 +1329,7 @@ class ParallelDirectory[M, E]:
             return False
         # HttpWorkers provisions a seventeenth physical cell for each inbox.
         capacity = len(items).wrapping_sub(1) if self.http_retry_slot else len(items)
-        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity, False, True, 0))
+        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity, False, True, 0, False, False, -1))
         if constructing:
             self.ready.links[index].state = DispatchState.Constructing
         else:
@@ -1286,7 +1388,7 @@ class ParallelDirectory[M, E]:
     def replace_for_rebuild(self: &mut ParallelDirectory[M, E], request: SpawnRequest, replacement: RemoteInbox[M], link: ParentLink) -> (Option[RemoteInbox[M]], bool):
         index = slot_of(request.place.actor.key())
         parent = link.turn
-        if replacement.key < 0 or self.key(parent.actor) != parent.incarnation:
+        if replacement.key < 0 or self.key(parent.actor) != parent.incarnation or self.is_killed(index):
             return (Nothing, False)
         # Re-read the parent's latest policy after physical admission.
         now = clock_now()
@@ -1404,7 +1506,7 @@ class ParallelDirectory[M, E]:
             ticket = self.take_queued(home, self.ready.homes[home].first)
             local.append(ticket)
         local.due = u64.wrapping_from(self.wait_deadline(home))
-        self.ready.changes.flags[home].store(self.ready.homes[home].first >= 0, Ordering.Release)
+        self.ready.changes.flags[home].store(self.ready.homes[home].first >= 0 or self.kills[home] >= 0, Ordering.Release)
 
     # Pause returns undispatched claims in front of later directory arrivals.
     def return_claims(self: &mut ParallelDirectory[M, E], home: i64, local: &mut HomeTickets) -> ():
@@ -1487,6 +1589,8 @@ class ParallelDirectory[M, E]:
             return -1
         match &self.inboxes[slot_of(to._key)]:
             case Some(box):
+                if box.killed:
+                    return -1
                 room = box.capacity.wrapping_sub(box.count)
                 if room != 0:
                     reserved = __actor_heap(op_delivery_begin, target)
@@ -1709,6 +1813,10 @@ class ParallelOperations[M, E]:
             __actor_heap(op_delivery_unreserve, 2 if wake else 1)
         drop(__actor_heap(op_delivery_end, 0))
         True
+
+    def kill(self, to: Address) -> bool:
+        with self.directory.lock() as slots:
+            return slots.kill(to)
 
     def send(self, to: Address, message: M) -> Result[(), Undelivered[M]]:
         mut key = -1
@@ -2029,6 +2137,7 @@ class RootReservation[N, M, E]:
             slots.retire_jobs(self.place.actor)
             slots.end_clocks(slots.inbox_key(self.place.actor))
             slots.ready.remove(self.place.worker, index)
+            slots.unlink_kill(index)
             slots.placements.slots[index].published = False
             old = replace(slots.inboxes[index], Nothing)
             match &old:
@@ -2072,6 +2181,7 @@ class RootReservation[N, M, E]:
                     with self.directory.lock() as slots:
                         index = slot_of(request.place.actor.key())
                         slots.end_clocks(slots.inbox_key(request.place.actor))
+                        slots.unlink_kill(index)
                         inbox = replace(slots.inboxes[index], Nothing)
                         slots.ready.remove(request.place.worker, index)
                         slots.stats.stopped = count_event(slots.stats.stopped)
@@ -2135,6 +2245,8 @@ def copy_exit[E](reason: &Exit[E]) -> Exit[E]:
             Exit[E].Trapped(*kind)
         case Exit.Stopped:
             Exit[E].Stopped
+        case Exit.Killed:
+            Exit[E].Killed
     __actor_heap(op_delivery_restore, 0)
     value
 
@@ -2312,6 +2424,8 @@ class PinnedRoot[N, M, E]:
         with self.lease.directory.lock() as slots:
             match &slots.inboxes[index]:
                 case Some(box):
+                    if box.killed:
+                        return False
                     selected = box.supervision
                     capacity = box.capacity
                     size = len(box.items)
@@ -2335,7 +2449,7 @@ class PinnedRoot[N, M, E]:
             return False
         key = __actor_heap(op_delivery_key, fresh)
         request = SpawnRequest(place, fresh, WorkerOperations(StageCounters(0, cells.unwrap()), False), policy.parent.tag, policy.isolated)
-        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity, False, True, 0)
+        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity, False, True, 0, False, False, -1)
         mut old: Option[RemoteInbox[M]] = Nothing
         mut pinned = False
         with self.lease.directory.lock() as slots:
@@ -2406,8 +2520,13 @@ def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M,
     ctx = Context[M, E](actor, heap, Nothing, Nothing, True)
     parent_address = parent.lease.place.actor
     mut link: Option[ParentLink] = Nothing
+    mut killed = False
     with operations.directory.lock() as slots:
         link = Some(ParentLink(TurnTicket(parent_address, slots.key(parent_address)), tag))
+        killed = slots.is_killed(slot_of(actor.key()))
+    if killed:
+        drop(pending.root.finish(link, Exit[E].Killed))
+        return ChildBuild[N, M, E].Notified
     result = __actor_bound(heap, pinned_spawn[N, M, E], &mut pending.root.operations, operations, parent.heap, tag, actor, ctx)
     if original.is_some() and not isolated:
         match &result:
@@ -2504,6 +2623,8 @@ def publish_child[N, M, E](child: PendingChild[N, M, E]) -> bool:
                         routes.nodes[index] = Some(pending.root)
                         slots.ready.links[index].state = DispatchState.Idle
                         drop(slots.ready.enqueue(place.worker, index))
+                        if slots.is_killed(index):
+                            slots.link_kill(index)
                         __actor_heap(op_worker_signal, home.wake)
                         return True
                 case _:
@@ -2529,6 +2650,13 @@ class HomeTickets:
     def append(self: &mut HomeTickets, ticket: TurnTicket) -> ():
         self.items[ring_at(self.head, self.count, len(self.items))] = ticket
         self.count = self.count.wrapping_add(1)
+
+    # Withdraws the ticket of an actor that ends without a turn.
+    def forget(self: &mut HomeTickets, actor: Address) -> ():
+        for _ in range(self.count):
+            ticket = self.pop()
+            if ticket.actor != actor:
+                self.append(ticket)
 
     def pop(self: &mut HomeTickets) -> TurnTicket:
         ticket = self.items[self.head]
@@ -2672,6 +2800,27 @@ class PinnedWorker[N, M, E]:
             case Nothing:
                 __trap("missing pinned actor")
 
+    # Ends a killed actor between turns, as shutdown would: a suspended
+    # handler is abandoned with its heap, and an idle node is dropped.
+    def end_killed(self: &mut PinnedWorker[N, M, E], actor: Address) -> ():
+        self.local.forget(actor)
+        key = actor.key()
+        match self.roots.pop(&key):
+            case Some(owned):
+                mut root = owned
+                drop(root.finish(root.parent, Exit[E].Killed))
+                return
+            case Nothing:
+                pass
+        match &self.children:
+            case Some(routes):
+                taken = with routes.lock() as state:
+                    replace(state.nodes[slot_of(key)], Nothing)
+                mut child = taken.unwrap()
+                drop(child.finish(child.parent, Exit[E].Killed))
+            case Nothing:
+                __trap("missing pinned actor")
+
     # A worker enters this loop on its own scheduler stack after admitting its
     # roots. Even a worker with no roots participates in every run. Drop each
     # command's counter table before acknowledging so idle homes cannot retain
@@ -2755,9 +2904,18 @@ class PinnedWorker[N, M, E]:
                 0u64
             scan = not epoch or self.blocking_rescan or self.blocking_epoch != observed
             mut running = True
+            mut killed: Option[Address] = Nothing
             if not epoch or self.local.count == 0 or self.changed.load(Ordering.Acquire):
                 with self.shared.directory.lock() as slots:
                     running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
+                    if running:
+                        killed = slots.take_kill(self.home)
+            match killed:
+                case Some(actor):
+                    self.end_killed(actor)
+                    continue
+                case Nothing:
+                    pass
             if running:
                 if not epoch or self.local.count == 0 or self.ready_turns == 0:
                     match self.collect_events(epoch):
@@ -2923,6 +3081,9 @@ class ParallelControl[N, M, E]:
         with self.directory.lock() as slots:
             slots.closing = True
             detach_pools(&mut slots.pools)
+            # Each home ends every actor below, killed or not.
+            for home in range(len(slots.kills)):
+                slots.kills[home] = -1
             for index in range(len(slots.placements.slots)):
                 slot = &slots.placements.slots[index]
                 if slot.worker >= 0 and not slot.published:
@@ -3026,7 +3187,7 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     records: list[WorkerClock] = []?
     mut clocks = WorkerClocks(records, -1, [-1 for _ in range(workers)]?)
     clocks.grow(NonNegative[i64].try_from(clock_capacity).unwrap())?
-    shared = Shared(Mutex(ParallelDirectory[M, E](False, []?, False, directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0))))?
+    shared = Shared(Mutex(ParallelDirectory[M, E](False, []?, False, directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), [-1 for _ in range(workers)]?)))?
     ports = [run_port[N, M, E]()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?
     counters = Shared(AtomicCounters(0, []?))?
@@ -3142,6 +3303,11 @@ pub class ParallelStage[N, M, E]:
     pub def stop_actor(self: &mut ParallelStage[N, M, E], to: Address) -> bool:
         self.pool.control.worker_operations().stop_actor(to)
 
+    # Ends an actor as `Context.kill` does. Between runs, the next `run`
+    # completes it.
+    pub def kill(self: &mut ParallelStage[N, M, E], to: Address) -> bool:
+        self.pool.control.worker_operations().kill(to)
+
     pub def run(self: &mut ParallelStage[N, M, E], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), WaitError]:
         self.pool.control.run(deadline, cancel)
 
@@ -3166,7 +3332,7 @@ pub class ParallelStage[N, M, E]:
             for entry in &slots.inboxes:
                 match entry:
                     case Some(box):
-                        if box.live:
+                        if box.live and not box.killed:
                             count = count.wrapping_add(1)
                     case Nothing:
                         pass
@@ -3306,6 +3472,8 @@ class StageState[M, E]:
     _order: list[i64]
     _order_count: i64
     pools: list[offload.PoolKey]
+    # Killed actors still to be ended, linked through `kill_next`.
+    _kill_head: i64
 
     def blocking_route(self: &mut StageState[M, E], actor: Address, pool: offload.PoolKey) -> (i64, i64, i64):
         if not (pool in self.pools) or not self.accepts(actor.key()):
@@ -3372,6 +3540,18 @@ class StageState[M, E]:
         if self._boxes[index].count == len(self._boxes[index].items):
             return False
         self.push(index, Some(Mail[M, E].Stop))
+        True
+
+    # Refuses everything more for the actor at `to`. The stage ends it when
+    # the running handler returns or parks, since a spawn hook may be
+    # borrowing its node now. False when it has already stopped.
+    def kill(self: &mut StageState[M, E], to: Address) -> bool:
+        if not self.accepts(to._key):
+            return False
+        index = slot_of(to._key)
+        self._boxes[index].killed = True
+        self._boxes[index].kill_next = self._kill_head
+        self._kill_head = index
         True
 
     # Reserves a child slot, a heap of `limit` bytes and a mailbox. After the
@@ -3776,7 +3956,7 @@ class StageState[M, E]:
         if index >= len(self._boxes):
             return False
         box = &self._boxes[index]
-        box.heap >= 0 and box.generation == generation_of(key)
+        box.heap >= 0 and box.generation == generation_of(key) and not box.killed
 
     # Queues `mail` for slot `index`, which has room.
     def push(self: &mut StageState[M, E], index: i64, mail: Option[Mail[M, E]]) -> ():
@@ -3868,6 +4048,7 @@ class StageState[M, E]:
                 box.saved_spawns = -1
                 box.saved_stop = False
                 box.io_waiting = False
+                box.killed = False
                 Ok(index)
             case Err(_):
                 __actor_heap(op_discard, heap)
@@ -3945,6 +4126,12 @@ pub class Stage[N, M, E]:
 
     pub def stop_actor(self: &mut Stage[N, M, E], to: Address) -> bool:
         self._context.stop_actor(to)
+
+    # Ends an actor without asking it; see `Context.kill`.
+    pub def kill(self: &mut Stage[N, M, E], to: Address) -> bool:
+        accepted = self._context.kill(to)
+        self.end_killed()
+        accepted
 
     # Allocates `count` more timer records. Each `Context.after` or
     # `Context.every` timer and each pending request holds one until it
@@ -4246,6 +4433,8 @@ pub class Stage[N, M, E]:
         result = __actor_turn(heap, run_turn, &mut self._operations, &mut self._context, node, mail, identity, heap, False)
         if __actor_heap(op_parked, heap) == 1:
             self.save_turn(index)
+            if self._context._kill_head >= 0:
+                self.end_killed()
             return
         match result:
             case Ok((returned, outcome)):
@@ -4261,10 +4450,38 @@ pub class Stage[N, M, E]:
             child = self.take_restart(index)
             match replace(self._context._boxes[child].restart_exit, Nothing):
                 case Some(exit):
+                    if self._context._boxes[child].killed:
+                        drop(exit)
+                        self._context._stats.stopped = count_event(self._context._stats.stopped)
+                        self.retire_final(child, Exit[E].Killed)
+                        continue
                     ending = self.rebuild(index, child, exit)
                     self.conclude(ending)
                 case Nothing:
                     pass
+        if self._context._kill_head >= 0:
+            self.end_killed()
+
+    # Ends the actors that `kill` marked. No handler or hook is running, so
+    # each target is idle or suspended, or waits for a suspended parent to
+    # build it. The parent ends the last kind instead of building it.
+    def end_killed(self: &mut Stage[N, M, E]) -> ():
+        while self._context._kill_head >= 0:
+            index = self._context._kill_head
+            self._context._kill_head = self._context._boxes[index].kill_next
+            box = &self._context._boxes[index]
+            # The target may have ended by itself since it was marked.
+            if box.heap < 0 or box.pending:
+                continue
+            if box.saved_spawns >= 0:
+                self.restore_turn(index)
+                self.release_spawns(0, self._context._worker._spawn_count)
+            # A suspended handler still owns its node, on its own stack.
+            if __actor_heap(op_parked, self._context._boxes[index].heap) == 0:
+                self.finish(index)
+            self._context._stats.stopped = count_event(self._context._stats.stopped)
+            self.cancel_restarts(index)
+            self.retire_final(index, Exit[E].Killed)
 
     # Applies a handler's outcome: its spawn requests, then its stop or exit.
     def settle(self: &mut Stage[N, M, E], index: i64, outcome: Outcome[E]) -> ():
@@ -4325,6 +4542,14 @@ pub class Stage[N, M, E]:
     # isolated construction failures retire and notify the child instead.
     def build(self: &mut Stage[N, M, E], parent: i64, position: i64) -> Outcome[E]:
         child = self._context._worker._spawn_slots[position]
+        if self._context._boxes[child].killed:
+            # A reserved free slot bounds live actors by stage capacity.
+            unchecked:
+                self._live += 1
+            self._context._stats.started = count_event(self._context._stats.started)
+            self._context._stats.stopped = count_event(self._context._stats.stopped)
+            self.retire_final(child, Exit[E].Killed)
+            return Outcome[E].Done
         outcome = self.hook(parent, child, self._context._worker._spawn_tags[position])
         if self._context._boxes[child].isolated_spawn:
             # A reserved free slot bounds live actors by stage capacity.
@@ -4561,7 +4786,7 @@ pub class Stage[N, M, E]:
             case _:
                 pass
         box = &self._context._boxes[index]
-        if box.restart_limit == 0 or not box.has_parent or not self._context.accepts(box.parent):
+        if box.killed or box.restart_limit == 0 or not box.has_parent or not self._context.accepts(box.parent):
             return False
         now = clock_now()
         policy = &mut self._context._boxes[index]
@@ -4703,7 +4928,7 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector, checkpoint
     nodes: list[Option[N]] = [Nothing for _ in range(capacity)]?
     mut boxes: list[Mailbox[M, E]] = []?
     for _ in range(capacity):
-        boxes.append(Mailbox[M, E](0u32, -1, 0u64, False, False, False, 0, False, []?, 0, 0, False, Nothing, 0u64, -1, -1, -1, -1, -1, -1, -1, False, 0, 0, 0, 0u64, 0u64, 0, False, 0u64, 0u64, 0u64, -1, -1, False, False, -1, -1, -1, Nothing, -1, False, True, 0))?
+        boxes.append(Mailbox[M, E](0u32, -1, 0u64, False, False, False, 0, False, []?, 0, 0, False, Nothing, 0u64, -1, -1, -1, -1, -1, -1, -1, False, 0, 0, 0, 0u64, 0u64, 0, False, 0u64, 0u64, 0u64, -1, -1, False, False, -1, -1, -1, Nothing, -1, False, True, 0, False, -1))?
     # Popped from the end, so slot 0 is used first.
     # stage validated 0 <= capacity <= max_capacity; index < capacity.
     free: list[i64] = unchecked:
@@ -4713,7 +4938,7 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector, checkpoint
     spawn_slots: list[i64] = [0 for _ in range(max_spawns)]?
     spawn_tags: list[i64] = [0 for _ in range(max_spawns)]?
     worker = WorkerState(runnable, 0, 0, queued, ready, 0, checkpoint_budget.get(), 0u64, False, spawn_slots, spawn_tags, 0)
-    context = StageState[M, E](worker, boxes, free, mailbox, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), []?, -1, []?, 0, []?)
+    context = StageState[M, E](worker, boxes, free, mailbox, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), []?, -1, []?, 0, []?, -1)
     Ok(Stage[N, M, E](nodes, context, WorkerOperations(StageCounters(0, []?), False), 0))
 
 # A handler's result. `__actor_run` reports a trap through an error type
