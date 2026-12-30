@@ -33,7 +33,8 @@ print(str.repr(copy({1, 2}.unwrap())).unwrap()).unwrap()
 
 // List insertion must relocate inline ranges even when no field needs
 // cleanup and copying skips the second field walk. Overwriting the source
-// before dropping it makes any stale pointers observable while still live.
+// before dropping it makes stale pointers observable in whole-list equality.
+// Indexing snapshots a row and can repair its pointers before comparison.
 #[test]
 fn copied_ownerless_records_relocate_nested_ranges_on_copy_and_growth() {
     native(
@@ -62,14 +63,14 @@ def main() -> Result[(), IoError | AllocError]:
     mut source = [row(37)]?
     mut copied = copy(&source)?
     source[0] = row(99)
-    print(copied[0] == row(37), source[0] == row(99))?
+    print(copied == [row(37)]?, source == [row(99)]?)?
     drop(source)
     copied.reserve(copied.capacity())?
     copied.append(row(42))?
-    print(copied[0] == row(37), copied[1] == row(42))?
+    print(copied == [row(37), row(42)]?)?
     Ok(())
 "#,
-        "True True\nTrue True",
+        "True True\nTrue",
     );
 }
 
