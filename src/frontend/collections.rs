@@ -2154,10 +2154,19 @@ impl Lower<'_> {
         let owner = self.display_owner(&e.at)?;
         let pending = self.slot(crate::sum::allocation_result(), &e.at)?;
         let mut ty = expected;
+        let mut holder = None;
         let mut body = Vec::new();
         let saved = self.names.clone();
-        let count =
-            self.comprehension(clauses, entries, kind, owner, &mut ty, pending, &mut body)?;
+        let count = self.comprehension(
+            clauses,
+            entries,
+            kind,
+            owner,
+            &mut ty,
+            &mut holder,
+            pending,
+            &mut body,
+        )?;
         self.names = saved;
         let ty = ty.ok_or_else(|| {
             let (annotation, display) = if kind == "list" {
@@ -2183,8 +2192,11 @@ impl Lower<'_> {
         } else {
             0
         };
+        if let Some(held) = holder {
+            ops.push(Op::Loan(self.loans[held].clone()));
+        }
         ops.push(Op::PushInt(Value::I64(capacity)));
-        self.emit_factory(CollectionOp::TryNew(ty), &output, &e.at, ops)?;
+        self.emit_factory(CollectionOp::TryNew(ty.clone()), &output, &e.at, ops)?;
         finish_collection(
             &output,
             &crate::sum::allocation_result(),
@@ -2194,6 +2206,19 @@ impl Lower<'_> {
             ops,
         );
         self.cleanup(start, ops);
+        if let Some(held) = holder {
+            let result_loan = self.new_loan(self.loans[held].root, false, Some(held), ops);
+            self.loans[result_loan].precise = false;
+            if let Some(Op::Loan(fact)) = ops.last_mut() {
+                *fact = self.loans[result_loan].clone();
+            }
+        } else if ty.is_view_list() {
+            let held = self.empty_holder_loan(&ty, &e.at, ops)?;
+            self.loans[held].precise = false;
+            if let Some(Op::Loan(fact)) = ops.last_mut() {
+                *fact = self.loans[held].clone();
+            }
+        }
         Ok(output)
     }
 
@@ -2207,6 +2232,7 @@ impl Lower<'_> {
         kind: &str,
         result: u8,
         ty: &mut Type,
+        holder: &mut Option<usize>,
         pending: u8,
         ops: &mut Vec<Op>,
     ) -> Result<Option<i64>> {
@@ -2228,8 +2254,8 @@ impl Lower<'_> {
                     ops,
                 )?;
                 let temporary_start = self.expression_temps.len();
-                let inner =
-                    self.comprehension(rest, entries, kind, result, ty, pending, &mut body)?;
+                let inner = self
+                    .comprehension(rest, entries, kind, result, ty, holder, pending, &mut body)?;
                 self.finish_temporaries(temporary_start, &mut body);
                 body.extend(allocation_succeeded(pending));
                 body.push(branch(vec![], vec![Op::Break]));
@@ -2245,7 +2271,7 @@ impl Lower<'_> {
             }
             Some((Clause::Unpack(names, targets, value), rest)) => {
                 self.unpack_iteration_bindings(names, Some(targets), value, ops)?;
-                self.comprehension(rest, entries, kind, result, ty, pending, ops)
+                self.comprehension(rest, entries, kind, result, ty, holder, pending, ops)
             }
             Some((Clause::If(condition), rest)) => {
                 let temporary_start = self.expression_temps.len();
@@ -2253,7 +2279,7 @@ impl Lower<'_> {
                 self.same(cond, Some(Ty::Bool), &condition.at)?;
                 self.finish_temporaries(temporary_start, ops);
                 let mut body = Vec::new();
-                self.comprehension(rest, entries, kind, result, ty, pending, &mut body)?;
+                self.comprehension(rest, entries, kind, result, ty, holder, pending, &mut body)?;
                 ops.push(branch(body, Vec::new()));
                 Ok(None)
             }
@@ -2265,7 +2291,8 @@ impl Lower<'_> {
                 let mut operands: Option<(Ty, Vec<u8>)> = None;
                 for (key, value) in entries {
                     let entry_start = ops.len();
-                    let inferred = self.comprehension_entry(key, value.as_ref(), kind, ty, ops)?;
+                    let inferred =
+                        self.comprehension_entry(key, value.as_ref(), kind, ty, holder, ops)?;
                     if operands
                         .as_ref()
                         .is_none_or(|(known, _)| *known != inferred)
@@ -2309,10 +2336,25 @@ impl Lower<'_> {
         value: Option<&Expr>,
         kind: &str,
         ty: &mut Type,
+        holder: &mut Option<usize>,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
         let element = ty.as_ref().and_then(Ty::element);
-        let k = self.stored_value(key, element, ops)?;
+        let borrowed_list_entry = kind == "list"
+            && value.is_none()
+            && (element.as_ref().is_some_and(Ty::shared_list_element)
+                || (element.is_none()
+                    && (self.is_view(key)
+                        || matches!(&ungroup(key).kind, Expression::Unary(op, _) if op == "&")
+                        || self
+                            .expression_type_hint(key)
+                            .is_some_and(|t| t.shared_list_element()))));
+        let (k, elem_loan) = if borrowed_list_entry {
+            let (k, loan) = self.lower_view_list_element(key, element, ops)?;
+            (k, Some(loan))
+        } else {
+            (self.stored_value(key, element, ops)?, None)
+        };
         let inferred = if let Some(value) = value {
             let expected = match ty {
                 Some(Ty::Dict(_, v)) => Some((**v).clone()),
@@ -2340,10 +2382,17 @@ impl Lower<'_> {
         }
         // Key admission already excludes every key storage barrier.
         let barrier = match &inferred {
+            Ty::List(t) if t.shared_list_element() => None,
             Ty::Dict(_, t) | Ty::List(t) | Ty::Set(t) => t.storage_barrier(),
             _ => None,
         };
         if let Some(barrier) = barrier {
+            if matches!(&inferred, Ty::List(t) if matches!(**t, Ty::Ref(_, true) | Ty::View(_, true)))
+            {
+                return Err(key.at.error(
+                    "lists cannot store mutable references or exclusive views; store shared `&T`, `&[T]`, or `&strview` instead",
+                ));
+            }
             let hint = match (&inferred, value) {
                 (Ty::Dict(_, t), Some(value)) => copy_hint(value, t),
                 (Ty::List(t) | Ty::Set(t), _) => copy_hint(key, t),
@@ -2353,6 +2402,25 @@ impl Lower<'_> {
             return Err(key
                 .at
                 .error(format!("{}{hint}", barrier.message("collections"))));
+        }
+        if inferred.is_view_list() {
+            let elem_loan = match elem_loan {
+                Some(loan) => loan,
+                None => self.reference_origin(key, ops)?,
+            };
+            self.check_stored_reference(elem_loan, &key.at)?;
+            let held = match *holder {
+                Some(held) => held,
+                None => {
+                    let mut scratch = Vec::new();
+                    let held = self.empty_holder_loan(&inferred, &key.at, &mut scratch)?;
+                    self.loans[held].precise = false;
+                    self.holders.entry(held).or_default();
+                    *holder = Some(held);
+                    held
+                }
+            };
+            self.assign_holder(held, elem_loan, &key.at, ops)?;
         }
         *ty = Some(inferred.clone());
         Ok(inferred)
@@ -2374,6 +2442,21 @@ impl Lower<'_> {
         else {
             return Ok(None);
         };
+        if kind == "list"
+            && (expected.as_ref().is_some_and(Ty::is_view_list)
+                || self.is_view(key)
+                || matches!(&ungroup(key).kind, Expression::Unary(op, _) if op == "&" || op == "&mut")
+                || self
+                    .expression_type_hint(key)
+                    .is_some_and(|t| t.carries_loan())
+                || self
+                    .place_type(iterable)
+                    .or_else(|| self.expression_type_hint(iterable))
+                    .map(Ty::referent_or_self)
+                    .is_some_and(|t| t.is_view_list()))
+        {
+            return Ok(None);
+        }
         if filters
             .iter()
             .any(|clause| matches!(clause, Clause::For(..)))
@@ -2404,8 +2487,15 @@ impl Lower<'_> {
         }
         let temporaries = self.expression_temps.len();
         let mut ty = expected;
-        let target =
-            self.comprehension_entry(key, value.as_ref(), kind, &mut ty, &mut iteration.body)?;
+        let mut holder = None;
+        let target = self.comprehension_entry(
+            key,
+            value.as_ref(),
+            kind,
+            &mut ty,
+            &mut holder,
+            &mut iteration.body,
+        )?;
         let item = match &target {
             Ty::Dict(k, v) => {
                 let item = crate::sum::tuple(vec![(**k).clone(), (**v).clone()]);
@@ -2431,8 +2521,25 @@ impl Lower<'_> {
         }
         iteration.target = slot;
         self.locals[owner as usize - self.parameters] = target.clone();
-        let output = self.collect_iteration(iteration, target, None, owner, at, ops)?;
+        if let Some(held) = holder {
+            ops.push(Op::Loan(self.loans[held].clone()));
+        }
+        let view_list = target.is_view_list();
+        let output = self.collect_iteration(iteration, target.clone(), None, owner, at, ops)?;
         self.cleanup(start, ops);
+        if let Some(held) = holder {
+            let result_loan = self.new_loan(self.loans[held].root, false, Some(held), ops);
+            self.loans[result_loan].precise = false;
+            if let Some(Op::Loan(fact)) = ops.last_mut() {
+                *fact = self.loans[result_loan].clone();
+            }
+        } else if view_list {
+            let held = self.empty_holder_loan(&target, at, ops)?;
+            self.loans[held].precise = false;
+            if let Some(Op::Loan(fact)) = ops.last_mut() {
+                *fact = self.loans[held].clone();
+            }
+        }
         Ok(Some(output))
     }
 
@@ -3011,6 +3118,11 @@ impl Lower<'_> {
                     | Ty::View(..)
             )
             && ty != text_view();
+        if mutable && ty.is_view_list() {
+            return Err(iterable.at.error(
+                "mutable iteration over a list of shared borrows is not supported; iterate with `for v in &xs:` to read each borrow",
+            ));
+        }
         if mutable && !matches!(ty, Ty::List(_) | Ty::Array(..) | Ty::View(..)) {
             return Err(iterable.at.error(
                 "mutable iteration requires a list; use items for mutable dictionary values",
@@ -3042,7 +3154,10 @@ impl Lower<'_> {
         if let (Ty::Generator(_), Some(element)) = (&ty, &element) {
             self.generator_loop_item(iterable, element, &loans, &mut plan, ops)?;
         }
-        if references {
+        if references && ty.is_view_list() {
+            let item_loan = self.view_list_origin(iterable, &loans, &iterable.at, ops)?;
+            self.reference_locals.insert(plan.target, item_loan);
+        } else if references {
             let loan = loans[0];
             // Each element of a list or view borrows below the source loan at
             // an unknown index, so distinct fields borrowed through one
@@ -3066,6 +3181,9 @@ impl Lower<'_> {
             }
             self.reference_locals
                 .insert(plan.target, element.unwrap_or(loan));
+        } else if !borrowed && ty.is_view_list() {
+            let item_loan = self.view_list_origin(iterable, &loans, &iterable.at, ops)?;
+            self.reference_locals.insert(plan.target, item_loan);
         } else if borrowed {
             // Text scalars and range elements are computed values. Their shared
             // reference points to an iteration-local slot, not into the source.
@@ -3100,7 +3218,7 @@ impl Lower<'_> {
             name.clone(),
             Local {
                 slot: plan.target,
-                ty: if borrowed {
+                ty: if borrowed && !ty.is_view_list() {
                     Ty::Ref(Ty::arc(element.unwrap()), mutable)
                 } else {
                     element.unwrap()
@@ -3190,9 +3308,11 @@ impl Lower<'_> {
             self.observe_expected(argument, hint, ops)?
         };
         let borrowed_text = matches!(&ty, Ty::Generator(g) if matches!(&g.element, Ty::Ref(t, false) if **t == Ty::Str));
+        let text_view_list = matches!(&ty, Ty::List(e) if **e == text_view());
         if matches!(ty, Ty::Array(..))
             || ty.element() != Some(Ty::Str)
                 && !borrowed_text
+                && !text_view_list
                 && !(range
                     && (ty == text_view()
                         || matches!(&ty, Ty::View(element, _) if **element == Ty::Str)))
@@ -3230,7 +3350,12 @@ impl Lower<'_> {
         let rows = self.slot(Ty::I64, at)?;
         let row_bytes = self.slot(Ty::I64, at)?;
         let index = self.slot(Ty::I64, at)?;
-        let target = self.slot(Ty::Ref(Ty::arc(ty.element().unwrap()), mutable), at)?;
+        let element = ty.element().unwrap();
+        let target = if ty.is_view_list() {
+            self.slot(element.clone(), at)?
+        } else {
+            self.slot(Ty::Ref(Ty::arc(element.clone()), mutable), at)?
+        };
         ops.push(Op::StoreLocal(source));
         let shared = Ty::Ref(Ty::arc(ty.clone()), false);
         for (operation, slot) in [
@@ -3266,13 +3391,17 @@ impl Lower<'_> {
             ]);
             vec![Op::LoadLocal(index), Op::LoadLocal(length), Op::Lt]
         };
+        let view_list = ty.is_view_list();
         body.extend([
             Op::LoadLocal(rows),
             Op::LoadLocal(row_bytes),
             Op::LoadLocal(index),
             Op::Collection(CollectionOp::ListRowRef(ty, mutable)),
-            Op::StoreLocal(target),
         ]);
+        if view_list {
+            body.push(Op::ReadRef(element));
+        }
+        body.push(Op::StoreLocal(target));
         Ok(Iteration {
             counter: (!reverse).then_some(Enumeration::Cursor(index)),
             exact_len: Some(vec![Op::LoadLocal(length)]),
@@ -3600,7 +3729,7 @@ impl Lower<'_> {
         let source = self.slot(ty.clone(), at)?;
         let target = self.slot(element.clone(), at)?;
         ops.push(Op::StoreLocal(source));
-        if ty.restricted_storage() {
+        if ty.restricted_storage() && !ty.is_view_list() {
             let option = crate::sum::option(element.clone());
             let Ty::Enum(enum_type) = &option else {
                 unreachable!()
@@ -3740,7 +3869,7 @@ impl Lower<'_> {
             } else if hashed {
                 CollectionOp::HashIterGet(ty.clone())
             } else {
-                if element.affine() {
+                if element.affine() && !ty.is_view_list() {
                     CollectionOp::IterTake(ty.clone())
                 } else {
                     CollectionOp::IterGet(ty.clone())
@@ -3818,7 +3947,7 @@ impl Lower<'_> {
             Op::LoadLocal(row_bytes),
             Op::LoadLocal(index),
         ];
-        if element.affine() {
+        if element.affine() && !ty.is_view_list() {
             // The taken row is left empty, so the list's drop skips it.
             body.push(Op::Collection(CollectionOp::ListRowTake(ty)));
         } else {
@@ -4456,8 +4585,12 @@ impl Lower<'_> {
             Self::end_reads(loans, ops);
             return Ok(CollectionOp::TextIndex.signature().1);
         }
+        let view_list = ty.is_view_list();
         ops.push(Op::Collection(CollectionOp::Get(ty)));
-        Self::end_reads(loans, ops);
+        Self::end_reads(loans.clone(), ops);
+        if view_list {
+            self.view_list_origin(base, &loans, &e.at, ops)?;
+        }
         Ok(value)
     }
 
@@ -4487,6 +4620,33 @@ impl Lower<'_> {
             && let Some(class) = self.byte_place(base)
         {
             return self.set_byte(&class, base, index, value, &target.at, ops);
+        }
+        if let Expression::Index(base, index) = &ungroup(target).kind
+            && let Some(ty) = self.place_type(base).map(classes::unbox)
+            && ty.is_view_list()
+        {
+            let element = ty.element().expect("view list element");
+            let (actual, elem_loan) =
+                self.lower_view_list_element(value, Some(element.clone()), ops)?;
+            self.same(Some(actual), Some(element.clone()), &value.at)?;
+            let temp = self.slot(element.clone(), &value.at)?;
+            ops.push(Op::StoreLocal(temp));
+            let (idx_ty, idx_reads) = self.observe_expected(index, Some(Ty::I64), ops)?;
+            self.same(Some(idx_ty), Some(Ty::I64), &index.at)?;
+            let idx_slot = self.slot(Ty::I64, &index.at)?;
+            ops.push(Op::StoreLocal(idx_slot));
+            Self::end_reads(idx_reads, ops);
+            let (reference, list_loan) = self.borrow(base, true, ops)?;
+            self.unbox_reference(reference, ops);
+            self.record_view_list_element(list_loan, elem_loan, &value.at, ops)?;
+            ops.push(Op::MoveLocal(idx_slot));
+            self.mark(&target.at, ops);
+            ops.push(Op::Collection(CollectionOp::ElementRef(ty, true)));
+            ops.push(Op::MoveLocal(temp));
+            ops.push(Op::Swap);
+            ops.push(Op::WriteRef(element));
+            ops.push(Op::UseLoan(list_loan));
+            return Ok(());
         }
         self.set_field(target, value, ops)
     }
@@ -4837,6 +4997,10 @@ impl Lower<'_> {
             return self.view_method(base, name, args, ops).map(Some);
         }
         if matches!(name, "count" | "find" | "rfind")
+            && !self
+                .place_type(base)
+                .map(classes::unbox)
+                .is_some_and(|ty| ty.is_view_list())
             && let Some(whole) = self.whole_list_view(base)
         {
             return self.view_method(&whole, name, args, ops).map(Some);
@@ -5715,9 +5879,13 @@ impl Lower<'_> {
                 argument_loans.extend(reads);
             }
             let (_, result) = operation.signature();
+            let view_list = ty.is_view_list();
             self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(argument_loans, ops);
-            Self::end_reads(loans, ops);
+            Self::end_reads(loans.clone(), ops);
+            if view_list {
+                self.view_list_origin(base, &loans, &base.at, ops)?;
+            }
             return Ok(Some(result));
         }
         if let Ty::List(element) = &ty
@@ -5960,9 +6128,13 @@ impl Lower<'_> {
                 None
             };
             let result = crate::sum::option(element.clone());
+            let view_list = ty.is_view_list();
             ops.push(Op::Collection(operation));
             Self::end_reads(key_loans, ops);
-            Self::end_reads(loans, ops);
+            Self::end_reads(loans.clone(), ops);
+            if view_list {
+                self.view_list_origin(base, &loans, &base.at, ops)?;
+            }
             if let Some(default) = default {
                 let slot = self.slot(result.clone(), &base.at)?;
                 ops.push(Op::StoreLocal(slot));
@@ -6078,11 +6250,15 @@ impl Lower<'_> {
         };
         // Keep the observed key in place: storing an inline observation in
         // an owned local would copy its destructor's observer state.
+        let view_list = matches!(&operation, CollectionOp::ListPop(t) if t.is_view_list());
         let loan = self.mutation_place(base, ops)?;
         ops.push(Op::Swap);
         ops.push(Op::Collection(operation));
         ops.push(Op::UseLoan(loan));
         Self::end_reads(loans, ops);
+        if view_list {
+            self.view_list_origin(base, &[loan], &base.at, ops)?;
+        }
         Ok(Some(result))
     }
 
@@ -6146,6 +6322,11 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let name = if mutable { "get_mut" } else { "get_ref" };
         let ty = classes::unbox(self.place_type(base).expect("collection place"));
+        if ty.is_view_list() {
+            return Err(base.at.error(
+                "elements of a borrowed list are already shared borrows; use `get(i)` instead",
+            ));
+        }
         let [argument] = args else {
             return Err(base.at.error(if matches!(ty, Ty::List(_)) {
                 format!("{name} requires one i64 index argument")
@@ -6352,6 +6533,11 @@ impl Lower<'_> {
             return Err(base.at.error("insert requires an i64 index and an element"));
         };
         let ty = classes::unbox(self.place_type(base).expect("collection place"));
+        if ty.is_view_list() {
+            return Err(base.at.error(
+                "`insert` is not supported on a list of borrowed views because `IndexError` cannot carry a reference; use `append` or `swap`",
+            ));
+        }
         let element = ty.element().expect("list element");
         let (actual, loans) = self.observed_argument(index, Ty::I64, ops)?;
         self.same(Some(actual), Some(Ty::I64), &index.at)?;
@@ -6436,6 +6622,11 @@ impl Lower<'_> {
                 return Err(at.error("type nesting exceeds the implementation limit of 64"));
             }
             let source = self.value(&args[0], ops)?;
+            if ty.is_view_list() {
+                return Err(at.error(
+                    "`list.from` is not supported for a list of borrowed views; use a list comprehension or `copy(&xs)?`",
+                ));
+            }
             if !matches!(
                 source,
                 Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Range(_) | Ty::Generator(_)
@@ -6463,7 +6654,15 @@ impl Lower<'_> {
             ops.push(Op::PushInt(Value::I64(0)));
         }
         let result = crate::sum::result(ty.clone(), crate::sum::alloc_error());
-        self.emit_factory(CollectionOp::TryNew(ty), &result, at, ops)?;
+        let view_list = ty.is_view_list();
+        self.emit_factory(CollectionOp::TryNew(ty.clone()), &result, at, ops)?;
+        if view_list {
+            let held = self.empty_holder_loan(&ty, at, ops)?;
+            self.loans[held].precise = false;
+            if let Some(Op::Loan(fact)) = ops.last_mut() {
+                *fact = self.loans[held].clone();
+            }
+        }
         Ok(Some(result))
     }
 
@@ -6572,14 +6771,37 @@ impl Lower<'_> {
         // Evaluate arguments before taking the exclusive receiver loan, as for
         // append. Hidden locals also own earlier inputs if a later argument exits.
         let mut slots = Vec::new();
+        let mut borrowed_args = Vec::new();
+        let tracks_element_loan =
+            ty.is_view_list() && matches!(name, "append" | PUSH_WITHIN | "extend");
         for (arg, expected) in args.iter().zip(inputs) {
-            let actual = self.owned_argument(arg, Some(expected.clone()), ops)?;
+            let actual = if tracks_element_loan {
+                if name == "extend" {
+                    let (actual, loan) = self.binding_value(arg, Some(expected.clone()), ops)?;
+                    let loan = match loan {
+                        Some(loan) => loan,
+                        None => self.reference_origin(arg, ops)?,
+                    };
+                    borrowed_args.push((loan, arg.at.clone()));
+                    Some(actual)
+                } else {
+                    let (actual, loan) =
+                        self.lower_view_list_element(arg, Some(expected.clone()), ops)?;
+                    borrowed_args.push((loan, arg.at.clone()));
+                    Some(actual)
+                }
+            } else {
+                self.owned_argument(arg, Some(expected.clone()), ops)?
+            };
             self.same(actual, Some(expected.clone()), &arg.at)?;
             let slot = self.slot(expected, &arg.at)?;
             ops.push(Op::StoreLocal(slot));
             slots.push(slot);
         }
         let loan = self.mutation_place(base, ops)?;
+        for (elem_loan, arg_at) in borrowed_args {
+            self.record_view_list_element(loan, elem_loan, &arg_at, ops)?;
+        }
         for slot in slots {
             ops.push(Op::MoveLocal(slot));
         }
@@ -7091,7 +7313,9 @@ impl Lower<'_> {
             Self::end_reads(vec![loan], ops);
             return Ok(Length::Collection);
         }
-        if ty.element().is_none() || ty.restricted_storage() && !matches!(ty, Ty::KeyView(_)) {
+        if ty.element().is_none()
+            || ty.restricted_storage() && !matches!(ty, Ty::KeyView(_)) && !ty.is_view_list()
+        {
             return Err(at.error(format!("len() is not defined for `{ty}`; use a collection or slice view with a known length")));
         }
         Self::push_query(CollectionOp::Len(ty), ops);

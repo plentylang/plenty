@@ -85,6 +85,11 @@ impl Lower<'_> {
                 _ => unreachable!(),
             },
         };
+        if element.shared_list_element() {
+            return Err(at.error(format!(
+                "{method} is not supported on a list of borrowed views; use `sort()` or `sorted()`, or copy the values to sort by key"
+            )));
+        }
         // A closure literal is lowered into a hidden local first, so it
         // passes the same way as a stored closure.
         let mut args = args.to_vec();
@@ -329,13 +334,17 @@ impl Lower<'_> {
         let mut list = match &ungroup(&args[0]).kind {
             Expression::Unary(op, place) if op == "&" || op == "&mut" => self
                 .place_type(place)
-                .or_else(|| self.expression_type_hint(place)),
-            _ => self.expression_type_hint(&args[0]),
+                .or_else(|| self.expression_type_hint(place))
+                .or_else(|| self.standalone_operand_type(place)),
+            _ => self
+                .expression_type_hint(&args[0])
+                .or_else(|| self.standalone_operand_type(&args[0])),
         };
         while let Some(Ty::Ref(inner, _)) = list {
             list = Some((*inner).clone());
         }
-        if let Some(Ty::List(element)) = list.map(classes::unbox)
+        let list = list.map(classes::unbox);
+        if let Some(Ty::List(element)) = &list
             && !element.is_orderable()
         {
             return Err(at.error(format!(
@@ -343,6 +352,46 @@ impl Lower<'_> {
                 )));
         }
         let descending = Self::reverse_argument(&args[1..], at);
+        if list.as_ref().is_some_and(Ty::is_view_list) {
+            let arg = ungroup(&args[0]);
+            let place = match &arg.kind {
+                Expression::Unary(op, inner) if op == "&" || op == "&mut" => inner.as_ref(),
+                _ => arg,
+            };
+            let (ty, loans) = self.observe(arg, ops)?;
+            let desc = self.value(&descending, ops)?;
+            self.same(Some(desc), Some(Ty::Bool), &descending.at)?;
+            let desc_slot = self.slot(Ty::Bool, &descending.at)?;
+            ops.push(Op::StoreLocal(desc_slot));
+            let result = crate::sum::result(ty.clone(), crate::sum::alloc_error());
+            self.emit_factory(CollectionOp::TryCopy(ty.clone()), &result, at, ops)?;
+            Self::end_reads(loans.clone(), ops);
+            let copied_slot = self.slot(result.clone(), at)?;
+            ops.push(Op::StoreLocal(copied_slot));
+            let Ty::Enum(result_enum) = result.clone() else {
+                unreachable!()
+            };
+            let ok_slot = self.slot(ty.clone(), at)?;
+            let ok_body = vec![
+                Op::MoveLocal(copied_slot),
+                Op::Enum(crate::sum::EnumOp::Take(result_enum.clone(), 0, 0)),
+                Op::StoreLocal(ok_slot),
+                Op::LoadLocal(ok_slot),
+                Op::MoveLocal(desc_slot),
+                Op::Collection(CollectionOp::ListSort(ty.clone())),
+                Op::Drop,
+                Op::MoveLocal(ok_slot),
+                Op::Enum(crate::sum::EnumOp::New(result_enum.clone(), 0)),
+            ];
+            let err_body = vec![Op::MoveLocal(copied_slot)];
+            ops.push(Op::BorrowLocal(copied_slot, false));
+            ops.push(Op::Enum(crate::sum::EnumOp::TagRef(result_enum, false)));
+            ops.push(Op::PushInt(Value::I64(0)));
+            ops.push(Op::Eq);
+            ops.push(branch(ok_body, err_body));
+            self.view_list_origin(place, &loans, at, ops)?;
+            return Ok(Some(result));
+        }
         let call =
             |this: &mut Self, helper: &str, source: &str, operands: &[Expr], ops: &mut Vec<Op>| {
                 this.plenty_helper(helper, source)?;

@@ -75,8 +75,16 @@ impl Ty {
                 destructor: resource,
                 owned_text: matches!(self, Self::Str),
                 complete: true,
-                reflexive: !self.is_float() && !matches!(self, Self::Clist(_)),
-                no_equality: self.columnar_equality_disabled(),
+                reflexive: match self {
+                    Self::Ref(inner, _) => inner.facts().reflexive,
+                    Self::View(inner, _) if **inner != Self::Text => inner.facts().reflexive,
+                    _ => !self.is_float() && !matches!(self, Self::Clist(_)),
+                },
+                no_equality: match self {
+                    Self::Ref(inner, _) => inner.facts().no_equality,
+                    Self::View(inner, _) if **inner != Self::Text => inner.facts().no_equality,
+                    _ => self.columnar_equality_disabled(),
+                },
                 closure: matches!(
                     self,
                     Self::Closure(_) | Self::BoxedCallable(..) | Self::BoxedProtocol(_)
@@ -351,8 +359,17 @@ impl Ty {
                     facts.destructor = true;
                     vec![]
                 }
-                Self::Ref(..) => {
+                Self::Ref(inner, _) => {
                     facts.copyable = false;
+                    let inner_facts = inner.facts();
+                    facts.reflexive &= inner_facts.reflexive;
+                    facts.no_equality |= inner_facts.no_equality;
+                    vec![]
+                }
+                Self::View(inner, _) if **inner != Self::Text => {
+                    let inner_facts = inner.facts();
+                    facts.reflexive &= inner_facts.reflexive;
+                    facts.no_equality |= inner_facts.no_equality;
                     vec![]
                 }
                 // One owner per atomic: copying would split its updates.

@@ -387,3 +387,105 @@ def choose(a: &strview, key: &strview, b: &strview) -> &strview:
         }
     }
 }
+
+#[test]
+fn multi_origin_references_and_options_keep_selected_sources_live() {
+    for (ret, arm_a, arm_b, arm_c, use_result) in [
+        ("&i64", "a", "b", "c", "print(*selected).unwrap()"),
+        (
+            "Option[&i64]",
+            "Some(a)",
+            "Some(b)",
+            "Some(c)",
+            "print(*selected.unwrap()).unwrap()",
+        ),
+    ] {
+        for (choose_b, choose_c) in [(false, false), (true, false), (true, true)] {
+            let mut chosen = vec!["a"];
+            if choose_b {
+                chosen.push("b");
+            }
+            if choose_c {
+                chosen.push("c");
+            }
+            let branch_b = if choose_b { arm_b } else { arm_a };
+            let branch_c = if choose_c { arm_c } else { arm_a };
+            for op in ["a", "b", "c", "key"] {
+                for live in [true, false] {
+                    let edit = format!("{op} = 99");
+                    let (first, last) = if live {
+                        (edit.as_str(), use_result)
+                    } else {
+                        (use_result, edit.as_str())
+                    };
+                    let source = format!(
+                        r#"def probe() -> ():
+    mut a = 1
+    mut b = 2
+    mut c = 3
+    mut key = 0
+    selected = choose(&a, &key, &b, &c)
+    {first}
+    {last}
+    ()
+
+def choose(a: &i64, key: &i64, b: &i64, c: &i64) -> {ret}:
+    if *key == 0:
+        return {arm_a}
+    if *key == 1:
+        return {branch_b}
+    {branch_c}"#
+                    );
+                    let expected = if live && chosen.contains(&op) {
+                        Reject("conflicting borrow")
+                    } else {
+                        Accept
+                    };
+                    super::check(source, expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn view_list_containers_union_inserted_origins() {
+    for include_b in [false, true] {
+        for op in ["a", "b", "unused"] {
+            for live in [true, false] {
+                let append_b = if include_b {
+                    "    xs.append(b).unwrap()\n"
+                } else {
+                    ""
+                };
+                let edit = format!("    {op} = \"edited\"");
+                let read = "    print(v).unwrap()";
+                let (first, last) = if live {
+                    (edit.as_str(), read)
+                } else {
+                    (read, edit.as_str())
+                };
+                let source = format!(
+                    r#"def probe() -> ():
+    mut a = "one"
+    mut b = "two"
+    mut unused = "three"
+    mut xs: list[&strview] = [].unwrap()
+    xs.append(a).unwrap()
+{append_b}    v = xs[0]
+    xs.clear()
+{first}
+{last}
+    ()"#
+                );
+                let borrowed = op == "a" || (include_b && op == "b");
+                let expected = if live && borrowed {
+                    Reject("conflicting borrow")
+                } else {
+                    Accept
+                };
+                super::check(source, expected);
+            }
+        }
+    }
+}

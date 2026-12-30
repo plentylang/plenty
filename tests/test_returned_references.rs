@@ -646,10 +646,6 @@ fn a_returned_reference_cannot_originate_in_a_later_reference_parameter() {
         "must originate from the first reference parameter",
     );
     reject(
-        "def pick(a: &i64, b: &i64) -> &i64:\n    if *a > *b:\n        return a\n    b\n",
-        "must originate from the first reference parameter",
-    );
-    reject(
         "def other(a: &i64, b: &i64) -> &i64:\n    a\ndef pick(a: &i64, b: &i64) -> &i64:\n    other(b, a)\n",
         "must originate from the first reference parameter",
     );
@@ -744,29 +740,17 @@ fn a_wrong_origin_names_both_parameters() {
     );
 }
 
-// B11 / issue #1139. Both the explicit return and the tail matter, even
-// when the explicit one is the first mismatch.
+// B11 / issue #1139, #1170: when the first reference parameter is not among
+// the returned sources, multi-source returns still cannot be fixed by a simple
+// reorder hint.
 #[test]
 fn different_return_sources_cannot_be_fixed_by_reordering() {
-    for (a, b) in [("a", "b"), ("b", "a")] {
-        for (early, tail) in [("a", "b"), ("b", "a")] {
-            let source = format!(
-                "def pick({a}: &str, {b}: &str, first: bool) -> &str:\n    if first:\n        return {early}\n    {tail}\n"
-            );
-            let error = support::check_error(&source);
-            for expected in [
-                &format!("first reference parameter, `{a}`"),
-                &format!("this one borrows `{b}`"),
-                "All returned borrows must come from one parameter",
-                "Choose at the caller or return an owned value",
-            ] {
-                assert!(error.contains(expected), "{source}\n{error}");
-            }
-            assert!(!error.contains("make `"), "{source}\n{error}");
-        }
-    }
     let error = support::check_error(
         "def pick(key: &str, a: &str, b: &str, first: bool) -> &str:\n    a if first else b\n",
+    );
+    assert!(
+        error.contains("first reference parameter, `key`"),
+        "{error}"
     );
     assert!(error.contains("borrow `a` or `b`"), "{error}");
     assert!(!error.contains("make `"), "{error}");
@@ -801,8 +785,8 @@ fn a_returned_conditional_reference_checks_each_origin() {
         "b\n",
     );
     reject(
-        "def pick(items: &list[str], other: &list[str], c: bool) -> &str:\n    &items[0] if c else &other[0]\n",
-        "returned reference must originate from the first reference parameter, `items`; this one borrows `other`",
+        "def pick(key: &str, items: &list[str], other: &list[str], c: bool) -> &str:\n    &items[0] if c else &other[0]\n",
+        "returned reference must originate from the first reference parameter, `key`; this one borrows `items`",
     );
     run(
         "def pick(items: &list[str], c: bool) -> &str:\n    if c:\n        return &items[0]\n    &items[1]\nwords = [\"a\", \"b\"].unwrap()\nprint(pick(&words, False)).unwrap()\n",
@@ -911,9 +895,6 @@ fn shared_view_selection_rejects_all_escaping_sources() {
         "def bad(a: &strview) -> &strview:\n    b = \"local\"\n    pick(a, b, True)",
         "def bad(a: &strview) -> &strview:\n    pick(\"local\", a, True)",
         "def bad(a: &strview) -> &strview:\n    pick(a, pick(a, \"local\", True), True)",
-        "def bad(a: &strview, b: &strview) -> Option[&strview]:\n    Some(pick(a, b, False))",
-        "def bad(a: &strview, b: &strview, c: &strview) -> &strview:\n    pick(a, pick(b, c, False), False)",
-        "def bad(a: &mut [i64], b: &mut [i64], flag: bool) -> &mut [i64]:\n    if flag:\n        return a\n    b",
     ] {
         reject_views(&format!("{PICK}{body}\n"), "must originate");
     }
@@ -932,7 +913,7 @@ fn shared_view_selection_rejects_all_escaping_sources() {
     }
     reject_views(
         &format!("f = pick\n{PICK}"),
-        "Callable cannot represent two",
+        "Callable cannot represent multiple",
     );
 }
 
@@ -973,7 +954,7 @@ def only_a(a: &strview, b: &strview, flag: bool) -> &strview:
     a
 {PICK}"#
     );
-    assert!(support::check_error(&indirect).contains("Callable cannot represent two"));
+    assert!(support::check_error(&indirect).contains("Callable cannot represent multiple"));
     let single = indirect.replace("apply(pick,", "apply(only_a,");
     support::check_source(&single).unwrap();
 
@@ -2392,4 +2373,756 @@ fn builtin_names_allow_shared_temporary_receivers() {
     }
     source.push_str(&calls);
     run_views(&source, &expected);
+}
+
+#[test]
+fn multi_origin_borrowing_supports_refs_mut_options_results_and_methods() {
+    run_views(
+        r#"
+class Config:
+    fallback: str
+    def resolve(self: &Config, custom: &str, use_custom: bool) -> &str:
+        if use_custom:
+            return custom
+        &self.fallback
+
+def pick_three(a: &strview, b: &strview, c: &strview, which: i64) -> &strview:
+    if which == 0:
+        return a
+    if which == 1:
+        return b
+    c
+
+def pick_ref(a: &i64, b: &i64, c: &i64, key: &str) -> &i64:
+    if key == "a":
+        return a
+    if key == "b":
+        return b
+    c
+
+def pick_mut(a: &mut i64, b: &mut i64, first: bool) -> &mut i64:
+    if first:
+        return a
+    b
+
+def pick_mut_slice(a: &mut [i64], b: &mut [i64], first: bool) -> &mut [i64]:
+    if first:
+        return a
+    b
+
+def maybe_pick(a: &str, b: &str, which: i64) -> Option[&str]:
+    if which == 0:
+        return Some(a)
+    if which == 1:
+        return Some(b)
+    Nothing
+
+def try_pick(a: &strview, b: &strview, ok: bool, first: bool) -> Result[&strview, str]:
+    if not ok:
+        return Err("bad")
+    if first:
+        return Ok(a)
+    Ok(b)
+
+def pick_with_opt(fallback: &str, override_opt: Option[&str]) -> &str:
+    match override_opt:
+        case Some(v):
+            v
+        case Nothing:
+            fallback
+
+def forward_three(a: &strview, b: &strview, c: &strview, which: i64) -> &strview:
+    pick_three(a, b, c, which)
+
+mut s1 = "alpha"
+mut s2 = "beta"
+mut s3 = "gamma"
+print(forward_three(s1, s2, s3, 0), forward_three(s1, s2, s3, 1), forward_three(s1, s2, s3, 2)).unwrap()
+
+mut x = 10
+mut y = 20
+mut z = 30
+mut key = "b"
+picked = pick_ref(&x, &y, &z, &key)
+key = "free"
+print(*picked, key).unwrap()
+
+r = pick_mut(&mut x, &mut y, False)
+*r = 99
+print(x, y).unwrap()
+
+mut xs = [1, 2].unwrap()
+mut ys = [3, 4].unwrap()
+mv = pick_mut_slice(&mut xs, &mut ys, False)
+mv[0] = 7
+print(xs, ys).unwrap()
+
+print(maybe_pick(&s1, &s2, 1).unwrap(), maybe_pick(&s1, &s2, 2).is_none()).unwrap()
+print(try_pick(s1, s2, True, False).unwrap(), try_pick(s1, s2, False, True).is_err()).unwrap()
+print(pick_with_opt(&s1, Some(&s2)), pick_with_opt(&s1, Nothing)).unwrap()
+
+cfg = Config("default")
+print(cfg.resolve(&s2, True), cfg.resolve(&s2, False)).unwrap()
+"#,
+        "alpha beta gamma\n20 free\n10 99\n[1, 2] [7, 4]\nbeta True\nbeta True\nbeta alpha\nbeta default\n",
+    );
+}
+
+#[test]
+fn multi_origin_borrowing_rejects_conflicts_escapes_recursion_callables_and_boxed_protocols() {
+    for owner in ["a", "b", "c"] {
+        reject_views(
+            &format!(
+                r#"
+def pick_three(a: &i64, b: &i64, c: &i64, which: i64) -> &i64:
+    if which == 0:
+        return a
+    if which == 1:
+        return b
+    c
+mut a = 1
+mut b = 2
+mut c = 3
+r = pick_three(&a, &b, &c, 0)
+{owner} = 9
+print(*r).unwrap()
+"#
+            ),
+            "conflicting borrow",
+        );
+    }
+    for owner in ["a", "b"] {
+        reject_views(
+            &format!(
+                r#"
+def pick_mut(a: &mut i64, b: &mut i64, first: bool) -> &mut i64:
+    if first:
+        return a
+    b
+mut a = 1
+mut b = 2
+r = pick_mut(&mut a, &mut b, True)
+print({owner}).unwrap()
+*r = 5
+"#
+            ),
+            "conflicting borrow",
+        );
+    }
+    reject_views(
+        r#"
+def maybe_pick(a: &str, b: &str, first: bool) -> Option[&str]:
+    if first:
+        return Some(a)
+    Some(b)
+mut a = "one"
+mut b = "two"
+opt = maybe_pick(&a, &b, True)
+b = "changed"
+print(opt.unwrap()).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+def pick_with_opt(a: &str, b: Option[&str]) -> &str:
+    match b:
+        case Some(v):
+            v
+        case Nothing:
+            a
+mut a = "one"
+mut b = "two"
+r = pick_with_opt(&a, Some(&b))
+b = "changed"
+print(r).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+def pick_ref(a: &i64, b: &i64, first: bool) -> &i64:
+    if first:
+        return a
+    b
+f = pick_ref
+"#,
+        "Callable cannot represent multiple",
+    );
+    reject_views(
+        r#"
+def rec(a: &i64, b: &i64, n: i64) -> &i64:
+    if n <= 0:
+        return b
+    if n == 1:
+        return a
+    rec(a, b, n - 1)
+"#,
+        "recursive call cannot infer multiple origins",
+    );
+    reject_views(
+        r#"
+protocol Resolver:
+    def resolve(self: &Resolver, other: &str, use_other: bool) -> &str:
+        pass
+
+class Cfg:
+    name: str
+    def resolve(self: &Cfg, other: &str, use_other: bool) -> &str:
+        if use_other:
+            return other
+        &self.name
+
+boxed = Box[Resolver](Cfg("def")).unwrap()
+"#,
+        "cannot box protocol `Resolver`",
+    );
+}
+
+#[test]
+fn shared_view_lists_support_literals_mutations_queries_sorting_and_join() {
+    run_views(
+        r#"
+def count_long(xs: &list[&strview]) -> Result[i64, OverflowError[i64]]:
+    mut n = 0
+    for v in xs:
+        if len(v) >= 4:
+            n += 1
+    Ok(n)
+
+def first_label(xs: &list[&strview]) -> &strview:
+    xs[0]
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    text = "pear,apple,fig,banana"
+    mut parts: list[&strview] = []?
+    parts.append(&text[:4])?
+    parts.append(&text[5:10])?
+    parts.append(&text[11:14])?
+    parts.append(&text[15:])?
+    print(len(parts), parts[0], parts.get(2).unwrap(), parts.get(9).is_none())?
+    print(count_long(&parts)?, first_label(&parts))?
+    print(",".join(&parts)?)?
+
+    other = "pear|apple|fig|banana"
+    same = [&other[:4], &other[5:10], &other[11:14], &other[15:]]?
+    print(parts == same, "apple" in parts, "plum" in parts, parts.count("fig"), parts.find("banana").unwrap())?
+
+    sorted_parts = sorted(&parts)?
+    print(",".join(&sorted_parts)?)?
+    parts.sort()
+    print(",".join(&parts)?)?
+    parts.reverse()
+    print(",".join(&parts)?)?
+    parts.swap(0, 3)
+    print(",".join(&parts)?)?
+
+    sub = parts[1:3]?
+    dup = copy(&parts)?
+    print(",".join(&sub)?, parts == dup)?
+
+    parts[0] = "kiwi"
+    popped = parts.pop().unwrap()
+    print(popped, ",".join(&parts)?)?
+
+    extra: list[&strview] = ["plum", "lime"]?
+    parts.extend(extra)?
+    print(",".join(&parts)?)?
+
+    chars = [&text[i:i + 1] for i in range(4)]?
+    print("".join(&chars)?)?
+    longs = [v for v in &parts if len(v) >= 4]?
+    print(",".join(&longs)?)?
+    Ok(())
+"#,
+        "4 pear fig True\n3 pear\npear,apple,fig,banana\nTrue True False 1 3\napple,banana,fig,pear\napple,banana,fig,pear\npear,fig,banana,apple\napple,fig,banana,pear\nfig,banana True\npear kiwi,fig,banana\nkiwi,fig,banana,plum,lime\npear\nkiwi,banana,plum,lime\n",
+    );
+}
+
+#[test]
+fn shared_view_lists_support_ref_and_slice_elements_and_nan_equality() {
+    run_views(
+        r#"
+from std.math import nan
+
+def sum_refs(xs: &list[&i64]) -> Result[i64, OverflowError[i64]]:
+    mut total = 0
+    for r in xs:
+        total += *r
+    Ok(total)
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    a = 30
+    b = 10
+    c = 20
+    mut nums = [&a, &b, &c]?
+    print(sum_refs(&nums)?, *nums[1])?
+    nums.sort()
+    print(*nums[0], *nums[1], *nums[2])?
+    x = 10
+    y = 20
+    z = 30
+    print(nums == [&x, &y, &z]?, &y in nums)?
+
+    u = [1, 2, 3]?
+    v = [4, 5]?
+    w = [1, 2, 3]?
+    slices = [&u[:], &v[:]]?
+    print(len(slices), slices[0][1], slices == [&w[:], &v[:]]?)?
+
+    nan_val = nan
+    nans = [&nan_val]?
+    print(nans == [&nan_val]?)?
+    Ok(())
+"#,
+        "60 10\n10 20 30\nTrue True\n2 2 True\nFalse\n",
+    );
+}
+
+#[test]
+fn shared_view_lists_return_from_functions_and_survive_container_mutation() {
+    run_views(
+        r#"
+def split_commas(text: &strview) -> Result[list[&strview], AllocError | OverflowError[i64]]:
+    mut out: list[&strview] = []?
+    mut start = 0
+    mut i = 0
+    n = len(text)
+    while i < n:
+        if &text[i:i + 1] == ",":
+            out.append(&text[start:i])?
+            start = i + 1
+        i += 1
+    out.append(&text[start:n])?
+    Ok(out)
+
+def combine(a: &strview, b: &strview) -> Result[list[&strview], AllocError]:
+    [a, b]
+
+def add_label(xs: list[&strview], extra: &strview) -> Result[list[&strview], AllocError]:
+    mut out = xs
+    out.append(extra)?
+    Ok(out)
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    line = "one,two,three"
+    mut fields = split_commas(line)?
+    first = fields[0]
+    fields.clear()
+    print(first, len(fields))?
+
+    left = "left"
+    right = "right"
+    third = "third"
+    mut pair = combine(left, right)?
+    triple = add_label(pair, third)?
+    print(",".join(&triple)?)?
+    Ok(())
+"#,
+        "one 0\nleft,right,third\n",
+    );
+}
+
+#[test]
+fn shared_view_lists_reject_dangling_borrows_mut_params_and_storage_escapes() {
+    // Mutating a backing string while a view list or extracted/copied view is live.
+    for body in [
+        "mut a = \"one\"\nxs = [&a[:]]?\na = \"two\"\nprint(xs)?\n",
+        "mut a = \"one\"\nmut b = \"two\"\nmut xs: list[&strview] = []?\nxs.append(a)?\nxs.append(b)?\nb = \"changed\"\nprint(xs)?\n",
+        "mut a = \"one\"\nmut xs = [&a[:]]?\nv = xs[0]\nxs.clear()\na = \"changed\"\nprint(v)?\n",
+        "mut a = \"one\"\nxs = [&a[:]]?\ndup = copy(&xs)?\na = \"changed\"\nprint(dup)?\n",
+        "mut a = \"one\"\nxs = [&a[:]]?\nsub = xs[:1]?\na = \"changed\"\nprint(sub)?\n",
+        "mut a = \"one\"\nxs = [&a[:]]?\ns = sorted(&xs)?\na = \"changed\"\nprint(s)?\n",
+        "mut a = \"one\"\nmut xs: list[&strview] = []?\nif True:\n    local = \"temp\"[:]?\n    xs.append(&local[:])?\nprint(xs)?\n",
+        "mut a = \"one\"\nmut xs = [&a[:]]?\nfor v in &xs:\n    xs.clear()\n    print(v)?\n",
+    ] {
+        let program = format!(
+            "def main() -> Result[(), AllocError | IoError]:\n{}\n    Ok(())\n",
+            body.lines()
+                .map(|line| format!("    {line}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let error = support::check_error(&program);
+        assert!(
+            error.contains("borrow") || error.contains("drop"),
+            "{program}\n{error}"
+        );
+    }
+    reject_views(
+        r#"
+def combine(a: &strview, b: &strview) -> Result[list[&strview], AllocError]:
+    [a, b]
+mut a = "one"
+mut b = "two"
+xs = combine(a, b).unwrap()
+b = "changed"
+print(xs).unwrap()
+"#,
+        "conflicting borrow",
+    );
+
+    // Returning a view list that appended a local string.
+    reject_views(
+        r#"
+def bad(a: &strview) -> Result[list[&strview], AllocError]:
+    mut xs = [a]?
+    local = "local"[:]?
+    xs.append(&local[:])?
+    Ok(xs)
+"#,
+        "owned by this call",
+    );
+
+    // Storing a temporary view in a list binding or appending a temporary.
+    reject_views(
+        r#"
+def make() -> str:
+    return "tmp"
+xs = [&make()[:]].unwrap()
+print(xs).unwrap()
+"#,
+        "temporary",
+    );
+    reject_views(
+        r#"
+def make() -> str:
+    return "tmp"
+mut xs: list[&strview] = [].unwrap()
+xs.append(&make()[:]).unwrap()
+print(xs).unwrap()
+"#,
+        "temporary",
+    );
+
+    // Forbidden parameter, element, mutation, and storage boundaries.
+    for (source, expected) in [
+        (
+            "def bad(xs: &mut list[&strview]) -> ():\n    pass\n",
+            "pass `&list[&strview]` to read it",
+        ),
+        (
+            "def bad(xs: list[&mut i64]) -> ():\n    pass\n",
+            "lists cannot store mutable references or exclusive views",
+        ),
+        (
+            "def bad(xs: list[&mut [i64]]) -> ():\n    pass\n",
+            "lists cannot store mutable references or exclusive views",
+        ),
+        (
+            "def bad(xs: list[list[&strview]]) -> ():\n    pass\n",
+            "cannot be stored in collections",
+        ),
+        (
+            "def bad(xs: Box[list[&strview]]) -> ():\n    pass\n",
+            "cannot be stored in a box",
+        ),
+        (
+            "class Bad:\n    xs: list[&strview]\n",
+            "cannot be stored in class fields",
+        ),
+        (
+            "def bad(xs: (list[&strview], i64)) -> ():\n    pass\n",
+            "cannot be stored in tuples",
+        ),
+        (
+            "xs = [&\"a\"[:]].unwrap()\nr = &xs[0]\n",
+            "cannot take a reference to a borrowed element",
+        ),
+        (
+            "xs = [&\"a\"[:]].unwrap()\nr = xs.get_ref(0)\n",
+            "already shared borrows",
+        ),
+        (
+            "mut xs: list[&strview] = [].unwrap()\nxs.insert(0, \"a\").unwrap()\n",
+            "`insert` is not supported on a list of borrowed views",
+        ),
+        (
+            "mut xs = [&\"a\"[:]].unwrap()\nreplace(xs[0], &\"b\"[:])\n",
+            "cannot use `replace` on a list of borrowed views",
+        ),
+        (
+            "xs = [&\"a\"[:]].unwrap()\nv = &xs[:]\n",
+            "slice views of borrowed lists are not supported",
+        ),
+        (
+            "mut xs = [&\"a\"[:]].unwrap()\nfor v in &mut xs:\n    pass\n",
+            "mutable iteration over a list of shared borrows is not supported",
+        ),
+        (
+            "mut xs = [&\"a\"[:]].unwrap()\nxs.sort_by_key(def(v: &strview) -> i64: len(v)).unwrap()\n",
+            "sort_by_key is not supported on a list of borrowed views",
+        ),
+    ] {
+        reject_views(source, expected);
+    }
+}
+
+#[test]
+fn shared_view_list_comprehensions_pipelines_owned_iteration_and_unhinted_ops() {
+    // Unhinted generic call in comprehension must preserve the element's origin
+    // and never steal an unrelated loan from the loop iterable.
+    reject_views(
+        r#"
+def id_ref[T](x: &T) -> &T:
+    x
+
+dummy = [1, 2].unwrap()
+mut out: list[&str] = [].unwrap()
+if True:
+    inner = "inner heap string freed when leaving if block!!"
+    xs = [id_ref(&inner) for _ in &dummy].unwrap()
+    out = xs
+print(*out[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+def id_ref[T](x: &T) -> &T:
+    x
+
+dummy = [1, 2].unwrap()
+mut s = "secret heap allocated string that will be freed!"
+xs = [id_ref(&s) for _ in &dummy].unwrap()
+s = "overwritten completely different allocation now!"
+print(*xs[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+def id_ref[T](x: &T) -> &T:
+    x
+
+dummy = [1, 2].unwrap()
+mut out: list[&str] = [].unwrap()
+if True:
+    inner = "inner heap string freed when leaving if block!!"
+    xs = [id_ref(&inner) for x in &dummy if *x > 0].unwrap()
+    out = xs
+print(*out[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+
+    // Pipeline collect() on view lists must keep the pipeline source's loan
+    // even when later stages (take/skip) emit unrelated loans.
+    reject_views(
+        r#"
+dummy = [1, 2].unwrap()
+mut out: list[&str] = [].unwrap()
+if True:
+    a = ["alpha long heap string freed when leaving if!!"].unwrap()
+    zs: list[&str] = iter(&a).take(len(&dummy)).collect().unwrap()
+    out = zs
+print(*out[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+dummy: list[i64] = [].unwrap()
+mut out: list[&str] = [].unwrap()
+if True:
+    a = ["alpha long heap string freed when leaving if!!"].unwrap()
+    zs: list[&str] = iter(&a).skip(len(&dummy)).collect().unwrap()
+    out = zs
+print(*out[0]).unwrap()
+"#,
+        "conflicting borrow",
+    );
+    reject_views(
+        r#"
+dummy = [1, 2].unwrap()
+mut out: list[&strview] = [].unwrap()
+if True:
+    s = "alpha long heap string freed when leaving if!!"
+    xs = [&s[:]].unwrap()
+    zs: list[&strview] = iter(&xs).take(len(&dummy)).collect().unwrap()
+    out = zs
+print(",".join(&out).unwrap()).unwrap()
+"#,
+        "conflicting borrow",
+    );
+
+    // Rvalue view lists with a later borrowing operand (descending, slice
+    // bound, index, or sibling call argument) must keep the list's own origin
+    // instead of stealing the later operand's loan or allowing mutation.
+    for source in [
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy = [1, 2].unwrap()
+mut out: list[&strview] = [].unwrap()
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = sorted(make(&a).unwrap(), len(&dummy) > 0).unwrap()
+print(",".join(&out).unwrap()).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy = [1].unwrap()
+mut out: list[&strview] = [].unwrap()
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = make(&a).unwrap()[0:len(&dummy)].unwrap()
+print(",".join(&out).unwrap()).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy: list[i64] = [].unwrap()
+mut out: Option[&strview] = Nothing
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = Some(make(&a).unwrap()[len(&dummy)])
+if Some(s) = out:
+    print(s).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy = [1].unwrap()
+mut out: list[&strview] = [].unwrap()
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = make(&a).unwrap().slice(0, len(&dummy)).unwrap()
+print(",".join(&out).unwrap()).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+dummy: list[i64] = [].unwrap()
+mut out: Option[&strview] = Nothing
+if True:
+    a = "alpha long heap string freed on if exit!!"
+    out = make(&a).unwrap().get(len(&dummy))
+if Some(s) = out:
+    print(s).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+def smash(a: &mut str) -> i64:
+    *a = "completely new heap string allocation!!"
+    0
+
+def read_both(xs: &list[&strview], _n: i64) -> Result[(), IoError]:
+    print(xs[0])
+
+mut a = "original long heap string that gets freed!!"
+read_both(&make(&a).unwrap(), smash(&mut a)).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+def smash(a: &mut str) -> i64:
+    *a = "completely new heap string allocation!!"
+    0
+
+def read_both(xs: &list[&strview], _n: i64) -> Result[(), IoError]:
+    print(xs[0])
+
+mut a = "original long heap string that gets freed!!"
+read_both(make(&a).unwrap(), smash(&mut a)).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+def smash(a: &mut str) -> bool:
+    *a = "completely new heap string allocation!!"
+    True
+
+mut a = "original long heap string that gets freed!!"
+ys = sorted(make(&a).unwrap(), smash(&mut a)).unwrap()
+print(",".join(&ys).unwrap()).unwrap()
+"#,
+        r#"
+def make(a: &str) -> Result[list[&strview], AllocError]:
+    Ok([&a[:]]?)
+
+def smash(a: &mut str) -> i64:
+    *a = "completely new heap string allocation!!"
+    0
+
+mut a = "original long heap string that gets freed!!"
+print(make(&a).unwrap()[smash(&mut a)]).unwrap()
+"#,
+    ] {
+        reject_views(source, "conflicting borrow");
+    }
+
+    // Owned forward and reverse iteration, unhinted sorted/join, len on
+    // rvalues, `&a in &xs` on list[&T], and heap-allocated held literals.
+    run_views(
+        r#"
+def id_ref[T](x: &T) -> &T:
+    x
+
+def id_val[T](x: T) -> T:
+    x
+
+class Bag:
+    a: str
+    b: str
+    def views(self) -> Result[list[&strview], AllocError]:
+        Ok([&self.a[:], &self.b[:]]?)
+
+def held_literal_ok(flag: bool) -> Result[i64, AllocError]:
+    a = "alpha"
+    xs: list[&strview] = [&a[:], "this is a long heap-allocated string literal"]?
+    if flag:
+        return Ok(len(xs))
+    Ok(0)
+
+a = "alpha"
+b = "beta"
+mut out = ""
+for v in [&a[:], &b[:]].unwrap():
+    out = out.concat(v.to_str().unwrap()).unwrap()
+print(out).unwrap()
+
+mut rev = ""
+for v in reversed([&a[:], &b[:]].unwrap()):
+    rev = rev.concat(v.to_str().unwrap()).unwrap()
+print(rev).unwrap()
+
+x = 10
+y = 20
+mut sum = 0
+for r in [&x, &y].unwrap():
+    sum = sum.wrapping_add(*r)
+print(sum).unwrap()
+
+xs_ref = [&x, &y].unwrap()
+print(&x in &xs_ref).unwrap()
+print(len([&a[:], &b[:]].unwrap())).unwrap()
+
+bag = Bag("zeta", "alpha")
+print(",".join(sorted(bag.views().unwrap()).unwrap()).unwrap()).unwrap()
+print(",".join(bag.views().unwrap()).unwrap()).unwrap()
+print(",".join(id_val([&a[:], &b[:]].unwrap())).unwrap()).unwrap()
+
+xs1 = [&b[:], &a[:]].unwrap()
+xs2 = [&b[:]].unwrap()
+print(",".join(sorted(xs1 if True else xs2).unwrap()).unwrap()).unwrap()
+
+dummy = [1, 2].unwrap()
+good = [id_ref(&x) for _ in &dummy].unwrap()
+print(*good[0], len(good)).unwrap()
+
+print(held_literal_ok(True).unwrap(), held_literal_ok(False).unwrap()).unwrap()
+"#,
+        "alphabeta\nbetaalpha\n30\nTrue\n2\nalpha,zeta\nzeta,alpha\nalpha,beta\nalpha,beta\n10 2\n2 0\n",
+    );
 }

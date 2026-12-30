@@ -402,7 +402,11 @@ fn lock_is_only_a_with_manager() {
 fn the_locked_reference_stays_in_its_block() {
     rejects_body(
         "m = Mutex(1)\nwith m.lock() as v:\n    kept = [v]?",
-        "references cannot be stored in collections",
+        "lists cannot store mutable references or exclusive views",
+    );
+    rejects_body(
+        "m = Mutex(1)\nmut kept: list[&i64] = []?\nwith m.lock() as v:\n    kept.append(&*v)?\nprint(kept)?",
+        "conflicting borrow",
     );
     rejects(
         &format!(

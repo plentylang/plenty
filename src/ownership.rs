@@ -2726,8 +2726,9 @@ impl Checker<'_, '_> {
                                 .binding
                                 .and_then(|slot| self.locals.get(usize::from(slot)))
                                 .is_some_and(|ty| {
-                                    ty.carried_reference()
-                                        .is_some_and(|held| held.is_view_class())
+                                    ty.carried_reference().is_some_and(|held| {
+                                        held.is_view_class() || held.is_view_list()
+                                    })
                                 })
                     })
                 {

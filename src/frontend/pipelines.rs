@@ -2684,9 +2684,30 @@ impl Lower<'_> {
             _ => target.element(),
         };
         self.same(Some(item), expected_item, &base.at)?;
+        let collected_loan = target.is_view_list().then(|| {
+            self.reference_locals
+                .get(&plan.item.slot)
+                .copied()
+                .or_else(|| plan.loans.last().copied())
+        });
+        if let Some(Some(origin)) = collected_loan
+            && self.any_item_origin(origin, |id| {
+                !self.absent_referents.contains(&self.loans[id].root)
+                    && plan.resources.contains(&self.loans[id].root)
+            })
+        {
+            return Err(base.at.error(format!(
+                "{name} cannot return a list borrowing temporary pipeline state; bind the source to a local first"
+            )));
+        }
+        if let Some(Some(origin)) = collected_loan
+            && self.yield_type.is_some()
+        {
+            self.emit_generator_item_loans(origin, ops);
+        }
         let result = self.collect_iteration(
             plan.iteration.clone(),
-            target,
+            target.clone(),
             item_error,
             owner,
             &base.at,
@@ -2695,8 +2716,25 @@ impl Lower<'_> {
         // A consumer drops its partial result before releasing the
         // unconsumed source, including when a mapped item is an error.
         ops.push(Op::DropLocal(owner));
-        self.finish_pipeline(&plan, ops);
-        self.cleanup(start, ops);
+        if let Some(item) = collected_loan {
+            ops.extend(plan.resume.iter().cloned());
+            ops.extend(plan.iteration.cleanup.iter().cloned());
+            ops.extend(plan.loans.iter().copied().map(Op::UseLoan));
+            if let Some(item) = item {
+                self.emit_pipeline_item_loan(item, ops);
+            } else {
+                let held = self.empty_holder_loan(&target, &base.at, ops)?;
+                self.loans[held].precise = false;
+                if let Some(Op::Loan(fact)) = ops.last_mut() {
+                    *fact = self.loans[held].clone();
+                }
+            }
+            self.drop_pipeline_resources(&plan, ops);
+            self.cleanup_locals(start, ops, true);
+        } else {
+            self.finish_pipeline(&plan, ops);
+            self.cleanup(start, ops);
+        }
         Ok(result)
     }
 }

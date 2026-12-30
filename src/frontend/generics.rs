@@ -231,9 +231,9 @@ pub(super) fn prepare(
         compiled: Vec::new(),
         tail_candidates: HashMap::default(),
         active: HashSet::default(),
-        pending_views: Vec::new(),
-        view_path: Vec::new(),
-        recursive_views: HashSet::default(),
+        pending_origins: Vec::new(),
+        origin_path: Vec::new(),
+        recursive_origins: HashSet::default(),
         frames: HashMap::default(),
         display_names: HashMap::default(),
         frame_instances: HashMap::default(),
@@ -376,10 +376,10 @@ pub(super) struct Engine {
     pub(super) tail_candidates: HashMap<String, Vec<tail_calls::Candidate>>,
     pub(super) active: HashSet<functions::Symbol>,
     /// Unchecked callees whose bodies determine the current caller's loans.
-    pub(super) pending_views: Vec<functions::Symbol>,
-    /// Suspended callers, in order, for detecting recursive view selection.
-    pub(super) view_path: Vec<functions::Symbol>,
-    pub(super) recursive_views: HashSet<functions::Symbol>,
+    pub(super) pending_origins: Vec<functions::Symbol>,
+    /// Suspended callers, in order, for detecting recursive origin selection.
+    pub(super) origin_path: Vec<functions::Symbol>,
+    pub(super) recursive_origins: HashSet<functions::Symbol>,
     pub(super) frames: HashMap<(String, Vec<Ty>), String>,
     /// Source names of generic instances and frame specializations, by
     /// symbol, for diagnostics after lowering (`Origins::display`).
@@ -2950,7 +2950,11 @@ impl Engine {
             }
             let borrowed_callable =
                 matches!(ty, Ty::Closure(_)) && bound.as_ref().is_some_and(callable_bound);
-            if ty.contains_reference() && !ty.is_view_class() && !borrowed_callable {
+            if ty.contains_reference()
+                && !ty.is_view_class()
+                && !ty.is_view_list()
+                && !borrowed_callable
+            {
                 return Err(at.error(
                     "reference type arguments are not supported; borrow T in the signature",
                 ));

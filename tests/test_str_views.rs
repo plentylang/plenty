@@ -288,7 +288,7 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
     "cannot assign to `s` while it is borrowed"
 )]
 #[case(
-    "s = \"abc\"\nxs = [&s[1:]].unwrap()",
+    "s = \"abc\"\nd = {1: &s[1:]}.unwrap()",
     "slice views cannot be stored in collections yet"
 )]
 #[case(

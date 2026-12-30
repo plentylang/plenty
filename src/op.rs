@@ -387,6 +387,8 @@ impl Ty {
         match self {
             _ if self.compare_hook().is_some() => true,
             Self::Str => true,
+            Self::View(inner, false) if **inner == Self::Text => true,
+            Self::Ref(inner, false) if inner.is_orderable() => true,
             Self::Enum(t) if t.tuple() => t.get().variants[0].fields.iter().all(Self::is_orderable),
             _ => self.is_numeric(),
         }
@@ -464,6 +466,7 @@ impl Ty {
             | Self::DictView(..)
             | Self::View(..) => true,
             Self::Class(_) if self.is_view_class() => true,
+            Self::List(_) if self.is_view_list() => true,
             Self::Enum(t) => {
                 t.try_get().is_some_and(|t| t.restricted_storage)
                     || self.carried_reference().is_some()
@@ -694,15 +697,35 @@ impl Ty {
     pub fn lends_frame(&self) -> bool {
         matches!(self, Self::Generator(t) if t.lends)
     }
+    /// Whether `self` can be stored in a borrowing list (`list[&T]`,
+    /// `list[&[T]]`, `list[&strview]`). Exclusive borrows are rejected so
+    /// container elements stay copyable and alias-free.
+    pub fn shared_list_element(&self) -> bool {
+        match self {
+            Self::Ref(inner, false) => {
+                !inner.contains_reference() && inner.storage_barrier().is_none()
+            }
+            Self::View(inner, false) => {
+                **inner == Self::Text
+                    || (!inner.contains_reference() && inner.storage_barrier().is_none())
+            }
+            _ => false,
+        }
+    }
+    /// A `list` whose elements are shared references or shared slice/text views.
+    pub fn is_view_list(&self) -> bool {
+        matches!(self, Self::List(element) if element.shared_list_element())
+    }
     /// An inline class whose direct borrowed fields carry one checked origin.
     pub fn is_view_class(&self) -> bool {
         matches!(self, Self::Class(t) if t.try_get().is_some_and(|t| t.borrows()))
     }
-    /// The view class itself, or a reference, builtin view or view class held
-    /// by standard Option/Result success payloads. Error payloads never carry
-    /// loans. Source validation separately restricts view classes to one wrapper.
+    /// The view class or view list itself, or a reference, builtin view, view
+    /// class, or view list held by standard Option/Result success payloads.
+    /// Error payloads never carry loans. Source validation separately restricts
+    /// view classes and view lists to one wrapper.
     pub fn carried_reference(&self) -> Option<Ty> {
-        if self.is_view_class() {
+        if self.is_view_class() || self.is_view_list() {
             return Some(self.clone());
         }
         let Self::Enum(t) = self else {
@@ -746,6 +769,7 @@ impl Ty {
         match self {
             Self::Ref(_, mutable) | Self::View(_, mutable) => *mutable,
             Self::Class(t) => t.try_get().is_some_and(|t| t.borrows_mutably()),
+            Self::List(_) => false,
             ty => ty
                 .carried_reference()
                 .is_some_and(|held| held.carries_mutable_loan()),
