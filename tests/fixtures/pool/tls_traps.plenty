@@ -93,8 +93,11 @@ def main() -> ():
             end = ends[i % 6]
             target = &stuck if end == End.Handshake else &pool
             drop(actors.start(Victim(target.handle(), end), 1048576).unwrap())
-            # Long enough for most to reach the wait that they are to end in.
-            drop(actors.run(&briefly(5u32), &stop))
+            parks = end == End.Handshake or end == End.Read or end == End.Write
+            # An actor that ends by itself is waited for. For one that parks, 5
+            # ms is long enough for most to reach the wait to end in.
+            limit = briefly(5u32) if parks else soon(60u32)
+            drop(actors.run(&limit, &stop))
             actors.shutdown()
             used = target.stats()
             if used.lent != 0 or used.waiting != 0 or used.side != 0:
@@ -105,7 +108,7 @@ def main() -> ():
             if i == 99:
                 baseline = descriptors()
                 memory = resident()
-        print("trapped", actors.stats().trapped > 100, "stopped", actors.stats().stopped > 50).unwrap()
+        print("trapped", actors.stats().trapped, "stopped", actors.stats().stopped >= 100).unwrap()
         # The server may hold a connection or not.
         print("descriptors", descriptors().wrapping_sub(baseline) < 4).unwrap()
         # The sessions' input buffers alone would be 2,000 pages.
