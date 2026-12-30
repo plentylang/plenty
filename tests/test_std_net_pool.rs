@@ -149,12 +149,14 @@ mod lending {
              Transport(Closed)\n\
              Transport(Closed)\n\
              Transport(Closed) Transport(Closed) Transport(Closed)\n\
+             lent 1 False False\n\
              Closed 0\n\
              lent 0 idle 0 waiting 0 side 0 opened 1\n\
              read Transport(Net(Cancelled)) 0\n\
              Transport(Closed)\n\
              Transport(Closed)\n\
              Transport(Closed) Transport(Closed) Transport(Closed)\n\
+             lent 1 False False\n\
              Closed 0\n\
              lent 0 idle 0 waiting 0 side 0 opened 2\n\
              received 0\n",

@@ -329,9 +329,12 @@ pub class Connection:
     _ended: bool
 
     def is_open(self) -> bool:
-        self._hold.is_some()
+        self._hold.is_some() and not self._ended
 
+    # Ends the connection's use. A second failure must not close an ended one.
     def failed(self: &mut Connection, error: TransportError) -> TransportError:
+        if self._ended:
+            return error
         if error == TransportError.Net(NetError.TimedOut) or error == TransportError.Net(NetError.Cancelled):
             self._ended = True
         else:
@@ -382,6 +385,8 @@ pub class Connection:
 
     # Whether one of the runtime's yes-or-no facts holds for the connection.
     def has(self, which: u8) -> bool:
+        if self._ended:
+            return False
         match &self._hold:
             case Some(hold):
                 __pool_hold_number(hold, which).unwrap_or(0) == 1
@@ -486,10 +491,10 @@ pub class Lease:
                 Err(error)
 
     pub def start_tls(self: &mut Lease, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if not self._connection.is_open():
+            return Err(TransportError.Closed)
         if self.is_encrypted():
             return Err(TransportError.AlreadyEncrypted)
-        if self._connection._hold.is_none():
-            return Err(TransportError.Closed)
         if not self._connection.has(3u8):
             return Err(TransportError.NoTlsConfig)
         # Plaintext that arrived with the server's last reply was not part of it.
