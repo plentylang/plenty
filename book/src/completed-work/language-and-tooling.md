@@ -1404,6 +1404,12 @@ This is a concluded decision, not an implementation waiting in the backlog.
 
 ## B22: Native concurrency
 
+[`std.sync.race_ok`](../design/stdlib/sync.md#first-successful-result) takes
+two pool jobs, waits past an early error and cancels and collects the loser
+on success. It preserves both failures in input order and returns unsubmitted
+jobs on setup or queue failure. The [replica example](../tutorial/11-concurrency/scheduler-window.md#wait-for-the-first-success)
+compares this with taking the first completion.
+
 [Completions](../design/stdlib/sync.md#completionst) waits on every occupied
 slot (issue #1145). A generation counter and condition variable per pool would
 need a second mechanism when one collector takes jobs from several pools.

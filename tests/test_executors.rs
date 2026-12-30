@@ -2497,6 +2497,136 @@ def main() -> Result[(), AllocError | IoError | PoolError | ScheduleError]:
 }
 
 #[test]
+fn race_ok_waits_past_an_error_and_keeps_both_failures_in_input_order() {
+    runs(
+        r#"from std.sync import race_ok, RaceError, RaceFailure
+
+type Outcome = Result[list[i64], str]
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    with ThreadPoolExecutor(1, 2)? as pool:
+        # One worker makes the error the first completion.
+        stop = CancellationToken()?
+        signal = stop.share()
+        values = [42]?
+        a = def once () -> Outcome:
+            Err("early")
+        b = def once [signal, values]() -> Outcome:
+            if signal.wait_timeout_ms(20u64):
+                return Err("cancelled too early")
+            Ok(values)
+        print(race_ok(pool, a, b, &stop).unwrap(), stop.is_cancelled())?
+    with ThreadPoolExecutor(2, 2)? as pool:
+        stop = CancellationToken()?
+        ready = CancellationToken()?
+        signal = ready.share()
+        a = def once [ready]() -> Outcome:
+            ready.wait()
+            Err("left")
+        b = def once [signal]() -> Outcome:
+            signal.cancel()
+            Err("right")
+        match race_ok(pool, a, b, &stop):
+            case Err(RaceError.Both(RaceFailure.Job(left), RaceFailure.Job(right))):
+                print(left, right)?
+            case _ as other:
+                drop(other)
+    with ThreadPoolExecutor(2, 2)? as pool:
+        # A late success must be collected without replacing the winner.
+        stop = CancellationToken()?
+        signal = stop.share()
+        ready = CancellationToken()?
+        started = ready.share()
+        values = [1]?
+        other = [2]?
+        first = def once [ready, values]() -> Outcome:
+            ready.wait()
+            Ok(values)
+        second = def once [signal, started, other]() -> Outcome:
+            started.cancel()
+            signal.wait()
+            Ok(other)
+        print(race_ok(pool, first, second, &stop).unwrap())?
+    Ok(())
+"#,
+        "[42] True\nleft right\n[1]\n",
+    );
+}
+
+#[test]
+fn race_ok_preserves_unsubmitted_jobs_and_leaves_other_work_alone() {
+    runs(
+        r#"from std.sync import race_ok, RaceError, RaceFailure
+
+type Outcome = Result[list[i64], str]
+
+def job(value: i64) -> OnceClosure[[], Outcome]:
+    values = [value].unwrap()
+    def once [values]() -> Outcome:
+        Ok(values)
+
+def main() -> Result[(), IoError | AllocError | PoolError | SubmitError[()] | FutureError]:
+    stop = CancellationToken()?
+    closed = ThreadPoolExecutor(1, 1)?
+    closed.shutdown()
+    match race_ok(&closed, job(1), job(2), &stop):
+        case Err(RaceError.First(SubmitError.Shutdown(first), second)):
+            print(first().unwrap(), second().unwrap(), stop.is_cancelled())?
+        case _ as other:
+            drop(other)
+    # One busy worker and one vacant queue slot force the second rejection.
+    gate = CancellationToken()?
+    started = CancellationToken()?
+    signal = started.share()
+    release = gate.share()
+    with ThreadPoolExecutor(1, 1)? as pool, gate.cancel_on_exit():
+        busy = def once [signal, release]() -> i64:
+            signal.cancel()
+            release.wait()
+            99
+        unrelated = pool.submit(busy).drop_job()?
+        started.wait()
+        match race_ok(pool, job(3), job(4), &stop):
+            case Err(RaceError.Second(SubmitError.Full(second), Err(RaceFailure.Future(FutureError.Cancelled)))):
+                print(second().unwrap(), stop.is_cancelled())?
+            case _ as other:
+                drop(other)
+        gate.cancel()
+        print(unrelated.result()?)?
+    Ok(())
+"#,
+        "[1] [2] False\n[4] True\n99\n",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn race_ok_returns_both_jobs_if_slot_allocation_fails() {
+    runs(
+        r#"from std.sync import race_ok, RaceError
+
+def main() -> Result[(), AllocError | PoolError | IoError]:
+    stop = CancellationToken()?
+    with ThreadPoolExecutor(2, 2)? as pool:
+        first = def once () -> Result[i64, str]:
+            Ok(1)
+        second = def once () -> Result[i64, str]:
+            Ok(2)
+        print("__test_fail_allocations_after_0__")?
+        result = race_ok(pool, first, second, &stop)
+        print("__test_restore_allocations__")?
+        match result:
+            case Err(RaceError.Allocation(AllocError.OutOfMemory, a, b)):
+                print(a().unwrap(), b().unwrap(), stop.is_cancelled())?
+            case _ as other:
+                drop(other)
+    Ok(())
+"#,
+        "__test_fail_allocations_after_0__\n__test_restore_allocations__\n1 2 False\n",
+    );
+}
+
+#[test]
 fn completions_bound_in_flight_jobs_and_return_rejected_jobs_intact() {
     runs(
         r#"from std.sync import Completions

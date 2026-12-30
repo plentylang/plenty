@@ -108,6 +108,54 @@ result into its own future and never waits on the scheduler, so blocking
 `submit` waits only for a worker to take a queued job. Memory stays bounded by
 the slot count fixed at construction.
 
+## Wait for the first success
+
+The first replica to reply might report an error. `done.next()` gives you
+that error immediately. [`race_ok`](../../design/stdlib/sync.md#first-successful-result)
+waits for a successful reply from either of two jobs. Here one channel has
+lost its sender and the other holds an answer.
+
+```plenty
+from std.sync import race_ok, recv_before, WaitError
+from std.time import deadline_after, monotonic_now, seconds
+
+type Reply = Result[str, WaitError]
+
+def main() -> Result[i32, AllocError | IoError | PoolError | RangeError | SendError[str]]:
+    gone, local = channel[str](1)?
+    drop(gone)
+    sender, remote = channel[str](1)?
+    sender.send("answer")?
+    stop = CancellationToken()?
+    deadline = deadline_after(&monotonic_now(), &seconds(2u32))?
+    other = copy(deadline)?
+    left = stop.share()
+    right = stop.share()
+    first = def once [local, deadline, left]() -> Reply:
+        recv_before(&local, &deadline, &left)
+    second = def once [remote, other, right]() -> Reply:
+        recv_before(&remote, &other, &right)
+    with ThreadPoolExecutor(2, 2)? as pool:
+        match race_ok(pool, first, second, &stop):
+            case Ok(reply):
+                print(reply)?
+                Ok(0i32)
+            case Err(_):
+                Ok(1i32)
+```
+```output
+answer
+```
+
+Give both jobs the same deadline and shares of a fresh stop token.
+When one succeeds, the race signals the token and waits for the other job
+to finish. `recv_before` observes that signal even if the channel stays
+empty. A plain `recv` could leave the caller waiting forever.
+
+This example exits with status 1 on failure. If you need to recover
+resources, match [`RaceError`](../../design/stdlib/sync.md#first-successful-result).
+It keeps both failures in input order or gives back any unsubmitted jobs.
+
 ## Without `Completions`: a completion channel
 
 Use a channel when jobs send multiple messages or another thread receives them.

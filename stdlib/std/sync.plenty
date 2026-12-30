@@ -160,10 +160,7 @@ pub class Completions[T]:
             index = self.vacant()
             self.insert(index, future)
             return Ok(Nothing)
-        mut index = self.finished()
-        while index < 0:
-            self.pause(u64.MAX)
-            index = self.finished()
+        index = self.wait_finished()
         future = pool.submit(job)?
         match replace(self._slots[index], Some(future)):
             case Some(previous):
@@ -181,10 +178,15 @@ pub class Completions[T]:
     pub def next(self: &mut Completions[T]) -> Option[Result[T, FutureError]]:
         if self._count == 0:
             return Nothing
+        index = self.wait_finished()
+        Some(self.take(index))
+
+    # Requires at least one outstanding job.
+    def wait_finished(self) -> i64:
         while True:
             index = self.finished()
             if index >= 0:
-                return Some(self.take(index))
+                return index
             self.pause(u64.MAX)
 
     # Ok(Nothing) when no job is outstanding.
@@ -280,6 +282,77 @@ pub class Completions[T]:
                 future.result()
             case Nothing:
                 __trap("Completions: slot is empty")
+
+pub enum RaceFailure[E]:
+    Job(E)
+    Future(FutureError)
+
+pub enum RaceError[T, E, F, G]:
+    Allocation(AllocError, F, G)
+    First(SubmitError[F], G)
+    Second(SubmitError[G], Result[T, RaceFailure[E]])
+    Both(RaceFailure[E], RaceFailure[E])
+
+def race_result[
+    T,
+    E
+](outcome: Result[Result[T, E], FutureError]) -> Result[T, RaceFailure[E]]:
+    match outcome:
+        case Ok(Ok(value)):
+            Ok(value)
+        case Ok(Err(error)):
+            Err(RaceFailure[E].Job(error))
+        case Err(error):
+            Err(RaceFailure[E].Future(error))
+
+# Both jobs can hold shares of stop. Never wait for queue space while
+# the first replica could be waiting for the second to make progress.
+pub def race_ok[
+    T,
+    E,
+    F: OnceCallable[[], Result[T, E]],
+    G: OnceCallable[[], Result[T, E]]
+](
+    pool: &ThreadPoolExecutor,
+    first: F,
+    second: G,
+    stop: &CancellationToken
+) -> Result[T, RaceError[T, E, F, G]]:
+    mut done = match Completions[Result[T, E]](2):
+        case Ok(slots):
+            slots
+        case Err(error):
+            return Err(RaceError[T, E, F, G].Allocation(error, first, second))
+    match pool.submit_nowait(first):
+        case Ok(future):
+            done.insert(0, future)
+        case Err(error):
+            return Err(RaceError[T, E, F, G].First(error, second))
+    match pool.submit_nowait(second):
+        case Ok(future):
+            done.insert(1, future)
+        case Err(error):
+            stop.cancel()
+            done.cancel_queued()
+            return Err(RaceError[T, E, F, G].Second(error, race_result(done.take(0))))
+    # Keep the slot number so both errors always arrive in argument order.
+    index = done.wait_finished()
+    match race_result(done.take(index)):
+        case Ok(value):
+            stop.cancel()
+            done.cancel_queued()
+            drop(done.next())
+            Ok(value)
+        case Err(early):
+            match race_result(done.next().unwrap()):
+                case Ok(value):
+                    stop.cancel()
+                    Ok(value)
+                case Err(late):
+                    if index == 0:
+                        Err(RaceError[T, E, F, G].Both(early, late))
+                    else:
+                        Err(RaceError[T, E, F, G].Both(late, early))
 
 # Private machinery for the parallel pipeline merge adapters. Each submitted
 # job owns its input, so it can finish even if the caller stops consuming.
