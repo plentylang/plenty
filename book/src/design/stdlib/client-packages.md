@@ -6,7 +6,7 @@ client works in ordinary code and in [actor](actor.md) handlers.
 
 | Package | Servers tested | Provides |
 |---|---|---|
-| [`postgres`](https://github.com/plentylang/postgres) | PostgreSQL 15 to 19, PgBouncer in transaction mode | Parameterized statements, rows one at a time, transactions, cancellation, pool |
+| [`postgres`](https://github.com/plentylang/postgres) | PostgreSQL 15 and 19, PgBouncer in transaction mode | Parameterized statements, rows one at a time, transactions, cancellation, pool |
 | [`mysql`](https://github.com/plentylang/mysql) | MySQL 8.4 and 9.7, MariaDB 11.8 and 12.3 | The same, under the same names |
 | [`redis`](https://github.com/plentylang/redis) | Redis 8.12, Valkey 9.2 | Commands, pipelines, transactions, pool |
 

@@ -1,0 +1,75 @@
+# A kill from one worker must wake the other, also if that one is just about to
+# sleep. Nothing else would wake it: its victim waits for a datagram.
+import std.bytes
+from std.actor import Address, Context, Exit, Mail, StageCounter, parallel_stage
+from std.net import bind_udp, loopback_v4
+from std.sync import CancellationToken
+from std.time import deadline_after, microseconds, monotonic_now, seconds
+
+const rounds: i64 = 2000
+
+pub class Node:
+    # 0 kills, 1 is woken before each kill, 2 only takes up room on the first
+    # worker, so that every victim (3) starts on the second.
+    role: i64
+    killed: StageCounter
+    filler: Option[Address]
+    woken: Option[Address]
+    victim: Option[Address]
+    step: i64
+
+    def next(self: &mut Node, ctx: &mut Context[(), AllocError]) -> ():
+        self.step = self.step.wrapping_add(1)
+        self.victim = Some(ctx.spawn_isolated(3, 131072).unwrap())
+        # Time for the victim to start and wait.
+        drop(ctx.after(&microseconds(150u32), 1).unwrap())
+
+    pub def started(self: &mut Node, ctx: &mut Context[(), AllocError]) -> Result[(), AllocError]:
+        match self.role:
+            case 0:
+                self.next(ctx)
+            case 3:
+                mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+                mut data = std.bytes.with_capacity(1)?
+                data.resize(1, 0u8)?
+                deadline = deadline_after(&monotonic_now(), &seconds(3600u32)).unwrap()
+                socket.receive_from(&mut data, 0, 1, &deadline, &CancellationToken()?).unwrap()
+            case _:
+                pass
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[(), AllocError], ctx: &mut Context[(), AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Timer(_):
+                drop(ctx.send(self.woken.unwrap(), ()))
+                # Meet the other worker at every point of its way back to sleep.
+                began = monotonic_now()
+                pause = u64(self.step % 300).wrapping_mul(100u64)
+                while monotonic_now().saturating_duration_since(&began).as_nanoseconds() < pause:
+                    pass
+                drop(ctx.kill(self.victim.unwrap()))
+            case Mail.Down(_, _, Exit.Killed):
+                drop(ctx.increment(self.killed))
+                if self.step == rounds:
+                    drop(ctx.stop_actor(self.filler.unwrap()))
+                    drop(ctx.stop_actor(self.woken.unwrap()))
+                    ctx.stop()
+                else:
+                    self.next(ctx)
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), AllocError]) -> Result[Option[Node], AllocError]:
+        Ok(Some(Node(tag, self.killed, Nothing, Nothing, Nothing, 0)))
+
+def main() -> ():
+    mut nodes = parallel_stage[Node, (), AllocError](8, 4, 8, 2).unwrap()
+    nodes.add_timers(8).unwrap()
+    killed = nodes.add_counter().unwrap()
+    # Roots alternate between the workers, beginning with the first.
+    filler = nodes.start(Node(2, killed, Nothing, Nothing, Nothing, 0), 65536).unwrap()
+    woken = nodes.start(Node(1, killed, Nothing, Nothing, Nothing, 0), 65536).unwrap()
+    drop(nodes.start(Node(0, killed, Some(filler), Some(woken), Nothing, 0), 65536).unwrap())
+    ended = nodes.run(&deadline_after(&monotonic_now(), &seconds(10u32)).unwrap(), &CancellationToken().unwrap())
+    print("ended", ended.is_ok(), "killed", nodes.counter_value(killed).unwrap()).unwrap()

@@ -1485,7 +1485,7 @@ return `Transport`.
 
 ### PostgreSQL client
 
-The `postgres` package (issue #1161) connects and logs in to PostgreSQL 15 to 19
+The `postgres` package (issue #1161) connects and logs in to PostgreSQL 15 and 19
 with SCRAM-SHA-256, over TCP or TLS. It never continues in plaintext when TLS
 was asked for. It added
 [`can_start_tls`](../design/stdlib/net-transport.md) to the common transport, so
