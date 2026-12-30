@@ -57,18 +57,19 @@ stalling a stage.
 
 ### Transport
 
-The HTTP client and server each declare a `Transport` protocol. Both have
-`read_before` and `write_before`; they differ in error type, and the server
-adds `shutdown`. Add one protocol for deadline-bounded byte streams, implemented
-for TCP and TLS, and use it in every new client. Decide whether the HTTP
-modules can adopt it without breaking their public API.
+The HTTP client and server each declare a `Transport` protocol, with different
+error types. New clients share one instead, `std.net.transport`:
 
-PostgreSQL, MySQL and SMTP start in plaintext and then change the same
-connection to TLS. The protocol, or a second one for connections that support
-it, must include that step.
+- The transport owns the input buffer. Parsers look at pending bytes and consume
+  them, so a pool can tell whether input is unread.
+- `start_tls` changes an open connection to TLS, as PostgreSQL, MySQL and SMTP
+  need. It fails if plaintext input is unread.
+- One concrete error type covers socket, TLS and framing failures. A type
+  parameter would appear in every client signature.
+- A pool lease and an unpooled TCP or TLS stream both implement it.
 
-The error type is the main open question. A concrete transport error is simple
-to use. A type parameter preserves more detail but appears in every signature.
+The HTTP modules keep their public protocols, because changing them would break
+programs without adding a capability.
 
 ### Entropy
 
@@ -93,9 +94,8 @@ SCRAM-SHA-256 needs PBKDF2, which `std.crypto` does not provide. The runtime's
 in B67 of the [backlog](../backlog.md).
 
 The server chooses the iteration count, and a native derivation cannot yield its
-stage. The client must reject counts above a configurable limit. Measure whether
-the default limit is fast enough for a handler or the derivation must run in a
-[blocking pool](../design/stdlib/actor-blocking.md).
+stage. The operation therefore runs in short steps, between which the handler can
+yield. The client also rejects counts above a configurable limit.
 
 MySQL 8's default `caching_sha2_password` sometimes needs the password itself.
 The client sends it only over TLS. Without TLS, the server expects RSA-OAEP
@@ -112,11 +112,15 @@ connections to threads and actors.
 
 | Step | Work | Continue when |
 | --- | --- | --- |
-| 1 | Prototype the pool with TCP and TLS | The [prototype gates](protocol-clients/connection-pool.md#prototype-gates) pass |
-| 2 | Common transport and nonblocking entropy | One test client passes over TCP and TLS, on a thread and in an actor |
-| 3 | Redis commands | Handlers on a parallel stage share a pool under load |
-| 4 | PostgreSQL: SCRAM, parameterized queries, transactions, cancellation | Works directly and through PgBouncer in transaction mode |
-| 5 | MySQL and MariaDB, with TLS for full `caching_sha2_password` authentication | Steps 3 and 4 needed no change to the shared parts |
+| 1 | Common transport | One test client passes over TCP, TLS and an upgrade, on a thread and in an actor |
+| 2 | Pool with TCP, then TLS | The [prototype gates](protocol-clients/connection-pool.md#prototype-gates) pass |
+| 3 | Nonblocking entropy, PBKDF2 in steps, and HTTP server entry points that accept a value | Each works in a handler |
+| 4 | Redis commands | Handlers on a parallel stage share a pool under load |
+| 5 | PostgreSQL: SCRAM, parameterized queries, transactions, cancellation | Works directly and through PgBouncer in transaction mode |
+| 6 | MySQL and MariaDB, with TLS for full `caching_sha2_password` authentication | Steps 4 and 5 needed no change to the shared parts |
+
+The transport comes first because the pool's lease implements it. Step 3 does
+not depend on the others. B103 in the [backlog](../backlog.md) lists the issues.
 
 Publish the clients as packages. The transport, entropy operation and pool
 belong in `std`, since they need runtime support or are shared by packages.
@@ -134,10 +138,14 @@ settings or named prepared statements survive a transaction.
 | Bindings to `libpq`, `hiredis` and similar libraries | Their socket waits block the stage, and each adds a native dependency |
 | Blocking clients in a [worker pool](../design/stdlib/actor-blocking.md) | Occupies a thread for each waiting query and passes only bytes |
 
-## Open questions
+## Decisions on scope
 
-- Should cancellation reach a parked handler when its HTTP client disconnects?
-  Without it, a query runs until it finishes or reaches its deadline.
-- Can large results stream through a borrowed row reader without buffering?
-- Which targets come first? Parked socket waits exist on x86-64 and AArch64
-  GNU/Linux only.
+- **Disconnected HTTP clients:** the first version relies on deadlines. A later
+  step gives a handler an optional token that the server cancels when its client
+  disconnects.
+- **Large results:** the client has a cursor, like `step` in `std.db.sqlite`. It
+  reads one row at a time into a reused buffer. A separate row reader would need
+  a reference in a field, which the language does not allow.
+- **Targets:** the pool starts on 64-bit Linux. Actors also need parked socket
+  waits, which exist on x86-64 and AArch64 GNU/Linux. Unpooled clients work in
+  ordinary programs wherever `std.net` does.

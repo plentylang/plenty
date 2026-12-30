@@ -37,10 +37,15 @@ match self.database.acquire(&deadline, &cancel)?:
     case Acquired.Ready(lease):
         client = postgres.resume(lease)?
     case Acquired.Empty(slot):
-        client = postgres.connect(slot, &settings, &deadline, &cancel)?
-rows = client.query("select name from users where id = $1", &parameters, &deadline, &cancel)?
-client.release()?
+        lease = slot.open(&deadline, &cancel)?
+        client = postgres.connect(lease, &settings, &deadline, &cancel)?
+client.query("select name from users where id = $1", &parameters, &deadline, &cancel)?
+while client.next(&deadline, &cancel)?:
+    use(client.text(0)?)
+postgres.release(client)?
 ```
+
+A client package hides the `match` behind its own `acquire`.
 
 ## Opening a connection
 
@@ -50,18 +55,22 @@ steps in the pool's storage:
 
 | Hypothetical operation | Effect |
 | --- | --- |
-| `slot.open(host, port, &deadline, &cancel)` | Looks up the host, connects and turns the slot into a lease |
-| `lease.start_tls(server_name, &deadline, &cancel)` | Performs the TLS handshake on the open socket |
+| `slot.open(&deadline, &cancel)` | Looks up the host, connects and turns the slot into a lease |
+| `lease.start_tls(&deadline, &cancel)` | Performs the TLS handshake on the open socket |
 
 Redis over TLS calls `start_tls` at once. PostgreSQL and MySQL first exchange
 plaintext messages, as does SMTP with `STARTTLS`. `start_tls` fails if plaintext
 input is unread, because an attacker could have inserted it before the
 handshake.
 
-The pool owns the `ClientConfig`, which `main` builds and all its connections
-share. The client library does the protocol's part of the setup, so the pool
-contains no protocol logic. The same client code can use a `TcpStream` or
-`TlsStream` without a pool if the common transport also covers the upgrade.
+Each pool serves one endpoint. `main` gives it the host, port, TLS server name,
+`ClientConfig` and the client library's encoded settings, such as the user and
+password. An actor value cannot hold `str`, so borrowers read these from the
+pool instead of carrying them.
+
+The client library does the protocol's part of the setup, so the pool contains
+no protocol logic. The same client code can use an unpooled TCP or TLS stream
+through the common transport.
 
 ## Use in HTTP servers
 
@@ -132,6 +141,8 @@ holds. The pool's native code must therefore follow these rules:
 - Hold the pool lock only to update its records. Never allocate from an actor
   heap, run Plenty code, call rustls or perform I/O while holding it.
 - Allocate all pool data, including rustls sessions, outside actor heaps.
+- Give each rustls session its own bounded arena, so that a failed allocation
+  closes one connection.
 - Record the borrower of each slot, lease and queue entry, so that ending an
   actor can reclaim them.
 
@@ -156,10 +167,11 @@ The prototype decides whether the design is practical. It must show:
    TCP and TLS connection, and TLS throughput compared with a session in the
    actor's heap.
 
-TLS carries the main risk. rustls would allocate from the process heap instead
-of the actor's heap. An allocation failure inside it would then stop the
-process, where today it traps one actor. If this is unacceptable, use a pool
-actor for TLS connections and leases for TCP.
+TLS carries the main risk. If rustls allocated from the process heap, an
+allocation failure inside it would stop the process, where today it traps one
+actor. The per-session arena prevents this, using the mechanism that already
+contains RSA key operations. The prototype must show that every rustls call can
+run in the arena and measure the size it needs.
 
 ## Relation to existing pools
 
