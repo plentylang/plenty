@@ -1,0 +1,34 @@
+# A request larger than the sockets hold, to a server that starts reading late:
+# the write waits for room instead of failing.
+const size: i64 = 16777216
+
+def serve(listener: TcpListener) -> bool:
+    never = token()
+    deadline = soon(60u32)
+    mut stream = accepted(&listener, &deadline, &never).unwrap()
+    sleep(&milliseconds(300u32))
+    mut buffer = zeroed(65536)
+    mut received = 0
+    mut intact = True
+    while received < size:
+        count = stream.read_before(&mut buffer, 0, 65536, &deadline, &never).unwrap()
+        if count == 0:
+            return False
+        for byte in &buffer[:count]:
+            intact = intact and byte == 120u8
+        received = received.wrapping_add(count)
+    stream.write_all_before(b"done\r\n", &deadline, &never).unwrap()
+    intact and received == size
+
+def main() -> ():
+    listener = listen(&loopback_v4(0u16), 16).unwrap()
+    pool = std.net.pool.create(local(&listener)).unwrap()
+    deadline = soon(60u32)
+    never = token()
+    mut request = std.bytes.with_capacity(size).unwrap()
+    request.resize(size, 120u8).unwrap()
+    with spawn(serve, listener).unwrap() as server:
+        (found, _) = take(pool.handle(), &deadline, &never).unwrap()
+        mut lease = found
+        print(ask(&mut lease, &request[:], &deadline, &never).unwrap()).unwrap()
+        print(name(lease.release(b"")), server.join()).unwrap()
