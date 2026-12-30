@@ -5,6 +5,8 @@ port, ca, secure = int(sys.argv[1]), sys.argv[2], sys.argv[3] == "True"
 WAIT = 8
 # The handler's own limit is 30 s. This leaves room for a loaded machine.
 SOON = 2
+# On an idle one, PLENTY_DISCONNECT_LIMIT_MS=100 checks the target.
+LIMIT_MS = float(os.environ.get("PLENTY_DISCONNECT_LIMIT_MS", SOON * 1000))
 context = ssl.create_default_context(cafile=ca)
 
 
@@ -79,7 +81,9 @@ for leave in (Client.close, Client.reset) * 5:
     client = waiting()
     leave(client)
     times.append(until("free", SOON))
-print(f"slowest {max(times) * 1000:.1f} ms", file=sys.stderr)
+slowest = max(times) * 1000
+print(f"slowest {slowest:.1f} ms", file=sys.stderr)
+assert slowest <= LIMIT_MS, f"{slowest:.1f} ms is over the limit of {LIMIT_MS:g} ms"
 
 # The end of the client's sending side counts, and the answer still arrives.
 client = waiting()
