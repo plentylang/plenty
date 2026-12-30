@@ -1480,3 +1480,11 @@ target checks that replies decode alike however they are split.
 Its pool (issue #1160) lends clients that are already logged in to threads and
 to the handlers of a parallel HTTP server. A command that fails on a connection
 the server had closed returns `Stale` and is not repeated.
+
+### PostgreSQL client
+
+The `postgres` package (issue #1161) connects and logs in to PostgreSQL 15 to 19
+with SCRAM-SHA-256, over TCP or TLS. It never continues in plaintext when TLS
+was asked for. It added
+[`can_start_tls`](../design/stdlib/net-transport.md) to the common transport, so
+that a client knows whether its transport was given TLS settings.

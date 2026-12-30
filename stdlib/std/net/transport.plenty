@@ -65,6 +65,11 @@ pub protocol Transport:
     def is_encrypted(self) -> bool:
         pass
 
+    # Whether the connection is open in plaintext and has TLS settings. Ask this
+    # before offering TLS to the peer, which then expects a handshake.
+    def can_start_tls(self) -> bool:
+        pass
+
 # How `start_tls` verifies a server: its certificate must chain to the
 # configuration's roots and name `server_name`.
 pub class TlsSettings:
@@ -250,6 +255,9 @@ pub class Stream:
 
     pub def is_encrypted(self) -> bool:
         self._link.tls.is_some()
+
+    pub def can_start_tls(self) -> bool:
+        self._link.tcp.is_some() and self._session.is_some()
 
     # Closes the connection, sending close_notify first under TLS. Closing a
     # stream that failed or was closed does nothing.

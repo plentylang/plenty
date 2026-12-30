@@ -53,9 +53,11 @@ def session(port: u16, mode: i64) -> Result[(), ClientFault]:
     mut wire = std.net.transport.connect("127.0.0.1", port, chosen, &deadline, &cancel)?
     if mode == upgraded:
         fetch(&mut wire, &deadline, &cancel)?
+    if wire.can_start_tls() != (mode != plain):
+        return Err(TransportError.Closed)
     if mode != plain:
         wire.start_tls(&deadline, &cancel)?
-    if wire.is_encrypted() != (mode != plain):
+    if wire.is_encrypted() != (mode != plain) or wire.can_start_tls():
         return Err(TransportError.Closed)
     fetch(&mut wire, &deadline, &cancel)?
     fetch(&mut wire, &deadline, &cancel)?

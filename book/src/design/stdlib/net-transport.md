@@ -60,6 +60,7 @@ PONG
 | `write_all_before(source: &[u8], deadline, cancel)` | `Result[(), TransportError]` | Send all of `source`. After a failure, an unknown prefix has been sent |
 | `start_tls(deadline, cancel)` | `Result[(), TransportError]` | Encrypt the connection and verify the server |
 | `is_encrypted()` | `bool` | Whether `start_tls` succeeded and the connection is usable |
+| `can_start_tls()` | `bool` | Whether the connection is open in plaintext and has TLS settings |
 
 The transport owns the input buffer, so a parser reads `pending()` in place and
 calls `consume` when it has finished with a message. Read a value that may be
@@ -69,6 +70,9 @@ the target.
 `start_tls` returns `Unread` if input is pending. Someone on the network could
 have inserted that input before the handshake, and a client must not treat it
 as sent by the verified server.
+
+PostgreSQL and MySQL clients ask the server for TLS in plaintext, and the
+server then expects a handshake. Call `can_start_tls` before asking.
 
 The protocol has no `close`: each implementation releases its own connection.
 

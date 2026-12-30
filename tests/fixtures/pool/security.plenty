@@ -56,7 +56,7 @@ def main() -> ():
     bare.tls = Nothing
     without = std.net.pool.create(bare).unwrap()
     mut open = without.handle().side(&soon(5u32), &never).unwrap()
-    print("bare", name(open.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport)), open.is_encrypted()).unwrap()
+    print("bare", name(open.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport)), open.is_encrypted(), open.can_start_tls()).unwrap()
     drop(listener.accept_now())
 
     pool = std.net.pool.create(local(&listener)).unwrap()
@@ -64,7 +64,8 @@ def main() -> ():
         mut early = pool.handle().side(&soon(5u32), &never).unwrap()
         size = require_line_before(&mut early, 1000, &soon(5u32), &never).unwrap()
         early.consume(size.wrapping_add(2))
-        print("injected", name(early.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport)), early.is_encrypted()).unwrap()
+        print("offer", early.can_start_tls()).unwrap()
+        print("injected", name(early.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport)), early.is_encrypted(), early.can_start_tls()).unwrap()
         drop(early)
 
     again = listen(&loopback_v4(0u16), 16).unwrap()
@@ -75,7 +76,7 @@ def main() -> ():
             mut lease = found
             before = lease.is_encrypted()
             print(old, before, ask(&mut lease, b"hello\r\n", &soon(5u32), &never).unwrap()).unwrap()
-            print(name(lease.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport))).unwrap()
+            print(name(lease.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport)), lease.can_start_tls()).unwrap()
             lease.release(b"").unwrap()
         drop(shared)
         print("connections", server.join()).unwrap()

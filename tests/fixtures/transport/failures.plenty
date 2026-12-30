@@ -117,7 +117,7 @@ def fail(peer: Peer, step: Step, limit: u32, cancelled: bool) -> Result[(), IoEr
         with spawn(cancel_later, &cancel if cancelled else &unused)? as _:
             result = attempt(&mut wire, step, &soon(limit), &cancel)
             after = wire.write_all_before(b"y", &soon(5000), &unused)
-            print(f"{step}"?, described(result), described(after), wire.is_encrypted())?
+            print(f"{step}"?, described(result), described(after), wire.is_encrypted(), wire.can_start_tls())?
     Ok(())
 
 def refuse_early_input() -> Result[(), IoError | AllocError | SpawnError[()]]:
