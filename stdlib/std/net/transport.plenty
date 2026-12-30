@@ -31,9 +31,9 @@ pub enum TransportError:
     TooLarge
     Allocation(AllocError)
 
-# After an error from the socket or the TLS session, a transport is unusable
-# and every later operation returns Closed. Unread, AlreadyEncrypted,
-# NoTlsConfig and TooLarge leave it as it was.
+# After an error from the socket or the TLS session, a transport is unusable:
+# its pending input is gone and every later operation returns Closed. Unread,
+# AlreadyEncrypted, NoTlsConfig and TooLarge leave it as it was.
 pub protocol Transport:
     # Input received but not consumed.
     def pending(self) -> &[u8]:
@@ -93,6 +93,9 @@ class Link:
     tcp: Option[TcpStream]
     tls: Option[TlsStream]
 
+    def is_open(self) -> bool:
+        self.tcp.is_some() or self.tls.is_some()
+
     def failed(self: &mut Link, error: TransportError) -> TransportError:
         self.tcp = Nothing
         self.tls = Nothing
@@ -142,6 +145,12 @@ pub class Stream:
     _start: i64
     _stop: i64
 
+    # Input from before a failure must not pass for a reply after it.
+    def failed(self: &mut Stream, error: TransportError) -> TransportError:
+        self._start = 0
+        self._stop = 0
+        self._link.failed(error)
+
     pub def pending(self) -> &[u8]:
         &self._input[self._start:self._stop]
 
@@ -165,13 +174,18 @@ pub class Stream:
                 self._input.copy_within(self._start, self._stop, 0)
                 self._stop -= self._start
                 self._start = 0
-            count = self._link.receive(&mut self._input, self._stop, buffer_size, deadline, cancel)?
-            self._stop += count
-            Ok(count)
+            match self._link.receive(&mut self._input, self._stop, buffer_size, deadline, cancel):
+                case Ok(count):
+                    self._stop += count
+                    Ok(count)
+                case Err(error):
+                    Err(self.failed(error))
 
     pub def read_exact_before(self: &mut Stream, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
         if not (0 <= start and start <= stop and stop <= target.len()):
             __trap("read_exact_before: start/stop outside target")
+        if not self._link.is_open():
+            return Err(TransportError.Closed)
         # The range check above bounds `at`; every step adds at most the rest.
         unchecked:
             mut at = start
@@ -184,12 +198,16 @@ pub class Stream:
             while at < stop:
                 count = self._link.receive(target, at, stop, deadline, cancel)?
                 if count == 0:
-                    return Err(self._link.failed(TransportError.Closed))
+                    return Err(self.failed(TransportError.Closed))
                 at += count
             Ok(())
 
     pub def write_all_before(self: &mut Stream, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        self._link.send(source, deadline, cancel)
+        match self._link.send(source, deadline, cancel):
+            case Ok(_):
+                Ok(())
+            case Err(error):
+                Err(self.failed(error))
 
     pub def start_tls(self: &mut Stream, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
         if self._link.tls.is_some():

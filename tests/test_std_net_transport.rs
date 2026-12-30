@@ -67,6 +67,11 @@ fn failures_are_reported_once_and_end_the_transport() {
          Step.Write lost Closed False\n\
          Unread 1\n\
          2\n\
+         Net(std.net.NetError.Cancelled) 0\n\
+         Closed\n\
+         Closed\n\
+         Closed 0\n\
+         received 0\n\
          True\n\
          TooLarge\n\
          TooLarge\n\

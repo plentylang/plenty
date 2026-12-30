@@ -116,6 +116,8 @@ fit in the transport's buffer.
 
 A timeout also ends the transport: part of a request may have been sent, or
 part of a reply received, and the next exchange could not tell where it starts.
+An unusable transport has no pending input, and its other operations return
+`Closed`.
 
 ## Costs and limits
 

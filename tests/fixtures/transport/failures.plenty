@@ -135,6 +135,25 @@ def refuse_early_input() -> Result[(), IoError | AllocError | SpawnError[()]]:
         print(server.join())?
     Ok(())
 
+# A write fails while a byte is pending.
+def fail_with_input() -> Result[(), IoError | AllocError | SpawnError[()]]:
+    finish = CancellationToken()?
+    listener = listen(&loopback_v4(0u16), 4).unwrap()
+    with spawn(serve, &listener, Peer.Greet, &finish)? as server, finish.cancel_on_exit():
+        mut wire = opened(listener.local_address().unwrap().port)
+        require_before(&mut wire, 1, &soon(5000), &finish).unwrap()
+        cancelled = CancellationToken()?
+        cancelled.cancel()
+        print(described(wire.write_all_before(b"ab", &soon(5000), &cancelled)), len(wire.pending()))?
+        mut target = std.bytes.with_capacity(1)?
+        target.resize(1, 0u8)?
+        for stop in range(2):
+            print(described(wire.read_exact_before(&mut target, 0, stop, &soon(5000), &finish)))?
+        print(described(wire.fill_before(&soon(5000), &finish)), target[0])?
+        finish.cancel()
+        print("received", server.join())?
+    Ok(())
+
 def split(at: i64) -> Result[bool, IoError | AllocError | SpawnError[()]]:
     finish = CancellationToken()?
     listener = listen(&loopback_v4(0u16), 4).unwrap()
@@ -201,6 +220,7 @@ def main() -> Result[(), IoError | AllocError | SpawnError[()]]:
         fail(Peer.Close, step, 20000u32, False)?
         fail(Peer.Reset, step, 20000u32, False)?
     refuse_early_input()?
+    fail_with_input()?
     data = reply
     mut same = True
     for at in range(len(data)):
