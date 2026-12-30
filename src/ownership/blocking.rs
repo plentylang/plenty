@@ -45,6 +45,7 @@ pub(crate) fn blocks(op: &Op) -> bool {
             | ExecutorOp::WaitAny(_)
             | ExecutorOp::Shutdown => true,
             ExecutorOp::New
+            | ExecutorOp::ReadyResult(_)
             | ExecutorOp::Done(_)
             | ExecutorOp::Cancel(_)
             | ExecutorOp::CancelPending

@@ -2067,6 +2067,13 @@ impl Lower<'_> {
         if args.len() != template.inputs.len() {
             return Err(calls::arity_error(name, &template.inputs, args, at, false));
         }
+        let race = self.generics.wrapped(name).unwrap_or(name) == "std.sync.race_ok"
+            && self
+                .generics
+                .templates
+                .get("std.sync.race_ok")
+                .and_then(|template| template.at.source())
+                .is_some_and(|source| self.generics.standard_sources.contains(&source));
         let mut inferred = HashMap::default();
         let mut hint = expected
             .as_ref()
@@ -2169,7 +2176,9 @@ impl Lower<'_> {
                     Expression::Name(owner) if !self.names.contains_key(owner) && self.aliases.data.is_enum(owner)),
                 _ => false,
             };
-            let ty = if let Some(bound) = callback_bound.filter(|_| needs_context) {
+            let ty = if race && matches!(template.inputs[index].0.as_str(), "first" | "second") {
+                self.race_job(arg, ops)?
+            } else if let Some(bound) = callback_bound.filter(|_| needs_context) {
                 let expected = callable_pattern(bound).resolve(self.aliases)?;
                 if matches!(pattern.name.as_deref(), Some("&" | "&mut")) {
                     let (ty, loan) = self.call_borrow(

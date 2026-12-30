@@ -6,9 +6,10 @@ with `?`. Both can parse fields without copying their text, shrink a failing
 randomized test and show where a program allocates.
 
 The differences become clearer when something goes wrong. If a list cannot
-grow, Plenty lets the caller handle the allocation error. When several
-replicas race to answer a request, Blood can wait for the first success
-even after an early error, then cancel and join the remaining tasks.
+grow, Plenty lets the caller handle the allocation error. When two
+replicas race to answer a request, both languages can wait past an early
+error and cancel the loser. Plenty makes the pool, stop token and recovery
+of unsubmitted jobs explicit.
 
 This comparison describes Plenty as documented in this book. The Blood
 side uses Anomaly's `dev` guides and selected sources reviewed on
@@ -40,8 +41,8 @@ the safety of a particular compiler build.
 |---|---|---|
 | [Shrink and replay a failing input](#reproducing-a-failure) | Both | Plenty replays bounded integer draws in native tests. Blood can replay recorded choices in its VM |
 | Run a request against a simulated host | Blood | Statically selected services, failure simulation and deterministic task tests |
-| [React to the first completion](#concurrency-and-failure-isolation) | Both | Any finished job can wake Plenty's collector. Blood's `race` also cancels and joins the rest |
-| Wait for the first successful replica and join the loser | Blood | `race_ok` handles an early error and manages cancellation and cleanup |
+| [React to the first completion](#concurrency-and-failure-isolation) | Both | Plenty's `Completions.next` returns one result. Blood's `race` also cancels and joins the rest |
+| Wait for the first successful replica and join the loser | Both | Plenty's `race_ok` takes two pool jobs and a shared stop token |
 | Restart one failed component of a Linux service | Plenty | Supervised actors with separate heaps and bounded mailboxes |
 
 ### Building and measuring applications
@@ -362,8 +363,13 @@ Plenty provides [scoped threads, executors, futures and channels](../facilities/
 [`Completions`](../stdlib/sync.md) limits outstanding jobs and hands back
 results as they finish. If submission fails, the caller gets the job back.
 A job finishing in any slot wakes the collector, even when jobs run in
-different pools. Returning a winning result leaves the
-application responsible for cancelling and collecting other work.
+different pools. Taking one completion leaves other jobs running.
+
+For two replicas, [`std.sync.race_ok`](../stdlib/sync.md#first-successful-result)
+waits past an early error. On success it signals a shared token, cancels
+queued losing work and collects the other future before returning.
+A running read must use the token to stop promptly. If the pool rejects
+the second job, the caller gets it back along with the first job's outcome.
 
 For a service that must survive a handler trap, Plenty offers a different
 unit of recovery. On x86-64 and AArch64 GNU/Linux,
@@ -522,17 +528,13 @@ can show where the parser allocates and how many text bytes it copies.
 If a [randomized test](#reproducing-a-failure) finds a bad field selection,
 Plenty can shrink the integer draws and replay the failing case.
 
-Three questions remain for the [follow-up experiments](../../backlog.md#lessons-from-the-blood-comparison).
+Two questions remain for the [follow-up experiments](../../backlog.md#lessons-from-the-blood-comparison).
 
 1. **[How should a test substitute services?](#substituting-services-in-tests)**
    Give a cache a fake clock and an in-memory filesystem. Compare passing
    both explicitly with selecting them at compile time. Can readers tell
    which helpers use each service? Measure build time and allocations.
-2. **[What should a replica race guarantee?](#concurrency-and-failure-isolation)**
-   Try a scoped operation that waits for the first success even if the
-   first reply is an error. Can the scope cancel the other read during
-   I/O and join the losing task before returning?
-3. **[Which tests can safely be skipped?](#from-an-edit-to-a-measurement)**
+2. **[Which tests can safely be skipped?](#from-an-edit-to-a-measurement)**
    Use dependencies to predict which tests a change to a body, signature,
    generic definition or worker effect could break. Compare each selection
    with a full run. Include tests that read files outside the compiler's

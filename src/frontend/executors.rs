@@ -94,15 +94,23 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         if let Some(Ty::Future(output)) = self.place_type(base) {
-            if !matches!(
-                (name, args.len()),
-                ("result" | "done" | "cancel", 0) | ("wait_timeout" | "wait_timeout_ms", 1)
-            ) {
+            let ready = name == "__ready_result"
+                && args.is_empty()
+                && base
+                    .at
+                    .source()
+                    .is_some_and(|s| self.generics.standard_sources.contains(&s));
+            if !ready
+                && !matches!(
+                    (name, args.len()),
+                    ("result" | "done" | "cancel", 0) | ("wait_timeout" | "wait_timeout_ms", 1)
+                )
+            {
                 return Err(base.at.error(
                     "Future supports result(), done(), cancel(), and wait_timeout_ms(timeout_ms)",
                 ));
             }
-            let loans = if name == "result" {
+            let loans = if name == "result" || ready {
                 let actual = self.value(base, ops)?;
                 self.same(Some(actual), Some(Ty::Future(output.clone())), &base.at)?;
                 vec![]
@@ -111,6 +119,7 @@ impl Lower<'_> {
             };
             let op = match name {
                 "result" => ExecutorOp::Result((*output).clone()),
+                "__ready_result" => ExecutorOp::ReadyResult((*output).clone()),
                 "done" => ExecutorOp::Done((*output).clone()),
                 "wait_timeout" | "wait_timeout_ms" => {
                     let actual = self.owned_argument(&args[0], Some(Ty::U64), ops)?;
@@ -260,6 +269,26 @@ impl Lower<'_> {
         });
         self.holds_tokens(arguments, ops);
         Ok(job)
+    }
+
+    /// Bind a named replica before generic inference loses its identity to
+    /// a Callable address. As for pool.submit, rejection returns a concrete
+    /// callable job and worker checks can inspect the selected function.
+    pub(super) fn race_job(&mut self, arg: &Expr, ops: &mut Vec<Op>) -> Result<Ty> {
+        let start = ops.len();
+        let ty = self.value(arg, ops)?;
+        if !matches!(ty, Ty::Callable(_)) {
+            return Ok(ty);
+        }
+        let [Op::FunctionAddress(worker, sig)] = &ops[start..] else {
+            return Err(arg.at.error("race_ok requires an owned closure or statically named function; an indirect Callable lacks worker eligibility evidence"));
+        };
+        if !sig.inputs.is_empty() {
+            return Err(arg.at.error("race_ok jobs must take no arguments"));
+        }
+        let (worker, output) = (worker.clone(), sig.output.clone());
+        ops.truncate(start);
+        Self::bind_named_job(worker, output, Vec::new(), &arg.at, ops).map(Ty::Closure)
     }
 
     /// Bind named arguments into the same inline one-shot representation users

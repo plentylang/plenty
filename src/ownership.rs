@@ -1283,9 +1283,14 @@ fn graph<'a>(
                 successors: Successors::One([targets.expect("checked loop").0]),
                 site,
             }),
-            Op::Return | Op::TailCall(_) | Op::TailCallIndirect(_) | Op::Unreachable => {
-                nodes.push(Node::default())
-            }
+            // The caller has exited, but its caller can still be waiting
+            // for a collector operation reached by this tail call.
+            Op::TailCall(_) => nodes.push(Node {
+                op: Some(op),
+                site,
+                ..Node::default()
+            }),
+            Op::Return | Op::TailCallIndirect(_) | Op::Unreachable => nodes.push(Node::default()),
             _ => nodes.push(Node {
                 op: Some(op),
                 successors: Successors::One([next]),
@@ -1993,7 +1998,7 @@ impl Checker<'_, '_> {
         // A pool's jobs count before the shutdown checks: a pool moved into
         // the call can shut down only inside it, after the callee's
         // submissions. Other slots hold futures, or receivers that only
-        // `own_pool_call` reads.
+        // `callee_job_waits` reads.
         if slots.iter().any(|&slot| {
             crate::threading::handed_wait(&self.locals[slot as usize])
                 && !matches!(self.locals[slot as usize], Ty::Future(_))
@@ -2045,12 +2050,10 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
-    /// A call to `callee` can submit jobs to a pool of its own and shut that
-    /// pool down before it returns, while this frame keeps the receivers and
-    /// locks those jobs can wait on (issue #860). The call is handed no pool,
-    /// so `call_waits` does not see it. `captures` are a closure's, and
-    /// `handed` the slots from the call's `Op::Passes`.
-    fn own_pool_call(
+    /// A helper can submit and collect work without ever handing its
+    /// future to this frame. Check the caller's live receivers and locks
+    /// at the call, including when the helper owns the pool (issue #860).
+    fn callee_job_waits(
         &self,
         callee: &str,
         captures: &[Ty],
@@ -2064,7 +2067,7 @@ impl Checker<'_, '_> {
         if !holds {
             return Ok(());
         }
-        let jobs = self.program.own_pool_submissions(callee, captures);
+        let jobs = self.program.blocking_submissions(callee, captures);
         if jobs.is_empty() {
             return Ok(());
         }
@@ -2077,26 +2080,30 @@ impl Checker<'_, '_> {
         let building = self.building.borrow().clone();
         self.returning.borrow_mut().retain(unhandled);
         self.building.borrow_mut().retain(unhandled);
-        let (sends, locks) = split(&jobs);
-        let kind = |message| Kind::BlockedShutdown {
-            message,
-            automatic: false,
+        let shutdown = self.program.effects(Some(callee)).shutdown();
+        let blocked = if shutdown.is_some() {
+            let (sends, locks) = split(&jobs);
+            let kind = |message| Kind::BlockedShutdown {
+                message,
+                automatic: false,
+            };
+            let advice =
+                |_: Option<&str>| "drop it, or end its `with` block, before the call".into();
+            self.blocked(&sends, state, site, kind, advice).or_else(|| {
+                let advice = "end the lock's `with` block before the call";
+                self.held_lock(&locks, Wait::Shutdown, false, advice, state, site)
+            })
+        } else {
+            self.awaits(&jobs, state, site, "the call").err()
         };
-        let advice = |_: Option<&str>| "drop it, or end its `with` block, before the call".into();
-        let blocked = self.blocked(&sends, state, site, kind, advice).or_else(|| {
-            let advice = "end the lock's `with` block before the call";
-            self.held_lock(&locks, Wait::Shutdown, false, advice, state, site)
-        });
         self.returning.replace(returning);
         self.building.replace(building);
-        match blocked {
-            Some(mut error) => {
-                error.call = Some(callee_name(Some(callee)));
-                error.shutdown_effect = self.program.effects(Some(callee)).shutdown();
-                Err(error)
-            }
-            None => Ok(()),
+        if let Some(mut error) = blocked {
+            error.call = Some(callee_name(Some(callee)));
+            error.shutdown_effect = shutdown;
+            return Err(error);
         }
+        Ok(())
     }
 
     fn body_locks(&self) -> bool {
@@ -2202,7 +2209,7 @@ impl Checker<'_, '_> {
                         _ => Vec::new(),
                     };
                     let slots = slots.unwrap_or_default();
-                    self.own_pool_call(name, &captures, slots, state, site)?;
+                    self.callee_job_waits(name, &captures, slots, state, site)?;
                 }
             }
             match op {

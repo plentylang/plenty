@@ -101,12 +101,73 @@ discards unread results while the pool finishes and joins accepted jobs.
 
 ## Why it cannot hang
 
-Blocking submissions to jobs that **send** to a bounded channel can deadlock
-when the channel, workers, and pool queue fill up simultaneously while only
-the scheduler receives. `Completions` avoids that cycle: each job writes its
-result into its own future and never waits on the scheduler, so blocking
-`submit` waits only for a worker to take a queued job. Memory stays bounded by
-the slot count fixed at construction.
+A scheduler that submits work and receives results over a bounded channel
+can deadlock. Once the channel fills, workers may block sending results
+while the scheduler waits for a slot to submit the next job.
+
+Here each job writes its result into its own future. A full collector
+waits for one job to finish, and a full pool queue waits for a worker
+to take a job. Neither needs the scheduler to receive a message. The
+collector holds at most the number of slots you chose at construction.
+
+The same rule applies inside a helper. If it submits several jobs, one
+may have to finish before the helper returns. Return the result through
+the future so the caller can wait safely. To poll without waiting, use
+`done.next_now()`. It returns `Nothing` when no result is ready.
+
+## Wait for the first success
+
+The first replica to reply might report an error. `done.next()` gives you
+that error immediately. [`race_ok`](../../design/stdlib/sync.md#first-successful-result)
+waits for a successful reply from either of two jobs. Here one channel has
+lost its sender and the other holds an answer.
+
+```plenty
+from std.sync import race_ok, recv_before, WaitError
+from std.time import deadline_after, monotonic_now, seconds
+
+type Reply = Result[str, WaitError]
+
+def main() -> Result[i32, AllocError | IoError | PoolError | RangeError | SendError[str]]:
+    gone, local = channel[str](1)?
+    drop(gone)
+    sender, remote = channel[str](1)?
+    sender.send("answer")?
+    stop = CancellationToken()?
+    deadline = deadline_after(&monotonic_now(), &seconds(2u32))?
+    other = copy(deadline)?
+    left = stop.share()
+    right = stop.share()
+    first = def once [local, deadline, left]() -> Reply:
+        recv_before(&local, &deadline, &left)
+    second = def once [remote, other, right]() -> Reply:
+        recv_before(&remote, &other, &right)
+    with ThreadPoolExecutor(2, 2)? as pool:
+        match race_ok(pool, first, second, &stop):
+            case Ok(reply):
+                print(reply)?
+                Ok(0i32)
+            case Err(_):
+                Ok(1i32)
+```
+```output
+answer
+```
+
+Give both jobs the same deadline and shares of a fresh stop token.
+When one succeeds, the race signals the token and waits for the other job
+to finish. `recv_before` observes that signal even if the channel stays
+empty. A plain `recv` could leave the caller waiting forever.
+
+The closures carry the receivers, deadlines and tokens. For jobs that need
+no inputs, pass function names directly, as in
+`race_ok(pool, local_lookup, remote_lookup, &stop)`. End any lock scope
+the jobs need before starting the race. Even a cancelled job may need that
+lock to finish cleanup.
+
+This example exits with status 1 on failure. If you need to recover
+resources, match [`RaceError`](../../design/stdlib/sync.md#first-successful-result).
+It keeps both failures in input order or gives back any unsubmitted jobs.
 
 ## Without `Completions`: a completion channel
 

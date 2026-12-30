@@ -54,10 +54,6 @@ the work areas below. They do not reorder the ranked batches.
   randomness, compare passing protocols explicitly with selecting services
   at compile time. Require visible dependencies and measure compilation,
   allocation and teaching costs before considering syntax.
-- **Task composition (B22).** Try a library
-  operation for the first successful result from two replicas. Compare it
-  with taking the first completion. Test an early failure, cancellation
-  during I/O, joining the loser and preserving work on failed submission.
 - **Test selection (B17/B19).** Before skipping tests, compare predicted
   dependencies with full runs after body, signature, generic and effect
   changes. Include tests that depend on files or other external inputs.

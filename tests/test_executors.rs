@@ -2497,6 +2497,396 @@ def main() -> Result[(), AllocError | IoError | PoolError | ScheduleError]:
 }
 
 #[test]
+fn race_ok_checks_the_callers_receiver_and_lock_before_waiting() {
+    let channel = r#"from std.sync import race_ok
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    stop = CancellationToken()?
+    sender, receiver = channel[i64](1)?
+    sender.send(1).unwrap()
+    with ThreadPoolExecutor(2, 2)? as pool:
+        a = def once [sender]() -> Result[i64, str]:
+            drop(sender.send(2))
+            Ok(10)
+        b = def once () -> Result[i64, str]:
+            Err("no answer")
+        value = race_ok(pool, a, b, &stop).unwrap()
+        drop(receiver)
+        print(value)?
+    Ok(())
+"#;
+    let error = support::check_source(channel).unwrap_err().to_string();
+    assert!(
+        error.contains("can wait for the result of a job that holds `Sender[i64]`"),
+        "{error}"
+    );
+    assert!(
+        error.contains("`receiver` still holds `Receiver[i64]`"),
+        "{error}"
+    );
+    runs(
+        &channel
+            .replace("        drop(receiver)\n", "")
+            .replace("        value =", "        drop(receiver)\n        value ="),
+        "10\n",
+    );
+
+    // The loser cooperates with cancellation, then needs the caller's lock
+    // for cleanup. The scope cannot unlock until the race returns.
+    let locked = r#"from std.sync import race_ok, Mutex
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    stop = CancellationToken()?
+    started = CancellationToken()?
+    lock = Shared(Mutex(10))?
+    shared = lock.share()
+    signal = started.share()
+    cancel = stop.share()
+    with ThreadPoolExecutor(2, 2)? as pool:
+        a = def once [shared, signal, cancel]() -> Result[i64, str]:
+            signal.cancel()
+            cancel.wait()
+            with shared.lock():
+                Err("stopped")
+        b = def once [started]() -> Result[i64, str]:
+            started.wait()
+            Ok(42)
+        with lock.lock():
+            print(race_ok(pool, a, b, &stop).unwrap())?
+    Ok(())
+"#;
+    let error = support::check_source(locked).unwrap_err().to_string();
+    assert!(
+        error.contains("can wait for the result of a job that can lock a `Mutex[i64]`"),
+        "{error}"
+    );
+    assert!(error.contains("before the call"), "{error}");
+    runs(
+        &locked.replace("        with lock.lock():\n    ", ""),
+        "42\n",
+    );
+}
+
+#[test]
+fn helper_submission_waits_follow_calls_and_match_future_result_types() {
+    let source = format!(
+        "{PRODUCE}
+def join(pool: &ThreadPoolExecutor, sender: Sender[i64]) -> ():
+    future = pool.submit(produce, sender).unwrap()
+    drop(future.result())
+
+def relay(pool: &ThreadPoolExecutor, sender: Sender[i64]) -> ():
+    join(pool, sender)
+
+def main() -> Result[(), AllocError | PoolError]:
+    sender, receiver = channel[i64](1)?
+    with ThreadPoolExecutor(2, 2)? as pool:
+        relay(pool, sender)
+        drop(receiver)
+    Ok(())
+"
+    );
+    let error = support::check_source(&source).unwrap_err().to_string();
+    assert!(
+        error.contains("this call to `relay` can wait for the result"),
+        "{error}"
+    );
+    // The waited job returns i64. Only the unrelated () job can send.
+    runs(
+        &source.replace(
+            "drop(future.result())",
+            "drop(future)\n    drop(pool.submit(def once () -> i64: 1).unwrap().result())",
+        ),
+        "",
+    );
+}
+
+#[test]
+fn race_ok_binds_named_replicas_and_returns_them_on_rejection() {
+    runs(
+        r#"from std.sync import race_ok as race, RaceError
+
+def local() -> Result[i64, str]:
+    Err("gone")
+
+def remote() -> Result[i64, str]:
+    Ok(42)
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    stop = CancellationToken()?
+    pool = ThreadPoolExecutor(2, 2)?
+    print(race(&pool, local, remote, &stop).unwrap())?
+    again = CancellationToken()?
+    pool.shutdown()
+    match race(&pool, second=remote, first=local, stop=&again):
+        case Err(RaceError.First(SubmitError.Shutdown(first), second)):
+            print(first().is_err(), second().unwrap())?
+        case _ as other:
+            drop(other)
+    Ok(())
+"#,
+        "42\nTrue 42\n",
+    );
+}
+
+#[test]
+fn race_ok_requires_known_zero_argument_workers() {
+    let source = r#"from std.sync import race_ok
+
+def remote() -> Result[i64, str]:
+    Ok(42)
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    stop = CancellationToken()?
+    with ThreadPoolExecutor(2, 2)? as pool:
+        local = def once () -> Result[i64, str]:
+            Err("gone")
+        print(race_ok(pool, local, remote, &stop).unwrap())?
+    Ok(())
+"#;
+    runs(source, "42\n");
+    let indirect = source
+        .replace("        print(", "        job = remote\n        print(")
+        .replace("local, remote,", "local, job,");
+    let error = support::check_source(&indirect).unwrap_err().to_string();
+    assert!(error.contains("indirect Callable"), "{error}");
+    let arity = source.replace("remote()", "remote(value: i64)");
+    let error = support::check_source(&arity).unwrap_err().to_string();
+    assert!(error.contains("must take no arguments"), "{error}");
+}
+
+#[test]
+fn user_code_cannot_claim_a_future_is_ready() {
+    let source = r#"def main() -> Result[(), AllocError | PoolError]:
+    with ThreadPoolExecutor(1, 1)? as pool:
+        future = pool.submit(def once () -> i64: 42).unwrap()
+        drop(future.__ready_result())
+    Ok(())
+"#;
+    let error = support::check_source(source).unwrap_err().to_string();
+    assert!(error.contains("Future supports result()"), "{error}");
+}
+
+#[test]
+fn race_ok_waits_past_an_error_and_keeps_both_failures_in_input_order() {
+    runs(
+        r#"from std.sync import race_ok, RaceError, RaceFailure
+
+type Outcome = Result[list[i64], str]
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    with ThreadPoolExecutor(1, 2)? as pool:
+        # One worker makes the error the first completion.
+        stop = CancellationToken()?
+        signal = stop.share()
+        values = [42]?
+        a = def once () -> Outcome:
+            Err("early")
+        b = def once [signal, values]() -> Outcome:
+            if signal.wait_timeout_ms(20u64):
+                return Err("cancelled too early")
+            Ok(values)
+        print(race_ok(pool, a, b, &stop).unwrap(), stop.is_cancelled())?
+    with ThreadPoolExecutor(2, 2)? as pool:
+        stop = CancellationToken()?
+        ready = CancellationToken()?
+        signal = ready.share()
+        a = def once [ready]() -> Outcome:
+            ready.wait()
+            Err("left")
+        b = def once [signal]() -> Outcome:
+            signal.cancel()
+            Err("right")
+        match race_ok(pool, a, b, &stop):
+            case Err(RaceError.Both(RaceFailure.Job(left), RaceFailure.Job(right))):
+                print(left, right)?
+            case _ as other:
+                drop(other)
+    with ThreadPoolExecutor(2, 2)? as pool:
+        # A late success must be collected without replacing the winner.
+        stop = CancellationToken()?
+        signal = stop.share()
+        ready = CancellationToken()?
+        started = ready.share()
+        values = [1]?
+        other = [2]?
+        first = def once [ready, values]() -> Outcome:
+            ready.wait()
+            Ok(values)
+        second = def once [signal, started, other]() -> Outcome:
+            started.cancel()
+            signal.wait()
+            Ok(other)
+        print(race_ok(pool, first, second, &stop).unwrap())?
+    Ok(())
+"#,
+        "[42] True\nleft right\n[1]\n",
+    );
+}
+
+#[test]
+fn race_ok_preserves_unsubmitted_jobs_and_leaves_other_work_alone() {
+    runs(
+        r#"from std.sync import race_ok, RaceError, RaceFailure
+
+type Outcome = Result[list[i64], str]
+
+def job(value: i64) -> OnceClosure[[], Outcome]:
+    values = [value].unwrap()
+    def once [values]() -> Outcome:
+        Ok(values)
+
+def main() -> Result[(), IoError | AllocError | PoolError | SubmitError[()] | FutureError]:
+    stop = CancellationToken()?
+    closed = ThreadPoolExecutor(1, 1)?
+    closed.shutdown()
+    match race_ok(&closed, job(1), job(2), &stop):
+        case Err(RaceError.First(SubmitError.Shutdown(first), second)):
+            print(first().unwrap(), second().unwrap(), stop.is_cancelled())?
+        case _ as other:
+            drop(other)
+    # One busy worker and one vacant queue slot force the second rejection.
+    gate = CancellationToken()?
+    started = CancellationToken()?
+    signal = started.share()
+    release = gate.share()
+    with ThreadPoolExecutor(1, 1)? as pool, gate.cancel_on_exit():
+        busy = def once [signal, release]() -> i64:
+            signal.cancel()
+            release.wait()
+            99
+        unrelated = pool.submit(busy).drop_job()?
+        started.wait()
+        match race_ok(pool, job(3), job(4), &stop):
+            case Err(RaceError.Second(SubmitError.Full(second), Err(RaceFailure.Future(FutureError.Cancelled)))):
+                print(second().unwrap(), stop.is_cancelled())?
+            case _ as other:
+                drop(other)
+        gate.cancel()
+        print(unrelated.result()?)?
+    Ok(())
+"#,
+        "[1] [2] False\n[4] True\n99\n",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn race_ok_returns_both_jobs_if_slot_allocation_fails() {
+    runs(
+        r#"from std.sync import race_ok, RaceError
+
+def main() -> Result[(), AllocError | PoolError | IoError]:
+    stop = CancellationToken()?
+    with ThreadPoolExecutor(2, 2)? as pool:
+        first = def once () -> Result[i64, str]:
+            Ok(1)
+        second = def once () -> Result[i64, str]:
+            Ok(2)
+        print("__test_fail_allocations_after_0__")?
+        result = race_ok(pool, first, second, &stop)
+        print("__test_restore_allocations__")?
+        match result:
+            case Err(RaceError.Allocation(AllocError.OutOfMemory, a, b)):
+                print(a().unwrap(), b().unwrap(), stop.is_cancelled())?
+            case _ as other:
+                drop(other)
+    Ok(())
+"#,
+        "__test_fail_allocations_after_0__\n__test_restore_allocations__\n1 2 False\n",
+    );
+}
+
+#[test]
+fn collector_waits_in_helpers_only_count_after_admission() {
+    // The full channel keeps the first job blocked until start returns.
+    let poll = r#"from std.sync import Completions
+
+def start(pool: &ThreadPoolExecutor, sender: Sender[i64]) -> ():
+    mut done = Completions[i64](1).unwrap()
+    job = def once [sender]() -> i64:
+        sender.send(2).unwrap()
+        10
+    drop(done.submit(pool, job).unwrap())
+    drop(done.next_now())
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    sender, receiver = channel[i64](1)?
+    sender.send(1).unwrap()
+    with ThreadPoolExecutor(1, 1)? as pool:
+        start(pool, sender)
+        print(receiver.recv().unwrap(), receiver.recv().unwrap()).unwrap()
+        drop(receiver)
+    Ok(())
+"#;
+    runs(poll, "1 2\n");
+
+    for wait in [
+        "drop(done.next())",
+        "drop(done.submit(pool, def once () -> i64: 3).unwrap())",
+    ] {
+        let source = poll.replace("drop(done.next_now())", wait);
+        let error = support::check_source(&source).unwrap_err().to_string();
+        assert!(
+            error.contains("this call to `start` can wait for the result")
+                && error.contains("`receiver` still holds `Receiver[i64]`"),
+            "{wait}\n{error}"
+        );
+    }
+
+    // A wait on another result type, or a wait before the first
+    // submission, cannot keep this job from sending.
+    runs(
+        &poll
+            .replace("    job =", "    drop(done.next())\n    job =")
+            .replace(
+                "    drop(done.next_now())",
+                "    mut other = Completions[bool](1).unwrap()\n    drop(other.next())",
+            ),
+        "1 2\n",
+    );
+}
+
+#[test]
+fn collector_submissions_follow_branches_and_loop_backedges() {
+    let source = r#"from std.sync import Completions
+
+def enqueue(pool: &ThreadPoolExecutor, done: &mut Completions[i64], sender: Sender[i64]) -> ():
+    job = def once [sender]() -> i64:
+        sender.send(2).unwrap()
+        10
+    drop(done.submit(pool, job).unwrap())
+
+def start(pool: &ThreadPoolExecutor, sender: Sender[i64], choose: bool) -> ():
+    mut done = Completions[i64](1).unwrap()
+    if choose:
+        enqueue(pool, &mut done, sender)
+    else:
+        enqueue(pool, &mut done, sender)
+
+def main() -> Result[(), AllocError | PoolError]:
+    sender, receiver = channel[i64](1)?
+    sender.send(1).unwrap()
+    with ThreadPoolExecutor(1, 1)? as pool:
+        start(pool, sender, True)
+        drop(receiver.recv().unwrap())
+        drop(receiver.recv().unwrap())
+        drop(receiver)
+    Ok(())
+"#;
+    runs(source, "");
+    let repeated = source.replace(
+        "if choose:\n        enqueue(pool, &mut done, sender)\n    else:\n        enqueue(pool, &mut done, sender)",
+        "for index in range(2):\n        enqueue(pool, &mut done, sender.share())",
+    );
+    let error = support::check_source(&repeated).unwrap_err().to_string();
+    assert!(
+        error.contains("this call to `start` can wait for the result"),
+        "{error}"
+    );
+}
+
+#[test]
 fn completions_bound_in_flight_jobs_and_return_rejected_jobs_intact() {
     runs(
         r#"from std.sync import Completions
