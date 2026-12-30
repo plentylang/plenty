@@ -212,8 +212,11 @@ jobs still run, and the pool joins them at shutdown.
 prepared resources and their cleanup remain with the caller. It does not
 cancel running jobs, which observe a
 [`CancellationToken`](../facilities/03-concurrency/cancellation.md) when they
-must stop early. A job that sends to a channel the scheduler receives from
-reintroduces the cycle; return the value instead.
+must stop early. Return a result instead of sending it to the scheduler
+on a channel. A full collector can wait for the sender while the sender
+waits for the scheduler to receive. The [result wait checks](../facilities/03-concurrency/futures.md#result-waits-and-live-receivers)
+cover helpers that submit jobs and then wait for a slot. Use `next_now()`
+to poll without waiting.
 
 ## First successful result
 

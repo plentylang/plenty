@@ -42,6 +42,11 @@ type Job<'p> = (&'p Ty, Hazard);
 struct Body<'p> {
     /// Result types `T` of the `Future[T]` values whose `result()` it calls.
     results: Vec<Ty>,
+    /// Result types of collector slots that can wake a wait.
+    collectors: Vec<Ty>,
+    ops: &'p [Op],
+    /// Jobs whose admission can precede a later collector wait in this body.
+    collected: OnceLock<Vec<Job<'p>>>,
     /// It calls `shutdown()` or owns a pool, which its drop shuts down.
     shutdown: Option<Cause>,
     /// It calls a value whose function is unknown.
@@ -57,6 +62,7 @@ struct Body<'p> {
 #[derive(Default)]
 pub(super) struct Effects {
     results: Vec<Ty>,
+    collectors: Vec<Ty>,
     shutdown: Option<Arc<Shutdown>>,
     /// The callee, or a function it reaches, is not known.
     unknown: bool,
@@ -452,6 +458,11 @@ impl<'p> Program<'p> {
                         effects.results.push(result.clone());
                     }
                 }
+                for result in &body.collectors {
+                    if !effects.collectors.contains(result) {
+                        effects.collectors.push(result.clone());
+                    }
+                }
                 for (callee, at) in &body.callees {
                     if seen.insert(callee) {
                         nodes.push((callee, Some(index), at.clone()));
@@ -566,10 +577,13 @@ impl<'p> Program<'p> {
         }
         let effects = self.effects(Some(callee));
         let mut hazards = Vec::new();
-        for (result, hazard) in jobs.iter() {
+        for job @ (result, hazard) in jobs.iter() {
             // An unknown callback can wait on a future it receives, but
             // that alone is no evidence it receives a locally created one.
-            if !effects.shuts() && !effects.results.contains(result) {
+            if !effects.shuts()
+                && !effects.results.contains(result)
+                && !(effects.collectors.contains(result) && self.collects(callee, job))
+            {
                 continue;
             }
             let reachable = match hazard {
@@ -582,6 +596,73 @@ impl<'p> Program<'p> {
             }
         }
         hazards
+    }
+
+    /// The submission and wait may be inside the same helper. Look for
+    /// the pair in each reachable body, including across nested calls.
+    fn collects(&self, callee: &str, job: &Job<'p>) -> bool {
+        let mut found = false;
+        self.reach(callee, |body| {
+            if let Some(body) = body {
+                found = body
+                    .collected
+                    .get_or_init(|| self.collector_waits(body))
+                    .contains(job);
+            }
+            !found
+        });
+        found
+    }
+
+    /// Completions.submit waits for an old slot *before* admitting its
+    /// job. Only a later call can wait for that job. Follow the control
+    /// flow so mutually exclusive calls stay separate and a later
+    /// iteration of the same call counts.
+    fn collector_waits(&self, body: &Body<'p>) -> Vec<Job<'p>> {
+        if !body.callees.iter().any(|(name, _)| {
+            !self.effects(Some(name)).collectors.is_empty()
+                && !self.reached_jobs(Some(name)).is_empty()
+        }) {
+            return Vec::new();
+        }
+        let mut nodes = vec![super::Node::default()];
+        super::graph(body.ops, None, 0, None, None, &mut nodes);
+        let mut calls = Vec::new();
+        for (index, node) in nodes.iter().enumerate() {
+            let Some(name) = node.op.and_then(super::futures::callee) else {
+                continue;
+            };
+            let effects = self.effects(Some(name));
+            if !effects.collectors.is_empty() {
+                calls.push((index, effects, self.reached_jobs(Some(name))));
+            }
+        }
+        let mut collected = Vec::new();
+        let mut seen = vec![None; nodes.len()];
+        for (start, effects, jobs) in &calls {
+            if jobs.is_empty() {
+                continue;
+            }
+            let mut work = nodes[*start].successors.as_slice().to_vec();
+            while let Some(index) = work.pop() {
+                if seen[index] == Some(*start) {
+                    continue;
+                }
+                seen[index] = Some(*start);
+                work.extend_from_slice(nodes[index].successors.as_slice());
+            }
+            for job in jobs.iter() {
+                if effects.collectors.contains(job.0)
+                    && calls.iter().any(|(end, later, _)| {
+                        seen[*end] == Some(*start) && later.collectors.contains(job.0)
+                    })
+                    && !collected.contains(job)
+                {
+                    collected.push(job.clone());
+                }
+            }
+        }
+        collected
     }
 
     fn reached_jobs(&self, callee: Option<&str>) -> Arc<[Job<'p>]> {
@@ -704,7 +785,10 @@ fn body<'p>(function: &'p CompiledFn, program: &Program<'p>) -> Body<'p> {
         .map(|(_, ty)| ty)
         .chain(function.locals.iter())
         .position(crate::threading::owns_executor);
-    let mut body = Body::default();
+    let mut body = Body {
+        ops: &function.body,
+        ..Body::default()
+    };
     if let Some(slot) = owned {
         body.shutdown = Some(Cause {
             kind: CauseKind::Owned {
@@ -725,6 +809,13 @@ fn body<'p>(function: &'p CompiledFn, program: &Program<'p>) -> Body<'p> {
             Op::Executor(ExecutorOp::Result(result)) => {
                 if !body.results.contains(result) {
                     body.results.push(result.clone());
+                }
+            }
+            Op::Executor(ExecutorOp::WaitAny(slots)) => {
+                for result in future_results(slots) {
+                    if !body.collectors.contains(&result) {
+                        body.collectors.push(result);
+                    }
                 }
             }
             Op::Executor(ExecutorOp::Shutdown) => {

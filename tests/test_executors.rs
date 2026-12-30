@@ -2798,6 +2798,95 @@ def main() -> Result[(), AllocError | PoolError | IoError]:
 }
 
 #[test]
+fn collector_waits_in_helpers_only_count_after_admission() {
+    // The full channel keeps the first job blocked until start returns.
+    let poll = r#"from std.sync import Completions
+
+def start(pool: &ThreadPoolExecutor, sender: Sender[i64]) -> ():
+    mut done = Completions[i64](1).unwrap()
+    job = def once [sender]() -> i64:
+        sender.send(2).unwrap()
+        10
+    drop(done.submit(pool, job).unwrap())
+    drop(done.next_now())
+
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    sender, receiver = channel[i64](1)?
+    sender.send(1).unwrap()
+    with ThreadPoolExecutor(1, 1)? as pool:
+        start(pool, sender)
+        print(receiver.recv().unwrap(), receiver.recv().unwrap()).unwrap()
+        drop(receiver)
+    Ok(())
+"#;
+    runs(poll, "1 2\n");
+
+    for wait in [
+        "drop(done.next())",
+        "drop(done.submit(pool, def once () -> i64: 3).unwrap())",
+    ] {
+        let source = poll.replace("drop(done.next_now())", wait);
+        let error = support::check_source(&source).unwrap_err().to_string();
+        assert!(
+            error.contains("this call to `start` can wait for the result")
+                && error.contains("`receiver` still holds `Receiver[i64]`"),
+            "{wait}\n{error}"
+        );
+    }
+
+    // A wait on another result type, or a wait before the first
+    // submission, cannot keep this job from sending.
+    runs(
+        &poll
+            .replace("    job =", "    drop(done.next())\n    job =")
+            .replace(
+                "    drop(done.next_now())",
+                "    mut other = Completions[bool](1).unwrap()\n    drop(other.next())",
+            ),
+        "1 2\n",
+    );
+}
+
+#[test]
+fn collector_submissions_follow_branches_and_loop_backedges() {
+    let source = r#"from std.sync import Completions
+
+def enqueue(pool: &ThreadPoolExecutor, done: &mut Completions[i64], sender: Sender[i64]) -> ():
+    job = def once [sender]() -> i64:
+        sender.send(2).unwrap()
+        10
+    drop(done.submit(pool, job).unwrap())
+
+def start(pool: &ThreadPoolExecutor, sender: Sender[i64], choose: bool) -> ():
+    mut done = Completions[i64](1).unwrap()
+    if choose:
+        enqueue(pool, &mut done, sender)
+    else:
+        enqueue(pool, &mut done, sender)
+
+def main() -> Result[(), AllocError | PoolError]:
+    sender, receiver = channel[i64](1)?
+    sender.send(1).unwrap()
+    with ThreadPoolExecutor(1, 1)? as pool:
+        start(pool, sender, True)
+        drop(receiver.recv().unwrap())
+        drop(receiver.recv().unwrap())
+        drop(receiver)
+    Ok(())
+"#;
+    runs(source, "");
+    let repeated = source.replace(
+        "if choose:\n        enqueue(pool, &mut done, sender)\n    else:\n        enqueue(pool, &mut done, sender)",
+        "for index in range(2):\n        enqueue(pool, &mut done, sender.share())",
+    );
+    let error = support::check_source(&repeated).unwrap_err().to_string();
+    assert!(
+        error.contains("this call to `start` can wait for the result"),
+        "{error}"
+    );
+}
+
+#[test]
 fn completions_bound_in_flight_jobs_and_return_rejected_jobs_intact() {
     runs(
         r#"from std.sync import Completions

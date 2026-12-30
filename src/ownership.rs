@@ -1283,9 +1283,14 @@ fn graph<'a>(
                 successors: Successors::One([targets.expect("checked loop").0]),
                 site,
             }),
-            Op::Return | Op::TailCall(_) | Op::TailCallIndirect(_) | Op::Unreachable => {
-                nodes.push(Node::default())
-            }
+            // The caller has exited, but its caller can still be waiting
+            // for a collector operation reached by this tail call.
+            Op::TailCall(_) => nodes.push(Node {
+                op: Some(op),
+                site,
+                ..Node::default()
+            }),
+            Op::Return | Op::TailCallIndirect(_) | Op::Unreachable => nodes.push(Node::default()),
             _ => nodes.push(Node {
                 op: Some(op),
                 successors: Successors::One([next]),

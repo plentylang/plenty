@@ -101,12 +101,19 @@ discards unread results while the pool finishes and joins accepted jobs.
 
 ## Why it cannot hang
 
-Blocking submissions to jobs that **send** to a bounded channel can deadlock
-when the channel, workers, and pool queue fill up simultaneously while only
-the scheduler receives. `Completions` avoids that cycle: each job writes its
-result into its own future and never waits on the scheduler, so blocking
-`submit` waits only for a worker to take a queued job. Memory stays bounded by
-the slot count fixed at construction.
+A scheduler that submits work and receives results over a bounded channel
+can deadlock. Once the channel fills, workers may block sending results
+while the scheduler waits for a slot to submit the next job.
+
+Here each job writes its result into its own future. A full collector
+waits for one job to finish, and a full pool queue waits for a worker
+to take a job. Neither needs the scheduler to receive a message. The
+collector holds at most the number of slots you chose at construction.
+
+The same rule applies inside a helper. If it submits several jobs, one
+may have to finish before the helper returns. Return the result through
+the future so the caller can wait safely. To poll without waiting, use
+`done.next_now()`. It returns `Nothing` when no result is ready.
 
 ## Wait for the first success
 

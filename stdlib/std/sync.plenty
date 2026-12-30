@@ -174,14 +174,14 @@ pub class Completions[T]:
         index = self.finished()
         if index < 0:
             return Nothing
-        Some(self.take(index))
+        Some(self.take_ready(index))
 
     # Nothing when no job is outstanding.
     pub def next(self: &mut Completions[T]) -> Option[Result[T, FutureError]]:
         if self._count == 0:
             return Nothing
         index = self.wait_finished()
-        Some(self.take(index))
+        Some(self.take_ready(index))
 
     # Requires at least one outstanding job.
     def wait_finished(self) -> i64:
@@ -198,7 +198,7 @@ pub class Completions[T]:
         while True:
             index = self.finished()
             if index >= 0:
-                return Ok(Some(self.take(index)))
+                return Ok(Some(self.take_ready(index)))
             if cancel.is_cancelled():
                 return Err(WaitError.Cancelled)
             if deadline.expired(&monotonic_now()):
@@ -221,7 +221,7 @@ pub class Completions[T]:
                     pass
             index = self.finished()
             if index >= 0:
-                return Ok(Selected[Result[T, FutureError], M].First(self.take(index)))
+                return Ok(Selected[Result[T, FutureError], M].First(self.take_ready(index)))
             if deadline.expired(&monotonic_now()):
                 return Err(WaitError.TimedOut)
             if self._count > 0:
@@ -276,12 +276,17 @@ pub class Completions[T]:
     def pause(self, slice: u64) -> ():
         __wait_for_any[T](self._slots, slice)
 
-    def take(self: &mut Completions[T], index: i64) -> Result[T, FutureError]:
+    # Only for a slot observed by finished() or wait_finished().
+    def take_ready(self: &mut Completions[T], index: i64) -> Result[T, FutureError]:
+        future = self.remove(index)
+        future.__ready_result()
+
+    def remove(self: &mut Completions[T], index: i64) -> Future[T]:
         match replace(self._slots[index], Nothing):
             case Some(future):
                 unchecked:
                     self._count -= 1
-                future.result()
+                future
             case Nothing:
                 __trap("Completions: slot is empty")
 
@@ -336,10 +341,10 @@ pub def race_ok[
         case Err(error):
             stop.cancel()
             done.cancel_queued()
-            return Err(RaceError[T, E, F, G].Second(error, race_result(done.take(0))))
+            return Err(RaceError[T, E, F, G].Second(error, race_result(done.remove(0).result())))
     # Keep the slot number so both errors always arrive in argument order.
     index = done.wait_finished()
-    match race_result(done.take(index)):
+    match race_result(done.take_ready(index)):
         case Ok(value):
             stop.cancel()
             done.cancel_queued()
@@ -396,7 +401,7 @@ class _MergeWindow[T]:
         outcome = if self.ordered:
             index = self.head
             self.head = self.advance(index)
-            self.done.take(index)?
+            self.done.remove(index).result()?
         else:
             self.done.next().unwrap()?
         match outcome:
