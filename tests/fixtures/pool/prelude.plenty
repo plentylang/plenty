@@ -1,16 +1,25 @@
-# Shared start of the `std.net.pool` fixtures.
+# Shared start of the `std.net.pool` fixtures. `tests/test_std_net_pool.rs` runs
+# most of them in each mode: plaintext, TLS from the start, and a change to TLS
+# after a plaintext exchange.
 import std.bytes
 import std.fs
 import std.net
 import std.net.pool
+import std.net.transport
 import std.path
+import std.tls
 from std.actor import Address, Context, Mail, heaps_live, parallel_stage, stage
 from std.bytes import Bytes
-from std.net import NetError, TcpListener, listen, loopback_v4
+from std.net import NetError, TcpListener, TcpStream, listen, loopback_v4
 from std.net.pool import Acquired, Config, Handle, Lease, LeaseError, Pool, Slot
-from std.net.transport import TransportError, require_line_before
+from std.net.transport import TlsSettings, TransportError, from_net_error, from_tls_error, require_line_before
 from std.sync import CancellationToken
 from std.time import Deadline, Duration, deadline_after, milliseconds, monotonic_now, seconds, sleep
+
+const plain: i64 = 0
+const direct: i64 = 1
+const upgraded: i64 = 2
+const mode: i64 = 0
 
 def soon(count: u32) -> Deadline:
     deadline_after(&monotonic_now(), &seconds(count)).unwrap()
@@ -22,7 +31,15 @@ def token() -> CancellationToken:
     CancellationToken().unwrap()
 
 def local(listener: &TcpListener) -> Config:
-    std.net.pool.config("127.0.0.1", listener.local_address().unwrap().port).unwrap()
+    mut settings = std.net.pool.config("127.0.0.1", listener.local_address().unwrap().port).unwrap()
+    if mode != plain:
+        settings.tls = Some(trusting("ca.pem", "localhost"))
+    settings
+
+def trusting(authority: &str, server_name: str) -> TlsSettings:
+    path = f"FIXTURES/{authority}".unwrap()
+    roots = std.tls.roots_from_pem(&read_text(&path).unwrap()).unwrap()
+    TlsSettings(std.tls.client_config(&roots).unwrap(), server_name)
 
 # A connection, and whether an earlier borrower had opened it.
 def take(pool: Handle, deadline: &Deadline, cancel: &CancellationToken) -> Result[(Lease, bool), LeaseError]:
@@ -30,7 +47,12 @@ def take(pool: Handle, deadline: &Deadline, cancel: &CancellationToken) -> Resul
         case Acquired.Ready(lease):
             Ok((lease, True))
         case Acquired.Empty(slot):
-            Ok((slot.open(deadline, cancel)?, False))
+            mut lease = slot.open(deadline, cancel)?
+            if mode == upgraded:
+                ask(&mut lease, b"starttls\r\n", deadline, cancel).map_error(LeaseError.Transport)?
+            if mode != plain:
+                lease.start_tls(deadline, cancel).map_error(LeaseError.Transport)?
+            Ok((lease, False))
 
 # Sends one line and receives one.
 def ask(lease: &mut Lease, line: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[str, TransportError]:
@@ -47,13 +69,72 @@ def zeroed(count: i64) -> Bytes:
     out.resize(count, 0u8).unwrap()
     out
 
+# The server's end of a connection.
+class Wire:
+    tcp: Option[TcpStream]
+    tls: Option[std.tls.TlsStream]
+
+    def read_before(self: &mut Wire, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
+        match &mut self.tls:
+            case Some(tls):
+                tls.read_before(target, start, stop, deadline, cancel).map_error(from_tls_error)
+            case Nothing:
+                match &mut self.tcp:
+                    case Some(tcp):
+                        tcp.read_before(target, start, stop, deadline, cancel).map_error(from_net_error)
+                    case Nothing:
+                        Err(TransportError.Closed)
+
+    def write_all_before(self: &mut Wire, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        match &mut self.tls:
+            case Some(tls):
+                tls.write_all_before(source, deadline, cancel).map_error(from_tls_error)
+            case Nothing:
+                match &mut self.tcp:
+                    case Some(tcp):
+                        tcp.write_all_before(source, deadline, cancel).map_error(from_net_error)
+                    case Nothing:
+                        Err(TransportError.Closed)
+
+# Accepts a connection the way `take` opens one, with a named certificate. A
+# client that goes away first leaves a closed wire.
+def presented(listener: &TcpListener, certificate: &str, deadline: &Deadline, cancel: &CancellationToken) -> Result[Wire, NetError]:
+    mut tcp = listener.accept(deadline, cancel)?
+    if mode == plain:
+        return Ok(Wire(Some(tcp), Nothing))
+    if mode == upgraded:
+        mut line = zeroed(10)
+        if tcp.read_before(&mut line, 0, 10, deadline, cancel).unwrap_or(0) != 10:
+            return Ok(Wire(Nothing, Nothing))
+        tcp.write_all_before(&line[:], deadline, cancel)?
+    path = f"FIXTURES/{certificate}".unwrap()
+    config = std.tls.server_config(&read_text(&path).unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+    match std.tls.accept(tcp, &config, deadline, cancel):
+        case Ok(tls):
+            Ok(Wire(Nothing, Some(tls)))
+        case Err(_):
+            Ok(Wire(Nothing, Nothing))
+
+def accepted(listener: &TcpListener, deadline: &Deadline, cancel: &CancellationToken) -> Result[Wire, NetError]:
+    presented(listener, "leaf.pem", deadline, cancel)
+
+# Accepts connections and neither reads nor writes, until `stop`.
+def silent(listener: TcpListener, stop: &CancellationToken) -> ():
+    mut wires: list[Wire] = [].unwrap()
+    while True:
+        match accepted(&listener, &soon(60u32), stop):
+            case Ok(wire):
+                wires.append(wire).unwrap()
+            case Err(_):
+                return
+
 # Echoes everything on one connection after another until `count` have ended.
 def echo(listener: TcpListener, count: i64) -> i64:
     never = token()
     deadline = soon(60u32)
     mut buffer = zeroed(4096)
     for i in range(count):
-        mut stream = listener.accept(&deadline, &never).unwrap()
+        mut stream = accepted(&listener, &deadline, &never).unwrap()
         mut open = True
         while open:
             match stream.read_before(&mut buffer, 0, 4096, &deadline, &never):

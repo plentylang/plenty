@@ -13,8 +13,19 @@ mod lending {
     use std::process::Command;
     use std::time::Duration;
 
-    fn check(body: &str, expected: &str) {
-        let source = concat_source(body);
+    /// How the fixture's connections are encrypted; see its prelude.
+    const PLAIN: i64 = 0;
+    const DIRECT: i64 = 1;
+    const UPGRADED: i64 = 2;
+
+    fn check(body: &str, modes: &[i64], expected: &str) {
+        for &mode in modes {
+            check_mode(body, mode, expected);
+        }
+    }
+
+    fn check_mode(body: &str, mode: i64, expected: &str) {
+        let source = concat_source(body, mode);
         for optimize in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let input = support::write_main(dir.path(), &source);
@@ -34,19 +45,26 @@ mod lending {
                 .unwrap()
                 .replace("std.net.pool.LeaseError.", "")
                 .replace("std.net.transport.TransportError.", "")
-                .replace("std.net.NetError.", "");
-            assert_eq!(output, expected, "optimize={optimize}");
+                .replace("std.net.NetError.", "")
+                .replace("std.tls.TlsError.", "");
+            assert_eq!(output, expected, "mode={mode} optimize={optimize}");
         }
     }
 
-    fn concat_source(body: &str) -> String {
-        format!("{}{body}", include_str!("fixtures/pool/prelude.plenty"))
+    fn concat_source(body: &str, mode: i64) -> String {
+        let plain = "const mode: i64 = 0\n";
+        let prelude = include_str!("fixtures/pool/prelude.plenty");
+        assert!(prelude.contains(plain));
+        format!("{prelude}{body}")
+            .replace(plain, &format!("const mode: i64 = {mode}\n"))
+            .replace("FIXTURES", &support::tls_fixtures())
     }
 
     #[test]
     fn actors_and_a_thread_share_one_connection() {
         check(
             include_str!("fixtures/pool/shared.plenty"),
+            &[PLAIN, DIRECT, UPGRADED],
             "2 True\n\
              lent 0 idle 1 waiting 0 side 0 opened 1\n\
              True 150\n\
@@ -58,6 +76,7 @@ mod lending {
     fn waiters_are_served_in_order_of_arrival() {
         check(
             include_str!("fixtures/pool/queue.plenty"),
+            &[PLAIN, DIRECT, UPGRADED],
             "QueueFull\n\
              lent 1 idle 0 waiting 4 side 0 opened 2\n\
              True True 3\n\
@@ -70,6 +89,7 @@ mod lending {
     fn a_connection_in_an_unknown_state_is_never_lent_again() {
         check(
             include_str!("fixtures/pool/failures.plenty"),
+            &[PLAIN, DIRECT, UPGRADED],
             "11\n\
              first mine old=False\n\
              again mine old=True\n\
@@ -100,6 +120,7 @@ mod lending {
     fn closing_a_pool_ends_every_loan_and_wait() {
         check(
             include_str!("fixtures/pool/closing.plenty"),
+            &[PLAIN, DIRECT, UPGRADED],
             "lent 2 idle 0 waiting 1 side 0 opened 1\n\
              reader 1 waiter Closed\n\
              close StillLent\n\
@@ -118,7 +139,40 @@ mod lending {
     fn an_actor_that_ends_in_any_state_frees_its_place() {
         check(
             include_str!("fixtures/pool/traps.plenty"),
+            &[PLAIN],
             "trapped 500 parked 400\ndescriptors 0\nmemory True\n",
+        );
+    }
+
+    #[test]
+    fn an_actor_that_ends_in_any_state_of_an_encrypted_loan_frees_its_place() {
+        check(
+            include_str!("fixtures/pool/tls_traps.plenty"),
+            &[DIRECT, UPGRADED],
+            "trapped True stopped True\ndescriptors True\nmemory True\n",
+        );
+    }
+
+    #[test]
+    fn a_handshake_verifies_the_server_as_std_tls_does() {
+        let refused = "lent 0 idle 0 waiting 0 side 0 opened 1\n";
+        check(
+            include_str!("fixtures/pool/security.plenty"),
+            &[DIRECT, UPGRADED],
+            &format!(
+                "Transport(Tls(UntrustedCertificate)) True\n{refused}\
+                 Transport(Tls(WrongHost)) True\n{refused}\
+                 Transport(Tls(ExpiredCertificate)) True\n{refused}\
+                 ok True\n{refused}\
+                 name Transport(Tls(InvalidName))\n\
+                 bare Transport(NoTlsConfig) False\n\
+                 injected Transport(Unread) False\n\
+                 False True hello\n\
+                 Transport(AlreadyEncrypted)\n\
+                 True True hello\n\
+                 Transport(AlreadyEncrypted)\n\
+                 connections 1\n"
+            ),
         );
     }
 }

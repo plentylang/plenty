@@ -4,18 +4,24 @@
 # See book/src/design/stdlib/net-pool.md.
 import std.bytes
 import std.net
+import std.tls
 from std.bytes import Bytes
 from std.net import IpAddress, NetError, SocketAddress
-from std.net.transport import InputBuffer, TlsSettings, TransportError, from_net_error, input_buffer
+from std.net.transport import InputBuffer, TlsSettings, TransportError, from_net_error, from_tls_error, input_buffer
 from std.sync import CancellationToken
 from std.time import Deadline, Duration, monotonic_now, seconds
 
-# Outcomes of the runtime's pool operations. Byte counts are never negative.
+# Outcomes of the runtime's pool operations. Byte counts are never negative, and
+# a `std.tls` failure code has `tls_failure` added to it.
 const ready: i64 = 0
 const empty: i64 = 1
 const closed: i64 = -1
 const queue_full: i64 = -2
 const state_too_large: i64 = -3
+const unread: i64 = -4
+const tls_failure: i64 = -100
+# Steps of a TLS handshake.
+const wants_read: i64 = 1
 
 const readable: u8 = 1
 const writable: u8 = 2
@@ -36,7 +42,7 @@ pub enum LeaseError:
     StateTooLarge
     # `close` ended while connections were still lent.
     StillLent
-    # The platform has no pools, or the configuration needs a missing feature.
+    # The platform has no pools.
     Unsupported
     Transport(TransportError)
     Allocation(AllocError)
@@ -60,6 +66,14 @@ def refused(error: IoError) -> LeaseError:
     else:
         leased(from_net_error(std.net.from_io_error(error)))
 
+# A byte count or handshake step, or the failure that the runtime reported.
+def outcome(status: i64) -> Result[i64, TransportError]:
+    if status >= 0:
+        return Ok(status)
+    if status <= tls_failure:
+        return Err(from_tls_error(std.tls.failure(status.wrapping_sub(tls_failure))))
+    Err(TransportError.Closed)
+
 def native[T](result: Result[T, IoError]) -> Result[T, LeaseError]:
     result.map_error(refused)
 
@@ -68,6 +82,7 @@ def native[T](result: Result[T, IoError]) -> Result[T, LeaseError]:
 pub class Config:
     pub host: str
     pub port: u16
+    # Lets clients encrypt connections with `Lease.start_tls`.
     pub tls: Option[TlsSettings]
     # Settings of the client library, such as the user and password in its own
     # encoding. Borrowers read them with `Handle.setup`.
@@ -96,17 +111,28 @@ def limited(value: i64, limit: i64) -> Result[u64, LeaseError]:
 
 # Creates an empty pool; connections are opened as borrowers need them.
 # Allocation(CapacityOverflow) if a limit is above 65,535 connections or
-# 4,294,967,295 waiters or bytes, or if the process has 256 pools.
+# 4,294,967,295 waiters or bytes, or if the process has 256 pools. The TLS
+# settings are copied, so they may come from an actor's heap.
 pub def create(config: Config) -> Result[Pool, LeaseError]:
-    if config.tls.is_some():
-        return Err(LeaseError.Unsupported)
     connections = limited(config.max_connections.get(), 65535)?
     side = limited(config.max_side.get(), 65535)?
     waiters = limited(config.max_waiters.get(), 4294967295)?
     state = limited(config.max_state.get(), 4294967295)?
     shape = u64(config.port) | connections << 16u64 | side << 32u64
-    hold = native(__pool_open(&config.host, &config.setup, shape, waiters << 32u64 | state, config.max_idle.as_nanoseconds()))?
+    mut hold = native(__pool_open(&config.host, &config.setup, shape, waiters << 32u64 | state, config.max_idle.as_nanoseconds()))?
+    match &config.tls:
+        case Some(settings):
+            secure(&mut hold, settings, 0u64)?
+        case Nothing:
+            pass
     Ok(Pool(hold))
+
+# `memory` is the size of each session's heap, or 0 for the usual size.
+def secure(hold: &mut ByteStorage, settings: &TlsSettings, memory: u64) -> Result[(), LeaseError]:
+    configuration = settings.config.native()
+    status = native(__pool_secure(hold, configuration, &settings.server_name, memory))?
+    outcome(status).map_error(leased)?
+    Ok(())
 
 @copy
 pub class Stats:
@@ -325,11 +351,34 @@ pub class Connection:
             case Err(error):
                 Err(self.failed(error))
 
+    def start_tls(self: &mut Connection, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        result = match &mut self._hold:
+            case Some(hold):
+                encrypted(hold, deadline, cancel)
+            case Nothing:
+                Err(TransportError.Closed)
+        match result:
+            case Ok(_):
+                Ok(())
+            case Err(error):
+                Err(self.failed(error))
+
+    # Whether one of the runtime's yes-or-no facts holds for the connection.
+    def has(self, which: u8) -> bool:
+        match &self._hold:
+            case Some(hold):
+                __pool_hold_number(hold, which).unwrap_or(0) == 1
+            case Nothing:
+                False
+
 # Waits to repeat a transfer that would have blocked. Any other error is
 # returned.
 def retried(hold: &ByteStorage, error: IoError, interest: u8, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
     if not transient(error):
         return Err(from_net_error(std.net.from_io_error(error)))
+    awaited(hold, interest, deadline, cancel)
+
+def awaited(hold: &ByteStorage, interest: u8, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
     match wait_for(hold, interest, deadline, cancel):
         case Ok(_):
             Ok(())
@@ -348,9 +397,21 @@ def received(hold: &mut ByteStorage, target: &mut Bytes, start: i64, stop: i64, 
     while True:
         match __pool_read(target, start, stop, hold):
             case Ok(count):
-                return Ok(count) if count >= 0 else Err(TransportError.Closed)
+                return outcome(count)
             case Err(error):
                 retried(hold, error, readable, deadline, cancel)?
+
+# The handshake checks the server's certificate and name.
+def encrypted(hold: &mut ByteStorage, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+    while True:
+        match __pool_start_tls(hold):
+            case Ok(status):
+                step = outcome(status)?
+                if step == ready:
+                    return Ok(())
+                awaited(hold, readable if step == wants_read else writable, deadline, cancel)?
+            case Err(error):
+                retried(hold, error, writable, deadline, cancel)?
 
 def sent(hold: &mut ByteStorage, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
     # Each write reports at most the rest.
@@ -359,9 +420,7 @@ def sent(hold: &mut ByteStorage, source: &[u8], deadline: &Deadline, cancel: &Ca
         while at < len(source):
             match __pool_write(&source[at:], hold):
                 case Ok(count):
-                    if count < 0:
-                        return Err(TransportError.Closed)
-                    at += count
+                    at += outcome(count)?
                 case Err(error):
                     retried(hold, error, writable, deadline, cancel)?
         Ok(())
@@ -394,12 +453,20 @@ pub class Lease:
         self._connection.send(source, deadline, cancel)
 
     pub def start_tls(self: &mut Lease, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if self.is_encrypted():
+            return Err(TransportError.AlreadyEncrypted)
         if self._connection._hold.is_none():
             return Err(TransportError.Closed)
-        Err(TransportError.NoTlsConfig)
+        if not self._connection.has(3u8):
+            return Err(TransportError.NoTlsConfig)
+        # Plaintext that arrived with the server's last reply was not part of it.
+        if len(self._input.pending()) > 0:
+            return Err(TransportError.Unread)
+        self._connection.start_tls(deadline, cancel)
 
+    # A connection stays encrypted for its later borrowers.
     pub def is_encrypted(self) -> bool:
-        False
+        self._connection.has(2u8)
 
     # The bytes that the last borrower gave to `release`; empty for a new
     # connection.
@@ -425,6 +492,8 @@ pub class Lease:
                 status = native(__pool_release(held, state))?
                 if status == state_too_large:
                     return Err(LeaseError.StateTooLarge)
+                if status == unread:
+                    return Err(LeaseError.Unread)
                 return Ok(()) if status >= 0 else Err(LeaseError.Closed)
             case Nothing:
                 Err(LeaseError.Closed)

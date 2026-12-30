@@ -1,0 +1,112 @@
+# Actors end without running destructors in every state of an encrypted loan,
+# also while they wait in a handshake. Nothing is left over.
+const rounds: i64 = 600
+
+@copy
+pub enum End:
+    # Traps.
+    Fresh
+    Used
+    # Parks until the stage shuts down.
+    Handshake
+    Read
+    Write
+    # Returns the connection, which the next actor gets.
+    Released
+
+pub class Victim:
+    pool: Handle
+    end: End
+
+    pub def started(self: &mut Victim, ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        deadline = soon(60u32)
+        cancel = token()
+        nothing: Option[i64] = Nothing
+        (found, _) = take(self.pool, &deadline, &cancel)?
+        mut lease = found
+        match self.end:
+            case End.Fresh:
+                drop(nothing.unwrap())
+            case End.Used:
+                ask(&mut lease, b"hello\r\n", &deadline, &cancel).map_error(LeaseError.Transport)?
+                drop(nothing.unwrap())
+            case End.Handshake | End.Read:
+                lease.fill_before(&deadline, &cancel).map_error(LeaseError.Transport)?
+            case End.Write:
+                block = zeroed(32768)
+                while True:
+                    lease.write_all_before(&block[:], &deadline, &cancel).map_error(LeaseError.Transport)?
+            case End.Released:
+                ask(&mut lease, b"hello\r\n", &deadline, &cancel).map_error(LeaseError.Transport)?
+                lease.release(b"")?
+                ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Victim, mail: Mail[(), LeaseError], ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), LeaseError]) -> Result[Option[Victim], LeaseError]:
+        Ok(Nothing)
+
+# Resident pages.
+def resident() -> i64:
+    text = read_text("/proc/self/statm").unwrap()
+    fields = text.split(" ").unwrap()
+    i64.parse(fields[1]).unwrap()
+
+# Echoes lines on one connection at a time, but ignores one that starts with
+# zero bytes, so that the client's writes fill the socket.
+def serve(listener: TcpListener, stop: &CancellationToken) -> ():
+    deadline = soon(110u32)
+    mut buffer = zeroed(4096)
+    while True:
+        match accepted(&listener, &deadline, stop):
+            case Err(_):
+                return
+            case Ok(found):
+                mut wire = found
+                mut open = True
+                while open:
+                    match wire.read_before(&mut buffer, 0, 4096, &deadline, stop):
+                        case Ok(size):
+                            open = size != 0 and wire.write_all_before(&buffer[:size], &deadline, stop).is_ok()
+                        case Err(_):
+                            open = False
+
+def main() -> ():
+    listener = listen(&loopback_v4(0u16), 64).unwrap()
+    # Accepts connections, but nobody answers the handshake.
+    mute = listen(&loopback_v4(0u16), 64).unwrap()
+    mut one = local(&listener)
+    one.max_connections = 1
+    pool = std.net.pool.create(one).unwrap()
+    mut two = local(&mute)
+    two.max_connections = 1
+    stuck = std.net.pool.create(two).unwrap()
+    ends = [End.Fresh, End.Used, End.Handshake, End.Read, End.Write, End.Released].unwrap()
+    stop = token()
+    with spawn(serve, listener, &stop).unwrap() as server, stop.cancel_on_exit():
+        mut actors = stage[Victim, (), LeaseError](1, 1, 1).unwrap()
+        mut baseline = 0
+        mut memory = 0
+        for i in range(rounds):
+            end = ends[i % 6]
+            target = &stuck if end == End.Handshake else &pool
+            drop(actors.start(Victim(target.handle(), end), 1048576).unwrap())
+            # Long enough for most to reach the wait that they are to end in.
+            drop(actors.run(&briefly(5u32), &stop))
+            actors.shutdown()
+            used = target.stats()
+            if used.lent != 0 or used.waiting != 0 or used.side != 0:
+                print("left over after", end).unwrap()
+                show(target)
+            while mute.accept_now().is_ok():
+                pass
+            if i == 99:
+                baseline = descriptors()
+                memory = resident()
+        print("trapped", actors.stats().trapped > 100, "stopped", actors.stats().stopped > 50).unwrap()
+        # The server may hold a connection or not.
+        print("descriptors", descriptors().wrapping_sub(baseline) < 4).unwrap()
+        # The sessions' input buffers alone would be 2,000 pages.
+        print("memory", resident().wrapping_sub(memory) < 1000).unwrap()

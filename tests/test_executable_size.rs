@@ -639,6 +639,18 @@ def main() -> Result[(), AllocError]:
 "#,
         patterns: &[Pattern::Entry("plenty_channel")],
     },
+    NativeModule {
+        module: "std.net.pool",
+        program: r#"import std.net.pool
+from std.net.pool import LeaseError
+
+def main() -> Result[(), LeaseError | IoError]:
+    pool = std.net.pool.create(std.net.pool.config("127.0.0.1", 1u16)?)?
+    print(pool.stats().idle)?
+    Ok(())
+"#,
+        patterns: &[Pattern::Operations(770..786)],
+    },
 ];
 
 /// Function symbols of `source` compiled with its symbol table. Functions

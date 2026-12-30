@@ -1,7 +1,8 @@
 # A connection pool for threads and actors
 
 Companion to [Protocol clients shared by threads and actors](../protocol-clients.md).
-Status: **Not implemented.** The interface below is hypothetical.
+Status: **Implemented** as [`std.net.pool`](../../design/stdlib/net-pool.md),
+which describes the actual interface. The load and cost gates are open.
 
 ## Problem
 

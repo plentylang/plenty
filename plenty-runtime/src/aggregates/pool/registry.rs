@@ -6,14 +6,51 @@
 //! a trap cannot leave it locked and no stage waits for another's I/O. Methods
 //! of `State` therefore return the sockets and buffers they remove, and their
 //! callers drop them after the lock is released.
+use super::session::Fault;
 use crate::memory::AllocError;
 use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const MAX_POOLS: usize = 256;
+
+/// The TLS session of one connection. Only the borrower uses it, or whoever
+/// removed it from the pool. Transfers make one attempt, as for a socket.
+pub(super) trait Secured: Send {
+    /// One step: `READY`, `WAIT_READ` or `WAIT_WRITE`.
+    fn handshake(&mut self, fd: RawFd) -> Result<i64, Fault>;
+    fn read(&mut self, fd: RawFd, target: &mut [u8]) -> Result<i64, Fault>;
+    fn write(&mut self, fd: RawFd, source: &[u8]) -> Result<i64, Fault>;
+    /// Whether an idle connection received nothing but control records, which
+    /// this processes.
+    fn quiet(&mut self, fd: RawFd) -> bool;
+    /// Whether decrypted data is waiting to be read.
+    fn unread(&mut self) -> bool;
+    /// Tries once to tell the peer that the connection ends.
+    fn finish(&mut self, fd: RawFd);
+}
+
+/// Starts the TLS sessions of a pool.
+pub(super) trait Security: Send + Sync {
+    fn start(self: Arc<Self>) -> Result<Box<dyn Secured>, i64>;
+}
+
+/// Owns a session. The borrower keeps a copy of the pointer, which a `Box`
+/// would not allow.
+struct Owned(NonNull<dyn Secured>);
+
+// SAFETY: a `Secured` is `Send`, and this is its only owner.
+unsafe impl Send for Owned {}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: made from a box by `secure`. The borrower has let go.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
 
 struct Slot {
     /// Counts the pools this slot has held, so an old handle finds nothing.
@@ -50,6 +87,8 @@ struct Place {
     /// down through a clone, which keeps the descriptor number from being
     /// reused under the borrower.
     socket: Option<Arc<OwnedFd>>,
+    /// Present once the connection uses TLS.
+    session: Option<Owned>,
     /// What the client stored when it released the connection.
     saved: Vec<u8>,
     released: Instant,
@@ -59,9 +98,17 @@ impl Place {
     fn close(&mut self) -> After {
         After {
             socket: self.socket.take(),
+            session: self.session.take(),
             saved: std::mem::take(&mut self.saved),
             ..After::default()
         }
+    }
+
+    fn link(&self) -> Option<Link> {
+        self.socket.as_ref().map(|socket| Link {
+            fd: socket.as_raw_fd(),
+            session: self.session.as_ref().map(|session| session.0),
+        })
     }
 }
 
@@ -84,6 +131,8 @@ pub(super) struct State {
     pub host: Vec<u8>,
     pub setup: Vec<u8>,
     pub port: u16,
+    /// Set by `create` before anyone can borrow.
+    pub security: Option<Arc<dyn Security>>,
     limits: Limits,
     /// `limits.connections` ordinary places, then the side ones.
     places: Vec<Place>,
@@ -107,6 +156,7 @@ pub(super) struct State {
 #[derive(Default)]
 pub(super) struct After {
     socket: Option<Arc<OwnedFd>>,
+    session: Option<Owned>,
     saved: Vec<u8>,
     event: Option<Arc<OwnedFd>>,
     /// The event of a waiter that has left.
@@ -119,13 +169,25 @@ impl After {
         if let Some(event) = &self.event {
             signal(event);
         }
-        drop((self.socket, self.saved, self.unused));
+        if let (Some(session), Some(socket)) = (&self.session, &self.socket) {
+            // SAFETY: the loan has ended, so this is the only user.
+            unsafe { (*session.0.as_ptr()).finish(socket.as_raw_fd()) };
+        }
+        drop((self.session, self.socket, self.saved, self.unused));
     }
 }
 
+/// What the borrower uses of a lent connection. Both parts live as long as the
+/// loan.
+#[derive(Clone, Copy)]
+pub(super) struct Link {
+    pub fd: RawFd,
+    pub session: Option<NonNull<dyn Secured>>,
+}
+
 pub(super) enum Attempt {
-    /// A place, with the descriptor of its connection if it has one.
-    Place(usize, Option<RawFd>),
+    /// A place, with its connection if it has one.
+    Place(usize, Option<Link>),
     /// Queued: wait for this descriptor.
     Wait(RawFd),
     NeedsEvent,
@@ -151,7 +213,7 @@ impl State {
         place.ticket = ticket;
         place.borrower = borrower;
         self.lent += 1;
-        Attempt::Place(index, place.socket.as_ref().map(|fd| fd.as_raw_fd()))
+        Attempt::Place(index, place.link())
     }
 
     /// Whether `ticket` holds this place. False once it was returned.
@@ -172,8 +234,7 @@ impl State {
                 Outcome::Waiting => return Attempt::Wait(self.waiters[at].event.as_raw_fd()),
                 Outcome::Granted(index) if !self.closing => {
                     after.unused = self.waiters.remove(at).map(|waiter| waiter.event);
-                    let socket = self.places[index].socket.as_ref();
-                    return Attempt::Place(index, socket.map(|fd| fd.as_raw_fd()));
+                    return Attempt::Place(index, self.places[index].link());
                 }
                 _ => {
                     *after = self.leave(*ticket);
@@ -278,7 +339,7 @@ impl State {
 
     /// Closes a lent connection that failed its idle check and moves the loan
     /// to another idle one if there is any.
-    pub(super) fn replace(&mut self, index: usize) -> (After, usize, Option<RawFd>) {
+    pub(super) fn replace(&mut self, index: usize) -> (After, usize, Option<Link>) {
         let place = &mut self.places[index];
         let after = place.close();
         let Some(other) = self.idle.pop_back() else {
@@ -289,8 +350,7 @@ impl State {
         self.lent -= 1;
         self.free.push(index);
         self.lend(other, ticket, borrower);
-        let socket = self.places[other].socket.as_ref();
-        (after, other, socket.map(|fd| fd.as_raw_fd()))
+        (after, other, self.places[other].link())
     }
 
     /// Stores a new connection in a lent place, or returns it if the pool is
@@ -305,6 +365,21 @@ impl State {
             return Err(socket);
         }
         Ok(self.places[index].socket.replace(socket))
+    }
+
+    /// Adds TLS to a lent connection. Returns the session if the loan is over.
+    pub(super) fn secure(
+        &mut self,
+        index: usize,
+        ticket: u64,
+        session: Box<dyn Secured>,
+    ) -> Result<NonNull<dyn Secured>, Box<dyn Secured>> {
+        if !self.holds(index, ticket) {
+            return Err(session);
+        }
+        let session = Box::into_non_null(session);
+        self.places[index].session = Some(Owned(session));
+        Ok(session)
     }
 
     /// Returns a connection for reuse with the client's `saved` bytes.
@@ -487,6 +562,7 @@ pub(super) fn open(
             ticket: 0,
             borrower: 0,
             socket: None,
+            session: None,
             saved: Vec::new(),
             released,
         }));
@@ -498,6 +574,7 @@ pub(super) fn open(
             host: copied(host)?,
             setup: copied(setup)?,
             port,
+            security: None,
             places,
             free,
             free_side,

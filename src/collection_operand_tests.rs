@@ -64,7 +64,8 @@ fn scratch_operand_contract_matches_typed_primitives() {
         SetOption, SendTo, ReceiveFrom, Resolve, ReadyWait, SelectorOpen,
         SelectorWatch, Select, ReadyNumber, ErrorClass, ReadNow, WriteNow, ActorWatch, WorkerWait);
     check_family!(PoolOp: Open, Hold, Acquire, Wait, Connect, Connected, Read,
-        Write, Number, Copy, HoldNumber, State, Release, Close);
+        Write, Number, Copy, HoldNumber, State, Release, Close,
+        Secure, StartTls);
     check_family!(TlsOp: Roots, RootsCount, ClientConfig, ServerConfig, Client,
         Server, Feed, Take, Read, Write, State, Close, Builder, BuilderRoots,
         BuilderCertificate, BuilderProtocol, BuilderVersion, BuilderSuite,

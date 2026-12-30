@@ -1,0 +1,81 @@
+# What `start_tls` refuses, and what it reports for a bad certificate.
+def serve(listener: TcpListener, certificates: list[str], stop: &CancellationToken) -> ():
+    for certificate in &certificates:
+        match presented(&listener, certificate, &soon(60u32), stop):
+            case Ok(found):
+                mut wire = found
+                mut buffer = zeroed(64)
+                # Until the client has gone.
+                drop(wire.read_before(&mut buffer, 0, 64, &soon(60u32), stop))
+            case Err(_):
+                return
+
+# The result of a borrower's first handshake, and of `std.tls` with the same
+# server and settings.
+def attempt(authority: &str, server_name: &str, certificate: str) -> ():
+    never = token()
+    listener = listen(&loopback_v4(0u16), 16).unwrap()
+    mut settings = local(&listener)
+    settings.tls = Some(trusting(authority, f"{server_name}".unwrap()))
+    peer = trusting(authority, f"{server_name}".unwrap())
+    port = settings.port
+    pool = std.net.pool.create(settings).unwrap()
+    again = f"{certificate}".unwrap()
+    with spawn(serve, listener, [certificate, again].unwrap(), &never).unwrap() as server, never.cancel_on_exit():
+        mine = name(take(pool.handle(), &soon(10u32), &never))
+        mut stream = std.net.transport.connect("127.0.0.1", port, Some(&peer), &soon(10u32), &never).unwrap()
+        if mode == upgraded:
+            stream.write_all_before(b"starttls\r\n", &soon(10u32), &never).unwrap()
+            size = require_line_before(&mut stream, 1000, &soon(10u32), &never).unwrap()
+            stream.consume(size.wrapping_add(2))
+        theirs = name(stream.start_tls(&soon(10u32), &never).map_error(LeaseError.Transport))
+        print(mine, mine == theirs).unwrap()
+        show(&pool)
+
+# Says more after its reply than the client asked for.
+def inject(listener: TcpListener) -> ():
+    never = token()
+    mut stream = listener.accept(&soon(60u32), &never).unwrap()
+    stream.write_all_before(b"go ahead\r\ninjected\r\n", &soon(60u32), &never).unwrap()
+    mut buffer = zeroed(64)
+    drop(stream.read_before(&mut buffer, 0, 64, &soon(60u32), &never))
+
+def main() -> ():
+    never = token()
+    attempt("other-ca.pem", "localhost", "leaf.pem")
+    attempt("ca.pem", "example.com", "leaf.pem")
+    attempt("ca.pem", "localhost", "expired.pem")
+    attempt("ca.pem", "localhost", "leaf.pem")
+
+    listener = listen(&loopback_v4(0u16), 16).unwrap()
+    mut wrong = local(&listener)
+    wrong.tls = Some(trusting("ca.pem", "not a name"))
+    print("name", name(std.net.pool.create(wrong))).unwrap()
+
+    mut bare = local(&listener)
+    bare.tls = Nothing
+    without = std.net.pool.create(bare).unwrap()
+    mut open = without.handle().side(&soon(5u32), &never).unwrap()
+    print("bare", name(open.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport)), open.is_encrypted()).unwrap()
+    drop(listener.accept_now())
+
+    pool = std.net.pool.create(local(&listener)).unwrap()
+    with spawn(inject, listener).unwrap() as server:
+        mut early = pool.handle().side(&soon(5u32), &never).unwrap()
+        size = require_line_before(&mut early, 1000, &soon(5u32), &never).unwrap()
+        early.consume(size.wrapping_add(2))
+        print("injected", name(early.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport)), early.is_encrypted()).unwrap()
+        drop(early)
+
+    again = listen(&loopback_v4(0u16), 16).unwrap()
+    shared = std.net.pool.create(local(&again)).unwrap()
+    with spawn(echo, again, 1).unwrap() as server:
+        for _ in range(2):
+            (found, old) = take(shared.handle(), &soon(5u32), &never).unwrap()
+            mut lease = found
+            before = lease.is_encrypted()
+            print(old, before, ask(&mut lease, b"hello\r\n", &soon(5u32), &never).unwrap()).unwrap()
+            print(name(lease.start_tls(&soon(5u32), &never).map_error(LeaseError.Transport))).unwrap()
+            lease.release(b"").unwrap()
+        drop(shared)
+        print("connections", server.join()).unwrap()

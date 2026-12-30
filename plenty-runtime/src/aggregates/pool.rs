@@ -12,6 +12,28 @@
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[path = "pool/registry.rs"]
 mod registry;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[path = "pool/session.rs"]
+mod session;
+
+// Outcomes shared with `std.net.pool`. Counts are never negative.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod outcome {
+    pub const READY: i64 = 0;
+    pub const EMPTY: i64 = 1;
+    pub const WAIT: i64 = 2;
+    /// Handshake steps.
+    pub const WAIT_READ: i64 = 1;
+    pub const WAIT_WRITE: i64 = 2;
+    pub const CLOSED: i64 = -1;
+    pub const QUEUE_FULL: i64 = -2;
+    pub const STATE_TOO_LARGE: i64 = -3;
+    pub const UNREAD: i64 = -4;
+    /// Added to a `std.tls` code, all of which are between -1 and -99.
+    pub const TLS: i64 = -100;
+}
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use outcome::*;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use registry::reclaim;
@@ -19,19 +41,14 @@ pub(crate) use registry::reclaim;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod native {
     use super::super::byte_storage::{self, Storage};
-    use super::registry::{self, After, Attempt, Limits};
+    use super::outcome::*;
+    use super::registry::{self, After, Attempt, Limits, Link, Secured};
+    use super::session::{self, Fault};
     use crate::memory::{self, Header};
     use crate::text_io::{Error, Kind};
     use std::os::fd::AsRawFd;
+    use std::ptr::NonNull;
     use std::time::Duration;
-
-    // Outcomes shared with `std.net.pool`. Counts are never negative.
-    const READY: i64 = 0;
-    const EMPTY: i64 = 1;
-    const WAIT: i64 = 2;
-    const CLOSED: i64 = -1;
-    const QUEUE_FULL: i64 = -2;
-    const STATE_TOO_LARGE: i64 = -3;
 
     #[derive(Clone, Copy, PartialEq)]
     enum Kept {
@@ -52,6 +69,28 @@ mod native {
         /// What to wait for: the connection, or the queue entry's or pool's
         /// event. The pool's record keeps it open. -1 when there is none.
         fd: i32,
+        /// The connection's TLS session. The pool's record owns it, for at
+        /// least as long as this loan.
+        session: Option<NonNull<dyn Secured>>,
+    }
+
+    impl Hold {
+        fn secured(&mut self) -> Option<(&mut dyn Secured, i32)> {
+            // SAFETY: only the borrower uses the session of a lent connection,
+            // and this borrow of the hold covers the use.
+            self.session
+                .map(|session| (unsafe { &mut *session.as_ptr() }, self.fd))
+        }
+
+        fn link(&mut self, link: Option<Link>) {
+            self.fd = link.map_or(-1, |link| link.fd);
+            self.session = link.and_then(|link| link.session);
+        }
+
+        fn forget(&mut self) {
+            self.kept = Kept::Nothing;
+            self.link(None);
+        }
     }
 
     impl Drop for Hold {
@@ -90,6 +129,7 @@ mod native {
                 side,
                 kept: Kept::Nothing,
                 fd: -1,
+                session: None,
             });
         }
         Ok(owner)
@@ -141,7 +181,11 @@ mod native {
 
     /// Whether an idle connection has nothing to read: no late reply, notice,
     /// end of input or error.
-    fn quiet(fd: i32) -> bool {
+    fn quiet(hold: &mut Hold) -> bool {
+        if let Some((session, fd)) = hold.secured() {
+            return session.quiet(fd);
+        }
+        let fd = hold.fd;
         let mut byte = 0u8;
         loop {
             // SAFETY: one writable byte and a descriptor this loan keeps open.
@@ -185,32 +229,33 @@ mod native {
                 }
                 Attempt::QueueFull => return Ok(QUEUE_FULL),
                 Attempt::Closed => {
-                    hold.kept = Kept::Nothing;
-                    hold.fd = -1;
+                    hold.forget();
                     return Ok(CLOSED);
                 }
-                Attempt::Place(index, fd) => return Ok(check(hold, index, fd)),
+                Attempt::Place(index, link) => return Ok(check(hold, index, link)),
             }
         }
     }
 
     /// Moves the loan past idle connections that are no longer usable.
-    fn check(hold: &mut Hold, mut index: usize, mut fd: Option<i32>) -> i64 {
+    fn check(hold: &mut Hold, mut index: usize, mut link: Option<Link>) -> i64 {
         loop {
             hold.kept = Kept::Place(index);
-            hold.fd = fd.unwrap_or(-1);
-            match fd {
-                None => return EMPTY,
-                Some(open) if quiet(open) => return READY,
-                Some(_) => {}
+            hold.link(link);
+            if link.is_none() {
+                return EMPTY;
             }
+            if quiet(hold) {
+                return READY;
+            }
+            hold.link(None);
             let Some((after, other, next)) =
                 registry::with(hold.pool, |state| state.replace(index))
             else {
                 return CLOSED;
             };
             after.settle();
-            (index, fd) = (other, next);
+            (index, link) = (other, next);
         }
     }
 
@@ -265,6 +310,52 @@ mod native {
         if count < 0 { Err(error.into()) } else { Ok(0) }
     }
 
+    /// The same for a TLS session, whose failures are values.
+    fn finished(hold: &Hold, result: Result<i64, Fault>) -> Result<i64, Error> {
+        match result {
+            Ok(count) if count > 0 => Ok(count),
+            Err(Fault::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                Err(error.into())
+            }
+            _ if closing(hold) => Ok(CLOSED),
+            Ok(count) => Ok(count),
+            Err(Fault::Tls(code)) => Ok(TLS + code),
+            Err(Fault::Io(error)) => Err(error.into()),
+        }
+    }
+
+    /// One step of the handshake, which the first call begins.
+    fn start_tls(hold: &mut Hold) -> Result<i64, Error> {
+        let Kept::Place(index) = hold.kept else {
+            return Ok(CLOSED);
+        };
+        if hold.session.is_none() {
+            let security = registry::with(hold.pool, |state| state.security.clone());
+            let Some(security) = security.flatten() else {
+                return Ok(CLOSED);
+            };
+            let session = match security.start() {
+                Ok(session) => session,
+                Err(code) => return Ok(TLS + code),
+            };
+            let ticket = hold.ticket;
+            match registry::with(hold.pool, |state| state.secure(index, ticket, session)) {
+                Some(Ok(session)) => hold.session = Some(session),
+                _ => return Ok(CLOSED),
+            }
+        }
+        let Some((session, fd)) = hold.secured() else {
+            return Ok(CLOSED);
+        };
+        let result = session.handshake(fd);
+        finished(hold, result)
+    }
+
     fn release(hold: &mut Hold, saved: &[u8]) -> Result<i64, Error> {
         let Kept::Place(index) = hold.kept else {
             return Ok(CLOSED);
@@ -273,10 +364,12 @@ mod native {
         if saved.len() > limit {
             return Ok(STATE_TOO_LARGE);
         }
+        if hold.secured().is_some_and(|(session, _)| session.unread()) {
+            return Ok(UNREAD);
+        }
         let saved = registry::outside_copy(saved)?;
         let ticket = hold.ticket;
-        hold.kept = Kept::Nothing;
-        hold.fd = -1;
+        hold.forget();
         let ended = registry::with(hold.pool, |state| state.release(index, ticket, saved));
         if let Some((after, _old)) = ended {
             after.settle();
@@ -299,6 +392,8 @@ mod native {
     }
 
     /// Operands are live values of the signatures in `src/pool.rs`.
+    // Inlined so each operation's entry symbol keeps only its own arm.
+    #[inline(always)]
     pub(super) unsafe fn call(op: i64, operands: [u128; 5]) -> Result<u128, Error> {
         let [a, b, c, d, e] = operands;
         // SAFETY: see above. No operand aliases another.
@@ -341,6 +436,10 @@ mod native {
                     let bytes = (*(a as *mut Storage)).as_mut_slice();
                     let range = byte_storage::range(b, c, bytes.len());
                     let target = &mut bytes[range];
+                    if let Some((session, fd)) = hold.secured() {
+                        let result = session.read(fd, target);
+                        return finished(hold, result).map(|count| count as u64 as u128);
+                    }
                     let count = libc::recv(
                         hold.fd,
                         target.as_mut_ptr().cast(),
@@ -352,6 +451,10 @@ mod native {
                 777 => {
                     let hold = hold(b);
                     let source = byte_storage::view_bytes(a);
+                    if let Some((session, fd)) = hold.secured() {
+                        let result = session.write(fd, source);
+                        return finished(hold, result).map(|count| count as u64 as u128);
+                    }
                     let count = libc::send(
                         hold.fd,
                         source.as_ptr().cast(),
@@ -374,6 +477,9 @@ mod native {
                     let hold = hold(a);
                     match b as u8 {
                         0 => hold.pool as i64,
+                        2 => hold.session.is_some() as i64,
+                        3 => registry::with(hold.pool, |state| state.security.is_some())
+                            .unwrap_or(false) as i64,
                         _ => saved(hold, |bytes| {
                             bytes.map_or(CLOSED, |bytes| bytes.len() as i64)
                         }),
@@ -388,13 +494,23 @@ mod native {
                     }
                     registry::close(hold.pool, false);
                     if registry::finish(hold.pool) {
-                        hold.kept = Kept::Nothing;
-                        hold.fd = -1;
+                        hold.forget();
                         READY
                     } else {
                         WAIT
                     }
                 }
+                784 => {
+                    let hold = hold(a);
+                    match session::security(b, super::super::text_views::bytes(c), d as usize) {
+                        Ok(security) => {
+                            registry::with(hold.pool, |state| state.security = Some(security));
+                            READY
+                        }
+                        Err(code) => TLS + code,
+                    }
+                }
+                785 => start_tls(hold(a))?,
                 _ => crate::fail("invalid pool operation"),
             }
         };
@@ -409,6 +525,7 @@ mod native {
     }
 }
 
+#[inline(always)]
 pub(super) unsafe fn call(op: i64, operands: [u128; 5]) -> u128 {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     // SAFETY: forwarded from the dispatcher.

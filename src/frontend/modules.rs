@@ -347,6 +347,15 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     ("std.system", include_str!("../../stdlib/std/system.plenty")),
     ("std.ready", include_str!("../../stdlib/std/ready.plenty")),
     ("std.net", include_str!("../../stdlib/std/net.plenty")),
+    #[cfg(test)]
+    (
+        "std.net.pool",
+        concat!(
+            include_str!("../../stdlib/std/net/pool.plenty"),
+            include_str!("../../tests/fixtures/pool/arena/private.plenty")
+        ),
+    ),
+    #[cfg(not(test))]
     (
         "std.net.pool",
         include_str!("../../stdlib/std/net/pool.plenty"),
