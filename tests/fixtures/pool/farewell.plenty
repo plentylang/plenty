@@ -1,0 +1,75 @@
+from std.net import Shutdown
+
+# A server that ends the connection, or says something unasked, right after its
+# reply. The client reads only once all of it has arrived.
+
+# Ends the output in good order.
+def finish(wire: &mut Wire) -> ():
+    match &mut wire.tls:
+        case Some(tls):
+            tls.shutdown(Shutdown.Write).unwrap()
+        case Nothing:
+            if Some(tcp) = &mut wire.tcp:
+                tcp.shutdown(Shutdown.Write).unwrap()
+
+# Echoes the first line of each connection and then does what it says.
+def serve(listener: TcpListener, signals: TcpListener, count: i64) -> ():
+    never = token()
+    deadline = soon(60u32)
+    mut signal = signals.accept(&deadline, &never).unwrap()
+    mut buffer = zeroed(4096)
+    for i in range(count):
+        mut wire = accepted(&listener, &deadline, &never).unwrap()
+        while True:
+            size = wire.read_before(&mut buffer, 0, 4096, &deadline, &never).unwrap_or(0)
+            if size == 0:
+                break
+            wire.write_all_before(&buffer[:size], &deadline, &never).unwrap()
+            text = std.bytes.to_text(&buffer[:size]).unwrap()
+            if "notice" in text:
+                wire.write_all_before(b"going\r\n", &deadline, &never).unwrap()
+            closing = "close" in text
+            if closing:
+                finish(&mut wire)
+            signal.write_all_before(b"+", &deadline, &never).unwrap()
+            if closing:
+                break
+
+# Sends a line and reads the reply once the server has done all it will.
+def after_all(signal: &mut TcpStream, lease: &mut Lease, line: &[u8]) -> str:
+    deadline = soon(20u32)
+    never = token()
+    lease.write_all_before(line, &deadline, &never).unwrap()
+    mut byte = zeroed(1)
+    if signal.read_before(&mut byte, 0, 1, &deadline, &never).unwrap() != 1:
+        return "the server has gone"
+    ask(lease, b"", &deadline, &never).unwrap()
+
+def main() -> ():
+    listener = listen(&loopback_v4(0u16), 64).unwrap()
+    signals = listen(&loopback_v4(0u16), 1).unwrap()
+    mut settings = local(&listener)
+    settings.max_connections = 1
+    pool = std.net.pool.create(settings).unwrap()
+    shared = pool.handle()
+    now = soon(20u32)
+    never = token()
+    mut signal = std.net.connect(&loopback_v4(signals.local_address().unwrap().port), &now, &never).unwrap()
+    with spawn(serve, listener, signals, 4).unwrap() as server:
+        for line in [&b"stay\r\n"[:], &b"close\r\n"[:], &b"notice\r\n"[:], &b"notice, close\r\n"[:]].unwrap():
+            (lent, old) = take(shared, &now, &never).unwrap()
+            mut lease = lent
+            said = after_all(&mut signal, &mut lease, line)
+            # Also what the server sent as a record of its own.
+            rest = len(lease.pending())
+            outcome = name(lease.release(b""))
+            print(f"{said}: old={old} rest={rest} {outcome}".unwrap()).unwrap()
+
+        # A client that knows the message drops the lease instead.
+        (lent, old) = take(shared, &now, &never).unwrap()
+        mut lease = lent
+        said = after_all(&mut signal, &mut lease, b"notice, close\r\n")
+        if lease.pending() == &b"going\r\n"[:]:
+            drop(lease)
+        print(f"{said}: old={old} lent={pool.stats().lent}".unwrap()).unwrap()
+        server.join()

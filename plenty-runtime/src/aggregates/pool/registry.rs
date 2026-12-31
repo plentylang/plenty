@@ -17,6 +17,17 @@ use std::time::{Duration, Instant};
 
 const MAX_POOLS: usize = 256;
 
+/// What a session received and its borrower has not read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Rest {
+    Nothing,
+    /// Decrypted data, whether or not the peer closed the connection after it.
+    Data,
+    /// No data, and none can follow: the peer closed the connection, or the
+    /// session failed.
+    End,
+}
+
 /// The TLS session of one connection. Only the borrower uses it, or whoever
 /// removed it from the pool. Transfers make one attempt, as for a socket.
 pub(super) trait Secured: Send {
@@ -27,8 +38,8 @@ pub(super) trait Secured: Send {
     /// Whether an idle connection received nothing but control records, which
     /// this processes.
     fn quiet(&mut self, fd: RawFd) -> bool;
-    /// Whether decrypted data is waiting to be read.
-    fn unread(&mut self) -> bool;
+    /// What is left of the input that has already been taken from the socket.
+    fn rest(&mut self) -> Rest;
     /// Tries once to tell the peer that the connection ends.
     fn finish(&mut self, fd: RawFd);
 }

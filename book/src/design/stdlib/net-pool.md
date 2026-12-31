@@ -139,15 +139,27 @@ connection and frees its room:
   dropped, so that the client can cancel its request on a
   [side connection](#side-connections) first.
 - `start_tls` fails, except with `Unread`, `AlreadyEncrypted` or `NoTlsConfig`.
-- `release` finds input that was not consumed (`Unread`) or more than
-  `max_state` bytes (`StateTooLarge`).
+- `release` finds input that was not consumed (`Unread`), even if the server
+  closed the connection after it, or more than `max_state` bytes
+  (`StateTooLarge`).
 - The borrowing actor traps, or its stage is shut down.
 
 `acquire` also closes an idle connection that the server has closed or sent
 data on, and tries the next one. TLS control records, such as session tickets,
-do not count as data unless they exceed 64 KiB. A server may close a connection just after
-this check, so the first request can fail with `Closed`. Whether to repeat it
-depends on the request and is left to the client.
+do not count as data unless they exceed 64 KiB. A server may close a connection
+just after this check, so the first request can fail with `Closed`. Whether to
+repeat it depends on the request and is left to the client.
+
+A server that closes the connection after its last reply does not make `release`
+fail, with or without TLS. The connection is not lent again.
+
+Some servers send a message before they close, such as PostgreSQL's
+`terminating connection due to administrator command`. The pool cannot tell it
+from an unexpected reply, so `release` returns `Unread`. A client that knows its
+protocol checks `pending()` first. If that holds exactly such a message, it
+drops the lease and reports success. If a long reply has left too little room in
+the buffer, `pending()` lacks part or all of the message, and `release` returns
+`Unread`.
 
 ## Side connections
 

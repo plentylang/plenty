@@ -141,6 +141,19 @@ mod lending {
     }
 
     #[test]
+    fn a_server_that_closes_after_its_last_reply_fails_nothing() {
+        check(
+            include_str!("fixtures/pool/farewell.plenty"),
+            &[PLAIN, DIRECT, UPGRADED],
+            "stay: old=False rest=0 ok\n\
+             close: old=True rest=0 ok\n\
+             notice: old=False rest=7 Unread\n\
+             notice, close: old=False rest=7 Unread\n\
+             notice, close: old=False lent=0\n",
+        );
+    }
+
+    #[test]
     fn a_cancelled_command_is_never_sent_and_ends_the_lease() {
         check(
             include_str!("fixtures/pool/cancelled.plenty"),

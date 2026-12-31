@@ -100,6 +100,8 @@ class Wire:
 # client that goes away first leaves a closed wire.
 def presented(listener: &TcpListener, certificate: &str, deadline: &Deadline, cancel: &CancellationToken) -> Result[Wire, NetError]:
     mut tcp = listener.accept(deadline, cancel)?
+    # A second short write must not wait for the client.
+    tcp.set_no_delay(True)?
     if mode == plain:
         return Ok(Wire(Some(tcp), Nothing))
     if mode == upgraded:
