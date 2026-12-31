@@ -116,8 +116,8 @@ Collect(w) ==
 \* `fill` empties the queue into the local ring and settles the change flag.
 Settled(w) == kills[w] # <<>> /\ Fault # "FlagCleared"
 
-\* The second locked section takes a ticket, or arms the sleep if nothing is
-\* pending, or leaves the epoch.
+\* The second locked section goes back for a kill. Otherwise it takes a ticket,
+\* or arms the sleep if there is none, or leaves the epoch.
 Second(w) ==
     /\ pc[w] = "second"
     /\ IF ~Epoch
@@ -126,12 +126,14 @@ Second(w) ==
             /\ local' = [local EXCEPT ![w] = <<>>]
             /\ UNCHANGED <<turn, mail, changed, armed>>
        ELSE LET tickets == local[w] \o queue[w]
-            IN /\ queue' = [queue EXCEPT ![w] = <<>>]
-               /\ changed' = [changed EXCEPT ![w] = Settled(w)]
-               /\ IF tickets # <<>>
-                  THEN Start(w, tickets) /\ UNCHANGED armed
-                  ELSE IF kills[w] # <<>> /\ Fault # "ArmUnchecked"
-                       THEN pc' = [pc EXCEPT ![w] = "top"] /\ UNCHANGED <<turn, local, mail, armed>>
+                missed == kills[w] # <<>> /\ Fault # "ArmUnchecked"
+            IN IF missed /\ (Fault # "KillAfterTickets" \/ tickets = <<>>)
+               THEN /\ pc' = [pc EXCEPT ![w] = "top"]
+                    /\ UNCHANGED <<turn, local, queue, mail, changed, armed>>
+               ELSE /\ queue' = [queue EXCEPT ![w] = <<>>]
+                    /\ changed' = [changed EXCEPT ![w] = Settled(w)]
+                    /\ IF tickets # <<>>
+                       THEN Start(w, tickets) /\ UNCHANGED armed
                        ELSE /\ pc' = [pc EXCEPT ![w] = "poll"]
                             /\ armed' = [armed EXCEPT ![w] = TRUE]
                             /\ UNCHANGED <<turn, local, mail>>
@@ -228,6 +230,10 @@ TicketsLive ==
                       + (IF turn[w] = a THEN 1 ELSE 0)
         IN /\ count(Home(a)) <= IF a \in live THEN 1 ELSE 0
            /\ \A w \in Workers \ {Home(a)} : count(w) = 0
+
+\* No turn starts for an actor whose kill has been accepted.
+NoKilledStart ==
+    [][\A w \in Workers : turn[w] = "none" => turn'[w] \notin killed]_vars
 
 \* Nothing obliges the controller to resume or anyone to send or kill.
 KillServed ==
