@@ -34,6 +34,10 @@ The database has two tables:
   request then never sees half an answer or an open transaction.
 - **Transactions.** `sell_in` changes two tables. If anything fails before
   `commit`, the client is dropped and PostgreSQL undoes both changes.
+- **An unknown result.** If `commit` itself fails, `is_usable()` tells what that
+  means. `True`: PostgreSQL answered, and the sale was undone. `False`: the
+  connection was lost or the deadline passed, so PostgreSQL may have recorded
+  the sale. `sell` then returns `Sale.Unknown`.
 - **Closed connections.** A server may close a connection that waits in the
   pool. `begin` and `acquire_checked` notice that and use another one. They
   never repeat the shop's own statements, so no apple is sold twice.
@@ -62,12 +66,14 @@ The database has two tables:
   for another request. A `POST` does not ask for the token, because its sale
   should not depend on whether the client waits for the answer.
 - **Answers for failures.** A database that is busy, slow or unreachable gives
-  `503`, and the client can try again later. An error that PostgreSQL reports
-  about the SQL is a mistake in the program: the handler returns it, and the
-  server answers `500`.
-- **An unknown result.** If the deadline passes during `commit`, the sale may
-  have happened although the answer is `503`. A real shop would give each order
-  a unique number and look it up before trying again.
+  `503`, and the client can try again later. An error that PostgreSQL reports is
+  usually a mistake in the SQL: the handler returns it, and the server answers
+  `500`. `is_transient` picks out the errors that a restart, a deadlock or a
+  full server causes. They give `503` too.
+- **The answer to an unknown sale.** A `503` would invite the client to buy
+  twice, so the shop answers `500` with "the sale may have been recorded". A real
+  shop would give each order a unique number, so that the client can look it up
+  or safely send it again.
 - **Shutdown.** `SIGTERM` or Ctrl-C cancels `stop`. The server finishes its
   requests and returns, and only then does `main` close the pools.
 
