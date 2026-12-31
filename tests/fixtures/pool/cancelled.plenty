@@ -6,7 +6,7 @@ def serve(listener: TcpListener) -> i64:
     mut buffer = zeroed(4096)
     mut received = 0
     for _ in range(2):
-        mut stream = listener.accept(&deadline, &never).unwrap()
+        mut stream = accepted(&listener, &deadline, &never).unwrap()
         stream.write_all_before(b"!!", &deadline, &never).unwrap()
         mut open = True
         while open:

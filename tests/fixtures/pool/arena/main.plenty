@@ -1,0 +1,91 @@
+# Sweeps the memory of a session. `src/pool.rs` adds `with_session_memory`.
+import std.bytes
+import std.net
+import std.net.pool
+import std.tls
+from std.net import TcpListener, listen, loopback_v4
+from std.net.pool import Acquired, Handle, LeaseError
+from std.net.transport import TlsSettings, TransportError
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+const reply: i64 = 100000
+
+def soon() -> Deadline:
+    deadline_after(&monotonic_now(), &seconds(60u32)).unwrap()
+
+# Sends a long reply to one byte, on one connection after another.
+def serve(listener: TcpListener, stop: &CancellationToken) -> ():
+    chain = read_text("FIXTURES/leaf.pem").unwrap()
+    key = read_text("FIXTURES/leaf.key").unwrap()
+    config = std.tls.server_config(&chain, &key).unwrap()
+    mut buffer = std.bytes.with_capacity(reply).unwrap()
+    buffer.resize(reply, 7u8).unwrap()
+    while True:
+        match listener.accept(&soon(), stop):
+            case Err(_):
+                return
+            case Ok(tcp):
+                match std.tls.accept(tcp, &config, &soon(), stop):
+                    case Err(_):
+                        pass
+                    case Ok(stream):
+                        mut link = stream
+                        mut first = std.bytes.from_text("?").unwrap()
+                        match link.read_before(&mut first, 0, 1, &soon(), stop):
+                            case Ok(1):
+                                drop(link.write_all_before(&buffer[:], &soon(), stop))
+                            case _:
+                                pass
+
+# 0 if the handshake ran out of memory, 1 if the transfer did, 2 if neither,
+# and 3 if a failed connection was lent again.
+def attempt(pool: Handle) -> i64:
+    cancel = CancellationToken().unwrap()
+    mut lease = match pool.acquire(&soon(), &cancel).unwrap():
+        case Acquired.Empty(slot):
+            slot.open(&soon(), &cancel).unwrap()
+        case Acquired.Ready(_):
+            return 3
+    match lease.start_tls(&soon(), &cancel):
+        case Err(TransportError.Allocation(AllocError.OutOfMemory)):
+            return 0
+        case _ as result:
+            result.unwrap()
+    mut target = std.bytes.with_capacity(reply).unwrap()
+    target.resize(reply, 0u8).unwrap()
+    match lease.write_all_before(b"?", &soon(), &cancel):
+        case Ok(_):
+            pass
+        case Err(TransportError.Allocation(AllocError.OutOfMemory)):
+            return 1
+        case _ as result:
+            result.unwrap()
+    match lease.read_exact_before(&mut target, 0, reply, &soon(), &cancel):
+        case Err(TransportError.Allocation(AllocError.OutOfMemory)):
+            1
+        case _ as result:
+            result.unwrap()
+            2
+
+def main() -> ():
+    listener = listen(&loopback_v4(0u16), 16).unwrap()
+    port = listener.local_address().unwrap().port
+    stop = CancellationToken().unwrap()
+    mut seen = [0, 0, 0, 0].unwrap()
+    with spawn(serve, listener, &stop).unwrap() as server, stop.cancel_on_exit():
+        for step in range(80):
+            mut settings = std.net.pool.config("127.0.0.1", port).unwrap()
+            settings.max_connections = 1
+            roots = std.tls.roots_from_pem(&read_text("FIXTURES/ca.pem").unwrap()).unwrap()
+            settings.tls = Some(TlsSettings(std.tls.client_config(&roots).unwrap(), "localhost"))
+            memory = u64.wrapping_from(step.wrapping_add(1).wrapping_mul(2048))
+            pool = std.net.pool.with_session_memory(settings, memory).unwrap()
+            # The second attempt needs the place that the first gave up.
+            for _ in range(2):
+                outcome = attempt(pool.handle())
+                seen[outcome] = seen[outcome].wrapping_add(1)
+                used = pool.stats()
+                if used.lent != 0 or used.idle != 0:
+                    print("left over", step).unwrap()
+    print("handshakes", seen[0] > 0, "transfers", seen[1] > 0, "complete", seen[2] > 0, "reused", seen[3]).unwrap()

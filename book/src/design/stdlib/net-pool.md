@@ -81,7 +81,7 @@ Create the pool in `main` and keep it there. Give each thread or actor a
 | `Config` field | Default | Meaning |
 |---|---|---|
 | `host: str`, `port: u16` | | The server |
-| `tls: Option[TlsSettings]` | `Nothing` | Must be `Nothing`; `create` returns `Unsupported` otherwise |
+| `tls: Option[TlsSettings]` | `Nothing` | Lets clients [encrypt](#tls) connections. `create` copies the settings and returns `Transport(Tls(InvalidName))` for a bad server name |
 | `setup: Bytes` | empty | Settings of the client library, such as a user and password in its own encoding. Overwritten with zeros when the pool is freed |
 | `max_connections: Positive[i64]` | 16 | Connections lent and idle |
 | `max_waiters: NonNegative[i64]` | 256 | Callers waiting in `acquire` |
@@ -100,7 +100,7 @@ Create the pool in `main` and keep it there. Give each thread or actor a
 | `Lease.state()` | `Result[Bytes, LeaseError]` | What the last borrower stored; empty for a new connection |
 | `Lease.release(self: Lease, state: &[u8])` | `Result[(), LeaseError]` | Returns the connection with `state` for the next borrower |
 
-`Lease` also has the methods of `Transport`. `start_tls` returns `NoTlsConfig`.
+`Lease` also has the methods of `Transport`.
 
 - **Waiting.** Callers are served in order of arrival. A waiting actor is
   suspended while others on its stage run; a waiting thread blocks. When
@@ -112,6 +112,17 @@ Create the pool in `main` and keep it there. Give each thread or actor a
 - **One handler.** An actor cannot store a `Slot` or `Lease` in its node or send
   one: it borrows and returns within one handler. A thread may own one freely.
 
+## TLS
+
+`Config.tls` does not encrypt anything by itself. The client calls
+`Lease.start_tls` on each new connection, at once or after an exchange in
+plaintext, as its protocol says. The connection then stays encrypted for later
+borrowers: `is_encrypted` returns `True`, and `start_tls` returns
+`AlreadyEncrypted`.
+
+The checks and errors are those of [`std.tls`](tls.md). If a session runs out of
+memory, the call returns `Allocation` and closes only that connection.
+
 ## When a connection is closed
 
 Only `release` makes a connection available again. Call it once every reply has
@@ -121,12 +132,14 @@ connection and frees its room:
 - The lease is dropped, including after an early return with `?`.
 - A read or write fails, times out or is cancelled. A reply may still be on its
   way, and must not reach the next borrower. The lease then returns `Closed`.
+- `start_tls` fails, except with `Unread`, `AlreadyEncrypted` or `NoTlsConfig`.
 - `release` finds input that was not consumed (`Unread`) or more than
   `max_state` bytes (`StateTooLarge`).
 - The borrowing actor traps, or its stage is shut down.
 
 `acquire` also closes an idle connection that the server has closed or sent
-data on, and tries the next one. A server may close a connection just after
+data on, and tries the next one. TLS control records, such as session tickets,
+do not count as data unless they exceed 64 KiB. A server may close a connection just after
 this check, so the first request can fail with `Closed`. Whether to repeat it
 depends on the request and is left to the client.
 
@@ -156,8 +169,8 @@ Dropping the `Pool` does the same without waiting.
 | `TimedOut`, `Cancelled` | The deadline passed, or the token was cancelled |
 | `Unread`, `StateTooLarge` | `release` closed the connection instead of returning it |
 | `StillLent` | `close` ended before every borrower had let go |
-| `Unsupported` | Not 64-bit Linux, or `Config.tls` is set |
-| `Transport(TransportError)` | Resolving or connecting failed |
+| `Unsupported` | Not 64-bit Linux |
+| `Transport(TransportError)` | Resolving or connecting failed, or the TLS settings are invalid |
 | `Allocation(AllocError)` | Out of memory, or a limit is too large |
 
 ## Limits
@@ -167,3 +180,7 @@ Dropping the `Pool` does the same without waiting.
 - There is no background task: connections are checked and expire only when a
   borrower calls the pool.
 - Each lease allocates a 16 KiB input buffer in the borrower's heap.
+- A TLS session has at most 768 KiB, outside the borrower's heap. Only the part
+  it has used occupies memory.
+- Sessions are not resumed: each new connection makes a full handshake.
+- A program that creates a pool links the TLS library, even if it sets no `tls`.

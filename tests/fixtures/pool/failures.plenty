@@ -13,14 +13,14 @@ def reuse(pool: Handle) -> str:
 def serve(listener: TcpListener, stop: &CancellationToken) -> i64:
     deadline = soon(60u32)
     mut buffer = zeroed(4096)
-    mut accepted = 0
+    mut count = 0
     while True:
-        match listener.accept(&deadline, stop):
+        match accepted(&listener, &deadline, stop):
             case Err(_):
-                return accepted
+                return count
             case Ok(found):
                 mut stream = found
-                accepted = accepted.wrapping_add(1)
+                count = count.wrapping_add(1)
                 mut open = True
                 while open:
                     match stream.read_before(&mut buffer, 0, 4096, &deadline, stop):
@@ -109,7 +109,9 @@ def main() -> ():
     mut brief = local(&again)
     brief.max_idle = milliseconds(1u32)
     fresh = std.net.pool.create(brief).unwrap()
-    for _ in range(2):
-        (lease, old) = take(fresh.handle(), &now, &token()).unwrap()
-        print("expired", old, name(lease.release(b""))).unwrap()
-        sleep(&milliseconds(5u32))
+    stop = token()
+    with spawn(silent, again, &stop).unwrap() as server, stop.cancel_on_exit():
+        for _ in range(2):
+            (lease, old) = take(fresh.handle(), &now, &token()).unwrap()
+            print("expired", old, name(lease.release(b""))).unwrap()
+            sleep(&milliseconds(5u32))

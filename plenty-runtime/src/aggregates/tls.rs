@@ -44,11 +44,11 @@ const EXPIRED: i64 = -3;
 const WRONG_HOST: i64 = -4;
 const INVALID_CERTIFICATE: i64 = -5;
 const REJECTED: i64 = -6;
-const PROTOCOL: i64 = -7;
-const TRUNCATED: i64 = -8;
+pub(super) const PROTOCOL: i64 = -7;
+pub(super) const TRUNCATED: i64 = -8;
 const INVALID_NAME: i64 = -9;
 const INVALID_CONFIGURATION: i64 = -10;
-const ALLOCATION: i64 = -11;
+pub(super) const ALLOCATION: i64 = -11;
 const NO_ROOTS: i64 = -12;
 const REVOKED: i64 = -13;
 const CERTIFICATE_REQUIRED: i64 = -14;
@@ -181,7 +181,7 @@ unsafe fn connection(value: u128) -> MutexGuard<'static, Connection> {
         .unwrap_or_else(|_| crate::fail("std.tls session lock poisoned"))
 }
 
-fn code(error: &Error) -> i64 {
+pub(super) fn code(error: &Error) -> i64 {
     use CertificateError as C;
     match error {
         Error::InvalidCertificate(certificate) => match certificate {
@@ -572,15 +572,36 @@ fn client(config: &Config, name: &[u8]) -> Result<u128, i64> {
     } else {
         &config.settings
     };
-    let Settings::Client(config) = settings else {
-        crate::fail("std.tls client session needs a client configuration");
-    };
-    let name = std::str::from_utf8(name)
+    let config = client_of(settings).clone();
+    session(rustls::ClientConnection::new(config, named(name)?).map(Connection::from))
+}
+
+fn client_of(settings: &Settings) -> &Arc<ClientConfig> {
+    match settings {
+        Settings::Client(config) => config,
+        Settings::Server(_) => crate::fail("std.tls client session needs a client configuration"),
+    }
+}
+
+fn named(name: &[u8]) -> Result<ServerName<'static>, i64> {
+    std::str::from_utf8(name)
         .ok()
         .and_then(|name| ServerName::try_from(name).ok())
-        .ok_or(INVALID_NAME)?
-        .to_owned();
-    session(rustls::ClientConnection::new(config.clone(), name).map(Connection::from))
+        .map(|name| name.to_owned())
+        .ok_or(INVALID_NAME)
+}
+
+/// A new copy of a client configuration and a checked server name, for
+/// sessions that `std.net.pool` keeps outside actor heaps.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(super) unsafe fn client_settings(
+    config: u128,
+    name: &[u8],
+) -> Result<(Arc<ClientConfig>, ServerName<'static>), i64> {
+    // SAFETY: forwarded from the caller.
+    let config = unsafe { object::<Config>(config, destroy_config, "configuration") };
+    let settings = config.recipe.settings()?;
+    Ok((client_of(&settings).clone(), named(name)?))
 }
 
 fn server(config: &Config) -> Result<u128, i64> {
@@ -659,50 +680,53 @@ fn state(connection: &Connection) -> i64 {
     bits
 }
 
+/// Nonblocking sends to a descriptor that the caller keeps open.
+#[cfg(target_os = "linux")]
+pub(super) struct Socket(pub i32);
+
+#[cfg(target_os = "linux")]
+impl Write for Socket {
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        // The slice stays borrowed for the synchronous nonblocking send.
+        let count = unsafe {
+            libc::send(
+                self.0,
+                data.as_ptr().cast(),
+                data.len(),
+                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            )
+        };
+        if count < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(count as usize)
+        }
+    }
+    fn write_vectored(&mut self, buffers: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
+        if let [only] = buffers {
+            return self.write(only);
+        }
+        // IoSlice on Unix is ABI-compatible with libc::iovec. sendmsg
+        // reads the vectors synchronously and never modifies their data.
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = buffers.as_ptr().cast_mut().cast();
+        msg.msg_iovlen = buffers.len() as _;
+        let sent = unsafe { libc::sendmsg(self.0, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+        if sent < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(sent as usize)
+        }
+    }
+}
+
 /// One nonblocking send from rustls's queued records. The stream and session
 /// stay borrowed until sendmsg returns; rustls consumes only the sent prefix.
 #[cfg(target_os = "linux")]
 unsafe fn send_now(session: u128, file_slot: u128) -> Result<u128, crate::text_io::Error> {
-    use std::io::{IoSlice, Result as IoResult};
-    struct Socket(i32);
-    impl Write for Socket {
-        fn flush(&mut self) -> IoResult<()> {
-            Ok(())
-        }
-        fn write(&mut self, data: &[u8]) -> IoResult<usize> {
-            // The slice stays borrowed for the synchronous nonblocking send.
-            let count = unsafe {
-                libc::send(
-                    self.0,
-                    data.as_ptr().cast(),
-                    data.len(),
-                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
-                )
-            };
-            if count < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(count as usize)
-            }
-        }
-        fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> IoResult<usize> {
-            if let [only] = buffers {
-                return self.write(only);
-            }
-            // IoSlice on Unix is ABI-compatible with libc::iovec. sendmsg
-            // reads the vectors synchronously and never modifies their data.
-            let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-            msg.msg_iov = buffers.as_ptr().cast_mut().cast();
-            msg.msg_iovlen = buffers.len() as _;
-            let sent =
-                unsafe { libc::sendmsg(self.0, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
-            if sent < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(sent as usize)
-            }
-        }
-    }
     let file = unsafe { *(file_slot as u64 as *const *const crate::files::File) };
     let fd = unsafe { crate::files::descriptor(file)? };
     Ok(unsafe { connection(session) }.write_tls(&mut Socket(fd))? as u128)

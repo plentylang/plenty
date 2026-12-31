@@ -1,0 +1,8 @@
+
+# A pool whose TLS sessions have `memory` bytes each.
+pub def with_session_memory(config: Config, memory: u64) -> Result[Pool, LeaseError]:
+    mut plain = config
+    settings = replace(plain.tls, Nothing).unwrap()
+    mut pool = create(plain)?
+    secure(&mut pool._hold, &settings, memory)?
+    Ok(pool)

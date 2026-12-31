@@ -4225,7 +4225,7 @@ operation_entries! {
 }
 // `std.net.pool`.
 operation_entries! {
-    770 771 772 773 774 775 776 777 778 779 780 781 782 783
+    770 771 772 773 774 775 776 777 778 779 780 781 782 783 784 785
 }
 // `std.ready`.
 operation_entries! {
@@ -4592,7 +4592,7 @@ pub(crate) unsafe fn operation(
             out.write(net::call(op, operands, descriptor));
             return;
         }
-        if (770..784).contains(&op) {
+        if (770..786).contains(&op) {
             let operands = read_operands::<5>(op, args);
             out.write(pool::call(op, operands));
             return;

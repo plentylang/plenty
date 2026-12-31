@@ -86,7 +86,9 @@ const buffer_size: i64 = 16384
 # plaintext fragment. Multiple records still drain across successive writes.
 const ciphertext_capacity: i64 = buffer_size + 512
 
-def failure(code: i64) -> TlsError:
+# Names a runtime failure code. Public so that `std.net.pool` can report its
+# sessions' failures.
+pub def failure(code: i64) -> TlsError:
     match code:
         case -2:
             TlsError.UntrustedCertificate
@@ -240,6 +242,11 @@ pub def system_roots() -> Result[TrustRoots, TlsError]:
 @redacted
 pub class ClientConfig:
     _handle: ByteStorage
+
+    # The runtime's configuration object. Public so that `std.net.pool` can
+    # start sessions of its own from it.
+    pub def native(self) -> &ByteStorage:
+        &self._handle
 
 # Settings for server sessions.
 @redacted

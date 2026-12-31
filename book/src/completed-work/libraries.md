@@ -1441,9 +1441,15 @@ actor and a parallel actor; split its input at every byte; and check timeout,
 cancellation, close and reset while connecting, in the handshake, and in reads
 and writes. The remaining work is B103 in the [backlog](../backlog.md).
 
-[`std.net.pool`](../design/stdlib/net-pool.md) (issue #1153) lends TCP
+[`std.net.pool`](../design/stdlib/net-pool.md) (issue #1153) lends
 connections to threads and actors from a native registry. The tests share one
 connection between a thread and two actors; check the order of waiters, every
 failure that must close a connection, and closing with loans outstanding; and
 end 1,000 actors in ten states of a loan without leaving a place, descriptor or
 memory behind.
+
+Pooled connections can use TLS from the start or after an exchange in plaintext
+(issue #1154). Each session has its own bounded memory, so running out closes
+one connection instead of stopping the program. The TCP tests also run in both
+TLS modes. Others compare certificate errors with `std.tls`, end actors during
+the handshake, and sweep the memory of a session from 2 KiB up.

@@ -1,8 +1,9 @@
 # Protocol clients shared by threads and actors
 
-> **Status: Not implemented.** Actors can already
-> [wait for sockets inside a handler](../design/stdlib/actor.md#waiting-for-socket-io);
-> the common transport, actor-safe entropy and connection pool are proposed.
+> **Status: Partly implemented.** The common
+> [transport](../design/stdlib/net-transport.md) and
+> [connection pool](../design/stdlib/net-pool.md) exist. The pool's
+> measurements, actor-safe entropy and the clients are proposed.
 > B103 in the [backlog](../backlog.md) tracks the work.
 
 Plenty should support many network protocols, starting with Redis and
