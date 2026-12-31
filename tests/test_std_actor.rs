@@ -1312,6 +1312,21 @@ fn on_workers(source: &str, serial: &str, parallel: &str) -> String {
         .replace("StageError", "ParallelStageError")
 }
 
+/// A monitoring thread asks whether heaps are supported before any stage
+/// exists, then reads the totals while the stage's actors allocate.
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn any_thread_reads_the_heap_totals() {
+    let source = include_str!("fixtures/actor/heap_monitor.plenty");
+    let lines = "(True, (0, 0, 0, 0))\nTrue\nTrue\n(True, (0, 0, 0, 0))\n";
+    check_actor_fixture(source, lines);
+    check_actor_fixture(&on_workers(source, "(3, 4, 4)", "(3, 4, 4, 3)"), lines);
+}
+
 /// 340 actors in four generations hold `str` in every kind of field. Children
 /// keep text that their parent's hook passed on, and outlive the parent, which
 /// stops, fails, traps or kills them.

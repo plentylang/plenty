@@ -340,8 +340,8 @@ continue to follow the configured restart policy.
 | `Context.watch(&handle, interest)` | `Result[Watch, WaitError]`: delivers the handle's readiness as `Mail.Ready(watch, readiness)`; see [Watching handles](#watching-handles) |
 | `Context.unwatch(&handle)` | `Result[(), WaitError]`: stops delivering it |
 | `supported()` | Whether this target has actor heaps |
-| `heaps_live()`, `heap_bytes_used()`, `heap_bytes_committed()` | Process totals over all actor heaps |
-| `stack_bytes_reserved()` | Process-wide virtual bytes reserved for actor stacks, guard pages, control records and callback storage |
+| `heaps_live()`, `heap_bytes_used()`, `heap_bytes_committed()` | Process totals over all actor heaps, for [any thread](#reading-the-totals) |
+| `stack_bytes_reserved()` | Process-wide virtual bytes reserved for actor stacks, guard pages, control records and callback storage, for any thread |
 | `max_heap_limit` | 64 MiB, the largest heap limit; `Stage.start`, `Context.spawn` and `Context.spawn_isolated` trap above it |
 | `max_spawns` | 16 spawn requests per handler |
 | `max_capacity` | 1,048,576, the largest stage `capacity`; `stage` returns `StageError.Allocation(CapacityOverflow)` for a negative capacity or one above it |
@@ -729,6 +729,30 @@ node passed to `Stage.start` was built outside its heap. Any storage it
 already owns stays outside and can leak if the actor traps or a suspended
 handler is abandoned. Build large state in `started` instead.
 
+### Reading the totals
+
+Any thread can read the four process totals at any time, whether or not a stage
+exists. A service can report them from its monitoring thread:
+
+```plenty fragment
+from std.actor import heap_bytes_used, heaps_live
+from std.sync import CancellationToken
+
+def monitor(stop: CancellationToken) -> ():
+    while not stop.wait_timeout_ms(10000):
+        drop(print("actors", heaps_live(), "bytes", heap_bytes_used()))
+```
+
+- Each heap keeps its own counts, and a call adds them up without stopping the
+  workers. While actors run, the heaps are read at slightly different moments,
+  so a total is an estimate, and two calls need not agree with each other.
+- While no stage is running, the totals are exact.
+- `heaps_live()` counts a stopped actor until its heap is discarded.
+- A call checks 1024 heap slots. That suits a report every second, not a check
+  on every message.
+- The compiler rejects these calls in work submitted to a
+  [budgeted blocking pool](actor-blocking.md).
+
 ## Traps
 
 A trap in a handler, including an allocation failure that cannot be returned:
@@ -809,7 +833,8 @@ and close its connections in order.
 ## Limits
 
 - Serial stages run on the thread that creates the first actor heap; heap
-  operations from other application threads fail. Starting a thread inside a
+  operations from other application threads fail, except [reading the
+  totals](#reading-the-totals) and `supported()`. Starting a thread inside a
   handler traps the actor because the thread could outlive the heap holding its
   task. Experimental multicore pinned-worker runtime evidence is tracked in
   [multicore actors evidence](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md).

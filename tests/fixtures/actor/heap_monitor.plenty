@@ -1,0 +1,59 @@
+from std.actor import Address, Context, Mail, StageError, heap_bytes_committed, heap_bytes_used, heaps_live, stack_bytes_reserved, supported, stage
+from std.ready import WaitError
+from std.sync import CancellationToken
+from std.thread import spawn
+from std.time import deadline_after, milliseconds, monotonic_now, seconds, sleep
+
+type Totals = (i64, i64, i64, i64)
+
+def totals() -> Totals:
+    (heaps_live(), heap_bytes_used(), heap_bytes_committed(), stack_bytes_reserved())
+
+def before() -> (bool, Totals):
+    (supported(), totals())
+
+# Reads while the actors run, until it has seen all three hold their memory.
+def watch(finished: CancellationToken) -> bool:
+    mut seen = False
+    for _ in range(5000):
+        (heaps, used, committed, stacks) = totals()
+        if heaps == 3 and used >= 3 * 8192 and committed >= used and stacks >= 3 * 1048576:
+            seen = True
+            break
+        sleep(&milliseconds(1))
+    finished.cancel()
+    seen
+
+pub class Busy:
+    held: list[i64]
+
+    pub def started(self: &mut Busy, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        self.held = [0 for _ in range(1024)]?
+        drop(context.every(&milliseconds(1), 0).unwrap())
+        Ok(())
+
+    # Allocates and frees on every tick, so the totals change under the reader.
+    pub def receive(self: &mut Busy, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        for size in range(200):
+            drop([size for _ in range(size)]?)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Busy], AllocError]:
+        Ok(Nothing)
+
+def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
+    # The first thread to ask about the heaps must not become their owner.
+    with spawn(before).unwrap() as first:
+        print(first.join())?
+    mut actors = stage[Busy, i64, AllocError](3, 4, 4)?
+    actors.add_timers(3)?
+    for _ in range(3):
+        actors.start(Busy([]?), 65536).unwrap()
+    finished = CancellationToken()?
+    with spawn(watch, finished.share()).unwrap() as watcher:
+        print(actors.run(&deadline_after(&monotonic_now(), &seconds(20)).unwrap(), &finished).is_err())?
+        print(watcher.join())?
+    drop(actors)
+    with spawn(before).unwrap() as last:
+        print(last.join())?
+    Ok(())
