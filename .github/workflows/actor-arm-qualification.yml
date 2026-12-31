@@ -12,6 +12,7 @@ on:
           - fixed-work
           - numeric
           - mixed-tls
+          - pool-stress
 
 permissions:
   contents: read
@@ -19,7 +20,8 @@ permissions:
 jobs:
   qualify:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    # pool-stress compiles the integration tests without a cache.
+    timeout-minutes: ${{ inputs.measurement == 'pool-stress' && 60 || 30 }}
     steps:
       - uses: actions/checkout@v4
       - name: Record native runner
@@ -40,7 +42,38 @@ jobs:
           cache-bin: "false"
           save-if: "false"
       - name: Build compiler
+        if: inputs.measurement != 'pool-stress'
         run: cargo build --locked --bin plenty
+      - name: Compile integration tests
+        id: tests
+        if: inputs.measurement == 'pool-stress'
+        run: |
+          set -o pipefail
+          cargo test --locked --all-features --test integration --no-run 2>&1 | tee artifacts/compile-tests.log
+      # A test filter that matches nothing succeeds, so each step also checks
+      # the number of tests that passed.
+      - name: Stress the connection pool with seeds 1 to 100 in three modes
+        if: inputs.measurement == 'pool-stress'
+        timeout-minutes: 20
+        env:
+          PLENTY_POOL_STRESS_SEEDS: "100"
+        run: |
+          set -o pipefail
+          cargo test --locked --all-features --test integration -- \
+            --exact test_std_net_pool::lending::random_loans_never_mix_replies_or_leak \
+            2>&1 | tee artifacts/pool-stress.log
+          grep '^test result: ok\. 1 passed' artifacts/pool-stress.log
+      - name: Repeat the actor kill tests 20 times
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          for pass in $(seq 20); do
+            echo "pass $pass"
+            cargo test --locked --all-features --test integration -- \
+              test_std_actor::kill_ test_std_actor::a_kill_ 2>&1 | tee -a artifacts/kill.log
+          done
+          test "$(grep -c '^test result: ok\. 4 passed' artifacts/kill.log)" -eq 20
       - name: Build and measure fixed-work actor stages
         if: inputs.measurement == 'fixed-work'
         timeout-minutes: 15
