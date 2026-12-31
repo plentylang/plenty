@@ -48,7 +48,7 @@ fn equivalent(source: &str, expected: &str) {
 
 #[test]
 fn terminal_bounded_and_user_accessors_disappear_from_the_loop() {
-    let source = include_str!("../experiments/kernels/accessor-tail/kernels.plenty");
+    let source = include_str!("fixtures/kernels/accessor_tail.plenty");
     equivalent(source, "[52439, 102040, 89085, 111062] 15\n");
     for function in ["fill", "sum_accessor"] {
         let code = section(source, function);

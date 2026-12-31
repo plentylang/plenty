@@ -1,8 +1,0 @@
-# Native clist is now implemented; retain this former rejection as a smoke test.
-class Point:
-    x: i64
-    y: i64
-
-def main() -> ():
-    mut values = clist[Point]()
-    drop(values)

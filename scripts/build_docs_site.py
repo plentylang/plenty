@@ -81,10 +81,11 @@ def add_navigation(root, current, versions, prefix, home=None):
                          + (' data-same-chapter="true"' if same_page else '')
                          + (' aria-current="true"' if current["id"] == version["id"] else '')
                          + '>' + html.escape(version["label"]) + '</a></li>')
-        navigation = ('<details class="docs-versions"><summary>Choose documentation version</summary>'
+        navigation = ('<details class="docs-versions"><summary>Switch version</summary>'
                       '<ul>' + ''.join(links) + '</ul></details>')
         if home is not None:
-            navigation = ' · <a href="' + html.escape(home, quote=True) + '">Plenty home</a>' + navigation
+            navigation += '<a href="' + html.escape(home, quote=True) + '">Plenty home</a>'
+        navigation = '<div class="docs-links">' + navigation + '</div>'
         content = page.read_text()
         content = content.replace('</aside>', navigation + '</aside>', 1)
         content = content.replace('</body>', '<script src="' + prefix + 'docs-switcher.js"></script>\n</body>', 1)

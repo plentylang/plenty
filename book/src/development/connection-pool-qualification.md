@@ -3,8 +3,8 @@
 The [prototype gates](../proposals/protocol-clients/connection-pool.md#prototype-gates)
 decide whether protocol clients can be built on
 [`std.net.pool`](../design/stdlib/net-pool.md). All six pass on x86-64 Linux.
-AArch64 Linux has not been run: no hardware was available. The runtime passes
-`just arm-lint` there.
+On AArch64 Linux the tests pass, but the
+[long stress run](#aarch64) and the cost measurements are outstanding.
 
 ## Results
 
@@ -31,7 +31,8 @@ At the end the test requires no loans or waiters, all six places available, the
 initial number of descriptors, no live actor heaps and, in builds with
 `allocation-checks`, the initial number of native bytes.
 
-Seeds 1 to 100 pass in each of the three modes. The ordinary suite runs seed 1.
+Seeds 1 to 100 pass in each of the three modes on x86-64. The ordinary suite
+runs seed 1.
 
 To check that the tests detect faults, each of these was put in the pool
 temporarily:
@@ -50,6 +51,29 @@ short to hit by chance.
 The TLA+ model in `verification/tla/actors/pool-handoff` checks every order of
 waiting, granting, leaving, dying and closing for up to three borrowers. It
 detects the second and fourth faults, and four others in the queue.
+
+## AArch64
+
+CI runs the ordinary suite on native AArch64 Linux (`ubuntu-24.04-arm`). In run
+`52983806490`, at revision `7ad9e2b22`, these ran and passed:
+
+- all 12 tests in `tests/test_std_net_pool.rs`, with the stress test at seed 1
+  in its three modes
+- the pool's 10 runtime tests
+- the four `kill` tests in `tests/test_std_actor.rs`
+
+Seeds 2 to 100 have not run there. AArch64 orders memory accesses less strictly
+than x86-64, so it can expose faults that x86-64 hides.
+
+To run them, start the manual **Native ARM actor qualification** workflow in
+Actions: choose **Run workflow**, a pushed revision and the `pool-stress`
+workload. It runs seeds 1 to 100 in the three modes, then the `kill` tests 20
+times. The logs are in the run's **actor-arm-qualification** artifact. Or, with
+the `gh` command:
+
+```sh
+gh workflow run actor-arm-qualification.yml --ref main -f measurement=pool-stress
+```
 
 ## Measurements
 

@@ -85,6 +85,14 @@ case "$state" in
         exit 1
         ;;
     true)
+        # A previous attempt may have uploaded a different target set.
+        existing="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')"
+        while IFS= read -r name; do
+            [ -z "$name" ] || [ -f "$dist/$name" ] || {
+                echo "publish.sh: unexpected draft asset $name" >&2
+                exit 1
+            }
+        done <<< "$existing"
         echo "publish.sh: resuming draft release $tag"
         gh release upload "$tag" "${assets[@]}" --repo "$repo" --clobber
         gh release edit "$tag" --repo "$repo" --notes-file "$notes" "${flags[@]}"

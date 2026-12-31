@@ -130,6 +130,8 @@ def main() -> ():
     mut parallel = parallel_stage[Victim, (), LeaseError](1, 1, 1, 1).unwrap()
     mut baseline = 0
     mut memory = 0
+    # Actors that were parked. Lookups are not counted: a local one may finish
+    # before the handler waits for it, and the actor then ends by itself.
     mut parked = 0
     for i in range(rounds + 200):
         end = ends[i % 10]
@@ -142,7 +144,8 @@ def main() -> ():
                 &pool
         if i >= rounds:
             mine = parallel.start(Victim(target.handle(), port, end), 1048576).unwrap()
-            if parallel.kill(mine):
+            killed = parallel.kill(mine)
+            if killed and end != End.Lookup:
                 parked = parked.wrapping_add(1)
             parallel.run(&soon(5u32), &never).unwrap()
             check(target, end, sides)
@@ -150,7 +153,6 @@ def main() -> ():
                 pass
             continue
         id = actors.start(Victim(target.handle(), port, end), 1048576).unwrap()
-        # A local lookup may finish before the handler waits for it.
         if actors.heap_used(id).is_some() and end != End.Lookup:
             parked = parked.wrapping_add(1)
         if i % 20 < 10:

@@ -40,7 +40,7 @@ The lower-level command below installs only the library.
 From a Plenty source checkout, with a stable Rust toolchain:
 
 ```sh
-python3 scripts/build_dataframe_engine.py --out target/release
+python3 scripts/build_native_engine.py dataframe --out target/release
 ```
 
 Build the compiler separately with `cargo build --release --locked`.

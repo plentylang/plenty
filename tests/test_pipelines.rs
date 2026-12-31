@@ -377,7 +377,7 @@ fn conditional_scalar_captures_preserve_snapshots_and_mutable_fallbacks() {
     let path = dir.path().join("captures.plenty");
     std::fs::write(
         &path,
-        include_str!("../experiments/kernels/scalar-captures/semantics.plenty"),
+        include_str!("fixtures/kernels/scalar_captures.plenty"),
     )
     .unwrap();
     for optimize in [false, true] {
@@ -397,7 +397,7 @@ fn conditional_fold_keeps_immutable_capture_out_of_column_loads() {
     let path = dir.path().join("scan.plenty");
     std::fs::write(
         &path,
-        include_str!("../experiments/kernels/clist-zip/scan.plenty"),
+        include_str!("fixtures/kernels/clist_zip_scan.plenty"),
     )
     .unwrap();
     let output = support::assert_success(

@@ -18,7 +18,13 @@ body {
 }
 
 :root {
-  --sidebar-width: 420px;
+    --sidebar-target-width: 420px;
+}
+
+@media screen {
+    .content main {
+        padding-block-start: 3rem;
+    }
 }
 
 h1, h2, h3, h4, h5, h6 {

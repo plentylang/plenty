@@ -20,7 +20,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
+      checks: read
     outputs:
+      macos: ${{ steps.qualification.outputs.macos }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       targets: ${{ steps.pins.outputs.targets }}
     steps:
@@ -32,6 +35,10 @@ jobs:
         run: git merge-base --is-ancestor HEAD origin/main
       - id: version
         run: scripts/release/check-version.sh --tag "$GITHUB_REF_NAME"
+      - id: qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.release.tag plan >> "$GITHUB_OUTPUT"
       - id: pins
         run: python3 -B scripts/release/matrix.py >> "$GITHUB_OUTPUT"
 
@@ -43,18 +50,40 @@ jobs:
       actions: read
     with:
       package_only: true
+      targets: required
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
+    uses: ./.github/workflows/archives.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      package_only: true
+      targets: macos
 
   publish:
     name: Publish release
-    needs: [plan, archives]
+    needs: [plan, archives, macos]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.archives.result == 'success'"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Require successful packaging or confirmed Mac runner shortage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALL_TARGETS: ${{ needs.plan.outputs.targets }}
+          QUALIFIED: ${{ needs.plan.outputs.macos }}
+          MAC_RESULT: ${{ needs.macos.result }}
+        run: python3 -B -m scripts.release.tag publish >> "$GITHUB_ENV"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: release-archive-*
@@ -63,4 +92,3 @@ jobs:
       - run: scripts/release/publish.sh "$GITHUB_REF_NAME" "${{ needs.plan.outputs.prerelease }}" dist
         env:
           GH_TOKEN: ${{ github.token }}
-          PLENTY_RELEASE_TARGETS: ${{ needs.plan.outputs.targets }}

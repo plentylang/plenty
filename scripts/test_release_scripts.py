@@ -27,6 +27,7 @@ FAKE_GH = """#!/usr/bin/env bash
 echo "gh $*" >> "$FAKE_GH_LOG"
 case "$1 $2" in
   "release view")
+    if [[ "$*" == *"--json assets"* ]]; then echo "${FAKE_DRAFT_ASSET:-}"; exit; fi
     case "$FAKE_GH_STATE" in
       missing) echo "release not found" >&2; exit 1 ;;
       broken) echo "HTTP 502" >&2; exit 1 ;;
@@ -332,8 +333,15 @@ class Publish(unittest.TestCase):
     def test_interrupted_draft_is_resumed_without_a_second_release(self):
         result, calls = self.publish("draft")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([c.split(" ")[2] for c in calls], ["view", "upload", "edit", "edit"])
+        self.assertEqual([c.split(" ")[2] for c in calls], ["view", "view", "upload", "edit", "edit"])
         self.assertIn("--clobber", self.log.read_text())
+
+    def test_draft_with_stale_mac_archive_is_not_published(self):
+        self.env["FAKE_DRAFT_ASSET"] = "plenty-0.4.0-aarch64-apple-darwin.tar.gz"
+        result, calls = self.publish("draft")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unexpected draft asset", result.stderr)
+        self.assertEqual(len(calls), 2)
 
     def test_published_release_is_never_modified(self):
         result, calls = self.publish("published")
@@ -379,7 +387,7 @@ class Publish(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def notes(self, targets, version="0.4.0", prerelease="false"):
-        env = {**os.environ, "PLENTY_RELEASE_TARGETS": targets}
+        env = {**self.env, "PLENTY_RELEASE_TARGETS": targets}
         result = run([RELEASE / "release-notes.sh", version, prerelease], env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
@@ -428,6 +436,13 @@ class Publish(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unexpected archive/checksum set", result.stderr)
         self.assertEqual(calls, [])
+
+    def test_shortage_notes(self):
+        self.env["PLENTY_MACOS_UNAVAILABLE"] = "true"
+        notes = self.notes("x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc")
+        self.assertIn("macOS unavailable", notes)
+        self.assertNotIn("- macOS", notes)
+        self.assertIn("- Windows", notes)
 
     def test_notes_summarize_all_targets_once(self):
         out = self.notes("x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu "
@@ -577,7 +592,13 @@ class ReleaseMatrices(unittest.TestCase):
         self.assertIn("tags:", workflow)
         self.assertNotIn("workflow_dispatch:", workflow)
         self.assertIn("package_only: true", workflow)
-        self.assertIn("needs: [plan, archives]", workflow)
+        self.assertIn("needs: [plan, archives, macos]", workflow)
+        self.assertIn("!cancelled() && needs.plan.result == 'success' && needs.archives.result == 'success'", workflow)
+        self.assertIn("scripts.release.tag publish", workflow)
+        self.assertIn("scripts.release.tag plan", workflow)
+        for caller in (workflow, (REPO / ".github/workflows/ci.yml").read_text()):
+            self.assertIn("targets: required", caller)
+            self.assertIn("targets: macos", caller)
         self.assertIn("needs.plan.outputs.targets", workflow)
         self.assertIn("workflow_dispatch:", archives)
         for uses in re.findall(r"uses: (?![.]/)(\S+)", workflow + archives):

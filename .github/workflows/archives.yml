@@ -3,6 +3,9 @@ name: Release archives
 on:
   workflow_call:
     inputs:
+      targets:
+        type: string
+        required: true
       package_only:
         type: boolean
         default: false
@@ -44,8 +47,7 @@ jobs:
       - id: pins
         name: Read pinned images
         env:
-          # Unified CI always builds every target.
-          SELECT: ${{ github.event_name == 'push' && 'all' || inputs.targets }}
+          SELECT: ${{ inputs.targets }}
         run: |
           python3 -B scripts/release/matrix.py --select "$SELECT" | tee -a "$GITHUB_OUTPUT"
 

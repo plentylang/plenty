@@ -219,7 +219,7 @@ fn the_constructor_stays_private() {
 
 #[test]
 fn bounded_arguments_and_accessors_stay_in_registers() {
-    let source = include_str!("../experiments/kernels/bounded-arguments/kernels.plenty");
+    let source = include_str!("fixtures/kernels/bounded_arguments.plenty");
     let helper = clif(source, "eval_a");
     assert!(helper.contains("(i64, i64) -> f64"), "{helper}");
     for unwanted in ["explicit_slot", "load.", "store", "overflow", "call "] {

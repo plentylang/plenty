@@ -116,8 +116,7 @@ install hint, and drives reachability, link arguments, the facade's
 is still a named field per engine.
 
 The shared build and packaging entry points are `scripts/build_native_engine.py`
-and `scripts/release/package-engine.py`, each taking an engine name. `scripts/build_dataframe_engine.py`
-remains compatible. Packaging checks facade exports and the engine SONAME,
+and `scripts/release/package-engine.py`, each taking an engine name. Packaging checks facade exports and the engine SONAME,
 generates component-specific dependency notices, and installs the library with
 its `NAME-notices/` directory, in the compiler archive's `bin/` for releases. The native-engine CI matrix builds and
 tests each engine separately; engine tests never make normal compiler builds
