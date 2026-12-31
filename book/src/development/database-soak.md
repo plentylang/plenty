@@ -31,7 +31,7 @@ It writes to `--output`, which may not hold the results of another run:
 
 | File | Contents |
 | --- | --- |
-| `cycles.jsonl` | One line for each cycle, about 1 KB: the fault, answers, times, resources at rest and peaks |
+| `cycles.jsonl` | One line for each cycle, about 1 KB: the fault, answers, times, resources at rest, peaks and the first 10 problems |
 | `summary.json` | Totals, the memory verdict and the first 100 problems, replaced after each cycle |
 
 The exit status is 0 if every check passed and 1 if the shop failed one. Any
@@ -135,8 +135,7 @@ must get at least a quarter of `clients / pause` answers per second: 240 by
 default. The pauses set the rate, not the speed of the machine. At a quarter,
 the mean answer takes three pauses, 150 ms instead of 2 ms. Other work on the
 machine does not slow answers by that much: with load averages of 20 to 55 on 16
-threads, the rate stayed above 500. A problem of this kind also says how
-late the driver itself ran.
+threads, the rate stayed above 500.
 
 **Resources.** Within 15 s after the load ends:
 
@@ -184,6 +183,29 @@ A smaller leak, or one that happened only in the first half, passes the second
 rule. Leaks of pooled connections, descriptors or actors do not depend on it.
 
 **The end.** `SIGTERM` must end the shop with status 0 within 15 s.
+
+### When the machine stalls
+
+If the whole machine stands still for more than about 2 s, the shop's deadlines
+pass and it answers 503. After 5 s it also closes idle connections, so some
+requests find theirs broken. Outside the database faults nothing excuses these
+failures, and the cycle fails, as it should: the driver cannot know the cause.
+Each problem says how late the driver ran, and `lag_seconds` in `cycles.jsonl`
+has the same for every cycle. It is the longest delay of a timer that fires ten
+times a second, normally below 0.1 s.
+
+| Failed cycle | Likely cause |
+| --- | --- |
+| `lag_seconds` above 2, and only 503s, broken connections or too few answers | The machine stalled. Judge the other cycles by their own lines, and repeat the run |
+| `lag_seconds` above 2, and any other problem, such as a lost sale or a connection not returned | The shop. A stall excuses none of these |
+| `lag_seconds` below 2 | The shop, or a stall that the driver did not share |
+
+`problems` in the line of a cycle lists failed requests last, and `answers` counts
+every kind of answer and failure.
+
+The driver does not see a stall of PostgreSQL or the shop alone, so a low lag
+does not rule one out. The failures then look like a defect of the shop. The
+system's log, and the logs of Docker, may show the cause.
 
 ## Detection
 

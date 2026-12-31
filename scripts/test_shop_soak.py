@@ -277,6 +277,22 @@ class Errors(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result, one.error), ("error", "ValueError('a mistake')"))
 
 
+class Problems(unittest.TestCase):
+    def test_they_say_how_late_the_driver_ran(self):
+        with tempfile.TemporaryDirectory() as output, mock.patch("sys.stdout"):
+            one = run_soak(output)
+            one.cycles_file.close()
+            cycle = soak.Cycle(3)
+            cycle.failed(1, 2, "GET 503", 503)
+            # The driver notices a stall after the first failures.
+            cycle.lag = 3.02
+            one.report(cycle)
+        self.assertEqual(
+            one.problems,
+            ["cycle 3 (none, driver up to 3.02 s late): a request failed with no fault: GET 503"],
+        )
+
+
 class Evidence(unittest.TestCase):
     before = {
         "database_start": "10:00",

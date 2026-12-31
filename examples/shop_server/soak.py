@@ -103,6 +103,9 @@ MEMORY_BAND = 8 * MEBIBYTE
 MEMORY_ALLOWANCE = 1 * MEBIBYTE
 
 MAX_PROBLEMS = 100
+# The line of a cycle has so many of its problems. One bad cycle can use up the
+# summary's.
+CYCLE_PROBLEMS = 10
 # Failures that no fault explains. After so many, the soak ends.
 MAX_FAILURES = 10_000
 
@@ -610,6 +613,7 @@ class Cycle:
     unexplained: int = 0
     # From the end of the fault to the start of the last request that failed.
     recovery: float = 0.0
+    # Failed requests come last, because there may be many.
     problems: list = field(default_factory=list)
     peaks: Counter = field(default_factory=Counter)
     lag: float = 0.0
@@ -679,7 +683,7 @@ class Cycle:
             amount = int(left[1]) if left else -1
             fixed = "-browsed" in item
             if amount != self.stocked[item] if fixed else not 0 <= amount <= HOT_AMOUNT:
-                self.problems.append(f"{item}: wrong answer {body[:100]!r}")
+                self.problems.insert(0, f"{item}: wrong answer {body[:100]!r}")
         elif method == "POST" and (status, body) == (200, b"sold\n"):
             self.tally(item).confirmed += 1
         elif method == "POST" and (status, body) == (409, b"none left\n"):
@@ -1002,6 +1006,14 @@ class Soak:
             self.problems.append(text)
             print(f"PROBLEM {text}", flush=True)
 
+    def report(self, cycle):
+        """Reports the problems of a cycle, and how late the driver ran: a stall
+        of the machine causes some too."""
+        for text in cycle.problems:
+            self.problem(
+                f"cycle {cycle.number} ({cycle.fault}, driver up to {cycle.lag:.2f} s late): {text}"
+            )
+
     async def set_up(self, program):
         database_port, cache_port = await asyncio.gather(
             # A killed process loses nothing that it wrote, only a crashed
@@ -1133,11 +1145,10 @@ class Soak:
                 if late:
                     raise ShopFailed(f"the shop does not come to rest: {found or exact}")
             elif not found or late:
-                for name, value in found.items():
-                    self.problem(
-                        f"cycle {self.cycle.number} ({self.cycle.fault}):"
-                        f" {name} {SETTLE_SECONDS} s after the load: {value}"
-                    )
+                self.cycle.problems[:0] = [
+                    f"{name} {SETTLE_SECONDS} s after the load: {value}"
+                    for name, value in found.items()
+                ]
                 return now, took
 
     async def witness(self, name, details):
@@ -1210,6 +1221,7 @@ class Soak:
         seconds = time.monotonic() - began
         rested, (sample, settling) = self.at_rest, await self.settle()
         self.at_rest = sample
+        found = []
         if fault:
             for left in ("waiting", "in the head"):
                 key = f"left_{left.replace(' ', '_')}"
@@ -1217,12 +1229,9 @@ class Soak:
                 after[key] = sum(cycle.answers[f"{how} left {left}"] for how in ("GET", "POST"))
             for key in ("database_opened", "cache_opened"):
                 before[key], after[key] = rested[key], sample[key]
-            cycle.problems += missing_evidence(name, before, after)
-        cycle.problems += too_late(cycle.slowest, cycle.lag)
-        cycle.problems += [
-            f"{text} (the driver ran up to {cycle.lag:.2f} s late)"
-            for text in too_slow(rates, self.options.clients, self.options.pause)
-        ]
+            found += missing_evidence(name, before, after)
+        found += too_late(cycle.slowest, cycle.lag)
+        found += too_slow(rates, self.options.clients, self.options.pause)
 
         amounts = {item: int(n) for item, n in await self.database.read("table stock;")}
         sales = {
@@ -1232,8 +1241,8 @@ class Soak:
             )
         }
         problems, happened = reconcile(cycle.stocked, cycle.tallies, amounts, sales)
-        for text in cycle.problems + problems:
-            self.problem(f"cycle {cycle.number} ({cycle.fault}): {text}")
+        cycle.problems[:0] = problems + found
+        self.report(cycle)
 
         confirmed = sum(tally.confirmed for tally in cycle.tallies.values())
         unknown = sum(tally.unknown for tally in cycle.tallies.values())
@@ -1279,6 +1288,8 @@ class Soak:
                     },
                     "at_rest": sample,
                     "peaks": cycle.peaks,
+                    "problem_count": len(cycle.problems),
+                    "problems": cycle.problems[:CYCLE_PROBLEMS],
                 }
             )
             + "\n"
@@ -1347,8 +1358,8 @@ class Soak:
                 await self.one_cycle(self.faults.next())
             await self.shut_down()
         except ShopFailed as failure:
-            for text in [*self.cycle.problems, failure]:
-                self.problem(f"cycle {self.cycle.number} ({self.cycle.fault}): {text}")
+            self.cycle.problems.insert(0, failure)
+            self.report(self.cycle)
         for text in judge_memory(self.memory, self.totals["requests"])[1]:
             self.problem(text)
         return "failed" if self.problem_count else "passed"
