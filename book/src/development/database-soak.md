@@ -54,17 +54,19 @@ load, then rest. The first cycle has no fault and gives the baseline. Every
 fault comes once, in random order, before any comes again. A round of seven
 takes about three minutes.
 
-| Fault | Requests may fail |
+| Fault | Errors allowed |
 | --- | --- |
-| `restart_database`: stop or kill PostgreSQL, start it up to 4 s later | Yes |
-| `slow_database`: delay its replies by 20, 100 or 400 ms for 6 s | Yes |
-| `silent_database`: delay them by 3 s, longer than the shop's deadline of 2 s | Yes |
-| `kill_sessions`: end all sessions 3 to 8 times, half a second apart | Yes |
-| `restart_cache`: stop or kill Redis, start it up to 4 s later | No |
-| `slow_cache`: delay its replies by 50 or 500 ms; the shop waits 100 ms | No |
-| `leave_early`: 4 to 12 more clients break off within a request or before its answer | No |
+| `restart_database`: stop or kill PostgreSQL, start it up to 4 s later | 503, 500 |
+| `slow_database`: delay its replies by 20, 100 or 400 ms for 6 s | 503 |
+| `silent_database`: delay them by 3 s, longer than the shop's deadline of 2 s | 503 |
+| `kill_sessions`: end all sessions 3 to 8 times, half a second apart | 503, 500 |
+| `restart_cache`: stop or kill Redis, start it up to 4 s later | None |
+| `slow_cache`: delay its replies by 50 or 500 ms; the shop waits 100 ms | None |
+| `leave_early`: 4 to 12 more clients break off within a request or before its answer | None |
 
-A proxy between the shop and its servers makes the delays.
+A proxy between the shop and its servers makes the delays. It refuses
+connections while a server is down, because Docker may give the server's port to
+another program.
 
 The shop goes on with the request of a client that has left. The clients of
 `leave_early` therefore come in waves of up to 80 connections, and each wave
@@ -89,8 +91,33 @@ have happened or not, and the results count both. Most sales are of items that
 only one request asks for, so one lost or repeated sale is found even among
 unknown ones.
 
-**Recovery.** Requests may fail only during the faults marked above and for 5 s
-after them. An answer that is not HTTP is never allowed.
+**Answers.** During the faults marked above, a request may get the shop's own
+503, `try again later`. It may also get a 500 if PostgreSQL ends the session.
+Nothing else is allowed, in any fault: no other status or text, no broken
+connection and no answer that is not HTTP. A shop that takes a failed query for
+an empty result, and answers 404 for an item in stock, therefore fails.
+
+**Time to answer.** Every answer must come within 4 s, faults or not:
+
+- 2 s is the shop's deadline for all the work of a request;
+- 1 s is the `cancel_budget` of the PostgreSQL client. After a deadline, it takes
+  up to that long to cancel the statement on the server. During
+  `silent_database` this takes all of it, so many answers come after 3.0 s;
+- 1 s is spare for a busy machine. If the driver itself ran late, the limit rises
+  by that time.
+
+`slowest_seconds` in the summary has the longest answer. A healthy shop shows
+about 3.0.
+
+**Recovery.** A request that starts 2 s or more after the end of a fault must
+succeed. Those that started before the end can hold every pooled connection for
+3 s, the deadline and the `cancel_budget`. A request that starts 1 s after the end
+waits as long, so it gets one of them. The other second is spare.
+
+`recovery` is the time from the end of a fault to the start of the last request
+that failed. A healthy shop shows about 0, so a longer time deserves a look even
+if the run passes. The summary has the longest, and the number of failed requests
+for each fault.
 
 **Faults that took place.** Each fault must show an effect that its own code does
 not report, or the cycle fails:
@@ -103,7 +130,7 @@ not report, or the cycle fails:
 | `kill_sessions` | PostgreSQL counts killed sessions, and the shop's pool opened connections |
 | `leave_early` | At least 10 clients left within a request, and 10 before an answer came |
 
-**Load.** In the 5 s before the fault, and from 5 to 10 s after it, the clients
+**Load.** In the 5 s before the fault, and from 2 to 10 s after it, the clients
 must get at least a quarter of `clients / pause` answers per second: 240 by
 default. The pauses set the rate, not the speed of the machine. At a quarter,
 the mean answer takes three pauses, 150 ms instead of 2 ms. Other work on the
@@ -139,7 +166,7 @@ number of cycles. The rules are applied once, at the end.
   | Run | Per request | Per cycle | Each time one given fault runs |
   | --- | --- | --- | --- |
   | 6 hours | 0.15 bytes | 2.3 KB | 16 KB |
-  | 10 minutes | 6 bytes | 87 KB | 610 KB |
+  | 10 minutes | 5 bytes | 81 KB | 565 KB |
 
 - *Allocator noise does not fail.* An allocator reaches a plateau, usually
   early, and single peaks or one step hardly move the median slope. The
@@ -160,7 +187,8 @@ rule. Leaks of pooled connections, descriptors or actors do not depend on it.
 
 ## Detection
 
-Each defect was put in a copy of the shop, which then ran with `--program`:
+Each defect was put in a copy of the shop, which then ran with `--program`. Where
+one fault is named, a copy of the driver ran only that one.
 
 | Defect | Run | Found |
 | --- | --- | --- |
@@ -170,6 +198,9 @@ Each defect was put in a copy of the shop, which then ran with `--program`:
 | One descriptor lost in each cycle | 45 s | Every cycle after the first |
 | One sale answered `sold` without a `commit` | 45 s | Every cycle |
 | One sale made twice | 45 s | Every cycle |
+| A failed query taken for an empty result: 404 | 50 s, only `silent_database` | Every cycle with the fault: 61 wrong answers |
+| A deadline of 12 s instead of 2 s for one item in ten | 50 s, only `silent_database` | Every cycle with the fault: answers after 6.0 and 9.0 s |
+| Each connection refuses for 6 s after a database error | 80 s | Every cycle with `restart_database` or `silent_database` |
 | The shop killed | 1 min | At once, with its exit status |
 
 These were put in a copy of the driver:
@@ -180,7 +211,7 @@ These were put in a copy of the driver:
 | Clients that pause 40 times longer after the first cycle | 25 s | Every cycle after the first: about 25 answers/s |
 
 Two copies must pass, and do: one that keeps PostgreSQL down for 35 s, with
-33,582 failed requests, and one whose database replies 8 times slower while
+32,843 failed requests, and one whose database replies 8 times slower while
 clients leave, with at most 87 actors.
 
 `scripts/test_shop_soak.py` tests the rules themselves.
@@ -189,12 +220,14 @@ clients leave, with at most 87 actors.
 
 On an AMD Ryzen 7 7840HS with Linux 7.3.8, PostgreSQL 19.0 and Redis 8.12.2:
 
-| Run | Requests | Sales confirmed | Unknown, of which happened | Longest rest until all is returned | Memory at rest, first and highest | Result |
-| --- | --- | --- | --- | --- | --- | --- |
-| 10 min, seed 1 | 404,862 | 191,072 | 14,118, 3,583 | 5.4 s | 1.79 and 1.94 MiB | Passed |
-| 10 min, seed 2 | 403,518 | 190,970 | 13,677, 2,812 | 5.5 s | 1.79 and 1.95 MiB | Passed |
+| Run | Requests | Sales confirmed | Unknown, of which happened | Slowest answer | Longest rest until all is returned | Memory at rest, first and highest | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 min, seed 1 | 479,078 | 231,448 | 10,643, 4,658 | 3.0 s | 5.9 s | 1.79 and 1.95 MiB | Passed |
+| 10 min, seed 2 | 475,378 | 229,563 | 10,370, 3,291 | 3.0 s | 5.9 s | 1.79 and 1.93 MiB | Passed |
 
 Every fault ran three or four times in each. No request that began after the
-end of a fault failed. The longest rest is that of the first cycle, which waits
-for three equal samples; the others took 4.2 s at most. The machine did other
-work meanwhile. The run of several hours has not been made.
+end of a fault failed, so `recovery` was 0. The slowest answers came during
+`silent_database`, then `slow_database` with 2.4 s; the other cycles took 0.2 s at
+most. The longest rest is that of the first cycle, which waits for three equal
+samples; the others took 2.0 s at most. The machine did other work meanwhile. The
+run of several hours has not been made.

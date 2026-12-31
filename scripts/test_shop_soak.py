@@ -75,9 +75,10 @@ def run_soak(output):
 
 
 class Failures(unittest.TestCase):
-    def judge(self, started, ended, may_fail=True, excusable=True):
-        cycle = soak.Cycle(0, may_fail=may_fail, begun=100, ended=110)
-        cycle.failed(started, ended, "GET 500", excusable)
+    def judge(self, started, ended, status=503, fault="silent_database"):
+        excused = soak.Faults.excused.get(fault, ())
+        cycle = soak.Cycle(0, excused=excused, begun=100, ended=110)
+        cycle.failed(started, ended, f"GET {status}", status)
         return cycle.recovery, len(cycle.problems)
 
     def test_during_the_fault(self):
@@ -85,17 +86,24 @@ class Failures(unittest.TestCase):
         self.assertEqual(self.judge(99, 101), (0, 0))
 
     def test_the_last_failure_gives_the_time_to_recover(self):
-        self.assertEqual(self.judge(112, 113), (2, 0))
+        self.assertEqual(self.judge(111, 113), (1, 0))
 
     def test_outside_the_fault(self):
         self.assertEqual(self.judge(98, 99)[1], 1)
         self.assertEqual(self.judge(110 + soak.RECOVERY_SECONDS, 116)[1], 1)
 
-    def test_a_fault_that_must_not_disturb_anyone(self):
-        self.assertEqual(self.judge(104, 105, may_fail=False)[1], 1)
-
-    def test_no_fault_excuses_nonsense(self):
-        self.assertEqual(self.judge(104, 105, excusable=False)[1], 1)
+    def test_what_each_fault_excuses(self):
+        for fault in soak.EVIDENCE:
+            allowed = {
+                "slow_database": {503},
+                "silent_database": {503},
+                "kill_sessions": {500, 503},
+                "restart_database": {500, 503},
+            }.get(fault, set())
+            for status in (None, 200, 404, 405, 409, 500, 502, 503):
+                with self.subTest(fault=fault, status=status):
+                    problems = self.judge(104, 105, status, fault)[1]
+                    self.assertEqual(problems, int(status not in allowed))
 
     def test_a_cycle_without_a_fault(self):
         cycle = soak.Cycle(0)
@@ -104,12 +112,12 @@ class Failures(unittest.TestCase):
 
     def test_a_long_outage(self):
         """Any number of failures is allowed while the server is down."""
-        cycle = soak.Cycle(0, may_fail=True, begun=100)
+        cycle = soak.Cycle(0, excused=(503,), begun=100)
         rng = random.Random(1)
         for _ in range(12 * soak.MAX_FAILURES):
             _, item = cycle.next_request(rng)
             self.assertIn(item, cycle.stocked)
-            cycle.failed(104, 105, "POST 503")
+            cycle.failed(104, 105, "POST 503", 503)
         self.assertEqual(cycle.failures, 12 * soak.MAX_FAILURES)
         self.assertEqual(cycle.problems, [])
 
@@ -121,8 +129,8 @@ class Failures(unittest.TestCase):
 
 
 class Answers(unittest.IsolatedAsyncioTestCase):
-    async def failures(self, answer):
-        """The failures of one sale that is answered with these bytes."""
+    async def failures(self, answer, method="POST"):
+        """The failures of a request answered so during a fault that excuses most."""
 
         async def serve(reader, writer):
             await reader.readuntil(b"\r\n\r\n")
@@ -132,9 +140,10 @@ class Answers(unittest.IsolatedAsyncioTestCase):
         async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
             shop = mock.Mock(port=server.sockets[0].getsockname()[1])
             load = soak.Load(shop, clients=1, pause=1, seed=1)
-            cycle = soak.Cycle(0, may_fail=True, begun=0)
-            with mock.patch("sys.stderr"):
-                await load.one(cycle, soak.Connection(shop.port), "POST", "c0-single0")
+            cycle = soak.Cycle(0, excused=(503, 500), begun=0)
+            connection = soak.Connection(shop.port)
+            await load.one(cycle, connection, method, "c0-single0")
+            connection.close()
         return cycle
 
     async def test_a_sale(self):
@@ -156,9 +165,39 @@ class Answers(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("malformed", cycle.problems[0])
                 self.assertEqual(cycle.tally("c0-single0").unknown, 1)
 
-    async def test_a_connection_that_ends_may_be_excused(self):
+    async def test_no_fault_excuses_a_connection_that_ends(self):
         cycle = await self.failures(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nso")
-        self.assertEqual((cycle.failures, cycle.problems), (1, []))
+        self.assertEqual((cycle.failures, len(cycle.problems)), (1, 1))
+
+    async def test_no_fault_excuses_a_wrong_answer(self):
+        for method, status, body, problems in (
+            ("GET", 503, "try again later\n", 0),
+            ("POST", 503, "try again later\n", 0),
+            ("POST", 500, "Internal Server Error\n", 0),
+            ("GET", 503, "Service Unavailable\n", 1),
+            ("GET", 404, "no such item\n", 1),
+            ("GET", 200, "sold\n", 1),
+            ("POST", 200, "", 1),
+            ("POST", 409, "no such item\n", 1),
+        ):
+            with self.subTest(method=method, status=status, body=body):
+                answer = f"HTTP/1.1 {status} X\r\nContent-Length: {len(body)}\r\n\r\n{body}"
+                cycle = await self.failures(answer.encode(), method)
+                self.assertEqual(len(cycle.problems), problems)
+
+    async def test_the_slowest_answer(self):
+        cycle = await self.failures(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nsold\n")
+        self.assertGreater(cycle.slowest, 0)
+        self.assertLess(cycle.slowest, 5)
+
+
+class Lateness(unittest.TestCase):
+    def test_the_limit(self):
+        self.assertEqual(soak.too_late(3.02, 0), [])
+        self.assertEqual(len(soak.too_late(4.1, 0.01)), 1)
+
+    def test_a_driver_that_was_late(self):
+        self.assertEqual(soak.too_late(4.1, 0.5), [])
 
 
 class Leaving(unittest.IsolatedAsyncioTestCase):
@@ -314,9 +353,38 @@ class Proxy(unittest.TestCase):
                 with socket.create_connection(("127.0.0.1", port)) as shop:
                     shop.sendall(b"ask")
             thread.join()
+            # Port 0 stands for a server that is down.
+            proxy.stdin.write("database port 0\n")
+            self.assertEqual(proxy.stdout.readline(), "ok\n")
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as shop:
+                self.assertEqual(shop.recv(10), b"")
             _, errors = proxy.communicate(timeout=10)
         self.assertEqual(ended, [b"ask"] * 300)
         self.assertEqual(errors, "")
+
+
+class Restart(unittest.IsolatedAsyncioTestCase):
+    async def test_the_proxy_refuses_while_the_server_is_down(self):
+        """Another program may get the port that Docker frees."""
+        steps = []
+
+        async def steer(*what):
+            steps.append(what)
+
+        async def docker(command, *_, **__):
+            steps.append(command)
+
+        async def published():
+            return 4321
+
+        container = mock.Mock(published=published)
+        run = mock.Mock(steer=steer, database=container)
+        run.load.run = mock.AsyncMock()
+        with mock.patch.object(soak, "docker", docker):
+            await soak.Faults(run, 1).restart_database("kill", 0)
+        self.assertEqual(
+            steps, [("database", "port", 0), "kill", "start", ("database", "port", 4321)]
+        )
 
 
 class Process(unittest.TestCase):

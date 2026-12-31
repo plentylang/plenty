@@ -38,13 +38,26 @@ PASSWORD = "plenty-test"
 # Every container carries this label, with the identifier of its run as value.
 LABEL = "plenty-shop-soak"
 
-# The shop's own limits, from pool_limits() in the client packages.
+# The shop's own limits: its deadline, and from pool_limits() in the client
+# packages, the connections and `cancel_budget`. After a deadline, the client
+# takes up to that long to cancel its statement on the server.
+DEADLINE_SECONDS = 2
+CANCEL_SECONDS = 1
 POOL_CONNECTIONS = 16
+TRY_AGAIN = b"try again later\n"
+
+# What a busy machine may add to the times below.
+SPARE_SECONDS = 1
+# Every answer must come within this time.
+ANSWER_SECONDS = DEADLINE_SECONDS + CANCEL_SECONDS + SPARE_SECONDS
 
 STEADY_SECONDS = 5
 WARM_UP_SECONDS = 20
-# A request that starts this long after the end of a fault must succeed.
-RECOVERY_SECONDS = 5
+# A request that starts this long after the end of a fault must succeed. Those
+# that started before the end may hold all connections until their deadline has
+# passed and their statements are cancelled. A request that starts later than
+# CANCEL_SECONDS after the end waits longer than that.
+RECOVERY_SECONDS = CANCEL_SECONDS + SPARE_SECONDS
 # Load continues for this long after a fault, which leaves time to see that
 # the recovery lasts.
 AFTER_SECONDS = 10
@@ -180,6 +193,13 @@ def too_slow(rates, clients, pause):
         for when, rate in rates.items()
         if rate < least
     ]
+
+
+def too_late(slowest, lag):
+    """A problem if an answer took `slowest` seconds, and the driver is not why."""
+    if slowest <= ANSWER_SECONDS + lag:
+        return []
+    return [f"an answer took {slowest:.2f} s, at most {ANSWER_SECONDS} s allowed"]
 
 
 # Fewer values than this are not judged for growth.
@@ -594,9 +614,11 @@ class Cycle:
     peaks: Counter = field(default_factory=Counter)
     lag: float = 0.0
     fault: str = "none"
-    # Requests may fail if they end after `begun` and start before `ended`
-    # plus the recovery time.
-    may_fail: bool = False
+    # The time from a request to its answer, at most.
+    slowest: float = 0.0
+    # Requests may get these errors if they end after `begun` and start before
+    # `ended` plus the recovery time.
+    excused: tuple = ()
     begun: float = float("inf")
     ended: float = float("inf")
 
@@ -629,18 +651,23 @@ class Cycle:
         self.singles += 1
         return "POST", f"{name}-single{self.singles - 1}"
 
-    def failed(self, started, ended, reason, excusable=True):
-        """Notes a failure. It is a problem unless the fault explains it."""
+    def failed(self, started, ended, reason, status=None, detail=""):
+        """Notes a failure. It is a problem unless the fault explains it.
+
+        `status` is that of an error the shop is meant to give.
+        """
         self.answers[reason] += 1
         self.failures += 1
         in_time = ended >= self.begun and started < self.ended + RECOVERY_SECONDS
-        if self.may_fail and in_time and excusable:
+        if status in self.excused and in_time:
             self.recovery = max(self.recovery, started - self.ended)
             return
         when = f"{started - self.begun:.1f} s after the start of the fault"
         if self.begun == float("inf"):
             when = "with no fault"
-        self.problems.append(f"a request failed {when}: {reason}")
+        elif started >= self.ended:
+            when = f"{started - self.ended:.1f} s after the end of the fault"
+        self.problems.append(f"a request failed {when}: {reason}{detail}")
         self.unexplained += 1
         if self.unexplained > MAX_FAILURES:
             raise ShopFailed(f"more than {MAX_FAILURES} requests failed, the last with {reason}")
@@ -766,26 +793,30 @@ class Load:
     async def one(self, cycle, connection, method, item):
         started = time.monotonic()
         sent = False
-        excusable = True
+        status = None
+        detail = f" for {item}"
         try:
             async with asyncio.timeout(REQUEST_SECONDS):
                 await connection.open()
                 sent = True
                 status, body = await connection.ask(method, item)
+            cycle.slowest = max(cycle.slowest, time.monotonic() - started)
             if cycle.answered(method, item, status, body):
                 return
             reason = f"{method} {status}"
+            detail += f": {body[:100]!r}"
+            if status == 503 and body != TRY_AGAIN:
+                status = None
         except (OSError, EOFError, TimeoutError) as error:
             connection.close(reset=True)
             reason = f"{method} {type(error).__name__}"
         except Malformed as error:
             connection.close(reset=True)
             reason = f"{method} malformed answer"
-            excusable = False
-            print(f"{item}: malformed answer: {error}", file=sys.stderr, flush=True)
+            detail += f": {str(error)[:200]}"
         if sent and method == "POST":
             cycle.tally(item).unknown += 1
-        cycle.failed(started, time.monotonic(), reason, excusable)
+        cycle.failed(started, time.monotonic(), reason, status, detail)
 
     def add_leavers(self, cycle, clients, seconds):
         self.tasks.append(asyncio.create_task(self.leave_in_waves(cycle, clients, seconds)))
@@ -836,12 +867,20 @@ class Load:
 class Faults:
     """Each method runs one fault and returns when its cause has gone.
 
-    `may_fail` lists the faults during which requests may fail. The others
+    `excused` lists the errors that requests may get. The faults without any
     must not disturb anyone: the shop works without Redis, and one client does
-    not feel that another leaves.
+    not feel that another leaves. No fault touches the HTTP side, so nothing
+    excuses another answer, or a connection that breaks.
     """
 
-    may_fail = {"restart_database", "slow_database", "silent_database", "kill_sessions"}
+    excused = {
+        "slow_database": (503,),
+        "silent_database": (503,),
+        # Issue #1189: the shop answers 500 if PostgreSQL ends its session.
+        # Remove 500 here with it.
+        "kill_sessions": (503, 500),
+        "restart_database": (503, 500),
+    }
     names = list(EVIDENCE)
 
     def __init__(self, soak, seed):
@@ -873,6 +912,9 @@ class Faults:
         }
 
     async def restart(self, name, container, how, down):
+        # Docker frees the port and may give it to others, so the proxy refuses
+        # connections until it knows the new one.
+        await self.soak.steer(name, "port", 0)
         command = ["stop", "--time=10"] if how == "stop" else ["kill"]
         await docker(*command, container.name, seconds=RESTART_SECONDS)
         await self.soak.load.run(down)
@@ -939,7 +981,8 @@ class Soak:
         # Why the soak itself could not go on.
         self.error = None
         self.fault_counts = Counter()
-        self.slowest = {"recovery": 0.0, "settling": 0.0, "lag": 0.0}
+        self.fault_failures = Counter()
+        self.slowest = {"recovery": 0.0, "answer": 0.0, "settling": 0.0, "lag": 0.0}
         self.lowest_rate = None
         self.began = time.time()
         self.cycles_file = (options.output / "cycles.jsonl").open("w", buffering=1)
@@ -1127,7 +1170,7 @@ class Soak:
         # Asking has set these counts back.
         before["database_held"] = before["cache_held"] = 0
         cycle.fault = name
-        cycle.may_fail = name in Faults.may_fail
+        cycle.excused = Faults.excused.get(name, ())
         cycle.begun = time.monotonic()
         await getattr(self.faults, name)(**details)
         cycle.ended = time.monotonic()
@@ -1175,6 +1218,7 @@ class Soak:
             for key in ("database_opened", "cache_opened"):
                 before[key], after[key] = rested[key], sample[key]
             cycle.problems += missing_evidence(name, before, after)
+        cycle.problems += too_late(cycle.slowest, cycle.lag)
         cycle.problems += [
             f"{text} (the driver ran up to {cycle.lag:.2f} s late)"
             for text in too_slow(rates, self.options.clients, self.options.pause)
@@ -1203,7 +1247,13 @@ class Soak:
         )
         self.answers += cycle.answers
         self.fault_counts[cycle.fault] += 1
-        times = {"recovery": cycle.recovery, "settling": settling, "lag": cycle.lag}
+        self.fault_failures[cycle.fault] += cycle.failures
+        times = {
+            "recovery": cycle.recovery,
+            "answer": cycle.slowest,
+            "settling": settling,
+            "lag": cycle.lag,
+        }
         for name, value in times.items():
             self.slowest[name] = round(max(self.slowest[name], value), 3)
         for rate in rates.values():
@@ -1236,8 +1286,8 @@ class Soak:
         print(
             f"{time.strftime('%H:%M:%S')} cycle {cycle.number} {cycle.fault} {details or ''}"
             f" requests {cycle.answers.total()} failed {cycle.failures}"
-            f" recovery {cycle.recovery:.1f} s, at rest after {settling:.1f} s with"
-            f" {sample['memory'] / MEBIBYTE:.2f} MiB",
+            f" recovery {cycle.recovery:.1f} s, slowest answer {cycle.slowest:.2f} s,"
+            f" at rest after {settling:.1f} s with {sample['memory'] / MEBIBYTE:.2f} MiB",
             flush=True,
         )
 
@@ -1272,6 +1322,7 @@ class Soak:
             "totals": self.totals,
             "answers": self.answers,
             "faults": self.fault_counts,
+            "failed_requests_by_fault": self.fault_failures,
             "slowest_seconds": self.slowest,
             "lowest_answers_per_second": self.lowest_rate,
             "baseline": self.baseline,
