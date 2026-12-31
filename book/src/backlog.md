@@ -129,7 +129,9 @@ stacks trade pinning/relocation for reservations and fatal unchecked exhaustion.
 Retaining native concurrency remains an option. Prefer library APIs over new
 syntax; require bounded queues/backpressure, failed-send ownership, joins on
 all exits, cooperative cancellation and partial-result cleanup. Scoped generic
-tasks need not wait for heterogeneous callback storage in B32.
+tasks need not wait for heterogeneous callback storage in B32. Compare the
+application code for the relevant [B104 scenarios](#b104--concurrency-ergonomics-and-qualification)
+when evaluating a task model.
 
 **B32 — additional callback representations.** Borrowed nonescaping erased
 modes or worker-bound boxes need registry/event-handler use cases and a
@@ -153,6 +155,7 @@ C ABI callbacks and foreign-library lifetimes remain B28.
 | B19 | Measured codegen and storage | See [remaining performance work](#remaining-performance-work) and the [completed performance record](completed-work/performance.md). |
 | B20 | Optional backends | Evaluate instruction and ABI coverage, tail calls, compile time, memory and runtime performance of the [LLVM and GCC experiments](completed-work/language-and-tooling.md#b20-experimental-backends). Evaluate the [libgccjit proposal](proposals/codegen-gcc.md) before adopting another production backend or common IR. Cranelift stays the production backend (the [Rust-source proposal](https://github.com/plentylang/completed-proposals/blob/main/rust-source-backend.md) was rejected). Rust crate dependencies are B17. |
 | B22 | Native concurrency extensions | User-facing scoped pool jobs borrowing the submitting scope; broader iterator/closure mapping, streaming results, richer certified effects/types, rendezvous and broader selection; bounded blocking `Submitter` submit when needed. Mutable, one-shot, borrowed, generator-containing and indirect map callbacks, and generator frames in worker arguments/bodies (issue #909). Richer pool identity/order and callback effect inference. Preserve fallible submission and deterministic shutdown. See [follow-on scope](#scope-of-follow-on-work) and [delivered subset](completed-work/language-and-tooling.md#b22-native-concurrency). |
+| B104 | Concurrency ergonomics and qualification | Build and maintain [representative programs](#b104--concurrency-ergonomics-and-qualification) to assess the cost of concurrency in application code. |
 | B23 | SIMD extensions | Header caching and `Option` retest for transfers, guarded numerical state for transfers and parameter views, and broader call-boundary optimization (issue #929). Vector-count-owning views (needs B11 stored references), broader vector shapes, further predicates, [bitwise and 64-bit filter counts, column folds and range sources](proposals/automatic-simd.md), automatic lanes for consumed `Bytes`, `bytes` and `&array` loops, runtime ISA selection and parallel scans. Deterministic reciprocal square root estimates wait on integer lane shifts and float/integer lane bitcasts. Require separate evidence; hide alignment/tail/target bookkeeping, preserve checked arithmetic and ordered floating folds, and do not treat generic lists as packed arrays. Rejected experiments (declared-vector adoption issue #967, `rsqrtps` issue #946, [bitpacked clist](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/bitpacking.md) issue #655) are not scheduled. [Spikes/backend gates](https://github.com/plentylang/completed-proposals/blob/main/std-simd/evidence.md); [delivered subset](completed-work/performance.md#b23-simd). |
 | B24 | Automatic parallelization | Deferred beyond B34. Require evidence that effects, cleanup, allocation failures and result ordering remain correct; a thread-count setting alone is insufficient. |
 | B27 | Expanded C representations | Typed borrowed numeric/text/byte buffer exports beyond [C booleans](completed-work/language-and-tooling.md#c-boolean-interoperability) and [raw C host interfaces](completed-work/language-and-tooling.md#raw-c-host-interfaces); export text/byte buffers and views, error sums of payload-free enums, payload-carrying errors, recoverable returned ownership and explicit class-method adapters. Keep allocator provenance, output initialization and error-path transfer visible. [Owned export contract](design/facilities/04-interop/owned-exports.md). |
@@ -441,3 +444,27 @@ Current status:
 - B18.1 and B18.6 design research can run together; B18.3 and B18.4 can proceed
   in separate worktrees after the common target description settles. User-facing
   cross-compilation, Intel macOS and Windows ARM64 remain separate decisions.
+
+## B104 — Concurrency ergonomics and qualification
+
+Build a set of small, executable programs to check whether Plenty
+[keeps concurrent programs simple](design/principles.md#keep-concurrent-programs-simple).
+Record gaps where a program cannot yet be written.
+
+| Application task | What to check |
+|---|---|
+| Fetch three URLs concurrently | Collect the results and account for each failure. |
+| Return the first successful response | Cancel the other requests and handle the case where all fail. |
+| Process 10,000 files | Keep at most eight in flight and release each file promptly. |
+| Query a database from an HTTP handler | Reuse an ordinary query helper. End the lease on every exit and return the connection to the pool only if it is ready for another request. |
+| Cancel a slow query when the HTTP client disconnects | Stop the work and ensure the next borrower gets a usable connection. |
+| Share a cache across handlers | Coordinate updates without exposing synchronization details to each handler. |
+| Restart a failed service | Bound retries and account for outstanding requests. |
+| Shut down a server gracefully | Stop accepting work, drain or cancel pending requests and release resources. |
+
+Revisit the examples periodically and when considering a new concurrency
+abstraction. Compare idiomatic solutions with the same resource limits and
+failure guarantees. Record the concepts, supporting types, coordination
+code and lifecycle steps each caller needs, including on failure or
+cancellation. Identify what the library or runtime could handle once for
+all callers. Avoid line-count targets.
