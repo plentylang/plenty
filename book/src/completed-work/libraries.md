@@ -1457,3 +1457,7 @@ the handshake, and sweep the memory of a session from 2 KiB up.
 The pool passed its [qualification](../development/connection-pool-qualification.md)
 (issue #1155): random loans, failures and traps with 100 seeds in each mode, and
 the cost of loans, idle connections and encrypted messages.
+
+[`std.secrets.os_now()`](../design/stdlib/secrets.md#actor-handlers) (issue
+#1156) gives actor handlers secret bytes. A test runs it under a system-call
+filter that imitates an uninitialized kernel generator.

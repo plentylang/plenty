@@ -413,7 +413,7 @@ of input, seeking, and bounded buffering on top.
 [`std.crypto`](crypto.md), [`std.compress`](compress.md),
 [`std.db.sqlite`](sqlite.md), [`std.net`](net.md), [`std.ready`](ready.md) and
 [`std.tls`](tls.md) call compiler intrinsics (`__crypto_*`, `__compress_*`,
-`__tls_*`, `__sqlite_*`, `__net_*`, `__ready_*`, `__io_entropy_read`). They
+`__tls_*`, `__sqlite_*`, `__net_*`, `__ready_*`, `__io_entropy_*`). They
 read byte inputs as `&[u8]` views, passed as a pointer and a length with no
 copy. Output buffers are `&mut Bytes` operands whose ranges Plenty checks
 first; native handles are held in byte storage.

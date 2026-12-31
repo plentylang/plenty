@@ -64,7 +64,7 @@ fn collection_blocker(op: &CollectionOp) -> Option<String> {
             | NetOp::ReadNow
             | NetOp::WriteNow,
         ) => return None,
-        Stream(StreamOp::Poll) => return None,
+        Stream(StreamOp::Poll | StreamOp::EntropyNow) => return None,
         Stream(StreamOp::FileRead) => "__io_file_read",
         Stream(StreamOp::FileWrite) => "__io_file_write",
         Stream(StreamOp::FileSeek) => "__io_file_seek",

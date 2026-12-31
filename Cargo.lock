@@ -948,6 +948,7 @@ dependencies = [
  "cranelift-object",
  "hotpath",
  "iced-x86",
+ "libc",
  "log",
  "mimalloc",
  "object 0.41.0",

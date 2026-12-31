@@ -129,7 +129,7 @@ impl StreamOp {
                 Effect::Handle
             }
             Self::StdinRead | Self::StdWrite => Effect::ProcessStream,
-            Self::EntropyRead => Effect::Entropy,
+            Self::EntropyRead | Self::EntropyNow => Effect::Entropy,
         }
     }
 }

@@ -35,6 +35,10 @@ rustix = { version = "1", features = ["net"] }
 rustc-demangle = "0.1.28"
 cranelift-native = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
 
+# System call filters in tests/test_std_secrets.rs.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "=0.2.191"
+
 [dependencies]
 log = "0.4.22"
 pretty_env_logger = "0.6.0"

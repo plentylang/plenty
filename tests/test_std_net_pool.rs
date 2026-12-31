@@ -202,7 +202,7 @@ mod lending {
         check(
             include_str!("fixtures/pool/tls_traps.plenty"),
             &[DIRECT, UPGRADED],
-            "trapped True stopped True\ndescriptors True\nmemory True\n",
+            "trapped 200 stopped True\ndescriptors True\nmemory True\n",
         );
     }
 
