@@ -100,18 +100,25 @@ client.expect("cancelled")
 client.close()
 until("free")
 
-# Every wait of a transport ends so, and ends the transport. The pool has one
-# connection, so only the streams can wait at the same time.
-for paths in (["stream/read", "stream/write", "stream/upgrade"], ["lease/read"], ["lease/write"], ["lease/upgrade"]):
+# Every wait of a transport ends so, and ends the transport. The pool of the
+# server that never accepts has one connection, so its leases take turns.
+for paths, before, pause in (
+    (["stream/read", "stream/write", "stream/upgrade"], "plain", 0.2),
+    (["lease/read"], "plain", 0.2),
+    (["lease/write"], "plain", 0.2),
+    (["lease/upgrade"], "plain", 0.2),
+    # These shake hands first, which takes longer on a busy machine.
+    (["stream/read", "stream/write", "lease/read", "lease/write"], "encrypted", 0.5),
+):
     clients = [Client() for _ in paths]
     for client, path in zip(clients, paths):
-        client.send(f"/interrupt/{path}")
+        client.send(f"/interrupt/{path}/{before}")
     # The connections' buffers are full long before this.
-    time.sleep(0.2)
+    time.sleep(pause)
     for client in clients:
         client.end()
     for client in clients:
-        client.expect("cancelled closed waited True")
+        client.expect(f"{before} cancelled closed waited True")
         client.close()
 until("free")
 

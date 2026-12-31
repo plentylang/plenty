@@ -885,7 +885,7 @@ fn a_client_that_leaves_cancels_the_token_of_its_handler() {
         run_client(DISCONNECT_CLIENT, &server, secure, "");
         let summary = server.finish();
         let label = format!("TLS {secure}, {workers} workers: {summary}");
-        assert!(summary.starts_with("lent 0\nwaiting 0\n"), "{label}");
+        assert!(summary.starts_with("lent 0 0\nwaiting 0 0\n"), "{label}");
         // The parallel report counts traps as failures only.
         let trapped = if workers == "0" { 3 } else { 0 };
         assert_eq!(counter(&summary, "trapped"), trapped, "{label}");
