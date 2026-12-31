@@ -35,6 +35,7 @@ const op_worker_enter: i64 = 28
 const op_worker_leave: i64 = 29
 const op_delivery_used: i64 = 30
 const op_delivery_reserved: i64 = 31
+const op_memory_trap: i64 = 32
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
@@ -4085,8 +4086,8 @@ class StageState[M, E]:
 #   def receive(self: &mut N, mail: Mail[M, E], context: &mut Context[M, E]) -> Result[(), E]
 #   def spawn(self, tag: i64, child: Address, context: &mut Context[M, E]) -> Result[Option[N], E]
 #
-# M and E must be copyable with `copy`. N holds no `str` and no value that
-# shares or changes state through a shared borrow; see actor.md.
+# M and E must be copyable with `copy`. N holds no value that shares or
+# changes state through a shared borrow; see actor.md.
 pub class Stage[N, M, E]:
     _nodes: list[Option[N]]
     _context: StageState[M, E]
@@ -4128,8 +4129,9 @@ pub class Stage[N, M, E]:
             self._context._worker._queued[index] = False
 
     # Starts a root actor with a heap of `limit` bytes. `node` was built
-    # outside that heap: what it already owns stays outside, and a trap
-    # leaks it. Build anything large in `started` instead.
+    # outside that heap. Its text is copied into the heap before `started`;
+    # what else it already owns stays outside, and a trap leaks it. Build
+    # anything large in `started` instead.
     pub def start(self: &mut Stage[N, M, E], node: N, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
         if limit.get() > max_heap_limit:
             __trap("std.actor.Stage.start: limit is above max_heap_limit")
@@ -4200,12 +4202,14 @@ pub class Stage[N, M, E]:
 
     # A shared observation between runs. The stage cannot run or retire an
     # actor while this borrow is live, so its heap remains valid.
+    # N holds no `str`: text copied out of the node would outlive the heap.
     pub def node(self, actor: Address) -> Option[&N]:
         if not self._context.accepts(actor._key):
             return Nothing
         index = slot_of(actor._key)
         match &self._nodes[index]:
             case Some(node):
+                __actor_lend(node)
                 Some(node)
             case Nothing:
                 Nothing
@@ -5008,9 +5012,20 @@ def pinned_turn[N, M, E](mail: Option[Mail[M, E]], identity: Address, heap: i64)
 def pinned_spawn[N, M, E](heap: i64, tag: i64, child: Address, capability: Context[M, E]) -> Result[Option[N], E]:
     __actor_resident(heap, run_spawn[N, M, E], tag, child, capability)
 
+# Copies text that the node shares with another heap into the actor's own,
+# so that the node owns all its storage. Literals stay shared.
+def own_text[N](slot: &mut Option[N]) -> ():
+    if not __actor_own_text(&mut *slot):
+        # The trap runs no destructors, and the text belongs to another heap.
+        drop(replace(*slot, Nothing))
+        drop(__actor_heap(op_memory_trap, 0))
+
 def handle_turn[N, M, E](slot: &mut Option[N], mail: Option[Mail[M, E]], identity: Address, heap: i64, parallel: bool) -> Result[(), E]:
     mut context = Context[M, E](identity, heap, Nothing, Nothing, parallel)
     mut outcome: Result[(), E] = Ok(())
+    # A root node was built outside its heap. This turn precedes all mail.
+    if mail.is_none():
+        own_text(&mut *slot)
     match &mut *slot:
         case Some(current):
             match mail:
@@ -5023,13 +5038,16 @@ def handle_turn[N, M, E](slot: &mut Option[N], mail: Option[Mail[M, E]], identit
     outcome
 
 # The hook borrows the parent's node shared: it runs with the child's heap
-# current, and the compiler checks that N cannot reach another heap's
-# storage through that borrow.
+# current, and the compiler checks that the hook cannot reach another heap's
+# storage through that borrow, except by sharing text. The child's node gets
+# its own copy of such text here, before the parent can run again or stop.
 def run_spawn[N, M, E](slot: &Option[N], tag: i64, child: Address, capability: Context[M, E]) -> Result[Option[N], E]:
     mut context = capability
     match slot:
         case Some(node):
-            node.spawn(tag, child, &mut context)
+            mut built = node.spawn(tag, child, &mut context)?
+            own_text(&mut built)
+            Ok(built)
         case Nothing:
             Ok(Nothing)
 

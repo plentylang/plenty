@@ -1,0 +1,73 @@
+from std.actor import Address, Context, Exit, Mail, StageError, TrapKind, heap_bytes_used, heaps_live, stage
+from std.ready import WaitError
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+# A child whose heap cannot hold a copy of its parent's text. An isolated
+# child reports it; an ordinary one ends its parent.
+pub class Node:
+    pub role: i64
+    pub text: list[str]
+
+    pub def started(self: &mut Node, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match self.role:
+            case 0:
+                drop(context.spawn_isolated(3, 65536).unwrap())
+            case 1:
+                drop(context.spawn_isolated(2, 1048576).unwrap())
+            case 2:
+                drop(context.spawn(3, 65536).unwrap())
+            case 4:
+                pass
+            case _:
+                # The oversized child must never run.
+                return Err(AllocError.OutOfMemory)
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Down(_, _, Exit.Trapped(TrapKind.Memory)):
+                context.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        mut text: list[str] = []?
+        for part in &self.text:
+            text.append(*part)?
+        Ok(Some(Node(tag, text)))
+
+def run(role: i64, limit: Positive[i64]) -> Result[(), AllocError | IoError | StageError | WaitError]:
+    mut actors = stage[Node, i64, AllocError](4, 4, 4)?
+    # The first copy fits the child's heap, the next does not.
+    first = "small text. ".repeat(100)?
+    second = "large text. ".repeat(20000)?
+    actors.start(Node(role, [first, second]?), limit).unwrap()
+    actors.run(&deadline_after(&monotonic_now(), &seconds(10)).unwrap(), &CancellationToken()?)?
+    stats = actors.stats()
+    print(stats.started, stats.stopped, stats.failed, stats.trapped, first.byte_len(), second.byte_len())?
+    drop(actors)
+    print(heaps_live(), heap_bytes_used())?
+    Ok(())
+
+# One idle actor is killed; three are discarded with the stage.
+def discarded() -> Result[(), AllocError | IoError | StageError | WaitError]:
+    mut actors = stage[Node, i64, AllocError](4, 4, 4)?
+    text = "held by the caller too. ".repeat(100)?
+    for _ in range(3):
+        actors.start(Node(4, [text, "literal text"]?), 65536).unwrap()
+    victim = actors.start(Node(4, [text]?), 65536).unwrap()
+    print(actors.kill(victim), text.byte_len())?
+    drop(actors)
+    print(heaps_live(), heap_bytes_used())?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
+    run(0, 1048576)?
+    # Not the root: a trap leaks what a root owns outside its heap.
+    run(1, 1048576)?
+    # The root's own heap is too small.
+    run(0, 65536)?
+    discarded()?
+    Ok(())

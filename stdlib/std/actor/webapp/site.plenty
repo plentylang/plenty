@@ -102,8 +102,7 @@ pub class SiteHandler[S, E, M]:
     _origins: Origins
     _limit: i64
     _replies: Replies
-    # The encoded head of a request whose body is being received: a node
-    # cannot hold the text of a RequestHead.
+    # The encoded head of a request whose body is being received.
     _head: Option[Bytes]
     _body: Bytes
 

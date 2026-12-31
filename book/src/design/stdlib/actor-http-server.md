@@ -104,7 +104,7 @@ def handle(self: &mut H, request: Request, response: &mut Response) -> Result[()
 The handler persists across requests on that connection. It is not shared
 across connections. Factory and handler error types may differ. Its stored
 fields must obey the [actor heap boundary](actor.md#the-spawn-hook):
-use owned `Bytes` for persistent text, not `str`, shared owners or locks.
+text can be `str`, but shared owners and locks are rejected.
 Build connection state in the factory instead of allocating it outside the actor heap.
 
 `Request` owns `head: RequestHead`, `target: RequestTarget`, `body: Bytes` and
@@ -133,8 +133,43 @@ A named function cannot carry settings that `main` computed, such as the
 
 Both functions take `Option[ServerConfig]`: `Nothing` serves plain TCP. The
 server duplicates the value for every connection that it admits, so keep it
-small. It can hold numbers, `Bytes`, named functions and pool handles, but not
-`str` or closures.
+small. It can hold numbers, `str`, `Bytes`, named functions and pool handles,
+but not closures. Pass text on by naming it. Each connection gets
+[its own copy](actor.md#text-in-a-node), which counts toward its heap limit:
+
+```plenty build
+import std.net
+from std.actor.http.server import Request, Response, ServerError, config, serve_with_parallel
+from std.sync import CancellationToken
+
+pub class App:
+    greeting: str
+    region: Option[str]
+
+    pub def handle(self: &mut App, request: Request, response: &mut Response) -> Result[(), AllocError | ServerError]:
+        region = self.region.unwrap_or("nowhere")
+        response.send_text(200, &f"{self.greeting} from {region}"?)
+
+pub class Settings:
+    greeting: str
+    region: Option[str]
+
+    pub def create(self) -> Result[App, AllocError]:
+        Ok(App(self.greeting, self.region))
+
+    pub def duplicate(self) -> Result[Settings, AllocError]:
+        Ok(Settings(self.greeting, self.region))
+
+def main() -> Result[(), AllocError | std.net.NetError | ServerError]:
+    listener = std.net.listen(&std.net.loopback_v4(8787u16), 16)?
+    stop = CancellationToken()?
+    settings = Settings("Hello", Some("the north"))
+    serve_with_parallel(listener, Nothing, settings, &config(), &stop, 4)?
+    Ok(())
+```
+
+An error or trap in `create` or `duplicate`, or text that does not fit the
+connection's heap, ends that connection only.
 
 This server asks a backend over a pooled connection. The backend answers each
 line with exactly two bytes. Every handler shares the pool, and waiting for the
@@ -341,7 +376,8 @@ and performs its handshake, reads, writes and close on its home worker.
 
 The compiler checks the concrete factory, handler, reachable callbacks and
 cleanup for worker execution, even with one worker. Named factory functions,
-factory values, owned byte buffers and ordinary numeric fields are supported. Calls to foreign
+factory values, `str`, owned byte buffers and ordinary numeric fields are supported. A
+rejected field is named with the class that declares it. Calls to foreign
 code require [worker-safe declarations](../facilities/04-interop/trusted-declarations.md#worker-threads)
 as well as the actor blocking rules. Return `Err` from the handler for a
 recoverable application failure just as with `serve`.

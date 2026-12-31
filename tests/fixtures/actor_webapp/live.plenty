@@ -27,7 +27,7 @@ pub enum News:
     Count(i64)
     Ask
     Answer(i64)
-    Text(list[u8])
+    Text(str)
 
 pub enum BoardError:
     View(ViewError)
@@ -103,7 +103,7 @@ pub class Board:
             case "set" | "say":
                 if Some(Json.Text(text)) = value.get("text"):
                     if name == "say":
-                        view.broadcast("board", News.Text(list(text.as_bytes()).map_error(BoardError.Allocation)?)).map_error(BoardError.View)?
+                        view.broadcast("board", News.Text(*text)).map_error(BoardError.View)?
                     else:
                         self.notes.clear()
                         self.notes.append(std.bytes.from_text(text).map_error(BoardError.Allocation)?).map_error(BoardError.Allocation)?
@@ -132,10 +132,7 @@ pub class Board:
                 view.send("store", News.Ask).map_error(BoardError.View)?
             case "swamp":
                 # More than a service's heap has room for.
-                mut bulk = std.bytes.empty().map_error(BoardError.Allocation)?
-                bulk.resize(12000000, 97u8).map_error(BoardError.Allocation)?
-                held = list(&bulk[:]).map_error(BoardError.Allocation)?
-                drop(bulk)
+                held = "a".repeat(12000000).map_error(BoardError.Allocation)?
                 view.send("store", News.Text(held)).map_error(BoardError.View)?
             case "leave":
                 view.redirect("/elsewhere").map_error(BoardError.View)?
@@ -158,7 +155,7 @@ pub class Board:
                 self.count = count
             case News.Text(text):
                 self.notes.clear()
-                self.notes.append(std.bytes.from_bytes(&text).map_error(BoardError.Allocation)?).map_error(BoardError.Allocation)?
+                self.notes.append(std.bytes.from_text(text).map_error(BoardError.Allocation)?).map_error(BoardError.Allocation)?
             case News.Ask:
                 pass
         Ok(())

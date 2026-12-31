@@ -1,0 +1,55 @@
+from std.actor import Address, Context, Exit, Mail, StageError, heap_bytes_used, heaps_live, stage
+from std.ready import WaitError
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub enum Problem:
+    Named(str, i64)
+
+# The hook reports errors that name the parent's text. An isolated child sends
+# one to its parent; an ordinary child ends its parent, which reports to the
+# root.
+pub class Node:
+    pub role: i64
+    pub text: str
+    pub reports: i64
+
+    pub def started(self: &mut Node, context: &mut Context[i64, Problem]) -> Result[(), Problem]:
+        match self.role:
+            case 0:
+                drop(context.spawn_isolated(1, 65536).unwrap())
+                drop(context.spawn_isolated(2, 65536).unwrap())
+            case 1:
+                drop(context.spawn(2, 65536).unwrap())
+            case _:
+                pass
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, Problem], context: &mut Context[i64, Problem]) -> Result[(), Problem]:
+        match mail:
+            case Mail.Down(_, _, Exit.Failed(Problem.Named(text, _))):
+                if text == self.text:
+                    unchecked:
+                        self.reports += 1
+                    # Kept in the node beyond the child that failed.
+                    self.text = text
+                if self.reports == 2:
+                    context.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, Problem]) -> Result[Option[Node], Problem]:
+        if tag == 2:
+            return Err(Problem.Named(self.text, tag))
+        Ok(Some(Node(tag, self.text, 0)))
+
+def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
+    mut actors = stage[Node, i64, Problem](4, 4, 4)?
+    actors.start(Node(0, "text of the root. ".repeat(100)?, 0), 65536).unwrap()
+    actors.run(&deadline_after(&monotonic_now(), &seconds(10)).unwrap(), &CancellationToken()?)?
+    stats = actors.stats()
+    print(stats.started, stats.stopped, stats.failed, stats.trapped)?
+    drop(actors)
+    print(heaps_live(), heap_bytes_used())?
+    Ok(())

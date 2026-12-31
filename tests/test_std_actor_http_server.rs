@@ -113,11 +113,7 @@ impl Server {
     }
 
     pub(super) fn connect(&self) -> BufReader<TcpStream> {
-        let stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        stream.set_read_timeout(Some(WAIT)).unwrap();
-        stream.set_write_timeout(Some(WAIT)).unwrap();
-        stream.set_nodelay(true).unwrap();
-        BufReader::new(stream)
+        connect(self.port)
     }
 
     pub(super) fn ask(&self, path: &str) -> Reply {
@@ -174,6 +170,14 @@ impl Server {
             .unwrap()
             .count()
     }
+}
+
+fn connect(port: u16) -> BufReader<TcpStream> {
+    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.set_write_timeout(Some(WAIT)).unwrap();
+    stream.set_nodelay(true).unwrap();
+    BufReader::new(stream)
 }
 
 impl Drop for Server {
@@ -1926,6 +1930,20 @@ fn counting_backend() -> u16 {
     port
 }
 
+/// The program of a fixture that calls `serve_with` or `serve_scoped_with`,
+/// for the parallel server. A parallel report has no actor counts.
+fn with_workers(source: &str, workers: usize) -> String {
+    source
+        .lines()
+        .filter(|line| !line.contains("report.actors."))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .replace("serve_scoped_with", "serve_scoped_with_parallel")
+        .replace("serve_with", "serve_with_parallel")
+        .replace("config, stop)", &format!("config, stop, {workers})"))
+        .replace("server.Report:", "server.ParallelReport:")
+}
+
 /// Two HTTP connections in turn, the first with two requests, share one pooled
 /// connection. Each has its own handler and copy of the settings.
 fn check_values(scoped: &str, secure: &str, parallel: bool) {
@@ -1939,16 +1957,7 @@ fn check_values(scoped: &str, secure: &str, parallel: bool) {
         ],
     );
     if parallel {
-        // A parallel report has no actor counts.
-        source = source
-            .lines()
-            .filter(|line| !line.contains("report.actors."))
-            .map(|line| format!("{line}\n"))
-            .collect::<String>()
-            .replace("serve_scoped_with", "serve_scoped_with_parallel")
-            .replace("serve_with", "serve_with_parallel")
-            .replace("config, stop)", "config, stop, 2)")
-            .replace("server.Report:", "server.ParallelReport:");
+        source = with_workers(&source, 2);
     }
     let server = Server::start_program(&source);
     let code = r#"import http.client, ssl, sys
@@ -2011,15 +2020,102 @@ fn parallel_handlers_built_from_a_value_share_a_pool() {
     check_values("True", "False", true);
 }
 
-/// The server copies the value between actor heaps, which share no `str`.
+/// Many connections at once use the text of one factory value. Some end with
+/// a trap, an error or a client that leaves, while others still read theirs.
+fn check_text(scoped: &str, workers: Option<usize>) {
+    let mut source = Server::source(
+        include_str!("fixtures/actor_http/text.plenty"),
+        &[("scoped", scoped)],
+    );
+    if let Some(workers) = workers {
+        source = with_workers(&source, workers);
+    }
+    let server = Server::start_program(&source);
+    let token = "secret-".repeat(100);
+    let ask = |client: &mut BufReader<TcpStream>, path: &str, token: &str| {
+        write!(
+            client.get_mut(),
+            "GET {path} HTTP/1.1\r\nHost: x\r\nX-Token: {token}\r\n\r\n"
+        )
+        .unwrap();
+    };
+    std::thread::scope(|threads| {
+        for thread in 0..8 {
+            let (port, token) = (server.port, &token);
+            threads.spawn(move || {
+                for round in 0..12 {
+                    let mut client = connect(port);
+                    for call in 1..=4 {
+                        ask(&mut client, "/", token);
+                        let reply = response(&mut client, false);
+                        assert_eq!(reply.status, 200);
+                        assert_eq!(
+                            String::from_utf8(reply.body).unwrap(),
+                            format!(
+                                "{call} {}{} eu service.internal:8080 service.internal:8080",
+                                "a prefix ".repeat(20),
+                                "+".repeat(call)
+                            )
+                        );
+                    }
+                    match (thread + round) % 4 {
+                        0 => ask(&mut client, "/trap", token),
+                        1 => ask(&mut client, "/fail", token),
+                        // Leaves with a response under way.
+                        2 => ask(&mut client, "/", token),
+                        _ => {
+                            ask(&mut client, "/", "secret-");
+                            assert_eq!(response(&mut client, false).status, 401);
+                        }
+                    }
+                    if (thread + round) % 4 < 2 {
+                        let mut rest = vec![];
+                        let _ = client.read_to_end(&mut rest);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(server.ask("/stop").body, b"stopping");
+    let errors = server.errors();
+    let summary = server.finish();
+    assert_eq!(errors.matches("unwrap on Nothing").count(), 24, "{errors}");
+    if workers.is_none() {
+        assert_eq!(counter(&summary, "trapped"), 24);
+    }
+}
+
 #[test]
-fn a_factory_value_cannot_hold_str() {
+fn a_factory_and_its_handlers_hold_text() {
+    check_text("False", None);
+    check_text("True", None);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn parallel_handlers_hold_the_text_of_one_factory() {
+    check_text("False", Some(4));
+    check_text("True", Some(4));
+}
+
+/// The message names the program's own field, not the server's.
+#[test]
+fn a_rejected_handler_field_is_named_with_what_to_store() {
     let source = r#"
 import std.actor.http.server as server
 import std.net
-from std.sync import CancellationToken
+from std.sync import CancellationToken, Mutex
+
+pub class Cache:
+    hits: Shared[Mutex[i64]]
 
 pub class App:
+    cache: Option[Cache]
+
     pub def handle(self: &mut App, request: server.Request, response: &mut server.Response) -> Result[(), server.ServerError]:
         response.send_text(200, "ok")
 
@@ -2027,7 +2123,7 @@ pub class Settings:
     name: str
 
     pub def create(self) -> Result[App, AllocError]:
-        Ok(App())
+        Ok(App(Nothing))
 
     pub def duplicate(self) -> Result[Settings, AllocError]:
         Ok(Settings(self.name))
@@ -2035,10 +2131,27 @@ pub class Settings:
 def main() -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
     stop = CancellationToken().unwrap()
-    drop(server.serve_with(listener, Nothing, Settings("home"), &server.config(), &stop))
+    drop(server.SERVE)
 "#;
-    let error = support::check_file_error(source);
-    assert!(error.contains("an actor node cannot hold `str`"), "{error}");
+    for (serve, message) in [
+        (
+            "serve_with(listener, Nothing, Settings(\"home\"), &server.config(), &stop)",
+            "an actor node cannot hold ",
+        ),
+        (
+            "serve_with_parallel(listener, Nothing, Settings(\"home\"), &server.config(), &stop, 2)",
+            "a parallel actor node cannot hold ",
+        ),
+    ] {
+        let error = support::check_file_error(&source.replace("SERVE", serve));
+        for part in [
+            message,
+            "`Shared[std.sync.Mutex[i64]]` (field `hits` of `Cache`)",
+            "store plain values, `str` or `Bytes`",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
 }
 
 #[test]

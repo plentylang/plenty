@@ -34,6 +34,7 @@ mod hashing;
 pub(crate) mod net;
 #[cfg(test)]
 mod operand_tests;
+mod own_text;
 pub(crate) mod pool;
 mod process;
 mod readiness;

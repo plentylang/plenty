@@ -70,6 +70,7 @@ pub(crate) fn blocks(op: &Op) -> bool {
             | ThreadOp::Admit
             | ThreadOp::Handoff
             | ThreadOp::Forget(_)
+            | ThreadOp::OwnText(_)
             | ThreadOp::Rows(..)
             | ThreadOp::AllocatorProvider(_)
             | ThreadOp::BlockingEntry(..)
