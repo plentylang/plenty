@@ -1470,3 +1470,9 @@ between them.
 (issue #1158), and their parallel variants, build HTTP handlers from a value, so
 a handler can hold a pool handle. The functions that take a named factory use
 the same path.
+
+The `redis` package (issue #1159) runs commands, pipelines and transactions on
+Redis and Valkey. It is Plenty source in its own repository, with no change to
+the compiler or `std`. One client passes from `main`, a serial actor and a
+parallel actor, over TCP and TLS, against Redis 8.12 and Valkey 9.2. A fuzz
+target checks that replies decode alike however they are split.
