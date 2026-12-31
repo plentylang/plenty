@@ -30,7 +30,8 @@ pub class Shop:
         # included.
         deadline = deadline_after(&monotonic_now(), &seconds(2)).unwrap()
         if item == "-/actors":
-            # For monitoring. Only the server's threads can read these totals.
+            # For monitoring; only the server's threads can read these totals.
+            # A service with a public address must not show them there.
             response.send_text(
                 200,
                 &f"heaps {heaps_live()} bytes {heap_bytes_used()}\n"?
@@ -85,7 +86,8 @@ pub class Shops:
     pub def duplicate(self) -> Result[Shops, AllocError]:
         Ok(Shops(self.stock))
 
-def port(name: &str, default: u16) -> Result[u16, IoError | ParseError]:
+# A number from the environment.
+def setting(name: &str, default: u16) -> Result[u16, IoError | ParseError]:
     match std.env.get(name)?:
         case Some(text):
             Ok(u16.parse(&text)?)
@@ -99,23 +101,24 @@ type MainError = SetupError | ServerError | PgError | RedisError
 def main() -> Result[(), MainError]:
     signals = std.signal.listen()?
     stop = CancellationToken()?
+    report_every = setting("SHOP_REPORT_SECONDS", 0)?
     mut settings = postgres.settings("shop", "shop")
     settings.password = std.env.get("SHOP_DATABASE_PASSWORD")?
     mut database = postgres.open_pool(
         "127.0.0.1",
-        port("SHOP_DATABASE_PORT", 5432)?,
+        setting("SHOP_DATABASE_PORT", 5432)?,
         Nothing,
         settings,
         postgres.pool_limits()
     )?
     mut cache = redis.open_pool(
         "127.0.0.1",
-        port("SHOP_CACHE_PORT", 6379)?,
+        setting("SHOP_CACHE_PORT", 6379)?,
         Nothing,
         redis.settings(),
         redis.pool_limits()
     )?
-    listener = std.net.listen(&std.net.loopback_v4(port("SHOP_PORT", 8080)?), 128)?
+    listener = std.net.listen(&std.net.loopback_v4(setting("SHOP_PORT", 8080)?), 128)?
     shops = Shops(Stock(database.database(), cache.database()))
     with spawn(
         std.signal.cancel_on,
@@ -125,6 +128,7 @@ def main() -> Result[(), MainError]:
         monitor,
         &database,
         &cache,
+        report_every,
         &stop
     ).drop_job()? as reporter, stop.cancel_on_exit():
         served = serve_with_parallel(listener, Nothing, shops, &config(), &stop, 4)

@@ -20,7 +20,7 @@ systemd-inhibit --what=sleep:idle \
 | Option | Meaning |
 | --- | --- |
 | `--seed` | Chooses the order and details of the faults, and what each client asks for |
-| `--clients`, `--pause` | 48 clients, each with a mean pause of 0.05 s between requests: about 800 requests/s |
+| `--clients`, `--pause` | 48 clients, 100 at most, each with a mean pause of 0.05 s between requests: up to about 900 requests/s. The pause must be much longer than an answer takes, about 2 ms |
 | `--postgres`, `--redis` | Checkouts of the client packages, instead of the versions in `plenty.toml` |
 | `--program` | A shop that is already built |
 
@@ -34,13 +34,17 @@ It writes to `--output`, which may not hold the results of another run:
 | `cycles.jsonl` | One line for each cycle, about 1 KB: the fault, answers, times, resources at rest and peaks |
 | `summary.json` | Totals, the memory verdict and the first 100 problems, replaced after each cycle |
 
-The exit status is 0 if every check passed, 1 if the shop failed one, and 2 if
-the soak could not go on or was interrupted. Ctrl-C and `SIGTERM` stop it
-within seconds, and it removes its containers and processes. After a `SIGKILL`,
-remove the containers with this command, which also ends any other soak:
+The exit status is 0 if every check passed and 1 if the shop failed one. Any
+other status means that the soak could not go on or was interrupted; `error` in
+the summary says why. Docker commands that only read are tried five times.
+
+Ctrl-C and `SIGTERM` stop it within seconds. However it ends, it first ends its
+processes and removes its containers, and further signals do not interrupt that.
+Only a `SIGKILL` leaves the containers. The first line of output shows the label
+of the run, which finds them:
 
 ```sh
-docker rm --force --volumes $(docker ps --all --quiet --filter label=plenty-shop-soak)
+docker rm --force --volumes $(docker ps --all --quiet --filter label=plenty-shop-soak=RUN)
 ```
 
 ## A cycle
@@ -62,6 +66,14 @@ takes about three minutes.
 
 A proxy between the shop and its servers makes the delays.
 
+The shop goes on with the request of a client that has left. The clients of
+`leave_early` therefore come in waves of up to 80 connections, and each wave
+waits until the shop has ended most of the one before. Without that, a busy
+machine reaches the server's limit of 256 connections, and it refuses others.
+
+A server may take up to five minutes to start again. Any number of requests may
+fail meanwhile.
+
 ## Checks
 
 **Sales.** The clients record every answer. After each cycle, for each item:
@@ -78,35 +90,68 @@ only one request asks for, so one lost or repeated sale is found even among
 unknown ones.
 
 **Recovery.** Requests may fail only during the faults marked above and for 5 s
-after them.
+after them. An answer that is not HTTP is never allowed.
+
+**Faults that took place.** Each fault must show an effect that its own code does
+not report, or the cycle fails:
+
+| Fault | Evidence |
+| --- | --- |
+| `restart_database` | PostgreSQL gives another start time, and the shop's pool opened connections |
+| `restart_cache` | Redis gives another run identifier, and the shop's pool opened connections |
+| `slow_database`, `silent_database`, `slow_cache` | The proxy measured at least 10 replies that waited 90% of the delay |
+| `kill_sessions` | PostgreSQL counts killed sessions, and the shop's pool opened connections |
+| `leave_early` | At least 10 clients left within a request, and 10 before an answer came |
+
+**Load.** In the 5 s before the fault, and from 5 to 10 s after it, the clients
+must get at least a quarter of `clients / pause` answers per second: 240 by
+default. The pauses set the rate, not the speed of the machine. At a quarter,
+the mean answer takes three pauses, 150 ms instead of 2 ms. Other work on the
+machine does not slow answers by that much: with load averages of 20 to 55 on 16
+threads, the rate stayed above 500. A problem of this kind also says how
+late the driver itself ran.
 
 **Resources.** Within 15 s after the load ends:
 
 - no connection is lent, awaited or in use for a cancellation;
 - threads, actor heaps, their bytes and descriptors other than idle pooled
-  connections equal the baseline exactly;
+  connections equal the baseline exactly. The baseline is what three samples in
+  a row show after the first cycle, because the actor of a connection that has
+  just closed may still be there;
 - neither pool holds more than 16 connections, and no server has a connection
   that the pool does not know;
 - no PostgreSQL session is at work.
 
-**Memory.** The kernel reports anonymous resident memory at rest after each
-cycle. It includes memory that the allocator keeps, so it cannot be compared
-exactly. Two rules apply:
+**Memory.** The kernel reports the anonymous memory at rest after each cycle,
+resident and swapped. It includes memory that the allocator keeps, so it cannot
+be compared exactly. Two rules apply:
 
 - It may never exceed the first value by more than 8 MiB.
-- Over the second half of the run, it may not grow by more than 1 MiB if the
-  growth is also beyond chance.
+- Over the second half of the run, it may not grow by more than 1 MiB.
 
-Growth is the median slope between all pairs of cycles (Theil–Sen). Chance is
-judged by how many pairs rise and how many fall (Mann–Kendall), at 1 in 1,000.
+Growth is the median slope between all pairs of cycles (Theil–Sen), times the
+number of cycles. The rules are applied once, at the end.
 
-- *Allocator noise does not fail.* An allocator reaches a plateau, usually early.
-  Single peaks and one late step hardly move the median slope, and random
-  variation has no direction.
 - *A slow leak does not pass.* A leak continues, so its growth is proportional
-  to the length of the run, while noise is not. `detectable_bytes_per_request`
-  in the summary gives the smallest steady leak that the run would find.
-  In six hours that is about 0.15 bytes for each request; in ten minutes, 5.
+  to the length of the run. `detectable_bytes` in the summary gives the smallest
+  steady leak that the run would find:
+
+  | Run | Per request | Per cycle | Each time one given fault runs |
+  | --- | --- | --- | --- |
+  | 6 hours | 0.15 bytes | 2.3 KB | 16 KB |
+  | 10 minutes | 6 bytes | 87 KB | 610 KB |
+
+- *Allocator noise does not fail.* An allocator reaches a plateau, usually
+  early, and single peaks or one step hardly move the median slope. The
+  allowance covers the rest. Memory at rest moves in steps and keeps its level
+  between them, so its values are not independent, and tests for a trend that
+  assume so give false alarms. The worst case is a random walk, in which no step
+  is ever taken back. With the steps of two clean runs of 10 minutes, 0.4% of
+  3,000 simulated walks of six hours grew by more than 1 MiB.
+
+`growth_by_chance` in the summary makes the same estimate from the steps of the
+run itself: the growth that such a walk exceeds in 1 of 100 runs. If it is above
+1 MiB, a verdict of growth is less certain than this.
 
 A smaller leak, or one that happened only in the first half, passes the second
 rule. Leaks of pooled connections, descriptors or actors do not depend on it.
@@ -119,12 +164,24 @@ Each defect was put in a copy of the shop, which then ran with `--program`:
 
 | Defect | Run | Found |
 | --- | --- | --- |
-| 64 bytes lost in 3 of 10 sales of a single item, about 10 bytes for each request | 9 min | At the end: memory grew by 2.4 MB over the last 13 cycles, beyond the allowance |
-| 256 bytes lost in every sale of a single item | 3 min | At the end: memory rose by 20 MB, beyond the band |
+| 64 bytes lost in 3 of 10 sales of a single item, about 10 bytes for each request | 9 min | At the end: from 1.9 to 5.4 MiB, 1.7 MiB of it in the second half |
+| 256 bytes lost in every sale of a single item | 3 min | At the end: from 3.6 to 17.3 MiB |
+| The same, while the machine swaps the shop out every 3 s | 150 s | At the end: from 4.2 to 20.5 MiB, almost all of it swapped. A clean shop passes |
 | One descriptor lost in each cycle | 45 s | Every cycle after the first |
 | One sale answered `sold` without a `commit` | 45 s | Every cycle |
 | One sale made twice | 45 s | Every cycle |
 | The shop killed | 1 min | At once, with its exit status |
+
+These were put in a copy of the driver:
+
+| Defect | Run | Found |
+| --- | --- | --- |
+| Faults that do nothing | 60 s | Every cycle after the first, for each missing piece of evidence |
+| Clients that pause 40 times longer after the first cycle | 25 s | Every cycle after the first: about 25 answers/s |
+
+Two copies must pass, and do: one that keeps PostgreSQL down for 35 s, with
+33,582 failed requests, and one whose database replies 8 times slower while
+clients leave, with at most 87 actors.
 
 `scripts/test_shop_soak.py` tests the rules themselves.
 
@@ -134,8 +191,10 @@ On an AMD Ryzen 7 7840HS with Linux 7.3.8, PostgreSQL 19.0 and Redis 8.12.2:
 
 | Run | Requests | Sales confirmed | Unknown, of which happened | Longest rest until all is returned | Memory at rest, first and highest | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| 10 min, seed 1 | 472,878 | 227,032 | 11,834, 5,146 | 2.3 s | 1.79 and 2.03 MiB | Passed |
-| 10 min, seed 2 | 470,970 | 226,958 | 10,846, 3,394 | 2.0 s | 1.80 and 1.94 MiB | Passed |
+| 10 min, seed 1 | 404,862 | 191,072 | 14,118, 3,583 | 5.4 s | 1.79 and 1.94 MiB | Passed |
+| 10 min, seed 2 | 403,518 | 190,970 | 13,677, 2,812 | 5.5 s | 1.79 and 1.95 MiB | Passed |
 
 Every fault ran three or four times in each. No request that began after the
-end of a fault failed. The run of several hours has not been made.
+end of a fault failed. The longest rest is that of the first cycle, which waits
+for three equal samples; the others took 4.2 s at most. The machine did other
+work meanwhile. The run of several hours has not been made.

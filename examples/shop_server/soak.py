@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import random
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -28,11 +29,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 HERE = Path(__file__).resolve().parent
 POSTGRES_IMAGE = "postgres:19.0-alpine3.25"
 REDIS_IMAGE = "redis:8.12.2-alpine3.23"
 PASSWORD = "plenty-test"
+# Every container carries this label, with the identifier of its run as value.
+LABEL = "plenty-shop-soak"
 
 # The shop's own limits, from pool_limits() in the client packages.
 POOL_CONNECTIONS = 16
@@ -47,6 +51,28 @@ AFTER_SECONDS = 10
 # Without load, everything must be back at its baseline within this time.
 SETTLE_SECONDS = 15
 REQUEST_SECONDS = 15
+# The baseline is what this many samples in a row show, a second or more apart.
+# One sample is not enough: the actor of a connection that has just closed may
+# still be there.
+BASELINE_SAMPLES = 3
+# A server that has not started again by then ends the soak.
+RESTART_SECONDS = 300
+# How often a Docker command that only reads is tried.
+READ_ATTEMPTS = 5
+
+# The clients pause for much longer than an answer takes, so the pauses set the
+# rate, at most clients / pause. A quarter of that means that the mean answer
+# takes three pauses: 150 ms instead of about 2. A busy machine does not cause
+# that, a shop or a driver that hardly works does.
+LEAST_LOAD = 1 / 4
+
+# The server closes new connections past 256. The work of a client that left
+# goes on for a while, and only the server's speed limits how much of it there
+# is. So clients leave in waves of so many connections, and the next wave waits
+# until only so many are left beside the other clients.
+WAVE = 80
+WAVE_LEFT = 20
+MOST_CLIENTS = 100
 
 BROWSED = 200
 HOT = 4
@@ -64,7 +90,22 @@ MEMORY_BAND = 8 * MEBIBYTE
 MEMORY_ALLOWANCE = 1 * MEBIBYTE
 
 MAX_PROBLEMS = 100
+# Failures that no fault explains. After so many, the soak ends.
 MAX_FAILURES = 10_000
+
+# What must rise if a fault has taken place, and by how much at least. None
+# means that the value must change. All of it is seen by others than the code
+# that runs the fault: the servers, the shop's pools, the proxy, the clients.
+MANY = 10
+EVIDENCE = {
+    "restart_database": {"database_start": None, "database_opened": 1},
+    "restart_cache": {"cache_start": None, "cache_opened": 1},
+    "leave_early": {"left_waiting": MANY, "left_in_the_head": MANY},
+    "slow_database": {"database_held": MANY},
+    "silent_database": {"database_held": MANY},
+    "slow_cache": {"cache_held": MANY},
+    "kill_sessions": {"sessions_killed": 1, "database_opened": 1},
+}
 
 
 # ---- Rules: pure functions, tested by scripts/test_shop_soak.py ----
@@ -121,33 +162,58 @@ def median(values):
     return (ordered[middle - 1] + ordered[middle]) / 2
 
 
-# Fewer values than this cannot show a trend.
-TREND_VALUES = 8
+def missing_evidence(fault, before, after):
+    """What should have changed during a fault, but did not."""
+    missing = []
+    for key, least in EVIDENCE[fault].items():
+        was, now = before[key], after[key]
+        if now == was if least is None else now - was < least:
+            missing.append(f"no sign of the fault: {key} was {was} before and {now} after")
+    return missing
 
 
-@dataclass
-class Trend:
-    growth: float  # over the judged part, from the median slope
-    rising: float  # share of pairs that rise minus share that fall, -1 to 1
-    significant: bool
+def too_slow(rates, clients, pause):
+    """Problems for each part of a cycle with too few answers per second."""
+    least = LEAST_LOAD * clients / pause
+    return [
+        f"only {rate:.0f} answers/s {when}, at least {least:.0f} expected"
+        for when, rate in rates.items()
+        if rate < least
+    ]
 
 
-def trend(values):
-    """The trend of evenly spaced values, by Mann-Kendall and Theil-Sen.
+# Fewer values than this are not judged for growth.
+JUDGED_VALUES = 8
 
-    Both look at every pair of values, so single jumps and outliers count
-    little. `significant` means that chance gives such a rise in fewer than 1
-    of 1,000 runs.
+
+def growth(values):
+    """Growth from the first to the last of evenly spaced values.
+
+    It is the median slope between all pairs (Theil-Sen), so single peaks and
+    one step count little.
     """
     n = len(values)
-    if n < TREND_VALUES:
-        return Trend(0.0, 0.0, False)
-    slopes = [(values[j] - values[i]) / (j - i) for i in range(n) for j in range(i + 1, n)]
-    score = sum((slope > 0) - (slope < 0) for slope in slopes)
-    ties = sum(count * (count - 1) * (2 * count + 5) for count in Counter(values).values())
-    variance = (n * (n - 1) * (2 * n + 5) - ties) / 18
-    deviations = (score - 1) / variance**0.5 if score > 0 else 0.0
-    return Trend(median(slopes) * (n - 1), score / len(slopes), deviations > 3.09)
+    if n < JUDGED_VALUES:
+        return 0.0
+    return (n - 1) * median(
+        [(values[j] - values[i]) / (j - i) for i in range(n) for j in range(i + 1, n)]
+    )
+
+
+def growth_by_chance(values):
+    """The growth that steps like these give in 1 of 100 runs without a leak.
+
+    It takes the steps between cycles as independent, up as likely as down.
+    Real memory at rest tends to come back or stay, and grows less by chance.
+    """
+    steps = [after - before for before, after in zip(values, values[1:])]
+    if not steps:
+        return 0.0
+    mean = sum(steps) / len(steps)
+    variance = sum((step - mean) ** 2 for step in steps) / len(steps)
+    # The variance of the fitted slope of a random walk is 6/5 of a step's
+    # variance, divided by the number of steps.
+    return 2.33 * (1.2 * variance * len(steps)) ** 0.5
 
 
 def judge_memory(values, requests):
@@ -155,32 +221,33 @@ def judge_memory(values, requests):
 
     `requests` is the number of requests in the whole run. A leak grows for
     as long as the shop works. An allocator reaches a plateau, so only the
-    second half is judged for growth, which must be both beyond chance and
-    larger than the allowance.
+    second half is judged for growth.
     """
     judged = values[len(values) // 2 :]
-    found = trend(judged)
+    grown = growth(judged)
     summary = {
         "cycles": len(values),
         "judged_cycles": len(judged),
         "first": values[0] if values else None,
         "highest": max(values, default=None),
         "last": values[-1] if values else None,
-        "growth": round(found.growth),
-        "rising": round(found.rising, 3),
-        "significant": found.significant,
+        "growth": round(grown),
+        "growth_by_chance": round(growth_by_chance(judged)),
     }
-    if len(judged) >= TREND_VALUES:
-        # What a steady leak must lose for each request to be seen here.
-        judged_requests = requests * (len(judged) - 1) / len(values)
-        summary["detectable_bytes_per_request"] = round(MEMORY_ALLOWANCE / judged_requests, 3)
+    if len(judged) >= JUDGED_VALUES:
+        # What a steady leak must lose each time to be seen here.
+        cycle = MEMORY_ALLOWANCE / (len(judged) - 1)
+        summary["detectable_bytes"] = {
+            "per_request": round(cycle * len(values) / max(requests, 1), 3),
+            "per_cycle": round(cycle),
+            "per_occurrence_of_one_fault": round(cycle * len(EVIDENCE)),
+        }
     problems = []
     if values and max(values) - values[0] > MEMORY_BAND:
         problems.append(f"memory at rest went from {values[0]} to {max(values)} bytes")
-    if found.significant and found.growth > MEMORY_ALLOWANCE:
+    if grown > MEMORY_ALLOWANCE:
         problems.append(
-            f"memory at rest keeps growing: {found.growth:.0f} bytes"
-            f" over the last {len(judged)} cycles"
+            f"memory at rest keeps growing: {grown:.0f} bytes over the last {len(judged)} cycles"
         )
     return summary, problems
 
@@ -191,19 +258,29 @@ def judge_memory(values, requests):
 async def proxy():
     """Forwards to the database and the cache, and delays their replies.
 
-    Prints its two ports, then obeys lines on standard input: `NAME port N`
-    and `NAME delay SECONDS`. Ends with its standard input.
+    Prints its two ports, then obeys lines on standard input: `NAME port N`,
+    `NAME delay SECONDS`, and `NAME held SECONDS`, which answers how many
+    replies have waited here that long since it was last asked. Ends with its
+    standard input.
     """
     loop = asyncio.get_running_loop()
-    state = {name: {"port": 0, "delay": 0.0} for name in ("database", "cache")}
+    state = {
+        name: {"port": 0, "delay": 0.0, "waits": deque(maxlen=100_000)}
+        for name in ("database", "cache")
+    }
+    # asyncio forgets a connection's task when the shop's side has closed, even
+    # if the server has not answered yet.
+    serving = set()
 
     async def forward(reader, writer, server=None):
         waiting = asyncio.Queue(64)
 
         async def deliver():
             while True:
-                due, data = await waiting.get()
+                came, due, data = await waiting.get()
                 await asyncio.sleep(max(0, due - loop.time()))
+                if server and data:
+                    server["waits"].append(loop.time() - came)
                 if not data:
                     writer.write_eof()
                     return
@@ -214,7 +291,7 @@ async def proxy():
             while True:
                 data = await reader.read(65536)
                 delay = server["delay"] if server else 0
-                await waiting.put((loop.time() + delay, data))
+                await waiting.put((loop.time(), loop.time() + delay, data))
                 if not data:
                     return
 
@@ -224,6 +301,9 @@ async def proxy():
 
     def accept(server):
         async def serve(reader, writer):
+            task = asyncio.current_task()
+            serving.add(task)
+            task.add_done_callback(serving.discard)
             upstream = None
             with suppress(OSError, ExceptionGroup):
                 from_server, upstream = await asyncio.open_connection("127.0.0.1", server["port"])
@@ -245,6 +325,10 @@ async def proxy():
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(commands), sys.stdin)
     while line := await commands.readline():
         name, what, value = line.decode().split()
+        if what == "held":
+            print(sum(wait >= float(value) for wait in state[name]["waits"]), flush=True)
+            state[name]["waits"].clear()
+            continue
         state[name][what] = float(value) if what == "delay" else int(value)
         print("ok", flush=True)
     os._exit(0)
@@ -264,7 +348,20 @@ async def start(*command, **options):
     )
 
 
-async def docker(*arguments, text="", seconds=60):
+async def docker(*arguments, text="", seconds=60, attempts=1):
+    """Runs a Docker command. Only one that changes nothing may have `attempts`."""
+    while True:
+        attempts -= 1
+        try:
+            return await docker_once(arguments, text, seconds)
+        except SoakError as error:
+            if not attempts:
+                raise
+            print(f"trying again: {error}", file=sys.stderr, flush=True)
+        await asyncio.sleep(2)
+
+
+async def docker_once(arguments, text, seconds):
     process = await start(
         "docker",
         *arguments,
@@ -276,39 +373,73 @@ async def docker(*arguments, text="", seconds=60):
         async with asyncio.timeout(seconds):
             out, errors = await process.communicate(text.encode())
     except TimeoutError:
-        process.kill()
         raise SoakError(f"docker {arguments[0]}: no answer in {seconds} s") from None
+    finally:
+        if process.returncode is None:
+            process.kill()
     if process.returncode:
         raise SoakError(f"docker {' '.join(map(str, arguments))}: {errors.decode()[-500:]}")
     return out.decode()
 
 
+def remove_containers(run):
+    """Removes the containers of this run. False if some may be left."""
+    label = f"{LABEL}={run}"
+    list_them = ["docker", "ps", "--all", "--quiet", f"--filter=label={label}"]
+    # In sessions of their own, so that a Ctrl-C does not reach them.
+    options = {"capture_output": True, "text": True, "timeout": 60, "start_new_session": True}
+    for _ in range(READ_ATTEMPTS):
+        with suppress(subprocess.TimeoutExpired, OSError):
+            listed = subprocess.run(list_them, **options)
+            if listed.returncode == 0:
+                if not listed.stdout.split():
+                    return True
+                subprocess.run(
+                    ["docker", "rm", "--force", "--volumes", *listed.stdout.split()], **options
+                )
+                continue
+        time.sleep(1)
+    print(f"containers with the label {label} may be left", file=sys.stderr)
+    return False
+
+
 class Container:
-    def __init__(self, name, port, ready):
-        self.name = name
+    def __init__(self, run, kind, port, ready):
+        self.name = f"{LABEL}-{run}-{kind}"
+        self.label = f"{LABEL}={run}"
         self.port = port
         self.ready = ready
+        # The `docker run`. It must end before anyone can tell which containers
+        # there are, so nothing interrupts it.
+        self.creation = None
 
     async def run(self, image, options=(), command=()):
-        await docker(
-            "run",
-            "--detach",
-            f"--name={self.name}",
-            "--label=plenty-shop-soak",
-            f"--publish=127.0.0.1::{self.port}",
-            "--log-driver=json-file",
-            "--log-opt=max-size=5m",
-            "--log-opt=max-file=1",
-            *options,
-            image,
-            *command,
-            seconds=600,
+        try:
+            await docker("image", "inspect", image)
+        except SoakError:
+            await docker("pull", "--quiet", image, seconds=1800)
+        self.creation = asyncio.create_task(
+            docker(
+                "run",
+                "--detach",
+                "--pull=never",
+                f"--name={self.name}",
+                f"--label={self.label}",
+                f"--publish=127.0.0.1::{self.port}",
+                "--log-driver=json-file",
+                "--log-opt=max-size=5m",
+                "--log-opt=max-file=1",
+                *options,
+                image,
+                *command,
+            )
         )
+        await asyncio.shield(self.creation)
         return await self.published()
 
     async def published(self):
         """Waits until the server answers. Docker may have changed its port."""
-        give_up = time.monotonic() + 60
+        give_up = time.monotonic() + RESTART_SECONDS
         while True:
             try:
                 await docker("exec", self.name, *self.ready)
@@ -320,11 +451,15 @@ class Container:
 
 
 class Database(Container):
-    def __init__(self, name):
+    def __init__(self, run):
         # The first start listens only on a Unix socket while it initializes.
-        super().__init__(name, 5432, ("pg_isready", "--quiet", "--host", "127.0.0.1"))
+        super().__init__(run, "postgres", 5432, ("pg_isready", "--quiet", "--host", "127.0.0.1"))
 
-    async def query(self, sql):
+    async def read(self, sql):
+        """A query that changes nothing, so it can be repeated."""
+        return await self.query(sql, attempts=READ_ATTEMPTS)
+
+    async def query(self, sql, attempts=1):
         out = await docker(
             "exec",
             "--interactive",
@@ -333,10 +468,22 @@ class Database(Container):
             *("psql", "--username=shop", "--quiet", "--tuples-only", "--no-align"),
             "--set=ON_ERROR_STOP=1",
             text=sql,
+            attempts=attempts,
         )
         return [line.split("|") for line in out.splitlines()]
 
 
+class Cache(Container):
+    def __init__(self, run):
+        super().__init__(run, "redis", 6379, ("redis-cli", "ping"))
+
+    async def read(self, *command):
+        out = await docker("exec", self.name, "redis-cli", *command, attempts=READ_ATTEMPTS)
+        return out.splitlines()
+
+
+# At rest, these equal the baseline.
+EXACT = ("other_descriptors", "threads", "actor_heaps", "actor_bytes")
 OTHER_SESSIONS = (
     "from pg_stat_activity where backend_type = 'client backend' and application_name <> 'soak'"
 )
@@ -346,9 +493,12 @@ def status_of(pid):
     """Memory in bytes, threads and descriptors of a process, from /proc."""
     status = Path(f"/proc/{pid}/status").read_text()
     fields = dict(re.findall(r"^(\w+):\s+(\d+)", status, re.MULTILINE))
+    anonymous, swapped = (int(fields[name]) * 1024 for name in ("RssAnon", "VmSwap"))
     return {
         "resident": int(fields["VmRSS"]) * 1024,
-        "anonymous": int(fields["RssAnon"]) * 1024,
+        # Swapped pages are not resident, but the process still holds them.
+        "memory": anonymous + swapped,
+        "swapped": swapped,
         "threads": int(fields["Threads"]),
         "descriptors": len(os.listdir(f"/proc/{pid}/fd")),
     }
@@ -364,6 +514,8 @@ class Shop:
         self.reports = 0
         self.report = {}
         self.ended = asyncio.create_task(self.watch())
+        # The soak may end without asking for the result.
+        self.ended.add_done_callback(lambda task: task.cancelled() or task.exception())
         self.readers = [
             asyncio.create_task(self.read(process.stdout)),
             asyncio.create_task(self.read(process.stderr)),
@@ -385,21 +537,24 @@ class Shop:
                 self.report, partial = partial, {}
                 self.reports += 1
 
-    async def sample(self):
-        """Actors, including the one that answers this, then the rest."""
+    async def actors(self):
+        """Actors, including the one that answers this."""
         connection = Connection(self.port)
         try:
             async with asyncio.timeout(REQUEST_SECONDS):
                 await connection.open()
                 _, body = await connection.ask("GET", "-/actors")
             _, heaps, _, used = body.split()
-            actors = {"actor_heaps": int(heaps), "actor_bytes": int(used)}
-        except (OSError, EOFError, TimeoutError, ValueError):
+            return {"actor_heaps": int(heaps), "actor_bytes": int(used)}
+        except (OSError, EOFError, TimeoutError, ValueError, Malformed):
             raise ShopFailed(
                 f"no sample from the shop, exit status {self.process.returncode}"
             ) from None
         finally:
             connection.close()
+
+    async def sample(self):
+        actors = await self.actors()
         # The reports that arrive from now on do not count this connection.
         seen = self.reports
         try:
@@ -429,8 +584,12 @@ class Cycle:
     tallies: dict = field(default_factory=dict)
     singles: int = 0
     answers: Counter = field(default_factory=Counter)
-    # Start times of requests that failed, with the reason.
-    failures: list = field(default_factory=list)
+    # Answers other than errors.
+    good: int = 0
+    failures: int = 0
+    unexplained: int = 0
+    # From the end of the fault to the start of the last request that failed.
+    recovery: float = 0.0
     problems: list = field(default_factory=list)
     peaks: Counter = field(default_factory=Counter)
     lag: float = 0.0
@@ -464,16 +623,26 @@ class Cycle:
             return "POST", f"{name}-hot{rng.randrange(HOT)}"
         if kind < 0.60:
             return "POST", f"{name}-scarce{rng.randrange(SCARCE)}"
+        if self.singles == SINGLES:
+            # Failed requests use up items too: a long outage takes them all.
+            return "POST", f"{name}-hot{rng.randrange(HOT)}"
         self.singles += 1
-        if self.singles > SINGLES:
-            raise SoakError("more sales than items: lower --clients or raise --pause")
         return "POST", f"{name}-single{self.singles - 1}"
 
-    def failed(self, started, ended, reason):
+    def failed(self, started, ended, reason, excusable=True):
+        """Notes a failure. It is a problem unless the fault explains it."""
         self.answers[reason] += 1
-        self.failures.append((started, ended, reason))
-        # Every fault leaves far fewer, and the list must not grow for ever.
-        if len(self.failures) > MAX_FAILURES:
+        self.failures += 1
+        in_time = ended >= self.begun and started < self.ended + RECOVERY_SECONDS
+        if self.may_fail and in_time and excusable:
+            self.recovery = max(self.recovery, started - self.ended)
+            return
+        when = f"{started - self.begun:.1f} s after the start of the fault"
+        if self.begun == float("inf"):
+            when = "with no fault"
+        self.problems.append(f"a request failed {when}: {reason}")
+        self.unexplained += 1
+        if self.unexplained > MAX_FAILURES:
             raise ShopFailed(f"more than {MAX_FAILURES} requests failed, the last with {reason}")
 
     def answered(self, method, item, status, body):
@@ -491,20 +660,12 @@ class Cycle:
         else:
             return False
         self.answers[f"{method} {status}"] += 1
+        self.good += 1
         return True
 
-    def judge_failures(self):
-        """The time to recover; adds failures outside the fault to the problems."""
-        recovery = 0.0
-        for started, ended, reason in self.failures:
-            if self.may_fail and ended >= self.begun and started < self.ended + RECOVERY_SECONDS:
-                recovery = max(recovery, started - self.ended)
-            else:
-                when = f"{started - self.begun:.1f} s after the start of the fault"
-                if self.begun == float("inf"):
-                    when = "with no fault"
-                self.problems.append(f"a request failed {when}: {reason}")
-        return recovery
+
+class Malformed(Exception):
+    """An answer that is not HTTP, which no fault excuses."""
 
 
 class Connection:
@@ -531,13 +692,18 @@ class Connection:
 
     async def ask(self, method, item):
         self.writer.write(request_text(method, item))
-        head = await self.reader.readuntil(b"\r\n\r\n")
-        lines = head.decode("latin-1").lower().split("\r\n")
-        fields = dict(line.split(": ", 1) for line in lines[1:] if line)
-        body = await self.reader.readexactly(int(fields.get("content-length", 0)))
+        try:
+            head = await self.reader.readuntil(b"\r\n\r\n")
+            first, *lines = head.decode("latin-1").lower().split("\r\n")
+            status = int(re.fullmatch(r"http/1\.1 (\d{3})( .*)?", first)[1])
+            fields = dict(line.split(": ", 1) for line in lines if line)
+            length = int(fields.get("content-length", 0))
+            body = await self.reader.readexactly(length)
+        except (ValueError, TypeError, asyncio.LimitOverrunError) as error:
+            raise Malformed(repr(error)) from None
         if fields.get("connection") == "close":
             self.close()
-        return int(lines[0].split()[1]), body
+        return status, body
 
 
 def request_text(method, item):
@@ -600,6 +766,7 @@ class Load:
     async def one(self, cycle, connection, method, item):
         started = time.monotonic()
         sent = False
+        excusable = True
         try:
             async with asyncio.timeout(REQUEST_SECONDS):
                 await connection.open()
@@ -611,19 +778,34 @@ class Load:
         except (OSError, EOFError, TimeoutError) as error:
             connection.close(reset=True)
             reason = f"{method} {type(error).__name__}"
+        except Malformed as error:
+            connection.close(reset=True)
+            reason = f"{method} malformed answer"
+            excusable = False
+            print(f"{item}: malformed answer: {error}", file=sys.stderr, flush=True)
         if sent and method == "POST":
             cycle.tally(item).unknown += 1
-        cycle.failed(started, time.monotonic(), reason)
+        cycle.failed(started, time.monotonic(), reason, excusable)
 
     def add_leavers(self, cycle, clients, seconds):
-        until = time.monotonic() + seconds
-        for n in range(clients):
-            rng = random.Random(f"{self.seed} cycle {cycle.number} leaver {n}")
-            self.tasks.append(asyncio.create_task(self.leave_early(cycle, rng, until)))
+        self.tasks.append(asyncio.create_task(self.leave_in_waves(cycle, clients, seconds)))
 
-    async def leave_early(self, cycle, rng, until):
-        """Clients that break off: within the head, or before the answer."""
+    async def leave_in_waves(self, cycle, clients, seconds):
+        rngs = [
+            random.Random(f"{self.seed} cycle {cycle.number} leaver {n}") for n in range(clients)
+        ]
+        until = time.monotonic() + seconds
         while time.monotonic() < until:
+            await asyncio.gather(*(self.leave_early(cycle, rng, WAVE // clients) for rng in rngs))
+            while time.monotonic() < until:
+                actors = await self.shop.actors()
+                if actors["actor_heaps"] <= len(self.rngs) + WAVE_LEFT:
+                    break
+                await asyncio.sleep(0.02)
+
+    async def leave_early(self, cycle, rng, times):
+        """Clients that break off: within the head, or before the answer."""
+        for _ in range(times):
             connection = Connection(self.port)
             method, item = cycle.next_request(rng)
             text = request_text(method, item)
@@ -633,8 +815,13 @@ class Load:
                     await connection.open()
                     connection.writer.write(text if whole else text[: rng.randrange(1, len(text))])
                     await connection.writer.drain()
-                    await asyncio.sleep(rng.uniform(0, 0.03))
-                cycle.answers[f"{method} left {'waiting' if whole else 'in the head'}"] += 1
+                    left = "after the answer"
+                    try:
+                        async with asyncio.timeout(rng.uniform(0, 0.03)):
+                            await connection.reader.read(1)
+                    except TimeoutError:
+                        left = "waiting" if whole else "in the head"
+                cycle.answers[f"{method} left {left}"] += 1
             except (OSError, TimeoutError) as error:
                 cycle.failed(started := time.monotonic(), started, f"leaving: {error!r}")
             connection.close(reset=rng.random() < 0.5)
@@ -655,15 +842,7 @@ class Faults:
     """
 
     may_fail = {"restart_database", "slow_database", "silent_database", "kill_sessions"}
-    names = [
-        "restart_database",
-        "restart_cache",
-        "leave_early",
-        "slow_database",
-        "silent_database",
-        "slow_cache",
-        "kill_sessions",
-    ]
+    names = list(EVIDENCE)
 
     def __init__(self, soak, seed):
         self.soak = soak
@@ -679,8 +858,6 @@ class Faults:
         details = {
             "restart_database": lambda: self.restart_details(),
             "restart_cache": lambda: self.restart_details(),
-            # The sales of clients that left still run. With twice as many, they
-            # reach the server's limit of 256 connections, and it refuses more.
             "leave_early": lambda: {"clients": self.rng.randint(4, 12)},
             "slow_database": lambda: {"delay": self.rng.choice([0.02, 0.1, 0.4])},
             "silent_database": lambda: {"delay": 3.0},
@@ -696,9 +873,10 @@ class Faults:
         }
 
     async def restart(self, name, container, how, down):
-        await docker(*(["stop", "--time=10"] if how == "stop" else ["kill"]), container.name)
+        command = ["stop", "--time=10"] if how == "stop" else ["kill"]
+        await docker(*command, container.name, seconds=RESTART_SECONDS)
         await self.soak.load.run(down)
-        await docker("start", container.name)
+        await docker("start", container.name, seconds=RESTART_SECONDS)
         await self.soak.steer(name, "port", await container.published())
 
     async def restart_database(self, how, down):
@@ -742,15 +920,17 @@ class Faults:
 
 
 class Soak:
-    def __init__(self, options, program, names):
+    def __init__(self, options, run):
         self.options = options
-        self.program = program
-        self.database = Database(names[0])
-        self.cache = Container(names[1], 6379, ("redis-cli", "ping"))
+        self.run_id = run
+        self.database = Database(run)
+        self.cache = Cache(run)
         self.faults = Faults(self, options.seed)
         self.proxy = self.shop = self.load = self.cycle = None
         self.baseline = {}
-        # Anonymous memory without load, one value for each cycle.
+        # The last sample without load.
+        self.at_rest = {}
+        # Memory without load, one value for each cycle.
         self.memory = []
         self.totals = Counter()
         self.answers = Counter()
@@ -760,14 +940,18 @@ class Soak:
         self.error = None
         self.fault_counts = Counter()
         self.slowest = {"recovery": 0.0, "settling": 0.0, "lag": 0.0}
+        self.lowest_rate = None
         self.began = time.time()
         self.cycles_file = (options.output / "cycles.jsonl").open("w", buffering=1)
 
     async def steer(self, *command):
+        """Gives the proxy a command and returns its answer."""
         self.proxy.stdin.write((" ".join(map(str, command)) + "\n").encode())
-        async with asyncio.timeout(10):
-            if (await self.proxy.stdout.readline()).strip() != b"ok":
-                raise SoakError("the proxy ended")
+        async with asyncio.timeout(60):
+            answer = await self.proxy.stdout.readline()
+        if not answer:
+            raise SoakError("the proxy ended")
+        return answer.decode().strip()
 
     def problem(self, text):
         self.problem_count += 1
@@ -775,7 +959,7 @@ class Soak:
             self.problems.append(text)
             print(f"PROBLEM {text}", flush=True)
 
-    async def set_up(self):
+    async def set_up(self, program):
         database_port, cache_port = await asyncio.gather(
             # A killed process loses nothing that it wrote, only a crashed
             # machine does. So fsync proves nothing here, and a busy disk
@@ -799,7 +983,7 @@ class Soak:
         with socket.create_server(("127.0.0.1", 0)) as free:
             port = free.getsockname()[1]
         process = await start(
-            self.program,
+            program,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=os.environ
@@ -862,7 +1046,7 @@ class Soak:
             if now[f"{pool}_{what}"]
         }
         now["other_descriptors"] = now["descriptors"] - idle
-        for key in ("other_descriptors", "threads", "actor_heaps", "actor_bytes"):
+        for key in EXACT:
             if now[key] != self.baseline.get(key, now[key]):
                 found[key] = f"{now[key]}, at first {self.baseline[key]}"
         for pool, open_there in (("database", sessions), ("cache", cache_clients)):
@@ -876,30 +1060,83 @@ class Soak:
             found["sessions at work"] = busy
         return found
 
+    async def look(self):
+        """A sample, and what in it is not as it was at the baseline."""
+        now = await self.shop.sample()
+        sessions = await self.database.read(
+            "select count(*), count(*) filter (where state <> 'idle')" + OTHER_SESSIONS
+        )
+        # redis-cli lists itself.
+        clients = len(await self.cache.read("client", "list")) - 1
+        return now, self.differences(now, *map(int, sessions[0]), clients)
+
     async def settle(self):
         """Waits without load until nothing is in use. Returns the sample."""
         began = time.monotonic()
+        alike = 0
+        previous = None
         while True:
-            now = await self.shop.sample()
-            sessions, busy = map(
-                int,
-                (
-                    await self.database.query(
-                        "select count(*), count(*) filter (where state <> 'idle')" + OTHER_SESSIONS
-                    )
-                )[0],
-            )
-            clients = await docker("exec", self.cache.name, "redis-cli", "client", "list")
-            # redis-cli lists itself.
-            found = self.differences(now, sessions, busy, len(clients.splitlines()) - 1)
+            # A sample counts as late only if it began late: Docker may be slow.
+            late = time.monotonic() - began > SETTLE_SECONDS
+            now, found = await self.look()
             took = time.monotonic() - began
-            if not found or took > SETTLE_SECONDS:
+            if not self.baseline:
+                exact = {key: now[key] for key in EXACT}
+                alike = alike + 1 if exact == previous else 1
+                previous = exact
+                if not found and alike >= BASELINE_SAMPLES:
+                    self.baseline = now
+                    return now, took
+                if late:
+                    raise ShopFailed(f"the shop does not come to rest: {found or exact}")
+            elif not found or late:
                 for name, value in found.items():
                     self.problem(
                         f"cycle {self.cycle.number} ({self.cycle.fault}):"
                         f" {name} {SETTLE_SECONDS} s after the load: {value}"
                     )
                 return now, took
+
+    async def witness(self, name, details):
+        """What shows, apart from the fault's own code, that it takes place."""
+        started, killed = (
+            await self.database.read(
+                "select pg_postmaster_start_time(), sessions_killed"
+                " from pg_stat_database where datname = current_database();"
+            )
+        )[0]
+        server = await self.cache.read("info", "server")
+        seen = {
+            "database_start": started,
+            "cache_start": next(line for line in server if line.startswith("run_id:")),
+            "sessions_killed": int(killed),
+            "database_held": 0,
+            "cache_held": 0,
+        }
+        if "delay" in details:
+            server = "cache" if name.endswith("cache") else "database"
+            seen[f"{server}_held"] = int(await self.steer(server, "held", 0.9 * details["delay"]))
+        return seen
+
+    async def disturb(self, cycle, name, details):
+        """Load, the fault, load. Returns answers/s and what others saw."""
+        began = time.monotonic()
+        await self.load.run(STEADY_SECONDS)
+        rates = {"before the fault": cycle.good / (time.monotonic() - began)}
+        before = await self.witness(name, details)
+        # Asking has set these counts back.
+        before["database_held"] = before["cache_held"] = 0
+        cycle.fault = name
+        cycle.may_fail = name in Faults.may_fail
+        cycle.begun = time.monotonic()
+        await getattr(self.faults, name)(**details)
+        cycle.ended = time.monotonic()
+        after = await self.witness(name, details)
+        await self.load.run(cycle.ended + RECOVERY_SECONDS - time.monotonic())
+        began, good = time.monotonic(), cycle.good
+        await self.load.run(AFTER_SECONDS - RECOVERY_SECONDS)
+        rates["after the recovery"] = (cycle.good - good) / (time.monotonic() - began)
+        return rates, before, after
 
     async def one_cycle(self, fault=None):
         """Load, a fault, load, rest, and a comparison of the books."""
@@ -911,18 +1148,14 @@ class Soak:
         ]
         began = time.monotonic()
         self.load.begin(cycle)
-        details = {}
+        name, details = fault or ("none", {})
+        before, after = {}, {}
         try:
-            if fault is None:
-                await self.load.run(WARM_UP_SECONDS)
+            if fault:
+                rates, before, after = await self.disturb(cycle, name, details)
             else:
-                cycle.fault, details = fault
-                await self.load.run(STEADY_SECONDS)
-                cycle.may_fail = cycle.fault in Faults.may_fail
-                cycle.begun = time.monotonic()
-                await getattr(self.faults, cycle.fault)(**details)
-                cycle.ended = time.monotonic()
-                await self.load.run(AFTER_SECONDS)
+                await self.load.run(WARM_UP_SECONDS)
+                rates = {"with no fault": cycle.good / (time.monotonic() - began)}
             await self.load.end()
         finally:
             await self.load.abandon()
@@ -932,17 +1165,29 @@ class Soak:
             if not isinstance(ended, asyncio.CancelledError):
                 raise ended
         seconds = time.monotonic() - began
-        sample, settling = await self.settle()
+        rested, (sample, settling) = self.at_rest, await self.settle()
+        self.at_rest = sample
+        if fault:
+            for left in ("waiting", "in the head"):
+                key = f"left_{left.replace(' ', '_')}"
+                before[key] = 0
+                after[key] = sum(cycle.answers[f"{how} left {left}"] for how in ("GET", "POST"))
+            for key in ("database_opened", "cache_opened"):
+                before[key], after[key] = rested[key], sample[key]
+            cycle.problems += missing_evidence(name, before, after)
+        cycle.problems += [
+            f"{text} (the driver ran up to {cycle.lag:.2f} s late)"
+            for text in too_slow(rates, self.options.clients, self.options.pause)
+        ]
 
-        amounts = {item: int(n) for item, n in await self.database.query("table stock;")}
+        amounts = {item: int(n) for item, n in await self.database.read("table stock;")}
         sales = {
             item: int(n)
-            for item, n in await self.database.query(
+            for item, n in await self.database.read(
                 "select item, count(*) from sales group by item;"
             )
         }
         problems, happened = reconcile(cycle.stocked, cycle.tallies, amounts, sales)
-        recovery = cycle.judge_failures()
         for text in cycle.problems + problems:
             self.problem(f"cycle {cycle.number} ({cycle.fault}): {text}")
 
@@ -954,16 +1199,17 @@ class Soak:
             confirmed_sales=confirmed,
             unknown_sales=unknown,
             unknown_sales_that_happened=happened,
-            failed_requests=len(cycle.failures),
+            failed_requests=cycle.failures,
         )
         self.answers += cycle.answers
         self.fault_counts[cycle.fault] += 1
-        times = {"recovery": recovery, "settling": settling, "lag": cycle.lag}
+        times = {"recovery": cycle.recovery, "settling": settling, "lag": cycle.lag}
         for name, value in times.items():
             self.slowest[name] = round(max(self.slowest[name], value), 3)
-        if not self.baseline:
-            self.baseline = sample
-        self.memory.append(sample["anonymous"])
+        for rate in rates.values():
+            if self.lowest_rate is None or rate < self.lowest_rate:
+                self.lowest_rate = round(rate)
+        self.memory.append(sample["memory"])
         self.cycles_file.write(
             json.dumps(
                 {
@@ -977,6 +1223,10 @@ class Soak:
                     "unknown": unknown,
                     "unknown_happened": happened,
                     "answers": cycle.answers,
+                    "answers_per_second": {when: round(rate) for when, rate in rates.items()},
+                    "evidence": {
+                        key: [before[key], after[key]] for key in EVIDENCE.get(cycle.fault, ())
+                    },
                     "at_rest": sample,
                     "peaks": cycle.peaks,
                 }
@@ -985,9 +1235,9 @@ class Soak:
         )
         print(
             f"{time.strftime('%H:%M:%S')} cycle {cycle.number} {cycle.fault} {details or ''}"
-            f" requests {cycle.answers.total()} failed {len(cycle.failures)}"
-            f" recovery {recovery:.1f} s, at rest after {settling:.1f} s with"
-            f" {sample['anonymous'] / MEBIBYTE:.2f} MiB",
+            f" requests {cycle.answers.total()} failed {cycle.failures}"
+            f" recovery {cycle.recovery:.1f} s, at rest after {settling:.1f} s with"
+            f" {sample['memory'] / MEBIBYTE:.2f} MiB",
             flush=True,
         )
 
@@ -1013,6 +1263,7 @@ class Soak:
     def write_summary(self, result):
         summary = {
             "result": result,
+            "run": self.run_id,
             "error": self.error,
             "seed": self.options.seed,
             "clients": self.options.clients,
@@ -1022,6 +1273,7 @@ class Soak:
             "answers": self.answers,
             "faults": self.fault_counts,
             "slowest_seconds": self.slowest,
+            "lowest_answers_per_second": self.lowest_rate,
             "baseline": self.baseline,
             "memory": judge_memory(self.memory, self.totals["requests"])[0],
             "problem_count": self.problem_count,
@@ -1034,8 +1286,8 @@ class Soak:
         partial.write_text(json.dumps(summary, indent=2) + "\n")
         partial.replace(path)
 
-    async def run(self):
-        await self.set_up()
+    async def run(self, program):
+        await self.set_up(program)
         try:
             await self.one_cycle()
             end = time.monotonic() + self.options.duration
@@ -1044,7 +1296,8 @@ class Soak:
                 await self.one_cycle(self.faults.next())
             await self.shut_down()
         except ShopFailed as failure:
-            self.problem(f"cycle {self.cycle.number} ({self.cycle.fault}): {failure}")
+            for text in [*self.cycle.problems, failure]:
+                self.problem(f"cycle {self.cycle.number} ({self.cycle.fault}): {text}")
         for text in judge_memory(self.memory, self.totals["requests"])[1]:
             self.problem(text)
         return "failed" if self.problem_count else "passed"
@@ -1057,7 +1310,13 @@ def seconds_of(text):
     return int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[match[2]]
 
 
-def build(options, work):
+def positive(text):
+    if not 0 < (value := float(text)) < float("inf"):
+        raise argparse.ArgumentTypeError("must be more than 0")
+    return value
+
+
+async def build(options, work):
     """Builds the shop outside the source tree, as check.sh does."""
     shutil.copytree(HERE / "src", work / "src")
     manifest = (HERE / "plenty.toml").read_text()
@@ -1070,29 +1329,65 @@ def build(options, work):
                 flags=re.MULTILINE,
             )
     (work / "plenty.toml").write_text(manifest)
-    subprocess.run([os.environ.get("PLENTY", "plenty"), "build"], cwd=work, check=True)
+    process = await start(os.environ.get("PLENTY", "plenty"), "build", cwd=work)
+    try:
+        status = await process.wait()
+    finally:
+        if process.returncode is None:
+            # The compiler runs others, in the session that `start` made.
+            os.killpg(process.pid, signal.SIGKILL)
+            await process.wait()
+    if status:
+        raise SoakError(f"plenty build ended with status {status}")
     return work / "target/optimized/shop"
 
 
-async def drive(soak):
-    task = asyncio.current_task()
-    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        asyncio.get_running_loop().add_signal_handler(number, task.cancel)
+class Stop:
+    """Turns the first signal into a cancellation and ignores all others.
+
+    It stays in place until the process ends. The handlers of an event loop go
+    with the loop, and the next Ctrl-C would interrupt the cleanup.
+    """
+
+    def __init__(self):
+        self.asked = False
+        self.cancel = lambda: None
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, self.ask)
+
+    def ask(self, _number, _frame):
+        if not self.asked:
+            self.asked = True
+            self.cancel()
+
+
+async def drive(soak, stop, work):
+    loop, task = asyncio.get_running_loop(), asyncio.current_task()
+    stop.cancel = lambda: loop.call_soon_threadsafe(task.cancel)
+    if stop.asked:
+        return "interrupted"
+    options = soak.options
     try:
-        return await soak.run()
+        program = options.program.resolve() if options.program else await build(options, work)
+        return await soak.run(program)
     except asyncio.CancelledError:
         return "interrupted"
-    except (SoakError, ExceptionGroup, OSError, TimeoutError) as error:
+    except Exception as error:
+        # Whatever it is, it is not a verdict about the shop.
         soak.error = repr(error)
-        print(f"the soak cannot go on: {soak.error}", file=sys.stderr)
+        with suppress(OSError):
+            if not isinstance(error, SoakError):
+                traceback.print_exc()
+            print(f"the soak cannot go on: {soak.error}", file=sys.stderr, flush=True)
         return "error"
     finally:
-        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(number, signal.SIG_IGN)
+        stop.cancel = lambda: None
         for process in (soak.shop and soak.shop.process, soak.proxy):
             if process and process.returncode is None:
                 process.kill()
                 await process.wait()
+        creations = [c.creation for c in (soak.database, soak.cache) if c.creation]
+        await asyncio.gather(*creations, return_exceptions=True)
 
 
 def main():
@@ -1100,29 +1395,40 @@ def main():
     parser.add_argument("duration", type=seconds_of, help="such as 90s, 10m or 6h")
     parser.add_argument("--output", type=Path, required=True, help="a directory for the results")
     parser.add_argument("--seed", type=int, default=1, help="chooses the faults and requests")
-    parser.add_argument("--clients", type=int, default=48)
-    parser.add_argument("--pause", type=float, default=0.05, help="mean seconds between requests")
+    parser.add_argument("--clients", type=int, default=48, help=f"at most {MOST_CLIENTS}")
+    parser.add_argument(
+        "--pause", type=positive, default=0.05, help="mean seconds between requests"
+    )
     parser.add_argument("--postgres", type=Path, help="a checkout of the postgres package")
     parser.add_argument("--redis", type=Path, help="a checkout of the redis package")
     parser.add_argument("--program", type=Path, help="a shop that is already built")
     options = parser.parse_args()
+    if not 1 <= options.clients <= MOST_CLIENTS:
+        parser.error(f"--clients must be from 1 to {MOST_CLIENTS}")
     if (options.output / "cycles.jsonl").exists():
         parser.error(f"{options.output} holds the results of another run")
     options.output.mkdir(parents=True, exist_ok=True)
 
+    stop = Stop()
     result = "error"
-    names = [f"plenty-shop-soak-{os.getpid()}-{kind}" for kind in ("postgres", "redis")]
+    run = secrets.token_hex(4)
+    soak = Soak(options, run)
+    print(f"run {run}, containers with the label {LABEL}={run}", flush=True)
     with tempfile.TemporaryDirectory(prefix="plenty-shop-soak-") as work:
-        program = options.program.resolve() if options.program else build(options, Path(work))
-        soak = Soak(options, program, names)
         try:
-            result = asyncio.run(drive(soak))
+            result = asyncio.run(drive(soak, stop, Path(work)))
+        except asyncio.CancelledError:
+            result = "interrupted"
         finally:
-            soak.write_summary(result)
-            # By name, because a signal may arrive before `docker run` has
-            # answered with an identifier.
-            subprocess.run(["docker", "rm", "--force", "--volumes", *names], capture_output=True)
-    print(f"{result}: {soak.problem_count} problems, results in {options.output}")
+            # Before anything else that can fail.
+            remove_containers(run)
+    try:
+        soak.write_summary(result)
+        print(f"{result}: {soak.problem_count} problems, results in {options.output}", flush=True)
+    except OSError as error:
+        result = "error"
+        with suppress(OSError):
+            print(f"the results cannot be written: {error}", file=sys.stderr, flush=True)
     sys.exit({"passed": 0, "failed": 1}.get(result, 2))
 
 
