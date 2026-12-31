@@ -116,7 +116,7 @@ writing to standard error, which only a
 
 The server duplicates the value for every connection it admits and every
 service start, in the new actor's heap. Keep it small. Like every actor value
-it can hold `Bytes` and named functions, but not `str` or closures.
+it can hold `str`, `Bytes` and named functions, but not closures.
 [`std.actor.pubsub`](actor-pubsub.md#a-chat-server) has an example.
 
 ## `ServiceConfig`

@@ -78,6 +78,10 @@ const WORKER_ENTER: i64 = 28;
 const WORKER_LEAVE: i64 = 29;
 const DELIVERY_USED: i64 = 30;
 const DELIVERY_RESERVED: i64 = 31;
+/// Ends the running actor as an exhausted heap does.
+const MEMORY_TRAP: i64 = 32;
+/// Whether `CREATE` can succeed here; reserves and claims nothing.
+const SUPPORTED: i64 = 33;
 const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
@@ -234,7 +238,9 @@ mod native {
         #[cfg(target_env = "gnu")]
         activation: UnsafeCell<*mut libc::c_void>,
         heap: UnsafeCell<Heap>,
-        // Process-wide observations must never borrow another thread's heap.
+        // Any thread may sum these while the owner allocates, so they never
+        // borrow the heap. One counter per heap: a shared total would be one
+        // cache line that every worker writes on each allocation.
         used: AtomicUsize,
         committed: AtomicUsize,
         stack_bytes: AtomicUsize,
@@ -1408,7 +1414,11 @@ mod native {
         // exercise the Cargo executable feature with the real router.
         // Libraries lack the router and must remain safely unsupported on
         // every caller thread, without acquiring a process-wide actor owner.
-        if !cfg!(all(plenty_runtime_embedded, not(test))) && matches!(op, CREATE | PREPARE) {
+        let routed = cfg!(all(plenty_runtime_embedded, not(test)));
+        if op == SUPPORTED {
+            return i64::from(routed);
+        }
+        if !routed && matches!(op, CREATE | PREPARE) {
             return UNSUPPORTED;
         }
         if matches!(op, PREPARE_WORKERS | WORKER_ENTER) {
@@ -1424,6 +1434,12 @@ mod native {
         if op == TRAP_KIND {
             return LAST_TRAP.with(Cell::get);
         }
+        if op == MEMORY_TRAP {
+            crate::fail_kind(
+                TrapKind::Memory,
+                "std.actor: no memory to copy the text of an actor node",
+            );
+        }
         if BASE.load(Ordering::Acquire).is_null() {
             // Queries before initialization need no owner and must not read
             // slot metadata while initialization is in progress.
@@ -1434,13 +1450,26 @@ mod native {
                 _ => {}
             }
         }
-        check_owner();
+        // The totals read only atomics, so any thread may ask.
         let sum = |counter: fn(&HeapSlot) -> &AtomicUsize| -> i64 {
             SLOTS
                 .iter()
                 .map(|slot| counter(slot).load(Ordering::Relaxed) as i64)
                 .sum()
         };
+        match op {
+            STACK_RESERVED => return sum(|slot| &slot.stack_bytes),
+            USED_TOTAL => return sum(|slot| &slot.used),
+            COMMITTED_TOTAL => return sum(|slot| &slot.committed),
+            LIVE_COUNT => {
+                return SLOTS
+                    .iter()
+                    .filter(|slot| slot.owner.load(Ordering::Acquire) != 0)
+                    .count() as i64;
+            }
+            _ => {}
+        }
+        check_owner();
         match op {
             DELIVERY_KEY => delivery::publish(argument),
             DELIVERY_USED => delivery::used(argument),
@@ -1466,7 +1495,6 @@ mod native {
             DELIVERY_RESTORE => delivery::restore(),
             DELIVERY_END => delivery::end(),
             CREATE => create(argument),
-            STACK_RESERVED => sum(|slot| &slot.stack_bytes),
             #[cfg(target_env = "gnu")]
             PARKED => i64::from(activation::parked(argument)),
             #[cfg(target_env = "gnu")]
@@ -1478,12 +1506,6 @@ mod native {
             USED => {
                 live(argument).map_or(-1, |index| SLOTS[index].used.load(Ordering::Relaxed) as i64)
             }
-            USED_TOTAL => sum(|slot| &slot.used),
-            COMMITTED_TOTAL => sum(|slot| &slot.committed),
-            LIVE_COUNT => SLOTS
-                .iter()
-                .filter(|slot| slot.owner.load(Ordering::Acquire) != 0)
-                .count() as i64,
             TRAP_KIND => LAST_TRAP.with(Cell::get),
             SWITCH => {
                 let next = if argument < 0 {
@@ -1826,7 +1848,7 @@ mod native {
         match op {
             CREATE | PREPARE | PREPARE_WORKERS => UNSUPPORTED,
             USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | TRAP_KIND | STACK_RESERVED => 0,
-            PARKED | IO_WAITING => 0,
+            PARKED | IO_WAITING | SUPPORTED => 0,
             DISCARD | USED | SWITCH => -1,
             _ => -1,
         }

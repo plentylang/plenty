@@ -139,7 +139,7 @@ do the same.
 | `send(source: &[u8], deadline, cancel)` | `Result[(), TransportError]`: send all of `source`, which is never empty, or nothing if the token is already cancelled |
 | `encrypt(deadline, cancel)` | `Result[(), TransportError]`: the whole TLS handshake. Not called with a cancelled token |
 | `is_encrypted()`, `has_tls_settings()` | `bool` |
-| `end(error: &TransportError)` | Called once, after the failure that ended the transport. No other method is called afterwards |
+| `end(error: &TransportError)` | Called after the failure that ended the transport, and with `Closed` by every later operation. After `TimedOut` or `Cancelled` the connection may stay open; `Closed` must close it. No other method is called afterwards |
 
 | Export | Contract |
 |---|---|
@@ -155,7 +155,7 @@ do the same.
 
 | `TransportError` | Cause | Transport afterwards |
 |---|---|---|
-| `Net(NetError)` | The socket failed, or the wait ended with `TimedOut` or `Cancelled` | Unusable |
+| `Net(NetError)` | The socket failed, or the wait ended with `TimedOut` or `Cancelled` | Unusable. A [`Lease`](net-pool.md#when-a-connection-is-closed) keeps its connection for a moment after `TimedOut` or `Cancelled` |
 | `Tls(TlsError)` | The handshake or an encrypted record failed | Unusable |
 | `Closed` | Input ended inside a message, or the transport failed or was closed earlier | Unusable |
 | `Unread` | `start_tls` found pending input | As before |

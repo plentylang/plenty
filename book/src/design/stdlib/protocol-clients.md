@@ -70,7 +70,9 @@ def receive(self: &mut Client[T], deadline: &Deadline, cancel: &CancellationToke
 - **Secrets.** Mark classes that hold a password `@redacted`, and keep
   passwords out of errors.
 - **One error type.** Wrap the transport's and the codec's errors in it, with
-  `Allocation` as its own variant.
+  `Allocation` as its own variant. Give the server's own errors a method
+  `is_transient`, true if the server's state was the cause and not the request,
+  so that a service can answer `503` or `500` without a list of codes.
 
 A handler must not block its worker. The compiler checks this for every call a
 handler makes, so call the client from a handler in a test. Use
@@ -95,12 +97,17 @@ A `Lease` is a transport, so the client needs only a way in and a way out:
   ask again, such as the server's parameters, with `release` and read it with
   `Lease.state`.
 - **Stale connections.** A server can close an idle connection just before it is
-  borrowed. If the first request on a `Ready` lease ends with `Closed` or a
-  reset before any answer, return `Stale`. Leave the repetition to the caller,
-  who knows whether the request may run twice.
+  borrowed. If the first request on a `Ready` lease ends with `Closed`, a reset
+  or `TlsError.Truncated` before any answer, return `Stale`. The server may have
+  run the request, so never repeat one of the caller's.
+- **Borrowing a working connection.** Spare callers the retry loop with
+  operations that repeat only harmless requests. `Database.begin` of the SQL
+  clients repeats `BEGIN`; `Database.acquire_checked` repeats a ping, for one
+  round trip on a reused connection. The loop ends because a new connection is
+  never stale, and the caller's deadline and token cover all of it.
 - **Cancellation.** If the protocol cancels a request over a second connection,
   use [`Handle.side`](net-pool.md#side-connections) while still holding the
-  lease that timed out.
+  lease that timed out. Close that lease's connection once the server has acted.
 
 Wrap the handle in a copyable class of your own, as `redis.Database` does, so
 that users never see slots and leases.

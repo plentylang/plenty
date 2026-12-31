@@ -1,6 +1,6 @@
 //! Sessions against a rustls server over a socket pair. Only a linked program
 //! can recover from an exhausted arena, which `src/pool.rs` tests.
-use super::super::registry::Secured;
+use super::super::registry::{Rest, Secured};
 use super::super::{READY, WAIT_READ, WAIT_WRITE};
 use super::*;
 use rustls::pki_types::pem::PemObject;
@@ -257,7 +257,7 @@ fn an_idle_connection_may_receive_only_control_records() {
 
     peer.say(b"late");
     assert!(!session.quiet(fd));
-    assert!(session.unread());
+    assert_eq!(session.rest(), Rest::Data);
 
     let (mut session, socket, mut peer) = connect();
     peer.connection.send_close_notify();
@@ -277,6 +277,87 @@ fn an_idle_connection_may_receive_only_control_records() {
     let (mut session, socket, mut peer) = connect();
     peer.socket.write_all(&[23, 3, 3, 0, 1, 0]).unwrap();
     assert!(!session.quiet(socket.as_raw_fd()));
+}
+
+/// All input arrives in one piece: a reply, then what the case adds. A client
+/// whose buffer has room for only the reply leaves the rest in the session.
+#[test]
+fn what_follows_the_last_reply_decides_about_reuse() {
+    let more = |peer: &mut Peer| peer.say(b" more");
+    let close = |peer: &mut Peer| {
+        peer.connection.send_close_notify();
+        assert!(peer.push());
+    };
+    let garbage = |peer: &mut Peer| peer.socket.write_all(&[23, 3, 3, 0, 1, 0]).unwrap();
+    let part = |peer: &mut Peer| peer.socket.write_all(&[23, 3, 3]).unwrap();
+    type Steps<'a> = &'a [&'a dyn Fn(&mut Peer)];
+    // The steps, the data, what is left after a read with room and after one
+    // without, and whether the idle check then keeps the connection.
+    type Case<'a> = (Steps<'a>, &'a [u8], Rest, Rest, bool);
+    let cases: [Case; 7] = [
+        (&[], b"reply", Rest::Nothing, Rest::Nothing, true),
+        (&[&part], b"reply", Rest::Nothing, Rest::Nothing, false),
+        (&[&close], b"reply", Rest::End, Rest::End, false),
+        (&[&garbage], b"reply", Rest::End, Rest::End, false),
+        (&[&more], b"reply more", Rest::Nothing, Rest::Data, true),
+        (
+            &[&more, &close],
+            b"reply more",
+            Rest::End,
+            Rest::Data,
+            false,
+        ),
+        (
+            &[&more, &garbage],
+            b"reply more",
+            Rest::End,
+            Rest::Data,
+            false,
+        ),
+    ];
+    let client = client(ARENA);
+    for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+        let config = server(version, 0);
+        for (case, &(steps, all, roomy, tight, kept)) in cases.iter().enumerate() {
+            for (size, rest) in [(16, roomy), (5, tight)] {
+                let (mut session, socket, mut peer) = connected(&client, config.clone());
+                let fd = socket.as_raw_fd();
+                peer.say(b"reply");
+                for step in steps {
+                    step(&mut peer);
+                }
+                let mut target = vec![0; size];
+                let count = session.read(fd, &mut target).ok().unwrap() as usize;
+                assert_eq!(&target[..count], &all[..size.min(all.len())]);
+                assert_eq!(session.rest(), rest, "{version:?} case {case} size {size}");
+                let quiet = kept && rest != Rest::Data;
+                assert_eq!(
+                    session.quiet(fd),
+                    quiet,
+                    "{version:?} case {case} size {size}"
+                );
+            }
+        }
+    }
+}
+
+/// A failure behind data is reported by the read after it, and again later.
+#[test]
+fn a_failure_does_not_withhold_the_data_before_it() {
+    let client = client(ARENA);
+    let (mut session, socket, mut peer) = connected(&client, server(&rustls::version::TLS13, 0));
+    let fd = socket.as_raw_fd();
+    peer.say(b"last");
+    // Not a record: the framing ends here.
+    peer.socket.write_all(&[99; 8]).unwrap();
+    let mut target = [0; 16];
+    assert!(matches!(session.read(fd, &mut target), Ok(4)));
+    for _ in 0..2 {
+        assert!(matches!(
+            session.read(fd, &mut target),
+            Err(Fault::Tls(PROTOCOL))
+        ));
+    }
 }
 
 #[test]

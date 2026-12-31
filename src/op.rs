@@ -560,24 +560,31 @@ impl Ty {
             _ => None,
         }
     }
-    /// The first type a `std.actor` node cannot hold, and the class or enum
-    /// that holds it. The spawn hook reads the parent's node through a shared
+    /// The first type a `std.actor` node cannot hold, and the field that
+    /// holds it. The spawn hook reads the parent's node through a shared
     /// borrow while the child's heap is current, so the node may hold only
     /// values that such a borrow cannot alias into, or change from, another
-    /// heap. A `str` copy shares its storage; shared owners, atomics (and so
-    /// `Mutex`), channels, tokens, closures and native handles share or
-    /// change state through `&`. `std.bytes.Bytes` has no such method, and
-    /// `std.tls` configurations are immutable; sessions opened from another
-    /// heap reconstruct their configuration without retaining foreign owners.
-    /// A `std.tls.Session` changes only through `&mut` and only reads
-    /// its own state through `&`. See book/src/design/stdlib/actor.md.
-    pub fn actor_barrier(&self) -> Option<(Ty, Option<Ty>)> {
-        let mut work: Vec<(Ty, Option<Ty>)> = vec![(self.clone(), None)];
+    /// heap. A `str` copy shares its storage, so `std.actor` copies the text
+    /// of the node a hook returns (`ThreadOp::OwnText`). Shared owners,
+    /// atomics (and so `Mutex`), channels, tokens, closures and native
+    /// handles share or change state through `&`. `std.bytes.Bytes` has no
+    /// such method, and `std.tls` configurations are immutable; sessions
+    /// opened from another heap reconstruct their configuration without
+    /// retaining foreign owners. A `std.tls.Session` changes only through
+    /// `&mut` and only reads its own state through `&`. See
+    /// book/src/design/stdlib/actor.md.
+    pub(crate) fn actor_barrier(&self) -> Option<crate::threading::held::Held> {
+        let mut work = vec![crate::threading::held::Held::root(self.clone())];
         let mut seen = crate::hash::HashSet::default();
-        while let Some((ty, holder)) = work.pop() {
-            match &ty {
-                _ if ty.is_numeric() => {}
-                Self::Bool | Self::Unit | Self::ByteStr | Self::File | Self::Callable(_) => {}
+        while let Some(held) = work.pop() {
+            match &held.ty {
+                ty if ty.is_numeric() => {}
+                Self::Bool
+                | Self::Unit
+                | Self::Str
+                | Self::ByteStr
+                | Self::File
+                | Self::Callable(_) => {}
                 Self::Range(t)
                 | Self::List(t)
                 | Self::Array(t, _)
@@ -585,14 +592,13 @@ impl Ty {
                 | Self::Clist(t)
                 | Self::Set(t)
                 | Self::Box(t) => {
-                    work.push(((**t).clone(), holder));
+                    work.push(held.item(t));
                 }
                 Self::Dict(k, v) => {
-                    work.push(((**k).clone(), holder.clone()));
-                    work.push(((**v).clone(), holder));
+                    work.extend([held.item(k), held.item(v)]);
                 }
                 Self::Class(t) if t.name.as_ref() == "std.actor.blocking.Pool" => {
-                    return Some((ty.clone(), holder));
+                    return Some(held);
                 }
                 Self::Class(t)
                     if matches!(
@@ -604,30 +610,44 @@ impl Ty {
                     ) => {}
                 Self::Class(t) => {
                     if seen.insert(t.name.clone()) {
-                        let fields = t
-                            .get()
-                            .fields
-                            .iter()
-                            .map(|(_, f)| f.clone())
-                            .collect::<Vec<_>>();
-                        work.extend(fields.into_iter().map(|f| (f, Some(ty.clone()))));
+                        work.extend(t.get().fields.iter().map(|(name, ty)| held.field(name, ty)));
                     }
                 }
                 Self::Enum(t) => {
                     if seen.insert(t.name.clone()) {
-                        let fields = t
-                            .get()
-                            .variants
-                            .iter()
-                            .flat_map(|v| v.fields.iter().cloned())
-                            .collect::<Vec<_>>();
-                        work.extend(fields.into_iter().map(|f| (f, Some(ty.clone()))));
+                        work.extend(held.payloads(t));
                     }
                 }
-                _ => return Some((ty.clone(), holder)),
+                _ => return Some(held),
             }
         }
         None
+    }
+    /// Whether an actor node of this type can hold `str` storage. Only types
+    /// that `actor_barrier` admits matter.
+    pub fn holds_text(&self) -> bool {
+        let mut work = vec![self.clone()];
+        let mut seen = crate::hash::HashSet::default();
+        while let Some(ty) = work.pop() {
+            match &ty {
+                Self::Str => return true,
+                Self::Range(t)
+                | Self::List(t)
+                | Self::Array(t, _)
+                | Self::Slots(t, _)
+                | Self::Set(t)
+                | Self::Box(t) => work.push((**t).clone()),
+                Self::Dict(k, v) => work.extend([(**k).clone(), (**v).clone()]),
+                Self::Class(t) if seen.insert(t.name.clone()) => {
+                    work.extend(t.get().fields.iter().map(|(_, field)| field.clone()));
+                }
+                Self::Enum(t) if seen.insert(t.name.clone()) => {
+                    work.extend(t.get().variants.iter().flat_map(|v| v.fields.clone()));
+                }
+                _ => {}
+            }
+        }
+        false
     }
     pub fn contains_generator_frame(&self) -> bool {
         self.find_generator_frame(true)

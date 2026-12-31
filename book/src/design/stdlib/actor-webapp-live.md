@@ -50,8 +50,8 @@ Its template uses the [attributes of the browser client](actor-webapp-assets.md#
 ## Pages
 
 `Page[M, E]` is a protocol. `M` is the application's message type and `E` the
-page's error. Messages are copied to each receiver, so hold text in them as
-`list[u8]`, not as `str` or `Bytes`.
+page's error. Messages are copied to each receiver, so they can hold `str` and
+`list[u8]`, but not `Bytes`.
 
 | Method | Called |
 |---|---|

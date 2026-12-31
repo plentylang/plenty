@@ -345,9 +345,9 @@ pub class Connection:
                 Err(TransportError.Closed)
 
     # After a timeout or a cancellation the socket stays open, unused, until the
-    # lease is dropped, because the client may have to cancel its request first:
-    # a proxy such as PgBouncer forgets a client that disconnects, and lets its
-    # query run on.
+    # next operation or until the lease is dropped, because the client may have
+    # to cancel its request first: a proxy such as PgBouncer forgets a client
+    # that disconnects, and lets its query run on.
     pub def end(self: &mut Connection, error: &TransportError) -> ():
         match error:
             case TransportError.Net(NetError.TimedOut | NetError.Cancelled):

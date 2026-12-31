@@ -6,6 +6,9 @@ def turn(step: WorkerStep) -> Option[TurnTicket]:
         case _:
             Nothing
 
+# Creates a heap directly; stages create theirs with activation.
+const op_create: i64 = 0
+
 # Appended only in compiler unit tests to exercise the internal worker dispatcher.
 def qualification_run[N, M, E](lease: RootReservation[N, M, E], operations: ParallelOperations[M, E], node: N, worker: i64) -> i64:
     mut home = pinned_worker[N, M, E](worker, operations, 1).unwrap()
@@ -44,7 +47,7 @@ def directory_transitions() -> bool:
     slots.retire(c) and slots.retire(d) and slots.occupied == 0 and slots.available == 2
 
 pub def qualification_pair[N, M, E](make: Callable[[StageCounter, StageCounter, StageCounter, Address, Address], N]) -> ():
-    if not supported() or not directory_transitions():
+    if prepare_worker_runtime().is_err() or not directory_transitions():
         return
     mut control = parallel_control[N, M, E](2, 2).unwrap()
     mut other = parallel_control[N, M, E](0, 1).unwrap()

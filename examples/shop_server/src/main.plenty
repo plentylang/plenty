@@ -56,6 +56,9 @@ pub class Shop:
                     response.send_text(409, "none left\n")?
                 case Ok(Sale.NoSuchItem):
                     response.send_text(404, "no such item\n")?
+                case Ok(Sale.Unknown):
+                    # Not 503: trying again could buy a second item.
+                    response.send_text(500, "the sale may have been recorded\n")?
                 case Err(error):
                     refuse(error, response)?
         else:
@@ -64,17 +67,20 @@ pub class Shop:
             response.respond(head, b"")?
         Ok(())
 
-# The answer to a request whose database work failed.
+# The answer to a request that was not carried out.
 def refuse(error: PgError, response: &mut Response) -> Result[(), HandlerError]:
     match error:
-        # PostgreSQL understood the statement and rejected it: a mistake in
-        # this program. The HTTP server answers 500.
-        case PgError.Server(mistake):
-            Err(PgError.Server(mistake))
-        # Busy, unreachable or too slow. The client may try again.
-        case _:
-            response.send_text(503, "try again later\n")?
-            Ok(())
+        # Unreachable, busy, lost or too slow.
+        case PgError.Pool(_) | PgError.Transport(_) | PgError.Stale:
+            pass
+        case PgError.Server(answer):
+            if not answer.is_transient():
+                return Err(PgError.Server(answer))
+        # A mistake in this program or its settings. The HTTP server answers 500.
+        case _ as mistake:
+            return Err(mistake)
+    response.send_text(503, "try again later\n")?
+    Ok(())
 
 # Makes the handler of each connection.
 pub class Shops:

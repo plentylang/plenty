@@ -57,8 +57,8 @@ def main() -> ():
         (slow, _) = take(shared, &now, &never).unwrap()
         mut late = slow
         print("timeout", name(ask(&mut late, b"late\r\n", &briefly(5u32), &never).map_error(LeaseError.Transport))).unwrap()
-        # Open until dropped, but of no more use.
-        print("held", pool.stats().lent, name(ask(&mut late, b"more\r\n", &now, &never).map_error(LeaseError.Transport))).unwrap()
+        # Open until the next operation, but of no more use.
+        print("held", pool.stats().lent, name(ask(&mut late, b"more\r\n", &now, &never).map_error(LeaseError.Transport)), pool.stats().lent).unwrap()
         print(name(late.release(b"")), reuse(shared)).unwrap()
 
         (halted, _) = take(shared, &now, &never).unwrap()

@@ -27,15 +27,22 @@ The database has two tables:
 {{#include ../../../../examples/shop_server/src/stock.plenty}}
 ```
 
-- **Borrow, use, release.** `acquire` borrows a connection that is already
-  logged in, and `release` gives it back. An early return with `?` drops the
-  client instead, which closes its connection. The next request then never sees
-  half an answer or an open transaction.
+- **Borrow, use, release.** `begin` borrows a connection that is already logged
+  in and starts a transaction on it. `acquire_checked` borrows one for a
+  statement outside a transaction. `release` gives it back. An early return
+  with `?` drops the client instead, which closes its connection. The next
+  request then never sees half an answer or an open transaction.
 - **Transactions.** `sell_in` changes two tables. If anything fails before
   `commit`, the client is dropped and PostgreSQL undoes both changes.
-- **Stale connections.** A server may close an idle connection just as it is
-  borrowed. The first statement then fails with `Stale`, and trying again is
-  safe: a query changes nothing, and after a failed `begin` no change was sent.
+- **An unknown result.** If `commit` itself fails, `is_usable()` tells what that
+  means. `True`: PostgreSQL answered, and the sale was undone. `False`: the
+  connection was lost or the deadline passed, so PostgreSQL may have recorded
+  the sale. `sell` then returns `Sale.Unknown`.
+- **Closed connections.** A server may close a connection that waits in the
+  pool. `begin` and `acquire_checked` notice that and use another one. They
+  never repeat the shop's own statements, so one call of `sell` sells at most
+  one item. A client that sends its `POST` again after an
+  [unknown result](#the-server) may still buy two.
 - **The cache may fail.** Each use of Redis gets 100 ms, and its errors are
   ignored. Without Redis the shop is slower but works.
 - **The cache may be old.** A `GET` can read the stock just before a sale and
@@ -61,12 +68,14 @@ The database has two tables:
   for another request. A `POST` does not ask for the token, because its sale
   should not depend on whether the client waits for the answer.
 - **Answers for failures.** A database that is busy, slow or unreachable gives
-  `503`, and the client can try again later. An error that PostgreSQL reports
-  about the SQL is a mistake in the program: the handler returns it, and the
-  server answers `500`.
-- **An unknown result.** If the deadline passes during `commit`, the sale may
-  have happened although the answer is `503`. A real shop would give each order
-  a unique number and look it up before trying again.
+  `503`, and the client can try again later. An error that PostgreSQL reports is
+  usually a mistake in the SQL: the handler returns it, and the server answers
+  `500`. `is_transient` picks out the errors that a restart, a deadlock or a
+  full server causes. They give `503` too.
+- **The answer to an unknown sale.** A `503` would invite the client to buy
+  twice, so the shop answers `500` with "the sale may have been recorded". A real
+  shop would give each order a unique number, so that the client can look it up
+  or safely send it again.
 - **Shutdown.** `SIGTERM` or Ctrl-C cancels `stop`. The server finishes its
   requests and returns, and only then does `main` close the pools.
 

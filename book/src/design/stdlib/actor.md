@@ -191,9 +191,11 @@ including `Mail.Stop`, waits for the current handler to finish.
 
 `Stage.start` runs the first turn of the root's `started` handler before it
 returns. Between calls to `run`, use `Stage.node(address)` to read an idle
-node's counters or copy an owned snapshot. It returns `Nothing` while a handler
-is suspended, while a node awaits construction, or after the address stops
-identifying a live actor. `Stage.heap_used(address)` still returns `Some` for
+node's counters or copy an owned snapshot. A node type that holds `str` has no
+such view, because [its text ends with the actor's heap](#text-in-a-node);
+report its state in a message or with a counter. `Stage.node` returns
+`Nothing` while a handler is suspended, while a node awaits construction, or
+after the address stops identifying a live actor. `Stage.heap_used(address)` still returns `Some` for
 a suspended actor. End a node borrow before running or mutating the stage.
 
 `Stage.run` checks its deadline and cancellation between rounds. A timeout or
@@ -241,15 +243,15 @@ and the child's apart:
   parent's node, so nothing it allocates outlives the child's heap there, and
   it cannot move a value out of the parent's node into the child.
 - The node type holds only values that a shared borrow neither aliases nor
-  changes: numbers, `bool`, `bytes`, `Bytes`, files and sockets, functions,
-  [`std.tls`](tls.md) configurations and sessions,
-  and lists, dicts, sets, boxes, classes and enums of these. A `str` copy
-  shares its storage and `Mutex.lock` gives `&mut` through a shared borrow,
-  so the compiler rejects a node holding `str`, `Shared`, a lock, an atomic,
-  a channel, a closure or a task, naming the type and the field's holder:
+  changes: numbers, `bool`, `str`, `bytes`, `Bytes`, files and sockets,
+  functions, [`std.tls`](tls.md) configurations and sessions,
+  and lists, dicts, sets, boxes, classes and enums of these. `Mutex.lock`,
+  for example, gives `&mut` through a shared borrow. The compiler rejects a
+  node holding `Shared`, a lock, an atomic, a channel, a closure or a task,
+  and names the type, its field and the class that declares it:
 
 ```text
-error: an actor node cannot hold `str` (in `Node`): its `spawn` hook reads the node while the child's heap is current; keep text in `Bytes` and pass shared state in messages
+error: an actor node cannot hold `Shared[i64]` (field `hits` of `Cache`): its `spawn` hook reads the node while the child's heap is current, and this value could be shared or changed through that borrow; store plain values, `str` or `Bytes`, and keep shared state in one actor that others reach by message
 ```
 
 The hook runs synchronously. A supervised child that needs rebuilding while
@@ -259,6 +261,20 @@ The hook builds the child's node from copies of what it reads, and creates
 values the child owns, such as an accepted socket, inside the hook. A hook
 declared `self: &mut N` is rejected with `cannot borrow shared reference as
 mutable` in the standard library's `run_spawn`.
+
+#### Text in a node
+
+A hook passes on text by naming it, as in
+`Ok(Some(Node(self.name, self.region)))`. When the hook returns, the stage
+copies the text that the child shares with its parent into the child's heap,
+so the child can outlive the parent. The text of a node given to `Stage.start`
+is copied in the same way before `started` runs.
+
+- Each copy counts toward the child's heap limit. Literals and text of at most
+  7 bytes need no copy.
+- If the heap has no room, the exit is `Trapped(TrapKind.Memory)`: of the
+  child after `spawn_isolated`, of the parent after `spawn`, and of the root
+  itself after `Stage.start`.
 
 In the hook, `Context.spawn` and `Context.spawn_isolated` return
 `StartError.Capacity`, and `Context.stop` has no effect. `Context.address`
@@ -324,8 +340,8 @@ continue to follow the configured restart policy.
 | `Context.watch(&handle, interest)` | `Result[Watch, WaitError]`: delivers the handle's readiness as `Mail.Ready(watch, readiness)`; see [Watching handles](#watching-handles) |
 | `Context.unwatch(&handle)` | `Result[(), WaitError]`: stops delivering it |
 | `supported()` | Whether this target has actor heaps |
-| `heaps_live()`, `heap_bytes_used()`, `heap_bytes_committed()` | Process totals over all actor heaps |
-| `stack_bytes_reserved()` | Process-wide virtual bytes reserved for actor stacks, guard pages, control records and callback storage |
+| `heaps_live()`, `heap_bytes_used()`, `heap_bytes_committed()` | Process totals over all actor heaps, for [any thread](#reading-the-totals) |
+| `stack_bytes_reserved()` | Process-wide virtual bytes reserved for actor stacks, guard pages, control records and callback storage, for any thread |
 | `max_heap_limit` | 64 MiB, the largest heap limit; `Stage.start`, `Context.spawn` and `Context.spawn_isolated` trap above it |
 | `max_spawns` | 16 spawn requests per handler |
 | `max_capacity` | 1,048,576, the largest stage `capacity`; `stage` returns `StageError.Allocation(CapacityOverflow)` for a negative capacity or one above it |
@@ -440,7 +456,7 @@ Create parallel stages on the application thread that controls the process-wide 
 
 A parallel actor keeps its node in a typed slot alongside the callback frame in its guarded activation mapping. Admission reserves both before the actor starts. The node stays at the same address during a handler, across checkpoints and between turns. This storage counts toward the activation mapping. Allocations made by the handler count toward its actor heap limit. A completed handler leaves the node available for child construction or cleanup. Shutdown abandons a suspended handler under the [contained-trap cleanup rules](#traps).
 
-An address belongs to its stage. Passing it to an unrelated stage can name an unrelated actor with the same slot and generation. The compiler checks the concrete node, message and error types and reachable callback and cleanup code at construction. Node state must be safe to hand to its worker. Mail and errors must be independently copyable across worker heaps. For example, a node may hold `std.bytes.Bytes`, but a message carrying mutable byte data uses `list[u8]`. Owned text in a message is duplicated into the receiver’s heap. Nested references, shared mutable handles and worker-unsafe foreign calls fail these checks. Serial stages keep their existing type rules. [Run independent actors on two workers](../../tutorial/11-concurrency/parallel-actors.md) shows a complete example.
+An address belongs to its stage. Passing it to an unrelated stage can name an unrelated actor with the same slot and generation. The compiler checks the concrete node, message and error types and reachable callback and cleanup code at construction. Node state must be safe to hand to its worker; `str` is, because [each node owns its text](#text-in-a-node). Mail and errors must be independently copyable across worker heaps. For example, a node may hold `std.bytes.Bytes`, but a message carrying mutable byte data uses `list[u8]`. Owned text in a message is duplicated into the receiver’s heap. Nested references, shared mutable handles and worker-unsafe foreign calls fail these checks. Serial stages keep their existing type rules. [Run independent actors on two workers](../../tutorial/11-concurrency/parallel-actors.md) shows a complete example.
 
 ## Arithmetic limits
 
@@ -713,6 +729,30 @@ node passed to `Stage.start` was built outside its heap. Any storage it
 already owns stays outside and can leak if the actor traps or a suspended
 handler is abandoned. Build large state in `started` instead.
 
+### Reading the totals
+
+Any thread can read the four process totals at any time, whether or not a stage
+exists. A service can report them from its monitoring thread:
+
+```plenty fragment
+from std.actor import heap_bytes_used, heaps_live
+from std.sync import CancellationToken
+
+def monitor(stop: CancellationToken) -> ():
+    while not stop.wait_timeout_ms(10000):
+        drop(print("actors", heaps_live(), "bytes", heap_bytes_used()))
+```
+
+- Each heap keeps its own counts, and a call adds them up without stopping the
+  workers. While actors run, the heaps are read at slightly different moments,
+  so a total is an estimate, and two calls need not agree with each other.
+- While no stage is running, the totals are exact.
+- `heaps_live()` counts a stopped actor until its heap is discarded.
+- A call checks 1024 heap slots. That suits a report every second, not a check
+  on every message.
+- The compiler rejects these calls in work submitted to a
+  [budgeted blocking pool](actor-blocking.md).
+
 ## Traps
 
 A trap in a handler, including an allocation failure that cannot be returned:
@@ -793,11 +833,11 @@ and close its connections in order.
 ## Limits
 
 - Serial stages run on the thread that creates the first actor heap; heap
-  operations from other application threads fail. Starting a thread inside a
+  operations from other application threads fail, except [reading the
+  totals](#reading-the-totals) and `supported()`. Starting a thread inside a
   handler traps the actor because the thread could outlive the heap holding its
   task. Experimental multicore pinned-worker runtime evidence is tracked in
   [multicore actors evidence](https://github.com/plentylang/completed-proposals/blob/main/multicore-actors/evidence.md).
-- An actor node cannot hold `str`; use `Bytes`, which also accepts text.
 - Copying a message copies owned values. Where `copy` would share storage
   instead, a `str` is duplicated and any other shared value stops the program
   with a runtime error.

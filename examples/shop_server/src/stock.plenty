@@ -13,6 +13,8 @@ pub enum Sale:
     Sold
     NoneLeft
     NoSuchItem
+    # The connection was lost during the commit, or the commit took too long.
+    Unknown
 
 # Every handler has a copy; all copies share the same two pools.
 @copy
@@ -35,32 +37,22 @@ pub class Stock:
             drop(self.remember(item, known, cancel))
         Ok(amount)
 
-    # Takes one item and records the sale, or changes nothing.
+    # Takes one item and records the sale, or does neither.
     pub def sell(
         self,
         item: str,
         deadline: &Deadline,
         cancel: &CancellationToken
     ) -> Result[Sale, PgError]:
-        while True:
-            mut client = self.database.acquire(deadline, cancel)?
-            match client.begin(postgres.transaction(), deadline, cancel):
-                # The server had closed this idle connection. Nothing has been
-                # changed yet, so try another one.
-                case Err(PgError.Stale):
-                    pass
-                case _ as begun:
-                    begun?
-                    # An early return drops the client. That closes its
-                    # connection, and the server undoes the transaction.
-                    sale = sell_in(&mut client, item, deadline, cancel)?
-                    client.commit(deadline, cancel)?
-                    # The sale stands even if this fails, which only closes the
-                    # connection.
-                    drop(postgres.release(client))
-                    if sale == Sale.Sold:
-                        drop(self.forget(item, cancel))
-                    return Ok(sale)
+        # An early return drops the client. That closes its connection, and the
+        # server undoes the transaction.
+        mut client = self.database.begin(postgres.transaction(), deadline, cancel)?
+        sale = sell_in(&mut client, item, deadline, cancel)?
+        # The sale stands even if this fails, which only closes the connection.
+        drop(postgres.release(client))
+        if sale == Sale.Sold or sale == Sale.Unknown:
+            drop(self.forget(item, cancel))
+        Ok(sale)
 
     def stored(
         self,
@@ -69,26 +61,17 @@ pub class Stock:
         cancel: &CancellationToken
     ) -> Result[Option[i64], PgError]:
         values = [Value.Text(item)].map_error(PgError.Allocation)?
-        while True:
-            mut client = self.database.acquire(deadline, cancel)?
-            match client.query(
-                "select amount from stock where item = $1",
-                &values[:],
-                deadline,
-                cancel
-            ):
-                # A query without side effects can always be repeated.
-                case Err(PgError.Stale):
-                    pass
-                case _ as started:
-                    started?
-                    amount = Some(client.integer(0)?) if client.next(
-                        deadline,
-                        cancel
-                    )? else Nothing
-                    client.finish(deadline, cancel)?
-                    drop(postgres.release(client))
-                    return Ok(amount)
+        mut client = self.database.acquire_checked(deadline, cancel)?
+        client.query(
+            "select amount from stock where item = $1",
+            &values[:],
+            deadline,
+            cancel
+        )?
+        amount = Some(client.integer(0)?) if client.next(deadline, cancel)? else Nothing
+        client.finish(deadline, cancel)?
+        drop(postgres.release(client))
+        Ok(amount)
 
     def cached(
         self,
@@ -96,7 +79,7 @@ pub class Stock:
         cancel: &CancellationToken
     ) -> Result[Option[i64], RedisError]:
         deadline = soon()
-        mut client = self.cache.acquire(&deadline, cancel)?
+        mut client = self.cache.acquire_checked(&deadline, cancel)?
         found = client.get(&item, &deadline, cancel)?
         redis.release(client)?
         match found:
@@ -118,13 +101,14 @@ pub class Stock:
         deadline = soon()
         digits = str.from(amount).map_error(RedisError.Allocation)?
         expiry = seconds(5)
-        mut client = self.cache.acquire(&deadline, cancel)?
+        mut client = self.cache.acquire_checked(&deadline, cancel)?
         client.set(&item, digits.as_bytes(), Some(&expiry), &deadline, cancel)?
         redis.release(client)
 
+    # If this fails, the old amount is shown until it expires.
     def forget(self, item: str, cancel: &CancellationToken) -> Result[(), RedisError]:
         deadline = soon()
-        mut client = self.cache.acquire(&deadline, cancel)?
+        mut client = self.cache.acquire_checked(&deadline, cancel)?
         drop(client.delete(&item, &deadline, cancel)?)
         redis.release(client)
 
@@ -152,6 +136,7 @@ def sell_in(
             deadline,
             cancel
         )?
+        client.rollback(deadline, cancel)?
         return Ok(Sale.NoSuchItem if known == 0u64 else Sale.NoneLeft)
     client.execute(
         "insert into sales values ($1, now())",
@@ -159,4 +144,12 @@ def sell_in(
         deadline,
         cancel
     )?
-    Ok(Sale.Sold)
+    match client.commit(deadline, cancel):
+        case Ok(_):
+            Ok(Sale.Sold)
+        case Err(error):
+            # A client that is still usable has the server's answer: the sale
+            # was undone. Otherwise the server may have committed it.
+            if client.is_usable():
+                return Err(error)
+            Ok(Sale.Unknown)

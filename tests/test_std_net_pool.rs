@@ -118,7 +118,7 @@ mod lending {
              again mine old=True\n\
              dropped mine old=False\n\
              timeout Transport(Net(TimedOut))\n\
-             held 1 Transport(Closed)\n\
+             held 1 Transport(Closed) 0\n\
              Closed mine old=False\n\
              cancelled Transport(Net(Cancelled))\n\
              Closed mine old=False\n\
@@ -141,23 +141,38 @@ mod lending {
     }
 
     #[test]
+    fn a_server_that_closes_after_its_last_reply_fails_nothing() {
+        check(
+            include_str!("fixtures/pool/farewell.plenty"),
+            &[PLAIN, DIRECT, UPGRADED],
+            "stay: old=False rest=0 ok\n\
+             close: old=True rest=0 ok\n\
+             notice: old=False rest=7 Unread\n\
+             notice, close: old=False rest=7 Unread\n\
+             notice, close: old=False lent=0\n",
+        );
+    }
+
+    #[test]
     fn a_cancelled_command_is_never_sent_and_ends_the_lease() {
         check(
             include_str!("fixtures/pool/cancelled.plenty"),
             &[PLAIN, DIRECT, UPGRADED],
             "write Transport(Net(Cancelled)) 0\n\
+             lent 1 False False\n\
              Transport(Closed)\n\
              Transport(Closed)\n\
              Transport(Closed) Transport(Closed) Transport(Closed)\n\
-             lent 1 False False\n\
+             lent 0 False False\n\
              state Closed\n\
              Closed 0\n\
              lent 0 idle 0 waiting 0 side 0 opened 1\n\
              read Transport(Net(Cancelled)) 0\n\
+             lent 1 False False\n\
              Transport(Closed)\n\
              Transport(Closed)\n\
              Transport(Closed) Transport(Closed) Transport(Closed)\n\
-             lent 1 False False\n\
+             lent 0 False False\n\
              state Closed\n\
              Closed 0\n\
              lent 0 idle 0 waiting 0 side 0 opened 2\n\
@@ -296,7 +311,7 @@ def main() -> ():
         "drop(actors.start(Holder(lease), 65536))",
     ));
     assert!(
-        error.contains("an actor node cannot hold `ByteStorage`"),
+        error.contains("an actor node cannot hold `std.net.pool.Lease"),
         "{error}"
     );
     let error = support::check_file_error(&source(

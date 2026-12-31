@@ -1483,8 +1483,7 @@ target checks that replies decode alike however they are split.
 Its pool (issue #1160) lends clients that are already logged in to threads and
 to the handlers of a parallel HTTP server. If a reused connection turns out to
 be closed or reset before the first byte of a reply, the command returns `Stale`
-and is not repeated. Connections lost later, or in the middle of a TLS record,
-return `Transport`.
+and is not repeated. Connections lost later return `Transport`.
 
 ### PostgreSQL client
 
@@ -1513,6 +1512,32 @@ It runs parameterized statements, with transactions, a pool and cancellation
 deadline ends a statement, the client sends `KILL QUERY` over a second
 connection. The package needed no change to the compiler, the common transport
 or the pool.
+
+### Closed connections
+
+`Database.begin` of the SQL clients and `Database.acquire_checked` of all three
+(issue #1180) replace a pooled connection that the server has closed, within the
+caller's deadline and token. They repeat only `BEGIN` or a ping, because the
+server may have run the request that a `Stale` error reports. Tests end real
+sessions while counters are incremented, and no increment runs twice.
+
+### Errors caused by the server's state
+
+`ServerError.is_transient()` of the three clients (issue #1189) tells errors
+that a later attempt may not meet, such as a restart, a deadlock or too many
+connections, from mistakes in the program. Each package's README lists the
+codes. The shop, the relay and the HTTP examples of the PostgreSQL and MySQL
+packages answer `503` for the first kind and `500` for the second. If the result
+of a `commit` is unknown, the shops answer `500` with a text that says so.
+
+### Statements that wait in PgBouncer
+
+PgBouncer ignores a request to cancel a statement that waits for a server
+connection. A PostgreSQL client that gives up therefore closes its connection
+directly after the request (issue #1188), and PgBouncer drops the statement. A
+pooled connection allows this because an operation after a timeout or a
+cancellation closes it. The package's README describes the gap that is left and
+how to close it. Tests cover PgBouncer's transaction and session pooling.
 
 ### Documentation
 
@@ -1549,6 +1574,16 @@ Turns of actors that are never killed run about 100 more instructions on a
 serial stage (2%) and 25 on a parallel one (0.3%). The serial cost comes from a
 check when mail is accepted and from a larger actor record, whose list length
 takes more instructions to compute (issue #1179).
+
+### Text in actor nodes
+
+Actor nodes, and so HTTP factories, handlers and services, can hold
+[`str`](../design/stdlib/actor.md#text-in-a-node) on serial and parallel stages
+(issue #1181). `spawn` hooks and `duplicate` pass text on by naming it. The
+stage then copies what the child shares with its parent into the child's heap,
+because the parent's heap can be discarded first. Copies are made before any
+replacement, so an exhausted heap leaves nothing half-owned. The message for a
+type that a node cannot hold names its field and class.
 
 ### Models of the worker sleep and the pool handoff
 

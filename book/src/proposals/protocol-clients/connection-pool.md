@@ -107,7 +107,14 @@ client, for example, releases only when the server reports no open transaction.
 The lease owns the read buffer. A client that wrapped the lease in its own
 `BufReader` could release a connection while that buffer still held input, and
 the pool would not know. With one buffer, `release` closes the connection if any
-input is unread.
+input is unread, and returns an error. The end of the connection is not input:
+if a TLS session has received `close_notify` and no data before it, `release`
+closes the connection and succeeds. Over plain TCP the next idle check finds the
+end, since looking for it in `release` would cost a system call each time.
+
+One read from a TLS session returns the data of all complete records that it has
+taken from the socket, up to the size of the client's buffer. A client can
+therefore see a message that followed its last reply, as it can over plain TCP.
 
 The pool checks an idle connection when it is next acquired, not in the
 background. It reads what has arrived, without waiting:
