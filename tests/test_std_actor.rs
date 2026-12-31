@@ -2077,7 +2077,7 @@ fn actor_byte_search_keeps_the_checkpoint_and_skips_native_guards() {
                 "asm",
                 "--dump-filter",
                 name,
-                "experiments/kernels/actor-guards/guard.plenty",
+                "tests/fixtures/kernels/actor_guards.plenty",
                 "-o",
                 "-",
             ])

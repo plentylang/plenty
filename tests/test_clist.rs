@@ -13,7 +13,7 @@ fn filter_count_does_not_read_past_guard_page(#[case] scenario: &str) {
     let output = std::process::Command::new("python3")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/experiments/simd/clist/run.py"
+            "/tests/fixtures/clist_guard/run.py"
         ))
         .arg(support::plenty_bin())
         .arg("--out")
@@ -1489,7 +1489,7 @@ def main() -> Result[(), AppendError[Row] | IoError | OverflowError[i64]]:
 
 #[test]
 fn selected_field_zip_avoids_nested_pull_loops_and_pending_options() {
-    let dir = loops_dir(include_str!("../experiments/kernels/clist-zip/scan.plenty"));
+    let dir = loops_dir(include_str!("fixtures/kernels/clist_zip_scan.plenty"));
     for function in ["scan_loop", "scan_fold"] {
         let ops = dump(dir.path(), "ops", function);
         assert_eq!(

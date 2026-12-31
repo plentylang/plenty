@@ -58,7 +58,7 @@ def main() -> Result[(), AllocError | IoError]:
 
 #[test]
 fn cpu_codegen_audit_kernels_keep_scalar_boundary_results() {
-    let helpers = include_str!("../examples/cpu_codegen_audit/kernels.plenty")
+    let helpers = include_str!("fixtures/kernels/cpu_codegen_audit.plenty")
         .split("def main(")
         .next()
         .unwrap();
@@ -155,4 +155,42 @@ fn collection_benchmark_workloads_type_check() {
         .filter(|line| line.starts_with("checked "))
         .count();
     assert_eq!(checked, expected, "{stdout}");
+}
+
+/// Every package under `experiments/packages/` type-checks with its tests,
+/// without building native libraries or rewriting `plenty.lock` (issue #919).
+#[test]
+fn experiment_packages_type_check_with_their_tests() {
+    fn collect_packages(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && path.file_name().is_some_and(|name| name != "target") {
+                if path.join("plenty.toml").is_file() {
+                    found.push(path);
+                } else {
+                    collect_packages(&path, found);
+                }
+            }
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("experiments/packages");
+    let mut packages = Vec::new();
+    collect_packages(&root, &mut packages);
+    packages.sort();
+    assert!(!packages.is_empty());
+    for package in packages {
+        let output = std::process::Command::new(support::plenty_bin())
+            .args(["check", "--tests", "--offline", "--locked"])
+            .current_dir(&package)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}:\n{}{}",
+            package.strip_prefix(&root).unwrap().display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

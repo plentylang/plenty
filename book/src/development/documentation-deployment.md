@@ -85,9 +85,9 @@ from the theme menu. When updating the logo, keep the mdBook favicon copies
 in `book/theme/` in sync with the source artwork.
 
 Documentation lives at `/docs/`, development documentation at `/docs/dev/`, and
-admitted releases at `/docs/VERSION/`. Every book's version banner includes a
-**Plenty home** link. Known chapter and version URLs from the former root layout
-get forwarding pages to their new locations, preserving queries and fragments
+admitted releases at `/docs/VERSION/`. The bottom of the sidebar contains the
+version menu and a **Plenty home** link. Chapter and version URLs from the
+former root layout forward to their new locations, preserving queries and fragments
 with JavaScript and providing an ordinary link without it. The root homepage
 and site-wide 404 page are reserved; the former root book index is now `/docs/`.
 Redirects cover pages present in the books built by the current manifest, not

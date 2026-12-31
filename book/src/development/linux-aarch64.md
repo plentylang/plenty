@@ -10,41 +10,12 @@ other ARM hardware.
 [Platform support](../design/toolchain/02-architecture/support.md) describes the
 implemented contract; future work remains in [B18](../backlog.md).
 
-## Backend and C ABI probe
-
-Install QEMU user-mode tools and Python 3, with Cargo's locked dependencies
-available locally. `scripts/aarch64_probe.py` provisions a checksum-pinned Bootlin
-GCC/glibc toolchain, generates ARM ELF with the pinned Cranelift backend, links a
-C fixture and executes it on an emulated Cortex-A53:
-
-```sh
-ARM_TOOLS="$PWD/target/aarch64-toolchain"
-python3 scripts/aarch64_probe.py --provision "$ARM_TOOLS"
-cargo fetch --locked --manifest-path scripts/aarch64-probe/Cargo.toml
-CARGO_TARGET_DIR="$PWD/target/aarch64-probe-build" \
-    python3 scripts/aarch64_probe.py --toolchain "$ARM_TOOLS" \
-    --out "$PWD/target/aarch64-probe-output"
-```
-
-Provisioning refuses to replace an existing directory. The archive is
-`aarch64--glibc--stable-2025.08-1.tar.xz`, SHA-256
-`dfb47eee874eef9e8a7fc042eee4e0a183f444b6bcde6a82fef8f009918389c9`.
-The probe prints tool versions and ELF relocations. It exercises native C calls,
-`i64` values, `u128` arguments/results, direct and indirect Tail calls
-with spilled arguments, a large inline-probed frame, data addresses and a
-recorded UDF trap. The expected trap runs in a child process.
-Keep the tool/version output with qualification results; the toolchain's libc
-is a development input, not evidence for the release's glibc 2.28 floor.
-This Bootlin GCC also injects 4096-byte maximum/common ELF page sizes through
-its linker specs. Its linked binaries qualify the 4 KiB test environment only.
-Use native release tools and test the resulting ELF layout before claiming
-support for larger kernel page sizes; do not carry those overrides into releases.
-
 ## Build the ARM compiler on x86
 
 Cross-building the Rust compiler is a development facility. It does not add a
 user-facing Plenty cross-compilation mode. Install the matching Rust target and
-supply both Rust and C build tools:
+supply both Rust and C build tools (with `ARM_TOOLS` pointing to an AArch64
+GCC/glibc sysroot such as Bootlin's `aarch64--glibc--stable-2025.08-1`):
 
 ```sh
 rustup target add aarch64-unknown-linux-gnu

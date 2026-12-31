@@ -152,15 +152,12 @@ To change a fork:
    needs the user's authorization.
 5. In the Plenty PR, remove the override, run
    `cargo update -p regalloc2` or `cargo update -p cranelift-codegen`, and
-   commit the lockfile with the measurements. Update
-   `experiments/kernels/harness/Cargo.lock` the same way so hand-written CLIF
-   is compiled by the same backend.
+   commit the lockfile with the measurements.
 
 Keep each fork commit small and self-contained, with the reproduction in its
 message, so it can be offered upstream. To take an upstream release, rebase
 `fork` onto the release tag, resolve conflicts with the fork's commits, and
-treat the result as a dependency update. `scripts/aarch64-probe` and the older
-experiments keep their own crates.io pins.
+treat the result as a dependency update.
 
 <span id="rust-build-profiles"></span><span id="ci-build-caches-and-timings"></span><span id="dependency-cache"></span><span id="compiled-function-cache"></span><span id="timings"></span><span id="github-source-highlighting"></span>
 

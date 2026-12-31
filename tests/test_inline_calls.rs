@@ -301,8 +301,7 @@ fn unreferenced_inlined_functions_trap_if_called() {
 /// native conversion returns an owned Result into the containing frame.
 #[test]
 fn shared_range_wrappers_retain_context_free_conversion_calls() {
-    let source = include_str!("../experiments/dictionary-hits/built-3-1000000.plenty")
-        .replace("1000000", "20");
+    let source = include_str!("fixtures/kernels/dictionary_hits.plenty").replace("1000000", "20");
     let calls = calls_in(&source, "main", "20\n");
     assert!(
         !calls
