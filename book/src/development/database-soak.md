@@ -106,7 +106,7 @@ judged by how many pairs rise and how many fall (Mann–Kendall), at 1 in 1,000.
 - *A slow leak does not pass.* A leak continues, so its growth is proportional
   to the length of the run, while noise is not. `detectable_bytes_per_request`
   in the summary gives the smallest steady leak that the run would find.
-  In six hours that is about 0.15 bytes for each request; in ten minutes, 6.
+  In six hours that is about 0.15 bytes for each request; in ten minutes, 5.
 
 A smaller leak, or one that happened only in the first half, passes the second
 rule. Leaks of pooled connections, descriptors or actors do not depend on it.
@@ -130,4 +130,12 @@ Each defect was put in a copy of the shop, which then ran with `--program`:
 
 ## Results
 
-RESULTS
+On an AMD Ryzen 7 7840HS with Linux 7.3.8, PostgreSQL 19.0 and Redis 8.12.2:
+
+| Run | Requests | Sales confirmed | Unknown, of which happened | Longest rest until all is returned | Memory at rest, first and highest | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10 min, seed 1 | 472,878 | 227,032 | 11,834, 5,146 | 2.3 s | 1.79 and 2.03 MiB | Passed |
+| 10 min, seed 2 | 470,970 | 226,958 | 10,846, 3,394 | 2.0 s | 1.80 and 1.94 MiB | Passed |
+
+Every fault ran three or four times in each. No request that began after the
+end of a fault failed. The run of several hours has not been made.

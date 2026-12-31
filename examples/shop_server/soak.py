@@ -756,6 +756,8 @@ class Soak:
         self.answers = Counter()
         self.problems = []
         self.problem_count = 0
+        # Why the soak itself could not go on.
+        self.error = None
         self.fault_counts = Counter()
         self.slowest = {"recovery": 0.0, "settling": 0.0, "lag": 0.0}
         self.began = time.time()
@@ -990,7 +992,7 @@ class Soak:
         )
 
     async def shut_down(self):
-        """SIGTERM must end the shop with status 0 and leave no session."""
+        """SIGTERM must end the shop with status 0."""
         self.shop.ended.cancel()
         self.shop.process.terminate()
         try:
@@ -1011,6 +1013,7 @@ class Soak:
     def write_summary(self, result):
         summary = {
             "result": result,
+            "error": self.error,
             "seed": self.options.seed,
             "clients": self.options.clients,
             "pause": self.options.pause,
@@ -1080,7 +1083,8 @@ async def drive(soak):
     except asyncio.CancelledError:
         return "interrupted"
     except (SoakError, ExceptionGroup, OSError, TimeoutError) as error:
-        print(f"the soak cannot go on: {error!r}", file=sys.stderr)
+        soak.error = repr(error)
+        print(f"the soak cannot go on: {soak.error}", file=sys.stderr)
         return "error"
     finally:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
