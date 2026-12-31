@@ -306,6 +306,7 @@
 # Reference
 
 - [Reference](design/index.md)
+    - [Design principles](design/principles.md)
     - [Language contract](design/language/index.md)
         - [Language overview](design/language/01-overview/index.md)
         - [Source files and declarations](design/language/02-source/index.md)

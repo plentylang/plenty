@@ -160,14 +160,13 @@ pub class Completions[T]:
             index = self.vacant()
             self.insert(index, future)
             return Ok(Nothing)
-        mut index = self.finished()
-        while index < 0:
-            self.pause(u64.MAX)
-            index = self.finished()
+        index = self.wait_finished()
         future = pool.submit(job)?
         match replace(self._slots[index], Some(future)):
             case Some(previous):
-                Ok(Some(previous.result()))
+                # wait_finished observed this slot before we submitted job.
+                # Only the previous future is known to have finished.
+                Ok(Some(previous.__ready_result()))
             case Nothing:
                 __trap("Completions.submit: finished slot is empty")
 
@@ -175,16 +174,21 @@ pub class Completions[T]:
         index = self.finished()
         if index < 0:
             return Nothing
-        Some(self.take(index))
+        Some(self.take_ready(index))
 
     # Nothing when no job is outstanding.
     pub def next(self: &mut Completions[T]) -> Option[Result[T, FutureError]]:
         if self._count == 0:
             return Nothing
+        index = self.wait_finished()
+        Some(self.take_ready(index))
+
+    # Requires at least one outstanding job.
+    def wait_finished(self) -> i64:
         while True:
             index = self.finished()
             if index >= 0:
-                return Some(self.take(index))
+                return index
             self.pause(u64.MAX)
 
     # Ok(Nothing) when no job is outstanding.
@@ -194,7 +198,7 @@ pub class Completions[T]:
         while True:
             index = self.finished()
             if index >= 0:
-                return Ok(Some(self.take(index)))
+                return Ok(Some(self.take_ready(index)))
             if cancel.is_cancelled():
                 return Err(WaitError.Cancelled)
             if deadline.expired(&monotonic_now()):
@@ -217,7 +221,7 @@ pub class Completions[T]:
                     pass
             index = self.finished()
             if index >= 0:
-                return Ok(Selected[Result[T, FutureError], M].First(self.take(index)))
+                return Ok(Selected[Result[T, FutureError], M].First(self.take_ready(index)))
             if deadline.expired(&monotonic_now()):
                 return Err(WaitError.TimedOut)
             if self._count > 0:
@@ -272,14 +276,90 @@ pub class Completions[T]:
     def pause(self, slice: u64) -> ():
         __wait_for_any[T](self._slots, slice)
 
-    def take(self: &mut Completions[T], index: i64) -> Result[T, FutureError]:
+    # Only for a slot observed by finished() or wait_finished().
+    def take_ready(self: &mut Completions[T], index: i64) -> Result[T, FutureError]:
+        future = self.remove(index)
+        future.__ready_result()
+
+    def remove(self: &mut Completions[T], index: i64) -> Future[T]:
         match replace(self._slots[index], Nothing):
             case Some(future):
                 unchecked:
                     self._count -= 1
-                future.result()
+                future
             case Nothing:
                 __trap("Completions: slot is empty")
+
+pub enum RaceFailure[E]:
+    Job(E)
+    Future(FutureError)
+
+pub enum RaceError[T, E, F, G]:
+    Allocation(AllocError, F, G)
+    First(SubmitError[F], G)
+    Second(SubmitError[G], Result[T, RaceFailure[E]])
+    Both(RaceFailure[E], RaceFailure[E])
+
+def race_result[
+    T,
+    E
+](outcome: Result[Result[T, E], FutureError]) -> Result[T, RaceFailure[E]]:
+    match outcome:
+        case Ok(Ok(value)):
+            Ok(value)
+        case Ok(Err(error)):
+            Err(RaceFailure[E].Job(error))
+        case Err(error):
+            Err(RaceFailure[E].Future(error))
+
+# Both jobs can hold shares of stop. Never wait for queue space while
+# the first replica could be waiting for the second to make progress.
+pub def race_ok[
+    T,
+    E,
+    F: OnceCallable[[], Result[T, E]],
+    G: OnceCallable[[], Result[T, E]]
+](
+    pool: &ThreadPoolExecutor,
+    first: F,
+    second: G,
+    stop: &CancellationToken
+) -> Result[T, RaceError[T, E, F, G]]:
+    mut done = match Completions[Result[T, E]](2):
+        case Ok(slots):
+            slots
+        case Err(error):
+            return Err(RaceError[T, E, F, G].Allocation(error, first, second))
+    match pool.submit_nowait(first):
+        case Ok(future):
+            done.insert(0, future)
+        case Err(error):
+            return Err(RaceError[T, E, F, G].First(error, second))
+    match pool.submit_nowait(second):
+        case Ok(future):
+            done.insert(1, future)
+        case Err(error):
+            stop.cancel()
+            done.cancel_queued()
+            return Err(RaceError[T, E, F, G].Second(error, race_result(done.remove(0).result())))
+    # Keep the slot number so both errors always arrive in argument order.
+    index = done.wait_finished()
+    match race_result(done.take_ready(index)):
+        case Ok(value):
+            stop.cancel()
+            done.cancel_queued()
+            drop(done.next())
+            Ok(value)
+        case Err(early):
+            match race_result(done.next().unwrap()):
+                case Ok(value):
+                    stop.cancel()
+                    Ok(value)
+                case Err(late):
+                    if index == 0:
+                        Err(RaceError[T, E, F, G].Both(early, late))
+                    else:
+                        Err(RaceError[T, E, F, G].Both(late, early))
 
 # Private machinery for the parallel pipeline merge adapters. Each submitted
 # job owns its input, so it can finish even if the caller stops consuming.
@@ -321,7 +401,7 @@ class _MergeWindow[T]:
         outcome = if self.ordered:
             index = self.head
             self.head = self.advance(index)
-            self.done.take(index)?
+            self.done.remove(index).result()?
         else:
             self.done.next().unwrap()?
         match outcome:

@@ -1,7 +1,9 @@
 # Reference
 
-Start with the [language overview](language/01-overview/index.md) or check
-current restrictions in the [support index](toolchain/02-architecture/support.md).
+Start with the [language overview](language/01-overview/index.md). The
+[design principles](principles.md) explain the goals behind the language and
+its libraries. The [support index](toolchain/02-architecture/support.md)
+lists current restrictions.
 
 | Topic | Where to look |
 |---|---|

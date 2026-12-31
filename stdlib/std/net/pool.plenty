@@ -468,6 +468,9 @@ pub class Lease:
     # The bytes that the last borrower gave to `release`; empty for a new
     # connection.
     pub def state(self) -> Result[Bytes, LeaseError]:
+        # A lease that failed keeps its hold until it is dropped.
+        if not self._state.is_open():
+            return Err(LeaseError.Closed)
         match &self._connection._hold:
             case Some(hold):
                 mut out = zeroed(native(__pool_hold_number(hold, 1u8))?)?

@@ -233,6 +233,52 @@ def main() -> Result[(), std.bytes.BytesError | NetError | RangeError | AllocErr
 }
 
 #[test]
+fn race_ok_cancels_a_losing_tcp_read_and_waits_for_cleanup() {
+    runs(
+        r#"
+from std.sync import race_ok
+
+def read_replica(stream: TcpStream, started: CancellationToken, cleaned: CancellationToken, stop: CancellationToken) -> Result[i64, NetError]:
+    mut reader = stream
+    mut byte = zeroed(1).unwrap()
+    deadline = within(5000u32).unwrap()
+    started.cancel()
+    match reader.read_before(&mut byte, 0, 1, &deadline, &stop):
+        case Err(NetError.Cancelled):
+            sleep(&milliseconds(20u32))
+            cleaned.cancel()
+            Err(NetError.Cancelled)
+        case _ as other:
+            other
+
+def main() -> Result[(), AllocError | IoError | NetError | PoolError | RangeError]:
+    stop = CancellationToken()?
+    started = CancellationToken()?
+    cleaned = CancellationToken()?
+    deadline = within(5000u32)?
+    listener = listen(&loopback_v4(0u16), 1)?
+    client = connect(&listener.local_address()?, &deadline, &stop)?
+    peer = listener.accept(&deadline, &stop)?
+    reading = started.share()
+    finished = cleaned.share()
+    cancel = stop.share()
+    slow = def once [peer, reading, finished, cancel]() -> Result[i64, NetError]:
+        read_replica(peer, reading, finished, cancel)
+    fast = def once [started]() -> Result[i64, NetError]:
+        started.wait()
+        sleep(&milliseconds(20u32))
+        Ok(42)
+    with ThreadPoolExecutor(2, 2)? as pool:
+        value = race_ok(pool, slow, fast, &stop).unwrap()
+        print(value, cleaned.is_cancelled())?
+    drop(client)
+    Ok(())
+"#,
+        "42 True\n",
+    );
+}
+
+#[test]
 fn addresses_parse_and_format() {
     runs(
         r#"

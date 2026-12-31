@@ -871,9 +871,12 @@ fn a_held_response_outlasts_its_client() {
 /// it the loan from a pool.
 #[test]
 fn a_client_that_leaves_cancels_the_token_of_its_handler() {
+    let authority = std::fs::read_to_string(format!("{}/ca.pem", support::tls_fixtures())).unwrap();
+    let authority = format!("{authority:?}");
     for (secure, workers) in TRANSPORTS {
         let settings = [
             ("secure", secure),
+            ("ca_pem", &authority),
             ("workers", workers),
             ("timeout_ms", "8000u32"),
             ("response_timeout_ms", "20000u32"),

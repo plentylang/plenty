@@ -31,8 +31,8 @@ CLI/data, JSON-service, mutual-TLS and HTTP qualification checks.
 | Priority | Work | First step |
 | ---: | --- | --- |
 | 1 | [B13 — allocator coverage](#b13-coverage-checklist) | Check typed serialization against provider stack bounds separately from [JSON encoder storage](design/stdlib/json.md#choose-encoder-storage). |
-| 2 | B11 — returning a borrow chosen from several parameters | Assess extending [two-source shared views](completed-work/language-and-tooling.md#b11-borrowing) to ordinary references and wrapped returns. Preserve independent lookup keys. |
-| 3 | [B19 — record layout](#remaining-performance-work) | Measure natural field packing against 16-byte slots on representative records. Compare size, copy cost and elapsed time before deciding how to represent compact sums such as `Option[Box[T]]`. |
+| 2 | B11 — broader stored references | Assess extending [single-origin view classes](design/language/05-ownership/view-classes.md) and [shared-view lists](design/language/05-ownership/04-returned-references.md#lists-of-shared-borrows) to multi-origin view classes, nested optional/fallible view payloads, or borrowed pipeline `reduce` over non-copyable items. |
+| 3 | [B19 — record layout](#remaining-performance-work) | Use the [class field measurements](completed-work/performance.md#native-width-class-fields) to evaluate compact sum representations such as `Option[Box[T]]`. Compare size, copy cost and elapsed time. |
 | 4 | B85 — actor HTTPS throughput | Improve the one-worker small GET and recheck all six cases on an idle host. Follow with mixed-load tail latency and native ARM qualification. |
 | 5 | B96 — integer intervals | Build on `min`, `max` and enumeration bounds. Extend [comparison narrowing](design/language/03-types/intervals.md#limits) to `if` expressions, then consider `match` arms separately. |
 | 6 | B76 — analytical workloads | Use large or rejection-heavy sales reports to decide where streaming multiple outputs pays off. |
@@ -54,10 +54,6 @@ the work areas below. They do not reorder the ranked batches.
   randomness, compare passing protocols explicitly with selecting services
   at compile time. Require visible dependencies and measure compilation,
   allocation and teaching costs before considering syntax.
-- **Task composition (B22).** Try a library
-  operation for the first successful result from two replicas. Compare it
-  with taking the first completion. Test an early failure, cancellation
-  during I/O, joining the loser and preserving work on failed submission.
 - **Test selection (B17/B19).** Before skipping tests, compare predicted
   dependencies with full runs after body, signature, generic and effect
   changes. Include tests that depend on files or other external inputs.
@@ -133,7 +129,9 @@ stacks trade pinning/relocation for reservations and fatal unchecked exhaustion.
 Retaining native concurrency remains an option. Prefer library APIs over new
 syntax; require bounded queues/backpressure, failed-send ownership, joins on
 all exits, cooperative cancellation and partial-result cleanup. Scoped generic
-tasks need not wait for heterogeneous callback storage in B32.
+tasks need not wait for heterogeneous callback storage in B32. Compare the
+application code for the relevant [B104 scenarios](#b104--concurrency-ergonomics-and-qualification)
+when evaluating a task model.
 
 **B32 — additional callback representations.** Borrowed nonescaping erased
 modes or worker-bound boxes need registry/event-handler use cases and a
@@ -147,7 +145,7 @@ C ABI callbacks and foreign-library lifetimes remain B28.
 
 | ID | Remaining work | Scope / dependency |
 | --- | --- | --- |
-| B11 | Broader borrowing | Stored references and views beyond [single-origin view classes](design/language/05-ownership/view-classes.md) and [indexed text fields](completed-work/libraries.md#indexed-text-fields-issue-1141), nested optional/fallible view payloads, returning a borrow from several parameters beyond two shared views (including borrowed pipeline `reduce` over non-copyable items), symbolic-index collection loans, field-precise loans through `mut` reference bindings, and storing a borrowing generator in a class field (issue #899). Parameters borrowing a reference-carrying value (`&Option[&T]`, references to references); per-name sub-place loans past an exclusive dereference. Preserve owner/variant stability and temporary lifetimes; measure precision against compile-time cost. [Archived proposal](https://github.com/plentylang/completed-proposals/blob/main/returned-reference-enums.md); [delivered subset](completed-work/language-and-tooling.md#b11-borrowing). |
+| B11 | Broader borrowing | Stored references and views beyond [single-origin view classes](design/language/05-ownership/view-classes.md), [lists of shared borrows](design/language/05-ownership/04-returned-references.md#lists-of-shared-borrows), and [indexed text fields](completed-work/libraries.md#indexed-text-fields-issue-1141); nested optional/fallible view payloads; borrowed pipeline `reduce` over non-copyable items; symbolic-index collection loans; field-precise loans through `mut` reference bindings; storing a borrowing generator in a class field (issue #899); parameters borrowing reference-carrying `Option`/`Result` (`&Option[&T]`, `&mut list[&strview]`, references to references); and per-name sub-place loans past an exclusive dereference. Preserve owner/variant stability and temporary lifetimes; measure precision against compile-time cost. [Archived proposal](https://github.com/plentylang/completed-proposals/blob/main/returned-reference-enums.md); [delivered subset](completed-work/language-and-tooling.md#b11-borrowing). |
 | B12 | Practical I/O and iteration | Reassigning a binding to a frame borrowing another owner (storing a borrowing frame in a class field is B11). Cached scalar counts remain optional pending workload evidence. Explore [one borrowed text type](proposals/unified-borrowed-text.md) (unapproved; ordinary references and retained string handles remain supported). Further adapters need use cases; pipeline extensions are B75 and portable path semantics are B18. [Delivered subset](completed-work/language-and-tooling.md#b12-io-and-iteration). |
 | B13 | Explicit allocator control | Extend allocator selection to remaining allocating language and `std` operations (keep system shorthand, forbid silent fallback). Extend [destination-owned SQLite field decoding](design/stdlib/sqlite-rows.md) beyond proven row/provider shapes. Audit remaining routing, provenance and scratch allocation. Retain explicit control for separate destinations and retries. Remaining [fixed-capacity](https://github.com/plentylang/completed-proposals/blob/main/fixed-capacity.md) work: decide `collect_into`, byte output ranges (`&mut [u8]`) and a bytes growth protocol; copying values holding fixed collections; decide how generic code can request `reserve` without breaking growth protocol implementations. [Sequence and checklist](#b13-explicit-allocator-implementation-sequence); [direction](https://github.com/plentylang/completed-proposals/blob/main/allocator-experiments.md); [delivered subset](completed-work/language-and-tooling.md#b13-explicit-allocator-experiments). |
 | B14 | Typed error composition | Broader `Option`/`Result` adapters, typed composition of parsing/conversion errors, and loop-range proofs for shift counts as well as divisors. Preserve precise errors and use `Failure` only as a last resort; human-readable reporting extensions are B71. [Delivered subset](completed-work/language-and-tooling.md#b14-errors); [checked-default validation](completed-work/checked-default-validation.md). |
@@ -157,6 +155,7 @@ C ABI callbacks and foreign-library lifetimes remain B28.
 | B19 | Measured codegen and storage | See [remaining performance work](#remaining-performance-work) and the [completed performance record](completed-work/performance.md). |
 | B20 | Optional backends | Evaluate instruction and ABI coverage, tail calls, compile time, memory and runtime performance of the [LLVM and GCC experiments](completed-work/language-and-tooling.md#b20-experimental-backends). Evaluate the [libgccjit proposal](proposals/codegen-gcc.md) before adopting another production backend or common IR. Cranelift stays the production backend (the [Rust-source proposal](https://github.com/plentylang/completed-proposals/blob/main/rust-source-backend.md) was rejected). Rust crate dependencies are B17. |
 | B22 | Native concurrency extensions | User-facing scoped pool jobs borrowing the submitting scope; broader iterator/closure mapping, streaming results, richer certified effects/types, rendezvous and broader selection; bounded blocking `Submitter` submit when needed. Mutable, one-shot, borrowed, generator-containing and indirect map callbacks, and generator frames in worker arguments/bodies (issue #909). Richer pool identity/order and callback effect inference. Preserve fallible submission and deterministic shutdown. See [follow-on scope](#scope-of-follow-on-work) and [delivered subset](completed-work/language-and-tooling.md#b22-native-concurrency). |
+| B104 | Concurrency ergonomics and qualification | Build and maintain [representative programs](#b104--concurrency-ergonomics-and-qualification) to assess the cost of concurrency in application code. |
 | B23 | SIMD extensions | Header caching and `Option` retest for transfers, guarded numerical state for transfers and parameter views, and broader call-boundary optimization (issue #929). Vector-count-owning views (needs B11 stored references), broader vector shapes, further predicates, [bitwise and 64-bit filter counts, column folds and range sources](proposals/automatic-simd.md), automatic lanes for consumed `Bytes`, `bytes` and `&array` loops, runtime ISA selection and parallel scans. Deterministic reciprocal square root estimates wait on integer lane shifts and float/integer lane bitcasts. Require separate evidence; hide alignment/tail/target bookkeeping, preserve checked arithmetic and ordered floating folds, and do not treat generic lists as packed arrays. Rejected experiments (declared-vector adoption issue #967, `rsqrtps` issue #946, [bitpacked clist](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/bitpacking.md) issue #655) are not scheduled. [Spikes/backend gates](https://github.com/plentylang/completed-proposals/blob/main/std-simd/evidence.md); [delivered subset](completed-work/performance.md#b23-simd). |
 | B24 | Automatic parallelization | Deferred beyond B34. Require evidence that effects, cleanup, allocation failures and result ordering remain correct; a thread-count setting alone is insufficient. |
 | B27 | Expanded C representations | Typed borrowed numeric/text/byte buffer exports beyond [C booleans](completed-work/language-and-tooling.md#c-boolean-interoperability) and [raw C host interfaces](completed-work/language-and-tooling.md#raw-c-host-interfaces); export text/byte buffers and views, error sums of payload-free enums, payload-carrying errors, recoverable returned ownership and explicit class-method adapters. Keep allocator provenance, output initialization and error-path transfer visible. [Owned export contract](design/facilities/04-interop/owned-exports.md). |
@@ -220,10 +219,10 @@ code-size growth.
   loop-carried bounds for unsigned locals written by constant remainder, and
   `Bounded` intervals with negative lower bounds. Plain integer fields receive
   no inferred bound (whole-program inference was rejected).
-- **Layout and cleanup:** natural record-field packing beyond 16-byte slots,
-  compact sum tags and niches (including `Option[Box[T]]`, which waits on record
-  packing), relocation/release plans for records holding ranges, sums or managed
-  fields, records over 192 bytes, and tuple release plans. Measure inline copies
+- **Layout and cleanup:** packing for tuple and multi-field variant payloads,
+  compact sum tags and niches (including `Option[Box[T]]`), relocation/release
+  plans for records holding ranges, sums or managed fields, records over
+  192 bytes, and tuple release plans. Measure inline copies
   beyond current runtime-copy paths; owned temporaries and nonscalar list rows
   still use runtime helpers. See the [inline text study](completed-work/performance.md#inline-text-in-records)
   for the trade-off between field width and allocation requests.
@@ -445,3 +444,27 @@ Current status:
 - B18.1 and B18.6 design research can run together; B18.3 and B18.4 can proceed
   in separate worktrees after the common target description settles. User-facing
   cross-compilation, Intel macOS and Windows ARM64 remain separate decisions.
+
+## B104 — Concurrency ergonomics and qualification
+
+Build a set of small, executable programs to check whether Plenty
+[keeps concurrent programs simple](design/principles.md#keep-concurrent-programs-simple).
+Record gaps where a program cannot yet be written.
+
+| Application task | What to check |
+|---|---|
+| Fetch three URLs concurrently | Collect the results and account for each failure. |
+| Return the first successful response | Cancel the other requests and handle the case where all fail. |
+| Process 10,000 files | Keep at most eight in flight and release each file promptly. |
+| Query a database from an HTTP handler | Reuse an ordinary query helper. End the lease on every exit and return the connection to the pool only if it is ready for another request. |
+| Cancel a slow query when the HTTP client disconnects | Stop the work and ensure the next borrower gets a usable connection. |
+| Share a cache across handlers | Coordinate updates without exposing synchronization details to each handler. |
+| Restart a failed service | Bound retries and account for outstanding requests. |
+| Shut down a server gracefully | Stop accepting work, drain or cancel pending requests and release resources. |
+
+Revisit the examples periodically and when considering a new concurrency
+abstraction. Compare idiomatic solutions with the same resource limits and
+failure guarantees. Record the concepts, supporting types, coordination
+code and lifecycle steps each caller needs, including on failure or
+cancellation. Identify what the library or runtime could handle once for
+all callers. Avoid line-count targets.

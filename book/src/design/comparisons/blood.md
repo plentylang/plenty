@@ -6,9 +6,10 @@ with `?`. Both can parse fields without copying their text, shrink a failing
 randomized test and show where a program allocates.
 
 The differences become clearer when something goes wrong. If a list cannot
-grow, Plenty lets the caller handle the allocation error. When several
-replicas race to answer a request, Blood can wait for the first success
-even after an early error, then cancel and join the remaining tasks.
+grow, Plenty lets the caller handle the allocation error. When two
+replicas race to answer a request, both languages can wait past an early
+error and cancel the loser. Plenty makes the pool, stop token and recovery
+of unsubmitted jobs explicit.
 
 This comparison describes Plenty as documented in this book. The Blood
 side uses Anomaly's `dev` guides and selected sources reviewed on
@@ -25,8 +26,8 @@ the safety of a particular compiler build.
 
 | If the job is to… | Good fit | Deciding factor |
 |---|---|---|
-| [Borrow a result from either input](#borrowing-a-result-from-either-input) | Both | Plenty checks two shared views at direct calls. Blood can describe a larger set of possible sources |
-| Keep fields from one buffer without copying their text | Both | Plenty indexes field boundaries. Blood stores views and can also mix sources in one collection |
+| [Borrow a result from multiple inputs](#borrowing-a-result-from-either-input) | Both | Plenty infers multiple origins from function bodies at direct calls with no extra signature syntax. Blood can also name origins explicitly on signatures |
+| Keep fields from one or more buffers without copying their text | Both | Both store shared views in lists (`list[&strview]`, `Vec<view str>`) and mix sources in one collection; Plenty also offers indexed field tables (`std.text.fields`) |
 | [Store many labels](#the-cost-of-text) | Depends | Blood fits 23 bytes inline on 64-bit targets. Plenty fits seven and shares long text when copied |
 | Keep serving requests after an allocation fails | Plenty | Recoverable growth errors, allocator selection and bounded storage |
 | Require a resource to be explicitly consumed | Blood | Linear types and checked obligations on exit |
@@ -40,8 +41,8 @@ the safety of a particular compiler build.
 |---|---|---|
 | [Shrink and replay a failing input](#reproducing-a-failure) | Both | Plenty replays bounded integer draws in native tests. Blood can replay recorded choices in its VM |
 | Run a request against a simulated host | Blood | Statically selected services, failure simulation and deterministic task tests |
-| [React to the first completion](#concurrency-and-failure-isolation) | Both | Any finished job can wake Plenty's collector. Blood's `race` also cancels and joins the rest |
-| Wait for the first successful replica and join the loser | Blood | `race_ok` handles an early error and manages cancellation and cleanup |
+| [React to the first completion](#concurrency-and-failure-isolation) | Both | Plenty's `Completions.next` returns one result. Blood's `race` also cancels and joins the rest |
+| Wait for the first successful replica and join the loser | Both | Plenty's `race_ok` takes two pool jobs and a shared stop token |
 | Restart one failed component of a Linux service | Plenty | Supervised actors with separate heaps and bounded mailboxes |
 
 ### Building and measuring applications
@@ -78,8 +79,12 @@ escape. A `Vec<view str>` can keep several such loans alive. For example,
 `std.text.split_views` can build a collection of fields without copying the
 text of every field. The vector itself may need storage.
 
-Plenty checks both sources of a [returned shared view](../language/05-ownership/04-returned-references.md#choosing-between-two-shared-views)
-at direct calls.
+Plenty infers the returned origins of a
+[returned borrow](../language/05-ownership/04-returned-references.md#choosing-between-multiple-inputs)
+at direct calls across `&strview`, `&[T]`, `&T`, `&mut T`, `Option`, `Result`,
+and [lists of shared borrows](../language/05-ownership/04-returned-references.md#lists-of-shared-borrows)
+(`list[&strview]`, `list[&T]`, `list[&[T]]`), without adding origin syntax to
+signatures.
 
 ```plenty
 def label(fallback: &strview, override_text: &strview, use_override: bool) -> &strview:
@@ -87,22 +92,28 @@ def label(fallback: &strview, override_text: &strview, use_override: bool) -> &s
         return override_text
     fallback
 
-def main() -> Result[(), IoError]:
-    print(label("default", "custom", True))?
+def main() -> Result[(), AllocError | IoError]:
+    a = "default"
+    b = "custom"
+    chosen = [label(a, b, False), label(a, b, True)]?
+    print(",".join(&chosen)?)?
     Ok(())
 ```
 ```output
-custom
+default,custom
 ```
 
-Both inputs must stay valid through the last use of the result. A parameter
-used only as a lookup key is free after the call. Plenty limits this choice
-to two shared view parameters, including the first reference parameter.
-Ordinary references and exclusive views have one origin. For a parser over
-one input, [`std.text.fields`](../stdlib/text.md#borrowed-fields) keeps
-the buffer borrowed alongside a byte index. Repeated lookups borrow each
-field in place. The [view class](../language/05-ownership/view-classes.md)
-ties the index and every result to that single source.
+Every returned origin stays valid through the last use of the result, while a
+parameter used only as a lookup key is free after the call. Multi-origin
+inference requires a direct call and includes the first reference parameter;
+recursive calls, `Callable` values, and boxed protocols keep the single-origin
+rule. A `list[&strview]` or `list[&T]` unions the origins of every element
+inserted into it, can be read across calls via `&list[...]` or returned by
+value, and rejects `&mut list[...]` parameters to keep container mutation
+sound without lifetime variables. For a parser over one buffer that wants no
+per-field descriptor array, [`std.text.fields`](../stdlib/text.md#borrowed-fields)
+also indexes field boundaries in a single-origin
+[view class](../language/05-ownership/view-classes.md).
 
 ### Ownership at the call site
 
@@ -362,8 +373,13 @@ Plenty provides [scoped threads, executors, futures and channels](../facilities/
 [`Completions`](../stdlib/sync.md) limits outstanding jobs and hands back
 results as they finish. If submission fails, the caller gets the job back.
 A job finishing in any slot wakes the collector, even when jobs run in
-different pools. Returning a winning result leaves the
-application responsible for cancelling and collecting other work.
+different pools. Taking one completion leaves other jobs running.
+
+For two replicas, [`std.sync.race_ok`](../stdlib/sync.md#first-successful-result)
+waits past an early error. On success it signals a shared token, cancels
+queued losing work and collects the other future before returning.
+A running read must use the token to stop promptly. If the pool rejects
+the second job, the caller gets it back along with the first job's outcome.
 
 For a service that must survive a handler trap, Plenty offers a different
 unit of recovery. On x86-64 and AArch64 GNU/Linux,
@@ -522,17 +538,13 @@ can show where the parser allocates and how many text bytes it copies.
 If a [randomized test](#reproducing-a-failure) finds a bad field selection,
 Plenty can shrink the integer draws and replay the failing case.
 
-Three questions remain for the [follow-up experiments](../../backlog.md#lessons-from-the-blood-comparison).
+Two questions remain for the [follow-up experiments](../../backlog.md#lessons-from-the-blood-comparison).
 
 1. **[How should a test substitute services?](#substituting-services-in-tests)**
    Give a cache a fake clock and an in-memory filesystem. Compare passing
    both explicitly with selecting them at compile time. Can readers tell
    which helpers use each service? Measure build time and allocations.
-2. **[What should a replica race guarantee?](#concurrency-and-failure-isolation)**
-   Try a scoped operation that waits for the first success even if the
-   first reply is an error. Can the scope cancel the other read during
-   I/O and join the losing task before returning?
-3. **[Which tests can safely be skipped?](#from-an-edit-to-a-measurement)**
+2. **[Which tests can safely be skipped?](#from-an-edit-to-a-measurement)**
    Use dependencies to predict which tests a change to a body, signature,
    generic definition or worker effect could break. Compare each selection
    with a full run. Include tests that read files outside the compiler's

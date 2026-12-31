@@ -1465,6 +1465,16 @@ impl Lower<'_> {
                 .at
                 .error("replace requires a mutable class field or collection element"));
         }
+        if let Expression::Index(base, _) = &ungroup(target).kind
+            && self
+                .place_type(base)
+                .map(classes::unbox)
+                .is_some_and(|ty| ty.is_view_list())
+        {
+            return Err(target.at.error(
+                "cannot use `replace` on a list of borrowed views; read `xs[i]` and assign `xs[i] = v`",
+            ));
+        }
         let (ty, temp, loan) = self.borrow_place_after_value(
             target,
             value,

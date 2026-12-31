@@ -190,17 +190,13 @@ impl Lowerer<'_, '_> {
         let place = self.bcx.ins().iadd_imm_s(storage, offset);
         let value = if ty.flat_field() {
             self.bcx.ins().uextend(types::I128, place)
+        } else if let Some(storage) = metadata::scalar_storage(ty) {
+            // A scalar-backed wrapper can have a wide SSA value even when
+            // the field itself occupies just one byte.
+            self.scalar_value(place, &storage, ty)
         } else {
-            // On little-endian targets the scalar's native bits start at the
-            // slot address. Loading i128 before unpacking keeps both word
-            // loads on x86-64 even when the high word is unused.
-            let width = if ty.is_numeric() || *ty == Ty::Bool {
-                clif_type(ty.clone())
-            } else {
-                types::I128
-            };
             self.bcx.ins().load(
-                width,
+                types::I128,
                 cranelift_codegen::ir::MemFlagsData::trusted(),
                 place,
                 0,
@@ -402,9 +398,8 @@ impl Lowerer<'_, '_> {
     ) -> Result<()> {
         let (record, _) = self.pop_typed(Ty::Class(t.clone()))?;
         let definition = t.get();
-        for (index, (_, field)) in definition.fields.iter().enumerate() {
-            let offset = definition.field_offset(index) as i64;
-            let (value, _) = self.record_field(record, offset, field);
+        for (offset, field) in definition.field_layout() {
+            let (value, _) = self.record_field(record, offset as i64, field);
             self.stack.push((value, field.clone()));
         }
         Ok(())

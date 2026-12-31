@@ -68,9 +68,9 @@ pub(super) fn after_drop_job(ops: &[Op]) -> Option<&[Op]> {
 }
 
 /// The function a call op names, if any.
-fn callee(op: &Op) -> Option<&str> {
+pub(super) fn callee(op: &Op) -> Option<&str> {
     match op {
-        Op::Call(name) => Some(name),
+        Op::Call(name) | Op::TailCall(name) => Some(name),
         Op::ClosureCall(closure) if !closure.name.is_empty() => Some(&closure.name),
         _ => None,
     }

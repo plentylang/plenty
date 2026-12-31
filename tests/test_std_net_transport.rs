@@ -88,6 +88,22 @@ fn failures_are_reported_once_and_end_the_transport() {
     );
 }
 
+/// `TransportState` applies the order of checks itself, so a carrier that looks
+/// at the token first, or allocates first, cannot change it.
+#[test]
+fn a_carrier_cannot_change_the_order_of_checks() {
+    assert_eq!(
+        output(include_str!("fixtures/transport/carrier.plenty")),
+        "empty write ok, calls 0 ended 0 open True\n\
+         write Net(std.net.NetError.Cancelled), calls 1 ended 1 open False\n\
+         empty write Closed, calls 1 ended 1 open False\n\
+         start_tls Net(std.net.NetError.Cancelled), calls 0 ended 1 open False\n\
+         stream Net(std.net.NetError.Cancelled) Closed\n\
+         lease Net(std.net.NetError.Cancelled) Closed lent 1\n\
+         lent 0\n"
+    );
+}
+
 #[test]
 fn consuming_more_than_is_pending_traps() {
     support::assert_file_traps(
@@ -108,7 +124,8 @@ def main() -> ():
 }
 
 /// Random calls on `Stream` and the pool's `Lease`, checked against a model of
-/// the documented contract; then calls that end while they wait. Every new
+/// the documented contract; then calls that end while they wait. Cancelling a
+/// waiting actor is `a_client_that_leaves_cancels_the_token_of_its_handler`. Every new
 /// `Transport` should join the fixture. `PLENTY_TRANSPORT_SEEDS` sets the
 /// number of seeds for longer runs.
 #[cfg(all(
@@ -123,23 +140,31 @@ fn every_transport_keeps_the_same_contract() {
         Err(_) => 60,
     };
     // A sequence of calls from a thread, a serial actor and a parallel actor.
-    let sequences = "0 True 0 0\n1 True 0 0\n2 True 0 0\n";
-    // Encrypted, call (-1 exchanges 3 MB, 1 reads, 2 writes, 3 starts TLS),
+    let sequences = "0 True 0 0 0\n1 True 0 0 0\n2 True 0 0 0\n";
+    // Then from each of them: encrypted, call (-1 exchanges 3 MB, 1 reads, 2 writes, 3 starts TLS),
     // cancelled or out of time, the outcome, and whether the peer received a
     // correct prefix of the interrupted write.
     let mut waits = String::new();
-    for (secure, calls) in [("False", &[-1, 1, 2, 3][..]), ("True", &[-1, 1, 2])] {
-        for call in calls {
-            let endings: &[_] = match call {
-                -1 => &[("False", "ok")],
-                _ => &[("False", "TimedOut"), ("True", "Cancelled")],
-            };
-            for (cancelling, outcome) in endings {
-                for kind in ["stream", "lease"] {
-                    waits += &format!("{kind} {secure} {call} {cancelling} {outcome} True\n");
+    for (round, place) in [(3, "thread"), (4, "serial"), (5, "parallel")] {
+        for (secure, calls) in [("False", &[-1, 1, 2, 3][..]), ("True", &[-1, 1, 2])] {
+            for call in calls {
+                let endings: &[_] = match call {
+                    -1 => &[("False", "ok")],
+                    // An actor is out of time only.
+                    _ if place != "thread" => &[("False", "TimedOut")],
+                    _ => &[("False", "TimedOut"), ("True", "Cancelled")],
+                };
+                for (cancelling, outcome) in endings {
+                    for kind in ["stream", "lease"] {
+                        waits += &format!(
+                            "{place} {kind} {secure} {call} {cancelling} {outcome} True\n"
+                        );
+                    }
                 }
             }
         }
+        waits += &format!("{place} stream pieces ok\n{place} lease pieces ok\n");
+        waits += &format!("{round} True 0 0 0\n");
     }
     let source = with_certificates(include_str!("fixtures/transport/conformance.plenty"));
     let dir = tempfile::tempdir().unwrap();
@@ -155,14 +180,10 @@ fn every_transport_keeps_the_same_contract() {
         // One process covers few enough seeds to stay within its time limit.
         for first in (1..=seeds).step_by(100) {
             let count = (seeds - first + 1).min(100);
-            let waits = if first == 1 {
-                format!("{waits}stream pieces ok\nlease pieces ok\n")
-            } else {
-                String::new()
-            };
+            let waits = if first == 1 { waits.as_str() } else { "" };
             assert_eq!(
                 run(&executable, &[first.to_string(), count.to_string()]),
-                format!("{sequences}{waits}3 True 0 0\nheaps 0\n"),
+                format!("{sequences}{waits}heaps 0\n"),
                 "optimize={optimize} first={first}"
             );
         }

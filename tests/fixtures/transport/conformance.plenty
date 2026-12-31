@@ -76,6 +76,7 @@ const stay_quiet: u8 = 7
 const quit: u8 = 8
 const complain: u8 = 9
 const check_rest: u8 = 10
+const cancel_soon: u8 = 11
 
 class Wire:
     tcp: Option[TcpStream]
@@ -125,7 +126,7 @@ def exactly(stream: &mut TcpStream, count: i64, deadline: &Deadline, cancel: &Ca
         at = at.wrapping_add(size)
     Some(out)
 
-def serve(listener: &TcpListener, orders: &TcpListener, config: &ServerConfig, deadline: &Deadline, never: &CancellationToken) -> ():
+def serve(listener: &TcpListener, orders: &TcpListener, config: &ServerConfig, stops: &list[CancellationToken], deadline: &Deadline, never: &CancellationToken) -> ():
     mut control = orders.accept(deadline, never).unwrap()
     control.set_no_delay(True).unwrap()
     mut wire = Wire(Nothing, Nothing)
@@ -185,9 +186,14 @@ def serve(listener: &TcpListener, orders: &TcpListener, config: &ServerConfig, d
                     received = received.wrapping_add(size)
                 good = good and 0 < received and received < count
             case 9u8:
-                # An actor may not print, since that can block its stage.
                 text = exactly(&mut control, count, deadline, never).unwrap()
                 print(text.to_text().unwrap()).unwrap()
+            case 11u8:
+                # The caller is about to wait.
+                control.write_all_before(b"+", deadline, never).unwrap()
+                sleep(&milliseconds(60u32))
+                stops[count].cancel()
+                continue
             case _:
                 return
         reply = b"+" if good else b"-"
@@ -214,6 +220,13 @@ class Peer:
     def ask(self: &mut Peer, what: u8, count: i64) -> bool:
         self.order(what, count)
         self.done()
+
+    # The peer prints, since an actor may not.
+    def say(self: &mut Peer, text: &strview) -> ():
+        line = std.bytes.from_text(text).unwrap()
+        self.order(complain, len(line))
+        self.control.write_all_before(&line[:], &after(20000u32), &token()).unwrap()
+        drop(self.done())
 
 # Model
 
@@ -406,10 +419,7 @@ def described[T: Transport](wire: &T, model: &Model) -> str:
 
 def report(peer: &mut Peer, place: &str, seed: u64, step: i64, call: Call, problem: &str) -> bool:
     text = f"{place} seed {seed} step {step} call {call.what} {call.count} context {call.how}: {problem}".unwrap()
-    line = std.bytes.from_text(&text).unwrap()
-    peer.order(complain, len(line))
-    peer.control.write_all_before(&line[:], &after(20000u32), &token()).unwrap()
-    drop(peer.done())
+    peer.say(&text)
     False
 
 # The peer's part: sends, ends its output, goes away or resets.
@@ -488,6 +498,9 @@ class Setup:
     control: u16
     bare: Handle
     secure: Handle
+    # Reach the peer through `relay`.
+    slow_port: u16
+    slow: Handle
 
 def trusting() -> TlsSettings:
     roots = std.tls.roots_from_pem(&ca_pem).unwrap()
@@ -585,11 +598,6 @@ def sequences(setup: Setup, place: &str, first: u64, count: i64) -> bool:
 
 const large: i64 = 12000000
 
-def cancel_soon(cancel: &CancellationToken, wanted: bool) -> ():
-    if wanted:
-        sleep(&milliseconds(20u32))
-        cancel.cancel()
-
 def closed[T: Transport](wire: &mut T) -> bool:
     mut byte = zeroed(1)
     ahead = after(20000u32)
@@ -598,23 +606,29 @@ def closed[T: Transport](wire: &mut T) -> bool:
     ended and named(wire.write_all_before(b"", &ahead, &never)) == "Closed" and named(wire.start_tls(&ahead, &never)) == "Closed" and len(wire.pending()) == 0
 
 # Reads ten bytes of which four arrive, writes more than the connection holds,
-# or shakes hands with a peer that does not answer.
-def interrupt[T: Transport](wire: &mut T, peer: &mut Peer, what: i64, cancelling: bool) -> str:
-    cancel = token()
-    deadline = after(20000u32 if cancelling else 20u32)
-    mut got = ""
+# or shakes hands with a peer that does not answer. Ends after about 60 ms, by
+# its deadline or by the peer.
+def interrupt[T: Transport](wire: &mut T, peer: &mut Peer, what: i64, stops: &list[CancellationToken], index: i64) -> str:
     if what == read and not peer.ask(send, 4):
         return "the peer failed"
+    # Preparing the payload takes longer than the wait, so it comes first.
     data = sequence(0, large if what == write else 0)
     mut target = zeroed(10)
-    with spawn(cancel_soon, &cancel, cancelling).unwrap() as _:
-        got = match what:
-            case 1:
-                named(wire.read_exact_before(&mut target, 0, 10, &deadline, &cancel))
-            case 2:
-                named(wire.write_all_before(&data[:], &deadline, &cancel))
-            case _:
-                named(wire.start_tls(&deadline, &cancel))
+    never = token()
+    if index >= 0 and not peer.ask(cancel_soon, index):
+        return "the peer failed"
+    cancel = &stops[index] if index >= 0 else &never
+    began = monotonic_now()
+    deadline = after(20000u32 if index >= 0 else 60u32)
+    got = match what:
+        case 1:
+            named(wire.read_exact_before(&mut target, 0, 10, &deadline, cancel))
+        case 2:
+            named(wire.write_all_before(&data[:], &deadline, cancel))
+        case _:
+            named(wire.start_tls(&deadline, cancel))
+    if monotonic_now().saturating_duration_since(&began).as_nanoseconds() < 30000000u64:
+        return f"{got} without waiting".unwrap()
     if not closed(wire):
         return f"{got} but usable".unwrap()
     got
@@ -640,12 +654,13 @@ def encrypted[T: Transport](wire: &mut T, peer: &mut Peer) -> bool:
     done = wire.start_tls(&after(20000u32), &token()).is_ok()
     peer.done() and done
 
-def scenario[T: Transport](wire: &mut T, peer: &mut Peer, what: i64, cancelling: bool, secure: bool) -> str:
+# The peer cancels `stops[index]`, or none if `index` is negative.
+def scenario[T: Transport](wire: &mut T, peer: &mut Peer, what: i64, stops: &list[CancellationToken], index: i64, secure: bool) -> str:
     if not peer.ask(accept_next, 0) or secure and not encrypted(wire, peer):
         return "no connection"
     if what < 0:
         return exchange(wire, peer, 3000 if what == -2 else 3000000)
-    interrupt(wire, peer, what, cancelling)
+    interrupt(wire, peer, what, stops, index)
 
 def opened(pool: Handle) -> Lease:
     match pool.acquire(&after(20000u32), &token()).unwrap():
@@ -682,43 +697,51 @@ def pass_on(source: &mut TcpStream, target: &mut TcpStream, buffer: &mut Bytes, 
                 return False
     True
 
-def scenarios(setup: Setup) -> ():
+# Without `stops` only deadlines end the waits. A parallel actor cannot be given
+# a token; `a_client_that_leaves_cancels_the_token_of_its_handler` covers that.
+def scenarios(setup: Setup, place: &str, stops: &list[CancellationToken]) -> bool:
     mut peer = commanded(setup)
     settings = trusting()
+    chosen: Option[&TlsSettings] = Some(&settings)
+    mut used = 0
     for secure in [False, True].unwrap():
         for what in [-1, read, write, start].unwrap():
             # A handshake cannot be repeated.
             if what == start and secure:
                 continue
             for cancelling in [False, True].unwrap():
-                if what < 0 and cancelling:
+                if cancelling and (what < 0 or len(stops) == 0):
                     continue
-                chosen: Option[&TlsSettings] = Some(&settings)
                 mut stream = std.net.transport.connect("127.0.0.1", setup.port, chosen, &after(20000u32), &token()).unwrap()
-                got = scenario(&mut stream, &mut peer, what, cancelling, secure)
+                index = used if cancelling else -1
+                if cancelling:
+                    used = used.wrapping_add(2)
+                got = scenario(&mut stream, &mut peer, what, stops, index, secure)
                 drop(stream)
                 rest = what != write or peer.ask(check_rest, large)
-                print("stream", secure, what, cancelling, got, rest).unwrap()
+                peer.say(&f"{place} stream {secure} {what} {cancelling} {got} {rest}".unwrap())
                 mut lease = opened(setup.secure)
-                again = scenario(&mut lease, &mut peer, what, cancelling, secure)
+                again = scenario(&mut lease, &mut peer, what, stops, index.wrapping_add(1) if cancelling else -1, secure)
                 # An interrupted lease keeps its connection until it goes.
                 drop(lease)
                 kept = what != write or peer.ask(check_rest, large)
-                print("lease", secure, what, cancelling, again, kept).unwrap()
-    done = token()
-    slow = listen(&loopback_v4(0u16), 4).unwrap()
-    port = slow.local_address().unwrap().port
-    with spawn(relay, &slow, setup.port, &done).unwrap() as _, done.cancel_on_exit():
-        chosen: Option[&TlsSettings] = Some(&settings)
-        mut stream = std.net.transport.connect("127.0.0.1", port, chosen, &after(20000u32), &token()).unwrap()
-        print("stream pieces", scenario(&mut stream, &mut peer, -2, False, True)).unwrap()
-        drop(stream)
-        mut config = std.net.pool.config("127.0.0.1", port).unwrap()
-        config.tls = Some(trusting())
-        pool = std.net.pool.create(config).unwrap()
-        mut lease = opened(pool.handle())
-        print("lease pieces", scenario(&mut lease, &mut peer, -2, False, True)).unwrap()
+                peer.say(&f"{place} lease {secure} {what} {cancelling} {again} {kept}".unwrap())
+    mut stream = std.net.transport.connect("127.0.0.1", setup.slow_port, chosen, &after(20000u32), &token()).unwrap()
+    pieces = scenario(&mut stream, &mut peer, -2, stops, -1, True)
+    drop(stream)
+    peer.say(&f"{place} stream pieces {pieces}".unwrap())
+    mut lease = opened(setup.slow)
+    parts = scenario(&mut lease, &mut peer, -2, stops, -1, True)
+    drop(lease)
+    peer.say(&f"{place} lease pieces {parts}".unwrap())
     peer.order(quit, 0)
+    True
+
+# What one caller does: random sequences, or without any the calls that wait.
+def uses(setup: Setup, place: &str, first: u64, count: i64, stops: &list[CancellationToken]) -> bool:
+    if count > 0:
+        return sequences(setup, place, first, count)
+    scenarios(setup, place, stops)
 
 pub class Caller:
     setup: Setup
@@ -728,7 +751,7 @@ pub class Caller:
     passed: StageCounter
 
     pub def started(self: &mut Caller, ctx: &mut Context[(), AllocError]) -> Result[(), AllocError]:
-        if sequences(self.setup, "parallel" if self.parallel else "serial", self.first, self.count):
+        if uses(self.setup, "parallel" if self.parallel else "serial", self.first, self.count, &[].unwrap()):
             drop(ctx.increment(self.passed))
         ctx.stop()
         Ok(())
@@ -742,16 +765,21 @@ pub class Caller:
 def from_serial(setup: Setup, first: u64, count: i64) -> bool:
     mut actors = stage[Caller, (), AllocError](1, 1, 1).unwrap()
     passed = actors.add_counter().unwrap()
-    drop(actors.start(Caller(setup, first, count, False, passed), 16777216).unwrap())
+    drop(actors.start(Caller(setup, first, count, False, passed), 33554432).unwrap())
     actors.run(&after(100000u32), &token()).unwrap()
     actors.counter_value(passed).unwrap() == 1u64
 
 def from_parallel(setup: Setup, first: u64, count: i64) -> bool:
     mut actors = parallel_stage[Caller, (), AllocError](1, 1, 1, 2).unwrap()
     passed = actors.add_counter().unwrap()
-    drop(actors.start(Caller(setup, first, count, True, passed), 16777216).unwrap())
+    drop(actors.start(Caller(setup, first, count, True, passed), 33554432).unwrap())
     actors.run(&after(100000u32), &token()).unwrap()
     actors.counter_value(passed).unwrap() == 1u64
+
+def secured(port: u16) -> std.net.pool.Pool:
+    mut settings = std.net.pool.config("127.0.0.1", port).unwrap()
+    settings.tls = Some(trusting())
+    std.net.pool.create(settings).unwrap()
 
 def main() -> ():
     arguments = args().unwrap()
@@ -760,30 +788,28 @@ def main() -> ():
     never = token()
     deadline = after(110000u32)
     config = std.tls.server_config(&leaf_pem, &leaf_key).unwrap()
-    for caller in range(4):
+    # The calls that wait are the same for every seed.
+    for round in range(6 if first == 1u64 else 3):
         listener = listen(&loopback_v4(0u16), 16).unwrap()
         orders = listen(&loopback_v4(0u16), 1).unwrap()
+        slow_listener = listen(&loopback_v4(0u16), 4).unwrap()
         port = listener.local_address().unwrap().port
+        slow_port = slow_listener.local_address().unwrap().port
         bare = std.net.pool.create(std.net.pool.config("127.0.0.1", port).unwrap()).unwrap()
-        mut settings = std.net.pool.config("127.0.0.1", port).unwrap()
-        settings.tls = Some(trusting())
-        secure = std.net.pool.create(settings).unwrap()
-        setup = Setup(port, orders.local_address().unwrap().port, bare.handle(), secure.handle())
-        with spawn(serve, &listener, &orders, &config, &deadline, &never).unwrap() as peer:
-            passed = match caller:
+        secure = secured(port)
+        slow = secured(slow_port)
+        setup = Setup(port, orders.local_address().unwrap().port, bare.handle(), secure.handle(), slow_port, slow.handle())
+        stops = [token() for _ in range(10)].unwrap()
+        done = token()
+        seeds = count if round < 3 else 0
+        with spawn(relay, &slow_listener, port, &done).unwrap() as _, done.cancel_on_exit(), spawn(serve, &listener, &orders, &config, &stops, &deadline, &never).unwrap() as peer:
+            passed = match round % 3:
                 case 0:
-                    sequences(setup, "thread", first, count)
+                    uses(setup, "thread", first, seeds, &stops)
                 case 1:
-                    from_serial(setup, first, count)
-                case 2:
-                    from_parallel(setup, first, count)
+                    from_serial(setup, first, seeds)
                 case _:
-                    # The same for every seed.
-                    if first == 1u64:
-                        scenarios(setup)
-                    else:
-                        commanded(setup).order(quit, 0)
-                    True
-            print(caller, passed, bare.stats().lent, secure.stats().lent).unwrap()
+                    from_parallel(setup, first, seeds)
             peer.join()
+            print(round, passed, bare.stats().lent, secure.stats().lent, slow.stats().lent).unwrap()
     print("heaps", heaps_live()).unwrap()

@@ -454,7 +454,7 @@ impl Lower<'_> {
         if matches!(a, Ty::View(..)) || matches!(b, Ty::View(..)) {
             return self.view_equality(op, (a, b), rhs, loans, &e.at, ops);
         }
-        if a.restricted_storage() && a.compare_hook().is_none() {
+        if a.restricted_storage() && a.compare_hook().is_none() && !a.is_view_list() {
             if matches!(a, Ty::Closure(_)) {
                 return Err(e.at.error("closures do not support binary operators"));
             }

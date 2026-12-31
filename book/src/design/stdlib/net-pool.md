@@ -100,7 +100,7 @@ Create the pool in `main` and keep it there. Give each thread or actor a
 | `Handle.side(deadline, cancel)` | `Result[Lease, LeaseError]` | A new side connection |
 | `Handle.setup()` | `Result[Bytes, LeaseError]` | A copy of `Config.setup` |
 | `Slot.open(self: Slot, deadline, cancel)` | `Result[Lease, LeaseError]` | Connects, trying each address of the host in order, with Nagle's algorithm off |
-| `Lease.state()` | `Result[Bytes, LeaseError]` | What the last borrower stored; empty for a new connection |
+| `Lease.state()` | `Result[Bytes, LeaseError]` | What the last borrower stored; empty for a new connection. `Closed` after a failed operation |
 | `Lease.release(self: Lease, state: &[u8])` | `Result[(), LeaseError]` | Returns the connection with `state` for the next borrower |
 
 `Lease` also has the methods of `Transport`.

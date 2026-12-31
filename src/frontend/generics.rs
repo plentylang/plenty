@@ -231,9 +231,9 @@ pub(super) fn prepare(
         compiled: Vec::new(),
         tail_candidates: HashMap::default(),
         active: HashSet::default(),
-        pending_views: Vec::new(),
-        view_path: Vec::new(),
-        recursive_views: HashSet::default(),
+        pending_origins: Vec::new(),
+        origin_path: Vec::new(),
+        recursive_origins: HashSet::default(),
         frames: HashMap::default(),
         display_names: HashMap::default(),
         frame_instances: HashMap::default(),
@@ -376,10 +376,10 @@ pub(super) struct Engine {
     pub(super) tail_candidates: HashMap<String, Vec<tail_calls::Candidate>>,
     pub(super) active: HashSet<functions::Symbol>,
     /// Unchecked callees whose bodies determine the current caller's loans.
-    pub(super) pending_views: Vec<functions::Symbol>,
-    /// Suspended callers, in order, for detecting recursive view selection.
-    pub(super) view_path: Vec<functions::Symbol>,
-    pub(super) recursive_views: HashSet<functions::Symbol>,
+    pub(super) pending_origins: Vec<functions::Symbol>,
+    /// Suspended callers, in order, for detecting recursive origin selection.
+    pub(super) origin_path: Vec<functions::Symbol>,
+    pub(super) recursive_origins: HashSet<functions::Symbol>,
     pub(super) frames: HashMap<(String, Vec<Ty>), String>,
     /// Source names of generic instances and frame specializations, by
     /// symbol, for diagnostics after lowering (`Origins::display`).
@@ -2067,6 +2067,13 @@ impl Lower<'_> {
         if args.len() != template.inputs.len() {
             return Err(calls::arity_error(name, &template.inputs, args, at, false));
         }
+        let race = self.generics.wrapped(name).unwrap_or(name) == "std.sync.race_ok"
+            && self
+                .generics
+                .templates
+                .get("std.sync.race_ok")
+                .and_then(|template| template.at.source())
+                .is_some_and(|source| self.generics.standard_sources.contains(&source));
         let mut inferred = HashMap::default();
         let mut hint = expected
             .as_ref()
@@ -2169,7 +2176,9 @@ impl Lower<'_> {
                     Expression::Name(owner) if !self.names.contains_key(owner) && self.aliases.data.is_enum(owner)),
                 _ => false,
             };
-            let ty = if let Some(bound) = callback_bound.filter(|_| needs_context) {
+            let ty = if race && matches!(template.inputs[index].0.as_str(), "first" | "second") {
+                self.race_job(arg, ops)?
+            } else if let Some(bound) = callback_bound.filter(|_| needs_context) {
                 let expected = callable_pattern(bound).resolve(self.aliases)?;
                 if matches!(pattern.name.as_deref(), Some("&" | "&mut")) {
                     let (ty, loan) = self.call_borrow(
@@ -2941,7 +2950,11 @@ impl Engine {
             }
             let borrowed_callable =
                 matches!(ty, Ty::Closure(_)) && bound.as_ref().is_some_and(callable_bound);
-            if ty.contains_reference() && !ty.is_view_class() && !borrowed_callable {
+            if ty.contains_reference()
+                && !ty.is_view_class()
+                && !ty.is_view_list()
+                && !borrowed_callable
+            {
                 return Err(at.error(
                     "reference type arguments are not supported; borrow T in the signature",
                 ));

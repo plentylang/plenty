@@ -89,6 +89,8 @@ mod process;
 pub mod profile;
 pub mod project;
 mod record;
+#[path = "../plenty-runtime/src/record_layout.rs"]
+mod record_layout;
 mod regex;
 // Experiment only: no stable compiler or CLI contract is implied.
 #[cfg(feature = "rust-source-spike")]

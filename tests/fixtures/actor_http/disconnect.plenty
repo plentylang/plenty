@@ -6,13 +6,63 @@ import std.net.transport
 from std.actor import Stats
 from std.net import NetError
 from std.net.pool import Acquired, Handle, LeaseError
-from std.net.transport import TransportError
+from std.net.transport import TlsSettings, Transport, TransportError
 from std.time import deadline_after, milliseconds, monotonic_now
 
 const workers: i64 = 0
+const ca_pem: str = ""
+
+def trusting() -> TlsSettings:
+    roots = std.tls.roots_from_pem(&ca_pem).unwrap()
+    TlsSettings(std.tls.client_config(&roots).unwrap(), "localhost")
+
+def named(result: Result[(), TransportError]) -> str:
+    match result:
+        case Ok(_):
+            "ok"
+        case Err(TransportError.Net(NetError.Cancelled)):
+            "cancelled"
+        case Err(TransportError.Net(NetError.TimedOut)):
+            "timed out"
+        case Err(TransportError.Closed):
+            "closed"
+        case Err(_):
+            "unexpected"
+
+# Reads, writes or shakes hands with the silent server until the token ends it.
+def interrupted[T: Transport](wire: &mut T, what: &strview, cancel: &CancellationToken) -> Result[str, AppError]:
+    deadline = deadline_after(&monotonic_now(), &milliseconds(30000u32)).unwrap()
+    mut chunk = std.bytes.with_capacity(65536)?
+    chunk.resize(65536, 0u8)?
+    # A write that finds room returns at once.
+    ended = if what == "write":
+        mut outcome = "ok"
+        while outcome == "ok":
+            outcome = named(wire.write_all_before(&chunk[:], &deadline, cancel))
+        outcome
+    elif what == "upgrade":
+        named(wire.start_tls(&deadline, cancel))
+    else:
+        named(wire.read_exact_before(&mut chunk, 0, 1, &deadline, cancel))
+    later = named(wire.write_all_before(b"", &deadline, &CancellationToken()?))
+    Ok(f"{ended} {later}"?)
 
 pub class App:
     pool: Handle
+    port: u16
+
+    pub def interrupt(self: &mut App, kind: &strview, what: &strview, cancel: &CancellationToken) -> Result[str, AppError]:
+        deadline = deadline_after(&monotonic_now(), &milliseconds(30000u32)).unwrap()
+        if kind == "stream":
+            settings = trusting()
+            mut stream = std.net.transport.connect("127.0.0.1", self.port, Some(&settings), &deadline, cancel).unwrap()
+            return interrupted(&mut stream, what, cancel)
+        match self.pool.acquire(&deadline, cancel).unwrap():
+            case Acquired.Ready(_):
+                Ok("reused")
+            case Acquired.Empty(slot):
+                mut lease = slot.open(&deadline, cancel).unwrap()
+                interrupted(&mut lease, what, cancel)
 
     pub def query(self: &mut App, wait_ms: u32, cancel: &CancellationToken) -> Result[str, AppError]:
         deadline = deadline_after(&monotonic_now(), &milliseconds(wait_ms)).unwrap()
@@ -45,6 +95,15 @@ pub class App:
         answer = if path == "/query":
             gone = response.disconnected()?
             self.query(30000u32, &gone)?
+        elif path.startswith("/interrupt/"):
+            gone = response.disconnected()?
+            mut parts = path.split("/")?
+            what = parts.pop().unwrap()
+            kind = parts.pop().unwrap()
+            began = monotonic_now()
+            outcome = self.interrupt(kind, what, &gone)?
+            waited = monotonic_now().saturating_duration_since(&began).as_nanoseconds() >= 30000000u64
+            f"{outcome} waited {waited}"?
         elif path == "/deaf":
             # Did not ask, so only the deadline ends the wait.
             self.query(300u32, &never)?
@@ -77,17 +136,20 @@ pub class App:
 
 pub class Apps:
     pool: Handle
+    port: u16
 
     pub def create(self) -> Result[App, AppError]:
-        Ok(App(self.pool))
+        Ok(App(self.pool, self.port))
 
     pub def duplicate(self) -> Result[Apps, AllocError]:
-        Ok(Apps(self.pool))
+        Ok(Apps(self.pool, self.port))
 
 def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
     # Connections complete in its backlog, and nothing accepts them.
     silent = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
-    mut settings = std.net.pool.config("127.0.0.1", silent.local_address().unwrap().port).unwrap()
+    port = silent.local_address().unwrap().port
+    mut settings = std.net.pool.config("127.0.0.1", port).unwrap()
+    settings.tls = Some(trusting())
     settings.max_connections = 1
     mut pool = std.net.pool.create(settings).unwrap()
     tls = if secure:
@@ -95,9 +157,9 @@ def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, st
     else:
         Nothing
     report = if workers == 0:
-        std.actor.http.server.serve_with(listener, tls, Apps(pool.handle()), config, stop).unwrap()
+        std.actor.http.server.serve_with(listener, tls, Apps(pool.handle(), port), config, stop).unwrap()
     else:
-        served = std.actor.http.server.serve_with_parallel(listener, tls, Apps(pool.handle()), config, stop, workers).unwrap()
+        served = std.actor.http.server.serve_with_parallel(listener, tls, Apps(pool.handle(), port), config, stop, workers).unwrap()
         std.actor.http.server.Report(Stats(0, 0, i64(served.failed), 0, 0, 0, 0, 0, 0), served.requests, served.rejected, served.protocol_errors)
     ended = pool.stats()
     print("lent", ended.lent).unwrap()

@@ -124,7 +124,7 @@ toolchain and locked native dependencies.
 | [`std.plot`](plot.md) | Layered charts from owned columns, `@serial` records, or record accessors, validated mappings, grouped statistics, and deterministic SVG/PNG output | `PlotError` |
 | [`std.plot.dataframe`](plot-dataframe.md) | Bridge from `std.dataframe` frames and `Expr` aesthetics into `std.plot` with required-column extraction | `FramePlotError` |
 | [`std.linalg`](linalg.md) | Dense f64 matrices, products, solves, LU, QR, Cholesky, SVD and eigen decompositions through an optional faer engine | `AllocError`, `LinalgError` |
-| [`std.sync`](sync.md) | Cancellation tokens, `Mutex`, typed deadline waits, pool result collection | `AllocError` |
+| [`std.sync`](sync.md) | Cancellation tokens, `Mutex`, typed deadline waits, pool results and first-success races | `AllocError`, `RaceError` |
 | [`std.system`](system.md) | CPU availability and bounded Linux procfs snapshots of system, storage and process metrics | `IoError`, `SystemError` |
 | [`std.tempfile`](tempfile.md) | Owned temporary files and self-cleaning directories with context managers and ownership transfer | `IoError`, `FsError`, `StreamError`, `AllocError` |
 | [`std.test`](test.md) | Reporting assertions, self-cleaning scratch directories, seeded generators, fake clocks and streams | `TestError` |

@@ -136,8 +136,8 @@ do the same.
 | `Carrier` method | Contract |
 |---|---|
 | `receive(target: &mut Bytes, start: i64, stop: i64, deadline, cancel)` | `Result[i64, TransportError]`: one read into `target[start:stop]`, or 0 at the end of input. A cancelled token fails it even if input is ready |
-| `send(source: &[u8], deadline, cancel)` | `Result[(), TransportError]`: send all of `source`, or nothing if the token is already cancelled |
-| `encrypt(deadline, cancel)` | `Result[(), TransportError]`: the whole TLS handshake |
+| `send(source: &[u8], deadline, cancel)` | `Result[(), TransportError]`: send all of `source`, which is never empty, or nothing if the token is already cancelled |
+| `encrypt(deadline, cancel)` | `Result[(), TransportError]`: the whole TLS handshake. Not called with a cancelled token |
 | `is_encrypted()`, `has_tls_settings()` | `bool` |
 | `end(error: &TransportError)` | Called once, after the failure that ended the transport. No other method is called afterwards |
 

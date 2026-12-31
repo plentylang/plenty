@@ -465,12 +465,12 @@ impl Ty {
             Self::Class(t) => *t.get().bytes.get_or_init(|| match t.get().newtype_field() {
                 Some(field) => field.inline_bytes(),
                 None => {
-                    t.get().state_bytes()
-                        + t.get()
-                            .fields
-                            .iter()
-                            .map(|(_, t)| t.field_bytes())
-                            .sum::<usize>()
+                    let class = t.get();
+                    let mut layout = class.layout_start();
+                    for (_, ty) in &class.fields {
+                        layout.place(crate::codegen::scalar_bytes(ty), ty.field_bytes());
+                    }
+                    layout.bytes()
                 }
             }),
             _ => 0,
@@ -479,8 +479,8 @@ impl Ty {
 }
 
 /// A single field is the variant's payload; several fields form a record in
-/// the owner's storage, laid out as a class's: a slot per field, except that
-/// a flat class field keeps only its record's bytes.
+/// the owner's storage. Variants keep slots for scalars and store nested
+/// class records and arrays flat.
 fn variant_bytes<E>(
     fields: &[Ty],
     mut inline: impl FnMut(&Ty) -> Result<usize, E>,
@@ -644,20 +644,20 @@ pub fn measure(ty: &Ty, active: &mut Vec<String>) -> Result<Measured, String> {
                 if let Some(field) = t.get().newtype_field() {
                     return measure(field, active);
                 }
-                t.get().fields.iter().try_fold(
-                    Measured {
-                        bytes: t.get().state_bytes(),
-                        reach: 0,
-                    },
-                    |n, (_, t)| {
-                        let field = measure(t, active)?;
-                        let word = if t.flat_field() { 0 } else { 16 };
-                        Ok(Measured {
-                            bytes: n.bytes + word + field.bytes,
-                            reach: n.reach.max(field.reach),
-                        })
-                    },
-                )
+                let class = t.get();
+                let mut layout = class.layout_start();
+                let mut reach = 0;
+                for (_, ty) in &class.fields {
+                    // Resolve recursive types before consulting their storage.
+                    let field = measure(ty, active)?;
+                    let word = if ty.flat_field() { 0 } else { 16 };
+                    layout.place(crate::codegen::scalar_bytes(ty), word + field.bytes);
+                    reach = reach.max(field.reach);
+                }
+                Ok(Measured {
+                    bytes: layout.bytes(),
+                    reach,
+                })
             })
             .map(|m| Measured {
                 bytes: *t.get().bytes.get_or_init(|| m.bytes),

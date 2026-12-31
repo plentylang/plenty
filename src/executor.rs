@@ -27,6 +27,9 @@ pub enum ExecutorOp {
     Map(Arc<Job>, Ty, bool),
     Reduce(Arc<Job>, Ty),
     Result(Ty),
+    /// The same consuming operation after std.sync has observed completion.
+    /// It cannot wait for any newly submitted job.
+    ReadyResult(Ty),
     Done(Ty),
     Cancel(Ty),
     WaitTimeout(Ty),
@@ -97,7 +100,7 @@ impl ExecutorOp {
                     },
                 ),
             ),
-            Self::Result(t) => (
+            Self::Result(t) | Self::ReadyResult(t) => (
                 vec![Ty::Future(Ty::arc(t.clone()))],
                 crate::sum::result(t.clone(), crate::sum::future_error()),
             ),
@@ -116,7 +119,7 @@ impl ExecutorOp {
             Self::Submit(job, _) if job.handle => 13,
             Self::Submit(_, false) => 1,
             Self::Submit(_, true) => 2,
-            Self::Result(_) => 3,
+            Self::Result(_) | Self::ReadyResult(_) => 3,
             Self::Done(_) => 4,
             Self::Cancel(_) => 5,
             Self::Shutdown => 6,

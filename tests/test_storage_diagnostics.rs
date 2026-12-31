@@ -73,7 +73,7 @@ fn borrowed_captures_are_not_reported_as_generators(#[case] store: &str, #[case]
     "closures that capture generators cannot be stored in collections"
 )]
 #[case::reference_display(
-    "    a = [1]?\n    xs = [&a]?\n",
+    "    a = [1]?\n    d = {1: &a}?\n",
     "references cannot be stored in collections"
 )]
 #[case::reference_tuple(

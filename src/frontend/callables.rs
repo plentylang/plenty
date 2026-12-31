@@ -235,11 +235,20 @@ pub(super) fn validate(sig: &CallableSig, at: &Token) -> Result<()> {
             "callable signatures do not yet support generator frames or closure environments",
         ));
     }
-    if let Some(Ty::Ref(inner, _)) = sig
-        .inputs
-        .iter()
-        .find(|ty| matches!(ty, Ty::Ref(inner, _) if inner.carried_reference().is_some() && !inner.is_view_class()))
-    {
+    if let Some(Ty::Ref(inner, mutable)) = sig.inputs.iter().find(|ty| {
+        matches!(
+            ty,
+            Ty::Ref(inner, mutable)
+                if inner.carried_reference().is_some()
+                    && !inner.is_view_class()
+                    && !(inner.is_view_list() && !mutable)
+        )
+    }) {
+        if inner.is_view_list() && *mutable {
+            return Err(at.error(format!(
+                "callable parameters cannot mutably borrow {inner}: take `&{inner}` to read it, or take and return `{inner}`"
+            )));
+        }
         return Err(at.error(format!(
             "callable parameters cannot borrow {inner}: take the {inner} itself, which lends its borrow to the call"
         )));
@@ -676,8 +685,8 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
         self.ensure_concrete_output(name, at)?;
-        if self.second_view_input(name, at)?.is_some() {
-            return Err(at.error("a Callable cannot represent two possible origins for a returned view. Call the function directly"));
+        if !self.extra_return_origins(name, at)?.is_empty() {
+            return Err(at.error("a Callable cannot represent multiple possible origins for a returned borrow; call the function directly"));
         }
         if self.generics.serial_stack.contains_key(name) {
             return Err(at.error("a typed serialization entry point cannot be taken as a function value because its native stack check requires a direct call; use an ordinary wrapper function with concrete adapter types containing the direct call"));
