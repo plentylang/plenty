@@ -1,0 +1,182 @@
+from std.actor import Address, Context, Mail, StageError, heap_bytes_used, heaps_live, stage
+from std.alloc import StaticList
+from std.ready import WaitError
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now, seconds
+
+const heap_limit: Positive[i64] = 262144
+
+pub enum Label:
+    Named(str, i64)
+    Pair((str, Option[str]))
+    Plain
+
+pub class Inner:
+    pub note: Option[str]
+    pub both: (str, i64)
+    pub label: Label
+
+# Text of every storage kind, in every container a node may hold.
+pub class Settings:
+    pub literal: str
+    pub short: str
+    pub long: str
+    pub words: list[str]
+    pub table: dict[str, str]
+    pub counts: dict[str, i64]
+    pub tags: set[str]
+    pub inner: Box[Inner]
+    pub notes: list[Option[str]]
+    pub result: Result[str, i64]
+    pub fixed: array[str, 2]
+    # Two of its five places are free.
+    pub static: StaticList[(str, i64), 5]
+    pub rows: list[Inner]
+
+def long_text(seed: i64) -> Result[str, AllocError]:
+    repeated = "text beyond the inline size ".repeat(40)?
+    f"{seed}: {repeated}"
+
+def settings(seed: i64) -> Result[Settings, AllocError]:
+    long = long_text(seed)?
+    key = f"a key of {seed} on the heap"?
+    short = f"s{seed}"?
+    inner = Inner(Some(long), (key, seed), Label.Pair((long, Some(key))))
+    mut static = StaticList[(str, i64), 5]()
+    for text in [long, key, short]?:
+        static.append((text, seed)).unwrap()
+    rows = [Inner(Some(key), (long, seed), Label.Named(key, seed))]?
+    Ok(Settings("a literal, never counted", short, long, [long, key, short]?, {key: long, short: key}?, {key: seed}?, {key, long}?, Box(inner)?, [Some(long), Nothing, Some(key)]?, Ok(long), [long, key], static, rows))
+
+# What a hook writes: text fields are passed on directly.
+def shared(self: &Settings) -> Result[Settings, AllocError]:
+    label: Label = match &self.inner.label:
+        case Label.Named(text, number):
+            Label.Named(*text, *number)
+        case Label.Pair(pair):
+            Label.Named(pair[0], 1)
+        case Label.Plain:
+            Label.Plain
+    mut table: dict[str, str] = {}?
+    for key, value in self.table.items():
+        table.insert(*key, *value)?
+    mut counts: dict[str, i64] = {}?
+    for key, value in self.counts.items():
+        counts.insert(*key, *value)?
+    mut tags: set[str] = set()?
+    for tag in &self.tags:
+        tags.add(*tag)?
+    inner = Inner(self.inner.note, self.inner.both, label)
+    result: Result[str, i64] = self.result
+    mut static = StaticList[(str, i64), 5]()
+    for index in range(len(&self.static)):
+        static.append(self.static[index]).unwrap()
+    fixed: array[str, 2] = [self.fixed[0], self.fixed[1]]
+    rows = [Inner(row.note, row.both, Label.Named(row.both[0], 1)) for row in &self.rows]?
+    Ok(Settings(self.literal, self.short, self.long, copy(&self.words)?, table, counts, tags, Box(inner)?, copy(&self.notes)?, result, fixed, static, rows))
+
+# A failure ends the actor before it starts children, so the counts differ.
+def require(condition: bool) -> ():
+    met = Some(()) if condition else Nothing
+    met.unwrap()
+
+def check(self: &Settings, seed: i64) -> Result[(), AllocError]:
+    long = long_text(seed)?
+    key = f"a key of {seed} on the heap"?
+    short = f"s{seed}"?
+    require(self.literal == "a literal, never counted")
+    require(self.short == short)
+    require(self.long == long)
+    require(self.fixed[0] == long and self.fixed[1] == key)
+    require(len(&self.static) == 3)
+    require(self.static[0][0] == long and self.static[1][0] == key and self.static[2][0] == short)
+    require(self.rows[0].note == Some(key) and self.rows[0].both[0] == long)
+    require(self.words[0] == long)
+    require(self.words[1] == key)
+    require(self.words[2] == short)
+    require(self.table[key] == long)
+    require(self.table[short] == key)
+    require(self.counts[key] == seed)
+    require(key in self.tags)
+    require(long in self.tags)
+    require(self.inner.note == Some(long))
+    require(self.inner.both[0] == key)
+    require(self.inner.both[1] == seed)
+    match &self.inner.label:
+        case Label.Named(text, _):
+            require(*text == long)
+        case Label.Pair(pair):
+            require(pair[0] == long)
+            require(pair[1] == Some(key))
+        case Label.Plain:
+            require(False)
+    require(self.notes[0] == Some(long))
+    require(self.notes[2] == Some(key))
+    result: Result[str, i64] = Ok(long)
+    require(self.result == result)
+    Ok(())
+
+# Each actor ends as its tag says as soon as it has started its children, whose
+# text came from it: it stops, fails, traps, or kills them.
+pub class Node:
+    pub seed: i64
+    pub depth: i64
+    pub text: Settings
+    pub children: list[Address]
+
+    pub def started(self: &mut Node, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        check(&self.text, self.seed)?
+        if self.depth == 0:
+            drop(context.after(&milliseconds(5), 0).unwrap())
+            return Ok(())
+        for tag in range(4):
+            child = context.spawn(tag, heap_limit).unwrap()
+            self.children.append(child)?
+        context.send(context.address(), 0).unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        check(&self.text, self.seed)?
+        if self.depth == 0:
+            context.stop()
+            return Ok(())
+        match mail:
+            case Mail.Message(_):
+                match self.seed % 4:
+                    case 0:
+                        context.stop()
+                    case 1:
+                        return Err(AllocError.OutOfMemory)
+                    case 2:
+                        missing: Option[i64] = Nothing
+                        drop(missing.unwrap())
+                    case _:
+                        # Only leaves, which would stop anyway.
+                        if self.depth == 1:
+                            for child in &self.children:
+                                context.kill(*child)
+                        context.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        unchecked:
+            # Half of the children keep the parent's text, half build their own.
+            if tag % 2 == 0:
+                return Ok(Some(Node(self.seed, self.depth - 1, shared(&self.text)?, []?)))
+            seed = self.seed + tag
+            Ok(Some(Node(seed, self.depth - 1, settings(seed)?, []?)))
+
+def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
+    mut actors = stage[Node, i64, AllocError](600, 8, 8)?
+    actors.add_timers(600)?
+    # No root traps: that would leak its own list and dictionary storage.
+    for seed in [0, 1, 3, 5]?:
+        actors.start(Node(seed, 3, settings(seed)?, []?), heap_limit).unwrap()
+    actors.run(&deadline_after(&monotonic_now(), &seconds(20)).unwrap(), &CancellationToken()?)?
+    stats = actors.stats()
+    print(stats.started, stats.stopped, stats.failed, stats.trapped)?
+    drop(actors)
+    print(heaps_live(), heap_bytes_used())?
+    Ok(())

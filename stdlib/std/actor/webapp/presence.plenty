@@ -56,8 +56,7 @@ def allocated[T](result: Result[T, AllocError]) -> Result[T, PresenceError]:
     result.map_error(PresenceError.Allocation)
 
 # One presence of one channel: built by `track`, kept by the connection, and
-# sent again as `renewal()` until untracked. Texts are list[u8] because actor
-# messages are copied and nodes cannot hold str.
+# sent again as `renewal()` until untracked. Texts are UTF-8 in list[u8].
 pub class Track:
     pub owner: Address
     pub channel: i64

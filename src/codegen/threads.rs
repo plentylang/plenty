@@ -357,6 +357,14 @@ impl Lowerer<'_, '_> {
             ThreadOp::Forget(ty) => {
                 self.pop_typed(ty.clone())?;
             }
+            ThreadOp::OwnText(ty) => {
+                let (reference, _) = self.pop_typed(Ty::Ref(Ty::arc(ty.clone()), true))?;
+                let pointer = self.bcx.ins().ireduce(PTR_TY, reference);
+                let tag = self.stage_tag(ty);
+                let owned = self.actor_native("plenty_actor_own_text", &[pointer, tag])?;
+                let owned = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, owned, 0);
+                self.stack.push((owned, Ty::Bool));
+            }
             ThreadOp::BlockingDecode(e) => {
                 let (tag, _) = self.pop_typed(Ty::U64)?;
                 let invalid = self.bcx.ins().icmp_imm_s(

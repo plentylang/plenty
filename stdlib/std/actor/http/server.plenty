@@ -1839,8 +1839,8 @@ pub protocol RequestHandler[E]:
 # Builds the handler of each connection from settings that the program computed,
 # such as a std.net.pool.Handle. The value stays in the server; each connection
 # reads its own duplicate, so that no allocation is shared between actor heaps.
-# Like every actor value it can hold numbers, Bytes and named functions, but
-# not str or closures.
+# Like every actor value it can hold numbers, str, Bytes and named functions,
+# but not closures. std.actor copies the text that a duplicate names.
 pub protocol HandlerFactory[H, E]:
     # The handler of one connection, in that connection's heap.
     def create(self) -> Result[H, E]:

@@ -403,6 +403,12 @@ fn check_thread(
                 return Err("invalid forgotten value".into());
             }
         }
+        ThreadOp::OwnText(ty) => {
+            if stack.pop() != Some(Ty::Ref(Ty::arc(ty.clone()), true)) {
+                return Err("invalid actor text owner".into());
+            }
+            stack.push(Ty::Bool);
+        }
         ThreadOp::BlockingCode(sig, _) => {
             if stack.pop() != Some(Ty::Callable(sig.clone())) {
                 return Err("invalid blocking worker function".into());

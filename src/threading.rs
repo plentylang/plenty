@@ -1,6 +1,7 @@
 //! Closed-world worker eligibility and the compiler-owned scoped task contract.
 pub(crate) mod actor_effects;
 mod blocking;
+pub(crate) mod held;
 mod parallel_actor;
 use crate::foreign::Threads;
 use crate::hash::{HashMap, HashSet};
@@ -110,6 +111,10 @@ pub enum ThreadOp {
     /// std.actor: pop an owned value without releasing it; its actor heap is
     /// discarded as a whole.
     Forget(Ty),
+    /// std.actor: pop an exclusive reference to a value of this type, copy
+    /// the text it keeps in another heap into the current one, and push
+    /// whether memory sufficed.
+    OwnText(Ty),
     /// A parallel pipeline's chunk jobs take items of this type from the
     /// caller's list in place, or borrow them when `true`. The chunks cross
     /// as integers, so this marker is the items' root for `check`; it emits
@@ -239,6 +244,7 @@ fn check_with_exports(
                     | ThreadOp::Admit
                     | ThreadOp::Handoff
                     | ThreadOp::Forget(_)
+                    | ThreadOp::OwnText(_)
             ) | Op::Collection(crate::collection::CollectionOp::ActorHeap)
         );
         if let Op::Thread(ThreadOp::Run(task) | ThreadOp::Dispatch(task, ..)) = op {
