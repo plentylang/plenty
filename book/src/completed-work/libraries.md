@@ -1538,6 +1538,18 @@ shop's check confirms that PostgreSQL stops the query.
 [`kill`](../design/stdlib/actor.md#killing-an-actor) (issue #1168) ends an
 actor that is suspended, running, idle or not yet built, on serial and parallel
 stages. The parent receives `Exit.Killed`. A pooled connection that the actor
-had borrowed is closed and its place freed. The operation adds one comparison
-to a serial turn; a parallel worker checks its list of killed actors where it
-already holds the stage's lock.
+had borrowed is closed and its place freed.
+
+Turns of actors that are never killed run about 100 more instructions on a
+serial stage (2%) and 25 on a parallel one (0.3%). The serial cost comes from a
+check when mail is accepted and from a larger actor record, whose list length
+takes more instructions to compute (issue #1179).
+
+### Models of the worker sleep and the pool handoff
+
+Two TLA+ models (issue #1174) check these protocols in every order within small
+bounds. `verification/tla/actors/worker-kill` covers kills, messages and pauses
+against a worker going to sleep. `verification/tla/actors/pool-handoff` covers
+returns, cancellation, closing and killed borrowers. Each fault put back into a
+model is detected. A worker now checks for all pending work in one place, under
+the lock with which it goes to sleep.

@@ -1193,6 +1193,12 @@ class ParallelDirectory[M, E]:
             return Nothing
         self.placements.reserve()
 
+    # Whether another thread left something for this home. `signal` reaches
+    # armed homes only, so a running home checks this under the lock that arms
+    # it. Timers bound the wait, and sockets and blocking calls end it.
+    def has_work(self, home: i64) -> bool:
+        self.kills[home] >= 0 or self.ready.homes[home].first >= 0
+
     def signal(self, home: i64) -> ():
         fd = self.barrier.sleepers[home]
         if fd >= 0:
@@ -2664,6 +2670,13 @@ class HomeTickets:
         self.count = self.count.wrapping_sub(1)
         ticket
 
+# What a worker does next. A kill is a step of its own, so that the loop that
+# finds the next turn does not contain the code that ends an actor.
+enum WorkerStep:
+    Idle
+    Kill(Address)
+    Turn(TurnTicket)
+
 class PinnedWorker[N, M, E]:
     home: i64
     shared: ParallelOperations[M, E]
@@ -2752,8 +2765,14 @@ class PinnedWorker[N, M, E]:
         Ok(())
 
     def step(self: &mut PinnedWorker[N, M, E]) -> Option[(Address, PinnedOutcome)]:
-        ticket = self.next_ticket(False)?
-        Some((ticket.actor, self.dispatch(ticket)))
+        while True:
+            match self.next_ticket(False):
+                case WorkerStep.Turn(ticket):
+                    return Some((ticket.actor, self.dispatch(ticket)))
+                case WorkerStep.Kill(actor):
+                    self.end_killed(actor)
+                case WorkerStep.Idle:
+                    return Nothing
 
     def dispatch(self: &mut PinnedWorker[N, M, E], ticket: TurnTicket, epoch: bool = False) -> PinnedOutcome:
         mut yielded = False
@@ -2864,9 +2883,11 @@ class PinnedWorker[N, M, E]:
         self.blocking_rescan = self.blocking_fd >= 0
         while True:
             match self.next_ticket(True):
-                case Some(ticket):
+                case WorkerStep.Turn(ticket):
                     drop(self.dispatch(ticket, True))
-                case Nothing:
+                case WorkerStep.Kill(actor):
+                    self.end_killed(actor)
+                case WorkerStep.Idle:
                     with self.shared.directory.lock() as slots:
                         unchecked:
                             slots.barrier.active -= 1
@@ -2893,7 +2914,7 @@ class PinnedWorker[N, M, E]:
                 slots.event(self.home, event, &mut self.local, epoch)
         Ok(())
 
-    def next_ticket(self: &mut PinnedWorker[N, M, E], epoch: bool) -> Option[TurnTicket]:
+    def next_ticket(self: &mut PinnedWorker[N, M, E], epoch: bool) -> WorkerStep:
         while True:
             pending = __actor_heap(op_worker_reap, 0)
             # A change after this sample remains visible at the next
@@ -2904,24 +2925,21 @@ class PinnedWorker[N, M, E]:
                 0u64
             scan = not epoch or self.blocking_rescan or self.blocking_epoch != observed
             mut running = True
-            mut killed: Option[Address] = Nothing
             if not epoch or self.local.count == 0 or self.changed.load(Ordering.Acquire):
                 with self.shared.directory.lock() as slots:
                     running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
                     if running:
-                        killed = slots.take_kill(self.home)
-            match killed:
-                case Some(actor):
-                    self.end_killed(actor)
-                    continue
-                case Nothing:
-                    pass
+                        match slots.take_kill(self.home):
+                            case Some(actor):
+                                return WorkerStep.Kill(actor)
+                            case Nothing:
+                                pass
             if running:
                 if not epoch or self.local.count == 0 or self.ready_turns == 0:
                     match self.collect_events(epoch):
                         case Err(reason):
                             if not epoch:
-                                return Nothing
+                                return WorkerStep.Idle
                             with self.shared.directory.lock() as slots:
                                 slots.barrier.pause(Err(reason))
                             continue
@@ -2931,14 +2949,10 @@ class PinnedWorker[N, M, E]:
                     unchecked:
                         self.ready_turns -= 1
                 if epoch and not scan and self.local.count > 0 and not self.changed.load(Ordering.Acquire) and (self.local.due == 0u64 or self.local.due > clock_now()):
-                    return Some(self.local.pop())
+                    return WorkerStep.Turn(self.local.pop())
             mut deadline = 0
             with self.shared.directory.lock() as slots:
                 running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
-                # A kill since `take_kill` found no sleeper to signal, so this
-                # worker must not become one before it has ended the actor.
-                if running and slots.kills[self.home] >= 0:
-                    continue
                 if running:
                     if scan:
                         self.blocking_epoch = observed
@@ -2947,25 +2961,27 @@ class PinnedWorker[N, M, E]:
                         slots.expire(self.home)
                         slots.fill(self.home, &mut self.local)
                         if self.local.count > 0:
-                            return Some(self.local.pop())
+                            return WorkerStep.Turn(self.local.pop())
                     else:
                         match slots.take(self.home):
                             case Some(ticket):
-                                return Some(ticket)
+                                return WorkerStep.Turn(ticket)
                             case Nothing:
                                 if slots.placements.loads[self.home] == 0:
-                                    return Nothing
+                                    return WorkerStep.Idle
                     if self.blocking_rescan:
                         continue
                     deadline = slots.wait_deadline(self.home)
                 else:
                     slots.return_claims(self.home, &mut self.local)
                     if pending == 0:
-                        return Nothing
+                        return WorkerStep.Idle
+                if running and slots.has_work(self.home):
+                    continue
                 fd = slots.barrier.arm(self.home)
                 if fd < 0:
                     if not epoch:
-                        return Nothing
+                        return WorkerStep.Idle
                     slots.barrier.wait_failed(fd)
                     continue
             # While paused only the final release of a physical heap matters.
@@ -2977,7 +2993,7 @@ class PinnedWorker[N, M, E]:
                     match result:
                         case Err(error):
                             if not epoch:
-                                return Nothing
+                                return WorkerStep.Idle
                             slots.barrier.pause(Err(WaitError.Stream(classify(error))))
                         case Ok(_):
                             pass
