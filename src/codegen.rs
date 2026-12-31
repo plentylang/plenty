@@ -500,9 +500,9 @@ fn application_object(
 }
 
 /// Link the application object at `obj_path` with the runtime, and the fuzz
-/// driver or test hooks the options ask for, in `workspace`.
+/// driver or test hooks the options ask for.
 fn link_object(
-    workspace: &tempfile::TempDir,
+    _workspace: &tempfile::TempDir,
     obj_path: &Path,
     output: &Path,
     options: &crate::CompileOptions,
@@ -511,15 +511,6 @@ fn link_object(
     if !cfg!(target_os = "linux") && (test_hooks || options.fuzz.is_some()) {
         return Err("test fault injection and fuzzing require a Linux host".into());
     }
-    let rt_path = workspace.path().join("libplenty_runtime.a");
-    let cache_dir = options.cache.directory();
-    let runtime = crate::toolchain::RuntimeInput::bundled(
-        &rt_path,
-        "libplenty_runtime.a",
-        RUNTIME_ARCHIVE,
-        RUNTIME_ARCHIVE_SHA256,
-        cache_dir.as_deref(),
-    );
     // Fuzz and `plenty test` executables are run and debugged where they are
     // built, never shipped, so they keep their symbols.
     let unstripped;
@@ -532,9 +523,12 @@ fn link_object(
     } else {
         options
     };
+    #[cfg(target_os = "linux")]
     if let Some(libfuzzer) = &options.fuzz {
-        let driver = workspace.path().join("plenty_fuzz_driver.o");
-        std::fs::write(&driver, FUZZ_DRIVER)?;
+        let driver = crate::sysroot::verified_runtime_file(
+            crate::sysroot::FUZZ_DRIVER_NAME,
+            crate::sysroot::FUZZ_DRIVER_SHA256,
+        )?;
         let mut inputs = vec![
             driver.into_os_string(),
             "-Wl,--wrap=main".into(),
@@ -548,8 +542,8 @@ fn link_object(
         inputs.push("-lstdc++".into());
         return crate::toolchain::link(
             obj_path,
-            runtime,
-            RUNTIME_LINK_ARGS,
+            crate::toolchain::RuntimeInput::Application,
+            crate::sysroot::RUNTIME_LINK_ARGS,
             output,
             options,
             &inputs,
@@ -559,25 +553,32 @@ fn link_object(
     if !test_hooks {
         return crate::toolchain::link(
             obj_path,
-            runtime,
-            RUNTIME_LINK_ARGS,
+            crate::toolchain::RuntimeInput::Application,
+            crate::sysroot::RUNTIME_LINK_ARGS,
             output,
             options,
             &[],
             &[],
         );
     }
-    let hooks = workspace.path().join("plenty_test_hooks.o");
-    std::fs::write(&hooks, TEST_HOOKS)?;
-    crate::toolchain::link(
-        obj_path,
-        runtime,
-        RUNTIME_LINK_ARGS,
-        output,
-        options,
-        &[hooks.into_os_string(), TEST_HOOK_WRAPS.into()],
-        &[],
-    )
+    #[cfg(target_os = "linux")]
+    {
+        let hooks = crate::sysroot::verified_runtime_file(
+            crate::sysroot::TEST_HOOKS_NAME,
+            crate::sysroot::TEST_HOOKS_SHA256,
+        )?;
+        crate::toolchain::link(
+            obj_path,
+            crate::toolchain::RuntimeInput::Application,
+            crate::sysroot::RUNTIME_LINK_ARGS,
+            output,
+            options,
+            &[hooks.into_os_string(), TEST_HOOK_WRAPS.into()],
+            &[],
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    unreachable!("guarded above")
 }
 
 /// Code generation choices that do not change the program's meaning.
@@ -687,22 +688,11 @@ fn report_cache(options: &crate::CompileOptions, cache: Option<&Cache>) {
     }
 }
 
-/// Failure injection for `plenty test` and `--test-hooks` builds, compiled from
-/// `plenty-runtime/native/test_hooks.c`. Linked only into instrumented executables.
-// Object packaging follows the same host boundary as target admission.
-#[cfg(not(target_os = "linux"))]
-const TEST_HOOKS: &[u8] = &[];
-#[cfg(not(target_os = "linux"))]
-const FUZZ_DRIVER: &[u8] = &[];
-#[cfg(target_os = "linux")]
-const TEST_HOOKS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plenty_test_hooks.o"));
-/// The libFuzzer entry of `--fuzz` executables, compiled from
-/// `plenty-runtime/native/fuzz_driver.c`. Linked into no other executable.
-#[cfg(target_os = "linux")]
-const FUZZ_DRIVER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plenty_fuzz_driver.o"));
 /// Found beside the `--libfuzzer` archive, as clang installs them.
+#[cfg(target_os = "linux")]
 const FUZZ_INTERCEPTORS: &str = "libclang_rt.fuzzer_interceptors.a";
 
+#[cfg(target_os = "linux")]
 fn fuzz_interceptors(libfuzzer: &Path) -> Option<PathBuf> {
     let arch = libfuzzer
         .file_name()
@@ -722,16 +712,8 @@ fn fuzz_interceptors(libfuzzer: &Path) -> Option<PathBuf> {
 /// The C library calls the hook object intercepts. Only references from the
 /// program and runtime objects are redirected; the C library's own internal
 /// calls are not.
+#[cfg(target_os = "linux")]
 const TEST_HOOK_WRAPS: &str = "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=posix_memalign,--wrap=open,--wrap=open64,--wrap=openat,--wrap=read,--wrap=write,--wrap=pread64,--wrap=pwrite64,--wrap=writev,--wrap=fsync,--wrap=ftruncate64";
-
-/// Prebuilt for the compiler's target and embedded so an installed or relocated
-/// Plenty binary never needs runtime source files, Cargo, or rustc at run time.
-/// `static` (not `const`) guarantees a single `.rodata` copy across codegen units.
-pub(crate) static RUNTIME_ARCHIVE: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/libplenty_runtime.a"));
-pub(crate) const RUNTIME_ARCHIVE_SHA256: &str = env!("PLENTY_RUNTIME_ARCHIVE_SHA256");
-pub(crate) const RUNTIME_LINK_ARGS: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/runtime-link-args.txt"));
 
 /// Emit an application object without invoking a linker. It exports
 /// `plenty_main`; link exactly one application object with the matching runtime.
@@ -5470,9 +5452,14 @@ mod executable_cache_tests {
         }
         let root = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir_in(root.path()).unwrap();
+        let staged_runtime = root.path().join("staged-runtime");
+        crate::sysroot::stage_runtime(&staged_runtime).unwrap();
+        // SAFETY: isolated single-test child process spawned above.
+        unsafe {
+            std::env::set_var("PLENTY_RUNTIME_DIR", &staged_runtime);
+        }
         let object = workspace.path().join("program.o");
         let output = workspace.path().join("program");
-        let runtime = workspace.path().join("libplenty_runtime.a");
         let cache = root.path().join("cache");
         let options = crate::CompileOptions {
             cache: crate::cache::CacheMode::Directory(cache.clone()),
@@ -5486,18 +5473,10 @@ mod executable_cache_tests {
             Build::new(&options, false).for_executable(),
         )
         .unwrap();
-        let cached_runtime = cache
-            .join(crate::toolchain::RUNTIME_DIRECTORY)
-            .join(RUNTIME_ARCHIVE_SHA256)
-            .join("libplenty_runtime.a");
         link_object(&workspace, &object, &output, &options, false).unwrap();
         assert!(
-            cached_runtime.is_file(),
-            "a cold link with cache enabled must populate the cached runtime"
-        );
-        assert!(
-            !runtime.exists(),
-            "cached runtime avoids temporary workspace extraction"
+            !cache.join("runtime").exists(),
+            "unbundled runtime does not extract archives into the cache"
         );
         if !cache.join("executable").is_dir() {
             eprintln!(
@@ -5505,32 +5484,28 @@ mod executable_cache_tests {
             );
             return;
         }
-        std::fs::remove_file(&cached_runtime).unwrap();
-        // Directories at both the cached and fallback extraction paths make any
-        // attempted archive write fail, proving a cache hit never materializes it.
-        std::fs::create_dir(&cached_runtime).unwrap();
-        std::fs::create_dir(&runtime).unwrap();
         std::fs::remove_file(&output).unwrap();
         link_object(&workspace, &object, &output, &options, false).unwrap();
-        assert!(cached_runtime.is_dir());
-        assert!(runtime.is_dir());
         assert_eq!(Command::new(&output).status().unwrap().code(), Some(23));
 
-        program_object(
-            &Sources::Text("def main() -> i32:\n    24i32\n"),
-            &object,
-            Build::new(&options, false).for_executable(),
+        // Corrupting the staged runtime invalidates the executable cache and
+        // fails SHA-256 verification before invoking the linker.
+        std::fs::write(
+            staged_runtime.join(crate::sysroot::RUNTIME_ARCHIVE_NAME),
+            b"corrupt",
         )
         .unwrap();
         std::fs::remove_file(&output).unwrap();
-        let error = link_object(&workspace, &object, &output, &options, false).unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::IsADirectory
+        let error = link_object(&workspace, &object, &output, &options, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("does not match this compiler build"),
+            "{error}"
         );
         assert!(
             !output.exists(),
-            "a failed miss must not run an old executable"
+            "a failed miss must not leave an old executable"
         );
     }
 }

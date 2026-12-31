@@ -84,7 +84,7 @@ pub struct ArchiveInputs<'a> {
 impl ArchiveInputs<'_> {
     pub fn key(&self) -> io::Result<String> {
         let mut key = Fingerprint::new();
-        key.field("plenty-runtime-archive-v2");
+        key.field("plenty-runtime-archive-v3");
         key.field(self.recipe);
         key.tree(self.source)?;
         key.tree(self.manifest)?;

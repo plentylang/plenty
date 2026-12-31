@@ -19,7 +19,7 @@ set -euo pipefail
 
 archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 clean=0
-required="bin/plenty bin/plentyc README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md licenses/rust/COPYRIGHT-library.html"
+required="bin/plenty bin/plentyc stdlib/std/math.plenty lib/plenty/libplenty_runtime.a lib/plenty/libplenty_library_runtime.a lib/plenty/libplenty_profile_runtime.a lib/plenty/plenty_test_hooks.o lib/plenty/plenty_fuzz_driver.o lib/plenty/libplenty_sqlite.a lib/plenty/libplenty_brotli.a lib/plenty/libring_core_0_17_14_.a README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md licenses/rust/COPYRIGHT-library.html"
 for option in "${@:2}"; do
     case "$option" in
         --clean-environment) clean=1 ;;
@@ -30,7 +30,10 @@ file="$(basename "$archive")"
 name="${file%.tar.gz}"
 version="${name#plenty-}"
 case "$name" in
-    *-x86_64-unknown-linux-gnu) target=x86_64-unknown-linux-gnu ;;
+    *-x86_64-unknown-linux-gnu)
+        target=x86_64-unknown-linux-gnu
+        required="$required lib/plenty/libplenty_bigint_dispatch.a lib/plenty/libplenty_bigint_vector.a"
+        ;;
     *-aarch64-unknown-linux-gnu) target=aarch64-unknown-linux-gnu ;;
     *) echo "smoke-test: unsupported archive target: $name" >&2; exit 1 ;;
 esac

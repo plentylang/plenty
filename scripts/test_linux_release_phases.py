@@ -37,6 +37,15 @@ esac
         self.stub("rustup", 'echo "rustup $*" >> "$CALL_LOG"\n')
         self.stub("cargo", '''echo "cargo $*|$RUSTUP_TOOLCHAIN|$RUSTFLAGS|$PLENTY_RUNTIME_RUSTFLAGS|$CFLAGS" >> "$CALL_LOG"
 if [ "${FAIL_STAGE:-}" = "$1" ]; then exit 9; fi
+if [ "$1" = build ]; then
+    mkdir -p "$CARGO_TARGET_DIR/release"
+    cat > "$CARGO_TARGET_DIR/release/plenty" <<'STUB'
+#!/usr/bin/env bash
+echo "plenty $*" >> "$CALL_LOG"
+if [ "${1:-}" = --stage-runtime ]; then mkdir -p "$2"; fi
+STUB
+    chmod +x "$CARGO_TARGET_DIR/release/plenty"
+fi
 ''')
         self.stub("python3", '''echo "engine $*" >> "$CALL_LOG"
 if [ "${FAIL_STAGE:-}" = engine ]; then exit 9; fi
@@ -68,10 +77,11 @@ if [ "${FAIL_STAGE:-}" = engine ]; then exit 9; fi
         result = self.run_build("--phase", "prepare", "--test")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 5)
         self.assertIn("cargo build --locked --release --bins", calls[1])
         self.assertTrue(calls[2].startswith("check-elf.sh "))
-        self.assertIn("cargo test --locked --workspace --all-features --profile ci", calls[3])
+        self.assertIn("--stage-runtime", calls[3])
+        self.assertIn("cargo test --locked --workspace --all-features --profile ci", calls[4])
         self.assertIn("|-C target-cpu=generic|-C target-cpu=generic|-march=armv8-a -mtune=generic", calls[1])
 
     def test_engine_phase_validates_only_selected_engine_without_compiler(self):
@@ -101,10 +111,11 @@ if [ "${FAIL_STAGE:-}" = engine ]; then exit 9; fi
         result = self.run_build("--test")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertEqual(len(calls), 7)
-        self.assertIn("dataframe", calls[4])
-        self.assertIn("linalg", calls[5])
-        self.assertTrue(calls[6].startswith("package.sh "))
+        self.assertEqual(len(calls), 8)
+        self.assertIn("--stage-runtime", calls[3])
+        self.assertIn("dataframe", calls[5])
+        self.assertIn("linalg", calls[6])
+        self.assertTrue(calls[7].startswith("package.sh "))
         for stage in ("build", "check-elf.sh", "test", "engine"):
             with self.subTest(failure=stage):
                 self.log.unlink()

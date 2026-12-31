@@ -355,13 +355,12 @@ def main() -> Result[(), AllocError | PoolError | SubmitError[OnceClosure[[], i6
 #[test]
 fn relocated_toolchain_parses_without_sources_or_rust_tools() {
     let workspace = tempfile::tempdir().unwrap();
-    let compiler = workspace.path().join("compiler");
+    let compiler = support::install_toolchain(
+        std::path::Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &workspace.path().join("toolchain"),
+    );
     let source = workspace.path().join("main.plenty");
     let executable = workspace.path().join("program");
-    support::install_executable(
-        std::path::Path::new(env!("CARGO_BIN_EXE_plenty")),
-        &compiler,
-    );
     std::fs::write(
         &source,
         format!(

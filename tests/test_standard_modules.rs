@@ -59,13 +59,15 @@ fn editor_records_unused_standard_enum_methods() {
     }
 }
 
+mod support;
+
 #[test]
 fn offline_help_works_from_a_relocated_compiler_without_a_project() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("moved install").join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let compiler = bin.join(format!("plenty{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(env!("CARGO_BIN_EXE_plenty"), &compiler).unwrap();
+    let compiler = support::install_toolchain(
+        std::path::Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &dir.path().join("moved install"),
+    );
     let run = |args: &[&str], success: bool| {
         let output = std::process::Command::new(&compiler)
             .current_dir(dir.path())

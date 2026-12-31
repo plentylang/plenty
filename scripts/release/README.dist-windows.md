@@ -9,6 +9,8 @@ Windows on x86-64:
 | `bin\plenty.exe` | Compiler and project tool |
 | `bin\plentyc.exe` | Single-file compiler, without project commands |
 | `bin\plenty_dataframe_v1.dll`, `bin\dataframe-notices\` | Dataframe engine and its licenses |
+| `stdlib\` | Plenty standard library source files |
+| `lib\plenty\` | Prebuilt static runtime archives linked into executables and libraries |
 | `LICENSE-MIT`, `LICENSE-APACHE` | Plenty's license: MIT or Apache-2.0, at your option |
 | `THIRD-PARTY-NOTICES.md`, `licenses\` | Licenses of software built into the compiler |
 
@@ -25,8 +27,10 @@ that use dataframe operations. For shipping an application, use
 DLL and notices. Keep these files together when moving the application.
 End users need the MSVC runtime but no Plenty or Rust installation.
 
-The standard library and runtime are built into `plenty.exe`. You do not need
-Rust, Cargo, or the Plenty source code.
+The standard library sources live in `stdlib\` and the prebuilt static runtime
+archives live in `lib\plenty\` beside `bin\`. Keep the extracted directory
+together when moving or renaming it. You do not need Rust, Cargo, or the Plenty
+source checkout.
 
 ## Requirements
 

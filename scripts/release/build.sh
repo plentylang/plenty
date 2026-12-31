@@ -118,6 +118,8 @@ if [ "$phase" = setup ]; then exit 0; fi
 if [ "$phase" = all ] || [ "$phase" = prepare ]; then
     cargo build --locked --release --bins
     "$here/check-elf.sh" "$target_dir/release/plenty" "$target_dir/release/plentyc"
+    rm -rf "$target_dir/release/lib/plenty"
+    "$target_dir/release/plenty" --stage-runtime "$target_dir/release/lib/plenty"
     if [ "$run_tests" = 1 ]; then
         # Keep the tests' compiled-function cache with this build's outputs.
         PLENTY_CACHE_DIR="$target_dir/plenty-cache" cargo test --locked --workspace --all-features --profile ci

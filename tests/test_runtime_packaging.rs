@@ -49,8 +49,10 @@ exec {} "$@"
             "#!/bin/sh\necho 'Rust toolchain must not be invoked' >&2\nexit 92\n",
         );
     }
-    let installed = temp.path().join("plenty");
-    support::install_executable(Path::new(env!("CARGO_BIN_EXE_plenty")), &installed);
+    let installed = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &temp.path().join("toolchain"),
+    );
     let paths = std::env::join_paths(
         std::iter::once(temp.path().to_path_buf()).chain(std::env::split_paths(&paths)),
     )
@@ -109,6 +111,17 @@ def main() -> ():
             .count(),
         1
     );
+    for c_archive in [
+        "libplenty_sqlite.a",
+        "libplenty_brotli.a",
+        "libring_core_0_17_14_.a",
+    ] {
+        assert_eq!(
+            arguments.lines().filter(|s| s.ends_with(c_archive)).count(),
+            1,
+            "expected {c_archive} in linker arguments:\n{arguments}"
+        );
+    }
     let result = Command::new(executable).env_clear().output().unwrap();
     assert!(
         result.status.success(),
@@ -118,5 +131,217 @@ def main() -> ():
     assert_eq!(
         String::from_utf8_lossy(&result.stdout),
         "[\"é\\0🦀\"]\ndone\néffi\n2f02e24a\nabc\n"
+    );
+}
+
+#[test]
+fn pure_c_archives_are_not_duplicated_across_runtime_variants() {
+    let temp = tempfile::tempdir().unwrap();
+    let staged = temp.path().join("runtime");
+    plenty::stage_runtime(&staged).unwrap();
+
+    // Pure-C archives live once as sibling files.
+    for archive in [
+        "libplenty_sqlite.a",
+        "libplenty_brotli.a",
+        "libring_core_0_17_14_.a",
+    ] {
+        assert!(staged.join(archive).is_file(), "missing {archive}");
+    }
+
+    // None of the Rust runtime variants embed C archive members.
+    for variant in [
+        "libplenty_runtime.a",
+        "libplenty_library_runtime.a",
+        #[cfg(target_os = "linux")]
+        "libplenty_profile_runtime.a",
+    ] {
+        let bytes = std::fs::read(staged.join(variant)).unwrap();
+        let archive = object::read::archive::ArchiveFile::parse(&*bytes).unwrap();
+        let names: Vec<String> = archive
+            .members()
+            .map(|m| String::from_utf8_lossy(m.unwrap().name()).into_owned())
+            .collect();
+        for forbidden in [
+            "sqlite3.o",
+            "static_dict_lut.o",
+            "p256-nistz.o",
+            "bigint_vector.o",
+        ] {
+            assert!(
+                !names.iter().any(|n| n.ends_with(forbidden)),
+                "{variant} must not bundle {forbidden}; found {names:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn standalone_executable_links_sqlite_brotli_and_crypto_without_plenty_shared_libs() {
+    let temp = tempfile::tempdir().unwrap();
+    let compiler = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &temp.path().join("toolchain"),
+    );
+    let source = temp.path().join("app.plenty");
+    std::fs::write(
+        &source,
+        r#"
+import std.bigint
+import std.bytes
+import std.compress
+import std.crypto
+import std.db.sqlite
+import std.tls
+
+def main() -> Result[(), Failure]:
+    data = std.bytes.from_text("hello brotli and sqlite")?
+    packed = std.compress.compress(std.compress.Format.Brotli, &data, 4)?
+    unpacked = std.compress.decompress(std.compress.Format.Brotli, &packed, 64)?
+    digest = std.crypto.sha256(&unpacked)?
+    big = std.bigint.from_i64(1234567890123456789)
+    sq = (&big * &big)?
+    roots = std.tls.system_roots()?
+    cfg = std.tls.client_config(&roots)?
+    drop(cfg)
+    drop(roots)
+    mut db = std.db.sqlite.memory(65536)?
+    db.execute("CREATE TABLE t(n INTEGER)")?
+    db.execute("INSERT INTO t VALUES (7)")?
+    mut q = db.prepare("SELECT n FROM t")?
+    if q.step()?:
+        print(q.integer(0)?, digest.len(), sq.to_string()?)?
+    Ok(())
+"#,
+    )
+    .unwrap();
+    let exe = temp.path().join("app");
+    let build = Command::new(&compiler)
+        .args(["--compile"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    // Verify `--emit-runtime` produces one merged archive that links all C libs too.
+    let emitted_runtime = temp.path().join("emitted-runtime");
+    let obj = temp.path().join("app.o");
+    let emit_obj = Command::new(&compiler)
+        .args(["--emit-object"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&obj)
+        .output()
+        .unwrap();
+    assert!(
+        emit_obj.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit_obj.stderr)
+    );
+    let emit_rt = Command::new(&compiler)
+        .env("PATH", "")
+        .args(["--emit-runtime"])
+        .arg(&emitted_runtime)
+        .output()
+        .unwrap();
+    assert!(
+        emit_rt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit_rt.stderr)
+    );
+    let link_args = std::fs::read_to_string(emitted_runtime.join("link-args.txt")).unwrap();
+    let linked_ext = temp.path().join("app-ext");
+    let ext_link = Command::new("cc")
+        .arg(&obj)
+        .arg(emitted_runtime.join("libplenty_runtime.a"))
+        .args(link_args.lines())
+        .arg("-o")
+        .arg(&linked_ext)
+        .output()
+        .unwrap();
+    assert!(
+        ext_link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ext_link.stderr)
+    );
+    // Remove the toolchain entirely to prove both executables are standalone.
+    std::fs::remove_dir_all(temp.path().join("toolchain")).unwrap();
+    for bin in [&exe, &linked_ext] {
+        let run = Command::new(bin).env_clear().output().unwrap();
+        assert!(
+            run.status.success(),
+            "{}: {}",
+            bin.display(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "7 32 1524157875323883675019051998750190521\n"
+        );
+    }
+}
+
+#[test]
+fn missing_or_corrupted_sysroot_reports_actionable_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let lone = temp.path().join("lone-bin").join("plenty");
+    std::fs::create_dir_all(lone.parent().unwrap()).unwrap();
+    support::install_executable(Path::new(env!("CARGO_BIN_EXE_plenty")), &lone);
+    let source = temp.path().join("main.plenty");
+    std::fs::write(&source, "import std.math\ndef main() -> ():\n    pass\n").unwrap();
+
+    // Missing stdlib/
+    let missing_std = Command::new(&lone)
+        .args(["--check"])
+        .arg(&source)
+        .env_remove("PLENTY_STDLIB")
+        .env_remove("PLENTY_SYSROOT")
+        .output()
+        .unwrap();
+    assert!(!missing_std.status.success());
+    let stderr = String::from_utf8_lossy(&missing_std.stderr);
+    assert!(stderr.contains("PLENTY_STDLIB"), "{stderr}");
+
+    // Present stdlib/, missing lib/plenty/
+    let toolchain = temp.path().join("partial");
+    let compiler = support::install_toolchain(Path::new(env!("CARGO_BIN_EXE_plenty")), &toolchain);
+    std::fs::remove_dir_all(toolchain.join("lib")).unwrap();
+    let missing_rt = Command::new(&compiler)
+        .args(["--compile", "--no-cache"])
+        .arg(&source)
+        .arg("-o")
+        .arg(temp.path().join("out"))
+        .env_remove("PLENTY_RUNTIME_DIR")
+        .env_remove("PLENTY_SYSROOT")
+        .output()
+        .unwrap();
+    assert!(!missing_rt.status.success());
+    let stderr = String::from_utf8_lossy(&missing_rt.stderr);
+    assert!(stderr.contains("PLENTY_RUNTIME_DIR"), "{stderr}");
+
+    // Corrupted runtime archive
+    let corrupt_root = temp.path().join("corrupt");
+    let corrupt_compiler =
+        support::install_toolchain(Path::new(env!("CARGO_BIN_EXE_plenty")), &corrupt_root);
+    std::fs::write(corrupt_root.join("lib/plenty/libplenty_sqlite.a"), b"bad").unwrap();
+    let bad_rt = Command::new(&corrupt_compiler)
+        .args(["--compile", "--no-cache"])
+        .arg(&source)
+        .arg("-o")
+        .arg(temp.path().join("out2"))
+        .env_remove("PLENTY_RUNTIME_DIR")
+        .env_remove("PLENTY_SYSROOT")
+        .output()
+        .unwrap();
+    assert!(!bad_rt.status.success());
+    let stderr = String::from_utf8_lossy(&bad_rt.stderr);
+    assert!(
+        stderr.contains("does not match this compiler build"),
+        "{stderr}"
     );
 }

@@ -346,21 +346,22 @@ fn hover_definition_and_diagnostics_in_a_file_with_an_error_elsewhere() {
     );
     assert_eq!(client.definition(&main, 21, 14).1, 4);
 
-    // An embedded std function opens as a read-only copy of its source.
+    // A std function opens its source file directly in `stdlib/`.
     let hover = client.hover(&main, 22, 8);
     assert!(hover.contains("def gcd(a: u64, b: u64) -> u64"), "{hover}");
     let (file, line, _) = client.definition(&main, 22, 8);
     assert!(
-        file.ends_with(concat!(
-            "/std-sources/",
-            env!("CARGO_PKG_VERSION"),
-            "/std/math.plenty"
-        )),
+        file.ends_with("/stdlib/std/math.plenty") && !file.contains("std-sources"),
         "{file}"
     );
-    let copy = std::fs::read_to_string(&file).unwrap();
-    assert!(copy.lines().nth(line as usize).unwrap().contains("def gcd"));
-    assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
+    let source = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        source
+            .lines()
+            .nth(line as usize)
+            .unwrap()
+            .contains("def gcd")
+    );
     client.exit();
 }
 
@@ -1364,7 +1365,7 @@ fn references_span_members_targets_aliases_and_unsaved_text() {
     assert_eq!(found.len(), 2, "{found:?}");
     assert_eq!(found[1], r("tools/tests/test_shapes.plenty", 4, 6, "equal"));
     assert!(
-        found[0].0.contains("std-sources") && found[0].0.ends_with("std/test.plenty"),
+        !found[0].0.contains("std-sources") && found[0].0.ends_with("stdlib/std/test.plenty"),
         "{found:?}"
     );
     // A parameter that shadows the function is a different declaration.
@@ -3040,4 +3041,108 @@ fn formatting_uses_unsaved_text_and_negotiated_end_positions() {
         assert_eq!(std::fs::read_to_string(path).unwrap(), "# disk\n");
         client.exit();
     }
+}
+
+#[test]
+fn browsing_unbundled_stdlib_files_works_cleanly_in_lsp() {
+    let dir = tempfile::tempdir().unwrap();
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("stdlib");
+    let mut client = Client::start(&dir.path().join("cache"));
+
+    // Opening a runtime-backed stdlib module checks with zero diagnostics and
+    // lets hover and go-to-definition follow calls into other stdlib modules.
+    let crypto = stdlib.join("std/crypto.plenty");
+    assert_eq!(client.open(&crypto), json!([]));
+    let crypto_text = std::fs::read_to_string(&crypto).unwrap();
+    let (line_idx, line_text) = crypto_text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("std.bytes.with_capacity"))
+        .expect("with_capacity call in std/crypto.plenty");
+    let col = line_text.find("with_capacity").unwrap() as u32;
+    let hover = client.hover(&crypto, line_idx as u32, col);
+    assert!(hover.contains("with_capacity"), "{hover}");
+    let (target_file, target_line, _) = client.definition(&crypto, line_idx as u32, col);
+    assert!(
+        target_file.ends_with("/stdlib/std/bytes.plenty"),
+        "{target_file}"
+    );
+    let bytes_text = std::fs::read_to_string(&target_file).unwrap();
+    assert!(
+        bytes_text
+            .lines()
+            .nth(target_line as usize)
+            .unwrap()
+            .contains("def with_capacity")
+    );
+
+    // Renaming inside a stdlib file is refused.
+    let refused = client.refused(
+        "textDocument/prepareRename",
+        json!({
+            "textDocument": {"uri": uri(&crypto)},
+            "position": {"line": line_idx, "character": col}
+        }),
+    );
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("standard library"),
+        "{refused:?}"
+    );
+
+    // Opening a trusted `.plentyi` stdlib facade works cleanly with zero diagnostics.
+    let alloc = stdlib.join("std/alloc.plentyi");
+    assert_eq!(client.open(&alloc), json!([]));
+
+    // Multi-part standard modules map go-to-definition directly to companion
+    // `stdlib/internal/` files and support opening those files directly.
+    let caller = dir.path().join("server_caller.plenty");
+    write(
+        &caller,
+        "from std.actor.http.server import serve_parallel\ndef main() -> ():\n    drop(serve_parallel)\n",
+    );
+    client.open(&caller);
+    let (worker_file, worker_line, _) = client.definition(&caller, 0, 36);
+    assert!(
+        worker_file.ends_with("/stdlib/internal/actor_http_workers.plenty"),
+        "{worker_file}"
+    );
+    let worker_text = std::fs::read_to_string(&worker_file).unwrap();
+    assert!(
+        worker_text
+            .lines()
+            .nth(worker_line as usize)
+            .unwrap()
+            .contains("def serve_parallel"),
+        "line {worker_line}: {:?}",
+        worker_text.lines().nth(worker_line as usize)
+    );
+    let worker_path = Path::new(&worker_file);
+    assert_eq!(client.open(worker_path), json!([]));
+    let (call_line, call_text) = worker_text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("serve_with_parallel("))
+        .expect("serve_with_parallel call in actor_http_workers.plenty");
+    let call_col = call_text.find("serve_with_parallel").unwrap() as u32;
+    let worker_hover = client.hover(worker_path, call_line as u32, call_col);
+    assert!(
+        worker_hover.contains("serve_with_parallel"),
+        "{worker_hover}"
+    );
+    let (def_file, def_line, _) = client.definition(worker_path, call_line as u32, call_col);
+    assert!(
+        def_file.ends_with("/stdlib/internal/actor_http_workers.plenty"),
+        "{def_file}"
+    );
+    assert!(
+        worker_text
+            .lines()
+            .nth(def_line as usize)
+            .unwrap()
+            .contains("def serve_with_parallel")
+    );
+    client.exit();
 }

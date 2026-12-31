@@ -55,171 +55,53 @@ pub struct RuntimeArtifacts {
     pub link_args: Vec<OsString>,
 }
 
-/// Cached extracted runtime archives live under `CACHE_DIR/runtime/`, keyed by
-/// the build-time SHA-256 of the embedded archive. Keeping a bounded set avoids
-/// rewriting 10 MB into a temporary directory on every link while preventing
-/// unbounded growth across compiler rebuilds.
-pub(crate) const RUNTIME_DIRECTORY: &str = "runtime";
-const RUNTIME_RECORDS: usize = 8;
-
-/// The bundled archive is needed only if linking runs. Its bytes are already
-/// covered by the compiler identity used by the executable cache.
+/// Native runtime inputs passed to the linker. Resolved lazily on a cold link
+/// so warm executable-cache hits avoid reading runtime archives.
 pub(crate) enum RuntimeInput<'a> {
-    Existing(&'a Path),
-    Bundled {
-        fallback: &'a Path,
-        cached: Option<PathBuf>,
-        bytes: &'static [u8],
-    },
+    /// A single self-contained archive (used by the experimental `std.gui` path).
+    Single(&'a Path),
+    /// Unbundled application runtime plus shared pure-C archives.
+    Application,
+    /// Unbundled shared-library runtime plus shared pure-C archives.
+    Library,
+    /// Unbundled profiling runtime plus shared pure-C archives.
+    #[cfg(target_os = "linux")]
+    Profile,
 }
 
-impl<'a> RuntimeInput<'a> {
-    pub(crate) fn bundled(
-        fallback: &'a Path,
-        filename: &str,
-        bytes: &'static [u8],
-        sha256: &'static str,
-        cache_dir: Option<&Path>,
-    ) -> Self {
-        let cached = cache_dir.map(|dir| dir.join(RUNTIME_DIRECTORY).join(sha256).join(filename));
-        Self::Bundled {
-            fallback,
-            cached,
-            bytes,
-        }
-    }
-
-    /// Materialize the archive if needed and return the path to pass to the
-    /// linker. Reuses an intact cached copy without touching the embedded slice
-    /// (avoiding both disk writes and paging the archive into compiler RSS).
-    fn prepare(&self) -> std::io::Result<std::borrow::Cow<'_, Path>> {
-        match self {
-            Self::Existing(path) => Ok(std::borrow::Cow::Borrowed(path)),
-            Self::Bundled {
-                fallback,
-                cached,
-                bytes,
-            } => {
-                if let Some(path) = cached {
-                    if valid_cached_runtime(path, bytes.len() as u64) {
-                        return Ok(std::borrow::Cow::Borrowed(path));
-                    }
-                    if write_cached_runtime(path, bytes).is_ok() {
-                        return Ok(std::borrow::Cow::Borrowed(path));
-                    }
-                }
-                std::fs::write(fallback, bytes)?;
-                Ok(std::borrow::Cow::Borrowed(fallback))
-            }
-        }
-    }
-
-    /// If linking failed against a cached runtime archive whose contents are
-    /// corrupted on disk, evict it so the next link re-extracts cleanly.
-    fn evict_if_corrupt(&self, used_path: &Path) {
-        if let Self::Bundled {
-            cached: Some(cached_path),
-            bytes,
-            ..
-        } = self
-            && used_path == cached_path
-            && std::fs::read(cached_path).is_ok_and(|disk| disk.as_slice() != *bytes)
-        {
-            let _ = std::fs::remove_file(cached_path);
-        }
+impl RuntimeInput<'_> {
+    fn resolve(&self) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+        let (primary, c_archives) = match self {
+            Self::Single(path) => return Ok(vec![(*path).to_path_buf()]),
+            Self::Application => crate::sysroot::application_runtime_files()?,
+            Self::Library => crate::sysroot::library_runtime_files()?,
+            #[cfg(target_os = "linux")]
+            Self::Profile => crate::sysroot::profile_runtime_files()?,
+        };
+        let mut archives = Vec::with_capacity(1 + c_archives.len());
+        archives.push(primary);
+        archives.extend(c_archives);
+        Ok(archives)
     }
 }
 
-fn valid_cached_runtime(path: &Path, expected_len: u64) -> bool {
-    use std::io::Read;
-    // Reject symlinks and truncated or non-archive files without paging in the
-    // embedded archive slice.
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !meta.file_type().is_file() || meta.len() != expected_len {
-        return false;
-    }
-    let mut magic = [0u8; 8];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut magic))
-        .is_ok()
-        && &magic == b"!<arch>\n"
-}
-
-fn write_cached_runtime(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Duration;
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    const STALE_TMP: Duration = Duration::from_secs(60 * 60);
-    let entry_dir = path.parent().expect("cached runtime path has hash dir");
-    let root_dir = entry_dir
-        .parent()
-        .expect("cached runtime hash dir has root");
-    std::fs::create_dir_all(entry_dir)?;
-    let name = path.file_name().unwrap().to_string_lossy();
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = entry_dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let written = (|| {
-        std::fs::write(&temporary, bytes)?;
-        std::fs::rename(&temporary, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-        if valid_cached_runtime(path, bytes.len() as u64) {
-            return Ok(());
-        }
-    }
-    written?;
-    if let Ok(entries) = std::fs::read_dir(entry_dir) {
-        for entry in entries.flatten() {
-            let entry_path = entry.path();
-            if entry.file_type().is_ok_and(|ft| ft.is_file())
-                && entry_path.extension().is_some_and(|ext| ext == "tmp")
-                && entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > STALE_TMP)
-            {
-                let _ = std::fs::remove_file(&entry_path);
-            }
-        }
-    }
-    let mut records: Vec<_> = std::fs::read_dir(root_dir)?
-        .flatten()
-        .filter_map(|entry| {
-            let dir_path = entry.path();
-            if !entry.file_type().ok()?.is_dir() {
-                return None;
-            }
-            let modified = entry.metadata().ok()?.modified().ok()?;
-            Some((modified, dir_path))
-        })
-        .collect();
-    if records.len() > RUNTIME_RECORDS {
-        records.sort_by_key(|record| std::cmp::Reverse(record.0));
-        for (_, old) in &records[RUNTIME_RECORDS..] {
-            if old != entry_dir {
-                let _ = std::fs::remove_dir_all(old);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Extract the packaged runtime for external linking. The directory is created
-/// if necessary; the archive and `link-args.txt` (one argument per line) are
-/// replaced. Use the runtime from the same compiler build as the object.
+/// Extract a self-contained runtime archive and native link arguments for
+/// external linking. The directory is created if necessary; `libplenty_runtime.a`,
+/// `link-args.txt` (one argument per line), and `target.txt` are replaced.
 pub fn emit_runtime(directory: &Path) -> Result<RuntimeArtifacts, Box<dyn std::error::Error>> {
     validate_target(None)?;
     std::fs::create_dir_all(directory)?;
+    let (primary, c_archives) = crate::sysroot::application_runtime_files()?;
     let archive = directory.join("libplenty_runtime.a");
-    let args: Vec<_> = crate::codegen::RUNTIME_LINK_ARGS
+    let mut all_inputs: Vec<&Path> = Vec::with_capacity(1 + c_archives.len());
+    all_inputs.push(&primary);
+    for c_archive in &c_archives {
+        all_inputs.push(c_archive);
+    }
+    crate::archive::merge_archives(&all_inputs, &archive)?;
+    let args: Vec<_> = crate::sysroot::RUNTIME_LINK_ARGS
         .split_whitespace()
         .collect();
-    std::fs::write(&archive, crate::codegen::RUNTIME_ARCHIVE)?;
     std::fs::write(
         directory.join("target.txt"),
         format!("{}\n", native_target()),
@@ -493,13 +375,15 @@ pub(crate) fn link(
             executable_cache = None;
         }
     }
-    let runtime_path = runtime.prepare()?;
+    let runtime_archives = runtime.resolve()?;
     let mut driver_args: Vec<OsString> = Vec::new();
     if let Some(arg) = &thread_arg {
         driver_args.push(arg.into());
     }
     driver_args.push(object.as_os_str().to_owned());
-    driver_args.push(runtime_path.as_os_str().to_owned());
+    for archive in &runtime_archives {
+        driver_args.push(archive.as_os_str().to_owned());
+    }
     driver_args.extend(extra_args.iter().cloned());
     driver_args.extend(options.link_args.iter().cloned());
     driver_args.extend(trailing_args.iter().cloned());
@@ -587,7 +471,6 @@ pub(crate) fn link(
         format!("failed to invoke {tool_kind} `{tool_name}`: {error}{hint}")
     })?;
     if !result.status.success() {
-        runtime.evict_if_corrupt(&runtime_path);
         return Err(format!(
             "{tool_kind} `{tool_name}` failed ({}); command: {command:?}\n{}{}",
             result.status,
@@ -600,7 +483,7 @@ pub(crate) fn link(
     // engines consistent.
     install_engines(&installs, options)?;
     if let Some(cache) = executable_cache {
-        cache.store(output, &runtime_path);
+        cache.store(output);
     }
     if let Some(bundle) = bundle {
         distribution::validate_executable(output)?;

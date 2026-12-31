@@ -1318,10 +1318,10 @@ def main() -> Result[(), std.net.NetError | std.http.server.ServerError | SpawnE
 #[test]
 fn a_relocated_compiler_builds_an_offline_json_service() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("toolchain/bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let compiler = bin.join("plenty");
-    support::install_executable(Path::new(env!("CARGO_BIN_EXE_plenty")), &compiler);
+    let compiler = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &dir.path().join("toolchain"),
+    );
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     let source = dir.path().join("service.plenty");
@@ -1670,10 +1670,10 @@ fn git(directory: &Path, args: &[&str]) {
 #[test]
 fn an_installed_toolchain_builds_a_cli_tool_and_a_service_offline() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("prefix/bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let compiler = bin.join("plenty");
-    support::install_executable(Path::new(env!("CARGO_BIN_EXE_plenty")), &compiler);
+    let compiler = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &dir.path().join("prefix"),
+    );
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     let write = |path: &Path, text: &str| {

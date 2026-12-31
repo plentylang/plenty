@@ -562,8 +562,12 @@ pub fn clean(mode: &CacheMode) -> io::Result<Option<(u64, u64)>> {
     })
 }
 
+/// Legacy cache directory used by older compilers that extracted embedded
+/// runtime archives; kept for `plenty cache stats` / `plenty cache clean`.
+const LEGACY_RUNTIME_DIRECTORY: &str = "runtime";
+
 fn runtime_files(directory: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(directory.join(crate::toolchain::RUNTIME_DIRECTORY)) else {
+    let Ok(entries) = fs::read_dir(directory.join(LEGACY_RUNTIME_DIRECTORY)) else {
         return Vec::new();
     };
     let mut found = Vec::new();
@@ -592,7 +596,7 @@ fn runtime_files(directory: &Path) -> Vec<PathBuf> {
 }
 
 fn clean_runtime(directory: &Path) -> (u64, u64) {
-    let root = directory.join(crate::toolchain::RUNTIME_DIRECTORY);
+    let root = directory.join(LEGACY_RUNTIME_DIRECTORY);
     let Ok(entries) = fs::read_dir(&root) else {
         return (0, 0);
     };

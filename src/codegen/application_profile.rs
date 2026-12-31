@@ -60,21 +60,18 @@ pub(crate) fn compile_for_profile(path: &Path, output: &Path, test_hooks: bool) 
     let workspace = tempfile::tempdir()?;
     let object = workspace.path().join("program.o");
     program_object(&Sources::file(path, None)?, &object, build)?;
-    let archive = workspace.path().join("libplenty_runtime.a");
-    std::fs::write(
-        &archive,
-        include_bytes!(concat!(env!("OUT_DIR"), "/profile/libplenty_runtime.a")),
-    )?;
     let mut inputs = Vec::new();
     if test_hooks {
-        let hooks = workspace.path().join("plenty_test_hooks.o");
-        std::fs::write(&hooks, TEST_HOOKS)?;
+        let hooks = crate::sysroot::verified_runtime_file(
+            crate::sysroot::TEST_HOOKS_NAME,
+            crate::sysroot::TEST_HOOKS_SHA256,
+        )?;
         inputs.extend([hooks.into_os_string(), TEST_HOOK_WRAPS.into()]);
     }
     crate::toolchain::link(
         &object,
-        crate::toolchain::RuntimeInput::Existing(&archive),
-        include_str!(concat!(env!("OUT_DIR"), "/profile/runtime-link-args.txt")),
+        crate::toolchain::RuntimeInput::Profile,
+        crate::sysroot::PROFILE_RUNTIME_LINK_ARGS,
         output,
         &options,
         &inputs,

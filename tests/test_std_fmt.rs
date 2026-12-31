@@ -394,8 +394,10 @@ def main() -> Result[(), FormatError | IoError]:
 #[test]
 fn relocated_compiler_has_formatting_without_repository_or_rust_tools() {
     let directory = tempfile::tempdir().unwrap();
-    let compiler = directory.path().join("compiler");
-    support::install_executable(Path::new(env!("CARGO_BIN_EXE_plenty")), &compiler);
+    let compiler = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &directory.path().join("toolchain"),
+    );
     let source = directory.path().join("main.plenty");
     std::fs::write(&source, "import std.fmt\ndef main() -> Result[(), AllocError | IoError | std.fmt.FormatError]:\n    mut out = std.fmt.string_formatter(32, 0)?\n    out.floating(1.25, 0)?\n    print(std.fmt.finish(&out)?)?\n    Ok(())\n").unwrap();
     let check = std::process::Command::new(&compiler)

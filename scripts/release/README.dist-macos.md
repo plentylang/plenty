@@ -9,6 +9,8 @@ Apple silicon:
 | `bin/plenty` | Compiler and project tool |
 | `bin/plentyc` | Single-file compiler, without project commands |
 | `bin/libplenty_dataframe_v1.dylib`, `bin/dataframe-notices/` | Dataframe engine and its licenses |
+| `stdlib/` | Plenty standard library source files |
+| `lib/plenty/` | Prebuilt static runtime archives linked into executables and libraries |
 | `LICENSE-MIT`, `LICENSE-APACHE` | Plenty's license: MIT or Apache-2.0, at your option |
 | `THIRD-PARTY-NOTICES.md`, `licenses/` | Licenses of software built into the compiler |
 
@@ -27,8 +29,10 @@ when moving the application. End users need no Plenty, Rust or C compiler.
 The dylib's `@rpath` identity and the application's `@loader_path` search path
 let the application find its sibling library after relocation.
 
-The standard library and runtime are built into `bin/plenty`. You do not need
-Rust, Cargo, or the Plenty source code.
+The standard library sources live in `stdlib/` and the prebuilt static runtime
+archives live in `lib/plenty/` beside `bin/`. Keep the extracted directory
+together when moving or renaming it. You do not need Rust, Cargo, or the Plenty
+source checkout.
 
 ## Requirements
 

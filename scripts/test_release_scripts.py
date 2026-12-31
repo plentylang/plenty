@@ -934,6 +934,12 @@ esac
         stage = self.root / "stage"
         top = stage / self.name
         (top / "bin").mkdir(parents=True)
+        (top / "stdlib" / "std").mkdir(parents=True)
+        (top / "stdlib" / "std" / "math.plenty").write_text("# fixture std.math\n")
+        (top / "lib" / "plenty").mkdir(parents=True)
+        for archive in ("libplenty_runtime.a", "libplenty_library_runtime.a",
+                        "libplenty_sqlite.a", "libplenty_brotli.a", "libring_core_0_17_14_.a"):
+            (top / "lib" / "plenty" / archive).write_text("!<arch>\n")
         (top / "licenses" / "rust").mkdir(parents=True)
         for entry in self.smoke.REQUIRED:
             (top / entry).write_text(entry)

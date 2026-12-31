@@ -17,8 +17,8 @@ pub fn standard_declarations(query: &str) -> Result<Vec<(String, String)>> {
             query
         };
         let source = ModuleSource::Standard(name);
-        let text = ModuleSource::standard_source(name);
-        let (module, _) = parse_source(&source, text, name.to_owned())?;
+        let text = source.read()?;
+        let (module, _) = parse_source(&source, &text, name.to_owned())?;
         let mut add = |item: &str, at: &Token, doc: &str, line: bool| {
             if item != local && (query.contains('.') || item.rsplit('.').next() != Some(local)) {
                 return;
@@ -36,7 +36,7 @@ pub fn standard_declarations(query: &str) -> Result<Vec<(String, String)>> {
                     .trim()
                     .to_owned()
             } else {
-                ide::header(text, start, None)
+                ide::header(&text, start, None)
             };
             if !doc.is_empty() {
                 declaration.push('\n');

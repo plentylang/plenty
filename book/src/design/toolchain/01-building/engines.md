@@ -8,12 +8,11 @@ are engines today; images (issue #476) is another candidate.
 
 ## When a module is an engine
 
-Code in the runtime archive costs nothing to programs that do not reach it:
+Code in the runtime archives costs nothing to programs that do not reach it:
 the linker drops it with `--gc-sections` (see [linking](linking.md#external-build-systems)),
 provided only the module's own entry symbols reach it (issue #501). It still
-grows the compiler, which embeds the archive, and every compiler build
-compiles it. So a native module stays in the runtime archive unless one of
-these holds:
+grows the packaged archives in `lib/plenty/`, and every compiler build compiles
+it. So a native module stays in the runtime archives unless one of these holds:
 
 1. **Size.** A program reaching one ordinary operation of the module grows by
    more than 2 MB, measured as the stripped executable minus the stripped

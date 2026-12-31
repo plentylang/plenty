@@ -150,7 +150,7 @@ fn timings_flag(args: &[String], distribution: bool) -> Option<usize> {
         | "--static-library"
         | "--runtime-interface"
         | "--extract-interface" => (1, true),
-        "--check" | "--check-module" | "--emit-runtime" => (1, false),
+        "--check" | "--check-module" | "--emit-runtime" | "--stage-runtime" => (1, false),
         "--verify-interface" => (2, false),
         _ => (0, false), // Bare FILE and commands without operands.
     };
@@ -526,6 +526,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
                         | "--emit-c"
                         | "--dump"
                         | "--emit-runtime"
+                        | "--stage-runtime"
                         | "--extract-interface"
                         | "--verify-interface"
                         | "--runtime-interface"
@@ -636,6 +637,9 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         }
         [flag, directory] if flag == "--emit-runtime" && root.is_none() => {
             plenty::emit_runtime(Path::new(directory))?;
+        }
+        [flag, directory] if flag == "--stage-runtime" && root.is_none() => {
+            plenty::stage_runtime(Path::new(directory))?;
         }
         [flag, source, option, output]
             if matches!(flag.as_str(), "--emit-llvm" | "--emit-c")

@@ -1,0 +1,412 @@
+//! Sysroot discovery for the unbundled standard library and prebuilt native
+//! runtime archives.
+//!
+//! A release installation keeps `stdlib/` and `lib/plenty/` beside `bin/`:
+//!
+//! ```text
+//! plenty-VERSION-TARGET/
+//!   bin/plenty, bin/plentyc
+//!   stdlib/std/...
+//!   lib/plenty/
+//!     libplenty_runtime.a
+//!     libplenty_library_runtime.a
+//!     libplenty_profile_runtime.a  (Linux)
+//!     plenty_test_hooks.o          (Linux)
+//!     plenty_fuzz_driver.o         (Linux)
+//!     libplenty_sqlite.a           (or plenty_sqlite.lib on MSVC)
+//!     libplenty_brotli.a           (or plenty_brotli.lib on MSVC)
+//!     libring_core_0_17_14_.a      (or ring_core_0_17_14_.lib on MSVC)
+//!     libplenty_bigint_dispatch.a  (Linux x86-64)
+//!     libplenty_bigint_vector.a    (Linux x86-64)
+//! ```
+//!
+//! Source-tree Cargo builds (under `PLENTY_BUILD_PROFILE_DIR`) fall back to the
+//! checkout's `stdlib/` and the build script's staged `OUT_DIR/runtime/`.
+//! Relocated binaries outside the build tree never fall back to checkout paths.
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// Build-time expected SHA-256 digests and link arguments for the runtime
+/// archives staged by `build.rs`.
+pub(crate) const RUNTIME_ARCHIVE_NAME: &str = "libplenty_runtime.a";
+pub(crate) const LIBRARY_RUNTIME_ARCHIVE_NAME: &str = "libplenty_library_runtime.a";
+#[cfg(target_os = "linux")]
+pub(crate) const PROFILE_RUNTIME_ARCHIVE_NAME: &str = "libplenty_profile_runtime.a";
+#[cfg(target_os = "linux")]
+pub(crate) const TEST_HOOKS_NAME: &str = "plenty_test_hooks.o";
+#[cfg(target_os = "linux")]
+pub(crate) const FUZZ_DRIVER_NAME: &str = "plenty_fuzz_driver.o";
+
+pub(crate) const RUNTIME_ARCHIVE_SHA256: &str = env!("PLENTY_RUNTIME_ARCHIVE_SHA256");
+pub(crate) const LIBRARY_RUNTIME_ARCHIVE_SHA256: &str =
+    env!("PLENTY_LIBRARY_RUNTIME_ARCHIVE_SHA256");
+#[cfg(target_os = "linux")]
+pub(crate) const PROFILE_RUNTIME_ARCHIVE_SHA256: &str =
+    env!("PLENTY_PROFILE_RUNTIME_ARCHIVE_SHA256");
+#[cfg(target_os = "linux")]
+pub(crate) const TEST_HOOKS_SHA256: &str = env!("PLENTY_TEST_HOOKS_SHA256");
+#[cfg(target_os = "linux")]
+pub(crate) const FUZZ_DRIVER_SHA256: &str = env!("PLENTY_FUZZ_DRIVER_SHA256");
+
+/// Pure-C native static archives shared across application, library, and
+/// profile runtimes, encoded by `build.rs` as `filename=sha256;...`.
+const NATIVE_C_ARCHIVES_MANIFEST: &str = env!("PLENTY_NATIVE_C_ARCHIVES");
+
+pub(crate) const RUNTIME_LINK_ARGS: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/runtime-link-args.txt"));
+pub(crate) const LIBRARY_RUNTIME_LINK_ARGS: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/library-runtime-link-args.txt"));
+#[cfg(target_os = "linux")]
+pub(crate) const PROFILE_RUNTIME_LINK_ARGS: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/profile/runtime-link-args.txt"));
+
+const BUILD_MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
+const BUILD_PROFILE_DIR: &str = env!("PLENTY_BUILD_PROFILE_DIR");
+const BUILD_RUNTIME_DIR: &str = env!("PLENTY_BUILD_RUNTIME_DIR");
+
+/// One verified runtime artifact file.
+#[derive(Clone, Debug)]
+pub(crate) struct RuntimeArtifact {
+    pub(crate) name: &'static str,
+    pub(crate) sha256: &'static str,
+}
+
+/// The pure-C static archives shared by all runtime variants, in link order.
+pub(crate) fn native_c_archives() -> Vec<RuntimeArtifact> {
+    NATIVE_C_ARCHIVES_MANIFEST
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (name, sha256) = entry
+                .split_once('=')
+                .expect("valid PLENTY_NATIVE_C_ARCHIVES entry");
+            RuntimeArtifact { name, sha256 }
+        })
+        .collect()
+}
+
+/// Every runtime artifact staged in `lib/plenty/` for this target.
+pub(crate) fn all_runtime_artifacts() -> Vec<RuntimeArtifact> {
+    let mut items = vec![
+        RuntimeArtifact {
+            name: RUNTIME_ARCHIVE_NAME,
+            sha256: RUNTIME_ARCHIVE_SHA256,
+        },
+        RuntimeArtifact {
+            name: LIBRARY_RUNTIME_ARCHIVE_NAME,
+            sha256: LIBRARY_RUNTIME_ARCHIVE_SHA256,
+        },
+    ];
+    #[cfg(target_os = "linux")]
+    items.extend([
+        RuntimeArtifact {
+            name: PROFILE_RUNTIME_ARCHIVE_NAME,
+            sha256: PROFILE_RUNTIME_ARCHIVE_SHA256,
+        },
+        RuntimeArtifact {
+            name: TEST_HOOKS_NAME,
+            sha256: TEST_HOOKS_SHA256,
+        },
+        RuntimeArtifact {
+            name: FUZZ_DRIVER_NAME,
+            sha256: FUZZ_DRIVER_SHA256,
+        },
+    ]);
+    items.extend(native_c_archives());
+    items
+}
+
+fn non_empty_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Candidate executable paths (original and canonicalized) so symlinked
+/// `bin/plenty` wrappers still locate their sibling `stdlib/` and `lib/plenty/`.
+fn executable_paths() -> Vec<PathBuf> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    let mut out = vec![exe.clone()];
+    if let Ok(real) = exe.canonicalize()
+        && real != exe
+    {
+        out.push(real);
+    }
+    out
+}
+
+fn in_build_profile_dir() -> bool {
+    let profile = Path::new(BUILD_PROFILE_DIR);
+    let canonical_profile = profile.canonicalize().ok();
+    executable_paths().iter().any(|exe| {
+        exe.starts_with(profile)
+            || canonical_profile
+                .as_ref()
+                .is_some_and(|p| exe.starts_with(p))
+    })
+}
+
+/// Locate the `stdlib/` root containing `std/`.
+pub(crate) fn stdlib_dir() -> Result<PathBuf> {
+    if let Some(explicit) = non_empty_env("PLENTY_STDLIB") {
+        if explicit.join("std").is_dir() {
+            return Ok(explicit);
+        }
+        return Err(format!(
+            "PLENTY_STDLIB={} does not contain a `std/` directory",
+            explicit.display()
+        )
+        .into());
+    }
+    if let Some(sysroot) = non_empty_env("PLENTY_SYSROOT") {
+        let candidate = sysroot.join("stdlib");
+        if candidate.join("std").is_dir() {
+            return Ok(candidate);
+        }
+        return Err(format!(
+            "PLENTY_SYSROOT={} does not contain `stdlib/std/`",
+            sysroot.display()
+        )
+        .into());
+    }
+    let mut tried = Vec::new();
+    for exe in executable_paths() {
+        if let Some(bin_dir) = exe.parent() {
+            if let Some(prefix) = bin_dir.parent() {
+                let candidate = prefix.join("stdlib");
+                if candidate.join("std").is_dir() {
+                    return Ok(candidate);
+                }
+                tried.push(candidate);
+            }
+            let flat = bin_dir.join("stdlib");
+            if flat.join("std").is_dir() {
+                return Ok(flat);
+            }
+            tried.push(flat);
+        }
+    }
+    if in_build_profile_dir() {
+        let dev = Path::new(BUILD_MANIFEST_DIR).join("stdlib");
+        if dev.join("std").is_dir() {
+            return Ok(dev);
+        }
+        tried.push(dev);
+    }
+    let searched = tried
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "standard library directory `stdlib/std/` not found (searched: {searched}); \
+         keep `stdlib/` beside `bin/` in your Plenty installation, or set PLENTY_STDLIB"
+    )
+    .into())
+}
+
+/// Locate the `lib/plenty/` directory containing the prebuilt runtime archives.
+pub(crate) fn runtime_dir() -> Result<PathBuf> {
+    if let Some(explicit) = non_empty_env("PLENTY_RUNTIME_DIR") {
+        if explicit.join(RUNTIME_ARCHIVE_NAME).is_file() {
+            return Ok(explicit);
+        }
+        return Err(format!(
+            "PLENTY_RUNTIME_DIR={} does not contain `{RUNTIME_ARCHIVE_NAME}`",
+            explicit.display()
+        )
+        .into());
+    }
+    if let Some(sysroot) = non_empty_env("PLENTY_SYSROOT") {
+        let candidate = sysroot.join("lib").join("plenty");
+        if candidate.join(RUNTIME_ARCHIVE_NAME).is_file() {
+            return Ok(candidate);
+        }
+        return Err(format!(
+            "PLENTY_SYSROOT={} does not contain `lib/plenty/{RUNTIME_ARCHIVE_NAME}`",
+            sysroot.display()
+        )
+        .into());
+    }
+    let mut tried = Vec::new();
+    for exe in executable_paths() {
+        if let Some(bin_dir) = exe.parent() {
+            if let Some(prefix) = bin_dir.parent() {
+                let candidate = prefix.join("lib").join("plenty");
+                if candidate.join(RUNTIME_ARCHIVE_NAME).is_file() {
+                    return Ok(candidate);
+                }
+                tried.push(candidate);
+            }
+            let flat = bin_dir.join("lib").join("plenty");
+            if flat.join(RUNTIME_ARCHIVE_NAME).is_file() {
+                return Ok(flat);
+            }
+            tried.push(flat);
+        }
+    }
+    if in_build_profile_dir() {
+        let dev = Path::new(BUILD_RUNTIME_DIR);
+        if dev.join(RUNTIME_ARCHIVE_NAME).is_file() {
+            return Ok(dev.to_path_buf());
+        }
+        tried.push(dev.to_path_buf());
+    }
+    let searched = tried
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "native runtime directory `lib/plenty/` not found (searched: {searched}); \
+         keep `lib/plenty/` beside `bin/` in your Plenty installation, or set PLENTY_RUNTIME_DIR"
+    )
+    .into())
+}
+
+type VerifiedKey = (PathBuf, u64, SystemTime, &'static str);
+
+/// Verified file cache keyed by `(canonical_path, len, mtime, expected_sha256)`.
+/// Avoids re-hashing ~10 MB on every link within one compiler process while
+/// immediately re-verifying if a file on disk is replaced or modified.
+fn verified_cache() -> &'static Mutex<HashSet<VerifiedKey>> {
+    static VERIFIED: OnceLock<Mutex<HashSet<VerifiedKey>>> = OnceLock::new();
+    VERIFIED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Resolve and SHA-256-verify a single runtime artifact in `runtime_dir()`.
+pub(crate) fn verified_runtime_file(
+    name: &'static str,
+    expected_sha256: &'static str,
+) -> Result<PathBuf> {
+    let dir = runtime_dir()?;
+    verified_file_in(&dir, name, expected_sha256)
+}
+
+fn verified_file_in(
+    dir: &Path,
+    name: &'static str,
+    expected_sha256: &'static str,
+) -> Result<PathBuf> {
+    let path = dir.join(name);
+    let meta = std::fs::metadata(&path).map_err(|e| {
+        format!(
+            "missing runtime artifact `{}`: {e}; keep `lib/plenty/` intact beside `bin/`",
+            path.display()
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "runtime artifact `{}` is not a regular file",
+            path.display()
+        )
+        .into());
+    }
+    let key = meta.modified().ok().map(|mtime| {
+        (
+            path.canonicalize().unwrap_or_else(|_| path.clone()),
+            meta.len(),
+            mtime,
+            expected_sha256,
+        )
+    });
+    if let Some(ref key) = key
+        && verified_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    {
+        return Ok(path);
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("reading runtime artifact `{}`: {e}", path.display()))?;
+    let actual = crate::hash_hex::encode(&Sha256::digest(&bytes));
+    if actual != expected_sha256 {
+        return Err(format!(
+            "runtime artifact `{}` does not match this compiler build \
+             (expected SHA-256 {expected_sha256}, found {actual}); \
+             ensure `lib/plenty/` comes from the same Plenty installation as `bin/plenty`",
+            path.display()
+        )
+        .into());
+    }
+    if let Some(key) = key {
+        verified_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+    }
+    Ok(path)
+}
+
+/// Resolved application runtime archive plus its shared pure-C archives.
+pub(crate) fn application_runtime_files() -> Result<(PathBuf, Vec<PathBuf>)> {
+    let dir = runtime_dir()?;
+    let primary = verified_file_in(&dir, RUNTIME_ARCHIVE_NAME, RUNTIME_ARCHIVE_SHA256)?;
+    let mut c_archives = Vec::new();
+    for artifact in native_c_archives() {
+        c_archives.push(verified_file_in(&dir, artifact.name, artifact.sha256)?);
+    }
+    Ok((primary, c_archives))
+}
+
+/// Resolved library runtime archive plus its shared pure-C archives.
+pub(crate) fn library_runtime_files() -> Result<(PathBuf, Vec<PathBuf>)> {
+    let dir = runtime_dir()?;
+    let primary = verified_file_in(
+        &dir,
+        LIBRARY_RUNTIME_ARCHIVE_NAME,
+        LIBRARY_RUNTIME_ARCHIVE_SHA256,
+    )?;
+    let mut c_archives = Vec::new();
+    for artifact in native_c_archives() {
+        c_archives.push(verified_file_in(&dir, artifact.name, artifact.sha256)?);
+    }
+    Ok((primary, c_archives))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn profile_runtime_files() -> Result<(PathBuf, Vec<PathBuf>)> {
+    let dir = runtime_dir()?;
+    let primary = verified_file_in(
+        &dir,
+        PROFILE_RUNTIME_ARCHIVE_NAME,
+        PROFILE_RUNTIME_ARCHIVE_SHA256,
+    )?;
+    let mut c_archives = Vec::new();
+    for artifact in native_c_archives() {
+        c_archives.push(verified_file_in(&dir, artifact.name, artifact.sha256)?);
+    }
+    Ok((primary, c_archives))
+}
+
+/// Copy all verified runtime artifacts for this compiler build into `directory`.
+/// Used by release packaging and relocated-toolchain tests.
+pub fn stage_runtime(directory: &Path) -> Result<()> {
+    crate::validate_target(None)?;
+    let source_dir = runtime_dir()?;
+    std::fs::create_dir_all(directory)?;
+    for artifact in all_runtime_artifacts() {
+        let src = verified_file_in(&source_dir, artifact.name, artifact.sha256)?;
+        let dst = directory.join(artifact.name);
+        if src.canonicalize().ok() == dst.canonicalize().ok() {
+            continue;
+        }
+        std::fs::copy(&src, &dst).map_err(|e| {
+            format!(
+                "staging runtime artifact {} -> {}: {e}",
+                src.display(),
+                dst.display()
+            )
+        })?;
+    }
+    Ok(())
+}

@@ -1134,23 +1134,9 @@ fn compile_mode_reuses_executables_and_caches_extracted_runtime() {
     );
     assert_eq!(Command::new(&output).status().unwrap().code(), Some(19));
 
-    // Lever 3: the extracted runtime archive is cached once under CACHE_DIR/runtime/<sha256>/libplenty_runtime.a.
-    let runtime_entries: Vec<_> = std::fs::read_dir(cache.join("runtime"))
-        .unwrap()
-        .flatten()
-        .flat_map(|dir| {
-            std::fs::read_dir(dir.path())
-                .unwrap()
-                .flatten()
-                .map(|entry| entry.path())
-        })
-        .collect();
-    assert_eq!(runtime_entries.len(), 1, "{runtime_entries:?}");
-    assert_eq!(
-        runtime_entries[0].file_name().and_then(|n| n.to_str()),
-        Some("libplenty_runtime.a")
-    );
-    let runtime_mtime = runtime_entries[0].metadata().unwrap().modified().unwrap();
+    // Unbundled runtime archives live on disk in `lib/plenty/`, so linking
+    // never extracts them into `CACHE_DIR/runtime/`.
+    assert!(!cache.join("runtime").exists());
 
     if host_supports_executable_cache() {
         let cold_bytes = std::fs::read(&output).unwrap();
@@ -1175,8 +1161,7 @@ fn compile_mode_reuses_executables_and_caches_extracted_runtime() {
         assert!(String::from_utf8_lossy(&unstripped_warm.stderr).contains("executable cache: hit"));
     }
 
-    // Editing the source misses the executable cache, relinks, and reuses the
-    // already-extracted runtime archive without rewriting it.
+    // Editing the source misses the executable cache and relinks cleanly.
     std::fs::write(&source, "def main() -> i32:\n    29i32\n").unwrap();
     let edited = compile(&[]);
     assert!(
@@ -1185,14 +1170,13 @@ fn compile_mode_reuses_executables_and_caches_extracted_runtime() {
         String::from_utf8_lossy(&edited.stderr)
     );
     assert_eq!(Command::new(&output).status().unwrap().code(), Some(29));
-    assert_eq!(
-        runtime_entries[0].metadata().unwrap().modified().unwrap(),
-        runtime_mtime,
-        "cached runtime archive should be reused without rewriting"
-    );
 
-    // `plenty cache clean` removes cached runtime archives and stale `.tmp` files too.
-    let stale_tmp = runtime_entries[0].parent().unwrap().join(".stale.tmp");
+    // `plenty cache clean` still cleans legacy extracted runtime archives and `.tmp` files.
+    let legacy_dir = cache.join("runtime").join("legacy-sha");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let legacy_archive = legacy_dir.join("libplenty_runtime.a");
+    let stale_tmp = legacy_dir.join(".stale.tmp");
+    std::fs::write(&legacy_archive, b"legacy").unwrap();
     std::fs::write(&stale_tmp, b"partial").unwrap();
     let clean = plenty()
         .args(["cache", "clean"])
@@ -1200,7 +1184,7 @@ fn compile_mode_reuses_executables_and_caches_extracted_runtime() {
         .output()
         .unwrap();
     assert!(clean.status.success());
-    assert!(!runtime_entries[0].exists());
+    assert!(!legacy_archive.exists());
     assert!(!stale_tmp.exists());
 }
 
@@ -1610,16 +1594,17 @@ fn a_new_file_that_changes_resolution_is_noticed() {
     }
 }
 
-/// Another compiler, or the same one rebuilt, never reuses a program: the
-/// compiler embeds `std`, so this is also how a `std` edit is noticed.
+/// Another compiler, or the same one rebuilt, never reuses a program.
 #[test]
 fn a_different_compiler_rebuilds_the_program() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("cache");
     let root = project(dir.path());
     let reference = emit_project(&root, Some(&cache), &[]);
-    let copy = dir.path().join("plenty-copy");
-    std::fs::copy(env!("CARGO_BIN_EXE_plenty"), &copy).unwrap();
+    let copy = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &dir.path().join("copied-toolchain"),
+    );
     let emit_with = |compiler: &Path| {
         // A child forked by a concurrent test can briefly inherit the copy's
         // write descriptor, and Linux refuses to execute a file open for
@@ -1773,6 +1758,64 @@ def main() -> Result[(), AllocError]:
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn editing_an_unbundled_stdlib_file_invalidates_the_program_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let toolchain = dir.path().join("toolchain");
+    let compiler = support::install_toolchain(Path::new(env!("CARGO_BIN_EXE_plenty")), &toolchain);
+    let source = dir.path().join("main.plenty");
+    std::fs::write(
+        &source,
+        "from std.math import gcd\ndef main() -> Result[(), IoError]:\n    print(gcd(12u64, 18u64))?\n    Ok(())\n",
+    )
+    .unwrap();
+    let output = dir.path().join("app");
+    let compile = || {
+        Command::new(&compiler)
+            .args(["--compile", "--cache-stats"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .env_remove("PLENTY_CACHE")
+            .env("PLENTY_CACHE_DIR", &cache)
+            .output()
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let out = compile();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let warm = compile();
+    let warm_err = String::from_utf8_lossy(&warm.stderr);
+    assert!(warm.status.success(), "{warm_err}");
+    assert!(
+        warm_err.contains("compile cache: program hit, "),
+        "{warm_err}"
+    );
+
+    let math = toolchain.join("stdlib/std/math.plenty");
+    let original = std::fs::read_to_string(&math).unwrap();
+    let edited = original.replace(
+        "pub def gcd(a: u64, b: u64) -> u64:",
+        "pub def gcd(a: u64, b: u64) -> u64:\n    # edited stdlib",
+    );
+    assert_ne!(original, edited);
+    std::fs::write(&math, edited).unwrap();
+
+    let after = compile();
+    let after_err = String::from_utf8_lossy(&after.stderr);
+    assert!(after.status.success(), "{after_err}");
+    assert!(
+        after_err.contains("compile cache: program miss, "),
+        "{after_err}"
+    );
 }
 
 fn walk(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {

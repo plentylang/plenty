@@ -23,16 +23,16 @@ use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-/// Changes whenever the entry format or the meaning of the key changes. 2:
-/// inputs mark included files, whose admissibility a lookup checks again.
-const SCHEMA: &str = "2";
+/// Changes whenever the entry format or the meaning of the key changes. 3:
+/// standard library files live on disk and are tracked individually in Inputs.
+const SCHEMA: &str = "3";
 
 /// The compiler binary's path, size and modification time. The frontend's
 /// output depends on the compiler's whole code, not only on its version, and
-/// hashing an 80 MB binary would cost more than a warm build saves; a rebuilt
-/// or replaced compiler has a new modification time. The standard library
-/// and the runtime are embedded, so this covers them too; the key also
-/// hashes the standard library's text.
+/// hashing the compiler binary would cost more than a warm build saves; a
+/// rebuilt or replaced compiler has a new modification time. Standard library
+/// files are tracked per build in [`Inputs`], and runtime archives are tracked
+/// in the executable cache.
 pub(crate) fn compiler_identity() -> &'static str {
     static IDENTITY: OnceLock<String> = OnceLock::new();
     IDENTITY.get_or_init(|| {
@@ -65,7 +65,11 @@ impl ProgramKey {
         field(env!("CARGO_PKG_VERSION").as_bytes());
         field(cranelift_codegen::VERSION.as_bytes());
         field(compiler_identity().as_bytes());
-        field(crate::frontend::standard_digest());
+        if let Ok(stdlib) = crate::sysroot::stdlib_dir() {
+            field(stdlib.as_os_str().as_encoded_bytes());
+        } else {
+            field(b"");
+        }
         field(crate::native_target().as_bytes());
         field(settings.as_bytes());
         field(request);

@@ -13,6 +13,8 @@
 #     bin/plenty_dataframe_v1.dll (Windows dataframe engine)
 #     bin/libplenty_dataframe_v1.dylib (macOS dataframe engine)
 #     bin/NAME-notices/         (its engine.json, licenses and notices)
+#     stdlib/                   (unbundled Plenty standard library sources)
+#     lib/plenty/               (prebuilt Rust runtime and shared C static archives)
 #     README.md                 (README.dist.md, or README.dist-OS.md, filled in)
 #     LICENSE-MIT, LICENSE-APACHE  (Plenty is MIT OR Apache-2.0)
 #     THIRD-PARTY-NOTICES.md    (third_party_notices.py)
@@ -86,9 +88,15 @@ out_dir="$(cd "$out_dir" && pwd)"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/plenty-package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 root="$stage/$name"
-mkdir -p "$root/bin" "$root/licenses/rust"
+mkdir -p "$root/bin" "$root/lib/plenty" "$root/stdlib" "$root/licenses/rust"
 
 install -m 0755 "$bin_dir/plenty$exe" "$bin_dir/plentyc$exe" "$root/bin/"
+if [ -d "$bin_dir/lib/plenty" ]; then
+    cp -R "$bin_dir/lib/plenty/." "$root/lib/plenty/"
+else
+    "$bin_dir/plenty$exe" --stage-runtime "$root/lib/plenty"
+fi
+cp -R "$repo/stdlib/std" "$repo/stdlib/internal" "$root/stdlib/"
 for engine in ${engines[@]+"${engines[@]}"}; do
     "$python" -B "$here/package-engine.py" "${engine%%=*}" --engine "${engine#*=}" \
         --out-dir "$root/bin" --target "$target" --rust-sysroot "$sysroot"

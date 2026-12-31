@@ -36,6 +36,48 @@ pub fn install_executable(source: &Path, destination: &Path) {
     }
 }
 
+/// Install a complete relocated toolchain (`bin/plenty`, `stdlib/`, `lib/plenty/`)
+/// under `prefix` and return the path to `bin/plenty`.
+pub fn install_toolchain(source_exe: &Path, prefix: &Path) -> std::path::PathBuf {
+    let bin = prefix.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let name = source_exe
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("plenty"));
+    let compiler = bin.join(name);
+    install_executable(source_exe, &compiler);
+    let runtime = prefix.join("lib").join("plenty");
+    let staged = Command::new(source_exe)
+        .arg("--stage-runtime")
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    assert!(
+        staged.status.success(),
+        "staging runtime failed: {}",
+        String::from_utf8_lossy(&staged.stderr)
+    );
+    let repo_stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("stdlib");
+    let dest_stdlib = prefix.join("stdlib");
+    copy_dir_all(&repo_stdlib.join("std"), &dest_stdlib.join("std"));
+    copy_dir_all(&repo_stdlib.join("internal"), &dest_stdlib.join("internal"));
+    compiler
+}
+
+fn copy_dir_all(source: &Path, destination: &Path) {
+    std::fs::create_dir_all(destination).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let ty = entry.file_type().unwrap();
+        let dst = destination.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &dst);
+        } else {
+            std::fs::copy(entry.path(), dst).unwrap();
+        }
+    }
+}
+
 /// Write an executable script at `path`; see [`install_executable`].
 pub fn write_script(path: &Path, contents: &str) {
     let staged = path.with_extension("staged");

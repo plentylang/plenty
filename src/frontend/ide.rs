@@ -724,10 +724,39 @@ pub fn analyze(
     analysis
 }
 
+/// Map a `File::Standard` location back to its file on disk under `stdlib/`
+/// and its 1-based local line.
+pub fn standard_location_to_disk(
+    standard_path: &str,
+    line: u32,
+    overlay: Option<&HashMap<PathBuf, String>>,
+) -> Option<(PathBuf, u32)> {
+    modules::standard_location_to_disk(standard_path, line, overlay)
+}
+
+/// Map a real file path under `stdlib/` and a 1-based local line to its
+/// `File::Standard` identity and combined 1-based line.
+pub fn disk_location_to_standard(
+    path: &Path,
+    local_line: u32,
+    overlay: Option<&HashMap<PathBuf, String>>,
+) -> Option<(File, u32)> {
+    modules::disk_location_to_standard(path, local_line, overlay)
+}
+
+/// Whether `path` belongs to the installed standard library.
+pub fn is_standard_path(path: &Path) -> bool {
+    modules::standard_module_for_path(path).is_some()
+}
+
 fn check(path: &Path, graph: Option<&crate::project::SourceGraph>) -> Result<()> {
-    let mut resolved = match graph {
-        Some(graph) => modules::load_graph(path, graph, false)?,
-        None => modules::load(path, None, false)?,
+    let mut resolved = if let Some((module_name, _)) = modules::standard_module_for_path(path) {
+        modules::load_standard_entry(module_name)?
+    } else {
+        match graph {
+            Some(graph) => modules::load_graph(path, graph, false)?,
+            None => modules::load(path, None, false)?,
+        }
     };
     resolved.require_main = resolved.functions.iter().any(|f| f.name == "main");
     let generic = generic_bodies::Bodies::of(&resolved);

@@ -15,9 +15,15 @@ Native helpers returning a pair of 64-bit words follow the target C ABI. On Wind
 
 The compiler build invokes the selected rustc directly for Cargo's target,
 avoiding recursive Cargo invocation and build-lock contention. It builds optimized
-ThinLTO, abort-on-panic static archives and embeds them with native link requirements.
-Program compilation extracts the archive and links through a `cc` driver. Runtime
-source and the Rust toolchain are not needed by an installed compiler.
+ThinLTO, abort-on-panic Rust static runtime archives (`libplenty_runtime.a`,
+`libplenty_library_runtime.a`, and on Linux `libplenty_profile_runtime.a`) plus
+shared pure-C static archives (`plenty_sqlite`, `plenty_brotli`,
+`ring_core_0_17_14_`, and on Linux x86-64 the `plenty_bigint_*` vector kernels),
+staging them in `lib/plenty/` beside `bin/`. Pure-C archives are kept separate so
+they are not duplicated across runtime variants, and every file in `lib/plenty/`
+is verified against its build-time SHA-256 digest before linking through a `cc`
+driver. Runtime source and the Rust toolchain are not needed by an installed
+compiler.
 
 Direct native dependency builds use the pinned `cc` crate through
 `plenty-runtime/native/cc_build.rs` for target compiler and archive selection.
@@ -27,11 +33,13 @@ x86-64. The GNU archive-symbol parser and panic-symbol redirects are Linux-only.
 The standalone build-tool and source-selection tests do not by themselves
 establish a working native compiler port.
 
-Standard library Plenty sources are embedded in the compiler as well. `std.math`
-is parsed and checked as an ordinary module, with a stable toolchain identity;
-it is never loaded from the user's source root. Its algorithms and error policy
-remain Plenty code, while numeric methods supply IEEE/platform primitives.
-See the [standard library](../../stdlib/index.md) and [the math contract](../../stdlib/math.md).
+Standard library Plenty sources live in `stdlib/` beside `bin/` (discovered
+relative to the compiler executable, or through `PLENTY_STDLIB` /
+`PLENTY_SYSROOT`). `std.math` is parsed and checked as an ordinary module, with a
+stable toolchain identity; it is never loaded from the user's source root. Its
+algorithms and error policy remain Plenty code, while numeric methods supply
+IEEE/platform primitives. See the [standard library](../../stdlib/index.md) and
+[the math contract](../../stdlib/math.md).
 
 The application archive supplies C `main`, calling `plenty_main`. A separate
 library archive omits both startup and that dependency. For an opt-in unified

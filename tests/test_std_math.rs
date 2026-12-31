@@ -617,10 +617,9 @@ fn aliases_and_diamonds_share_std_nominal_types_and_privacy() {
 #[test]
 fn relocated_compiler_imports_bundled_std_without_repository_or_rust_tools() {
     let dir = tempfile::tempdir().unwrap();
-    let compiler = dir.path().join("compiler");
-    support::install_executable(
+    let compiler = support::install_toolchain(
         std::path::Path::new(env!("CARGO_BIN_EXE_plenty")),
-        &compiler,
+        &dir.path().join("toolchain"),
     );
     let source = dir.path().join("main.plenty");
     std::fs::write(

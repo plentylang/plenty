@@ -282,7 +282,16 @@ def main(argv):
         fail("archive has entries outside its top-level directory")
     paths = {path: (mode, is_dir, owner) for path, mode, is_dir, owner in entries}
     executables = [f"{name}/bin/{tool}{exe}" for tool in ("plenty", "plentyc")]
-    required_files = list(REQUIRED)
+    required_files = list(REQUIRED) + [
+        "stdlib/std/math.plenty",
+        "lib/plenty/libplenty_runtime.a",
+        "lib/plenty/libplenty_library_runtime.a",
+    ]
+    c_libs = ("plenty_sqlite", "plenty_brotli", "ring_core_0_17_14_")
+    if target.endswith("-windows-msvc"):
+        required_files += [f"lib/plenty/{lib}.lib" for lib in c_libs]
+    else:
+        required_files += [f"lib/plenty/lib{lib}.a" for lib in c_libs]
     if target in TARGETS:
         required_files += [f"bin/{dataframe_library(target)}", "bin/dataframe-notices/engine.json",
                            "bin/dataframe-notices/THIRD-PARTY-NOTICES.md",

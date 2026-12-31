@@ -145,7 +145,7 @@ impl Program {
 }
 
 pub(crate) use modules::identity as graph_identity;
-pub(crate) use modules::inputs::{Inputs, standard_digest};
+pub(crate) use modules::inputs::Inputs;
 
 /// A diagnostic that can leave a worker thread. A compiler diagnostic keeps
 /// its value, so callers that inspect it see the same value as after a serial

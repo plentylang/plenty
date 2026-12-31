@@ -30,6 +30,7 @@ pub(crate) fn teardown<T>(value: T, options: &CheckOptions) {
 }
 
 mod application_profile;
+mod archive;
 mod atomic;
 mod boxed;
 mod build_lock;
@@ -97,6 +98,7 @@ mod source_path;
 mod sqlite;
 mod stream;
 mod sum;
+pub(crate) mod sysroot;
 mod system;
 mod tail_abi;
 mod target;
@@ -114,7 +116,8 @@ mod value;
 pub mod ide {
     pub use crate::frontend::ide::{
         Analysis, Diagnostic, File, InferredBinding, Location, Reference, Symbol, SymbolKind,
-        analyze, index, relocate, rename, standard_modules,
+        analyze, disk_location_to_standard, index, is_standard_path, relocate, rename,
+        standard_location_to_disk, standard_modules,
     };
 }
 
@@ -138,6 +141,8 @@ pub use library::{
 pub use library_metadata::{
     LibraryInterface, extract_library_interface, read_library_interfaces, verify_library_interface,
 };
+#[doc(hidden)]
+pub use sysroot::stage_runtime;
 pub use target::{CpuLevel, native_cpu_baseline, native_target, validate_target};
 pub use toolchain::{CompileOptions, RuntimeArtifacts, emit_runtime, find_libfuzzer};
 
