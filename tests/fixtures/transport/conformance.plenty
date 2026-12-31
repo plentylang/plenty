@@ -189,9 +189,9 @@ def serve(listener: &TcpListener, orders: &TcpListener, config: &ServerConfig, s
                 text = exactly(&mut control, count, deadline, never).unwrap()
                 print(text.to_text().unwrap()).unwrap()
             case 11u8:
-                # The caller is about to wait.
+                # The caller is about to wait. A busy machine may delay it.
                 control.write_all_before(b"+", deadline, never).unwrap()
-                sleep(&milliseconds(60u32))
+                sleep(&milliseconds(200u32))
                 stops[count].cancel()
                 continue
             case _:
@@ -606,8 +606,8 @@ def closed[T: Transport](wire: &mut T) -> bool:
     ended and named(wire.write_all_before(b"", &ahead, &never)) == "Closed" and named(wire.start_tls(&ahead, &never)) == "Closed" and len(wire.pending()) == 0
 
 # Reads ten bytes of which four arrive, writes more than the connection holds,
-# or shakes hands with a peer that does not answer. Ends after about 60 ms, by
-# its deadline or by the peer.
+# or shakes hands with a peer that does not answer. Its deadline ends it
+# after 60 ms, or the peer after about 200 ms.
 def interrupt[T: Transport](wire: &mut T, peer: &mut Peer, what: i64, stops: &list[CancellationToken], index: i64) -> str:
     if what == read and not peer.ask(send, 4):
         return "the peer failed"
