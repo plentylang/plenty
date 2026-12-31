@@ -574,9 +574,9 @@ def with_leases(setup: Setup, peer: &mut Peer, place: &str, seed: u64) -> bool:
                 "Closed"
             case Err(error):
                 f"{error}".unwrap()
-        # For a peer that has gone or input still in the socket, the pool may
-        # wait until it would lend the connection again.
-        if got != expected and not gone and (model.waiting == 0 or got != "ok"):
+        # A peer that has gone fails nothing. The pool may leave input that is
+        # still in the socket for its check before the next loan.
+        if got != expected and (model.waiting == 0 or got != "ok"):
             return report(peer, place, seed, loan, Call(-4, 0, 0), &f"release {got}, not {expected}".unwrap())
         reusable = expected == "ok" and not gone
     True

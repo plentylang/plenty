@@ -42,7 +42,7 @@ pub(crate) use registry::reclaim;
 mod native {
     use super::super::byte_storage::{self, Storage};
     use super::outcome::*;
-    use super::registry::{self, After, Attempt, Limits, Link, Secured};
+    use super::registry::{self, After, Attempt, Limits, Link, Rest, Secured};
     use super::session::{self, Fault};
     use crate::memory::{self, Header};
     use crate::text_io::{Error, Kind};
@@ -91,12 +91,13 @@ mod native {
             self.kept = Kept::Nothing;
             self.link(None);
         }
-    }
 
-    impl Drop for Hold {
-        fn drop(&mut self) {
+        /// Ends the wait, the loan or the pool. A loan's connection is closed.
+        fn end(&mut self) {
             let ticket = self.ticket;
-            let after = match self.kept {
+            let kept = self.kept;
+            self.forget();
+            let after = match kept {
                 Kept::Nothing => return,
                 Kept::Pool => return registry::close(self.pool, true),
                 Kept::Waiting => registry::with(self.pool, |state| state.leave(ticket)),
@@ -107,6 +108,12 @@ mod native {
             if let Some(after) = after {
                 after.settle();
             }
+        }
+    }
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            self.end();
         }
     }
 
@@ -364,8 +371,17 @@ mod native {
         if saved.len() > limit {
             return Ok(STATE_TOO_LARGE);
         }
-        if hold.secured().is_some_and(|(session, _)| session.unread()) {
-            return Ok(UNREAD);
+        match hold.secured().map(|(session, _)| session.rest()) {
+            Some(Rest::Data) => return Ok(UNREAD),
+            // The borrower has all its replies. A plain connection that ended
+            // is found by the next borrower's idle check, which spares every
+            // release a system call.
+            Some(Rest::End) => {
+                hold.end();
+                registry::expire(hold.pool);
+                return Ok(0);
+            }
+            Some(Rest::Nothing) | None => {}
         }
         let saved = registry::outside_copy(saved)?;
         let ticket = hold.ticket;
