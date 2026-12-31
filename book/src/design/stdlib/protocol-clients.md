@@ -107,7 +107,7 @@ A `Lease` is a transport, so the client needs only a way in and a way out:
   never stale, and the caller's deadline and token cover all of it.
 - **Cancellation.** If the protocol cancels a request over a second connection,
   use [`Handle.side`](net-pool.md#side-connections) while still holding the
-  lease that timed out.
+  lease that timed out. Close that lease's connection once the server has acted.
 
 Wrap the handle in a copyable class of your own, as `redis.Database` does, so
 that users never see slots and leases.

@@ -1530,6 +1530,15 @@ codes. The shop, the relay and the HTTP examples of the PostgreSQL and MySQL
 packages answer `503` for the first kind and `500` for the second. If the result
 of a `commit` is unknown, the shops answer `500` with a text that says so.
 
+### Statements that wait in PgBouncer
+
+PgBouncer ignores a request to cancel a statement that waits for a server
+connection. A PostgreSQL client that gives up therefore closes its connection
+directly after the request (issue #1188), and PgBouncer drops the statement. A
+pooled connection allows this because an operation after a timeout or a
+cancellation closes it. The package's README describes the gap that is left and
+how to close it. Tests cover PgBouncer's transaction and session pooling.
+
 ### Documentation
 
 A [lesson](../tutorial/11-concurrency/database-handlers.md) builds an HTTP

@@ -96,10 +96,10 @@ fn a_carrier_cannot_change_the_order_of_checks() {
         output(include_str!("fixtures/transport/carrier.plenty")),
         "empty write ok, calls 0 ended 0 open True\n\
          write Net(std.net.NetError.Cancelled), calls 1 ended 1 open False\n\
-         empty write Closed, calls 1 ended 1 open False\n\
+         empty write Closed, calls 1 ended 2 open False\n\
          start_tls Net(std.net.NetError.Cancelled), calls 0 ended 1 open False\n\
          stream Net(std.net.NetError.Cancelled) Closed\n\
-         lease Net(std.net.NetError.Cancelled) Closed lent 1\n\
+         lease Net(std.net.NetError.Cancelled) lent 1 Closed lent 0\n\
          lent 0\n"
     );
 }
