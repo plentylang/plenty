@@ -1483,8 +1483,7 @@ target checks that replies decode alike however they are split.
 Its pool (issue #1160) lends clients that are already logged in to threads and
 to the handlers of a parallel HTTP server. If a reused connection turns out to
 be closed or reset before the first byte of a reply, the command returns `Stale`
-and is not repeated. Connections lost later, or in the middle of a TLS record,
-return `Transport`.
+and is not repeated. Connections lost later return `Transport`.
 
 ### PostgreSQL client
 
@@ -1513,6 +1512,14 @@ It runs parameterized statements, with transactions, a pool and cancellation
 deadline ends a statement, the client sends `KILL QUERY` over a second
 connection. The package needed no change to the compiler, the common transport
 or the pool.
+
+### Closed connections
+
+`Database.begin` of the SQL clients and `Database.acquire_checked` of all three
+(issue #1180) replace a pooled connection that the server has closed, within the
+caller's deadline and token. They repeat only `BEGIN` or a ping, because the
+server may have run the request that a `Stale` error reports. Tests end real
+sessions while counters are incremented, and no increment runs twice.
 
 ### Documentation
 

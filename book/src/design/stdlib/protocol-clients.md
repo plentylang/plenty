@@ -95,9 +95,14 @@ A `Lease` is a transport, so the client needs only a way in and a way out:
   ask again, such as the server's parameters, with `release` and read it with
   `Lease.state`.
 - **Stale connections.** A server can close an idle connection just before it is
-  borrowed. If the first request on a `Ready` lease ends with `Closed` or a
-  reset before any answer, return `Stale`. Leave the repetition to the caller,
-  who knows whether the request may run twice.
+  borrowed. If the first request on a `Ready` lease ends with `Closed`, a reset
+  or `TlsError.Truncated` before any answer, return `Stale`. The server may have
+  run the request, so never repeat one of the caller's.
+- **Borrowing a working connection.** Spare callers the retry loop with
+  operations that repeat only harmless requests. `Database.begin` of the SQL
+  clients repeats `BEGIN`; `Database.acquire_checked` repeats a ping, for one
+  round trip on a reused connection. The loop ends because a new connection is
+  never stale, and the caller's deadline and token cover all of it.
 - **Cancellation.** If the protocol cancels a request over a second connection,
   use [`Handle.side`](net-pool.md#side-connections) while still holding the
   lease that timed out.
