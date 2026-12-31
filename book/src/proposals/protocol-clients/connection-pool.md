@@ -2,7 +2,8 @@
 
 Companion to [Protocol clients shared by threads and actors](../protocol-clients.md).
 Status: **Implemented** as [`std.net.pool`](../../design/stdlib/net-pool.md),
-which describes the actual interface. The load and cost gates are open.
+which describes the actual interface. All [prototype gates](#prototype-gates)
+pass on x86-64 Linux.
 
 ## Problem
 
@@ -149,7 +150,9 @@ holds. The pool's native code must therefore follow these rules:
 
 ## Prototype gates
 
-The prototype decides whether the design is practical. It must show:
+These gates decided whether the design was practical. All pass;
+[the qualification](../../development/connection-pool-qualification.md) records
+the evidence and measurements. The gates were:
 
 1. **Handoff:** actors on different workers use one TCP connection in turn, then
    one TLS connection, then one that starts in plaintext and upgrades to TLS.
@@ -171,8 +174,8 @@ The prototype decides whether the design is practical. It must show:
 TLS carries the main risk. If rustls allocated from the process heap, an
 allocation failure inside it would stop the process, where today it traps one
 actor. The per-session arena prevents this, using the mechanism that already
-contains RSA key operations. The prototype must show that every rustls call can
-run in the arena and measure the size it needs.
+contains RSA key operations. Every rustls call of a pooled session runs in its
+arena, and a runtime test covers the largest session.
 
 ## Relation to existing pools
 

@@ -6,6 +6,7 @@ use super::*;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{HandshakeKind, RootCertStore, ServerConfig, ServerConnection};
+use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixDatagram, UnixStream};
 
@@ -85,6 +86,12 @@ impl Peer {
             }
         }
         true
+    }
+
+    /// Closes the connection. A child that another test is starting can hold a
+    /// copy of the socket until it execs, which only a shutdown overrides.
+    fn leave(self) {
+        self.socket.shutdown(Shutdown::Both).unwrap();
     }
 
     fn say(&mut self, data: &[u8]) {
@@ -258,7 +265,7 @@ fn an_idle_connection_may_receive_only_control_records() {
     assert!(!session.quiet(socket.as_raw_fd()));
 
     let (mut session, socket, peer) = connect();
-    drop(peer);
+    peer.leave();
     assert!(!session.quiet(socket.as_raw_fd()));
 
     // Part of a record.
@@ -288,7 +295,7 @@ fn input_ends_only_with_close_notify() {
 
     let (mut session, socket, mut peer) = connected(&client, config.clone());
     peer.say(b"last");
-    drop(peer);
+    peer.leave();
     let fd = socket.as_raw_fd();
     assert!(matches!(session.read(fd, &mut target), Ok(4)));
     assert!(matches!(

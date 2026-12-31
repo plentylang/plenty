@@ -1453,3 +1453,7 @@ Pooled connections can use TLS from the start or after an exchange in plaintext
 one connection instead of stopping the program. The TCP tests also run in both
 TLS modes. Others compare certificate errors with `std.tls`, end actors during
 the handshake, and sweep the memory of a session from 2 KiB up.
+
+The pool passed its [qualification](../development/connection-pool-qualification.md)
+(issue #1155): random loans, failures and traps with 100 seeds in each mode, and
+the cost of loans, idle connections and encrypted messages.
