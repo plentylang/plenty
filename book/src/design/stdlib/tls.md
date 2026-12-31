@@ -289,6 +289,8 @@ event loops that already own the socket.
 [`std.actor.tls`](actor-tls.md) runs one over an actor connection.
 `client_session(&config, server_name)` and `server_session(&config)` make
 one with the same verification as `connect` and `accept`.
+`client_stream(session, tcp)` turns a client session into a `TlsStream`, as
+`start_connect` returns; the session can be made before the TCP connection.
 
 | Method | Result | Contract |
 |---|---|---|

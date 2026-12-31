@@ -544,6 +544,7 @@
         - [`std.math`](design/stdlib/math.md)
         - [`std.mime`](design/stdlib/mime.md)
         - [`std.net`](design/stdlib/net.md)
+            - [`std.net.transport`](design/stdlib/net-transport.md)
         - [`std.numeric`](design/stdlib/numeric.md)
             - [`std.numeric.special`](design/stdlib/numeric-special.md)
             - [`std.numeric.optimize`](design/stdlib/numeric-optimize.md)

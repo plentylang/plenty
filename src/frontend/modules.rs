@@ -347,6 +347,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     ("std.system", include_str!("../../stdlib/std/system.plenty")),
     ("std.ready", include_str!("../../stdlib/std/ready.plenty")),
     ("std.net", include_str!("../../stdlib/std/net.plenty")),
+    (
+        "std.net.transport",
+        include_str!("../../stdlib/std/net/transport.plenty"),
+    ),
     ("std.tls", include_str!("../../stdlib/std/tls.plenty")),
     ("std.http", include_str!("../../stdlib/std/http.plenty")),
     (

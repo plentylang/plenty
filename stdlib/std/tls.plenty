@@ -957,3 +957,7 @@ pub def client_session(config: &ClientConfig, server_name: &strview) -> Result[S
 pub def server_session(config: &ServerConfig) -> Result[Session, TlsError]:
     Ok(Session(opened(__tls_server(config._handle))?, False))
 
+# Runs a client session over a connected stream, as `start_connect` does. The
+# session can be made before the stream, when the configuration is at hand.
+pub def client_stream(session: Session, tcp: TcpStream) -> Result[TlsStream, TlsError]:
+    started(tcp, session._handle, False)
