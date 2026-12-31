@@ -70,7 +70,9 @@ def receive(self: &mut Client[T], deadline: &Deadline, cancel: &CancellationToke
 - **Secrets.** Mark classes that hold a password `@redacted`, and keep
   passwords out of errors.
 - **One error type.** Wrap the transport's and the codec's errors in it, with
-  `Allocation` as its own variant.
+  `Allocation` as its own variant. Give the server's own errors a method
+  `is_transient`, true if the server's state was the cause and not the request,
+  so that a service can answer `503` or `500` without a list of codes.
 
 A handler must not block its worker. The compiler checks this for every call a
 handler makes, so call the client from a handler in a test. Use

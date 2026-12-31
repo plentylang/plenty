@@ -13,6 +13,8 @@ pub enum Sale:
     Sold
     NoneLeft
     NoSuchItem
+    # The connection was lost during the commit, or the commit took too long.
+    Unknown
 
 # Every handler has a copy; all copies share the same two pools.
 @copy
@@ -35,7 +37,7 @@ pub class Stock:
             drop(self.remember(item, known, cancel))
         Ok(amount)
 
-    # Takes one item and records the sale, or changes nothing.
+    # Takes one item and records the sale, or does neither.
     pub def sell(
         self,
         item: str,
@@ -46,10 +48,9 @@ pub class Stock:
         # server undoes the transaction.
         mut client = self.database.begin(postgres.transaction(), deadline, cancel)?
         sale = sell_in(&mut client, item, deadline, cancel)?
-        client.commit(deadline, cancel)?
         # The sale stands even if this fails, which only closes the connection.
         drop(postgres.release(client))
-        if sale == Sale.Sold:
+        if sale == Sale.Sold or sale == Sale.Unknown:
             drop(self.forget(item, cancel))
         Ok(sale)
 
@@ -135,6 +136,7 @@ def sell_in(
             deadline,
             cancel
         )?
+        client.rollback(deadline, cancel)?
         return Ok(Sale.NoSuchItem if known == 0u64 else Sale.NoneLeft)
     client.execute(
         "insert into sales values ($1, now())",
@@ -142,4 +144,12 @@ def sell_in(
         deadline,
         cancel
     )?
-    Ok(Sale.Sold)
+    match client.commit(deadline, cancel):
+        case Ok(_):
+            Ok(Sale.Sold)
+        case Err(error):
+            # A client that is still usable has the server's answer: the sale
+            # was undone. Otherwise the server may have committed it.
+            if client.is_usable():
+                return Err(error)
+            Ok(Sale.Unknown)
