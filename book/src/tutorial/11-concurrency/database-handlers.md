@@ -36,7 +36,9 @@ The database has two tables:
   `commit`, the client is dropped and PostgreSQL undoes both changes.
 - **Closed connections.** A server may close a connection that waits in the
   pool. `begin` and `acquire_checked` notice that and use another one. They
-  never repeat the shop's own statements, so no apple is sold twice.
+  never repeat the shop's own statements, so one call of `sell` sells at most
+  one item. A client that sends its `POST` again after an
+  [unknown result](#the-server) may still buy two.
 - **The cache may fail.** Each use of Redis gets 100 ms, and its errors are
   ignored. Without Redis the shop is slower but works.
 - **The cache may be old.** A `GET` can read the stock just before a sale and
