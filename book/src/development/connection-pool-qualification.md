@@ -47,6 +47,10 @@ The stress test cannot detect the last two. It accepts stray data that arrives
 just after an idle check, and the moment between a grant and its use is too
 short to hit by chance.
 
+The TLA+ model in `verification/tla/actors/pool-handoff` checks every order of
+waiting, granting, leaving, dying and closing for up to three borrowers. It
+detects the second and fourth faults, and four others in the queue.
+
 ## Measurements
 
 Medians from an optimized build on an AMD Ryzen 7 7840HS with Linux 7.3.8. The
