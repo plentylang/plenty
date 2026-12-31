@@ -295,6 +295,7 @@ continue to follow the configured restart policy.
 | `Stage.start(node, limit: Positive[i64])` | `Result[Address, StartError]`: a root actor with a heap of `limit` bytes. Allocates its mailbox now |
 | `Stage.send(to, message)` | `Result[(), Undelivered[M]]` |
 | `Stage.stop_actor(to)` | `bool`: queues `Mail.Stop`; `False` when the actor has stopped or its mailbox is full |
+| `Stage.kill(to)` | `bool`: ends the actor now without asking it; `False` when it has already stopped. See [Killing an actor](#killing-an-actor) |
 | `Stage.run(&deadline, &cancel)` | `Result[(), WaitError]`: delivers mail and readiness until no actor is live; fails when the deadline passes or `cancel` is cancelled first |
 | `Stage.live()` | Live actors |
 | `Stage.stats()` | `Stats` |
@@ -308,6 +309,7 @@ continue to follow the configured restart policy.
 | `Context.send(to, message)` | `Result[(), Undelivered[M]]` |
 | `Context.stop()` | Stops the running actor after this handler returns |
 | `Context.stop_actor(to)` | As `Stage.stop_actor` |
+| `Context.kill(to)` | As `Stage.kill`, once the running handler returns or is suspended. An actor that names itself stops as with `Context.stop` |
 | `Context.spawn(tag, limit: Positive[i64])` | `Result[Address, StartError]`: reserves a child slot, heap and mailbox now; the parent's `spawn` hook builds the child after the handler returns |
 | `Stage.add_counter(initial=0u64)` | Returns `Result[StageCounter, AllocError]`. The stage owns the counter until the stage is dropped. |
 | `Context.increment(counter)` | Increments the counter up to `u64.MAX`. Returns `False` for a counter from another stage. |
@@ -428,6 +430,7 @@ The constructor returns `ParallelStageError.InvalidLimits` for counts above the 
 | --- | --- |
 | `start(node, heap_limit)` | Returns an `Address` after running the new root’s first slice on its worker. `ParallelStartError.Rejected(node, cause)` returns the unstarted node with its `StartError`. `Unavailable(Some(node))` returns the node when it could not be handed to the worker. `Unavailable(Nothing)` means the worker took ownership and its acknowledgement was lost. |
 | `send(to, message)`, `stop_actor(to)` | Send copies the message into the receiver’s heap. `Undelivered.Full(message)` and `Undelivered.Gone(message)` return the source value. A stop request takes an ordinary mailbox slot and returns a boolean. |
+| `kill(to)` | Ends an actor without asking it and returns a boolean. The next `run` completes it. See [Killing an actor](#killing-an-actor). |
 | `run(&deadline, &cancel)` | Dispatch on all workers until the stage empties or the deadline, cancellation or a selector error requests a pause. A `WaitError` is returned after workers acknowledge the pause. Resume outstanding work with another call. |
 | `add_timers(count)`, `add_counter(initial = 0u64)`, `counter_value(handle)` | Timer and request slots and counter handles are stage-wide. Growing either table can return `AllocError`. Counter reads return `Option[u64]`. |
 | `live()`, `stats()`, `heap_used(address)` | Read a paused stage from its controller. Heap usage returns `Nothing` for a retired address. Use messages to obtain owned snapshots of application state. |
@@ -753,6 +756,39 @@ These are not contained and end the process:
 A lock or other process-wide state held at the moment of a trap stays as it
 was. Allocations made by C libraries through FFI, such as SQLite's, are outside
 actor heaps and are neither limited nor freed by a trap.
+
+## Killing an actor
+
+`stop_actor` asks: the request waits in the mailbox, and an actor suspended in
+a socket read handles it only after the read ends. `kill` ends the actor
+whatever it is doing. It needs no room in the mailbox.
+
+| Actor | What `kill` does |
+|---|---|
+| Suspended in a wait or at a checkpoint | Abandons the handler, with the [cleanup of a trap](#traps): no destructors run |
+| Idle | Drops the node, running its destructors. A trap in one is contained |
+| Spawned but not built | Never calls the `spawn` hook |
+| Waiting for a [restart](#restart) | Never restarts it |
+
+In every case its queued mail, timers, watches, tracked descriptors and
+blocking jobs are released, its open requests end with `Reply.Gone`, and a
+[pooled connection](net-pool.md) it had borrowed is closed and its place
+freed. The parent receives one `Down` with `Exit.Killed`, and a restart policy
+does not apply. `Stats.stopped` includes killed actors. The actor's children
+live on, as after a trap.
+
+`kill` returns `True` once for an actor; a second call and `send` find it gone.
+An address of an earlier actor never affects the one that now has its slot.
+`True` does not promise `Exit.Killed`: an actor that stops, fails or traps
+before the stage can end it reports that instead.
+
+On a parallel stage the actor's own worker ends it between turns. A handler
+running on another worker first reaches a checkpoint, a wait or its end.
+A native call has no checkpoints, so a long one delays the kill until it
+returns.
+
+Prefer `stop_actor` for an actor that answers its mail: it can finish its work
+and close its connections in order.
 
 ## Limits
 

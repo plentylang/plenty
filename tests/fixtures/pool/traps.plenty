@@ -1,5 +1,5 @@
 # Actors end without running destructors in every state of a loan: some trap, and
-# others are discarded with their stage while parked. The pool then has all its
+# others are killed or discarded with their stage while parked. The pool then has all its
 # places back, and nothing stays open.
 const rounds: i64 = 1000
 
@@ -11,7 +11,7 @@ pub enum End:
     Side
     Waited
     Owner
-    # Parks until the stage shuts down.
+    # Parks until the actor is killed or the stage shuts down.
     Lookup
     Connect
     Read
@@ -98,6 +98,12 @@ def settled() -> i64:
             least = now
     least
 
+def check(target: &Pool, end: End, sides: i64) -> ():
+    used = target.stats()
+    if used.lent != 0 or used.idle != 0 or used.waiting != 0 or used.side != (sides if end == End.Connect else 0):
+        print("left over after", end).unwrap()
+        show(target)
+
 def main() -> ():
     listener = listen(&loopback_v4(0u16), 64).unwrap()
     port = listener.local_address().unwrap().port
@@ -120,10 +126,12 @@ def main() -> ():
     ends = [End.Slot, End.Ready, End.Side, End.Waited, End.Owner, End.Lookup, End.Connect, End.Read, End.Write, End.Wait].unwrap()
     mut actors = stage[Victim, (), LeaseError](1, 1, 1).unwrap()
     never = token()
+    # The last rounds use a stage with workers.
+    mut parallel = parallel_stage[Victim, (), LeaseError](1, 1, 1, 1).unwrap()
     mut baseline = 0
     mut memory = 0
     mut parked = 0
-    for i in range(rounds):
+    for i in range(rounds + 200):
         end = ends[i % 10]
         target = match end:
             case End.Lookup:
@@ -132,22 +140,31 @@ def main() -> ():
                 &stuck
             case _:
                 &pool
+        if i >= rounds:
+            mine = parallel.start(Victim(target.handle(), port, end), 1048576).unwrap()
+            if parallel.kill(mine):
+                parked = parked.wrapping_add(1)
+            parallel.run(&soon(5u32), &never).unwrap()
+            check(target, end, sides)
+            while listener.accept_now().is_ok():
+                pass
+            continue
         id = actors.start(Victim(target.handle(), port, end), 1048576).unwrap()
         # A local lookup may finish before the handler waits for it.
         if actors.heap_used(id).is_some() and end != End.Lookup:
             parked = parked.wrapping_add(1)
-        actors.shutdown()
-        used = target.stats()
-        if used.lent != 0 or used.idle != 0 or used.waiting != 0 or used.side != (sides if end == End.Connect else 0):
-            print("left over after", end).unwrap()
-            show(target)
+        if i % 20 < 10:
+            actors.kill(id)
+        else:
+            actors.shutdown()
+        check(target, end, sides)
         # Clear the listener's queue.
         while listener.accept_now().is_ok():
             pass
         if i == 99:
             baseline = settled()
             memory = resident()
-    print("trapped", actors.stats().trapped, "parked", parked).unwrap()
+    print("trapped", actors.stats().trapped, parallel.stats().trapped, "parked", parked).unwrap()
     print("descriptors", settled().wrapping_sub(baseline)).unwrap()
     # The owners' 64 KiB of settings alone would be 1,440 pages.
     print("memory", resident().wrapping_sub(memory) < 512).unwrap()

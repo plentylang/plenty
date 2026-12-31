@@ -1,0 +1,31 @@
+# Killing an idle actor drops its node; a suspended handler still owns its
+# node, and is discarded with it. A destructor's trap stays in the actor.
+import observations
+from std.actor import Address, Context, Mail, heaps_live, stage
+
+pub class Node:
+    tag: i64
+
+    def __del__(self) -> ():
+        observations.record(f"drop {self.tag}".unwrap())
+        if self.tag == 2:
+            nothing: Option[i64] = Nothing
+            drop(nothing.unwrap())
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        while self.tag == 3:
+            pass
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    mut actors = stage[Node, i64, AllocError](1, 1, 1).unwrap()
+    for tag in range(1, 5):
+        id = actors.start(Node(tag), 65536).unwrap()
+        print(tag, actors.kill(id), actors.live(), heaps_live()).unwrap()
+        observations.flush()

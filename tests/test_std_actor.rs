@@ -444,6 +444,84 @@ fn actor_observations_preserve_complete_lines_across_yields_and_traps() {
     assert_eq!(lines.len(), 96);
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn kill_ends_an_actor_in_any_state_and_tells_its_parent_once() {
+    check_actor_fixture(
+        include_str!("fixtures/actor/kill.plenty"),
+        "serial killed 21 wrong 0 stopped 22 other 0 0 live 0\n\
+         extra descriptors 0 heaps 0\n\
+         parallel killed 21 wrong 0 stopped 22 other 0 0 live 0\n\
+         parallel killed 21 wrong 0 stopped 22 other 0 0 live 0\n\
+         extra descriptors 0 heaps 0\n",
+    );
+    check_actor_fixture(
+        include_str!("fixtures/actor/kill_destructor.plenty"),
+        "1 True 0 0\ndrop 1\n2 True 0 0\ndrop 2\n3 True 0 0\n4 True 0 0\ndrop 4\n",
+    );
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn kill_overrides_restarts_requests_and_unfinished_spawns() {
+    check_actor_fixture(
+        include_str!("fixtures/actor/kill_edges.plenty"),
+        "Role.Supervised killed 1 stopped 0 other 0 gone 0 hooks 1 after 0 stats 2 2 0 0 0 0\n\
+             Role.Supervised killed 1 stopped 0 other 0 gone 0 hooks 1 after 0 stats 2 2 0 0 0 0\n\
+             Role.Requesting killed 1 stopped 0 other 0 gone 1 hooks 1 after 0 stats 2 2 0 0 0 0\n\
+             Role.Requesting killed 1 stopped 0 other 0 gone 1 hooks 1 after 0 stats 2 2 0 0 0 0\n\
+             Role.SelfKiller killed 0 stopped 1 other 0 gone 0 hooks 1 after 1 stats 2 2 0 0 0 0\n\
+             Role.SelfKiller killed 0 stopped 1 other 0 gone 0 hooks 1 after 1 stats 2 2 0 0 0 0\n\
+             Role.Orphaning killed 1 stopped 0 other 0 gone 0 hooks 2 after 1 stats 3 3 0 0 0 1\n\
+             Role.Orphaning killed 1 stopped 0 other 0 gone 0 hooks 2 after 1 stats 3 3 0 0 0 1\n\
+             Role.Eager killed 1 stopped 0 other 0 gone 0 hooks 0 after 0 stats 2 2 0 0 0 0\n\
+             Role.Eager killed 1 stopped 0 other 0 gone 0 hooks 0 after 0 stats 2 2 0 0 0 0\n\
+             Role.Rebuilding killed 1 stopped 0 other 0 gone 0 hooks 1 after 1 stats 3 3 1 0 0 0\n\
+             Role.Rebuilding killed 1 stopped 0 other 0 gone 0 hooks 1 after 1 stats 3 3 1 0 0 0\n\
+             controller True False 0\n\
+         suspended True 1 True False 0\n\
+         controller True False True False\n\
+         live 0 heaps 0\n",
+    );
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn kill_races_with_stops_traps_and_other_kills() {
+    let stage = "downs 3200 wrong 0\n\
+                 some killed True none unasked True\n\
+                 ended True failed 0 live 0 heaps 0\n";
+    check_actor_fixture(
+        include_str!("fixtures/actor/kill_race.plenty"),
+        &stage.repeat(2),
+    );
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn a_kill_wakes_a_worker_that_is_about_to_sleep() {
+    check_actor_fixture(
+        include_str!("fixtures/actor/kill_wake.plenty"),
+        "ended True killed 2000\n",
+    );
+}
+
 /// Three children of one supervisor: one exhausts its heap, one replies with
 /// text built in its own heap and stops, one traps. Then mailbox overflow and
 /// sends to a stopped actor.
