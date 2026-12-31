@@ -135,9 +135,9 @@ connection and frees its room:
 - The lease is dropped, including after an early return with `?`.
 - A read or write fails, times out or is cancelled. A reply may still be on its
   way, and must not reach the next borrower. The lease then returns `Closed`.
-  After a timeout or a cancellation the connection closes when the lease is
-  dropped, so that the client can cancel its request on a
-  [side connection](#side-connections) first.
+  After a timeout or a cancellation the connection closes at the next read or
+  write, or when the lease is dropped, so that the client can cancel its request
+  on a [side connection](#side-connections) first.
 - `start_tls` fails, except with `Unread`, `AlreadyEncrypted` or `NoTlsConfig`.
 - `release` finds input that was not consumed (`Unread`), even if the server
   closed the connection after it, or more than `max_state` bytes
@@ -167,6 +167,16 @@ Some protocols cancel a running query with a short message on a second
 connection. `Handle.side` opens one to the same server without using one of the
 `max_connections`. It never waits: with `max_side` open it returns `QueueFull`.
 `release` closes it.
+
+A client should close the request's own connection as soon as it has cancelled,
+and not leave that to its caller. A proxy may have kept the request waiting,
+ignored the cancellation, and start the request later. After `TimedOut` or
+`Cancelled`, an empty write to the failed lease closes its connection. On a
+healthy lease it does nothing:
+
+```plenty fragment
+drop(lease.write_all_before(b"", deadline, cancel))
+```
 
 ## Closing
 

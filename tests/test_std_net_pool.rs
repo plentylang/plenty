@@ -118,7 +118,7 @@ mod lending {
              again mine old=True\n\
              dropped mine old=False\n\
              timeout Transport(Net(TimedOut))\n\
-             held 1 Transport(Closed)\n\
+             held 1 Transport(Closed) 0\n\
              Closed mine old=False\n\
              cancelled Transport(Net(Cancelled))\n\
              Closed mine old=False\n\
@@ -159,18 +159,20 @@ mod lending {
             include_str!("fixtures/pool/cancelled.plenty"),
             &[PLAIN, DIRECT, UPGRADED],
             "write Transport(Net(Cancelled)) 0\n\
+             lent 1 False False\n\
              Transport(Closed)\n\
              Transport(Closed)\n\
              Transport(Closed) Transport(Closed) Transport(Closed)\n\
-             lent 1 False False\n\
+             lent 0 False False\n\
              state Closed\n\
              Closed 0\n\
              lent 0 idle 0 waiting 0 side 0 opened 1\n\
              read Transport(Net(Cancelled)) 0\n\
+             lent 1 False False\n\
              Transport(Closed)\n\
              Transport(Closed)\n\
              Transport(Closed) Transport(Closed) Transport(Closed)\n\
-             lent 1 False False\n\
+             lent 0 False False\n\
              state Closed\n\
              Closed 0\n\
              lent 0 idle 0 waiting 0 side 0 opened 2\n\

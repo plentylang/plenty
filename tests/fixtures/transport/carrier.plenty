@@ -87,8 +87,9 @@ def main() -> ():
         case Acquired.Empty(slot):
             mut lease = slot.open(&deadline, &never).unwrap()
             second = said(upgraded(&mut lease, &deadline, &stop))
-            # The connection stays, so that the client can cancel its request.
-            print("lease", second, said(lease.start_tls(&deadline, &never)), "lent", pool.stats().lent).unwrap()
+            # The connection stays until the next operation, so that the client
+            # can cancel its request.
+            print("lease", second, "lent", pool.stats().lent, said(lease.start_tls(&deadline, &never)), "lent", pool.stats().lent).unwrap()
         case Acquired.Ready(_):
             pass
     print("lent", pool.stats().lent).unwrap()
