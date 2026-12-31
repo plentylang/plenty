@@ -62,6 +62,7 @@ mod numbers;
 mod open_modes;
 mod panics;
 mod ranges;
+mod record_layout;
 mod regex;
 mod render_buffer;
 mod serial_stack;

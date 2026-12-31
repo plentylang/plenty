@@ -47,13 +47,13 @@ eve
 ```
 
 The key's loan ends when `score` returns, so `name` can change while `points`
-is live. If every return borrows `name`, put `name` first. If some paths
-borrow the collection and others borrow the key, choose in the caller or
-return an owned value.
+is live. If every return borrows `name`, put `name` first.
 
-## Choose between two views
+## Choose between several inputs
 
-A shared view can come from either of two shared view parameters. For
+At a direct call, a returned borrow—whether `&strview`, `&[T]`, `&T`, `&mut T`,
+`Option`, `Result`, or a `list` of shared borrows—can come from the first
+reference parameter or any additional compatible lending parameter. For
 example, a parser can use a default label when the supplied text is empty.
 
 ```plenty
@@ -80,8 +80,8 @@ anonymous
 `name` keeps both `line` and `default` borrowed until the first `print`.
 After that, the caller can change either string. A lookup key used only
 to make the choice can change as soon as the function returns.
-See [returning views](../../design/language/05-ownership/04-returned-references.md#returning-views)
-for slices, temporary arguments and limits.
+See [choosing between multiple inputs](../../design/language/05-ownership/04-returned-references.md#choosing-between-multiple-inputs)
+for `&mut`, optional returns, borrowing lists, temporary arguments and limits.
 
 ## Return a borrow that may be absent
 

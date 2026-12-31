@@ -28,13 +28,21 @@ after a successful `items.reserve(additional)`. Growth may round it up. Both
 are `i64`, allocate nothing, and let lists satisfy
 [protocols](../../language/07-generics/protocols.md#builtin-collections).
 
-Other elements use one 16-byte value slot plus any inline payload storage;
-lists reserve no dictionary value slot. Scalar-only `Option` and `Result`
-elements still take 16 bytes. Records and multi-field enum variants retain
-16-byte field slots, so an optional variant with three `bool` fields takes
-64 bytes per row. These are private implementation layouts, not an FFI ABI.
-Element references remain valid under the existing borrowing rules, including
-for packed scalar elements. See [value representations](../../toolchain/02-architecture/values.md).
+Other elements use one 16-byte value slot plus any inline payload. Lists
+reserve no dictionary value slot. Scalar-only `Option` and `Result` elements
+take just the value slot.
+
+Class records store scalar fields in declaration order with their native
+widths and alignment. For a class with three `bool` fields and no destructor,
+the record rounds up to 16 bytes. The value slot brings the row to 32 bytes.
+
+Tuples and multi-field enum variants use 16-byte slots for scalar fields.
+An enum with one empty variant and one variant containing three `bool`
+fields takes 64 bytes per row.
+
+These layouts provide no FFI guarantee. Element references follow the
+usual borrowing rules, including for packed scalar elements.
+See [class field layout](../../toolchain/02-architecture/values.md#class-field-layout).
 
 ## Lookup and removal
 

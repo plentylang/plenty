@@ -2,11 +2,11 @@
 
 Exports `CancellationToken`, the existing
 [cooperative cancellation facility](../facilities/03-concurrency/cancellation.md),
-`Mutex[T]` and its `LockError`, the typed deadline waits, and the pool result
-collector `Completions[T]`. The imported and prelude `CancellationToken` types are
-identical; no wrapper, allocation, or new effect permission is introduced by
-importing. `Mutex` is not a prelude name: each use needs an import, through any
-item or module alias. Supported target: x86_64 Linux GNU.
+`Mutex[T]` and its `LockError`, the typed deadline waits, the pool result
+collector `Completions[T]` and [`race_ok`](#first-successful-result). The imported
+and prelude `CancellationToken` types are identical. Importing the token
+adds no wrapper, allocation or effect permission. Import `Mutex` explicitly
+through an item or module alias. Supported target: x86_64 Linux GNU.
 
 `CancellationToken() -> Result[CancellationToken, AllocError]` creates an owned
 shared state in one fallible allocation.
@@ -212,10 +212,59 @@ jobs still run, and the pool joins them at shutdown.
 prepared resources and their cleanup remain with the caller. It does not
 cancel running jobs, which observe a
 [`CancellationToken`](../facilities/03-concurrency/cancellation.md) when they
-must stop early. A job that sends to a channel the scheduler receives from
-reintroduces the cycle; return the value instead.
+must stop early. Return a result instead of sending it to the scheduler
+on a channel. A full collector can wait for the sender while the sender
+waits for the scheduler to receive. The [result wait checks](../facilities/03-concurrency/futures.md#result-waits-and-live-receivers)
+cover helpers that submit jobs and then wait for a slot. Use `next_now()`
+to poll without waiting.
+
+## First successful result
+
+`race_ok(&pool, first, second, &stop) -> Result[T, RaceError[T, E, F, G]]`
+runs two [pool jobs](../facilities/03-concurrency/executors.md) on a
+borrowed executor. Each job takes no arguments and returns `Result[T, E]`.
+Pass an owned closure or name a function directly, as in
+`race_ok(&pool, local, remote, &stop)`. Each named function becomes a
+one-shot job, so you can invoke it if submission fails. An indirect
+`Callable` lacks the worker identity needed for the safety checks.
+See the [two-replica example](../../tutorial/11-concurrency/scheduler-window.md#wait-for-the-first-success).
+
+Use a fresh `CancellationToken` for `stop`. Give each job a share and pass
+it to cancellable operations such as `recv_before` or
+[`TcpStream.read_before`](net.md). Give I/O a deadline too. A running job
+must cooperate and return. A blocking call that ignores the token can delay
+the race indefinitely. Allow two free workers for concurrent progress.
+Before calling, release any mutex the jobs may need, including during
+cleanup. The [result wait checks](../facilities/03-concurrency/futures.md#result-waits-and-live-receivers)
+also cover a caller holding a receiver that can block a job's send.
+
+The first observed `Ok` wins. If both are ready on the same scan, the first
+argument has priority. An error leaves the other job running. On success
+`race_ok` signals `stop`, cancels any queued loser and collects both futures
+before returning, discarding the other outcome. Only these jobs are affected
+unless other work shares `stop`. A cancelled queued job cannot start, but the
+queue may retain its captures until it removes the job
+(see [future cancellation](../facilities/03-concurrency/futures.md)).
+
+The call allocates two collector slots together and attempts
+`submit_nowait` in argument order. Each submission needs one job cell.
+Allow two free queue slots to avoid a `Full` error even if neither worker
+has started. Waiting and cleanup allocate nothing.
+
+| `RaceError[T, E, F, G]` | What the caller gets back |
+|---|---|
+| `Allocation(AllocError, F, G)` | Slot allocation failed. Both jobs are unstarted. |
+| `First(SubmitError[F], G)` | The first submission failed. Its error owns the first job and the second was never submitted. |
+| `Second(SubmitError[G], Result[T, RaceFailure[E]])` | The second submission failed. Its error owns the second job. The race signals `stop`, cancels the first job if queued and returns its outcome, even if it succeeded. |
+| `Both(RaceFailure[E], RaceFailure[E])` | Neither job succeeded. Failures are in argument order. |
+
+`RaceFailure[E]` distinguishes a job's `Job(E)` from a future's
+`Future(FutureError)`. A rejected job retains its original captures,
+including any share of a token the race has signalled. Cancellation is
+permanent. The race leaves `stop` alone on `Allocation`, `First` and `Both`.
 
 ## Acknowledgements
 
+- [Blood's `race_ok`](../comparisons/blood.md#concurrency-and-failure-isolation) inspired the choice to keep waiting after an early error.
 - `Mutex` uses mutex 2 from Ulrich Drepper's ["Futexes Are Tricky"](https://www.akkadia.org/drepper/futex.pdf).
 - Uses the Rust [`libc`](https://github.com/rust-lang/libc) crate for the target-specific Linux futex syscall number (MIT OR Apache-2.0).

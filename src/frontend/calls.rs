@@ -195,6 +195,16 @@ impl Lower<'_> {
         expected: Ty,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
+        if let Ty::View(element, false) = &expected {
+            let text = expected == text_view();
+            let hint = (!text).then_some(element);
+            let (actual, loan) = self.view_call_argument(arg, false, text, false, hint, ops)?;
+            return Ok((actual, vec![loan]));
+        }
+        if let Ty::Ref(inner, false) = &expected {
+            let (actual, loan) = self.call_borrow(arg, false, Some((**inner).clone()), ops)?;
+            return Ok((actual, vec![loan]));
+        }
         if !self.aliases.data.has_coercions {
             return self.observe_expected(arg, Some(expected), ops);
         }

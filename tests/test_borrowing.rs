@@ -186,7 +186,7 @@ fn native(#[case] source: &str, #[case] expected: &str) {
 )]
 #[case("def main() -> ():\n    x = 1\n    &x", "expected (), got &i64")]
 #[case("x = 1\nprint(*x).unwrap()", "dereference requires")]
-#[case("a = [1].unwrap()\nx = [&a].unwrap()", "cannot be stored")]
+#[case("a = [1].unwrap()\nx = {1: &a}.unwrap()", "cannot be stored")]
 #[case(
     "def g() -> Generator[i64]:\n    yield 1\nmut it = g()\nfor x in &it:\n    pass",
     "a shared generator reference cannot be advanced"

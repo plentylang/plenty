@@ -59,14 +59,25 @@ unsafe fn join(
             b'V' => join_view(separator, input, descriptor.key(), allocator),
             _ => {
                 let collection = &*(input as *const Collection);
-                strings::try_join_range(
-                    separator,
-                    collection
-                        .entries
-                        .iter()
-                        .map(|entry| entry.key as *const Text),
-                    allocator,
-                )
+                if descriptor.key.is_some_and(|item| item.kind == b't') {
+                    strings::try_join_str_slices(
+                        separator,
+                        collection
+                            .entries
+                            .iter()
+                            .map(|entry| text_views::text(entry.key)),
+                        allocator,
+                    )
+                } else {
+                    strings::try_join_range(
+                        separator,
+                        collection
+                            .entries
+                            .iter()
+                            .map(|entry| entry.key as *const Text),
+                        allocator,
+                    )
+                }
             }
         }
     }

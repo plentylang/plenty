@@ -85,8 +85,8 @@ fn string_words(class: &crate::record::ClassType, base: usize, out: &mut Vec<u32
         return false;
     }
     let mut only = true;
-    for (index, (_, field)) in class.fields.iter().enumerate() {
-        let at = base + class.field_offset(index) / 16;
+    for (offset, field) in class.field_layout() {
+        let at = base + offset / 16;
         match &*field.newtype_base() {
             Ty::Str => out.push(at as u32),
             Ty::Class(nested) if field.flat_field() => {
@@ -484,6 +484,11 @@ fn row_type(element: &Ty) -> Ty {
         Ty::Atomic(inner) => (*inner).clone(),
         base => base,
     }
+}
+
+/// Scalar fields and dense rows use the same descriptor kinds and widths.
+pub(crate) fn scalar_bytes(ty: &Ty) -> Option<usize> {
+    crate::list_layout::scalar_bytes(kind_code(&row_type(ty)))
 }
 
 /// The scalar whose bytes are all of a row of `ty`, when a list packs the

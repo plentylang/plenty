@@ -1469,14 +1469,14 @@ print(x).unwrap()
     rejects(
         &with_find(
             r#"
-def pick(items: &list[Item], other: &list[Item], first: bool) -> Option[&Item]:
+def pick(key: &str, items: &list[Item], other: &list[Item], first: bool) -> Option[&Item]:
     return if first:
-        find(items, "ada")
+        find(items, key)
     else:
-        find(other, "bob")
+        find(other, key)
 "#,
         ),
-        "returned reference must originate from the first reference parameter, `items`; this one borrows `other`",
+        "returned reference must originate from the first reference parameter, `key`",
     );
     rejects(
         &with_find(
@@ -2034,15 +2034,15 @@ def main() -> Result[(), AllocError | IoError]:
             "cannot read or borrow `spare.count` while `spare` is exclusively borrowed",
         ),
         (
-            "def name_of(item: &Item) -> &str:\n    &item.name\ndef label(items: &list[Item], other: &Item) -> &str:\n    find(items, \"x\").map_or(&other.name, name_of)\n",
+            "def name_of(item: &Item) -> &str:\n    &item.name\ndef label(items: &list[Item]) -> &str:\n    other = Item(\"bob\", 2)\n    find(items, \"x\").map_or(&other.name, name_of)\n",
             "returned reference must originate from the first reference parameter, `items`; the default of `map_or` must also borrow from `items`",
         ),
         (
-            "def name_of(item: &Item) -> &str:\n    &item.name\ndef label(other: &Item, items: &list[Item]) -> &str:\n    find(items, \"x\").map_or(&other.name, name_of)\n",
+            "def name_of(item: &Item) -> &str:\n    &item.name\ndef label(other: &Item) -> &str:\n    items = [Item(\"ada\", 1)].unwrap()\n    find(&items, \"x\").map_or(&other.name, name_of)\n",
             "returned reference must originate from the first reference parameter, `other`; the mapped payload of `map_or` must also borrow from `other`",
         ),
         (
-            "def pick(other: &Item, items: &list[Item]) -> &Item:\n    find(items, \"x\").unwrap_or(other)\n",
+            "def pick(other: &Item) -> &Item:\n    items = [Item(\"ada\", 1)].unwrap()\n    find(&items, \"x\").unwrap_or(other)\n",
             "returned reference must originate from the first reference parameter, `other`; the value of `unwrap_or` must also borrow from `other`",
         ),
     ] {
@@ -2204,14 +2204,14 @@ print(v.name).unwrap()
     rejects(
         &with_find(
             r#"
-def pick(items: &list[Item], other: &list[Item], first: bool) -> &Item:
+def pick(key: &str, items: &list[Item], other: &list[Item], first: bool) -> &Item:
     return if first:
         &items[0]
     else:
         &other[0]
 "#,
         ),
-        "returned reference must originate from the first reference parameter, `items`; this one borrows `other`",
+        "returned reference must originate from the first reference parameter, `key`",
     );
 }
 

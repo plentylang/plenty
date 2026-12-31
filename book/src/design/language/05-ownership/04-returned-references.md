@@ -1,11 +1,14 @@
 # Returned references
 
-The first reference parameter is the *origin* of a returned borrow. A
+The first reference parameter is the declared *origin* of a returned borrow. A
 [slice or text view](../04-expressions/slices.md#slice-views) counts as a
 reference parameter, as does a by-value
 [`Generator[&T]`](../09-iteration/03-generators.md#reference-items) whose
-items borrow the caller's data. A [shared view](#returning-views) can also
-borrow from a second view parameter.
+items borrow the caller's data, or a value carrying a borrow such as
+`Option[&T]`, a [view class](view-classes.md), or a
+[list of shared borrows](#lists-of-shared-borrows). At direct calls, a
+function that returns from its first reference parameter may also return from
+any number of additional compatible lending parameters.
 
 Every return path must borrow from an allowed origin. The checker follows
 reborrows, field and element projections, borrowed-match payloads and
@@ -91,8 +94,10 @@ keeping the reference-returning method infallible. A general lookup can return
 an [optional reference](05-optional-references.md) instead.
 
 If every return borrows the same argument, put that argument first among
-the reference parameters. When an ordinary `&T` or `&mut T` could come
-from more than one argument, choose in the caller or return an owned value.
+the reference parameters. When a direct call can borrow from its first
+reference parameter and one or more additional compatible parameters, the
+checker infers the full set of origins from the function body with no extra
+signature syntax; see [choosing between multiple inputs](#choosing-between-multiple-inputs).
 A `Callable` signature fixes the origin to its first reference parameter.
 Capturing and one-shot closures cannot return loan-carrying values, including
 views and optional/fallible borrows; their environments do not support returned
@@ -228,40 +233,115 @@ through a returned view. A result borrowing a temporary argument may be used
 only within that argument's full expression, following the temporary rules
 above.
 
-### Choosing between two shared views
+### Choosing between multiple inputs
 
-A function returning `&strview` or `&[T]` directly can select between
-two shared view parameters. One must be the first reference parameter.
-The other can be any later shared view parameter. The checker follows
-both sources through subviews, generic calls and forwarding functions.
+At a direct call, a function returning a borrow—`&T`, `&mut T`, `&[T]`,
+`&mut [T]`, `&strview`, `Option[...]`, `Result[...]`, a view class, or a
+`list` of shared borrows—can select from its first reference parameter and
+any number of additional compatible lending parameters. The compiler infers
+the returned origins from the body without lifetime or origin-clause syntax.
 
 ```plenty
-def longer(left: &strview, right: &strview) -> &strview:
-    if len(left) >= len(right):
+def pick(fallback: &strview, override_text: &strview, extra: &strview, which: i64) -> &strview:
+    if which == 1:
+        return override_text
+    if which == 2:
+        return extra
+    fallback
+
+def pick_mut(left: &mut i64, right: &mut i64, use_left: bool) -> &mut i64:
+    if use_left:
         return left
     right
 
 def main() -> Result[(), IoError]:
     mut a = "cat"
     mut b = "penguin"
-    word = longer(a, b)
+    mut c = "fox"
+    word = pick(a, b, c, 1)
     print(word)?
     a = "lion"
-    b = "fox"
-    print(longer(a, b))?
+    b = "owl"
+    c = "bear"
+    print(pick(a, b, c, 2))?
+
+    mut x = 1
+    mut y = 2
+    slot = pick_mut(&mut x, &mut y, False)
+    *slot = 9
+    print(x, y)?
     Ok(())
 ```
 ```output
 penguin
-lion
+bear
+1 9
 ```
 
-Both arguments stay borrowed until the last use of `word`, regardless of
-which one wins. They may alias. An owned temporary passed as either argument
-limits the result to that full expression. A third argument used only to
-decide which view to return is free when the call ends.
+Every returned origin stays borrowed until the last use of the result,
+regardless of which branch runs at run time. Shared origins may alias;
+exclusive origins must be disjoint at the call site. A lending parameter used
+only as a lookup key or selector is free as soon as the call returns. An
+owned temporary passed as any returned origin limits the result to that full
+expression.
 
-Call a function with two possible origins directly. Recursive calls and
-conversion to `Callable` require a single origin. Exclusive views, ordinary
-references, view classes and `Option` or `Result` returns also require a
-single origin.
+The checker follows multiple origins through subviews, `Option`/`Result`
+wrappers, `unwrap_or` and `map_or`, methods, generic calls, and forwarding
+functions. Call a multi-origin function directly: recursive calls, `Callable`
+values, and boxed protocol methods require a single origin. If the first
+reference parameter is never among the returned origins, the compiler rejects
+the function rather than silently ignoring the declared origin order.
+
+## Lists of shared borrows
+
+A `list` may store shared references and shared views: `list[&T]`,
+`list[&[T]]`, and `list[&strview]`. Elements are copyable non-owning
+descriptors, so dropping the list frees only its backing buffer.
+
+```plenty
+def collect_labels(default: &strview, custom: &strview) -> Result[list[&strview], AllocError]:
+    mut out: list[&strview] = []?
+    out.append(default)?
+    out.append(custom)?
+    Ok(out)
+
+def main() -> Result[(), AllocError | IoError]:
+    a = "alpha"
+    b = "beta"
+    mut labels = collect_labels(a, b)?
+    first = labels[0]
+    labels.clear()
+    print(first, len(labels))?
+    Ok(())
+```
+```output
+alpha 0
+```
+
+A borrowing list tracks the union of all origins inserted into it—through
+literals, comprehensions, `append`, `extend`, or indexed assignment `xs[i] = v`.
+Reading an element (`xs[i]`, `xs.get(i)`, `xs.pop()`, or `for v in &xs:`),
+copying the list (`copy(&xs)?`, `xs[a:b]?`, `sorted(&xs)?`), or passing
+`&xs` read-only keeps every inserted origin borrowed until the last dependent
+use. Extracting a view from a local list borrows the underlying sources, not
+the list container, so the list can be cleared or dropped afterward while the
+extracted view stays valid.
+
+- **Allowed elements:** shared `&T` (to storable values), `&[T]`, and
+  `&strview`. Mutable references (`&mut T`) and exclusive views (`&mut [T]`)
+  cannot be stored in a list.
+- **Parameters and returns:** pass `&list[...]` to read a borrowing list, or
+  pass and return `list[...]` by value to add borrowed elements. `&mut list[...]`
+  parameters are rejected so a callee cannot insert dangling or untracked
+  borrows into a caller's container. One `Option` or `Result` success wrapper
+  is allowed, as in `Result[list[&strview], AllocError]`.
+- **Operations:** literals, comprehensions, `len`, indexing, `get`, `pop`,
+  `append`, `extend`, `xs[i] = v`, `clear`, `reverse`, `swap`, `reserve`,
+  `sort`, `sorted`, `copy`, copy slices (`xs[a:b]?`), `==`/`!=`, `in`,
+  `count`, `find`, `rfind`, `print`, `for v in &xs:`, `for v in xs:`, and
+  `sep.join(&xs)?` for `list[&strview]`.
+- **Boundaries:** `&xs[i]`, `get_ref`, `get_mut`, `insert`, `replace`,
+  `sort_by_key`, slice views (`&xs[a:b]`), and `for v in &mut xs:` are
+  unsupported on borrowing lists. Borrowing lists cannot enter nested
+  collections (`list[list[...]]`, `dict`, `set`), tuples, `Box`, `Shared`,
+  channels, futures, class fields, general enum payloads, or generator frames.

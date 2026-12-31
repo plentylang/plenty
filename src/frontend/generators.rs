@@ -970,15 +970,28 @@ impl Lower<'_> {
     }
 
     pub(super) fn cleanup(&self, start: usize, ops: &mut Vec<Op>) {
-        self.cleanup_locals(start, ops, false);
+        self.cleanup_inner(start, ops, false, false);
     }
 
     pub(super) fn cleanup_locals(&self, start: usize, ops: &mut Vec<Op>, borrowing_result: bool) {
+        self.cleanup_inner(start, ops, borrowing_result, false);
+    }
+
+    fn cleanup_inner(
+        &self,
+        start: usize,
+        ops: &mut Vec<Op>,
+        borrowing_result: bool,
+        include_literals: bool,
+    ) {
         // A scope-end marker must not claim the cleanup that follows it, and no
         // marker may end the sequence, so the source position is restored lazily.
         let mut restore = None;
         for i in (start..self.locals.len()).rev() {
             let slot = (self.parameters + i) as u8;
+            if !include_literals && self.literal_holders.contains(&slot) {
+                continue;
+            }
             if let Some(context) = self.contexts.iter().find(|context| context.slot == slot) {
                 ops.push(Op::Site(context.at));
                 restore = self.site.get();
@@ -1005,6 +1018,14 @@ impl Lower<'_> {
         let marker = ops.len();
         ops.push(Op::Leaving);
         self.cleanup(start, ops);
+        if ops.len() == marker + 1 {
+            ops.pop();
+        }
+    }
+    pub(super) fn leaving_function(&self, ops: &mut Vec<Op>) {
+        let marker = ops.len();
+        ops.push(Op::Leaving);
+        self.cleanup_inner(0, ops, false, true);
         if ops.len() == marker + 1 {
             ops.pop();
         }

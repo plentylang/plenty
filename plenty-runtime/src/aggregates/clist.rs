@@ -251,9 +251,9 @@ pub(super) unsafe fn call(op: i64, args: [u128; 4], ty: &Type, site: *const crat
                 if ty.key().wrapper.is_some() {
                     write(owner, ty, 0, (*owner).len, b);
                 } else {
-                    let row = b as *const u128;
-                    for field in 0..schema(ty).len() {
-                        write(owner, ty, field, (*owner).len, row.add(field).read());
+                    let row = ty.key().record(b).expect("clist row");
+                    for (field, (place, _)) in row.slots().enumerate() {
+                        write(owner, ty, field, (*owner).len, place.read());
                     }
                 }
                 (*owner).len += 1;
@@ -280,9 +280,9 @@ pub(super) unsafe fn call(op: i64, args: [u128; 4], ty: &Type, site: *const crat
                 let result = if ty.key().wrapper.is_some() {
                     read(owner, ty, 0, index)
                 } else {
-                    let row = c as *mut u128;
-                    for field in 0..schema(ty).len() {
-                        row.add(field).write(read(owner, ty, field, index));
+                    let row = ty.key().record(c).expect("clist row");
+                    for (field, (place, element)) in row.slots().enumerate() {
+                        place.write(read(owner, ty, field, index), element);
                     }
                     c
                 };

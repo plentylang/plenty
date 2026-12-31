@@ -1,5 +1,8 @@
 # Concurrency and parallelism
 
+Plenty aims to [keep concurrent programs simple](../../principles.md#keep-concurrent-programs-simple)
+by letting programmers reuse sequential helpers and choose where work overlaps.
+
 There is no async/await or event loop in Plenty. The separate
 [async/await exploration](../../../proposals/async-await.md) includes a standalone
 spike, not an implemented language feature or an adoption decision.

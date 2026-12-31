@@ -53,15 +53,23 @@ impl ClassType {
     pub fn state_bytes(&self) -> usize {
         if self.destructor.is_some() { 16 } else { 0 }
     }
-    /// Byte offset of field `index` in the record: after the state word and
-    /// the earlier fields, flat class fields taking only their record bytes.
-    pub fn field_offset(&self, index: usize) -> usize {
-        self.state_bytes()
-            + self.fields[..index]
-                .iter()
-                .map(|(_, t)| t.field_bytes())
-                .sum::<usize>()
+    pub fn layout_start(&self) -> crate::record_layout::ClassLayout {
+        crate::record_layout::ClassLayout::new(self.destructor.is_some())
     }
+
+    /// Visit fields once in declaration order, including alignment gaps.
+    pub fn field_layout(&self) -> impl Iterator<Item = (usize, &Ty)> {
+        let mut layout = self.layout_start();
+        self.fields.iter().map(move |(_, ty)| {
+            let at = layout.place(crate::codegen::scalar_bytes(ty), ty.field_bytes());
+            (at, ty)
+        })
+    }
+
+    pub fn field_offset(&self, index: usize) -> usize {
+        self.field_layout().nth(index).expect("class field").0
+    }
+
     /// Direct borrowed fields identify a scoped, single-origin view class.
     pub fn borrows(&self) -> bool {
         self.fields
@@ -153,16 +161,18 @@ impl ClassOp {
 }
 
 #[cfg(test)]
-mod view_layout_tests {
+mod layout_tests {
     use super::*;
 
-    #[test]
-    fn borrowed_newtypes_keep_complete_descriptors_outside_sum_tags() {
-        let view = Ty::View(Ty::arc(Ty::I64), false);
-        let class = crate::nominal::Nominal::new(ClassType {
-            name: "BorrowedLayout".into(),
-            fields: vec![("data".into(), view)],
-            destructor: None,
+    fn record(fields: Vec<Ty>, drop: bool) -> crate::nominal::Nominal<ClassType> {
+        crate::nominal::Nominal::new(ClassType {
+            name: "Record".into(),
+            fields: fields
+                .into_iter()
+                .enumerate()
+                .map(|(i, ty)| (i.to_string(), ty))
+                .collect(),
+            destructor: drop.then(|| "drop".into()),
             fallible_init: false,
             copy: false,
             forwards_operators: false,
@@ -174,7 +184,47 @@ mod view_layout_tests {
             bounds: None,
             bytes: Default::default(),
             managed: Default::default(),
-        });
+        })
+    }
+
+    #[test]
+    fn scalar_offsets_preserve_order_and_align_the_next_slot() {
+        for (fields, offsets, bytes) in [
+            (vec![Ty::U8, Ty::U64, Ty::U8], vec![0, 8, 16], 32),
+            (vec![Ty::U8, Ty::U8, Ty::U64], vec![0, 1, 8], 16),
+            (
+                vec![Ty::Bool, Ty::I8, Ty::U16, Ty::F32, Ty::F64],
+                vec![0, 1, 2, 4, 8],
+                16,
+            ),
+            (
+                vec![Ty::I16, Ty::Bool, Ty::Str, Ty::U32],
+                vec![0, 2, 16, 32],
+                48,
+            ),
+        ] {
+            for drop in [false, true] {
+                let state = if drop { 16 } else { 0 };
+                let class = record(fields.clone(), drop);
+                for (i, offset) in offsets.iter().enumerate() {
+                    assert_eq!(class.get().field_offset(i), state + offset);
+                }
+                let ty = Ty::Class(class);
+                assert_eq!(ty.inline_bytes(), state + bytes);
+                assert_eq!(ty.row_bytes(), 16 + state + bytes);
+                let fresh = Ty::Class(record(fields.clone(), drop));
+                assert_eq!(
+                    crate::generator::layout(&fresh, &mut vec![]).unwrap(),
+                    state + bytes
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn borrowed_newtypes_keep_complete_descriptors_outside_sum_tags() {
+        let view = Ty::View(Ty::arc(Ty::I64), false);
+        let class = record(vec![view], false);
         assert!(class.get().newtype_field().is_none());
         let ty = Ty::Class(class);
         assert_eq!(ty.inline_bytes(), 16);

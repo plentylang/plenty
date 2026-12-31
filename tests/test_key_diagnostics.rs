@@ -94,7 +94,8 @@ fn nested_classes_are_checked_as_keys_once_each() {
     ] {
         let error = error_of(diamond(40, "class A0:\n    x: i64", key));
         assert!(
-            error.contains("`A13` needs 131072 bytes of inline storage"),
+            // Two scalar-backed A0 fields fit in one 16-byte A1 record.
+            error.contains("`A14` needs 131072 bytes of inline storage"),
             "{key}: {error}"
         );
     }

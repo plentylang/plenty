@@ -981,7 +981,26 @@ def main() -> Result[(), IoError]:
     Ok(())
 "#
         ));
-        support::assert_stdout(&source, "stack limit True True\n");
+        // On a large Linux stack the decoder can hit the JSON depth limit
+        // first. Leave enough stack for both cases to record a path.
+        let output = if cfg!(target_os = "linux") {
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("program");
+            support::compile_source_to_executable(&source, &program).unwrap();
+            std::process::Command::new("sh")
+                .args(["-c", "ulimit -s 2048 && exec \"$1\"", "serial-stack-test"])
+                .arg(program)
+                .output()
+                .unwrap()
+        } else {
+            support::run(&source)
+        };
+        let output = support::assert_success(output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "stack limit True True\n",
+            "inline_payload={inline_payload}"
+        );
     }
 }
 

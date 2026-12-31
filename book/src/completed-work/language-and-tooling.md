@@ -850,8 +850,21 @@ retain their syntax colours; other themes are unchanged.
 
 ## B11: Borrowing
 
-A [shared view](../design/language/05-ownership/04-returned-references.md#choosing-between-two-shared-views)
-can select between two shared view parameters, including the first reference
+General body-inferred [multi-origin borrowing](../design/language/05-ownership/04-returned-references.md#choosing-between-multiple-inputs)
+and [lists of shared borrows](../design/language/05-ownership/04-returned-references.md#lists-of-shared-borrows)
+landed without extra signature syntax (issue #1170). Direct calls infer any
+number of additional compatible lending parameters beyond the declared first
+reference parameter across `&T`, `&mut T`, `&[T]`, `&mut [T]`, `&strview`,
+`Option`, `Result`, view classes, and borrowing lists; recursive calls,
+`Callable` values, and boxed protocols retain the single-origin rule.
+`list[&T]`, `list[&[T]]`, and `list[&strview]` union the origins of all
+inserted elements onto the container loan, support read-only `&list[...]`
+parameters, by-value returns, equality, membership, sorting, copying, slicing,
+and `sep.join(&parts)?`, and reject `&mut list[...]` parameters and heap
+storage escapes.
+
+Earlier, a [shared view](../design/language/05-ownership/04-returned-references.md#choosing-between-multiple-inputs)
+could select between two shared view parameters, including the first reference
 parameter (issue #1140). Direct calls keep both possible sources borrowed
 through the last use, including subviews and forwarding calls. A lookup
 key used only for the choice is released at the call.
@@ -1403,6 +1416,14 @@ source; generated literate lessons were evaluated and not adopted
 This is a concluded decision, not an implementation waiting in the backlog.
 
 ## B22: Native concurrency
+
+[`std.sync.race_ok`](../design/stdlib/sync.md#first-successful-result) takes
+two named functions or owned closures, waits past an early error and
+cancels and collects the loser on success. The compiler checks the caller's
+live receivers and locks when a helper submits and collects work.
+The race preserves both failures in input order and returns unsubmitted
+jobs on setup or queue failure. The [replica example](../tutorial/11-concurrency/scheduler-window.md#wait-for-the-first-success)
+compares this with taking the first completion.
 
 [Completions](../design/stdlib/sync.md#completionst) waits on every occupied
 slot (issue #1145). A generation counter and condition variable per pool would

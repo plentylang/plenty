@@ -273,7 +273,7 @@ fn loop_owned_iterators_cannot_lend_items_past_their_cleanup() {
         &format!(
             "{CURSOR}\nvalues = [2, 4].unwrap()\nmut cursor = Cursor(&values, 0)\nitems = [item for item in &mut cursor].unwrap()\nprint(items).unwrap()"
         ),
-        "references cannot be stored",
+        "conflicting borrow",
     );
 }
 

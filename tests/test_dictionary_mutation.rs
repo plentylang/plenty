@@ -246,7 +246,7 @@ fn mutable_value_references_cannot_escape_the_loop() {
     for (body, expected) in [
         (
             "    mut refs: list[&mut list[i64]] = []?\n    for v in (&mut lists).values():\n        refs.append(v)?\n",
-            "references cannot be stored in collections",
+            "lists cannot store mutable references or exclusive views",
         ),
         (
             "    mut other = [0]?\n    mut keep = &mut other\n    for v in (&mut lists).values():\n        keep = v\n    keep.append(9)?\n",

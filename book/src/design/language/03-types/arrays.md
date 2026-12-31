@@ -74,10 +74,11 @@ not provide arithmetic, slicing, resizing, or SIMD operations.
 Primitive elements use their native byte widths. Nested arrays use their
 exact logical payload width as their element stride: `array[array[u8, 3], 2]`
 has six payload bytes, with no padding between its three-byte elements.
-Ordinary class and enum element representations retain their existing field
-storage. The outer value's ABI reservation may include tail padding to a
-16-byte boundary and an ordinary value slot; these are separate from the
-array's logical payload. For example, `array[u8, 3]` has three payload bytes
+Class and enum elements use their ordinary record layouts, including
+[alignment padding](../../toolchain/02-architecture/values.md#class-field-layout).
+The outer value's ABI reservation may include tail padding to a 16-byte
+boundary and an ordinary value slot. Both are separate from the array's
+logical payload. For example, `array[u8, 3]` has three payload bytes
 and reserves 16 payload bytes in a standalone ABI slot; `array[i64, 3]` has
 24 payload bytes and reserves 32. A zero-length array has zero payload bytes.
 
