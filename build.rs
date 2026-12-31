@@ -721,8 +721,6 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool, profile: bool) {
         "--check-cfg",
         "cfg(plenty_profile)",
         "--check-cfg",
-        r#"cfg(pool_trial, values("transfer", "grow", "front", "adaptive", "full"))"#,
-        "--check-cfg",
         "cfg(feature, values(\"allocation-checks\", \"executable\"))",
         "--check-cfg",
         "cfg(plenty_runtime_sqlite)",

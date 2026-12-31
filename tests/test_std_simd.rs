@@ -1030,7 +1030,7 @@ fn vector_projection_loop_avoids_storage_and_calls() {
     let input = dir.path().join("projection.plenty");
     std::fs::write(
         &input,
-        include_str!("../experiments/simd-boundaries/projection.plenty"),
+        include_str!("fixtures/kernels/simd_projection.plenty"),
     )
     .unwrap();
     let out = Command::new(support::plenty_bin())
@@ -1598,7 +1598,7 @@ fn view_loop_is_packed_with_one_count_test_per_view() {
     let input = dir.path().join("magnitude.plenty");
     std::fs::write(
         &input,
-        include_str!("../experiments/simd-transfers/magnitude.plenty"),
+        include_str!("fixtures/kernels/simd_magnitude.plenty"),
     )
     .unwrap();
     let out = Command::new(support::plenty_bin())

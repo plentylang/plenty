@@ -231,7 +231,7 @@ fn float_loads_are_typed() {
 #[test]
 fn spectral_reductions_fold_load_into_multiply() {
     let dir = tempfile::tempdir().unwrap();
-    let source = include_str!("../experiments/kernels/bounded-arguments/kernels.plenty");
+    let source = include_str!("fixtures/kernels/bounded_arguments.plenty");
     std::fs::write(dir.path().join("kernels.plenty"), source).unwrap();
     for (cpu, multiply) in [("x86-64", "mulsd"), ("x86-64-v3", "vmulsd")] {
         plenty(

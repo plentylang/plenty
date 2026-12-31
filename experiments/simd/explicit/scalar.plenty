@@ -1,5 +1,0 @@
-import rounds
-
-def main() -> Result[(), IoError]:
-    print(rounds.scalar_rounds(10000000, 0u32))?
-    Ok(())

@@ -644,7 +644,7 @@ pub(crate) const ENGINES: &[Engine] = &[
         environment: "PLENTY_DATAFRAME_ENGINE",
         option: |options| options.dataframe_engine.as_ref(),
         description: "the optional Polars engine",
-        install: "Linux, macOS and Windows release archives ship it in bin/ beside the compiler; from a source checkout, build it with python3 scripts/build_dataframe_engine.py --out COMPILER_DIRECTORY",
+        install: "Linux, macOS and Windows release archives ship it in bin/ beside the compiler; from a source checkout, build it with python3 scripts/build_native_engine.py dataframe --out COMPILER_DIRECTORY",
     },
     Engine {
         module: "std.linalg",
@@ -1390,7 +1390,9 @@ mod tests {
         assert!(error.contains("invalid std.dataframe engine"), "{error}");
         assert!(error.contains("custom-engine.dylib"), "{error}");
         assert!(
-            error.contains("python3 scripts/build_dataframe_engine.py --out COMPILER_DIRECTORY"),
+            error.contains(
+                "python3 scripts/build_native_engine.py dataframe --out COMPILER_DIRECTORY",
+            ),
             "{error}"
         );
     }

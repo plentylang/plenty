@@ -58,7 +58,7 @@ def main() -> Result[(), AllocError | IoError]:
 
 #[test]
 fn cpu_codegen_audit_kernels_keep_scalar_boundary_results() {
-    let helpers = include_str!("../examples/cpu_codegen_audit/kernels.plenty")
+    let helpers = include_str!("fixtures/kernels/cpu_codegen_audit.plenty")
         .split("def main(")
         .next()
         .unwrap();
