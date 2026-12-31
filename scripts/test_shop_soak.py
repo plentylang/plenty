@@ -46,8 +46,8 @@ class Books(unittest.TestCase):
         self.assertIn("lost sale", self.problems((3, 0, 4), 5, 3, 2))
 
     def test_repeated_sale(self):
-        self.assertIn("repeated sale", self.problems((3, 0, 0), 5, 1, 4))
-        self.assertIn("repeated sale", self.problems((1, 0, 1), 5, 2, 3))
+        self.assertIn("too many sales", self.problems((3, 0, 0), 5, 1, 4))
+        self.assertIn("too many sales", self.problems((1, 0, 1), 5, 2, 3))
 
     def test_unknown_sales_may_have_either_result(self):
         for sold in (1, 2, 3):
@@ -75,10 +75,10 @@ def run_soak(output):
 
 
 class Failures(unittest.TestCase):
-    def judge(self, started, ended, status=503, fault="silent_database"):
-        excused = soak.Faults.excused.get(fault, ())
+    def judge(self, started, ended, meant=True, fault="silent_database"):
+        excused = fault in soak.Faults.excused
         cycle = soak.Cycle(0, excused=excused, begun=100, ended=110)
-        cycle.failed(started, ended, f"GET {status}", status)
+        cycle.failed(started, ended, "GET 503", meant)
         return cycle.recovery, len(cycle.problems)
 
     def test_during_the_fault(self):
@@ -94,16 +94,11 @@ class Failures(unittest.TestCase):
 
     def test_what_each_fault_excuses(self):
         for fault in soak.EVIDENCE:
-            allowed = {
-                "slow_database": {503},
-                "silent_database": {503},
-                "kill_sessions": {500, 503},
-                "restart_database": {500, 503},
-            }.get(fault, set())
-            for status in (None, 200, 404, 405, 409, 500, 502, 503):
-                with self.subTest(fault=fault, status=status):
-                    problems = self.judge(104, 105, status, fault)[1]
-                    self.assertEqual(problems, int(status not in allowed))
+            for meant in (True, False):
+                with self.subTest(fault=fault, meant=meant):
+                    problems = self.judge(104, 105, meant, fault)[1]
+                    of_database = "database" in fault or fault == "kill_sessions"
+                    self.assertEqual(problems, int(not (meant and of_database)))
 
     def test_a_cycle_without_a_fault(self):
         cycle = soak.Cycle(0)
@@ -112,12 +107,12 @@ class Failures(unittest.TestCase):
 
     def test_a_long_outage(self):
         """Any number of failures is allowed while the server is down."""
-        cycle = soak.Cycle(0, excused=(503,), begun=100)
+        cycle = soak.Cycle(0, excused=True, begun=100)
         rng = random.Random(1)
         for _ in range(12 * soak.MAX_FAILURES):
             _, item = cycle.next_request(rng)
             self.assertIn(item, cycle.stocked)
-            cycle.failed(104, 105, "POST 503", 503)
+            cycle.failed(104, 105, "POST 503", True)
         self.assertEqual(cycle.failures, 12 * soak.MAX_FAILURES)
         self.assertEqual(cycle.problems, [])
 
@@ -130,7 +125,7 @@ class Failures(unittest.TestCase):
 
 class Answers(unittest.IsolatedAsyncioTestCase):
     async def failures(self, answer, method="POST"):
-        """The failures of a request answered so during a fault that excuses most."""
+        """The failures of a request answered so while the database may fail."""
 
         async def serve(reader, writer):
             await reader.readuntil(b"\r\n\r\n")
@@ -140,7 +135,7 @@ class Answers(unittest.IsolatedAsyncioTestCase):
         async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
             shop = mock.Mock(port=server.sockets[0].getsockname()[1])
             load = soak.Load(shop, clients=1, pause=1, seed=1)
-            cycle = soak.Cycle(0, excused=(503, 500), begun=0)
+            cycle = soak.Cycle(0, excused=True, begun=0)
             connection = soak.Connection(shop.port)
             await load.one(cycle, connection, method, "c0-single0")
             connection.close()
@@ -170,20 +165,31 @@ class Answers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((cycle.failures, len(cycle.problems)), (1, 1))
 
     async def test_no_fault_excuses_a_wrong_answer(self):
-        for method, status, body, problems in (
-            ("GET", 503, "try again later\n", 0),
-            ("POST", 503, "try again later\n", 0),
-            ("POST", 500, "Internal Server Error\n", 0),
-            ("GET", 503, "Service Unavailable\n", 1),
-            ("GET", 404, "no such item\n", 1),
-            ("GET", 200, "sold\n", 1),
-            ("POST", 200, "", 1),
-            ("POST", 409, "no such item\n", 1),
+        maybe = "the sale may have been recorded\n"
+        # The last number: sales that the client must count as unknown.
+        for method, status, body, problems, unknown in (
+            ("GET", 503, "try again later\n", 0, 0),
+            ("POST", 503, "try again later\n", 0, 0),
+            ("POST", 500, maybe, 0, 1),
+            ("GET", 500, maybe, 1, 0),
+            ("POST", 503, maybe, 1, 1),
+            ("POST", 500, "try again later\n", 1, 1),
+            ("POST", 500, "Internal Server Error\n", 1, 1),
+            ("POST", 500, "", 1, 1),
+            ("GET", 500, "", 1, 0),
+            ("GET", 503, "Service Unavailable\n", 1, 0),
+            ("POST", 503, "Service Unavailable\n", 1, 1),
+            ("GET", 404, "no such item\n", 1, 0),
+            ("GET", 200, "sold\n", 1, 0),
+            ("POST", 200, "", 1, 1),
+            ("POST", 409, "no such item\n", 1, 1),
         ):
             with self.subTest(method=method, status=status, body=body):
                 answer = f"HTTP/1.1 {status} X\r\nContent-Length: {len(body)}\r\n\r\n{body}"
                 cycle = await self.failures(answer.encode(), method)
                 self.assertEqual(len(cycle.problems), problems)
+                tally = soak.Tally(unknown=unknown)
+                self.assertEqual(cycle.tallies.get("c0-single0", soak.Tally()), tally)
 
     async def test_the_slowest_answer(self):
         cycle = await self.failures(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nsold\n")
@@ -283,7 +289,7 @@ class Problems(unittest.TestCase):
             one = run_soak(output)
             one.cycles_file.close()
             cycle = soak.Cycle(3)
-            cycle.failed(1, 2, "GET 503", 503)
+            cycle.failed(1, 2, "GET 503", True)
             # The driver notices a stall after the first failures.
             cycle.lag = 3.02
             one.report(cycle)

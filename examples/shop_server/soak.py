@@ -44,7 +44,11 @@ LABEL = "plenty-shop-soak"
 DEADLINE_SECONDS = 2
 CANCEL_SECONDS = 1
 POOL_CONNECTIONS = 16
-TRY_AGAIN = b"try again later\n"
+
+# The shop's answers when its database fails. After the first, nothing was sold.
+# After the second, which only a sale gets, one item may have been.
+TRY_AGAIN = (503, b"try again later\n")
+MAYBE_SOLD = (500, b"the sale may have been recorded\n")
 
 # What a busy machine may add to the times below.
 SPARE_SECONDS = 1
@@ -133,7 +137,7 @@ class Tally:
 
     confirmed: int = 0  # answered "sold"
     refused: int = 0  # answered "none left"
-    unknown: int = 0  # sent, but no answer or an error
+    unknown: int = 0  # sent, but no answer, or one that does not settle it
 
 
 def reconcile(stocked, tallies, amounts, sales):
@@ -155,7 +159,7 @@ def reconcile(stocked, tallies, amounts, sales):
             problems.append(f"{item}: lost sale, {tally.confirmed} confirmed but {sold} recorded")
         elif sold > tally.confirmed + tally.unknown:
             problems.append(
-                f"{item}: repeated sale, {sold} recorded but {tally.confirmed} confirmed"
+                f"{item}: too many sales, {sold} recorded but {tally.confirmed} confirmed"
                 f" and {tally.unknown} unknown"
             )
         else:
@@ -620,9 +624,9 @@ class Cycle:
     fault: str = "none"
     # The time from a request to its answer, at most.
     slowest: float = 0.0
-    # Requests may get these errors if they end after `begun` and start before
-    # `ended` plus the recovery time.
-    excused: tuple = ()
+    # Whether the database may fail for requests that end after `begun` and start
+    # before `ended` plus the recovery time.
+    excused: bool = False
     begun: float = float("inf")
     ended: float = float("inf")
 
@@ -655,15 +659,15 @@ class Cycle:
         self.singles += 1
         return "POST", f"{name}-single{self.singles - 1}"
 
-    def failed(self, started, ended, reason, status=None, detail=""):
+    def failed(self, started, ended, reason, meant=False, detail=""):
         """Notes a failure. It is a problem unless the fault explains it.
 
-        `status` is that of an error the shop is meant to give.
+        `meant` tells that it is an answer the shop gives when its database fails.
         """
         self.answers[reason] += 1
         self.failures += 1
         in_time = ended >= self.begun and started < self.ended + RECOVERY_SECONDS
-        if status in self.excused and in_time:
+        if meant and self.excused and in_time:
             self.recovery = max(self.recovery, started - self.ended)
             return
         when = f"{started - self.begun:.1f} s after the start of the fault"
@@ -797,7 +801,8 @@ class Load:
     async def one(self, cycle, connection, method, item):
         started = time.monotonic()
         sent = False
-        status = None
+        meant = False
+        unknown = method == "POST"
         detail = f" for {item}"
         try:
             async with asyncio.timeout(REQUEST_SECONDS):
@@ -809,8 +814,8 @@ class Load:
                 return
             reason = f"{method} {status}"
             detail += f": {body[:100]!r}"
-            if status == 503 and body != TRY_AGAIN:
-                status = None
+            meant = (status, body) == TRY_AGAIN or unknown and (status, body) == MAYBE_SOLD
+            unknown = unknown and (status, body) != TRY_AGAIN
         except (OSError, EOFError, TimeoutError) as error:
             connection.close(reset=True)
             reason = f"{method} {type(error).__name__}"
@@ -818,9 +823,9 @@ class Load:
             connection.close(reset=True)
             reason = f"{method} malformed answer"
             detail += f": {str(error)[:200]}"
-        if sent and method == "POST":
+        if sent and unknown:
             cycle.tally(item).unknown += 1
-        cycle.failed(started, time.monotonic(), reason, status, detail)
+        cycle.failed(started, time.monotonic(), reason, meant, detail)
 
     def add_leavers(self, cycle, clients, seconds):
         self.tasks.append(asyncio.create_task(self.leave_in_waves(cycle, clients, seconds)))
@@ -871,20 +876,15 @@ class Load:
 class Faults:
     """Each method runs one fault and returns when its cause has gone.
 
-    `excused` lists the errors that requests may get. The faults without any
-    must not disturb anyone: the shop works without Redis, and one client does
-    not feel that another leaves. No fault touches the HTTP side, so nothing
-    excuses another answer, or a connection that breaks.
+    Only those in `excused` may make requests fail, and only with the shop's two
+    answers for it. The others must not disturb anyone: the shop works without
+    Redis, and one client does not feel that another leaves. No fault touches the
+    HTTP side, so nothing excuses another answer, or a connection that breaks.
     """
 
-    excused = {
-        "slow_database": (503,),
-        "silent_database": (503,),
-        # Issue #1189: the shop answers 500 if PostgreSQL ends its session.
-        # Remove 500 here with it.
-        "kill_sessions": (503, 500),
-        "restart_database": (503, 500),
-    }
+    # The deadline or the connection may end during any statement, a commit
+    # included, so each of these can also leave a sale unknown.
+    excused = {"slow_database", "silent_database", "kill_sessions", "restart_database"}
     names = list(EVIDENCE)
 
     def __init__(self, soak, seed):
@@ -1181,7 +1181,7 @@ class Soak:
         # Asking has set these counts back.
         before["database_held"] = before["cache_held"] = 0
         cycle.fault = name
-        cycle.excused = Faults.excused.get(name, ())
+        cycle.excused = name in Faults.excused
         cycle.begun = time.monotonic()
         await getattr(self.faults, name)(**details)
         cycle.ended = time.monotonic()

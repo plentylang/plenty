@@ -54,15 +54,15 @@ load, then rest. The first cycle has no fault and gives the baseline. Every
 fault comes once, in random order, before any comes again. A round of seven
 takes about three minutes.
 
-| Fault | Errors allowed |
+| Fault | [Errors](#checks) allowed |
 | --- | --- |
-| `restart_database`: stop or kill PostgreSQL, start it up to 4 s later | 503, 500 |
-| `slow_database`: delay its replies by 20, 100 or 400 ms for 6 s | 503 |
-| `silent_database`: delay them by 3 s, longer than the shop's deadline of 2 s | 503 |
-| `kill_sessions`: end all sessions 3 to 8 times, half a second apart | 503, 500 |
-| `restart_cache`: stop or kill Redis, start it up to 4 s later | None |
-| `slow_cache`: delay its replies by 50 or 500 ms; the shop waits 100 ms | None |
-| `leave_early`: 4 to 12 more clients break off within a request or before its answer | None |
+| `restart_database`: stop or kill PostgreSQL, start it up to 4 s later | Yes |
+| `slow_database`: delay its replies by 20, 100 or 400 ms for 6 s | Yes |
+| `silent_database`: delay them by 3 s, longer than the shop's deadline of 2 s | Yes |
+| `kill_sessions`: end all sessions 3 to 8 times, half a second apart | Yes |
+| `restart_cache`: stop or kill Redis, start it up to 4 s later | No |
+| `slow_cache`: delay its replies by 50 or 500 ms; the shop waits 100 ms | No |
+| `leave_early`: 4 to 12 more clients break off within a request or before its answer | No |
 
 A proxy between the shop and its servers makes the delays. It refuses
 connections while a server is down, because Docker may give the server's port to
@@ -81,18 +81,23 @@ fail meanwhile.
 **Sales.** The clients record every answer. After each cycle, for each item:
 
 - sales in the database ≥ sales answered `sold`, or a confirmed sale is lost;
-- sales in the database ≤ those plus sales of unknown result, or a sale is
-  repeated;
+- sales in the database ≤ those plus sales of unknown result. Otherwise a sale
+  is repeated, or was recorded although the answer denied it;
 - the stock has fallen by exactly the number of sales;
 - `none left` was answered only if nothing is left.
 
-A sale has an unknown result if its answer was an error or never arrived. It may
-have happened or not, and the results count both. Most sales are of items that
-only one request asks for, so one lost or repeated sale is found even among
-unknown ones.
+A sale has an unknown result if its answer never arrived or was an error other
+than `try again later`. It may have happened or not, and the results count both.
+Most sales are of items that only one request asks for, so one lost or repeated
+sale is found even among unknown ones.
 
-**Answers.** During the faults marked above, a request may get the shop's own
-503, `try again later`. It may also get a 500 if PostgreSQL ends the session.
+**Answers.** During the faults marked above, a request may get one of the shop's
+answers for a failed database:
+
+- 503, `try again later`: nothing was sold;
+- 500, `the sale may have been recorded`: the connection or the deadline ended
+  during the `commit` of a `POST`.
+
 Nothing else is allowed, in any fault: no other status or text, no broken
 connection and no answer that is not HTTP. A shop that takes a failed query for
 an empty result, and answers 404 for an item in stock, therefore fails.
@@ -187,16 +192,16 @@ rule. Leaks of pooled connections, descriptors or actors do not depend on it.
 ### When the machine stalls
 
 If the whole machine stands still for more than about 2 s, the shop's deadlines
-pass and it answers 503. After 5 s it also closes idle connections, so some
-requests find theirs broken. Outside the database faults nothing excuses these
-failures, and the cycle fails, as it should: the driver cannot know the cause.
-Each problem says how late the driver ran, and `lag_seconds` in `cycles.jsonl`
-has the same for every cycle. It is the longest delay of a timer that fires ten
-times a second, normally below 0.1 s.
+pass, and it gives its answers for a failed database. After 5 s it also closes
+idle connections, so some requests find theirs broken. Outside the database
+faults nothing excuses these failures, and the cycle fails, as it should: the
+driver cannot know the cause. Each problem says how late the driver ran, and
+`lag_seconds` in `cycles.jsonl` has the same for every cycle. It is the longest
+delay of a timer that fires ten times a second, normally below 0.1 s.
 
 | Failed cycle | Likely cause |
 | --- | --- |
-| `lag_seconds` above 2, and only 503s, broken connections or too few answers | The machine stalled. Judge the other cycles by their own lines, and repeat the run |
+| `lag_seconds` above 2, and only those two answers, broken connections or too few answers | The machine stalled. Judge the other cycles by their own lines, and repeat the run |
 | `lag_seconds` above 2, and any other problem, such as a lost sale or a connection not returned | The shop. A stall excuses none of these |
 | `lag_seconds` below 2 | The shop, or a stall that the driver did not share |
 
@@ -223,6 +228,9 @@ one fault is named, a copy of the driver ran only that one.
 | A failed query taken for an empty result: 404 | 50 s, only `silent_database` | Every cycle with the fault: 61 wrong answers |
 | A deadline of 12 s instead of 2 s for one item in ten | 50 s, only `silent_database` | Every cycle with the fault: answers after 6.0 and 9.0 s |
 | Each connection refuses for 6 s after a database error | 80 s | Every cycle with `restart_database` or `silent_database` |
+| An unknown sale answered `try again later` | 60 s, only `silent_database` and `slow_database` | In two of three cycles: sales recorded although the answer denied them. The third delayed replies by only 0.1 s |
+| An unknown sale answered `sold` | 60 s, only `kill_sessions`, `restart_database` and `silent_database` | The cycle with `kill_sessions`: lost sales of 12 items |
+| A plain 500 if PostgreSQL ends the session | 60 s, only `kill_sessions` and `restart_database` | Every cycle with `kill_sessions` |
 | The shop killed | 1 min | At once, with its exit status |
 
 These were put in a copy of the driver:
@@ -244,12 +252,13 @@ On an AMD Ryzen 7 7840HS with Linux 7.3.8, PostgreSQL 19.0 and Redis 8.12.2:
 
 | Run | Requests | Sales confirmed | Unknown, of which happened | Slowest answer | Longest rest until all is returned | Memory at rest, first and highest | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 min, seed 1 | 479,078 | 231,448 | 10,643, 4,658 | 3.0 s | 5.9 s | 1.79 and 1.95 MiB | Passed |
-| 10 min, seed 2 | 475,378 | 229,563 | 10,370, 3,291 | 3.0 s | 5.9 s | 1.79 and 1.93 MiB | Passed |
+| 10 min, seed 1 | 467,054 | 225,650 | 5,155, 4,624 | 3.0 s | 5.9 s | 1.80 and 1.95 MiB | Passed |
+| 10 min, seed 2 | 461,070 | 222,886 | 3,286, 2,960 | 3.0 s | 5.9 s | 1.80 and 1.94 MiB | Passed |
 
-Every fault ran three or four times in each. No request that began after the
-end of a fault failed, so `recovery` was 0. The slowest answers came during
-`silent_database`, then `slow_database` with 2.4 s; the other cycles took 0.2 s at
-most. The longest rest is that of the first cycle, which waits for three equal
-samples; the others took 2.0 s at most. The machine did other work meanwhile. The
-run of several hours has not been made.
+Every fault ran three or four times in each. No request that began after the end
+of a fault failed, so `recovery` was 0. The slowest answers came during
+`silent_database`, then `slow_database` with 2.4 s; the other cycles took 0.2 s
+at most. All but 131 sales of unknown result are those of clients that left
+early. The longest rest is that of the first cycle, which waits for three equal
+samples; the others took 2.4 s at most. The machine did other work meanwhile.
+The run of several hours has not been made.
