@@ -1497,3 +1497,11 @@ directly and through PgBouncer in transaction mode. When a deadline ends a
 query, the client asks the server to stop it over a second connection. For
 that, a [pool lease](../design/stdlib/net-pool.md#when-a-connection-is-closed)
 keeps its connection open after a timeout until it is dropped.
+
+### MySQL and MariaDB client
+
+The `mysql` package (issue #1164) connects and logs in to MySQL 8.4 and 9.7 and
+MariaDB 11.8 and 12.3, over TCP or TLS, with `caching_sha2_password` or
+`mysql_native_password`. It never sends a password over an unencrypted
+connection: when the server asks for one there, `connect` returns `TlsRequired`.
+It needed no change to the compiler, the common transport or the pool.
