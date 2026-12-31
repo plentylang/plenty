@@ -36,6 +36,11 @@ EOF_NOTES
     fi
 fi
 
+if [ "${PLENTY_MACOS_UNAVAILABLE:-false}" = true ]; then
+    echo '**macOS unavailable.** GitHub could not assign a Mac runner for this version.'
+    echo
+fi
+
 echo "For manual installation, download your platform archive and its \`.sha256\` file from **Assets**. Follow the enclosed \`README.md\`."
 if [ "${#experimental[@]}" -gt 0 ]; then
     echo

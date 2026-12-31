@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Emit the release job matrices from the pinned shell inputs.
 
-Usage: matrix.py [--select all|linux|native]
+Usage: matrix.py [--select all|linux|native|required|macos]
 
 Linux targets build in a pinned glibc 2.28 image and smoke-test in clean
 distribution containers. The experimental macOS and Windows targets build and
-smoke-test natively on GitHub-hosted runners. A tag release always selects
-`all`; a narrower selection is only for workflow_dispatch dry runs.
+smoke-test natively on GitHub-hosted runners. CI and release calls isolate macOS so
+a missing runner cannot skip Windows packaging or smoke tests.
 """
 import argparse
 import json
@@ -18,9 +18,11 @@ HERE = Path(__file__).resolve().parent
 LINUX = (("x86_64-unknown-linux-gnu", "ubuntu-24.04"),
          ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"))
 # Same runners as .github/workflows/portability.yml.
-NATIVE = (("aarch64-apple-darwin", "macos-15"),
-          ("x86_64-pc-windows-msvc", "windows-2025"))
-SELECTIONS = {"all": LINUX + NATIVE, "linux": LINUX, "native": NATIVE}
+MACOS = (("aarch64-apple-darwin", "macos-15"),)
+WINDOWS = (("x86_64-pc-windows-msvc", "windows-2025"),)
+NATIVE = MACOS + WINDOWS
+SELECTIONS = {"all": LINUX + NATIVE, "linux": LINUX, "native": NATIVE,
+              "required": LINUX + WINDOWS, "macos": MACOS}
 
 
 def facts(target):
