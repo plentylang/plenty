@@ -7,7 +7,7 @@ import std.net
 import std.tls
 from std.bytes import Bytes
 from std.net import IpAddress, NetError, SocketAddress
-from std.net.transport import InputBuffer, TlsSettings, TransportError, from_net_error, from_tls_error, input_buffer
+from std.net.transport import TlsSettings, TransportError, TransportState, from_net_error, from_tls_error, transport_state
 from std.sync import CancellationToken
 from std.time import Deadline, Duration, monotonic_now, seconds
 
@@ -192,8 +192,8 @@ pub class Handle:
         mut hold = native(__pool_hold(self._id, 0u8))?
         if obtained(&mut hold, deadline, cancel)? == empty:
             return Ok(Acquired.Empty(Slot(hold)))
-        input = input_buffer().map_error(leased)?
-        Ok(Acquired.Ready(Lease(Connection(Some(hold), False), input)))
+        state = transport_state().map_error(leased)?
+        Ok(Acquired.Ready(Lease(Connection(Some(hold)), state)))
 
     # Opens another connection to the same server for a short message such as
     # a query cancellation. It never waits for room and is always closed after
@@ -284,12 +284,12 @@ pub class Slot:
         # The host came from a `str`, so only allocation can fail.
         host = copied(id, 0u8)?.to_text_lossy().map_error(LeaseError.Allocation)?
         addresses = std.net.resolve(&host, u16.wrapping_from(port), deadline, cancel).map_error(from_net_error).map_error(leased)?
-        input = input_buffer().map_error(leased)?
+        state = transport_state().map_error(leased)?
         mut last = LeaseError.Transport(TransportError.Net(NetError.NameNotFound))
         for address in &addresses:
             match connected(&mut hold, address, deadline, cancel):
                 case Ok(_):
-                    return Ok(Lease(Connection(Some(hold), False), input))
+                    return Ok(Lease(Connection(Some(hold)), state))
                 case Err(error):
                     if error == LeaseError.TimedOut or error == LeaseError.Cancelled or error == LeaseError.Closed:
                         return Err(error)
@@ -318,75 +318,51 @@ def connected(hold: &mut ByteStorage, address: &SocketAddress, deadline: &Deadli
                     return Err(refused(error))
 
 # The socket of a `Lease`, absent after most failures. Dropping the hold closes
-# the connection and frees its room. Public so that `InputBuffer` can read from it;
+# the connection and frees its room. Public so that `TransportState` can use it;
 # clients use `Lease`.
 pub class Connection:
     _hold: Option[ByteStorage]
-    # After a timeout or a cancellation. The socket then stays open, unused,
-    # until the lease is dropped, because the client may have to cancel its
-    # request first: a proxy such as PgBouncer forgets a client that
-    # disconnects, and lets its query run on.
-    _ended: bool
-
-    def is_open(self) -> bool:
-        self._hold.is_some() and not self._ended
-
-    # Ends the connection's use. A second failure must not close an ended one.
-    def failed(self: &mut Connection, error: TransportError) -> TransportError:
-        if self._ended:
-            return error
-        if error == TransportError.Net(NetError.TimedOut) or error == TransportError.Net(NetError.Cancelled):
-            self._ended = True
-        else:
-            self._hold = Nothing
-        error
 
     pub def receive(self: &mut Connection, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
-        if self._ended:
-            return Err(TransportError.Closed)
-        result = match &mut self._hold:
+        match &mut self._hold:
             case Some(hold):
                 received(hold, target, start, stop, deadline, cancel)
             case Nothing:
                 Err(TransportError.Closed)
-        match result:
-            case Ok(count):
-                Ok(count)
-            case Err(error):
-                Err(self.failed(error))
 
-    def send(self: &mut Connection, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        if self._ended:
-            return Err(TransportError.Closed)
-        result = match &mut self._hold:
+    pub def send(self: &mut Connection, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        match &mut self._hold:
             case Some(hold):
                 sent(hold, source, deadline, cancel)
             case Nothing:
                 Err(TransportError.Closed)
-        match result:
-            case Ok(_):
-                Ok(())
-            case Err(error):
-                Err(self.failed(error))
 
-    def start_tls(self: &mut Connection, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        if self._ended:
-            return Err(TransportError.Closed)
-        result = match &mut self._hold:
+    pub def encrypt(self: &mut Connection, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        match &mut self._hold:
             case Some(hold):
                 encrypted(hold, deadline, cancel)
             case Nothing:
                 Err(TransportError.Closed)
-        match result:
-            case Ok(_):
-                Ok(())
-            case Err(error):
-                Err(self.failed(error))
+
+    # After a timeout or a cancellation the socket stays open, unused, until the
+    # lease is dropped, because the client may have to cancel its request first:
+    # a proxy such as PgBouncer forgets a client that disconnects, and lets its
+    # query run on.
+    pub def end(self: &mut Connection, error: &TransportError) -> ():
+        match error:
+            case TransportError.Net(NetError.TimedOut | NetError.Cancelled):
+                pass
+            case _:
+                self._hold = Nothing
+
+    pub def is_encrypted(self) -> bool:
+        self.has(2u8)
+
+    pub def has_tls_settings(self) -> bool:
+        self.has(3u8)
 
     # Whether one of the runtime's yes-or-no facts holds for the connection.
     def has(self, which: u8) -> bool:
-        if self._ended:
-            return False
         match &self._hold:
             case Some(hold):
                 __pool_hold_number(hold, which).unwrap_or(0) == 1
@@ -462,52 +438,32 @@ def sent(hold: &mut ByteStorage, source: &[u8], deadline: &Deadline, cancel: &Ca
 @redacted
 pub class Lease:
     _connection: Connection
-    _input: InputBuffer
+    _state: TransportState
 
     pub def pending(self) -> &[u8]:
-        self._input.pending()
+        self._state.pending()
 
     pub def consume(self: &mut Lease, count: i64) -> ():
-        self._input.consume(count)
+        self._state.consume(count)
 
     pub def fill_before(self: &mut Lease, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
-        self._input.fill_from(&mut self._connection, deadline, cancel)
+        self._state.fill_before(&mut self._connection, deadline, cancel)
 
     pub def read_exact_before(self: &mut Lease, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        if not self._connection.is_open():
-            return Err(TransportError.Closed)
-        match self._input.read_exact_from(&mut self._connection, target, start, stop, deadline, cancel):
-            case Ok(_):
-                Ok(())
-            case Err(error):
-                Err(self._connection.failed(error))
+        self._state.read_exact_before(&mut self._connection, target, start, stop, deadline, cancel)
 
     pub def write_all_before(self: &mut Lease, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        match self._connection.send(source, deadline, cancel):
-            case Ok(_):
-                Ok(())
-            case Err(error):
-                self._input.clear()
-                Err(error)
+        self._state.write_all_before(&mut self._connection, source, deadline, cancel)
 
     pub def start_tls(self: &mut Lease, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        if not self._connection.is_open():
-            return Err(TransportError.Closed)
-        if self.is_encrypted():
-            return Err(TransportError.AlreadyEncrypted)
-        if not self._connection.has(3u8):
-            return Err(TransportError.NoTlsConfig)
-        # Plaintext that arrived with the server's last reply was not part of it.
-        if len(self._input.pending()) > 0:
-            return Err(TransportError.Unread)
-        self._connection.start_tls(deadline, cancel)
+        self._state.start_tls(&mut self._connection, deadline, cancel)
 
     # A connection stays encrypted for its later borrowers.
     pub def is_encrypted(self) -> bool:
-        self._connection.has(2u8)
+        self._state.is_encrypted(&self._connection)
 
     pub def can_start_tls(self) -> bool:
-        self._connection.has(3u8) and not self.is_encrypted()
+        self._state.can_start_tls(&self._connection)
 
     # The bytes that the last borrower gave to `release`; empty for a new
     # connection.
@@ -525,9 +481,9 @@ pub class Lease:
     # client must have read every reply to its requests. On an error, and for a
     # side connection, it is closed.
     pub def release(self: Lease, state: &[u8]) -> Result[(), LeaseError]:
-        if len(self._input.pending()) > 0:
+        if len(self._state.pending()) > 0:
             return Err(LeaseError.Unread)
-        if self._connection._ended:
+        if not self._state.is_open():
             return Err(LeaseError.Closed)
         match self._connection._hold:
             case Some(hold):

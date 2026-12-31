@@ -5,6 +5,11 @@ mod support;
 /// Each fixture names its certificates as `"CA_PEM"`, `"LEAF_PEM"` and
 /// `"LEAF_KEY"`.
 fn output(source: &str) -> String {
+    let (_dir, executable) = support::build_file(&with_certificates(source));
+    run(&executable, &[])
+}
+
+fn with_certificates(source: &str) -> String {
     let mut source = source.to_owned();
     for (name, file) in [
         ("CA_PEM", "ca.pem"),
@@ -17,9 +22,12 @@ fn output(source: &str) -> String {
             &format!("\"{}\"", pem.replace('\n', "\\n")),
         );
     }
-    let (_dir, executable) = support::build_file(&source);
+    source
+}
+
+fn run(executable: &std::path::Path, arguments: &[String]) -> String {
     let output = support::output_within(
-        &mut std::process::Command::new(executable),
+        std::process::Command::new(executable).args(arguments),
         b"",
         std::time::Duration::from_secs(120),
     );
@@ -97,4 +105,66 @@ def main() -> ():
 "#,
         "consume: count is outside 0..=pending",
     );
+}
+
+/// Random calls on `Stream` and the pool's `Lease`, checked against a model of
+/// the documented contract; then calls that end while they wait. Every new
+/// `Transport` should join the fixture. `PLENTY_TRANSPORT_SEEDS` sets the
+/// number of seeds for longer runs.
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn every_transport_keeps_the_same_contract() {
+    let seeds: u64 = match std::env::var("PLENTY_TRANSPORT_SEEDS") {
+        Ok(count) => count.parse().unwrap(),
+        Err(_) => 60,
+    };
+    // A sequence of calls from a thread, a serial actor and a parallel actor.
+    let sequences = "0 True 0 0\n1 True 0 0\n2 True 0 0\n";
+    // Encrypted, call (-1 exchanges 3 MB, 1 reads, 2 writes, 3 starts TLS),
+    // cancelled or out of time, the outcome, and whether the peer received a
+    // correct prefix of the interrupted write.
+    let mut waits = String::new();
+    for (secure, calls) in [("False", &[-1, 1, 2, 3][..]), ("True", &[-1, 1, 2])] {
+        for call in calls {
+            let endings: &[_] = match call {
+                -1 => &[("False", "ok")],
+                _ => &[("False", "TimedOut"), ("True", "Cancelled")],
+            };
+            for (cancelling, outcome) in endings {
+                for kind in ["stream", "lease"] {
+                    waits += &format!("{kind} {secure} {call} {cancelling} {outcome} True\n");
+                }
+            }
+        }
+    }
+    let source = with_certificates(include_str!("fixtures/transport/conformance.plenty"));
+    let dir = tempfile::tempdir().unwrap();
+    let input = support::write_main(dir.path(), &source);
+    for optimize in [false, true] {
+        let executable = dir.path().join(format!("conformance-{optimize}"));
+        let options = plenty::CompileOptions {
+            optimize,
+            ..Default::default()
+        };
+        plenty::compile_file_to_executable_with_options(&input, &executable, None, &options)
+            .unwrap();
+        // One process covers few enough seeds to stay within its time limit.
+        for first in (1..=seeds).step_by(100) {
+            let count = (seeds - first + 1).min(100);
+            let waits = if first == 1 {
+                format!("{waits}stream pieces ok\nlease pieces ok\n")
+            } else {
+                String::new()
+            };
+            assert_eq!(
+                run(&executable, &[first.to_string(), count.to_string()]),
+                format!("{sequences}{waits}3 True 0 0\nheaps 0\n"),
+                "optimize={optimize} first={first}"
+            );
+        }
+    }
 }

@@ -365,6 +365,8 @@ it makes, so a handshake against a silent peer ends with
 The kernel's connection timeout is `Net(NetError.ConnectionTimedOut)` and is
 not resumable. The `try_` methods also return this error; they do not mistake it
 for a socket that would block.
+A token cancelled before the call fails a read even if decrypted bytes are
+waiting, and a nonempty write before any of it is encrypted.
 Use one deadline for a whole exchange, as with `std.net`. Ciphertext that a
 timed-out write did not send stays buffered and goes out with the next call,
 but which plaintext the peer has received is unknown; after a timeout in the
