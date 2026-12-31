@@ -6,18 +6,16 @@ from . import matrix, release
 
 
 def include_mac(repo, qualified, result, run_id):
-    if not qualified:
-        if result != "skipped":
-            sys.exit("Unexpected macOS build without qualification")
-        return False
-    if result == "success":
+    if qualified and result == "success":
         return True
-    if result in ("failure", "cancelled"):
-        # The publish job itself is running. Inspect only the completed Mac
-        # workflow. The required workflow has its own hard dependency gate.
-        batch = [job for job in release.jobs(repo, run_id) if job["name"].startswith("macos / ")]
-        if release.check_jobs(repo, batch):
-            return False
+    if not qualified and result != "skipped":
+        sys.exit("Unexpected macOS build without qualification")
+    # The publish job itself is running. Inspect the Mac workflow, including
+    # earlier attempts even if a new plan skipped macOS on this retry.
+    batch = [job for job in release.jobs(repo, run_id) if job["name"].startswith("macos / ")]
+    missing = release.check_jobs(repo, batch)
+    if not qualified or (result in ("failure", "cancelled") and missing):
+        return False
     sys.exit("macOS packaging did not succeed and no runner shortage was confirmed")
 
 

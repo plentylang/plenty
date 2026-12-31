@@ -41,7 +41,7 @@ ACQUISITION_FAILURE = "The job was not acquired by Runner of type hosted even af
 def jobs(repo, run_id):
     page = 1
     while True:
-        batch = api(repo, f"actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}")["jobs"]
+        batch = api(repo, f"actions/runs/{run_id}/jobs?filter=all&per_page=100&page={page}")["jobs"]
         yield from batch
         if len(batch) < 100:
             return
@@ -62,9 +62,19 @@ def unavailable(repo, job):
 
 def check_jobs(repo, batch):
     """Return whether a confirmed Mac shortage prevented a complete run."""
+    # A retry can itself miss a runner or skip a dependent job. Only a
+    # later success of the same matrix entry clears an earlier failure.
+    # GitHub paginates by completion time, not by attempt.
+    passed = {}
+    for job in batch:
+        if job["conclusion"] == "success":
+            name = job["name"]
+            passed[name] = max(passed.get(name, 0), job["run_attempt"])
     missing = False
     for job in batch:
         if job["conclusion"] in ("success", "skipped"):
+            continue
+        if passed.get(job["name"], 0) > job["run_attempt"]:
             continue
         if not unavailable(repo, job):
             sys.exit(f"Release blocked by {job.get('name', 'job')} ({job['conclusion']})")
@@ -85,14 +95,16 @@ def qualified(repo, sha):
         sys.exit(f"CI for {sha} is {run['status']} ({run['conclusion']})")
     batch = list(jobs(repo, run["id"]))
     # The version-only push skips every job. Diagnostic jobs can also be skipped.
-    if not any(job["conclusion"] == "success" for job in batch):
-        sys.exit(f"No successful CI jobs for {sha}")
+    latest = run["run_attempt"]
+    if not any(job["run_attempt"] == latest and job["conclusion"] != "skipped" for job in batch):
+        sys.exit(f"No CI jobs ran for {sha} on attempt {latest}")
     missing = check_jobs(repo, batch)
     if run["conclusion"] == "failure" and not missing:
         sys.exit(f"CI failed for {sha}")
     if missing:
         for job in batch:
-            if (job["conclusion"] == "skipped" and not job["name"].startswith("macos / ")
+            if (job["run_attempt"] == latest and job["conclusion"] == "skipped"
+                    and not job["name"].startswith("macos / ")
                     and job["name"] != "archives / Check timing report"):
                 sys.exit(f"Unexpected skipped job: {job['name']}")
         # A missing job must not be mistaken for successful qualification.

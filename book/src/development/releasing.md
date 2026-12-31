@@ -164,6 +164,10 @@ acquisition failure annotation. A capacity notice alone is insufficient.
 A failed test, an execution timeout, a cancelled workflow or an error reading
 the job or check annotations blocks release.
 
+Both checks examine every attempt of the workflow run. If a job fails,
+only a later success of that same job clears the failure. A retry that
+cannot get a Mac or skips the failed job leaves the release blocked.
+
 GitHub can show a failed workflow even when publication succeeds. Check
 the publish job and release notes. To include macOS, rerun failed jobs
 before tagging if qualification missed a Mac. Once published, a release's
