@@ -1521,6 +1521,15 @@ caller's deadline and token. They repeat only `BEGIN` or a ping, because the
 server may have run the request that a `Stale` error reports. Tests end real
 sessions while counters are incremented, and no increment runs twice.
 
+### Errors caused by the server's state
+
+`ServerError.is_transient()` of the three clients (issue #1189) tells errors
+that a later attempt may not meet, such as a restart, a deadlock or too many
+connections, from mistakes in the program. Each package's README lists the
+codes. The shop, the relay and the HTTP examples of the PostgreSQL and MySQL
+packages answer `503` for the first kind and `500` for the second. If the result
+of a `commit` is unknown, the shops answer `500` with a text that says so.
+
 ### Documentation
 
 A [lesson](../tutorial/11-concurrency/database-handlers.md) builds an HTTP
