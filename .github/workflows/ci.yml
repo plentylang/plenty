@@ -37,6 +37,17 @@ jobs:
     permissions:
       contents: read
       actions: read
+    with:
+      targets: required
+
+  macos:
+    if: *check-main
+    uses: ./.github/workflows/archives.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      targets: macos
 
   book-example-builds:
     if: *check-main
@@ -388,7 +399,7 @@ jobs:
   timings:
     name: Check timing report
     if: always() && !contains(github.event.head_commit.message, ' [plenty-release]')
-    needs: [docs, portability, archives, book-example-builds, native-engines, test, doctests, lint, proxy_tests]
+    needs: [docs, portability, archives, macos, book-example-builds, native-engines, test, doctests, lint, proxy_tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

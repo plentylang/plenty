@@ -110,17 +110,19 @@ just release patch --execute   # bump, commit, tag and push together
 
 Before invoking cargo-release, the recipe compares local `HEAD` on clean
 `main` with the live GitHub `main` at the push destination of `origin`.
-The latest unified CI push run on that exact commit must have completed
-successfully. A mismatch, missing run, pending checks, skipped run or failure
-stops the command. Rerun the recipe when the commit is ready.
+The latest unified CI push run on that exact commit must have finished.
+A mismatch, missing run, pending checks, skipped run or failure stops the
+command, with one exception for [unavailable Mac runners](#unavailable-mac-runners).
+Rerun the recipe when the commit is ready.
 
 Arguments pass through to `cargo release`, including `--execute`. Options
 overriding the remote, configuration or manifest are rejected. A dry run
 changes nothing. Execution bumps the version, commits and tags it, then
 pushes both refs atomically. The version commit carries `[plenty-release]`
 so the main workflow skips its checks. Reserve that marker for cargo-release.
-The gate applies to the starting commit only. Invoking cargo-release directly
-bypasses the gate. Publishing to crates.io is disabled.
+The tag workflow repeats the CI check on the parent of the marked version
+commit, or on the tagged commit itself for an unmarked tag. Publishing to
+crates.io is disabled.
 
 Afterwards, bring the release commit into the primary checkout without touching
 `issues.db`:
@@ -148,6 +150,24 @@ git push --atomic origin main vX.Y.Z
 
 The [v0.8.9 glibc verification](glibc-compatibility.md) records downloaded-artifact
 symbol audits and glibc 2.28 execution evidence for both Linux architectures.
+
+## Unavailable Mac runners
+
+CI and tag builds run the macOS archive jobs separately so that Windows can
+finish packaging even when GitHub cannot assign a Mac. Linux and Windows
+remain mandatory.
+
+A release omits the experimental Apple Silicon archive if a Mac job in
+source qualification or tag packaging failed to acquire a hosted runner.
+The job must have no assigned runner, no steps and GitHub's explicit
+acquisition failure annotation. A capacity notice alone is insufficient.
+A failed test, an execution timeout, a cancelled workflow or an error reading
+the job or check annotations blocks release.
+
+GitHub can show a failed workflow even when publication succeeds. Check
+the publish job and release notes. To include macOS, rerun failed jobs
+before tagging if qualification missed a Mac. Once published, a release's
+assets are fixed. Ship a new version to add the missing build.
 
 ## What the workflow does
 
@@ -202,7 +222,7 @@ preserves the local output layout.
 | Prepare dataframe (experimental) | Concurrently builds the dataframe engine and runs its formatting, tests and Clippy checks with the pinned baseline |
 | Package (experimental) | Requires both preparations, audits the supplied executables and engine, and packages the archive (`build-native.sh --phase package`) |
 | Smoke test (experimental) | On a fresh runner of the same kind, with Rust, Cargo and `PLENTY*` variables removed from the environment: checks the archive, then type-checks, compiles and runs a program from paths with spaces, before and after moving the installation (`smoke-native.py`) |
-| Publish | Tag pushes only. Creates a draft release with every target's archives and checksums, then publishes it (`publish.sh`) |
+| Publish | Tag pushes only. Creates a draft release with each selected target's archives and checksums, then publishes it (`publish.sh`) |
 | Check timing report | Runs after the CI jobs, even when predecessors fail; retains summary and raw job/step data for 30 days when produced. Cancellation can prevent reporting. |
 
 The [native archive workflow](ci-workflow.md#native-os-qualification)
@@ -230,7 +250,7 @@ release-installation dependency.
 
 The tag workflow checks that the tagged revision is on `main` and that the
 tag matches `Cargo.toml`. Publication requires the packaged archives for
-every target and verifies the asset set and checksums.
+every selected target and verifies the asset set and checksums.
 Pre-release tags
 (`vX.Y.Z-PRE`) publish GitHub pre-releases that are not marked latest. Runs for the same tag
 are serialized. Only the publish job can write repository contents, through

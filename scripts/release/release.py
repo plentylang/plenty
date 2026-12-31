@@ -1,4 +1,4 @@
-"""Require successful main CI on the current commit before cargo-release."""
+"""Check main CI before tagging and again before packaging a release."""
 import json
 import re
 import subprocess
@@ -34,13 +34,46 @@ def require_tip(repo, sha):
         sys.exit(f"GitHub main is {tip}, local HEAD is {sha}. Stopping release.")
 
 
-def main(args):
-    if any(arg.split("=")[0] in ("--push-remote", "--config", "--manifest-path", "--isolated")
-           or arg.startswith("-c") for arg in args):
-        sys.exit("Release must use this checkout's release.toml and origin")
-    sha = clean_main()
-    repo = repository()
-    require_tip(repo, sha)
+MAC = "aarch64-apple-darwin"
+ACQUISITION_FAILURE = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
+
+def jobs(repo, run_id):
+    page = 1
+    while True:
+        batch = api(repo, f"actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}")["jobs"]
+        yield from batch
+        if len(batch) < 100:
+            return
+        page += 1
+
+
+def unavailable(repo, job):
+    # A cancellation alone can also mean a user stopped the run or a job timed out.
+    if (job["conclusion"] not in ("cancelled", "failure")
+            or job.get("labels") != ["macos-15"] or MAC not in job.get("name", "")
+            or job.get("runner_id") != 0 or job.get("steps") != []):
+        return False
+    check_id = int(job["check_run_url"].rsplit("/", 1)[-1])
+    annotations = api(repo, f"check-runs/{check_id}/annotations?per_page=100")
+    failures = [item["message"] for item in annotations if item["annotation_level"] == "failure"]
+    return len(annotations) < 100 and failures == [ACQUISITION_FAILURE]
+
+
+def check_jobs(repo, batch):
+    """Return whether a confirmed Mac shortage prevented a complete run."""
+    missing = False
+    for job in batch:
+        if job["conclusion"] in ("success", "skipped"):
+            continue
+        if not unavailable(repo, job):
+            sys.exit(f"Release blocked by {job.get('name', 'job')} ({job['conclusion']})")
+        print(f"GitHub could not assign a runner for {job['name']}", file=sys.stderr)
+        missing = True
+    return missing
+
+
+def qualified(repo, sha):
     runs = api(repo, "actions/workflows/ci.yml/runs?"
                f"event=push&branch=main&head_sha={sha}&per_page=1")["workflow_runs"]
     if not runs:
@@ -48,20 +81,37 @@ def main(args):
     run = runs[0]
     if (run["head_sha"], run["event"], run["head_branch"]) != (sha, "push", "main"):
         sys.exit("Unexpected CI run identity")
-    if run["status"] != "completed" or run["conclusion"] != "success":
+    if run["status"] != "completed" or run["conclusion"] not in ("success", "failure"):
         sys.exit(f"CI for {sha} is {run['status']} ({run['conclusion']})")
-    # A version-only push can have a green run with every job skipped.
-    # Standalone diagnostics in reusable workflows are intentionally skipped.
-    page = 1
-    conclusions = set()
-    while True:
-        jobs = api(repo, f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100&page={page}")["jobs"]
-        conclusions.update(job["conclusion"] for job in jobs)
-        if len(jobs) < 100:
-            break
-        page += 1
-    if conclusions - {"skipped"} != {"success"}:
-        sys.exit(f"CI did not finish successfully for {sha}")
+    batch = list(jobs(repo, run["id"]))
+    # The version-only push skips every job. Diagnostic jobs can also be skipped.
+    if not any(job["conclusion"] == "success" for job in batch):
+        sys.exit(f"No successful CI jobs for {sha}")
+    missing = check_jobs(repo, batch)
+    if run["conclusion"] == "failure" and not missing:
+        sys.exit(f"CI failed for {sha}")
+    if missing:
+        for job in batch:
+            if (job["conclusion"] == "skipped" and not job["name"].startswith("macos / ")
+                    and job["name"] != "archives / Check timing report"):
+                sys.exit(f"Unexpected skipped job: {job['name']}")
+        # A missing job must not be mistaken for successful qualification.
+        for target in ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+            if not any(job["conclusion"] == "success" and job["name"].startswith(f"archives / Smoke test ({target},")
+                       for job in batch):
+                sys.exit(f"Missing successful smoke test for {target}")
+        print("Release will omit macOS because qualification was incomplete.", file=sys.stderr)
+    return not missing
+
+
+def main(args):
+    if any(arg.split("=")[0] in ("--push-remote", "--config", "--manifest-path", "--isolated")
+           or arg.startswith("-c") for arg in args):
+        sys.exit("Release must use this checkout's release.toml and origin")
+    sha = clean_main()
+    repo = repository()
+    require_tip(repo, sha)
+    qualified(repo, sha)
     require_tip(repo, sha)
     if clean_main() != sha:
         sys.exit("Local main changed during the release check")
