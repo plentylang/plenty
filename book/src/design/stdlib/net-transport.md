@@ -58,7 +58,7 @@ PONG
 | `consume(count: i64)` | `()` | Drop the first `count` pending bytes; more than are pending traps |
 | `fill_before(deadline, cancel)` | `Result[i64, TransportError]` | Wait for more input and add it to `pending`. The bytes added, or 0 at the end of the peer's output. `TooLarge` when the buffer is full |
 | `read_exact_before(target: &mut Bytes, start: i64, stop: i64, deadline, cancel)` | `Result[(), TransportError]` | Fill `target[start:stop]`, from pending input first. `Closed` if input ends early. Traps if the range is outside `target` |
-| `write_all_before(source: &[u8], deadline, cancel)` | `Result[(), TransportError]` | Send all of `source`. After a failure, an unknown prefix has been sent |
+| `write_all_before(source: &[u8], deadline, cancel)` | `Result[(), TransportError]` | Send all of `source`. After a failure, an unknown prefix has been sent, unless the token was cancelled before the call: then nothing was |
 | `start_tls(deadline, cancel)` | `Result[(), TransportError]` | Encrypt the connection and verify the server |
 | `is_encrypted()` | `bool` | Whether `start_tls` succeeded and the connection is usable |
 | `can_start_tls()` | `bool` | Whether the connection is open in plaintext and has TLS settings |
@@ -76,6 +76,26 @@ PostgreSQL and MySQL clients ask the server for TLS in plaintext, and the
 server then expects a handshake. Call `can_start_tls` before asking.
 
 The protocol has no `close`: each implementation releases its own connection.
+
+### Order of checks
+
+Every implementation decides a call's result in this order:
+
+1. A transport that failed or was closed returns `Closed`.
+2. `start_tls` returns `AlreadyEncrypted`, `NoTlsConfig` or `Unread`, and
+   `fill_before` returns `TooLarge` if the buffer is full.
+3. A call that needs nothing from the connection succeeds: a read that pending
+   input satisfies, or an empty write.
+4. A cancelled token returns `Net(NetError.Cancelled)`, even if input is ready.
+5. The call moves the bytes it can. The deadline matters only when it would
+   have to wait, so a call after the deadline can succeed.
+
+### Interrupted writes
+
+A write that times out, is cancelled or loses its connection after it began
+does not tell what the server received. The server may have received the whole
+request and carried it out. Repeat a request only if running it twice is
+harmless, or after asking the server for its outcome on a new connection.
 
 ## Stream
 
@@ -108,20 +128,28 @@ fit in the transport's buffer.
 
 ## Implementing a transport
 
-A type over another kind of connection can use these for its input half.
+`TransportState` implements these rules once. `Stream` and the pool's
+[`Lease`](net-pool.md) each hold one next to a `Carrier`, a type that only moves
+bytes, and pass every call on to it. A type over another kind of connection can
+do the same.
+
+| `Carrier` method | Contract |
+|---|---|
+| `receive(target: &mut Bytes, start: i64, stop: i64, deadline, cancel)` | `Result[i64, TransportError]`: one read into `target[start:stop]`, or 0 at the end of input. A cancelled token fails it even if input is ready |
+| `send(source: &[u8], deadline, cancel)` | `Result[(), TransportError]`: send all of `source`, which is never empty, or nothing if the token is already cancelled |
+| `encrypt(deadline, cancel)` | `Result[(), TransportError]`: the whole TLS handshake. Not called with a cancelled token |
+| `is_encrypted()`, `has_tls_settings()` | `bool` |
+| `end(error: &TransportError)` | Called once, after the failure that ended the transport. No other method is called afterwards |
 
 | Export | Contract |
 |---|---|
-| `Source` | Protocol with one method, `receive(target: &mut Bytes, start: i64, stop: i64, deadline, cancel) -> Result[i64, TransportError]`: one read into `target[start:stop]`, or 0 at the end of input |
-| `input_buffer()` | `Result[InputBuffer, TransportError]`: an empty 16 KiB buffer |
-| `InputBuffer.pending()`, `consume(count: i64)` | As in `Transport` |
-| `InputBuffer.fill_from(source: &mut S, deadline, cancel)` | `Transport.fill_before` over one read from `source`. An error from it leaves nothing pending |
-| `InputBuffer.read_exact_from(source: &mut S, target, start, stop, deadline, cancel)` | `Transport.read_exact_before` over reads from `source` |
-| `InputBuffer.clear()` | Drops all pending input |
+| `transport_state()` | `Result[TransportState, TransportError]`: the state of an open transport, with an empty 16 KiB buffer |
+| `state.pending()`, `state.consume(count: i64)` | As in `Transport` |
+| `state.fill_before(carrier: &mut C, ...)`, and `read_exact_before`, `write_all_before`, `start_tls` | As in `Transport`, after the carrier |
+| `state.is_encrypted(carrier: &C)`, `state.can_start_tls(carrier: &C)` | As in `Transport` |
+| `state.is_open()` | `bool`: `False` after a failure or `close` |
+| `state.close()` | End the use without calling the carrier; later calls return `Closed` |
 | `from_net_error(error)`, `from_tls_error(error)` | The `TransportError` that names a `NetError` or `TlsError` |
-
-`InputBuffer` does not remember a failure. The transport must reject later calls
-itself, and call `clear` after a failed write.
 
 ## Errors
 

@@ -1,0 +1,94 @@
+# The rules that `TransportState` decides without its carrier.
+import std.alloc
+import std.net.pool
+import std.net.transport
+import std.tls
+from std.bytes import Bytes
+from std.net import NetError, listen, loopback_v4
+from std.net.pool import Acquired
+from std.net.transport import TlsSettings, Transport, TransportError, transport_state
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+const ca_pem: str = "CA_PEM"
+
+# Looks at the token first in every call, and counts them.
+pub class Counting:
+    calls: i64
+    ended: i64
+
+    def called(self: &mut Counting, cancel: &CancellationToken) -> Result[(), TransportError]:
+        self.calls = self.calls.wrapping_add(1)
+        if cancel.is_cancelled():
+            return Err(TransportError.Net(NetError.Cancelled))
+        Ok(())
+
+    pub def receive(self: &mut Counting, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
+        self.called(cancel)?
+        Ok(0)
+
+    pub def send(self: &mut Counting, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        self.called(cancel)
+
+    pub def encrypt(self: &mut Counting, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        self.called(cancel)
+
+    pub def is_encrypted(self) -> bool:
+        False
+
+    pub def has_tls_settings(self) -> bool:
+        True
+
+    pub def end(self: &mut Counting, error: &TransportError) -> ():
+        self.ended = self.ended.wrapping_add(1)
+
+def said(result: Result[(), TransportError]) -> str:
+    match result:
+        case Ok(_):
+            "ok"
+        case Err(error):
+            f"{error}".unwrap()
+
+# Without memory: creating a TLS session would fail with `Allocation`.
+def upgraded[T: Transport](wire: &mut T, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+    with use(std.alloc.budget(&std.alloc.system(), 0).unwrap()):
+        wire.start_tls(deadline, cancel)
+
+def trusting() -> TlsSettings:
+    TlsSettings(std.tls.client_config(&std.tls.roots_from_pem(&ca_pem).unwrap()).unwrap(), "localhost")
+
+def main() -> ():
+    deadline = deadline_after(&monotonic_now(), &seconds(20u32)).unwrap()
+    never = CancellationToken().unwrap()
+    stop = CancellationToken().unwrap()
+    stop.cancel()
+
+    mut carrier = Counting(0, 0)
+    mut state = transport_state().unwrap()
+    for source in [b"", b"command", b""].unwrap():
+        result = said(state.write_all_before(&mut carrier, source, &deadline, &stop))
+        name = "write" if len(source) > 0 else "empty write"
+        print(f"{name} {result}, calls {carrier.calls} ended {carrier.ended} open {state.is_open()}".unwrap()).unwrap()
+    mut other = Counting(0, 0)
+    mut fresh = transport_state().unwrap()
+    result = said(fresh.start_tls(&mut other, &deadline, &stop))
+    print(f"start_tls {result}, calls {other.calls} ended {other.ended} open {fresh.is_open()}".unwrap()).unwrap()
+
+    listener = listen(&loopback_v4(0u16), 4).unwrap()
+    port = listener.local_address().unwrap().port
+    settings = trusting()
+    mut stream = std.net.transport.connect("127.0.0.1", port, Some(&settings), &deadline, &never).unwrap()
+    first = said(upgraded(&mut stream, &deadline, &stop))
+    print("stream", first, said(stream.start_tls(&deadline, &never))).unwrap()
+    mut config = std.net.pool.config("127.0.0.1", port).unwrap()
+    config.tls = Some(trusting())
+    pool = std.net.pool.create(config).unwrap()
+    match pool.handle().acquire(&deadline, &never).unwrap():
+        case Acquired.Empty(slot):
+            mut lease = slot.open(&deadline, &never).unwrap()
+            second = said(upgraded(&mut lease, &deadline, &stop))
+            # The connection stays, so that the client can cancel its request.
+            print("lease", second, said(lease.start_tls(&deadline, &never)), "lent", pool.stats().lent).unwrap()
+        case Acquired.Ready(_):
+            pass
+    print("lent", pool.stats().lent).unwrap()

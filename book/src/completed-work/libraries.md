@@ -1439,7 +1439,10 @@ reads, complete writes and an upgrade to TLS on the open connection. The tests
 run one generic client over TCP, TLS and upgraded TCP from `main`, a serial
 actor and a parallel actor; split its input at every byte; and check timeout,
 cancellation, close and reset while connecting, in the handshake, and in reads
-and writes. The remaining work is B103 in the [backlog](../backlog.md).
+and writes. One model-based suite (issue #1173) makes random calls on `Stream`
+and the pool's `Lease` and compares each outcome with the documented contract.
+Both share `TransportState`, which holds the rules. The remaining work is B103
+in the [backlog](../backlog.md).
 
 [`std.net.pool`](../design/stdlib/net-pool.md) (issue #1153) lends
 connections to threads and actors from a native registry. The tests share one
