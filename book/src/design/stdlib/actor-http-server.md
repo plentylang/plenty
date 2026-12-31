@@ -148,7 +148,7 @@ from std.actor.http.server import Response, ScopedRequest, ServerError, config, 
 from std.net.pool import Acquired, Handle, LeaseError
 from std.net.transport import TransportError
 from std.sync import CancellationToken
-from std.time import RangeError, deadline_after, monotonic_now, seconds
+from std.time import deadline_after, monotonic_now, seconds
 
 type HandlerError = AllocError | ServerError | LeaseError | TransportError | RangeError
 
@@ -173,7 +173,7 @@ pub class App:
         response.send(200, "text/plain", &answer[:])?
         Ok(())
 
-class Apps:
+pub class Apps:
     backend: Handle
 
     pub def create(self) -> Result[App, AllocError]:
