@@ -1490,3 +1490,10 @@ with SCRAM-SHA-256, over TCP or TLS. It never continues in plaintext when TLS
 was asked for. It added
 [`can_start_tls`](../design/stdlib/net-transport.md) to the common transport, so
 that a client knows whether its transport was given TLS settings.
+
+It runs parameterized statements and reads rows one at a time into a reused
+buffer (issue #1162). Transactions, a pool and cancellation (issue #1163) work
+directly and through PgBouncer in transaction mode. When a deadline ends a
+query, the client asks the server to stop it over a second connection. For
+that, a [pool lease](../design/stdlib/net-pool.md#when-a-connection-is-closed)
+keeps its connection open after a timeout until it is dropped.

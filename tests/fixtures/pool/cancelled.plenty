@@ -39,6 +39,9 @@ def main() -> ():
             for stop_at in range(2):
                 print(said(lease.read_exact_before(&mut target, 0, stop_at, &now, &never))).unwrap()
             print(said(lease.fill_before(&now, &never)), said(lease.write_all_before(b"more", &now, &never)), said(lease.start_tls(&now, &never))).unwrap()
+            # The connection stays open until the lease goes, so that the client
+            # can cancel its request first.
+            print("lent", pool.stats().lent, lease.is_encrypted(), lease.can_start_tls()).unwrap()
             print(name(lease.release(b"")), target[0]).unwrap()
             show(&pool)
         print("received", server.join()).unwrap()

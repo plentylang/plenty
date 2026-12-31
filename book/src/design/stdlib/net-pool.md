@@ -132,6 +132,9 @@ connection and frees its room:
 - The lease is dropped, including after an early return with `?`.
 - A read or write fails, times out or is cancelled. A reply may still be on its
   way, and must not reach the next borrower. The lease then returns `Closed`.
+  After a timeout or a cancellation the connection closes when the lease is
+  dropped, so that the client can cancel its request on a
+  [side connection](#side-connections) first.
 - `start_tls` fails, except with `Unread`, `AlreadyEncrypted` or `NoTlsConfig`.
 - `release` finds input that was not consumed (`Unread`) or more than
   `max_state` bytes (`StateTooLarge`).

@@ -193,7 +193,7 @@ pub class Handle:
         if obtained(&mut hold, deadline, cancel)? == empty:
             return Ok(Acquired.Empty(Slot(hold)))
         input = input_buffer().map_error(leased)?
-        Ok(Acquired.Ready(Lease(Connection(Some(hold)), input)))
+        Ok(Acquired.Ready(Lease(Connection(Some(hold), False), input)))
 
     # Opens another connection to the same server for a short message such as
     # a query cancellation. It never waits for room and is always closed after
@@ -289,7 +289,7 @@ pub class Slot:
         for address in &addresses:
             match connected(&mut hold, address, deadline, cancel):
                 case Ok(_):
-                    return Ok(Lease(Connection(Some(hold)), input))
+                    return Ok(Lease(Connection(Some(hold), False), input))
                 case Err(error):
                     if error == LeaseError.TimedOut or error == LeaseError.Cancelled or error == LeaseError.Closed:
                         return Err(error)
@@ -317,20 +317,33 @@ def connected(hold: &mut ByteStorage, address: &SocketAddress, deadline: &Deadli
                 if not transient(error):
                     return Err(refused(error))
 
-# The socket of a `Lease`, absent after a failure. Dropping the hold closes the
-# connection and frees its room. Public so that `InputBuffer` can read from it;
+# The socket of a `Lease`, absent after most failures. Dropping the hold closes
+# the connection and frees its room. Public so that `InputBuffer` can read from it;
 # clients use `Lease`.
 pub class Connection:
     _hold: Option[ByteStorage]
+    # After a timeout or a cancellation. The socket then stays open, unused,
+    # until the lease is dropped, because the client may have to cancel its
+    # request first: a proxy such as PgBouncer forgets a client that
+    # disconnects, and lets its query run on.
+    _ended: bool
 
     def is_open(self) -> bool:
-        self._hold.is_some()
+        self._hold.is_some() and not self._ended
 
+    # Ends the connection's use. A second failure must not close an ended one.
     def failed(self: &mut Connection, error: TransportError) -> TransportError:
-        self._hold = Nothing
+        if self._ended:
+            return error
+        if error == TransportError.Net(NetError.TimedOut) or error == TransportError.Net(NetError.Cancelled):
+            self._ended = True
+        else:
+            self._hold = Nothing
         error
 
     pub def receive(self: &mut Connection, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
+        if self._ended:
+            return Err(TransportError.Closed)
         result = match &mut self._hold:
             case Some(hold):
                 received(hold, target, start, stop, deadline, cancel)
@@ -343,6 +356,8 @@ pub class Connection:
                 Err(self.failed(error))
 
     def send(self: &mut Connection, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if self._ended:
+            return Err(TransportError.Closed)
         result = match &mut self._hold:
             case Some(hold):
                 sent(hold, source, deadline, cancel)
@@ -355,6 +370,8 @@ pub class Connection:
                 Err(self.failed(error))
 
     def start_tls(self: &mut Connection, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if self._ended:
+            return Err(TransportError.Closed)
         result = match &mut self._hold:
             case Some(hold):
                 encrypted(hold, deadline, cancel)
@@ -368,6 +385,8 @@ pub class Connection:
 
     # Whether one of the runtime's yes-or-no facts holds for the connection.
     def has(self, which: u8) -> bool:
+        if self._ended:
+            return False
         match &self._hold:
             case Some(hold):
                 __pool_hold_number(hold, which).unwrap_or(0) == 1
@@ -437,9 +456,9 @@ def sent(hold: &mut ByteStorage, source: &[u8], deadline: &Deadline, cancel: &Ca
                     retried(hold, error, writable, deadline, cancel)?
         Ok(())
 
-# A borrowed connection; a `Transport`. Dropping it, also after an error, a
-# timeout or a cancellation, closes the connection, since a reply may still be
-# on its way. Only `release` makes the connection available again.
+# A borrowed connection; a `Transport`. Dropping it closes the connection, since
+# a reply may still be on its way. Only `release` makes it available again, and
+# not after an error, a timeout or a cancellation.
 @redacted
 pub class Lease:
     _connection: Connection
@@ -472,10 +491,10 @@ pub class Lease:
                 Err(error)
 
     pub def start_tls(self: &mut Lease, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if not self._connection.is_open():
+            return Err(TransportError.Closed)
         if self.is_encrypted():
             return Err(TransportError.AlreadyEncrypted)
-        if self._connection._hold.is_none():
-            return Err(TransportError.Closed)
         if not self._connection.has(3u8):
             return Err(TransportError.NoTlsConfig)
         # Plaintext that arrived with the server's last reply was not part of it.
@@ -508,6 +527,8 @@ pub class Lease:
     pub def release(self: Lease, state: &[u8]) -> Result[(), LeaseError]:
         if len(self._input.pending()) > 0:
             return Err(LeaseError.Unread)
+        if self._connection._ended:
+            return Err(LeaseError.Closed)
         match self._connection._hold:
             case Some(hold):
                 mut held = hold
