@@ -246,7 +246,7 @@ def main() -> Result[(), IoError | AllocError]:
 
 #[test]
 fn optional_enum_checks_the_inner_tag_before_moving_a_payload() {
-    let source = include_str!("../experiments/kernels/actor-mail/mail.plenty");
+    let source = include_str!("fixtures/kernels/actor_mail.plenty");
     native(source, "250000000000");
     let text = assembly(source);
     for name in ["make ", "value ", "main "] {
@@ -302,7 +302,7 @@ def main() -> ():
 #[test]
 fn matching_an_optional_pair_dispatches_without_a_local_frame() {
     let dir = tempfile::tempdir().unwrap();
-    let source = include_str!("../experiments/kernels/actor-mail/mail.plenty");
+    let source = include_str!("fixtures/kernels/actor_mail.plenty");
     let lowered = |program: &str| {
         std::fs::write(dir.path().join("p.plenty"), program).unwrap();
         let output = plenty(
@@ -510,7 +510,7 @@ def main() -> ():
 
 #[test]
 fn tuple_takes_last_field_directly_from_addressed_local() {
-    let source = include_str!("../experiments/kernels/tuple-result/head.plenty");
+    let source = include_str!("fixtures/kernels/tuple_result_head.plenty");
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("head.plenty"), source).unwrap();
     let dump = plenty(

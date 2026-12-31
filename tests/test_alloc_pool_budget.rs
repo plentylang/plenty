@@ -537,7 +537,7 @@ fn pool_take_keeps_the_link_slots() {
             "--dump-filter",
             "_Pool._take",
         ])
-        .arg("experiments/kernels/block-moves/blocks.plenty")
+        .arg("tests/fixtures/kernels/block_moves.plenty")
         .arg("-o")
         .arg(dir.path())
         .output()

@@ -13,7 +13,7 @@ in `book/src/design/stdlib/dataframe-engine.md`. For a source-built installation
 
 ```sh
 cargo build --release --locked --bin plenty
-python3 -B scripts/build_dataframe_engine.py --out target/release
+python3 -B scripts/build_native_engine.py dataframe --out target/release
 export PLENTY_DATAFRAME_ENGINE="$PWD/target/release/libplenty_dataframe_v1.so"
 target/release/plenty --compile examples/sales_report/main.plenty -o /tmp/sales-report
 target/release/plenty --compile examples/sales_report/convert.plenty -o /tmp/sales-convert

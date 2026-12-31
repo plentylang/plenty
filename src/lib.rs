@@ -92,11 +92,6 @@ mod record;
 #[path = "../plenty-runtime/src/record_layout.rs"]
 mod record_layout;
 mod regex;
-// Experiment only: no stable compiler or CLI contract is implied.
-#[cfg(feature = "rust-source-spike")]
-#[doc(hidden)]
-#[path = "../experiments/rust-source-backend/emitter/mod.rs"]
-pub mod rust_source_spike;
 pub mod script;
 mod source_path;
 mod sqlite;

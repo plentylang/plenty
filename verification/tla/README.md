@@ -15,9 +15,6 @@ mapping its actions to the code that must implement them.
 | [Actor mailbox restart](actors/mailbox-restart/README.md) | Two producers can copy across a receiver retirement or same-address replacement, with one mailbox entry per incarnation. |
 | [Pinned child handoff](actors/child-handoff/README.md) | Two workers transfer one admitted child and its cleanup authority across cancellation and shutdown, with one optional resource and one copy pin. |
 | [Direct HTTP completion](actors/http-direct/README.md) | Two workers publish up to three responses into one saturating stage counter before decoder reuse and retirement. The driver snapshots after all homes quiesce. |
-| [Historical HTTP completion credits](actors/http-completion/README.md) | Two admitted connections share a one-slot acceptor mailbox, retry credits to one-slot child mailboxes and drain up to three responses. |
-| [Historical HTTP credit retries](actors/http-retry/README.md) | Two clients, one-slot inboxes, private timers and self-Resume under finite and repeated contention. |
-| [HTTP allocating mail rollback (credit-era model)](actors/http-rollback/README.md) | Two producers can roll back partially allocated payloads in a two-slot inbox while a client or acceptor retains HTTP control mail. |
 
 ## Run the checks
 

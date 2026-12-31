@@ -664,7 +664,7 @@ fn held_text_operands_skip_the_dispatcher_and_retain() {
 /// marshal each byte through a dispatcher scratch block (issue #741).
 #[test]
 fn byte_methods_use_narrow_helpers_in_both_compilation_modes() {
-    let source = include_str!("../experiments/kernels/bytes/kernels.plenty");
+    let source = include_str!("fixtures/kernels/bytes_kernels.plenty");
     for fast in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("methods.plenty"), source).unwrap();
