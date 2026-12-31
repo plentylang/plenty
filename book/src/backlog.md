@@ -456,7 +456,7 @@ Record gaps where a program cannot yet be written.
 | Fetch three URLs concurrently | Collect the results and account for each failure. |
 | Return the first successful response | Cancel the other requests and handle the case where all fail. |
 | Process 10,000 files | Keep at most eight in flight and release each file promptly. |
-| Query a database from an HTTP handler | Reuse an ordinary query helper and return the connection on every exit. |
+| Query a database from an HTTP handler | Reuse an ordinary query helper. End the lease on every exit and return the connection to the pool only if it is ready for another request. |
 | Cancel a slow query when the HTTP client disconnects | Stop the work and ensure the next borrower gets a usable connection. |
 | Share a cache across handlers | Coordinate updates without exposing synchronization details to each handler. |
 | Restart a failed service | Bound retries and account for outstanding requests. |
