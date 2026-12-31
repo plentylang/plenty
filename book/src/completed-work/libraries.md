@@ -1521,6 +1521,15 @@ lists tested servers and compares the pool with PgBouncer. The lesson's program
 is `examples/shop_server`. Its `check.sh` runs it against real servers in
 Docker, including without Redis and with PostgreSQL suspended.
 
+### Clients that leave
+
+[`Response.disconnected()`](../design/stdlib/actor-http-server.md#when-the-client-leaves)
+(issue #1167) gives a handler a token that the server cancels when the HTTP
+client leaves. The worker watches the socket for a hang-up and does not read
+from it. The tests cover serial and parallel servers over HTTP and HTTPS, with
+closes, resets, half-closes, pipelined input, traps and reused descriptors. The
+shop's check confirms that PostgreSQL stops the query.
+
 ### Ending one actor
 
 [`kill`](../design/stdlib/actor.md#killing-an-actor) (issue #1168) ends an

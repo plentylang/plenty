@@ -56,6 +56,10 @@ The database has two tables:
   every statement. Two seconds is less than the server's
   [`drain_timeout`](../../design/stdlib/actor-http-server.md) of 5 seconds, so
   a request that is running at shutdown can finish.
+- **Clients that leave.** The server cancels `gone` when the client closes its
+  connection. A `GET` then stops its query and frees the database connection
+  for another request. A `POST` does not ask for the token, because its sale
+  should not depend on whether the client waits for the answer.
 - **Answers for failures.** A database that is busy, slow or unreachable gives
   `503`, and the client can try again later. An error that PostgreSQL reports
   about the SQL is a mistake in the program: the handler returns it, and the

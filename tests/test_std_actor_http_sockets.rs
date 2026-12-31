@@ -14,6 +14,9 @@ const SOCKETS: &str = include_str!("fixtures/actor_http/sockets.plenty");
 const WRITABLE: &str = include_str!("fixtures/actor_http/writable.plenty");
 const HOLD: &str = include_str!("fixtures/actor_http/hold.plenty");
 const HOLD_CLIENT: &str = include_str!("fixtures/actor_http/hold_client.py");
+const DISCONNECT: &str = include_str!("fixtures/actor_http/disconnect.plenty");
+const DISCONNECT_CLIENT: &str = include_str!("fixtures/actor_http/disconnect_client.py");
+const DISCONNECT_EVENTS: &str = include_str!("fixtures/actor_http/disconnect_events.plenty");
 const FACTORY_ERROR: &str = include_str!("fixtures/actor_http/factory_error.plenty");
 const TEXT: u8 = 1;
 const BINARY: u8 = 2;
@@ -814,10 +817,14 @@ fn start_holding(secure: &str, workers: &str, more: &[(&str, &str)]) -> Server {
 
 /// Returns what the client printed.
 fn leave(server: &Server, secure: &str, scenario: &str) -> String {
+    run_client(HOLD_CLIENT, server, secure, scenario)
+}
+
+fn run_client(client: &str, server: &Server, secure: &str, scenario: &str) -> String {
     let output = Command::new("python3")
         .args([
             "-c",
-            HOLD_CLIENT,
+            client,
             &server.port.to_string(),
             &format!("{}/ca.pem", support::tls_fixtures()),
             secure,
@@ -857,6 +864,49 @@ fn a_held_response_outlasts_its_client() {
         assert_eq!(counter(&summary, "failed"), lost.len() as i64, "{label}");
         assert_eq!(counter(&summary, "trapped"), 0, "{label}");
         assert!(summary.starts_with("events 2\n"), "{label}");
+    }
+}
+
+/// `Response.disconnected` ends the handler's wait on another server, and with
+/// it the loan from a pool.
+#[test]
+fn a_client_that_leaves_cancels_the_token_of_its_handler() {
+    for (secure, workers) in TRANSPORTS {
+        let settings = [
+            ("secure", secure),
+            ("workers", workers),
+            ("timeout_ms", "8000u32"),
+            ("response_timeout_ms", "20000u32"),
+        ];
+        let server = Server::start(DISCONNECT, &settings);
+        run_client(DISCONNECT_CLIENT, &server, secure, "");
+        let summary = server.finish();
+        let label = format!("TLS {secure}, {workers} workers: {summary}");
+        assert!(summary.starts_with("lent 0\nwaiting 0\n"), "{label}");
+        // The parallel report counts traps as failures only.
+        let trapped = if workers == "0" { 3 } else { 0 };
+        assert_eq!(counter(&summary, "trapped"), trapped, "{label}");
+        assert_eq!(counter(&summary, "heaps"), 0, "{label}");
+    }
+}
+
+/// A held handler learns of a loss from before its call, and a WebSocket
+/// handler of one during its call.
+#[test]
+fn a_handler_of_events_sees_that_its_client_left() {
+    for workers in ["0", "3"] {
+        let server = Server::start(DISCONNECT_EVENTS, &[("workers", workers)]);
+        let mut client = server.connect();
+        send(&mut client, b"GET /hold HTTP/1.1\r\nHost: x\r\n\r\n");
+        drop(client);
+        std::thread::sleep(Duration::from_millis(600));
+        let mut client = open(&server, "/socket", b"");
+        send(&mut client, &masked(TEXT, b"wait"));
+        std::thread::sleep(Duration::from_millis(100));
+        drop(client);
+        let summary = server.finish();
+        assert!(summary.starts_with("events 112\n"), "{workers}: {summary}");
+        assert_eq!(counter(&summary, "trapped"), 0, "{workers}: {summary}");
     }
 }
 

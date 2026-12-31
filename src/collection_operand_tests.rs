@@ -63,7 +63,8 @@ fn scratch_operand_contract_matches_typed_primitives() {
         EntropyRead, EntropyNow, Wait, Poll);
     check_family!(NetOp: Open, Accept, FinishConnect, Address, Shutdown,
         SetOption, SendTo, ReceiveFrom, Resolve, ReadyWait, SelectorOpen,
-        SelectorWatch, Select, ReadyNumber, ErrorClass, ReadNow, WriteNow, ActorWatch, WorkerWait);
+        SelectorWatch, Select, ReadyNumber, ErrorClass, ReadNow, WriteNow, ActorWatch, WorkerWait,
+        Peer, PeerToken, PeerForget);
     check_family!(PoolOp: Open, Hold, Acquire, Wait, Connect, Connected, Read,
         Write, Number, Copy, HoldNumber, State, Release, Close,
         Secure, StartTls);

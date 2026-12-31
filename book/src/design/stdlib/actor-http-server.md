@@ -197,6 +197,41 @@ All workers share the pool.
 For services, a blocking pool or an event handler, use
 [`serve_application`](actor-http-services.md).
 
+### When the client leaves
+
+A handler that waits for a database or another server normally goes on after
+its client has gone, until its own deadline. To stop earlier, pass the token of
+`response.disconnected()` to the waits:
+
+```plenty fragment
+gone = response.disconnected()?
+mut client = self.database.acquire(&deadline, &gone)?
+client.query("select amount from stock", &[], &deadline, &gone)?
+```
+
+`disconnected(&mut self) -> Result[CancellationToken, ServerError]` works in
+every kind of handler, over HTTP and HTTPS.
+
+- The server cancels the token when the client closes or resets the connection,
+  or shuts down only its sending side. A client that does the last may still
+  read, so the handler should answer as usual.
+- The token belongs to one call of the handler. Further calls to `disconnected`
+  within it return the same token. After the handler returns, the server never
+  cancels that token.
+- Requests that the client has already sent stay queued and do not cancel it.
+- A wait ends at once, but a long computation has to check `is_cancelled()`
+  itself.
+- A client that vanishes without closing, for example by losing its network, is
+  not noticed. Keep a deadline.
+- Like [waits inside a handler](actor.md#waiting-for-socket-io), this needs
+  x86-64 or AArch64 GNU/Linux. Elsewhere it returns an error.
+- An error returned after a loss ends the connection and counts as failed, like
+  any other error of a handler.
+
+Leave out the token where the work must finish without its client. For work that
+goes on after the handler returns, see
+[holding a response](actor-http-streaming.md#holding-a-response).
+
 ### Scoped handlers
 
 When a handler reads only the route or a few fields, use

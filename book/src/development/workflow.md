@@ -264,6 +264,17 @@ Without the variable, these tests report a skip and pass. With it, a missing
 Docker daemon or curl fails them. See [reverse-proxy tests](proxy-tests.md) for
 container cleanup and CI image maintenance.
 
+## Time to notice a lost client
+
+The test that a client's departure cancels its handler allows two seconds, so
+that a loaded machine does not fail it. After changes to the actor HTTP server or
+its wakeups, check the target of 100 ms on an idle machine:
+
+```sh
+PLENTY_DISCONNECT_LIMIT_MS=100 cargo test --locked --test integration \
+    test_std_actor_http_sockets::a_client_that_leaves_cancels_the_token_of_its_handler
+```
+
 ## Quick reproductions
 
 The compiler expects a complete program with a `main` entry point (see the

@@ -89,6 +89,7 @@ pool and can return `TimerError.Capacity`.
 | `is_started()`, `is_done()`, `is_stopping()` | Whether framing began, finished, or shutdown was requested |
 | `close_after()` | Disable reuse after this response |
 | `hold(held: bool)` | Keep the handler alive without its client; see [Holding a response](#holding-a-response) |
+| `disconnected()` | Token that is cancelled if the client leaves during this callback; see [When the client leaves](actor-http-server.md#when-the-client-leaves) |
 | `shutdown_server()` | Start server-wide draining; this response gets the shutdown grace period |
 
 All whole-response operations return `Result[(), ServerError]`. `start` and
@@ -134,7 +135,7 @@ it. Work that must finish either way, such as retrying a message to another
 actor, calls `response.hold(True)`. While the response is held:
 
 - Timers and messages reach the handler after the client has gone. It gets no
-  event for the loss.
+  event for the loss, but `disconnected()` then returns a cancelled token.
 - Nothing changes for a client that is still there. Requests that it has
   already sent wait for this response.
 

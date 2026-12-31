@@ -1847,7 +1847,9 @@ mod native {
     target_env = "gnu",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-pub(crate) use native::activation::{actor_watch, current_selector, expand_event};
+pub(crate) use native::activation::{
+    actor_watch, current_selector, expand_event, forget_peer, peer_token, set_peer,
+};
 
 #[cfg(all(
     target_os = "linux",

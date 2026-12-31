@@ -4,7 +4,9 @@
 // switch. The compiler adapter's input/output frame also lives until return.
 use super::*;
 use std::os::fd::OwnedFd;
+mod peer;
 mod watches;
+pub(crate) use peer::{forget_peer, peer_token, set_peer};
 use std::mem::{MaybeUninit, size_of};
 use std::ptr;
 pub(super) use watches::closing_file;
@@ -52,6 +54,8 @@ struct Activation {
     watches: Option<OwnedFd>,
     direct_watch: Option<watches::DirectWatch>,
     watches_quiet: bool,
+    /// The connection that this actor serves, and its loss watch.
+    peer: peer::Peer,
     wake_delivered: bool,
     wait: Option<super::socket_wait::SocketWait>,
     budget: i64,
@@ -159,6 +163,7 @@ pub(in crate::actor_heap) fn admit(
         (*actor).key = key;
         (&raw mut (*actor).watches).write(None);
         (&raw mut (*actor).direct_watch).write(None);
+        (&raw mut (*actor).peer).write(peer::Peer::Unset);
         (&raw mut (*actor).wait).write(None);
         *slot = actor.cast();
         SLOTS[index].stack_bytes.store(bytes, Ordering::Relaxed);
@@ -491,6 +496,7 @@ pub(super) fn retire_wait(heap: i64) {
     // retain its storage but never access the activation.
     if let Some(actor) = unsafe { record(heap).as_mut() } {
         actor.wait = None;
+        peer::retire(actor);
     }
 }
 

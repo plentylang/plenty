@@ -58,6 +58,9 @@ fn collection_blocker(op: &CollectionOp) -> Option<String> {
             | NetOp::Resolve
             | NetOp::SelectorOpen
             | NetOp::ActorWatch
+            | NetOp::Peer
+            | NetOp::PeerToken
+            | NetOp::PeerForget
             | NetOp::SelectorWatch
             | NetOp::ReadyNumber
             | NetOp::ErrorClass

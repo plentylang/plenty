@@ -33,6 +33,9 @@ pub enum NetOp {
     WriteNow,
     ActorWatch,
     WorkerWait,
+    Peer,
+    PeerToken,
+    PeerForget,
 }
 
 impl NetOp {
@@ -56,6 +59,9 @@ impl NetOp {
             "__net_error_class" => Self::ErrorClass,
             "__ready_actor_watch" => Self::ActorWatch,
             "__ready_worker_wait" => Self::WorkerWait,
+            "__ready_peer" => Self::Peer,
+            "__ready_peer_token" => Self::PeerToken,
+            "__ready_peer_forget" => Self::PeerForget,
             "__ready_number" => Self::ReadyNumber,
             _ => return None,
         })
@@ -100,6 +106,11 @@ impl NetOp {
             ),
             Self::ActorWatch => (vec![Ty::File, Ty::U64, Ty::U8], Ty::I64),
             Self::WorkerWait => (vec![Ty::File, Ty::U64], Ty::I64),
+            // The connection that the running actor serves; a token that its
+            // loss cancels; the end of that token's watch.
+            Self::Peer => (vec![Ty::File], Ty::I64),
+            Self::PeerToken => (vec![], Ty::CancellationToken),
+            Self::PeerForget => (vec![], Ty::I64),
             // The handle's descriptor number, which selector keys can hold to
             // tell handles apart.
             Self::ReadyNumber => (vec![Ty::File], Ty::I64),
@@ -127,6 +138,9 @@ impl NetOp {
             | Self::SelectorOpen
             | Self::ActorWatch
             | Self::WorkerWait
+            | Self::Peer
+            | Self::PeerToken
+            | Self::PeerForget
             | Self::ReadyNumber
             | Self::ErrorClass => false,
         }
@@ -155,6 +169,9 @@ impl NetOp {
             | Self::Select
             | Self::ActorWatch
             | Self::WorkerWait
+            | Self::Peer
+            | Self::PeerToken
+            | Self::PeerForget
             | Self::ReadyNumber => Effect::Handle,
         }
     }

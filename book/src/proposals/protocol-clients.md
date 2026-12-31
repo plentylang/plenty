@@ -1,9 +1,9 @@
 # Protocol clients shared by threads and actors
 
-> **Status: Partly implemented.** Of the [delivery order](#delivery-order), only the second half of step 7 remains: cancellation when an HTTP client disconnects.
+> **Status: Implemented.** Every step of the [delivery order](#delivery-order) is delivered.
 > [Writing a protocol client](../design/stdlib/protocol-clients.md) describes the
 > result, and [Database client packages](../design/stdlib/client-packages.md)
-> lists the clients. B103 in the [backlog](../backlog.md) tracks the rest.
+> lists the clients. B103 in the [backlog](../backlog.md) tracks possible additions.
 
 Plenty should support many network protocols, starting with Redis and
 PostgreSQL. Each client must work in an ordinary program and in an actor, such
@@ -126,7 +126,7 @@ and a lease that keeps its connection after a timeout until it is dropped, so
 that the client can cancel its query first. MySQL needed nothing more.
 
 The transport comes first because the pool's lease implements it. Step 3 does
-not depend on the others. B103 in the [backlog](../backlog.md) lists the issues.
+not depend on the others. B103 in the [backlog](../backlog.md) lists possible additions.
 
 Publish the clients as packages. The transport, entropy operation and pool
 belong in `std`, since they need runtime support or are shared by packages.
@@ -146,9 +146,8 @@ settings or named prepared statements survive a transaction.
 
 ## Decisions on scope
 
-- **Disconnected HTTP clients:** the first version relies on deadlines. A later
-  step gives a handler an optional token that the server cancels when its client
-  disconnects.
+- **Disconnected HTTP clients:** a handler relies on deadlines, and can ask for
+  a token that the server cancels when its client leaves.
 - **Large results:** the client has a cursor, like `step` in `std.db.sqlite`. It
   reads one row at a time into a reused buffer. A separate row reader would need
   a reference in a field, which the language does not allow.
