@@ -1510,3 +1510,13 @@ It runs parameterized statements, with transactions, a pool and cancellation
 deadline ends a statement, the client sends `KILL QUERY` over a second
 connection. The package needed no change to the compiler, the common transport
 or the pool.
+
+### Documentation
+
+A [lesson](../tutorial/11-concurrency/database-handlers.md) builds an HTTP
+server with PostgreSQL and a Redis cache, and a
+[guide](../design/stdlib/protocol-clients.md) explains how to write another
+client (issue #1166). The [packages page](../design/stdlib/client-packages.md)
+lists tested servers and compares the pool with PgBouncer. The lesson's program
+is `examples/shop_server`. Its `check.sh` runs it against real servers in
+Docker, including without Redis and with PostgreSQL suspended.

@@ -1,0 +1,162 @@
+# The items of a shop, in PostgreSQL, with a cache in Redis.
+import postgres
+import redis
+from postgres import Client, PgError
+from postgres.values import Value
+from redis import RedisError
+from std.net.pool import Lease
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, milliseconds, monotonic_now, seconds
+
+@copy
+pub enum Sale:
+    Sold
+    NoneLeft
+    NoSuchItem
+
+# Every handler has a copy; all copies share the same two pools.
+@copy
+pub class Stock:
+    pub database: postgres.Database
+    pub cache: redis.Database
+
+    # How many are left, or Nothing if the shop has no such item.
+    pub def amount(
+        self,
+        item: str,
+        deadline: &Deadline,
+        cancel: &CancellationToken
+    ) -> Result[Option[i64], PgError]:
+        # The cache only saves time, so a failure of Redis is not an error.
+        if Ok(Some(amount)) = self.cached(item, cancel):
+            return Ok(Some(amount))
+        amount = self.stored(item, deadline, cancel)?
+        if Some(known) = amount:
+            drop(self.remember(item, known, cancel))
+        Ok(amount)
+
+    # Takes one item and records the sale, or changes nothing.
+    pub def sell(
+        self,
+        item: str,
+        deadline: &Deadline,
+        cancel: &CancellationToken
+    ) -> Result[Sale, PgError]:
+        while True:
+            mut client = self.database.acquire(deadline, cancel)?
+            match client.begin(postgres.transaction(), deadline, cancel):
+                # The server had closed this idle connection. Nothing has been
+                # changed yet, so try another one.
+                case Err(PgError.Stale):
+                    pass
+                case _ as begun:
+                    begun?
+                    # An early return drops the client. That closes its
+                    # connection, and the server undoes the transaction.
+                    sale = sell_in(&mut client, item, deadline, cancel)?
+                    client.commit(deadline, cancel)?
+                    # The sale stands even if this fails, which only closes the
+                    # connection.
+                    drop(postgres.release(client))
+                    if sale == Sale.Sold:
+                        drop(self.forget(item, cancel))
+                    return Ok(sale)
+
+    def stored(
+        self,
+        item: str,
+        deadline: &Deadline,
+        cancel: &CancellationToken
+    ) -> Result[Option[i64], PgError]:
+        values = [Value.Text(item)].map_error(PgError.Allocation)?
+        while True:
+            mut client = self.database.acquire(deadline, cancel)?
+            match client.query(
+                "select amount from stock where item = $1",
+                &values[:],
+                deadline,
+                cancel
+            ):
+                # A query without side effects can always be repeated.
+                case Err(PgError.Stale):
+                    pass
+                case _ as started:
+                    started?
+                    amount = Some(client.integer(0)?) if client.next(
+                        deadline,
+                        cancel
+                    )? else Nothing
+                    client.finish(deadline, cancel)?
+                    drop(postgres.release(client))
+                    return Ok(amount)
+
+    def cached(
+        self,
+        item: str,
+        cancel: &CancellationToken
+    ) -> Result[Option[i64], RedisError]:
+        deadline = soon()
+        mut client = self.cache.acquire(&deadline, cancel)?
+        found = client.get(&item, &deadline, cancel)?
+        redis.release(client)?
+        match found:
+            case Some(digits):
+                match i64.parse(&digits.to_text_lossy().map_error(RedisError.Allocation)?):
+                    case Ok(amount):
+                        Ok(Some(amount))
+                    case Err(_):
+                        Ok(Nothing)
+            case Nothing:
+                Ok(Nothing)
+
+    def remember(
+        self,
+        item: str,
+        amount: i64,
+        cancel: &CancellationToken
+    ) -> Result[(), RedisError]:
+        deadline = soon()
+        digits = str.from(amount).map_error(RedisError.Allocation)?
+        expiry = seconds(5)
+        mut client = self.cache.acquire(&deadline, cancel)?
+        client.set(&item, digits.as_bytes(), Some(&expiry), &deadline, cancel)?
+        redis.release(client)
+
+    def forget(self, item: str, cancel: &CancellationToken) -> Result[(), RedisError]:
+        deadline = soon()
+        mut client = self.cache.acquire(&deadline, cancel)?
+        drop(client.delete(&item, &deadline, cancel)?)
+        redis.release(client)
+
+# A slow cache is worse than none, so give it little time.
+def soon() -> Deadline:
+    deadline_after(&monotonic_now(), &milliseconds(100)).unwrap()
+
+def sell_in(
+    client: &mut Client[Lease],
+    item: str,
+    deadline: &Deadline,
+    cancel: &CancellationToken
+) -> Result[Sale, PgError]:
+    values = [Value.Text(item)].map_error(PgError.Allocation)?
+    taken = client.execute(
+        "update stock set amount = amount - 1 where item = $1 and amount > 0",
+        &values[:],
+        deadline,
+        cancel
+    )?
+    if taken == 0u64:
+        known = client.execute(
+            "select from stock where item = $1",
+            &values[:],
+            deadline,
+            cancel
+        )?
+        return Ok(Sale.NoSuchItem if known == 0u64 else Sale.NoneLeft)
+    client.execute(
+        "insert into sales values ($1, now())",
+        &values[:],
+        deadline,
+        cancel
+    )?
+    Ok(Sale.Sold)

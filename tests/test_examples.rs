@@ -82,9 +82,12 @@ def main() -> Result[(), AllocError | IoError]:
 
 #[test]
 fn every_example_type_checks() {
+    // Needs the `postgres` and `redis` packages; its `check.sh` builds it.
+    const WITH_PACKAGES: &str = "shop_server";
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut files = Vec::new();
     plenty_files(&examples, &mut files);
+    files.retain(|path| !path.starts_with(examples.join(WITH_PACKAGES)));
     files.sort();
     assert!(!files.is_empty());
     let failures: Vec<String> = files

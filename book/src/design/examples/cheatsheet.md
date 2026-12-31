@@ -5,6 +5,7 @@ program on this page runs as a test, so the forms shown are current. Each
 section links to the reference, which remains authoritative. The
 [tutorial](../../tutorial/index.md) teaches the same material in order, and the
 [standard library catalogue](../stdlib/index.md#modules) links to each module’s reference.
+Clients for database servers are [packages](../stdlib/client-packages.md).
 
 Builds optimize by default. Use `plenty --fast-compile FILE`,
 `plenty script --fast-compile FILE`, or `plenty run --fast-compile` for shorter
