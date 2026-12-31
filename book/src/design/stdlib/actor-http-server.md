@@ -81,6 +81,7 @@ The simple entry points are:
 | Entry point | Contract |
 |---|---|
 | `serve(listener, factory, &config, &stop)` | Serve plain TCP until shutdown; returns `Result[Report, ServerError]` |
+| `serve_with(listener, tls, factory, &config, &stop)` | The same lifecycle, for a [factory value](#factories-with-settings) and an `Option[ServerConfig]` |
 | `serve_parallel(listener, factory, &config, &stop, workers)` | Serve plain TCP with an explicit worker count. Returns `Result[ParallelReport, ServerError]` |
 | `serve_tls_parallel(listener, tls, factory, &config, &stop, workers)` | Serve whole requests over TLS on an explicit worker count. Returns `Result[ParallelReport, ServerError]` |
 | `serve_tls(listener, tls, factory, &config, &stop)` | The same lifecycle using an owned `std.tls.ServerConfig` |
@@ -92,7 +93,8 @@ for retry. This differs from a queue's failed submission: `serve` owns the
 server lifecycle, including cleanup after an error. Configuration and the stop
 token are borrowed for the call.
 
-`factory` is a named function returning `Result[H, FE]`. The server calls it
+Except in `serve_with` and `serve_with_parallel`, `factory` is a named function returning
+`Result[H, FE]`. The server calls it
 inside each connection's heap. `H` implements `RequestHandler[E]`:
 
 ```text
@@ -103,8 +105,7 @@ The handler persists across requests on that connection. It is not shared
 across connections. Factory and handler error types may differ. Its stored
 fields must obey the [actor heap boundary](actor.md#the-spawn-hook):
 use owned `Bytes` for persistent text, not `str`, shared owners or locks.
-Closures with captured state do not cross that boundary. Build connection
-state in the factory instead of allocating it outside the actor heap.
+Build connection state in the factory instead of allocating it outside the actor heap.
 
 `Request` owns `head: RequestHead`, `target: RequestTarget`, `body: Bytes` and
 `trailers: list[Header]`. These values are temporary callback inputs. The
@@ -117,6 +118,84 @@ It must fit in `pending_output` together with its encoded head and framing
 reserve. Larger bodies use the [streaming interface](actor-http-streaming.md).
 Returning without a response produces `500`; an unfinished response is
 finished before the callback completes, which can fail on a length mismatch.
+
+### Factories with settings
+
+A named function cannot carry settings that `main` computed, such as the
+[handle of a connection pool](net-pool.md). To give them to every handler, pass
+`serve_with` or `serve_scoped_with` a value that implements
+`HandlerFactory[H, E]`:
+
+| Method | Meaning |
+|---|---|
+| `create(self) -> Result[H, E]` | The handler of one connection, made in that connection's heap |
+| `duplicate(self) -> Result[Self, AllocError]` | An independent copy |
+
+Both functions take `Option[ServerConfig]`: `Nothing` serves plain TCP. The
+server duplicates the value for every connection that it admits, so keep it
+small. It can hold numbers, `Bytes`, named functions and pool handles, but not
+`str` or closures.
+
+This server asks a backend over a pooled connection. The backend answers each
+line with exactly two bytes. Every handler shares the pool, and waiting for the
+backend does not block other connections:
+
+```plenty build
+import std.bytes
+import std.net
+import std.net.pool
+from std.actor.http.server import Response, ScopedRequest, ServerError, config, serve_scoped_with
+from std.net.pool import Acquired, Handle, LeaseError
+from std.net.transport import TransportError
+from std.sync import CancellationToken
+from std.time import RangeError, deadline_after, monotonic_now, seconds
+
+type HandlerError = AllocError | ServerError | LeaseError | TransportError | RangeError
+
+pub class App:
+    backend: Handle
+
+    pub def handle(self: &mut App, request: &ScopedRequest, response: &mut Response) -> Result[(), HandlerError]:
+        never = CancellationToken()?
+        deadline = deadline_after(&monotonic_now(), &seconds(2u32))?
+        mut lease = match self.backend.acquire(&deadline, &never)?:
+            case Acquired.Ready(ready):
+                ready
+            case Acquired.Empty(slot):
+                slot.open(&deadline, &never)?
+        lease.write_all_before(b"status\n", &deadline, &never)?
+        mut answer = std.bytes.with_capacity(2)?
+        answer.resize(2, 0u8)?
+        lease.read_exact_before(&mut answer, 0, 2, &deadline, &never)?
+        # The whole answer has been read, so the next handler can use the
+        # connection. After an error it is closed instead.
+        lease.release(b"")?
+        response.send(200, "text/plain", &answer[:])?
+        Ok(())
+
+class Apps:
+    backend: Handle
+
+    pub def create(self) -> Result[App, AllocError]:
+        Ok(App(self.backend))
+
+    pub def duplicate(self) -> Result[Apps, AllocError]:
+        Ok(Apps(self.backend))
+
+def main() -> Result[(), AllocError | std.net.NetError | ServerError | LeaseError]:
+    pool = std.net.pool.create(std.net.pool.config("127.0.0.1", 9000u16)?)?
+    listener = std.net.listen(&std.net.loopback_v4(8787u16), 16)?
+    stop = CancellationToken()?
+    serve_scoped_with(listener, Nothing, Apps(pool.handle()), &config(), &stop)?
+    Ok(())
+```
+
+`serve_with_parallel` and `serve_scoped_with_parallel` take a worker count as
+their last argument and return a [`ParallelReport`](#parallel-whole-requests).
+All workers share the pool.
+
+For services, a blocking pool or an event handler, use
+[`serve_application`](actor-http-services.md).
 
 ### Scoped handlers
 
@@ -227,7 +306,7 @@ and performs its handshake, reads, writes and close on its home worker.
 
 The compiler checks the concrete factory, handler, reachable callbacks and
 cleanup for worker execution, even with one worker. Named factory functions,
-owned byte buffers and ordinary numeric fields are supported. Calls to foreign
+factory values, owned byte buffers and ordinary numeric fields are supported. Calls to foreign
 code require [worker-safe declarations](../facilities/04-interop/trusted-declarations.md#worker-threads)
 as well as the actor blocking rules. Return `Err` from the handler for a
 recoverable application failure just as with `serve`.

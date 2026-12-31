@@ -1465,3 +1465,8 @@ filter that imitates an uninitialized kernel generator.
 [`std.crypto.pbkdf2_sha256`](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256)
 (issue #1157) derives SCRAM keys. It runs in short steps, and an actor yields
 between them.
+
+[`serve_with` and `serve_scoped_with`](../design/stdlib/actor-http-server.md#factories-with-settings)
+(issue #1158), and their parallel variants, build HTTP handlers from a value, so
+a handler can hold a pool handle. The functions that take a named factory use
+the same path.

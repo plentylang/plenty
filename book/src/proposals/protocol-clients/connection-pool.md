@@ -82,8 +82,8 @@ An application value passed to
 each pool, such as Redis and PostgreSQL. The server copies the value for each
 connection and needs no pool parameter.
 
-Entry points that take only a named factory function cannot pass it a handle.
-They need a variant that accepts a value.
+Without services, pass a value to
+[`serve_with` or `serve_scoped_with`](../../design/stdlib/actor-http-server.md#factories-with-settings).
 
 ## Rules
 

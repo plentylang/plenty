@@ -5,8 +5,9 @@
 > [connection pool](../design/stdlib/net-pool.md) exist, and the pool
 > [passed its gates](../development/connection-pool-qualification.md).
 > Actor handlers can draw [secret bytes](../design/stdlib/secrets.md#actor-handlers)
-> and derive [PBKDF2 keys](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256).
-> The clients are proposed.
+> and derive [PBKDF2 keys](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256),
+> and can be [built from a value](../design/stdlib/actor-http-server.md#factories-with-settings) such as
+> a pool's handle. The clients are proposed.
 > B103 in the [backlog](../backlog.md) tracks the work.
 
 Plenty should support many network protocols, starting with Redis and

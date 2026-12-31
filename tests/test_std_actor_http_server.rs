@@ -23,6 +23,10 @@ pub(super) struct Server {
 
 impl Server {
     pub(super) fn start(handler: &str, settings: &[(&str, &str)]) -> Self {
+        Self::start_program(&Self::source(handler, settings))
+    }
+
+    fn source(handler: &str, settings: &[(&str, &str)]) -> String {
         let mut source =
             format!("{COMMON}\n{handler}").replace("FIXTURES", &support::tls_fixtures());
         for (name, value) in settings {
@@ -31,7 +35,7 @@ impl Server {
             let equal = start + source[start..end].find(" = ").unwrap();
             source.replace_range(equal + 3..end, value);
         }
-        Self::start_program(&source)
+        source
     }
 
     pub(super) fn start_program(source: &str) -> Self {
@@ -1886,6 +1890,143 @@ fn numeric_fetch_budget_refusals_leave_the_worker_available() {
             .all(|(large, small)| (1..=2).contains(large) && (1..=2).contains(small)),
         "{report}"
     );
+}
+
+/// Answers each line with a digit for the connection and one for the line.
+fn counting_backend() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (index, stream) in listener.incoming().enumerate() {
+            let mut stream = BufReader::new(stream.unwrap());
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let mut count = 0;
+                while stream.read_line(&mut line).unwrap_or(0) > 0 {
+                    count += 1;
+                    line.clear();
+                    let answer = format!("{}{count}", index + 1);
+                    stream.get_mut().write_all(answer.as_bytes()).unwrap();
+                }
+            });
+        }
+    });
+    port
+}
+
+/// Two HTTP connections in turn, the first with two requests, share one pooled
+/// connection. Each has its own handler and copy of the settings.
+fn check_values(scoped: &str, secure: &str, parallel: bool) {
+    let backend = format!("{}u16", counting_backend());
+    let mut source = Server::source(
+        include_str!("fixtures/actor_http/valued.plenty"),
+        &[
+            ("scoped", scoped),
+            ("secure", secure),
+            ("backend", &backend),
+        ],
+    );
+    if parallel {
+        // A parallel report has no actor counts.
+        source = source
+            .lines()
+            .filter(|line| !line.contains("report.actors."))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+            .replace("serve_scoped_with", "serve_scoped_with_parallel")
+            .replace("serve_with", "serve_with_parallel")
+            .replace("config, stop)", "config, stop, 2)")
+            .replace("server.Report:", "server.ParallelReport:");
+    }
+    let server = Server::start_program(&source);
+    let code = r#"import http.client, ssl, sys
+def connect():
+    if sys.argv[2] == 'True':
+        context = ssl.create_default_context(cafile=sys.argv[3])
+        return http.client.HTTPSConnection('localhost', int(sys.argv[1]), timeout=8, context=context)
+    return http.client.HTTPConnection('127.0.0.1', int(sys.argv[1]), timeout=8)
+def ask(client, path):
+    client.request('GET', path)
+    reply = client.getresponse()
+    print(reply.status, reply.read().decode())
+first, second = connect(), connect()
+ask(first, '/')
+ask(first, '/')
+ask(second, '/')
+ask(second, '/stop')
+"#;
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            code,
+            &server.port.to_string(),
+            secure,
+            &format!("{}/ca.pem", support::tls_fixtures()),
+        ])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        shown,
+        "200 hello! 1 11\n200 hello! 2 12\n200 hello! 1 13\n200 stopping\n",
+        "scoped {scoped}, secure {secure}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "requests"), 4);
+    if !parallel {
+        assert_eq!(counter(&summary, "trapped"), 0);
+    }
+}
+
+#[test]
+fn handlers_built_from_a_value_share_a_pool() {
+    for scoped in ["False", "True"] {
+        for secure in ["False", "True"] {
+            check_values(scoped, secure, false);
+        }
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn parallel_handlers_built_from_a_value_share_a_pool() {
+    check_values("False", "True", true);
+    check_values("True", "False", true);
+}
+
+/// The server copies the value between actor heaps, which share no `str`.
+#[test]
+fn a_factory_value_cannot_hold_str() {
+    let source = r#"
+import std.actor.http.server as server
+import std.net
+from std.sync import CancellationToken
+
+pub class App:
+    pub def handle(self: &mut App, request: server.Request, response: &mut server.Response) -> Result[(), server.ServerError]:
+        response.send_text(200, "ok")
+
+pub class Settings:
+    name: str
+
+    pub def create(self) -> Result[App, AllocError]:
+        Ok(App())
+
+    pub def duplicate(self) -> Result[Settings, AllocError]:
+        Ok(Settings(self.name))
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+    stop = CancellationToken().unwrap()
+    drop(server.serve_with(listener, Nothing, Settings("home"), &server.config(), &stop))
+"#;
+    let error = support::check_file_error(source);
+    assert!(error.contains("an actor node cannot hold `str`"), "{error}");
 }
 
 #[test]
