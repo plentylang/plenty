@@ -127,6 +127,11 @@ SHOP_DATABASE_PORT=$(cat "$work/port")
 SHOP_CACHE_PORT=$(published "$cache" 6379)
 SHOP_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 export SHOP_DATABASE_PORT SHOP_CACHE_PORT SHOP_PORT SHOP_DATABASE_PASSWORD=plenty-test
+status=0
+SHOP_REPORT_SECONDS=abc timeout 10 "$work/target/optimized/shop" 2> "$work/error" || status=$?
+expect "a wrong setting ends it at the start" "1 error: main returned ParseError.Invalid" \
+    "$status $(cat "$work/error")"
+
 "$work/target/optimized/shop" > "$work/output" &
 server=$!
 wait_for curl --silent "http://127.0.0.1:$SHOP_PORT/none"

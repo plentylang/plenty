@@ -1,0 +1,40 @@
+# Prints how many connections the pools hold.
+import std.net.pool
+from postgres import PgPool
+from redis import RedisPool
+from std.sync import CancellationToken, cancelled_before
+from std.time import deadline_after, monotonic_now, seconds
+
+# Reports every `every` seconds until `stop`, or never if that is 0.
+pub def monitor(
+    database: &PgPool,
+    cache: &RedisPool,
+    every: u16,
+    stop: &CancellationToken
+) -> Result[(), AllocError | IoError]:
+    if every == 0u16:
+        return Ok(())
+    never = CancellationToken()?
+    while True:
+        next = deadline_after(&monotonic_now(), &seconds(u32(every))).unwrap()
+        if Ok(_) = cancelled_before(stop, &next, &never):
+            return Ok(())
+        show("database", database.stats())?
+        show("cache", cache.stats())?
+        flush_stdout()?
+
+def show(name: &str, stats: std.net.pool.Stats) -> Result[(), IoError]:
+    print(
+        name,
+        "lent",
+        stats.lent,
+        "idle",
+        stats.idle,
+        "waiting",
+        stats.waiting,
+        "side",
+        stats.side,
+        "opened",
+        stats.opened
+    )?
+    Ok(())
