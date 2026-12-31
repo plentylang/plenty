@@ -10,6 +10,8 @@ mapping its actions to the code that must implement them.
 | [Pinned blocking completions](actors/blocking-completion/README.md) | Two jobs, a one-notice scan budget, a busy or parked home, actor restart and pool reattachment. |
 | [Home-local checkpoint queue](actors/home-ready/README.md) | One repeatedly yielding CPU actor, one peer published from another worker, and pause across the last-local-ticket sleep boundary. |
 | [Actor worker wake](actors/worker-wake/README.md) | Two pinned workers, one parked writer, one local peer, one remote sender and repeated pauses. |
+| [Kill and worker sleep](actors/worker-kill/README.md) | Two pinned workers, one actor that always yields, two that wait for mail, a kill for each, messages, exits and repeated pauses. |
+| [Connection pool handoff](actors/pool-handoff/README.md) | Up to three borrowers share one or two places across timeouts, cancellation, actor death, idle expiry and close. |
 | [Actor mailbox restart](actors/mailbox-restart/README.md) | Two producers can copy across a receiver retirement or same-address replacement, with one mailbox entry per incarnation. |
 | [Pinned child handoff](actors/child-handoff/README.md) | Two workers transfer one admitted child and its cleanup authority across cancellation and shutdown, with one optional resource and one copy pin. |
 | [Direct HTTP completion](actors/http-direct/README.md) | Two workers publish up to three responses into one saturating stage counter before decoder reuse and retirement. The driver snapshots after all homes quiesce. |

@@ -687,6 +687,9 @@ pub class TlsStream:
     pub def read_before(self: &mut TlsStream, buffer: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TlsError]:
         if not (0 <= start and start <= stop and stop <= buffer.len()):
             __trap("read: start/stop outside buffer")
+        # Decrypted bytes may be at hand, for which nothing else checks.
+        if cancel.is_cancelled():
+            return Err(TlsError.Net(NetError.Cancelled))
         if start == stop:
             return Ok(0)
         while True:
@@ -702,6 +705,9 @@ pub class TlsStream:
     pub def write_before(self: &mut TlsStream, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TlsError]:
         if self._state._closed:
             return Err(TlsError.Closed)
+        # Before `source` is queued, or a later call would send it.
+        if cancel.is_cancelled():
+            return Err(TlsError.Net(NetError.Cancelled))
         count = counted(encrypted(&self._state._session, source))?
         self.flush_before(deadline, cancel)?
         Ok(count)
@@ -711,6 +717,8 @@ pub class TlsStream:
         while at < len(source):
             if self._state._closed:
                 return Err(TlsError.Closed)
+            if cancel.is_cancelled():
+                return Err(TlsError.Net(NetError.Cancelled))
             # Queue one full fragment and a small tail before draining TCP.
             # Ordinary partial writes keep their single-fragment contract.
             remaining = &source[at:]

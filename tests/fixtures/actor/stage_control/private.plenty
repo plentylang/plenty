@@ -1,4 +1,11 @@
 
+def turn(step: WorkerStep) -> Option[TurnTicket]:
+    match step:
+        case WorkerStep.Turn(ticket):
+            Some(ticket)
+        case _:
+            Nothing
+
 # Appended only in compiler unit tests to exercise the internal worker dispatcher.
 def qualification_run[N, M, E](lease: RootReservation[N, M, E], operations: ParallelOperations[M, E], node: N, worker: i64) -> i64:
     mut home = pinned_worker[N, M, E](worker, operations, 1).unwrap()
@@ -253,7 +260,7 @@ def fair_epoch_worker[N](leases: list[RootReservation[N, i64, AllocError]], node
         slots.barrier.set_running(True)
     mut turns = 0
     while len(worker.roots) > 0:
-        ticket = worker.next_ticket(True).unwrap()
+        ticket = turn(worker.next_ticket(True)).unwrap()
         if ticket.actor.key() != order[turns % 10]:
             return False
         if turns == 0:
@@ -270,7 +277,7 @@ def fair_epoch_worker[N](leases: list[RootReservation[N, i64, AllocError]], node
         if turns == 1:
             with worker.shared.directory.lock() as slots:
                 slots.barrier.pause(Ok(()))
-            if worker.next_ticket(True).is_some() or worker.local.count != 0:
+            if turn(worker.next_ticket(True)).is_some() or worker.local.count != 0:
                 return False
             with worker.shared.directory.lock() as slots:
                 slots.barrier.set_running(True)

@@ -142,6 +142,48 @@ with spawn(echo, &listener, &server, &deadline, &cancel)? as worker:
 }
 
 #[test]
+fn a_cancelled_call_takes_no_buffered_input_and_queues_no_output() {
+    let declarations = format!(
+        r#"{ECHO}
+def was_cancelled[T](result: Result[T, TlsError]) -> bool:
+    match result:
+        case Err(TlsError.Net(NetError.Cancelled)):
+            True
+        case _:
+            False
+"#
+    );
+    native(
+        &declarations,
+        r#"
+server = server_for("leaf.pem")?
+client = client_for("ca.pem")?
+cancelled = CancellationToken()?
+cancelled.cancel()
+with spawn(echo, &listener, &server, &deadline, &cancel)? as worker:
+    tcp = connect(&address, &deadline, &cancel).unwrap()
+    mut stream = std.tls.connect(tcp, &client, "localhost", &deadline, &cancel).unwrap()
+    mut reply = std.bytes.with_capacity(16)?
+    reply.resize(16, 0u8)?
+    stream.write_all_before(b"hello", &deadline, &cancel).unwrap()
+    # The rest of the record is now decrypted and waiting.
+    print(stream.read_before(&mut reply, 0, 1, &deadline, &cancel).unwrap())?
+    print(was_cancelled(stream.read_before(&mut reply, 0, 16, &deadline, &cancelled)))?
+    count = stream.read_before(&mut reply, 0, 16, &deadline, &cancel).unwrap()
+    print(reply.slice(0, count)?.to_text()?)?
+    print(was_cancelled(stream.write_before(b"lost", &deadline, &cancelled)))?
+    print(was_cancelled(stream.write_all_before(b"lost", &deadline, &cancelled)))?
+    stream.write_all_before(b"kept", &deadline, &cancel).unwrap()
+    received = stream.read_before(&mut reply, 0, 16, &deadline, &cancel).unwrap()
+    print(reply.slice(0, received)?.to_text()?)?
+    stream.close_before(&deadline, &cancel).unwrap()
+    print(worker.join().unwrap())?
+"#,
+        "1\nTrue\nello\nTrue\nTrue\nkept\n9",
+    );
+}
+
+#[test]
 fn an_ip_address_name_is_checked_against_the_certificate() {
     native(
         ECHO,

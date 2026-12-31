@@ -1439,7 +1439,10 @@ reads, complete writes and an upgrade to TLS on the open connection. The tests
 run one generic client over TCP, TLS and upgraded TCP from `main`, a serial
 actor and a parallel actor; split its input at every byte; and check timeout,
 cancellation, close and reset while connecting, in the handshake, and in reads
-and writes. The remaining work is B103 in the [backlog](../backlog.md).
+and writes. One model-based suite (issue #1173) makes random calls on `Stream`
+and the pool's `Lease` and compares each outcome with the documented contract.
+Both share `TransportState`, which holds the rules. The remaining work is B103
+in the [backlog](../backlog.md).
 
 [`std.net.pool`](../design/stdlib/net-pool.md) (issue #1153) lends
 connections to threads and actors from a native registry. The tests share one
@@ -1535,6 +1538,19 @@ shop's check confirms that PostgreSQL stops the query.
 [`kill`](../design/stdlib/actor.md#killing-an-actor) (issue #1168) ends an
 actor that is suspended, running, idle or not yet built, on serial and parallel
 stages. The parent receives `Exit.Killed`. A pooled connection that the actor
-had borrowed is closed and its place freed. The operation adds one comparison
-to a serial turn; a parallel worker checks its list of killed actors where it
-already holds the stage's lock.
+had borrowed is closed and its place freed.
+
+Turns of actors that are never killed run about 100 more instructions on a
+serial stage (2%) and 25 on a parallel one (0.3%). The serial cost comes from a
+check when mail is accepted and from a larger actor record, whose list length
+takes more instructions to compute (issue #1179).
+
+### Models of the worker sleep and the pool handoff
+
+Two TLA+ models (issue #1174) check these protocols in every order within small
+bounds. `verification/tla/actors/worker-kill` covers kills, messages and pauses
+against a worker going to sleep. `verification/tla/actors/pool-handoff` covers
+returns, cancellation, closing and killed borrowers. Each fault put back into a
+model is detected. A worker now checks for all pending work in one place, under
+the lock with which it goes to sleep. It ends a killed actor before it starts
+another turn.

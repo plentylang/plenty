@@ -1,18 +1,87 @@
-# Handlers that wait on a slow server through a pool of one connection, for a
-# client that may leave. Nothing ever answers on that connection, so only the
-# token of `disconnected`, or a deadline, ends the wait.
+# Handlers that wait on a slow server for a client that may leave. One server
+# never accepts, and one goes quiet after the TLS handshake, so only the token
+# of `disconnected`, or a deadline, ends the wait.
 import std.net.pool
 import std.net.transport
 from std.actor import Stats
 from std.net import NetError
 from std.net.pool import Acquired, Handle, LeaseError
-from std.net.transport import TransportError
+from std.net.transport import TlsSettings, Transport, TransportError
 from std.time import deadline_after, milliseconds, monotonic_now
 
 const workers: i64 = 0
+const ca_pem: str = ""
+
+def trusting() -> TlsSettings:
+    roots = std.tls.roots_from_pem(&ca_pem).unwrap()
+    TlsSettings(std.tls.client_config(&roots).unwrap(), "localhost")
+
+def named(result: Result[(), TransportError]) -> str:
+    match result:
+        case Ok(_):
+            "ok"
+        case Err(TransportError.Net(NetError.Cancelled)):
+            "cancelled"
+        case Err(TransportError.Net(NetError.TimedOut)):
+            "timed out"
+        case Err(TransportError.Closed):
+            "closed"
+        case Err(_):
+            "unexpected"
+
+# Reads, writes or shakes hands with a quiet server until the token ends it.
+# With `encrypted`, a handshake with that server comes first.
+def interrupted[T: Transport](wire: &mut T, what: &strview, encrypted: bool, cancel: &CancellationToken) -> Result[str, AppError]:
+    deadline = deadline_after(&monotonic_now(), &milliseconds(30000u32)).unwrap()
+    if encrypted:
+        shaken = named(wire.start_tls(&deadline, cancel))
+        if shaken != "ok":
+            return Ok(f"handshake {shaken}"?)
+    before = "encrypted" if wire.is_encrypted() else "plain"
+    mut chunk = std.bytes.with_capacity(65536)?
+    chunk.resize(65536, 0u8)?
+    mut began = monotonic_now()
+    # A write that finds room returns at once. Only the last one waits.
+    ended = if what == "write":
+        mut outcome = "ok"
+        while outcome == "ok":
+            began = monotonic_now()
+            outcome = named(wire.write_all_before(&chunk[:], &deadline, cancel))
+        outcome
+    elif what == "upgrade":
+        named(wire.start_tls(&deadline, cancel))
+    else:
+        named(wire.read_exact_before(&mut chunk, 0, 1, &deadline, cancel))
+    waited = monotonic_now().saturating_duration_since(&began).as_nanoseconds() >= 30000000u64
+    later = named(wire.write_all_before(b"", &deadline, &CancellationToken()?))
+    Ok(f"{before} {ended} {later} waited {waited}"?)
+
+# Shakes hands with every client, and then neither reads nor writes.
+def go_quiet(listener: &std.net.TcpListener, config: &std.tls.ServerConfig, stop: &CancellationToken) -> ():
+    deadline = deadline_after(&monotonic_now(), &milliseconds(120000u32)).unwrap()
+    mut held: list[std.tls.TlsStream] = [].unwrap()
+    while Ok(tcp) = listener.accept(&deadline, stop):
+        held.append(std.tls.accept(tcp, config, &deadline, stop).unwrap()).unwrap()
 
 pub class App:
     pool: Handle
+    port: u16
+    quiet_pool: Handle
+    quiet_port: u16
+
+    pub def interrupt(self: &mut App, kind: &strview, what: &strview, encrypted: bool, cancel: &CancellationToken) -> Result[str, AppError]:
+        deadline = deadline_after(&monotonic_now(), &milliseconds(30000u32)).unwrap()
+        if kind == "stream":
+            settings = trusting()
+            mut stream = std.net.transport.connect("127.0.0.1", self.quiet_port if encrypted else self.port, Some(&settings), &deadline, cancel).unwrap()
+            return interrupted(&mut stream, what, encrypted, cancel)
+        pool = self.quiet_pool if encrypted else self.pool
+        match pool.acquire(&deadline, cancel).unwrap():
+            case Acquired.Ready(_):
+                Ok("reused")
+            case Acquired.Empty(slot):
+                mut lease = slot.open(&deadline, cancel).unwrap()
+                interrupted(&mut lease, what, encrypted, cancel)
 
     pub def query(self: &mut App, wait_ms: u32, cancel: &CancellationToken) -> Result[str, AppError]:
         deadline = deadline_after(&monotonic_now(), &milliseconds(wait_ms)).unwrap()
@@ -45,6 +114,13 @@ pub class App:
         answer = if path == "/query":
             gone = response.disconnected()?
             self.query(30000u32, &gone)?
+        elif path.startswith("/interrupt/"):
+            gone = response.disconnected()?
+            mut parts = path.split("/")?
+            drop(parts.pop())
+            what = parts.pop().unwrap()
+            kind = parts.pop().unwrap()
+            self.interrupt(kind, what, path.endswith("/encrypted"), &gone)?
         elif path == "/deaf":
             # Did not ask, so only the deadline ends the wait.
             self.query(300u32, &never)?
@@ -77,30 +153,43 @@ pub class App:
 
 pub class Apps:
     pool: Handle
+    port: u16
+    quiet_pool: Handle
+    quiet_port: u16
 
     pub def create(self) -> Result[App, AppError]:
-        Ok(App(self.pool))
+        Ok(App(self.pool, self.port, self.quiet_pool, self.quiet_port))
 
     pub def duplicate(self) -> Result[Apps, AllocError]:
-        Ok(Apps(self.pool))
+        Ok(Apps(self.pool, self.port, self.quiet_pool, self.quiet_port))
+
+def lending(port: u16, connections: Positive[i64]) -> std.net.pool.Pool:
+    mut settings = std.net.pool.config("127.0.0.1", port).unwrap()
+    settings.tls = Some(trusting())
+    settings.max_connections = connections
+    std.net.pool.create(settings).unwrap()
 
 def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
     # Connections complete in its backlog, and nothing accepts them.
     silent = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
-    mut settings = std.net.pool.config("127.0.0.1", silent.local_address().unwrap().port).unwrap()
-    settings.max_connections = 1
-    mut pool = std.net.pool.create(settings).unwrap()
-    tls = if secure:
-        Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap())
-    else:
-        Nothing
-    report = if workers == 0:
-        std.actor.http.server.serve_with(listener, tls, Apps(pool.handle()), config, stop).unwrap()
-    else:
-        served = std.actor.http.server.serve_with_parallel(listener, tls, Apps(pool.handle()), config, stop, workers).unwrap()
-        std.actor.http.server.Report(Stats(0, 0, i64(served.failed), 0, 0, 0, 0, 0, 0), served.requests, served.rejected, served.protocol_errors)
+    port = silent.local_address().unwrap().port
+    mut pool = lending(port, 1)
+    quiet = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
+    quiet_port = quiet.local_address().unwrap().port
+    mut quiet_pool = lending(quiet_port, 2)
+    identity = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+    tls = Some(std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()) if secure else Nothing
+    apps = Apps(pool.handle(), port, quiet_pool.handle(), quiet_port)
+    served_all = CancellationToken().unwrap()
+    report = with spawn(go_quiet, &quiet, &identity, &served_all).unwrap() as _, served_all.cancel_on_exit():
+        if workers == 0:
+            std.actor.http.server.serve_with(listener, tls, apps, config, stop).unwrap()
+        else:
+            served = std.actor.http.server.serve_with_parallel(listener, tls, apps, config, stop, workers).unwrap()
+            std.actor.http.server.Report(Stats(0, 0, i64(served.failed), 0, 0, 0, 0, 0, 0), served.requests, served.rejected, served.protocol_errors)
     ended = pool.stats()
-    print("lent", ended.lent).unwrap()
-    print("waiting", ended.waiting).unwrap()
+    quiet_ended = quiet_pool.stats()
+    print("lent", ended.lent, quiet_ended.lent).unwrap()
+    print("waiting", ended.waiting, quiet_ended.waiting).unwrap()
     drop(silent)
     report

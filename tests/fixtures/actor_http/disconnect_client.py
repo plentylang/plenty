@@ -48,6 +48,14 @@ class Client:
         self.send(path)
         return read(self.stream)
 
+    def end(self):
+        """Ends the sending side, and expects the next answer soon."""
+        # The socket's event, not the TLS close alert, tells the server.
+        plain = socket.socket(fileno=os.dup(self.socket.fileno()))
+        plain.shutdown(socket.SHUT_WR)
+        plain.close()
+        self.socket.settimeout(SOON)
+
     def reset(self):
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         self.close()
@@ -87,17 +95,31 @@ assert slowest <= LIMIT_MS, f"{slowest:.1f} ms is over the limit of {LIMIT_MS:g}
 
 # The end of the client's sending side counts, and the answer still arrives.
 client = waiting()
-if secure:
-    # The socket's event, not the TLS close alert, tells the server.
-    os_socket = socket.socket(fileno=os.dup(client.socket.fileno()))
-    os_socket.shutdown(socket.SHUT_WR)
-    os_socket.close()
-else:
-    client.socket.shutdown(socket.SHUT_WR)
-start = time.monotonic()
+client.end()
 client.expect("cancelled")
-assert time.monotonic() < start + SOON
 client.close()
+until("free")
+
+# Every wait of a transport ends so, and ends the transport. The pool of the
+# server that never accepts has one connection, so its leases take turns.
+for paths, before, pause in (
+    (["stream/read", "stream/write", "stream/upgrade"], "plain", 0.2),
+    (["lease/read"], "plain", 0.2),
+    (["lease/write"], "plain", 0.2),
+    (["lease/upgrade"], "plain", 0.2),
+    # These shake hands first, which takes longer on a busy machine.
+    (["stream/read", "stream/write", "lease/read", "lease/write"], "encrypted", 0.5),
+):
+    clients = [Client() for _ in paths]
+    for client, path in zip(clients, paths):
+        client.send(f"/interrupt/{path}/{before}")
+    # The connections' buffers are full long before this.
+    time.sleep(pause)
+    for client in clients:
+        client.end()
+    for client in clients:
+        client.expect(f"{before} cancelled closed waited True")
+        client.close()
 until("free")
 
 # Input that arrives meanwhile is no end, and is not lost.
