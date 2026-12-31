@@ -27,15 +27,18 @@ The database has two tables:
 {{#include ../../../../examples/shop_server/src/stock.plenty}}
 ```
 
-- **Borrow, use, release.** `acquire` borrows a connection that is already
-  logged in, and `release` gives it back. An early return with `?` drops the
-  client instead, which closes its connection. The next request then never sees
-  half an answer or an open transaction.
+- **Borrow, use, release.** `begin` borrows a connection that is already logged
+  in and starts a transaction on it. `acquire_checked` borrows one for a
+  statement outside a transaction. `release` gives it back. An early return
+  with `?` drops the client instead, which closes its connection. The next
+  request then never sees half an answer or an open transaction.
 - **Transactions.** `sell_in` changes two tables. If anything fails before
   `commit`, the client is dropped and PostgreSQL undoes both changes.
-- **Stale connections.** A server may close an idle connection just as it is
-  borrowed. The first statement then fails with `Stale`, and trying again is
-  safe: a query changes nothing, and after a failed `begin` no change was sent.
+- **Closed connections.** A server may close a connection that waits in the
+  pool. `begin` and `acquire_checked` notice that and use another one. They
+  never repeat the shop's own statements, so one call of `sell` sells at most
+  one item. A client that sends its `POST` again after an
+  [unknown result](#the-server) may still buy two.
 - **The cache may fail.** Each use of Redis gets 100 ms, and its errors are
   ignored. Without Redis the shop is slower but works.
 - **The cache may be old.** A `GET` can read the stock just before a sale and

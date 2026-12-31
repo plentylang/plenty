@@ -75,26 +75,30 @@ docker exec --interactive "$database" psql --quiet --username shop < "$here/sche
 
 # A proxy between the shop and PostgreSQL. While $work/open exists, it makes
 # the answer to COMMIT say that a transaction is open, so the commit succeeds
-# but the connection cannot return to the pool.
+# but the connection cannot return to the pool. A connection older than
+# $work/ended ends at its next request, which $work/lost then counts.
 cat > "$work/proxy.py" <<'END'
-import os, socket, sys, threading
+import os, socket, sys, threading, time
 
-target, flag = int(sys.argv[1]), sys.argv[2]
+target, flag, ended, lost = int(sys.argv[1]), *sys.argv[2:]
 done = b"C\0\0\0\x0bCOMMIT\0Z\0\0\0\x05"
 
-def asked(data, state):
+def asked(data, since):
+    if os.path.exists(ended) and os.path.getmtime(ended) > since:
+        with open(lost, "a") as log:
+            print("lost", file=log)
+        raise OSError
     return data
 
-def answered(data, state):
+def answered(data, since):
     if os.path.exists(flag):
         return data.replace(done + b"I", done + b"T")
     return data
 
-
-def pump(source, sink, change, state):
+def pump(source, sink, change, since):
     try:
         while data := source.recv(65536):
-            sink.sendall(change(data, state))
+            sink.sendall(change(data, since))
     except OSError:
         pass
     for end in (source, sink):
@@ -108,11 +112,11 @@ print(listener.getsockname()[1], flush=True)
 while True:
     client, _ = listener.accept()
     server = socket.create_connection(("127.0.0.1", target))
-    state = {}
-    threading.Thread(target=pump, args=(client, server, asked, state), daemon=True).start()
-    threading.Thread(target=pump, args=(server, client, answered, state), daemon=True).start()
+    since = time.time()
+    threading.Thread(target=pump, args=(client, server, asked, since), daemon=True).start()
+    threading.Thread(target=pump, args=(server, client, answered, since), daemon=True).start()
 END
-python3 "$work/proxy.py" "$(published "$database" 5432)" "$work/open" > "$work/port" &
+python3 "$work/proxy.py" "$(published "$database" 5432)" "$work/open" "$work/ended" "$work/lost" > "$work/port" &
 proxy=$!
 wait_for test -s "$work/port"
 
@@ -133,6 +137,14 @@ touch "$work/open"
 expect "a sale whose connection is lost afterwards" "200 sold" "$(request POST apple)"
 rm "$work/open"
 expect "that sale clears the cache" "200 1 left" "$(request GET apple)"
+
+touch "$work/ended"
+expect "a sale when the pooled connections have ended" "200 sold" "$(request POST apple)"
+expect "it met one of them" lost "$(tail -n 1 "$work/lost")"
+rm "$work/lost"
+touch "$work/ended"
+expect "a query when the pooled connections have ended" "200 0 left" "$(request GET apple)"
+expect "it met one of them too" lost "$(tail -n 1 "$work/lost")"
 docker exec "$database" psql --quiet --username shop --command "update stock set amount = 2 where item = 'apple'"
 docker exec "$cache" redis-cli del apple >/dev/null
 
@@ -152,7 +164,7 @@ expect "the failed sale was undone" "200 1 left" "$(request GET apple)"
 
 for _ in 1 2 3 4 5 6 7 8; do request POST apple >> "$work/race" & racers+=($!); done
 wait "${racers[@]}"
-expect "sales recorded" 4 "$(docker exec "$database" psql --username shop --tuples-only --no-align --command 'select count(*) from sales')"
+expect "sales recorded" 5 "$(docker exec "$database" psql --username shop --tuples-only --no-align --command 'select count(*) from sales')"
 
 docker pause "$database" >/dev/null
 expect "a database that does not answer" "503 try again later" "$(request GET apple)"

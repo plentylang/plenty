@@ -240,7 +240,7 @@ its client has gone, until its own deadline. To stop earlier, pass the token of
 
 ```plenty fragment
 gone = response.disconnected()?
-mut client = self.database.acquire(&deadline, &gone)?
+mut client = self.database.acquire_checked(&deadline, &gone)?
 client.query("select amount from stock", &[], &deadline, &gone)?
 ```
 
