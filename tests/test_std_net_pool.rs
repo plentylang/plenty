@@ -296,7 +296,7 @@ def main() -> ():
         "drop(actors.start(Holder(lease), 65536))",
     ));
     assert!(
-        error.contains("an actor node cannot hold `ByteStorage`"),
+        error.contains("an actor node cannot hold `std.net.pool.Lease"),
         "{error}"
     );
     let error = support::check_file_error(&source(

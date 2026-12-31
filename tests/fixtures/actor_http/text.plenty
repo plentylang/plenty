@@ -1,0 +1,96 @@
+# Configuration text as `str`, in the factory and in every handler.
+from std.actor.http.server import ScopedRequest, serve_scoped_with, serve_with
+
+const scoped: bool = False
+
+pub class Names:
+    pub host: str
+    pub aliases: dict[str, str]
+
+pub class Settings:
+    token: str
+    prefix: Option[str]
+    region: str
+    names: Names
+
+    pub def create(self) -> Result[App, AllocError]:
+        Ok(App(self.token, self.prefix, self.region, copy(&self.names)?, 0))
+
+    pub def duplicate(self) -> Result[Settings, AllocError]:
+        copy(self)
+
+pub class App:
+    token: str
+    prefix: Option[str]
+    region: str
+    names: Names
+    calls: i64
+
+    def answer(self: &mut App, path: &str, given: &str, response: &mut Response) -> Result[(), AppError]:
+        self.calls += 1
+        if path == "/stop":
+            response.shutdown_server()
+            response.send_text(200, "stopping")?
+            return Ok(())
+        if path == "/trap":
+            missing: Option[i64] = Nothing
+            drop(missing.unwrap())
+        if path == "/fail":
+            return Err(ServerError.Handler)
+        if given != self.token:
+            response.send_text(401, "wrong token")?
+            return Ok(())
+        # Text that the handler replaces is freed in the connection's own heap.
+        longer = f"{self.prefix.unwrap_or('')}+"?
+        self.prefix = Some(longer)
+        alias = self.names.aliases.get("the alias of this service").unwrap_or("none")
+        response.send_text(200, &f"{self.calls} {longer} {self.region} {self.names.host} {alias}"?)?
+        Ok(())
+
+pub class ScopedSettings:
+    inner: Settings
+
+    pub def create(self) -> Result[ScopedApp, AllocError]:
+        Ok(ScopedApp(self.inner.create()?))
+
+    pub def duplicate(self) -> Result[ScopedSettings, AllocError]:
+        copy(self)
+
+pub class ScopedApp:
+    inner: App
+
+    pub def handle(self: &mut ScopedApp, request: &ScopedRequest, response: &mut Response) -> Result[(), AppError]:
+        mut given = ""
+        for field in request.head.fields():
+            if field.has_name("X-Token"):
+                given = std.bytes.to_text(field.value())?
+        self.inner.answer(&request.head.destination.path, &given, response)
+
+pub class WholeSettings:
+    inner: Settings
+
+    pub def create(self) -> Result[WholeApp, AllocError]:
+        Ok(WholeApp(self.inner.create()?))
+
+    pub def duplicate(self) -> Result[WholeSettings, AllocError]:
+        copy(self)
+
+pub class WholeApp:
+    inner: App
+
+    pub def handle(self: &mut WholeApp, request: Request, response: &mut Response) -> Result[(), AppError]:
+        mut given = ""
+        if Some(field) = std.http.find(&request.head.headers, "X-Token"):
+            given = field.value
+        self.inner.answer(&request.target.path, &given, response)
+
+def settings() -> Result[Settings, AllocError]:
+    token = "secret-".repeat(100)?
+    port = 8080
+    host = f"service.internal:{port}"?
+    Ok(Settings(token, Some("a prefix ".repeat(20)?), "eu", Names(host, {"the alias of this service": host}?)))
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    if scoped:
+        return serve_scoped_with(listener, Nothing, ScopedSettings(settings().unwrap()), config, stop).unwrap()
+    serve_with(listener, Nothing, WholeSettings(settings().unwrap()), config, stop).unwrap()

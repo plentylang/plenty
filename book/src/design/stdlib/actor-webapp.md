@@ -14,7 +14,6 @@ code notifies them by publishing a `Note`:
 import std.actor.webapp
 import std.actor.webapp.reply
 import std.actor.webapp.token
-import std.bytes
 import std.net
 import std.secrets
 from std.actor.http.server import ServerError
@@ -26,9 +25,9 @@ from std.bytes import BytesError
 from std.json import Json
 from std.sync import CancellationToken
 
-# What channels send each other. Text travels as list[u8].
+# What channels send each other.
 pub enum Note:
-    Text(list[u8])
+    Text(str)
 
 type AccountError = AllocError | BytesError | SocketError
 
@@ -45,11 +44,10 @@ pub class Account:
     pub def receive(self: &mut Account, event: Event[Note], socket: &mut Socket[Note]) -> Result[(), AccountError]:
         match event:
             case Event.Incoming("notify", Payload.Json(Json.Text(text))):
-                note = Note.Text(list(text.as_bytes())?)
-                socket.publish(&socket.topic()?, note)?
+                socket.publish(&socket.topic()?, Note.Text(text))?
                 socket.reply(&Json.Null)?
-            case Event.Message(Note.Text(data)):
-                socket.push("note", &Json.Text(std.bytes.to_text(&data)?))?
+            case Event.Message(Note.Text(text)):
+                socket.push("note", &Json.Text(text))?
             case Event.Incoming(_, _):
                 socket.reply_error("unknown event")?
             case _:
@@ -190,9 +188,8 @@ connection.
 caller guarantees are one JSON value. `push_binary` and `reply_binary` send
 binary frames.
 
-`P` is copied between actors, so it cannot hold `str` or `Bytes`. Send text as
-`list[u8]`: `list(text.as_bytes())?` makes it, and `std.bytes.to_text(&data)?`
-reads it.
+`P` is copied between actors, so it can hold `str` and `list[u8]`, but not
+`Bytes`.
 
 Publications from one connection to one topic arrive in order, at most once. A
 message published while nobody listens is gone.

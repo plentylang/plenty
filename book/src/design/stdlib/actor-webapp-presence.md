@@ -82,8 +82,7 @@ replaces its metadata.
 | `Broadcast(topic, event, payload)` | Send to everybody on the topic |
 | `Refused(owner, channel, topic, key, refusal)` | A `Track` was not recorded: `TopicFull` or `ServiceFull` |
 
-Topics, keys and payloads are UTF-8 in `list[u8]`, because actor messages are
-copied. The events are `state_event`, `"presence_state"`, and `diff_event`,
+Topics, keys and payloads are UTF-8 in `list[u8]`. The events are `state_event`, `"presence_state"`, and `diff_event`,
 `"presence_diff"`.
 
 ## Sending in order

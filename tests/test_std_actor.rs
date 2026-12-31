@@ -850,6 +850,8 @@ fn raw_actor_builtins_are_reserved_for_std() {
         "__actor_frame_bytes(main)",
         "__actor_resident(0, main)",
         "__actor_resident_bytes(main)",
+        "__actor_own_text(1)",
+        "__actor_lend(1)",
     ] {
         let name = call.split('(').next().unwrap();
         let error = support::check_file_error(&format!("def main() -> ():\n    x = {call}\n"));
@@ -907,17 +909,6 @@ fn spawn_hook_cannot_move_values_between_heaps() {
         error.contains("run_spawn") && error.contains("cannot borrow shared reference as mutable"),
         "{error}"
     );
-    // A `str` copy would share the parent's storage with the child.
-    let error = support::check_file_error(&hook_node(
-        "str",
-        "self",
-        "Ok(Some(Node(self.value)))",
-        "\"root\"",
-    ));
-    assert!(
-        error.contains("an actor node cannot hold `str` (in `Node`)"),
-        "{error}"
-    );
     // `Mutex.lock` gives `&mut` through a shared borrow.
     let error = support::check_file_error(&hook_node(
         "Mutex[list[i64]]",
@@ -926,7 +917,20 @@ fn spawn_hook_cannot_move_values_between_heaps() {
         "Mutex[list[i64]]([]?)",
     ));
     assert!(
-        error.contains("an actor node cannot hold `Atomic[u32]` (in `std.sync.Mutex[list[i64]]`)"),
+        error.contains(
+            "an actor node cannot hold `std.sync.Mutex[list[i64]]` (field `value` of `Node`)"
+        ),
+        "{error}"
+    );
+    // `Stage.node` would let a caller copy text that ends with the heap.
+    let error = support::check_file_error(
+        &hook_node("Option[str]", "self", "Ok(Nothing)", "Nothing").replace(
+            "    actors.start(Node(Nothing), 65536).unwrap()\n",
+            "    root = actors.start(Node(Nothing), 65536).unwrap()\n    drop(actors.node(root))\n",
+        ),
+    );
+    assert!(
+        error.contains("`Stage.node` cannot lend `Node`, which holds `str`"),
         "{error}"
     );
     // `Bytes` is allowed.
@@ -1291,6 +1295,68 @@ fn ordinary_constructor_failure_still_ends_parent() {
         String::from_utf8_lossy(&output.stdout),
         "True\n1 0 1 0\n0 0 0\nTrue\n"
     );
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+/// The parallel program of a fixture, whose stage has the limits `serial`.
+fn on_workers(source: &str, serial: &str, parallel: &str) -> String {
+    assert!(source.contains(serial));
+    source
+        .replace(serial, parallel)
+        .replace("= stage[", "= parallel_stage[")
+        .replace(" stage\n", " parallel_stage\n")
+        .replace("StageError", "ParallelStageError")
+}
+
+/// 340 actors in four generations hold `str` in every kind of field. Children
+/// keep text that their parent's hook passed on, and outlive the parent, which
+/// stops, fails, traps or kills them.
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn nodes_hold_text_that_outlives_the_actor_it_came_from() {
+    let source = include_str!("fixtures/actor/text_nodes.plenty");
+    let counts = "340 298 25 17\n0 0\n";
+    check_actor_fixture(source, counts);
+    check_actor_fixture(&on_workers(source, "(600, 8, 8)", "(600, 8, 8, 4)"), counts);
+}
+
+/// An error may name the parent's text: each receiver gets its own copy.
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn a_hook_reports_errors_that_name_the_text_of_the_parent() {
+    let source = include_str!("fixtures/actor/text_errors.plenty");
+    let counts = "3 1 2 0\n0 0\n";
+    check_actor_fixture(source, counts);
+    check_actor_fixture(&on_workers(source, "(4, 4, 4)", "(4, 4, 4, 3)"), counts);
+}
+
+/// A heap too small for the text ends that actor with a memory trap.
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn text_that_does_not_fit_the_heap_is_a_memory_trap() {
+    let source = include_str!("fixtures/actor/text_memory.plenty");
+    let expected = "2 1 0 1 1200 240000\n0 0\n\
+                    2 1 0 1 1200 240000\n0 0\n\
+                    1 0 0 1 1200 240000\n0 0\n\
+                    True 2400\n0 0\n";
+    check_actor_fixture(source, expected);
+    check_actor_fixture(&on_workers(source, "(4, 4, 4)", "(4, 4, 4, 3)"), expected);
 }
 
 /// The error is a union of enums whose variants have two fields, and the chain

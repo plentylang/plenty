@@ -1545,6 +1545,16 @@ serial stage (2%) and 25 on a parallel one (0.3%). The serial cost comes from a
 check when mail is accepted and from a larger actor record, whose list length
 takes more instructions to compute (issue #1179).
 
+### Text in actor nodes
+
+Actor nodes, and so HTTP factories, handlers and services, can hold
+[`str`](../design/stdlib/actor.md#text-in-a-node) on serial and parallel stages
+(issue #1181). `spawn` hooks and `duplicate` pass text on by naming it. The
+stage then copies what the child shares with its parent into the child's heap,
+because the parent's heap can be discarded first. Copies are made before any
+replacement, so an exhausted heap leaves nothing half-owned. The message for a
+type that a node cannot hold names its field and class.
+
 ### Models of the worker sleep and the pool handoff
 
 Two TLA+ models (issue #1174) check these protocols in every order within small

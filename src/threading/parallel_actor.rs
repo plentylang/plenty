@@ -1,4 +1,5 @@
 //! Type and operation boundaries of the private pinned actor stage.
+use super::held::{Held, NODE_ADVICE};
 use super::{ThreadOp, walk};
 use crate::hash::HashSet;
 use crate::op::{CompiledFn, Op, Ty};
@@ -14,18 +15,20 @@ pub struct ParallelActor {
 impl ParallelActor {
     pub(crate) fn check_transfer(&self) -> Result<(), String> {
         // A node also serves as the parent's shared loan to the child spawn
-        // hook. Unlike copied mail it cannot contain shared text.
+        // hook. The text of the node that hook returns is copied into the
+        // child's heap (`ThreadOp::OwnText`), as delivery copies mail.
         for (root, ty, node) in [
             ("node", &self.node, true),
             ("message", &self.message, false),
             ("error", &self.error, false),
         ] {
-            let mut pending = vec![(ty.clone(), root.to_owned())];
+            let mut pending = vec![Held::root(ty.clone())];
             let mut seen = HashSet::default();
-            while let Some((ty, path)) = pending.pop() {
-                match &ty {
+            while let Some(held) = pending.pop() {
+                let ty = &held.ty;
+                match ty {
                     _ if ty.is_numeric() => {}
-                    Ty::Bool | Ty::Unit | Ty::ByteStr => {}
+                    Ty::Bool | Ty::Unit | Ty::Str | Ty::ByteStr => {}
                     Ty::Class(c)
                         if node
                             && c.name.as_ref() == crate::frontend::BYTES_CLASS
@@ -58,7 +61,6 @@ impl ParallelActor {
                                 ) => handle == "_handle" && closed == "_closed",
                                 _ => false,
                             } => {}
-                    Ty::Str if !node => {}
                     Ty::Callable(_) if node => {} // worker check certifies candidate bodies
                     Ty::Range(t)
                     | Ty::Box(t)
@@ -66,39 +68,29 @@ impl ParallelActor {
                     | Ty::Slots(t, _)
                     | Ty::List(t)
                     | Ty::Clist(t)
-                    | Ty::Set(t) => pending.push(((**t).clone(), format!("{path}[]"))),
+                    | Ty::Set(t) => pending.push(held.item(t)),
                     Ty::Dict(k, v) => {
-                        pending.push(((**k).clone(), format!("{path}.key")));
-                        pending.push(((**v).clone(), format!("{path}.value")));
+                        pending.extend([held.item(k), held.item(v)]);
                     }
                     Ty::Class(c) if node || c.get().destructor.is_none() => {
                         if seen.insert(ty.identity_name()) {
                             for (name, field) in &c.get().fields {
-                                pending.push((field.clone(), format!("{path}.{name}")));
+                                pending.push(held.field(name, field));
                             }
                         }
                     }
                     Ty::Enum(e) => {
                         if seen.insert(ty.identity_name()) {
-                            for variant in &e.get().variants {
-                                for (index, field) in variant.fields.iter().enumerate() {
-                                    pending.push((
-                                        field.clone(),
-                                        format!("{path}.{}[{index}]", variant.name),
-                                    ));
-                                }
-                            }
+                            pending.extend(held.payloads(e));
                         }
                     }
                     _ => {
-                        return Err(format!(
-                            "parallel actor {path}: {ty} has no qualified {} operation",
-                            if node {
-                                "worker handoff"
-                            } else {
-                                "independent copy"
-                            }
-                        ));
+                        let why = if node {
+                            format!("it cannot be handed to another worker; {NODE_ADVICE}")
+                        } else {
+                            "it cannot be copied to another worker; use plain values, `str` or `list[u8]`".to_owned()
+                        };
+                        return Err(format!("a parallel actor {root} cannot hold {held}: {why}"));
                     }
                 }
             }
@@ -204,13 +196,11 @@ def main() -> ():
     drop(server.serve_parallel(listener, create, &server.config(), &CancellationToken().unwrap(), 1))
 "#;
         check(template).unwrap();
+        let text = template
+            .replace("value: i64", "value: str")
+            .replace("Handler(1)", "Handler(\"state\")");
+        check(&text).unwrap();
         for (src, expected) in [
-            (
-                template
-                    .replace("value: i64", "value: str")
-                    .replace("Handler(1)", "Handler(\"state\")"),
-                "worker handoff",
-            ),
             (
                 template.replace(
                     "    Ok(Handler(1))",
@@ -312,16 +302,24 @@ def main() -> ():
         );
         let diagnostic = check(&socket_mail).unwrap_err();
         assert!(
-            diagnostic.contains("message") && diagnostic.contains("File"),
+            diagnostic.contains("message cannot hold `std.net.TcpStream`:"),
             "{diagnostic}"
         );
         for name in ["Session", "ServerConfig"] {
             let import = format!("from std.tls import {name}");
             let mail = program(&import, "i64", name, "pass", "pass", "pass");
-            assert!(check(&mail).unwrap_err().contains("message._handle"));
+            assert!(
+                check(&mail)
+                    .unwrap_err()
+                    .contains(&format!("message cannot hold `std.tls.{name}`:"))
+            );
             let error =
                 program(&import, "i64", "i64", "pass", "pass", "pass").replace("AllocError", name);
-            assert!(check(&error).unwrap_err().contains("error._handle"));
+            assert!(
+                check(&error)
+                    .unwrap_err()
+                    .contains(&format!("error cannot hold `std.tls.{name}`:"))
+            );
         }
         for name in ["ClientConfig", "TrustRoots"] {
             let source = program(
@@ -332,11 +330,20 @@ def main() -> ():
                 "pass",
                 "pass",
             );
-            assert!(check(&source).unwrap_err().contains("node.state._handle"));
+            let why = check(&source).unwrap_err();
+            assert!(
+                why.contains(&format!("`std.tls.{name}` (field `state` of `Node`)")),
+                "{why}"
+            );
         }
         let buffer_mail = valid.replace("body: list[u8]", "body: std.bytes.Bytes");
         let diagnostic = check(&buffer_mail).unwrap_err();
-        assert!(diagnostic.contains("message.body"), "{diagnostic}");
+        assert!(
+            diagnostic
+                .contains("message cannot hold `std.bytes.Bytes` (field `body` of `Payload`)")
+                && diagnostic.contains("use plain values, `str` or `list[u8]`"),
+            "{diagnostic}"
+        );
         let serial = program("", "i64", "i64", "drop(native.read())", "pass", "pass");
         let serial_node = serial
             [serial.find("pub class Node:").unwrap()..serial.find("def main()").unwrap()]
@@ -354,11 +361,15 @@ def main() -> ():
         )
         .replace("AllocError", "ActorFailure");
         let diagnostic = check(&error_alias).unwrap_err();
-        assert!(diagnostic.contains("error.alias"), "{diagnostic}");
+        assert!(
+            diagnostic
+                .contains("error cannot hold `Shared[i64]` (field `alias` of `ActorFailure`)"),
+            "{diagnostic}"
+        );
         for (src, needed) in [
             (
                 program("", "File", "i64", "pass", "pass", "pass"),
-                vec!["node.state", "File"],
+                vec!["node cannot hold `File` (field `state` of `Node`)", "`str`"],
             ),
             (
                 program(
@@ -369,7 +380,7 @@ def main() -> ():
                     "pass",
                     "pass",
                 ),
-                vec!["node.state.file", "File"],
+                vec!["node cannot hold `std.io.FileStream` (field `state` of `Node`)"],
             ),
             (
                 program(
@@ -380,7 +391,7 @@ def main() -> ():
                     "pass",
                     "pass",
                 ),
-                vec!["message.alias", "Shared"],
+                vec!["message cannot hold `Shared[i64]` (field `alias` of `Payload`)"],
             ),
             (
                 program(

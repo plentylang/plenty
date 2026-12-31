@@ -43,8 +43,7 @@ def receive(self: &mut H, event: Event[M], response: &mut Response,
 | `Stopping` | One notification when this connection starts draining; finish pending work promptly |
 
 Keep owned byte buffers, numeric state and actor-safe connection objects in
-the handler. Text in a head or trailer event is for that callback; copy needed
-text into `Bytes` before returning. Events are owned, so the handler decides
+the handler. It can also keep the text of a head or trailer event. Events are owned, so the handler decides
 what body bytes to retain, consume or drop. Retained application data counts
 against the connection's heap budget.
 

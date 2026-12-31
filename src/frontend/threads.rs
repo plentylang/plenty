@@ -597,11 +597,11 @@ impl Lower<'_> {
 
     fn check_actor_borrow(input: &Ty, at: &Token) -> Result<()> {
         if let Ty::Ref(node, false) = input
-            && let Some((barrier, holder)) = node.actor_barrier()
+            && let Some(held) = node.actor_barrier()
         {
-            let place = holder.map_or(String::new(), |holder| format!(" (in `{holder}`)"));
             return Err(at.error(format!(
-                "an actor node cannot hold `{barrier}`{place}: its `spawn` hook reads the node while the child's heap is current; keep text in `Bytes` and pass shared state in messages"
+                "an actor node cannot hold {held}: its `spawn` hook reads the node while the child's heap is current, and this value could be shared or changed through that borrow; {}",
+                crate::threading::held::NODE_ADVICE
             )));
         }
         Ok(())
@@ -787,6 +787,54 @@ impl Lower<'_> {
                 .error("__actor_forget requires a wholly owned value"));
         }
         ops.push(Op::Thread(ThreadOp::Forget(ty)));
+        Ok(None)
+    }
+
+    /// `__actor_own_text(&mut value)` replaces each `str` that `value` keeps
+    /// in another heap with a copy in the current one. `False` means memory
+    /// ran out and `value` is as it was. Types without text cost nothing.
+    pub(super) fn actor_own_text(
+        &mut self,
+        args: &[Expr],
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        let [value] = args else {
+            return Err(at.error("__actor_own_text takes one exclusive reference"));
+        };
+        let Ty::Ref(node, true) = self.value(value, ops)? else {
+            return Err(value
+                .at
+                .error("__actor_own_text requires an exclusive reference"));
+        };
+        if !node.heap_storable() {
+            return Err(value
+                .at
+                .error("__actor_own_text requires a wholly owned value"));
+        }
+        if node.holds_text() {
+            ops.push(Op::Thread(ThreadOp::OwnText((*node).clone())));
+        } else {
+            ops.push(Op::Drop);
+            ops.push(Op::PushBool(true));
+        }
+        Ok(Some(Ty::Bool))
+    }
+
+    /// `__actor_lend(node)` rejects lending a node to code outside its actor
+    /// when that code could keep the node's text. Emits nothing.
+    pub(super) fn actor_lend(&mut self, args: &[Expr], at: &Token) -> Result<Type> {
+        let [value] = args else {
+            return Err(at.error("__actor_lend takes one reference"));
+        };
+        let Ty::Ref(node, false) = self.value(value, &mut Vec::new())? else {
+            return Err(value.at.error("__actor_lend requires a shared reference"));
+        };
+        if node.holds_text() {
+            return Err(at.error(format!(
+                "`Stage.node` cannot lend `{node}`, which holds `str`: text copied out of the node would outlive the actor's heap; report the state in a message"
+            )));
+        }
         Ok(None)
     }
 }

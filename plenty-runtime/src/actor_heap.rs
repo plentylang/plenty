@@ -78,6 +78,8 @@ const WORKER_ENTER: i64 = 28;
 const WORKER_LEAVE: i64 = 29;
 const DELIVERY_USED: i64 = 30;
 const DELIVERY_RESERVED: i64 = 31;
+/// Ends the running actor as an exhausted heap does.
+const MEMORY_TRAP: i64 = 32;
 const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
@@ -1423,6 +1425,12 @@ mod native {
         }
         if op == TRAP_KIND {
             return LAST_TRAP.with(Cell::get);
+        }
+        if op == MEMORY_TRAP {
+            crate::fail_kind(
+                TrapKind::Memory,
+                "std.actor: no memory to copy the text of an actor node",
+            );
         }
         if BASE.load(Ordering::Acquire).is_null() {
             // Queries before initialization need no owner and must not read

@@ -82,9 +82,8 @@ describes the worker checks and drain report. To serve HTTPS with the same handl
 
 `make_counter` runs inside the new connection's heap. Two connections get
 different counters; the client here reuses one connection. The mutable
-`handle` receiver updates only that connection's state. Store longer-lived
-text as owned `Bytes`; the request's `str` fields are available during the
-callback but cannot become fields of the actor's handler.
+`handle` receiver updates only that connection's state. It can
+also keep text for later requests in `str` fields.
 
 The counter only reads the method and path, so it borrows a
 [scoped request](../../design/stdlib/actor-http-server.md#scoped-handlers).

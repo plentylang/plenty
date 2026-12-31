@@ -70,8 +70,8 @@ pub enum SocketError:
 
 # What travels between connections. An application publishes `Message`; a
 # `Frame`, made by `frame`, goes to clients without waking a channel. Actor
-# messages are copied and can wait in an actor's node, so P holds text as
-# list[u8]: a node has no str, and Bytes has no copy.
+# messages are copied and can wait in an actor's node, so P holds bytes as
+# list[u8]: Bytes has no copy.
 pub enum Post[P]:
     Frame(bool, list[u8])
     Message(P)
