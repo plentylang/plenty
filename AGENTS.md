@@ -4,6 +4,12 @@ Statically typed language with Python-shaped syntax, single ownership with check
 
 `CLAUDE.md` is a symlink to this file. The book in `book/src/` is authoritative.
 
+## Concurrency design
+
+When proposing or reviewing a public concurrency API, apply the [design principles](book/src/design/principles.md#keep-concurrent-programs-simple) to a representative application example. Show the calling code in the PR or link to a runnable example. Include what happens on failure or cancellation.
+
+Ask **Would a programmer reasonably expect this problem to require this much code and knowledge?** Check which sequential helpers can be reused, what concepts the caller must learn, and who coordinates startup, cancellation and cleanup. Explain any added burden on callers and why the library or runtime cannot reasonably take it on.
+
 ## Where things are
 
 | Path | Contents |
