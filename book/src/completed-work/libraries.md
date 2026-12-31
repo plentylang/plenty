@@ -1482,3 +1482,11 @@ to the handlers of a parallel HTTP server. If a reused connection turns out to
 be closed or reset before the first byte of a reply, the command returns `Stale`
 and is not repeated. Connections lost later, or in the middle of a TLS record,
 return `Transport`.
+
+### PostgreSQL client
+
+The `postgres` package (issue #1161) connects and logs in to PostgreSQL 15 and 19
+with SCRAM-SHA-256, over TCP or TLS. It never continues in plaintext when TLS
+was asked for. It added
+[`can_start_tls`](../design/stdlib/net-transport.md) to the common transport, so
+that a client knows whether its transport was given TLS settings.

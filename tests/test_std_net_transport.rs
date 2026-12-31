@@ -53,18 +53,18 @@ fn failures_are_reported_once_and_end_the_transport() {
          Net(std.net.NetError.Cancelled)\n\
          Net(std.net.NetError.Refused)\n\
          Net(std.net.NetError.TimedOut)\n\
-         Step.Handshake Net(std.net.NetError.TimedOut) Closed False\n\
-         Step.Handshake Net(std.net.NetError.Cancelled) Closed False\n\
-         Step.Handshake Tls(std.tls.TlsError.Truncated) Closed False\n\
-         Step.Handshake lost Closed False\n\
-         Step.Read Net(std.net.NetError.TimedOut) Closed False\n\
-         Step.Read Net(std.net.NetError.Cancelled) Closed False\n\
-         Step.Read Closed Closed False\n\
-         Step.Read lost Closed False\n\
-         Step.Write Net(std.net.NetError.TimedOut) Closed False\n\
-         Step.Write Net(std.net.NetError.Cancelled) Closed False\n\
-         Step.Write lost Closed False\n\
-         Step.Write lost Closed False\n\
+         Step.Handshake Net(std.net.NetError.TimedOut) Closed False False\n\
+         Step.Handshake Net(std.net.NetError.Cancelled) Closed False False\n\
+         Step.Handshake Tls(std.tls.TlsError.Truncated) Closed False False\n\
+         Step.Handshake lost Closed False False\n\
+         Step.Read Net(std.net.NetError.TimedOut) Closed False False\n\
+         Step.Read Net(std.net.NetError.Cancelled) Closed False False\n\
+         Step.Read Closed Closed False False\n\
+         Step.Read lost Closed False False\n\
+         Step.Write Net(std.net.NetError.TimedOut) Closed False False\n\
+         Step.Write Net(std.net.NetError.Cancelled) Closed False False\n\
+         Step.Write lost Closed False False\n\
+         Step.Write lost Closed False False\n\
          Unread 1\n\
          2\n\
          Net(std.net.NetError.Cancelled) 0\n\

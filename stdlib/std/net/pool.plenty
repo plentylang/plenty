@@ -487,6 +487,9 @@ pub class Lease:
     pub def is_encrypted(self) -> bool:
         self._connection.has(2u8)
 
+    pub def can_start_tls(self) -> bool:
+        self._connection.has(3u8) and not self.is_encrypted()
+
     # The bytes that the last borrower gave to `release`; empty for a new
     # connection.
     pub def state(self) -> Result[Bytes, LeaseError]:

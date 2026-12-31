@@ -242,12 +242,13 @@ mod lending {
                  Transport(Tls(ExpiredCertificate)) True\n{refused}\
                  ok True\n{refused}\
                  name Transport(Tls(InvalidName))\n\
-                 bare Transport(NoTlsConfig) False\n\
-                 injected Transport(Unread) False\n\
+                 bare Transport(NoTlsConfig) False False\n\
+                 offer True\n\
+                 injected Transport(Unread) False True\n\
                  False True hello\n\
-                 Transport(AlreadyEncrypted)\n\
+                 Transport(AlreadyEncrypted) False\n\
                  True True hello\n\
-                 Transport(AlreadyEncrypted)\n\
+                 Transport(AlreadyEncrypted) False\n\
                  connections 1\n"
             ),
         );
