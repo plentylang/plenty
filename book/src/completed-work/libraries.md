@@ -1476,3 +1476,9 @@ Redis and Valkey. It is Plenty source in its own repository, with no change to
 the compiler or `std`. One client passes from `main`, a serial actor and a
 parallel actor, over TCP and TLS, against Redis 8.12 and Valkey 9.2. A fuzz
 target checks that replies decode alike however they are split.
+
+Its pool (issue #1160) lends clients that are already logged in to threads and
+to the handlers of a parallel HTTP server. If a reused connection turns out to
+be closed or reset before the first byte of a reply, the command returns `Stale`
+and is not repeated. Connections lost later, or in the middle of a TLS record,
+return `Transport`.
