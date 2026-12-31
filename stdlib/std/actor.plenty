@@ -11,7 +11,6 @@ from std.sync import CancellationToken, LockError, Mutex
 from std.time import Deadline, Duration, deadline_at, instant_at, monotonic_now
 
 # Operations of the runtime's `plenty_actor_heap`.
-const op_create: i64 = 0
 const op_discard: i64 = 1
 const op_used: i64 = 2
 const op_used_total: i64 = 3
@@ -36,6 +35,7 @@ const op_worker_leave: i64 = 29
 const op_delivery_used: i64 = 30
 const op_delivery_reserved: i64 = 31
 const op_memory_trap: i64 = 32
+const op_supported: i64 = 33
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
@@ -46,7 +46,7 @@ const op_io_waiting: i64 = 13
 const io_event: u64 = 1u64 << 63u64
 # `op_switch` argument and result naming the process allocator.
 const system: i64 = -1
-# `op_create` result on targets without actor heaps.
+# Admission result on targets without actor heaps.
 const unsupported: i64 = -4
 
 # The largest heap limit, 64 MiB. At most 1024 heaps are live per process.
@@ -262,13 +262,12 @@ pub class Stats:
     # `Down` mail for a parent that had stopped.
     pub lost: i64
 
-# Whether this target supports actor heaps.
+# Whether this target supports actor heaps. Any thread may ask.
 pub def supported() -> bool:
-    heap = __actor_heap(op_create, 4096)
-    if heap < 0:
-        return False
-    __actor_heap(op_discard, heap)
-    True
+    __actor_heap(op_supported, 0) == 1
+
+# The four totals below are for any thread, at any time. While actors run, each
+# heap is read at a slightly different moment, so a total is an estimate.
 
 # Live heaps in the process.
 pub def heaps_live() -> i64:
