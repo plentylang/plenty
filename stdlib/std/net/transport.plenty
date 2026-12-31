@@ -208,6 +208,8 @@ pub class TransportState:
     pub def write_all_before[C: Carrier](self: &mut TransportState, carrier: &mut C, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
         if not self._open:
             return Err(TransportError.Closed)
+        if len(source) == 0:
+            return Ok(())
         match carrier.send(source, deadline, cancel):
             case Ok(_):
                 Ok(())
@@ -224,6 +226,10 @@ pub class TransportState:
         # Plaintext that arrived with the server's last reply was not part of it.
         if self._start != self._stop:
             return Err(TransportError.Unread)
+        # Not left to the carrier, which may allocate before it looks at the
+        # token.
+        if cancel.is_cancelled():
+            return Err(self.failed(carrier, TransportError.Net(NetError.Cancelled)))
         match carrier.encrypt(deadline, cancel):
             case Ok(_):
                 Ok(())

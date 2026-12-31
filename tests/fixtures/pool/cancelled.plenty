@@ -42,6 +42,7 @@ def main() -> ():
             # The connection stays open until the lease goes, so that the client
             # can cancel its request first.
             print("lent", pool.stats().lent, lease.is_encrypted(), lease.can_start_tls()).unwrap()
+            print("state", name(lease.state())).unwrap()
             print(name(lease.release(b"")), target[0]).unwrap()
             show(&pool)
         print("received", server.join()).unwrap()
