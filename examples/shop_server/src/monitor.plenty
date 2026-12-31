@@ -1,0 +1,45 @@
+# Prints how many connections the pools hold.
+import std.env
+import std.net.pool
+from postgres import PgPool
+from redis import RedisPool
+from std.sync import CancellationToken, cancelled_before
+from std.time import deadline_after, monotonic_now, seconds
+
+# Reports every SHOP_REPORT_SECONDS until `stop`, or never if that is 0 or not set.
+pub def monitor(
+    database: &PgPool,
+    cache: &RedisPool,
+    stop: &CancellationToken
+) -> Result[(), AllocError | IoError | ParseError]:
+    every = match std.env.get("SHOP_REPORT_SECONDS")?:
+        case Some(text):
+            u32.parse(&text)?
+        case Nothing:
+            0u32
+    if every == 0u32:
+        return Ok(())
+    never = CancellationToken()?
+    while True:
+        next = deadline_after(&monotonic_now(), &seconds(every)).unwrap()
+        if Ok(_) = cancelled_before(stop, &next, &never):
+            return Ok(())
+        show("database", database.stats())?
+        show("cache", cache.stats())?
+        flush_stdout()?
+
+def show(name: &str, stats: std.net.pool.Stats) -> Result[(), IoError]:
+    print(
+        name,
+        "lent",
+        stats.lent,
+        "idle",
+        stats.idle,
+        "waiting",
+        stats.waiting,
+        "side",
+        stats.side,
+        "opened",
+        stats.opened
+    )?
+    Ok(())

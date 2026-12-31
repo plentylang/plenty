@@ -70,6 +70,23 @@ The database has two tables:
 - **Shutdown.** `SIGTERM` or Ctrl-C cancels `stop`. The server finishes its
   requests and returns, and only then does `main` close the pools.
 
+## Watch it
+
+A service that runs for months should show what it holds. `src/monitor.plenty`
+prints the state of both pools every `SHOP_REPORT_SECONDS`:
+
+```plenty fragment
+{{#include ../../../../examples/shop_server/src/monitor.plenty}}
+```
+
+- **Lent and waiting.** `waiting` above zero for long means that the pool is too
+  small or the database too slow. `lent` must return to zero without traffic.
+- **A thread of its own.** `main` starts it beside the server, and `stop` ends
+  both.
+- **Actor memory.** Only the server's threads can read `heaps_live` and
+  `heap_bytes_used`, so a handler reports them at `/-/actors`. A public service
+  would not show this path to everyone.
+
 ## Run it
 
 From `examples/shop_server`, load `schema.sql` into a database named `shop`

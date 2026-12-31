@@ -1524,6 +1524,11 @@ lists tested servers and compares the pool with PgBouncer. The lesson's program
 is `examples/shop_server`. Its `check.sh` runs it against real servers in
 Docker, including without Redis and with PostgreSQL suspended.
 
+`examples/shop_server/soak.py` (issue #1176) runs the same program for hours
+under load and seven kinds of fault, and compares its sales and resources after
+each. The [soak page](../development/database-soak.md) lists the checks, the
+defects that they detect, and the results.
+
 ### Clients that leave
 
 [`Response.disconnected()`](../design/stdlib/actor-http-server.md#when-the-client-leaves)

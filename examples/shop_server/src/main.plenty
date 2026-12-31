@@ -6,8 +6,10 @@ import std.http
 import std.net
 import std.ready
 import std.signal
+from monitor import monitor
 from postgres import PgError
 from redis import RedisError
+from std.actor import heap_bytes_used, heaps_live
 from std.actor.http.server import Request, Response, ServerError, config, serve_with_parallel
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
@@ -27,7 +29,13 @@ pub class Shop:
         # One deadline for all the work of a request, waits for a connection
         # included.
         deadline = deadline_after(&monotonic_now(), &seconds(2)).unwrap()
-        if request.head.method == "GET":
+        if item == "-/actors":
+            # For monitoring. Only the server's threads can read these totals.
+            response.send_text(
+                200,
+                &f"heaps {heaps_live()} bytes {heap_bytes_used()}\n"?
+            )?
+        elif request.head.method == "GET":
             # Nobody needs the amount once the client has gone.
             gone = response.disconnected()?
             match self.stock.amount(item, &deadline, &gone):
@@ -113,10 +121,16 @@ def main() -> Result[(), MainError]:
         std.signal.cancel_on,
         signals,
         stop.share()
-    ).drop_job()? as watcher, stop.cancel_on_exit():
+    ).drop_job()? as watcher, stop.cancel_on_exit(), spawn(
+        monitor,
+        &database,
+        &cache,
+        &stop
+    ).drop_job()? as reporter, stop.cancel_on_exit():
         served = serve_with_parallel(listener, Nothing, shops, &config(), &stop, 4)
         stop.cancel()
         drop(watcher.join()?)
+        reporter.join()?
         print("requests:", served?.requests)?
     # No handler is left, so this returns at once.
     deadline = deadline_after(&monotonic_now(), &seconds(1)).unwrap()
