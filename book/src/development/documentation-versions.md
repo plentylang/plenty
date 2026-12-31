@@ -18,9 +18,9 @@ catalog. Selecting another version retains the chapter if it exists there,
 otherwise opens the homepage. A heading may not exist in an older chapter;
 the browser still opens that chapter even when the fragment has no target.
 
-Redirect pages declared in `[output.html.redirect]` in `book/book.toml` are
-excluded from version-banner decoration; their destination pages carry the
-version label. Content pages must still have the expected mdBook layout.
+The version label appears at the bottom of the sidebar and at the end of
+printed copies. The build checks the mdBook layout on every content page
+and skips redirects declared in `[output.html.redirect]` in `book/book.toml`.
 
 ## Admit a published release
 

@@ -25,23 +25,59 @@ def development_metadata(repo):
 
 
 def decorate(output, metadata, redirects=()):
-    """Static label remains visible without JavaScript, including on print/404."""
-    banner = ('<aside class="docs-version" aria-label="Documentation version">'
-              f'{html.escape(metadata["label"])}'
-              '</aside>')
-    style = ('<style id="docs-version-style">.docs-version {padding:.65em 0;'
-             'margin-bottom:1.2em;border-bottom:1px solid currentColor;'
-             'font-size:.9em;overflow-wrap:anywhere}</style>')
+    """Keep the version in the sidebar, with a separate label for printed copies."""
+    label = html.escape(metadata["label"])
+    sidebar = ('<aside class="docs-version" aria-label="Documentation version">'
+               f'{label}</aside>')
+    # mdBook uses an iframe instead of the chapter scrollbox without JavaScript.
+    style = """<style id="docs-version-style">
+@media screen {
+    #mdbook-sidebar { display: flex; flex-direction: column; }
+    .sidebar .sidebar-scrollbox, .sidebar .sidebar-iframe-outer {
+        position: static;
+        flex: 1;
+        min-height: 0;
+        width: auto;
+    }
+    html:not(.js) .sidebar-scrollbox { display: none; }
+    html:not(.js) .sidebar noscript { display: contents; }
+    .docs-version {
+        padding: .8em 1em;
+        border-top: 1px solid var(--sidebar-spacer);
+        font-size: .9em;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+        max-height: 45%;
+        overflow-y: auto;
+    }
+    .docs-links {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        column-gap: .5em;
+        margin-top: .3em;
+    }
+    .docs-version a, .docs-version summary { color: var(--links); }
+    .docs-version summary { cursor: pointer; }
+    .docs-version ul { margin: .4em 0 0; padding: 0; list-style: none; }
+    .docs-version [aria-current] { color: var(--sidebar-active); }
+    .docs-print-version { display: none; }
+}
+</style>"""
     for page in output.rglob("*.html"):
         if page == output / "toc.html":
             continue  # mdBook's sidebar fragment, not a standalone page.
         if page.relative_to(output).as_posix() in redirects:
             continue  # Configured redirects have no content to label.
         content = page.read_text(encoding="utf-8")
-        if "<main>" not in content or "</head>" not in content:
+        before, nav, rest = content.partition('<nav id="mdbook-sidebar"')
+        if (not nav or "</head>" not in before or "</nav>" not in rest
+                or "<main>" not in rest or "</main>" not in rest):
             raise ValueError(f"Unsupported mdBook page layout: {page}")
-        content = content.replace("</head>", style + "\n</head>", 1)
-        content = content.replace("<main>", "<main>\n" + banner, 1)
+        content = before.replace("</head>", style + "\n</head>", 1)
+        content += nav + rest.replace("</nav>", sidebar + "</nav>", 1)
+        content = content.replace("</main>", f'<small class="docs-print-version">{label}</small></main>', 1)
         page.write_text(content, encoding="utf-8")
     (output / "docs-version.json").write_text(json.dumps(metadata, indent=2) + "\n")
 

@@ -16,10 +16,12 @@ def main() -> Result[(), AllocError | IoError | GraphError]:
     shop = town.add_node("shop")?
     park = town.add_node("park")?
     school = town.add_node("school")?
+
     town.add_edge(home, shop, 10)?
     town.add_edge(home, park, 4)?
     town.add_edge(park, shop, 3)?
     town.add_edge(shop, school, 6)?
+
     paths = town.dijkstra(home, &minutes)?
     for stop in paths.path(school)?:
         print(*town.node(stop))?
@@ -52,12 +54,15 @@ def main() -> Result[(), AllocError | IoError | GraphError]:
     home = town.add_node("home")?
     shop = town.add_node("shop")?
     park = town.add_node("park")?
+
     town.add_edge(home, shop, 10)?
     town.add_edge(home, park, 4)?
     town.add_edge(park, shop, 3)?
+
     print(town.remove_node(park))?
     print(town.contains_node(park), town.edge_count())?
     print(town.get_node_ref(park), town.get_node_ref(shop))?
+
     print(town.dijkstra(home, &minutes)?.distance(shop))?
     Ok(())
 ```
