@@ -1,0 +1,115 @@
+# Every way to leave a connection in an unknown state closes it, so the next
+# borrower opens another. `reuse` says which it got.
+def reuse(pool: Handle) -> str:
+    (lease, old) = take(pool, &soon(5u32), &token()).unwrap()
+    mut link = lease
+    said = ask(&mut link, b"mine\r\n", &soon(5u32), &token()).unwrap()
+    link.release(b"").unwrap()
+    f"{said} old={old}".unwrap()
+
+# Echoes lines on one connection at a time, but answers a line that starts with
+# `l` only after 30 ms and closes the connection after one that starts with `e`.
+# An answer to a connection that has gone is dropped.
+def serve(listener: TcpListener, stop: &CancellationToken) -> i64:
+    deadline = soon(60u32)
+    mut buffer = zeroed(4096)
+    mut accepted = 0
+    while True:
+        match listener.accept(&deadline, stop):
+            case Err(_):
+                return accepted
+            case Ok(found):
+                mut stream = found
+                accepted = accepted.wrapping_add(1)
+                mut open = True
+                while open:
+                    match stream.read_before(&mut buffer, 0, 4096, &deadline, stop):
+                        case Ok(size):
+                            if size == 0:
+                                open = False
+                            else:
+                                if buffer[0] == 108u8:
+                                    sleep(&milliseconds(30u32))
+                                open = stream.write_all_before(&buffer[:size], &deadline, stop).is_ok() and buffer[0] != 101u8
+                        case Err(_):
+                            open = False
+
+def main() -> ():
+    listener = listen(&loopback_v4(0u16), 64).unwrap()
+    mut settings = local(&listener)
+    settings.max_connections = 1
+    settings.max_side = 1
+    settings.max_state = 3
+    settings.setup = std.bytes.from_text("user\0secret").unwrap()
+    mut pool = std.net.pool.create(settings).unwrap()
+    shared = pool.handle()
+    now = soon(10u32)
+    never = token()
+    print(shared.setup().unwrap().len()).unwrap()
+    with spawn(serve, listener, &never).unwrap() as server, never.cancel_on_exit():
+        print("first", reuse(shared)).unwrap()
+        print("again", reuse(shared)).unwrap()
+
+        (dropped, _) = take(shared, &now, &never).unwrap()
+        drop(dropped)
+        print("dropped", reuse(shared)).unwrap()
+
+        (slow, _) = take(shared, &now, &never).unwrap()
+        mut late = slow
+        print("timeout", name(ask(&mut late, b"late\r\n", &briefly(5u32), &never).map_error(LeaseError.Transport))).unwrap()
+        print(name(late.release(b"")), reuse(shared)).unwrap()
+
+        (halted, _) = take(shared, &now, &never).unwrap()
+        mut link = halted
+        stop = token()
+        stop.cancel()
+        print("cancelled", name(ask(&mut link, b"late\r\n", &now, &stop).map_error(LeaseError.Transport))).unwrap()
+        print(name(link.release(b"")), reuse(shared)).unwrap()
+
+        # Two replies, of which the client reads one.
+        (double, _) = take(shared, &now, &never).unwrap()
+        mut twice = double
+        drop(ask(&mut twice, b"a\r\nb\r\n", &now, &never).unwrap())
+        print(len(twice.pending()), name(twice.release(b"")), reuse(shared)).unwrap()
+
+        # Returned without waiting for the reply, which arrives while idle.
+        (hasty, _) = take(shared, &now, &never).unwrap()
+        mut hurried = hasty
+        hurried.write_all_before(b"late\r\n", &now, &never).unwrap()
+        print(name(hurried.release(b""))).unwrap()
+        sleep(&milliseconds(500u32))
+        print("late reply", reuse(shared)).unwrap()
+
+        # The server closes an idle connection.
+        (ended, _) = take(shared, &now, &never).unwrap()
+        mut final = ended
+        drop(ask(&mut final, b"end\r\n", &now, &never).unwrap())
+        print(name(final.release(b""))).unwrap()
+        sleep(&milliseconds(300u32))
+        print("closed by server", reuse(shared)).unwrap()
+
+        (full, _) = take(shared, &now, &never).unwrap()
+        print(name(full.release(b"1234")), reuse(shared)).unwrap()
+
+        # Nobody returns the connection in time, or before the cancellation.
+        (held, _) = take(shared, &now, &never).unwrap()
+        print("acquire", name(shared.acquire(&briefly(5u32), &never)), name(shared.acquire(&now, &stop))).unwrap()
+        show(&pool)
+        aside = shared.side(&now, &never).unwrap()
+        print("side", name(shared.side(&now, &never))).unwrap()
+        show(&pool)
+        print(name(aside.release(b"")), name(held.release(b""))).unwrap()
+        show(&pool)
+        never.cancel()
+        # The side connection stayed in the listener's queue.
+        print("accepted", server.join()).unwrap()
+
+    # An idle connection that is too old is closed instead of lent.
+    again = listen(&loopback_v4(0u16), 64).unwrap()
+    mut brief = local(&again)
+    brief.max_idle = milliseconds(1u32)
+    fresh = std.net.pool.create(brief).unwrap()
+    for _ in range(2):
+        (lease, old) = take(fresh.handle(), &now, &token()).unwrap()
+        print("expired", old, name(lease.release(b""))).unwrap()
+        sleep(&milliseconds(5u32))

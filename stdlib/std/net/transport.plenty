@@ -12,7 +12,7 @@ from std.sync import CancellationToken
 from std.time import Deadline
 from std.tls import ClientConfig, Session, TlsError, TlsStream
 
-# Bytes of input a `Stream` holds, and so the longest line or message part
+# Bytes of input an `InputBuffer` holds, and so the longest line or message part
 # that a parser can view in place.
 const buffer_size: i64 = 16384
 
@@ -71,21 +71,99 @@ pub class TlsSettings:
     pub config: ClientConfig
     pub server_name: str
 
-def net_error(error: NetError) -> TransportError:
+# Names a socket error as a transport error.
+pub def from_net_error(error: NetError) -> TransportError:
     match error:
         case NetError.Stream(StreamError.Allocation(cause)):
             TransportError.Allocation(cause)
         case _ as other:
             TransportError.Net(other)
 
-def tls_error(error: TlsError) -> TransportError:
+# Names a TLS error as a transport error.
+pub def from_tls_error(error: TlsError) -> TransportError:
     match error:
         case TlsError.Net(cause):
-            net_error(cause)
+            from_net_error(cause)
         case TlsError.Allocation(cause):
             TransportError.Allocation(cause)
         case _ as other:
             TransportError.Tls(other)
+
+# One read from a connection into target[start:stop]; 0 at the end of input.
+pub protocol Source:
+    def receive(self: &mut Source, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
+        pass
+
+# The input half of a transport, for types that implement `Transport` over
+# their own connection.
+@redacted
+pub class InputBuffer:
+    _bytes: Bytes
+    _start: i64
+    _stop: i64
+
+    pub def pending(self) -> &[u8]:
+        &self._bytes[self._start:self._stop]
+
+    # Drops the first `count` pending bytes; more than are pending traps.
+    pub def consume(self: &mut InputBuffer, count: i64) -> ():
+        # Both cursors are ordered offsets in the buffer.
+        unchecked:
+            if count < 0 or count > self._stop - self._start:
+                __trap("consume: count is outside 0..=pending")
+            self._start += count
+
+    pub def clear(self: &mut InputBuffer) -> ():
+        self._start = 0
+        self._stop = 0
+
+    # `Transport.fill_before` over one read from `source`, whose error leaves
+    # nothing pending.
+    pub def fill_from[S: Source](self: &mut InputBuffer, source: &mut S, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
+        # Both cursors are ordered offsets in the buffer, and a read returns at
+        # most the free space.
+        unchecked:
+            if self._start == self._stop:
+                self.clear()
+            elif self._stop == buffer_size:
+                if self._start == 0:
+                    return Err(TransportError.TooLarge)
+                self._bytes.copy_within(self._start, self._stop, 0)
+                self._stop -= self._start
+                self._start = 0
+            match source.receive(&mut self._bytes, self._stop, buffer_size, deadline, cancel):
+                case Ok(count):
+                    self._stop += count
+                    Ok(count)
+                case Err(error):
+                    self.clear()
+                    Err(error)
+
+    # `Transport.read_exact_before`, reading from `source` straight into the
+    # target once the pending input is used.
+    pub def read_exact_from[S: Source](self: &mut InputBuffer, source: &mut S, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if not (0 <= start and start <= stop and stop <= target.len()):
+            __trap("read_exact_before: start/stop outside target")
+        # The range check above bounds `at`; every step adds at most the rest.
+        unchecked:
+            mut at = start
+            held = self._stop - self._start
+            if held > 0:
+                count = held if held < stop - start else stop - start
+                target.overwrite(at, &self._bytes[self._start:self._start + count])
+                self._start += count
+                at += count
+            while at < stop:
+                count = source.receive(target, at, stop, deadline, cancel)?
+                if count == 0:
+                    return Err(TransportError.Closed)
+                at += count
+            Ok(())
+
+pub def input_buffer() -> Result[InputBuffer, TransportError]:
+    mut bytes = std.bytes.with_capacity(buffer_size).map_error(TransportError.Allocation)?
+    bytes.resize(buffer_size, 0u8).map_error(TransportError.Allocation)?
+    Ok(InputBuffer(bytes, 0, 0))
 
 # The socket or the TLS session over it: at most one is present, and neither
 # after a failure.
@@ -101,15 +179,14 @@ class Link:
         self.tls = Nothing
         error
 
-    # One read into target[start:stop].
     def receive(self: &mut Link, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
         result = match &mut self.tcp:
             case Some(tcp):
-                tcp.read_before(target, start, stop, deadline, cancel).map_error(net_error)
+                tcp.read_before(target, start, stop, deadline, cancel).map_error(from_net_error)
             case Nothing:
                 match &mut self.tls:
                     case Some(tls):
-                        tls.read_before(target, start, stop, deadline, cancel).map_error(tls_error)
+                        tls.read_before(target, start, stop, deadline, cancel).map_error(from_tls_error)
                     case Nothing:
                         Err(TransportError.Closed)
         match result:
@@ -121,11 +198,11 @@ class Link:
     def send(self: &mut Link, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
         result = match &mut self.tcp:
             case Some(tcp):
-                tcp.write_all_before(source, deadline, cancel).map_error(net_error)
+                tcp.write_all_before(source, deadline, cancel).map_error(from_net_error)
             case Nothing:
                 match &mut self.tls:
                     case Some(tls):
-                        tls.write_all_before(source, deadline, cancel).map_error(tls_error)
+                        tls.write_all_before(source, deadline, cancel).map_error(from_tls_error)
                     case Nothing:
                         Err(TransportError.Closed)
         match result:
@@ -141,73 +218,34 @@ pub class Stream:
     _link: Link
     # Prepared by `connect`, until `start_tls` uses it.
     _session: Option[Session]
-    _input: Bytes
-    _start: i64
-    _stop: i64
-
-    # Input from before a failure must not pass for a reply after it.
-    def failed(self: &mut Stream, error: TransportError) -> TransportError:
-        self._start = 0
-        self._stop = 0
-        self._link.failed(error)
+    _input: InputBuffer
 
     pub def pending(self) -> &[u8]:
-        &self._input[self._start:self._stop]
+        self._input.pending()
 
     pub def consume(self: &mut Stream, count: i64) -> ():
-        # Both cursors are ordered offsets in the input buffer.
-        unchecked:
-            if count < 0 or count > self._stop - self._start:
-                __trap("consume: count is outside 0..=pending")
-            self._start += count
+        self._input.consume(count)
 
     pub def fill_before(self: &mut Stream, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
-        # Both cursors are ordered offsets in the input buffer, and a read
-        # returns at most the free space.
-        unchecked:
-            if self._start == self._stop:
-                self._start = 0
-                self._stop = 0
-            elif self._stop == buffer_size:
-                if self._start == 0:
-                    return Err(TransportError.TooLarge)
-                self._input.copy_within(self._start, self._stop, 0)
-                self._stop -= self._start
-                self._start = 0
-            match self._link.receive(&mut self._input, self._stop, buffer_size, deadline, cancel):
-                case Ok(count):
-                    self._stop += count
-                    Ok(count)
-                case Err(error):
-                    Err(self.failed(error))
+        self._input.fill_from(&mut self._link, deadline, cancel)
 
     pub def read_exact_before(self: &mut Stream, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        if not (0 <= start and start <= stop and stop <= target.len()):
-            __trap("read_exact_before: start/stop outside target")
         if not self._link.is_open():
             return Err(TransportError.Closed)
-        # The range check above bounds `at`; every step adds at most the rest.
-        unchecked:
-            mut at = start
-            held = self._stop - self._start
-            if held > 0:
-                count = held if held < stop - start else stop - start
-                target.overwrite(at, &self._input[self._start:self._start + count])
-                self._start += count
-                at += count
-            while at < stop:
-                count = self._link.receive(target, at, stop, deadline, cancel)?
-                if count == 0:
-                    return Err(self.failed(TransportError.Closed))
-                at += count
-            Ok(())
+        match self._input.read_exact_from(&mut self._link, target, start, stop, deadline, cancel):
+            case Ok(_):
+                Ok(())
+            case Err(error):
+                Err(self._link.failed(error))
 
     pub def write_all_before(self: &mut Stream, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
         match self._link.send(source, deadline, cancel):
             case Ok(_):
                 Ok(())
             case Err(error):
-                Err(self.failed(error))
+                # Input from before the failure must not pass for a later reply.
+                self._input.clear()
+                Err(error)
 
     pub def start_tls(self: &mut Stream, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
         if self._link.tls.is_some():
@@ -216,13 +254,13 @@ pub class Stream:
             return Err(TransportError.Closed)
         if self._session.is_none():
             return Err(TransportError.NoTlsConfig)
-        if self._start != self._stop:
+        if len(self._input.pending()) > 0:
             return Err(TransportError.Unread)
         # Taking the socket out leaves the stream unusable if a step fails.
         tcp = replace(self._link.tcp, Nothing).ok_or(TransportError.Closed)?
         session = replace(self._session, Nothing).ok_or(TransportError.NoTlsConfig)?
-        mut tls = std.tls.client_stream(session, tcp).map_error(tls_error)?
-        tls.handshake_before(deadline, cancel).map_error(tls_error)?
+        mut tls = std.tls.client_stream(session, tcp).map_error(from_tls_error)?
+        tls.handshake_before(deadline, cancel).map_error(from_tls_error)?
         self._link.tls = Some(tls)
         Ok(())
 
@@ -232,18 +270,17 @@ pub class Stream:
     # Closes the connection, sending close_notify first under TLS. Closing a
     # stream that failed or was closed does nothing.
     pub def close_before(self: &mut Stream, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
-        self._start = 0
-        self._stop = 0
+        self._input.clear()
         match replace(self._link.tls, Nothing):
             case Some(tls):
                 mut open = tls
-                return open.close_before(deadline, cancel).map_error(tls_error)
+                return open.close_before(deadline, cancel).map_error(from_tls_error)
             case Nothing:
                 pass
         match replace(self._link.tcp, Nothing):
             case Some(tcp):
                 mut open = tcp
-                open.close().map_error(def(error: StreamError) -> TransportError: net_error(NetError.Stream(error)))
+                open.close().map_error(def(error: StreamError) -> TransportError: from_net_error(NetError.Stream(error)))
             case Nothing:
                 Ok(())
 
@@ -251,15 +288,14 @@ pub class Stream:
 # Nagle's algorithm. The stream starts in plaintext; `tls` lets it change to TLS
 # with `start_tls`, and is borrowed only for this call.
 pub def connect(host: &strview, port: u16, tls: Option[&TlsSettings], deadline: &Deadline, cancel: &CancellationToken) -> Result[Stream, TransportError]:
-    mut input = std.bytes.with_capacity(buffer_size).map_error(TransportError.Allocation)?
-    input.resize(buffer_size, 0u8).map_error(TransportError.Allocation)?
+    input = input_buffer()?
     session = match tls:
         case Some(settings):
-            Some(std.tls.client_session(&settings.config, &settings.server_name).map_error(tls_error)?)
+            Some(std.tls.client_session(&settings.config, &settings.server_name).map_error(from_tls_error)?)
         case Nothing:
             Nothing
-    tcp = dial(host, port, deadline, cancel).map_error(net_error)?
-    Ok(Stream(Link(Some(tcp), Nothing), session, input, 0, 0))
+    tcp = dial(host, port, deadline, cancel).map_error(from_net_error)?
+    Ok(Stream(Link(Some(tcp), Nothing), session, input))
 
 def dial(host: &strview, port: u16, deadline: &Deadline, cancel: &CancellationToken) -> Result[TcpStream, NetError]:
     addresses = std.net.resolve(host, port, deadline, cancel)?

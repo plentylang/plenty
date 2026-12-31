@@ -1,0 +1,212 @@
+//! `std.net.pool`: connections lent to threads and actors in turn. Each
+//! fixture prints what a borrower or the pool's owner can observe; nothing
+//! leaves 127.0.0.1.
+mod support;
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod lending {
+    use super::support;
+    use std::process::Command;
+    use std::time::Duration;
+
+    fn check(body: &str, expected: &str) {
+        let source = concat_source(body);
+        for optimize in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = support::write_main(dir.path(), &source);
+            let executable = dir.path().join("pool");
+            let options = plenty::CompileOptions {
+                optimize,
+                ..Default::default()
+            };
+            plenty::compile_file_to_executable_with_options(&input, &executable, None, &options)
+                .unwrap();
+            let output = support::output_within(
+                &mut Command::new(executable),
+                b"",
+                Duration::from_secs(120),
+            );
+            let output = String::from_utf8(support::assert_success(output).stdout)
+                .unwrap()
+                .replace("std.net.pool.LeaseError.", "")
+                .replace("std.net.transport.TransportError.", "")
+                .replace("std.net.NetError.", "");
+            assert_eq!(output, expected, "optimize={optimize}");
+        }
+    }
+
+    fn concat_source(body: &str) -> String {
+        format!("{}{body}", include_str!("fixtures/pool/prelude.plenty"))
+    }
+
+    #[test]
+    fn actors_and_a_thread_share_one_connection() {
+        check(
+            include_str!("fixtures/pool/shared.plenty"),
+            "2 True\n\
+             lent 0 idle 1 waiting 0 side 0 opened 1\n\
+             True 150\n\
+             connections 1 heaps 0\n",
+        );
+    }
+
+    #[test]
+    fn waiters_are_served_in_order_of_arrival() {
+        check(
+            include_str!("fixtures/pool/queue.plenty"),
+            "QueueFull\n\
+             lent 1 idle 0 waiting 4 side 0 opened 2\n\
+             True True 3\n\
+             1\n2\n3\n4\n\
+             lent 0 idle 1 waiting 0 side 0 opened 2\n",
+        );
+    }
+
+    #[test]
+    fn a_connection_in_an_unknown_state_is_never_lent_again() {
+        check(
+            include_str!("fixtures/pool/failures.plenty"),
+            "11\n\
+             first mine old=False\n\
+             again mine old=True\n\
+             dropped mine old=False\n\
+             timeout Transport(Net(TimedOut))\n\
+             Closed mine old=False\n\
+             cancelled Transport(Net(Cancelled))\n\
+             Closed mine old=False\n\
+             3 Unread mine old=False\n\
+             ok\n\
+             late reply mine old=False\n\
+             ok\n\
+             closed by server mine old=False\n\
+             StateTooLarge mine old=False\n\
+             acquire TimedOut Cancelled\n\
+             lent 1 idle 0 waiting 0 side 0 opened 8\n\
+             side QueueFull\n\
+             lent 1 idle 0 waiting 0 side 1 opened 9\n\
+             ok ok\n\
+             lent 0 idle 1 waiting 0 side 0 opened 9\n\
+             accepted 8\n\
+             expired False ok\n\
+             expired False ok\n",
+        );
+    }
+
+    #[test]
+    fn a_cancelled_command_is_never_sent_and_ends_the_lease() {
+        check(
+            include_str!("fixtures/pool/cancelled.plenty"),
+            "write Transport(Net(Cancelled)) 0\n\
+             Transport(Closed)\n\
+             Transport(Closed)\n\
+             Transport(Closed) Transport(Closed) Transport(Closed)\n\
+             Closed 0\n\
+             lent 0 idle 0 waiting 0 side 0 opened 1\n\
+             read Transport(Net(Cancelled)) 0\n\
+             Transport(Closed)\n\
+             Transport(Closed)\n\
+             Transport(Closed) Transport(Closed) Transport(Closed)\n\
+             Closed 0\n\
+             lent 0 idle 0 waiting 0 side 0 opened 2\n\
+             received 0\n",
+        );
+    }
+
+    #[test]
+    fn closing_a_pool_ends_every_loan_and_wait() {
+        check(
+            include_str!("fixtures/pool/closing.plenty"),
+            "lent 2 idle 0 waiting 1 side 0 opened 1\n\
+             reader 1 waiter Closed\n\
+             close StillLent\n\
+             open Closed\n\
+             close ok\n\
+             close ok\n\
+             lent 0 idle 0 waiting 0 side 0 opened 0\n\
+             stale Closed Closed\n\
+             dropped Transport(Closed)\n\
+             Closed\n\
+             descriptors 0\n",
+        );
+    }
+
+    #[test]
+    fn an_actor_that_ends_in_any_state_frees_its_place() {
+        check(
+            include_str!("fixtures/pool/traps.plenty"),
+            "trapped 500 parked 400\ndescriptors 0\nmemory True\n",
+        );
+    }
+}
+
+/// A lease refers to its borrower's heap, so an actor uses it within one
+/// handler.
+#[test]
+fn a_lease_cannot_be_stored_in_a_node_or_sent() {
+    let source = |field: &str, message: &str, body: &str| {
+        format!(
+            "from std.actor import Address, Context, Mail, stage
+from std.net.pool import Lease, LeaseError
+
+pub class Holder:
+    value: {field}
+
+    pub def started(self: &mut Holder, ctx: &mut Context[{message}, LeaseError]) -> Result[(), LeaseError]:
+        Ok(())
+
+    pub def receive(self: &mut Holder, mail: Mail[{message}, LeaseError], ctx: &mut Context[{message}, LeaseError]) -> Result[(), LeaseError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[{message}, LeaseError]) -> Result[Option[Holder], LeaseError]:
+        Ok(Nothing)
+
+def use(lease: Lease) -> ():
+    mut actors = stage[Holder, {message}, LeaseError](1, 1, 1).unwrap()
+    {body}
+
+def main() -> ():
+    pass
+"
+        )
+    };
+    let error = support::check_file_error(&source(
+        "Lease",
+        "()",
+        "drop(actors.start(Holder(lease), 65536))",
+    ));
+    assert!(
+        error.contains("an actor node cannot hold `ByteStorage`"),
+        "{error}"
+    );
+    let error = support::check_file_error(&source(
+        "i64",
+        "Lease",
+        "drop(actors.send(actors.start(Holder(1), 65536).unwrap(), lease))",
+    ));
+    assert!(error.contains("this resource cannot be copied"), "{error}");
+}
+
+#[test]
+fn a_configuration_the_pool_cannot_hold_is_an_error() {
+    let output = support::run_file_stdout(
+        r#"import std.net.pool
+
+def main() -> ():
+    mut large = std.net.pool.config("127.0.0.1", 1u16).unwrap()
+    large.max_connections = 65536
+    match std.net.pool.create(large):
+        case Ok(_):
+            print("created").unwrap()
+        case Err(error):
+            print(error).unwrap()
+"#,
+    );
+    assert_eq!(
+        output,
+        "std.net.pool.LeaseError.Allocation(AllocError.CapacityOverflow)"
+    );
+}

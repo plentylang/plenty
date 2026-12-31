@@ -118,6 +118,7 @@ connections to threads and actors.
 | 4 | Redis commands | Handlers on a parallel stage share a pool under load |
 | 5 | PostgreSQL: SCRAM, parameterized queries, transactions, cancellation | Works directly and through PgBouncer in transaction mode |
 | 6 | MySQL and MariaDB, with TLS for full `caching_sha2_password` authentication | Steps 4 and 5 needed no change to the shared parts |
+| 7 | An operation that ends one suspended actor, then optional cancellation when an HTTP client disconnects | The pool recovers every connection that the ended handler had borrowed |
 
 The transport comes first because the pool's lease implements it. Step 3 does
 not depend on the others. B103 in the [backlog](../backlog.md) lists the issues.

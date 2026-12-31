@@ -1440,3 +1440,10 @@ run one generic client over TCP, TLS and upgraded TCP from `main`, a serial
 actor and a parallel actor; split its input at every byte; and check timeout,
 cancellation, close and reset while connecting, in the handshake, and in reads
 and writes. The remaining work is B103 in the [backlog](../backlog.md).
+
+[`std.net.pool`](../design/stdlib/net-pool.md) (issue #1153) lends TCP
+connections to threads and actors from a native registry. The tests share one
+connection between a thread and two actors; check the order of waiters, every
+failure that must close a connection, and closing with loans outstanding; and
+end 1,000 actors in ten states of a loan without leaving a place, descriptor or
+memory behind.

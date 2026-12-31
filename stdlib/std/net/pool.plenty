@@ -1,0 +1,448 @@
+# Connections to one server, lent to threads and actors in turn so that each
+# user does not pay for connecting again. The pool owns the sockets; a `Lease`
+# is a `Transport` that reads and writes one of them.
+# See book/src/design/stdlib/net-pool.md.
+import std.bytes
+import std.net
+from std.bytes import Bytes
+from std.net import IpAddress, NetError, SocketAddress
+from std.net.transport import InputBuffer, TlsSettings, TransportError, from_net_error, input_buffer
+from std.sync import CancellationToken
+from std.time import Deadline, Duration, monotonic_now, seconds
+
+# Outcomes of the runtime's pool operations. Byte counts are never negative.
+const ready: i64 = 0
+const empty: i64 = 1
+const closed: i64 = -1
+const queue_full: i64 = -2
+const state_too_large: i64 = -3
+
+const readable: u8 = 1
+const writable: u8 = 2
+# EINTR.
+const interrupted: i32 = 4
+
+@copy
+pub enum LeaseError:
+    # The pool or the connection is closed.
+    Closed
+    # `max_waiters` callers already wait, or `max_side` side connections are open.
+    QueueFull
+    TimedOut
+    Cancelled
+    # `release` found input that the client had not consumed.
+    Unread
+    # `release` was given more than `max_state` bytes.
+    StateTooLarge
+    # `close` ended while connections were still lent.
+    StillLent
+    # The platform has no pools, or the configuration needs a missing feature.
+    Unsupported
+    Transport(TransportError)
+    Allocation(AllocError)
+
+def leased(error: TransportError) -> LeaseError:
+    match error:
+        case TransportError.Net(NetError.TimedOut):
+            LeaseError.TimedOut
+        case TransportError.Net(NetError.Cancelled):
+            LeaseError.Cancelled
+        case TransportError.Closed:
+            LeaseError.Closed
+        case TransportError.Allocation(cause):
+            LeaseError.Allocation(cause)
+        case _ as other:
+            LeaseError.Transport(other)
+
+def refused(error: IoError) -> LeaseError:
+    if error == IoError.Unsupported:
+        LeaseError.Unsupported
+    else:
+        leased(from_net_error(std.net.from_io_error(error)))
+
+def native[T](result: Result[T, IoError]) -> Result[T, LeaseError]:
+    result.map_error(refused)
+
+# The server and the limits of a pool. Start from `config` and change fields.
+@redacted
+pub class Config:
+    pub host: str
+    pub port: u16
+    pub tls: Option[TlsSettings]
+    # Settings of the client library, such as the user and password in its own
+    # encoding. Borrowers read them with `Handle.setup`.
+    pub setup: Bytes
+    pub max_connections: Positive[i64]
+    # Callers that may wait for a connection at once.
+    pub max_waiters: NonNegative[i64]
+    # Connections that `Handle.side` may add to `max_connections`.
+    pub max_side: NonNegative[i64]
+    # Bytes of client state kept with an idle connection.
+    pub max_state: NonNegative[i64]
+    # An idle connection older than this is closed.
+    pub max_idle: Duration
+
+# 16 connections, 256 waiters, 2 side connections, 4096 bytes of state, 5 idle
+# minutes, no TLS and no setup bytes.
+pub def config(host: str, port: u16) -> Result[Config, LeaseError]:
+    setup = std.bytes.empty().map_error(LeaseError.Allocation)?
+    Ok(Config(host, port, Nothing, setup, 16, 256, 2, 4096, seconds(300u32)))
+
+def limited(value: i64, limit: i64) -> Result[u64, LeaseError]:
+    if value > limit:
+        return Err(LeaseError.Allocation(AllocError.CapacityOverflow))
+    # Every caller's type rules out negative values.
+    Ok(u64.wrapping_from(value))
+
+# Creates an empty pool; connections are opened as borrowers need them.
+# Allocation(CapacityOverflow) if a limit is above 65,535 connections or
+# 4,294,967,295 waiters or bytes, or if the process has 256 pools.
+pub def create(config: Config) -> Result[Pool, LeaseError]:
+    if config.tls.is_some():
+        return Err(LeaseError.Unsupported)
+    connections = limited(config.max_connections.get(), 65535)?
+    side = limited(config.max_side.get(), 65535)?
+    waiters = limited(config.max_waiters.get(), 4294967295)?
+    state = limited(config.max_state.get(), 4294967295)?
+    shape = u64(config.port) | connections << 16u64 | side << 32u64
+    hold = native(__pool_open(&config.host, &config.setup, shape, waiters << 32u64 | state, config.max_idle.as_nanoseconds()))?
+    Ok(Pool(hold))
+
+@copy
+pub class Stats:
+    pub lent: i64
+    pub idle: i64
+    pub waiting: i64
+    pub side: i64
+    # Connections opened since the pool was created, side ones included.
+    pub opened: i64
+
+# Owns the connections. Dropping it closes the pool without waiting for the
+# borrowers, whose leases then fail with Closed.
+@redacted
+pub class Pool:
+    _hold: ByteStorage
+
+    pub def handle(self) -> Handle:
+        match __pool_hold_number(self._hold, 0u8):
+            case Ok(id):
+                Handle(u64.wrapping_from(id))
+            case Err(_):
+                Handle(0u64)
+
+    # Counts at the moment of the call, each read on its own. Zeros once closed.
+    pub def stats(self) -> Stats:
+        id = self.handle()._id
+        Stats(counted(id, 3u8), counted(id, 4u8), counted(id, 5u8), counted(id, 6u8), counted(id, 7u8))
+
+    # Refuses new borrowers, fails waiting ones, closes idle connections and
+    # shuts down lent ones, then waits until every borrower has let go. After
+    # StillLent the pool stays closed, and another call waits again.
+    pub def close(self: &mut Pool, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LeaseError]:
+        while native(__pool_close(self._hold))? != ready:
+            match wait_for(&self._hold, readable, deadline, cancel):
+                case Err(LeaseError.TimedOut):
+                    return Err(LeaseError.StillLent)
+                case _ as result:
+                    result?
+        Ok(())
+
+def counted(id: u64, which: u8) -> i64:
+    match __pool_number(id, which):
+        case Ok(count):
+            count if count > 0 else 0
+        case Err(_):
+            0
+
+# Refers to a pool from any thread or actor. It holds only a number, so it can
+# be a field of an actor's node or message.
+@copy
+pub class Handle:
+    _id: u64
+
+    # Borrows an idle connection, or the right to open one if there is none and
+    # the pool has room. Otherwise waits for a connection, in order of arrival.
+    pub def acquire(self, deadline: &Deadline, cancel: &CancellationToken) -> Result[Acquired, LeaseError]:
+        mut hold = native(__pool_hold(self._id, 0u8))?
+        if obtained(&mut hold, deadline, cancel)? == empty:
+            return Ok(Acquired.Empty(Slot(hold)))
+        input = input_buffer().map_error(leased)?
+        Ok(Acquired.Ready(Lease(Connection(Some(hold)), input)))
+
+    # Opens another connection to the same server for a short message such as
+    # a query cancellation. It never waits for room and is always closed after
+    # use.
+    pub def side(self, deadline: &Deadline, cancel: &CancellationToken) -> Result[Lease, LeaseError]:
+        mut hold = native(__pool_hold(self._id, 1u8))?
+        obtained(&mut hold, deadline, cancel)?
+        Slot(hold).open(deadline, cancel)
+
+    # A copy of the configuration's setup bytes.
+    pub def setup(self) -> Result[Bytes, LeaseError]:
+        copied(self._id, 1u8)
+
+def zeroed(count: i64) -> Result[Bytes, LeaseError]:
+    if count < 0:
+        return Err(LeaseError.Closed)
+    mut out = std.bytes.with_capacity(count).map_error(LeaseError.Allocation)?
+    out.resize(count, 0u8).map_error(LeaseError.Allocation)?
+    Ok(out)
+
+# The pool's host (0) or setup bytes (1).
+def copied(id: u64, which: u8) -> Result[Bytes, LeaseError]:
+    mut out = zeroed(native(__pool_number(id, 1u8 if which == 0u8 else 2u8))?)?
+    if native(__pool_copy(out, id, which))? < 0:
+        return Err(LeaseError.Closed)
+    Ok(out)
+
+# Waits until the hold's connection or its place in the queue is ready.
+def wait_for(hold: &ByteStorage, interest: u8, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LeaseError]:
+    while True:
+        if cancel.is_cancelled():
+            return Err(LeaseError.Cancelled)
+        now = monotonic_now()
+        match __pool_wait(hold, interest, deadline.remaining(&now).as_nanoseconds(), cancel):
+            case Ok(bits):
+                if bits != 0:
+                    return Ok(())
+            case Err(error):
+                if error != IoError.System(interrupted):
+                    return Err(refused(error))
+        if cancel.is_cancelled():
+            return Err(LeaseError.Cancelled)
+        if deadline.expired(&monotonic_now()):
+            return Err(LeaseError.TimedOut)
+
+# Gets a place: `ready` with a connection, or `empty`. Dropping the hold after
+# an error leaves the queue.
+def obtained(hold: &mut ByteStorage, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, LeaseError]:
+    if cancel.is_cancelled():
+        return Err(LeaseError.Cancelled)
+    mut late = False
+    while True:
+        status = native(__pool_acquire(hold))?
+        if status == ready or status == empty:
+            return Ok(status)
+        if status == closed:
+            return Err(LeaseError.Closed)
+        if status == queue_full:
+            return Err(LeaseError.QueueFull)
+        if late:
+            return Err(LeaseError.TimedOut)
+        match wait_for(hold, readable, deadline, cancel):
+            # A place granted just before the deadline is still used.
+            case Err(LeaseError.TimedOut):
+                late = True
+            case _ as result:
+                result?
+
+pub enum Acquired:
+    # An open connection, with the state its last user saved.
+    Ready(Lease)
+    # Room for a connection that the borrower must open and set up.
+    Empty(Slot)
+
+# Room for one connection. Dropping it gives the room to the next borrower.
+@redacted
+pub class Slot:
+    _hold: ByteStorage
+
+    # Connects to the pool's server, trying each of its addresses in order, and
+    # turns off Nagle's algorithm.
+    pub def open(self: Slot, deadline: &Deadline, cancel: &CancellationToken) -> Result[Lease, LeaseError]:
+        mut hold = self._hold
+        id = u64.wrapping_from(native(__pool_hold_number(hold, 0u8))?)
+        port = native(__pool_number(id, 0u8))?
+        if port < 0:
+            return Err(LeaseError.Closed)
+        # The host came from a `str`, so only allocation can fail.
+        host = copied(id, 0u8)?.to_text_lossy().map_error(LeaseError.Allocation)?
+        addresses = std.net.resolve(&host, u16.wrapping_from(port), deadline, cancel).map_error(from_net_error).map_error(leased)?
+        input = input_buffer().map_error(leased)?
+        mut last = LeaseError.Transport(TransportError.Net(NetError.NameNotFound))
+        for address in &addresses:
+            match connected(&mut hold, address, deadline, cancel):
+                case Ok(_):
+                    return Ok(Lease(Connection(Some(hold)), input))
+                case Err(error):
+                    if error == LeaseError.TimedOut or error == LeaseError.Cancelled or error == LeaseError.Closed:
+                        return Err(error)
+                    last = error
+        Err(last)
+
+def transient(error: IoError) -> bool:
+    error == IoError.System(interrupted) or std.net.from_io_error(error) == NetError.WouldBlock
+
+def connected(hold: &mut ByteStorage, address: &SocketAddress, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LeaseError]:
+    place = u64(address.port) << 8u64 | u64(address.scope) << 32u64
+    status = match address.ip:
+        case IpAddress.V4(bits):
+            __pool_connect(hold, place | 4u64, 0u64, u64(bits))
+        case IpAddress.V6(high, low):
+            __pool_connect(hold, place | 6u64, high, low)
+    if native(status)? < 0:
+        return Err(LeaseError.Closed)
+    while True:
+        wait_for(hold, writable, deadline, cancel)?
+        match __pool_connected(hold):
+            case Ok(status):
+                return Ok(()) if status >= 0 else Err(LeaseError.Closed)
+            case Err(error):
+                if not transient(error):
+                    return Err(refused(error))
+
+# The socket of a `Lease`, absent after a failure. Dropping the hold closes the
+# connection and frees its room. Public so that `InputBuffer` can read from it;
+# clients use `Lease`.
+pub class Connection:
+    _hold: Option[ByteStorage]
+
+    def is_open(self) -> bool:
+        self._hold.is_some()
+
+    def failed(self: &mut Connection, error: TransportError) -> TransportError:
+        self._hold = Nothing
+        error
+
+    pub def receive(self: &mut Connection, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
+        result = match &mut self._hold:
+            case Some(hold):
+                received(hold, target, start, stop, deadline, cancel)
+            case Nothing:
+                Err(TransportError.Closed)
+        match result:
+            case Ok(count):
+                Ok(count)
+            case Err(error):
+                Err(self.failed(error))
+
+    def send(self: &mut Connection, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        result = match &mut self._hold:
+            case Some(hold):
+                sent(hold, source, deadline, cancel)
+            case Nothing:
+                Err(TransportError.Closed)
+        match result:
+            case Ok(_):
+                Ok(())
+            case Err(error):
+                Err(self.failed(error))
+
+# Checked before every attempt, since a small transfer rarely waits.
+def permitted(cancel: &CancellationToken) -> Result[(), TransportError]:
+    if cancel.is_cancelled():
+        return Err(TransportError.Net(NetError.Cancelled))
+    Ok(())
+
+# Waits to repeat a transfer that would have blocked. Any other error is
+# returned.
+def retried(hold: &ByteStorage, error: IoError, interest: u8, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+    if not transient(error):
+        return Err(from_net_error(std.net.from_io_error(error)))
+    match wait_for(hold, interest, deadline, cancel):
+        case Ok(_):
+            Ok(())
+        case Err(LeaseError.TimedOut):
+            Err(TransportError.Net(NetError.TimedOut))
+        case Err(LeaseError.Cancelled):
+            Err(TransportError.Net(NetError.Cancelled))
+        case Err(LeaseError.Transport(cause)):
+            Err(cause)
+        case Err(LeaseError.Allocation(cause)):
+            Err(TransportError.Allocation(cause))
+        case Err(_):
+            Err(TransportError.Closed)
+
+def received(hold: &mut ByteStorage, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
+    while True:
+        permitted(cancel)?
+        match __pool_read(target, start, stop, hold):
+            case Ok(count):
+                return Ok(count) if count >= 0 else Err(TransportError.Closed)
+            case Err(error):
+                retried(hold, error, readable, deadline, cancel)?
+
+def sent(hold: &mut ByteStorage, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+    # Each write reports at most the rest.
+    unchecked:
+        mut at = 0
+        while at < len(source):
+            permitted(cancel)?
+            match __pool_write(&source[at:], hold):
+                case Ok(count):
+                    if count < 0:
+                        return Err(TransportError.Closed)
+                    at += count
+                case Err(error):
+                    retried(hold, error, writable, deadline, cancel)?
+        Ok(())
+
+# A borrowed connection; a `Transport`. Dropping it, also after an error, a
+# timeout or a cancellation, closes the connection, since a reply may still be
+# on its way. Only `release` makes the connection available again.
+@redacted
+pub class Lease:
+    _connection: Connection
+    _input: InputBuffer
+
+    pub def pending(self) -> &[u8]:
+        self._input.pending()
+
+    pub def consume(self: &mut Lease, count: i64) -> ():
+        self._input.consume(count)
+
+    pub def fill_before(self: &mut Lease, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
+        self._input.fill_from(&mut self._connection, deadline, cancel)
+
+    pub def read_exact_before(self: &mut Lease, target: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if not self._connection.is_open():
+            return Err(TransportError.Closed)
+        match self._input.read_exact_from(&mut self._connection, target, start, stop, deadline, cancel):
+            case Ok(_):
+                Ok(())
+            case Err(error):
+                Err(self._connection.failed(error))
+
+    pub def write_all_before(self: &mut Lease, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        match self._connection.send(source, deadline, cancel):
+            case Ok(_):
+                Ok(())
+            case Err(error):
+                self._input.clear()
+                Err(error)
+
+    pub def start_tls(self: &mut Lease, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
+        if self._connection._hold.is_none():
+            return Err(TransportError.Closed)
+        Err(TransportError.NoTlsConfig)
+
+    pub def is_encrypted(self) -> bool:
+        False
+
+    # The bytes that the last borrower gave to `release`; empty for a new
+    # connection.
+    pub def state(self) -> Result[Bytes, LeaseError]:
+        match &self._connection._hold:
+            case Some(hold):
+                mut out = zeroed(native(__pool_hold_number(hold, 1u8))?)?
+                if native(__pool_state(out, hold))? < 0:
+                    return Err(LeaseError.Closed)
+                Ok(out)
+            case Nothing:
+                Err(LeaseError.Closed)
+
+    # Returns the connection for reuse, with `state` for its next borrower. The
+    # client must have read every reply to its requests. On an error, and for a
+    # side connection, it is closed.
+    pub def release(self: Lease, state: &[u8]) -> Result[(), LeaseError]:
+        if len(self._input.pending()) > 0:
+            return Err(LeaseError.Unread)
+        match self._connection._hold:
+            case Some(hold):
+                mut held = hold
+                status = native(__pool_release(held, state))?
+                if status == state_too_large:
+                    return Err(LeaseError.StateTooLarge)
+                return Ok(()) if status >= 0 else Err(LeaseError.Closed)
+            case Nothing:
+                Err(LeaseError.Closed)

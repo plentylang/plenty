@@ -1,0 +1,51 @@
+# Two actors on a stage with two workers and a plain thread contend for one
+# connection. Each turn adds one to a count kept as the connection's state.
+const turns: i64 = 50
+
+def run_turns(pool: Handle) -> Result[(), LeaseError]:
+    deadline = soon(30u32)
+    cancel = token()
+    for turn in range(turns):
+        (found, _) = take(pool, &deadline, &cancel)?
+        mut lease = found
+        mut state = lease.state()?
+        reply = ask(&mut lease, b"ping\r\n", &deadline, &cancel).map_error(LeaseError.Transport)?
+        if reply != "ping":
+            return Err(LeaseError.Closed)
+        state.push(1u8).map_error(LeaseError.Allocation)?
+        lease.release(&state[:])?
+    Ok(())
+
+pub class Caller:
+    pool: Handle
+
+    pub def started(self: &mut Caller, ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        run_turns(self.pool)?
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Caller, mail: Mail[(), LeaseError], ctx: &mut Context[(), LeaseError]) -> Result[(), LeaseError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), LeaseError]) -> Result[Option[Caller], LeaseError]:
+        Ok(Nothing)
+
+def main() -> ():
+    listener = listen(&loopback_v4(0u16), 16).unwrap()
+    mut settings = local(&listener)
+    settings.max_connections = 1
+    mut pool = std.net.pool.create(settings).unwrap()
+    shared = pool.handle()
+    mut actors = parallel_stage[Caller, (), LeaseError](2, 1, 1, 2).unwrap()
+    with spawn(echo, listener, 1).unwrap() as server:
+        with spawn(run_turns, shared).unwrap() as other:
+            for i in range(2):
+                drop(actors.start(Caller(shared), 1048576).unwrap())
+            actors.run(&soon(30u32), &token()).unwrap()
+            print(actors.stats().stopped, other.join().is_ok()).unwrap()
+        show(&pool)
+        (lease, old) = take(shared, &soon(5u32), &token()).unwrap()
+        print(old, lease.state().unwrap().len()).unwrap()
+        lease.release(b"").unwrap()
+        pool.close(&soon(5u32), &token()).unwrap()
+        print("connections", server.join(), "heaps", heaps_live()).unwrap()

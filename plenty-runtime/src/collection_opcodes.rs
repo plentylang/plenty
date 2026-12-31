@@ -295,6 +295,9 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         ALLOCATOR_LIST_RANGE | ALLOCATOR_SQLITE_OPEN => 1,
         // Float formatting; datagram receive.
         281 | 417 => 2,
+        // Pool configuration; pool waits, connects and reads.
+        770 => 2,
+        773 | 774 | 776 => 1,
         DICT_LAZY_FINISH | ALLOCATOR_BLOCK | ALLOCATOR_REGISTER | ALLOCATOR_TEXT_REPLACE | ALLOCATOR_FIELD_REPR => 1,
         // Slices: receiver, start, stop, step and the bound flags.
         LIST_SLICE | TEXT_SLICE | BYTES_SLICE | CLIST_SLICE => 2,

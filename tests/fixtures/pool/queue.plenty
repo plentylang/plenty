@@ -1,0 +1,74 @@
+# Waiters on threads and in actors get the connection in order of arrival. Each
+# appends its number to the connection's state. While an actor waits, another on
+# the same stage goes on working and then opens a side connection.
+def append(pool: Handle, number: u8) -> Result[(), LeaseError]:
+    match pool.acquire(&soon(20u32), &token())?:
+        case Acquired.Ready(lease):
+            mut state = lease.state()?
+            state.push(number).map_error(LeaseError.Allocation)?
+            lease.release(&state[:])
+        case Acquired.Empty(_):
+            Err(LeaseError.Closed)
+
+pub class Worker:
+    pool: Handle
+    number: u8
+
+    pub def started(self: &mut Worker, ctx: &mut Context[i64, LeaseError]) -> Result[(), LeaseError]:
+        if self.number == 0u8:
+            ctx.send(ctx.address(), 0).unwrap()
+        else:
+            append(self.pool, self.number)?
+            ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Worker, mail: Mail[i64, LeaseError], ctx: &mut Context[i64, LeaseError]) -> Result[(), LeaseError]:
+        match mail:
+            case Mail.Message(count):
+                if count == 100:
+                    self.pool.side(&soon(5u32), &token())?.release(b"")?
+                    ctx.stop()
+                else:
+                    ctx.send(ctx.address(), count.wrapping_add(1)).unwrap()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, LeaseError]) -> Result[Option[Worker], LeaseError]:
+        Ok(Nothing)
+
+# Returns the connection once the busy actor has opened its own.
+def conduct(pool: &Pool, lease: Lease) -> ():
+    while pool.stats().opened != 2:
+        sleep(&milliseconds(1u32))
+    show(pool)
+    lease.release(b"").unwrap()
+
+def main() -> ():
+    listener = listen(&loopback_v4(0u16), 16).unwrap()
+    mut settings = local(&listener)
+    settings.max_connections = 1
+    settings.max_waiters = 4
+    pool = std.net.pool.create(settings).unwrap()
+    shared = pool.handle()
+    mut actors = stage[Worker, i64, LeaseError](3, 1, 1).unwrap()
+    (lease, _) = take(shared, &soon(5u32), &token()).unwrap()
+    with spawn(append, shared, 1u8).unwrap() as first:
+        queued(&pool, 1)
+        drop(actors.start(Worker(shared, 2u8), 1048576).unwrap())
+        queued(&pool, 2)
+        with spawn(append, shared, 3u8).unwrap() as third:
+            queued(&pool, 3)
+            drop(actors.start(Worker(shared, 4u8), 1048576).unwrap())
+            queued(&pool, 4)
+            print(name(shared.acquire(&soon(5u32), &token()))).unwrap()
+            drop(actors.start(Worker(shared, 0u8), 1048576).unwrap())
+            with spawn(conduct, &pool, lease).unwrap() as conductor:
+                actors.run(&soon(30u32), &token()).unwrap()
+                conductor.join()
+            print(first.join().is_ok(), third.join().is_ok(), actors.stats().stopped).unwrap()
+    (last, _) = take(shared, &soon(5u32), &token()).unwrap()
+    for number in last.state().unwrap():
+        print(number).unwrap()
+    last.release(b"").unwrap()
+    show(&pool)

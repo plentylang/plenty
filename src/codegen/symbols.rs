@@ -275,7 +275,7 @@ impl Symbols {
                 | "plenty_actor_frame" | "plenty_actor_parked"
                 | "plenty_actor_resident" | "plenty_actor_access"
                 | "plenty_op_24" // generator next
-                | "plenty_op_390" | "plenty_op_419" // descriptor waits
+                | "plenty_op_390" | "plenty_op_419" | "plenty_op_773" // descriptor waits
                 | "plenty_op_117" // inline payload copy
                 | "plenty_op_7" | "plenty_op_8" // structural membership and equality
                 | "plenty_op_231" | "plenty_op_234" | "plenty_op_235" // byte scans

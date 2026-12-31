@@ -40,6 +40,8 @@ fn collection_blocker(op: &CollectionOp) -> Option<String> {
         Time(TimeOp::Sleep) => "__time_sleep",
         Time(TimeOp::WallSeconds | TimeOp::WallNanoseconds | TimeOp::Monotonic) => return None,
         Net(NetOp::ReadyWait) => return None,
+        // `Wait` parks the handler, and the others never wait.
+        Pool(_) => return None,
         Net(NetOp::WorkerWait) => "__ready_worker_wait",
         Net(NetOp::Select) => "__ready_select",
         // DNS runs on a separate resolver thread. The receiver is used with
@@ -140,6 +142,7 @@ mod tests {
             CollectionOp::Net(NetOp::ReadNow),
             CollectionOp::Net(NetOp::WriteNow),
             CollectionOp::Net(NetOp::Resolve),
+            CollectionOp::Pool(crate::pool::PoolOp::Wait),
             CollectionOp::Stream(StreamOp::Poll),
             CollectionOp::Tls(TlsOp::Read),
         ] {

@@ -104,14 +104,14 @@ const UNSUPPORTED: i64 = -4;
     any(feature = "allocation-checks", plenty_profile)
 ))]
 pub(crate) use native::Router;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use native::file_cleanup_required;
 #[cfg(feature = "allocation-checks")]
 pub(crate) use native::in_heap;
 pub(crate) use native::{
     Arena, allocator_registration_allowed, foreign, outside, running, track_file, track_token,
     untrack_file, untrack_token, within,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use native::{MAX_HEAPS, current_heap, file_cleanup_required};
 
 /// A provider callback may hold a mutex and partially moved owned state.
 /// Report its trap normally, but never abandon those frames and resume an actor.
@@ -160,7 +160,7 @@ mod native {
 
     /// Virtual bytes reserved per heap; also the largest limit.
     pub(super) const SLOT_BYTES: usize = 1 << 26;
-    pub(super) const MAX_HEAPS: usize = 1024;
+    pub(crate) const MAX_HEAPS: usize = 1024;
     /// Pages are made writable in steps of this many bytes.
     const COMMIT_STEP: usize = 1 << 16;
     static PAGE_BYTES: AtomicUsize = AtomicUsize::new(4096);
@@ -979,6 +979,11 @@ mod native {
     #[global_allocator]
     static ALLOCATOR: Router = Router;
 
+    /// The actor heap this thread is running in, counted from 1, or 0.
+    pub(crate) fn current_heap() -> usize {
+        CURRENT.with(Cell::get)
+    }
+
     /// Runs `f` with System current, for runtime state that outlives every
     /// handler, such as the child-process table.
     pub(crate) fn outside<R>(f: impl FnOnce() -> R) -> R {
@@ -1380,6 +1385,9 @@ mod native {
         unsafe {
             #[cfg(target_env = "gnu")]
             activation::release(target.activation.get().replace(std::ptr::null_mut()));
+            // After the release, which ends any wait on a pool's descriptors.
+            #[cfg(target_pointer_width = "64")]
+            crate::aggregates::pool::reclaim(index + 1);
             let heap = &mut *target.heap.get();
             if heap.committed > 0 {
                 madvise(slot(index), heap.committed, MADV_DONTNEED);
@@ -1756,6 +1764,12 @@ mod native {
 mod native {
     use super::*;
 
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub(crate) const MAX_HEAPS: usize = 0;
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub(crate) fn current_heap() -> usize {
+        0
+    }
     pub(crate) fn outside<R>(f: impl FnOnce() -> R) -> R {
         f()
     }

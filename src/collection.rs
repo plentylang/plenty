@@ -247,6 +247,7 @@ pub enum CollectionOp {
     Sqlite(crate::sqlite::SqliteOp),
     Tls(crate::tls::TlsOp),
     Net(crate::net::NetOp),
+    Pool(crate::pool::PoolOp),
     OpenFile,
     FileClose,
     FileClosed,
@@ -899,6 +900,7 @@ impl CollectionOp {
             Sqlite(op) => op.signature(),
             Tls(op) => op.signature(),
             Net(op) => op.signature(),
+            Pool(op) => op.signature(),
             OpenFile => (
                 vec![crate::frontend::text_view(), crate::frontend::text_view()],
                 crate::sum::result(Ty::File, crate::sum::io_error()),
@@ -1606,6 +1608,7 @@ impl CollectionOp {
             Self::Sqlite(op) => op.opcode(),
             Self::Tls(op) => op.opcode(),
             Self::Net(op) => op.opcode(),
+            Self::Pool(op) => op.opcode(),
             Self::WriteStdout => 80,
             Self::FlushStdout => 81,
             Self::CallerLocation
