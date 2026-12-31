@@ -1,10 +1,12 @@
 # Authenticated encryption, signatures, and key agreement
 
 [`std.crypto`](crypto.md) provides AES-256-GCM, ChaCha20-Poly1305,
-Ed25519, ephemeral X25519, and HKDF-SHA256 over [`Bytes`](bytes.md).
-> **Upstream code, used as-is.** These are unmodified `ring` primitives.
+Ed25519, ephemeral X25519, HKDF-SHA256, and PBKDF2-HMAC-SHA-256 over
+[`Bytes`](bytes.md).
+> **Upstream code, used as-is.** These are unmodified `ring` primitives, except
+> that the PBKDF2 loop is Plenty's own, over `ring`'s HMAC.
 > Plenty implements argument validation, buffer ownership and error handling,
-> and no cryptography: the algorithms and their side-channel resistance are
+> and no cryptographic primitive: the algorithms and their side-channel resistance are
 > deliberately left to `ring`. See [`std.crypto`](crypto.md) for this policy.
 
 All functions return `Result[_, AdvancedError]`. This error is separate from
@@ -150,6 +152,47 @@ traps for a larger `size`; the `_into` form uses the existing target length and
 returns `InvalidLength` for one over 8160, leaving the output unchanged. Use context to separate keys with different purposes. HKDF is
 **not password hashing** and does not make a weak password into a strong key.
 
+## PBKDF2-HMAC-SHA-256
+
+```text
+pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: Positive[i64], size: NonNegative[i64])
+    -> Result[Bytes, AdvancedError]
+pbkdf2_sha256_into(password: &[u8], salt: &[u8], iterations: Positive[i64],
+                   target: &mut Bytes) -> Result[(), AdvancedError]
+```
+
+These are building blocks for protocols that specify PBKDF2, such as
+SCRAM-SHA-256. They are **not a recommendation for storing passwords**: they
+choose no salt, iteration count or storage format, and PBKDF2 resists guessing
+on graphics processors poorly.
+
+- `iterations` is 1 through 4,294,967,295. A larger value traps. Time grows with
+  it, so limit a count that a peer supplies.
+- Output length is 0 through 1024 bytes. `pbkdf2_sha256` traps for a larger
+  `size`. The `_into` form fills the target and returns `InvalidLength` for a
+  longer one, leaving it unchanged.
+- An [actor](actor.md) yields after every 64 iterations, so other actors on its
+  stage keep running during a long derivation.
+
+```plenty
+import std.crypto
+import std.encoding
+from std.bytes import from_text
+from std.crypto import AdvancedError
+from std.encoding import EncodingError
+
+def main() -> Result[(), AdvancedError | AllocError | EncodingError | IoError]:
+    password = from_text("passwd")?
+    salt = from_text("salt")?
+    key = std.crypto.pbkdf2_sha256(&password[:], &salt[:], 1, 32)?
+    print(std.encoding.hex_text(&key)?)?
+    Ok(())
+```
+
+```output
+55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc
+```
+
 ## Errors, allocation, and key material
 
 | `AdvancedError` | Meaning |
@@ -169,21 +212,23 @@ formats as a fixed sentence stating its cause, without key material. An
 `main` returns a bare `AdvancedError`; an error sum uses it only when every
 member is formattable.
 
-The `_into` functions, verification, and opening allocate nothing. Sealing
+The other `_into` functions, verification, and opening allocate nothing. Sealing
 allocates only if growth exceeds capacity. Functions returning `Bytes`
 allocate their result. X25519 creation fallibly allocates its state and a
 short-lived 32-byte public-key buffer to validate generation before returning.
+PBKDF2 allocates its state, in both forms.
 Failure at any of these allocation points is reported as `Allocation`.
 
 The chosen `ring` paths use fixed-size stack key objects, signatures, tags,
 and HKDF state. They do not use its allocating PKCS#8 or append-tag APIs.
 Tests enforce the allocation-free paths with the runtime's allocation guard.
 The X25519 state's private-key slot is overwritten with volatile zero writes
-when consumed or dropped. This does not scrub copies in registers or on the
+when consumed or dropped, and the PBKDF2 state when the derivation finishes. An
+actor that ends during a derivation releases its heap without this erasure. This does not scrub copies in registers or on the
 stack, caller-owned seeds/keys/shared-secret buffers, or allocator caches.
 `Bytes` does not zero its storage on drop; see [key material](crypto.md#key-material).
 
-There are no password KDFs, streaming AEAD, or persistent private-key stores
+There are no password-storage functions, streaming AEAD, or persistent private-key stores
 in this API. Ed25519 keys can be read from PKCS #8 and SubjectPublicKeyInfo
 with the [key import functions](crypto-keys.md#import). Unused primitives are
 eligible for linker garbage collection; `ring` is also used by `std.tls`.
@@ -196,5 +241,6 @@ eligible for linker garbage collection; `ring` is also used by `std.tls`.
   generator through the Cargo dependency graph.
 - [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) supplies the Ed25519 known-answer test.
 - [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) supplies the HKDF-SHA256 known-answer test.
+- [RFC 7914](https://www.rfc-editor.org/rfc/rfc7914#section-11) supplies the PBKDF2-HMAC-SHA-256 known-answer tests.
 - [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439) supplies the ChaCha20-Poly1305 known-answer test.
 - The published [GCM test cases](https://csrc.nist.gov/projects/block-cipher-techniques/bcm/current-modes) supply the AES-256-GCM known-answer test.

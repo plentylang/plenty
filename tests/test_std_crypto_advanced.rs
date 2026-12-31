@@ -422,3 +422,136 @@ fn exchange_state_is_private_noncopyable_and_rejects_forged_buffers() {
         "std.crypto.X25519Key(@redacted)",
     );
 }
+
+#[test]
+fn pbkdf2_published_vectors() {
+    // RFC 7914 section 11, the RFC 7677 SCRAM exchange, and one output that
+    // ends inside its fourth block.
+    native(
+        r#"
+passwd = std.bytes.from_text("passwd")?
+salt = std.bytes.from_text("salt")?
+print(hex(&std.crypto.pbkdf2_sha256(&passwd[:], &salt[:], 1, 64)?)?)?
+password = std.bytes.from_text("Password")?
+sodium = std.bytes.from_text("NaCl")?
+print(hex(&std.crypto.pbkdf2_sha256(&password[:], &sodium[:], 80000, 64)?)?)?
+pencil = std.bytes.from_text("pencil")?
+nonce = unhex("5b6d99689d12358eeca04b141236fa81")?
+print(hex(&std.crypto.pbkdf2_sha256(&pencil[:], &nonce[:], 4096, 32)?)?)?
+empty = std.bytes.empty()?
+mut long = std.bytes.empty()?
+long.resize(100, 107u8)?
+mut target = std.bytes.empty()?
+target.resize(100, 1u8)?
+std.crypto.pbkdf2_sha256_into(&long[:], &empty[:], 3, &mut target)?
+print(hex(&target)?)?
+"#,
+        "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783
+4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d
+c4a49510323ab4f952cac1fa99441939e78ea74d6be81ddf7096e87513dc615d
+593d3303be41b1ff04423a60798c560215814a1cccb915d2e480c61dd4cdfb35c1a4fbb23a9ce16afada4013404ac63febb329126183c9a29f1b7549e12131ddf5674dd4fe52f1238bd487e3f2f2100782dbd9d9b614d8bc0b98ed28b25d8d38e92da666",
+    );
+}
+
+#[test]
+fn pbkdf2_checks_its_output_length() {
+    native(
+        r#"
+word = std.bytes.from_text("p")?
+print(std.crypto.pbkdf2_sha256(&word[:], &word[:], 1, 0)?.len())?
+print(std.crypto.pbkdf2_sha256(&word[:], &word[:], 1, 1024)?.len())?
+mut target = std.bytes.empty()?
+target.resize(1025, 7u8)?
+print(str.repr(std.crypto.pbkdf2_sha256_into(&word[:], &word[:], 1, &mut target))?)?
+print(target.get(0), target.get(1024))?
+"#,
+        "0\n1024\nResult[(), E].Err(E.InvalidLength)\n7 7",
+    );
+    for (call, message) in [
+        ("4294967296, 1", "iterations is above 4294967295"),
+        ("1, 1025", "size is above 1024"),
+    ] {
+        // Computed values, so the check happens while the program runs.
+        let (iterations, size) = call.split_once(", ").unwrap();
+        let output = run(&program(&format!(
+            "word = std.bytes.from_text(\"p\")?\niterations = Positive.try_from(i64.parse(\"{iterations}\").unwrap()).unwrap()\nsize = NonNegative.try_from(i64.parse(\"{size}\").unwrap()).unwrap()\ndrop(std.crypto.pbkdf2_sha256(&word[:], &word[:], iterations, size)?)"
+        )));
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn pbkdf2_reports_allocation_failure() {
+    native(
+        r#"
+word = std.bytes.from_text("p")?
+print("__test_fail_allocations_after_0__")?
+a = std.crypto.pbkdf2_sha256(&word[:], &word[:], 1, 32)
+print("__test_fail_allocations_after_2__")?
+b = std.crypto.pbkdf2_sha256(&word[:], &word[:], 1, 32)
+print("__test_restore_allocations__")?
+print(str.repr(a)?)?
+print(str.repr(b)?)?
+"#,
+        "Result[Bytes, E].Err(E.Allocation(AllocError.OutOfMemory))\nResult[Bytes, E].Err(E.Allocation(AllocError.OutOfMemory))",
+    );
+}
+
+/// One actor derives a key while another counts 1 ms timer ticks.
+#[test]
+fn a_long_derivation_lets_other_actors_run() {
+    let source = r#"import std.bytes
+import std.crypto
+from std.actor import Address, Context, Mail, StageCounter, stage
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now, seconds
+
+pub enum Role:
+    Tick
+    Derive
+
+pub class Worker:
+    pub role: Role
+    pub ticks: StageCounter
+    pub right: StageCounter
+
+    pub def started(self: &mut Worker, ctx: &mut Context[(), AllocError]) -> Result[(), AllocError]:
+        match &self.role:
+            case Role.Tick:
+                drop(ctx.every(&milliseconds(1u32), 0).unwrap())
+            case Role.Derive:
+                word = std.bytes.from_text("password")?
+                key = std.crypto.pbkdf2_sha256(&word[:], &word[:], 100000, 32).unwrap()
+                if len(key) == 32:
+                    ctx.increment(self.right)
+                ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Worker, mail: Mail[(), AllocError], ctx: &mut Context[(), AllocError]) -> Result[(), AllocError]:
+        ctx.increment(self.ticks)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[(), AllocError]) -> Result[Option[Worker], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    never = CancellationToken().unwrap()
+    mut actors = stage[Worker, (), AllocError](2, 1, 4).unwrap()
+    actors.add_timers(1).unwrap()
+    ticks = actors.add_counter().unwrap()
+    right = actors.add_counter().unwrap()
+    drop(actors.start(Worker(Role.Tick, ticks, right), 65536).unwrap())
+    drop(actors.start(Worker(Role.Derive, ticks, right), 65536).unwrap())
+    # Stop at the key, so that every tick counted came during the derivation.
+    while actors.counter_value(right).unwrap() == 0u64:
+        slice = deadline_after(&monotonic_now(), &milliseconds(1u32)).unwrap()
+        drop(actors.run(&slice, &never))
+    print(actors.counter_value(ticks).unwrap()).unwrap()
+    actors.shutdown()
+"#;
+    let ticks: u64 = output(source).parse().unwrap();
+    assert!(ticks >= 3, "only {ticks} ticks during the derivation");
+}

@@ -1461,3 +1461,7 @@ the cost of loans, idle connections and encrypted messages.
 [`std.secrets.os_now()`](../design/stdlib/secrets.md#actor-handlers) (issue
 #1156) gives actor handlers secret bytes. A test runs it under a system-call
 filter that imitates an uninitialized kernel generator.
+
+[`std.crypto.pbkdf2_sha256`](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256)
+(issue #1157) derives SCRAM keys. It runs in short steps, and an actor yields
+between them.

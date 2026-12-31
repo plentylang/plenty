@@ -20,6 +20,7 @@ mod compress;
 mod crypto;
 mod crypto_advanced;
 mod crypto_keys;
+mod crypto_pbkdf2;
 mod entry_error;
 #[cfg(test)]
 mod enum_set_tests;
@@ -4205,11 +4206,11 @@ operation_entries! {
 }
 // Advanced `std.crypto` primitives.
 operation_entries! {
-    308 309 310 311 312 313 314 315 316 317 318
+    308 309 310 311 312 313 314 315 316 317 318 319
 }
-// `std.crypto` RSA and P-256 keys.
+// `std.crypto` RSA and P-256 keys, and the PBKDF2 step.
 operation_entries! {
-    340 341 342 343 344 345 346 347 348
+    340 341 342 343 344 345 346 347 348 349
 }
 // `std.compress`.
 operation_entries! {
@@ -4401,6 +4402,7 @@ pub(crate) unsafe fn operation(
             let operands = read_operands::<4>(op, args);
             out.write(match op {
                 300..308 => crypto::call(op, operands),
+                319 | 349 => crypto_pbkdf2::call(op, operands),
                 308..320 => crypto_advanced::call(op, operands),
                 320..340 => compress::call(op, operands),
                 340..350 => crypto_keys::call(op, operands),

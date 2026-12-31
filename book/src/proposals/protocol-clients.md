@@ -4,7 +4,8 @@
 > [transport](../design/stdlib/net-transport.md) and
 > [connection pool](../design/stdlib/net-pool.md) exist, and the pool
 > [passed its gates](../development/connection-pool-qualification.md).
-> Actor handlers can draw [secret bytes](../design/stdlib/secrets.md#actor-handlers).
+> Actor handlers can draw [secret bytes](../design/stdlib/secrets.md#actor-handlers)
+> and derive [PBKDF2 keys](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256).
 > The clients are proposed.
 > B103 in the [backlog](../backlog.md) tracks the work.
 
@@ -93,13 +94,13 @@ masking keys that an actor WebSocket client needs.
 
 ### Cryptography
 
-SCRAM-SHA-256 needs PBKDF2, which `std.crypto` does not provide. The runtime's
-`ring` dependency implements it. Coordinate the API with the password functions
-in B67 of the [backlog](../backlog.md).
+SCRAM-SHA-256 needs PBKDF2, which
+[`std.crypto.pbkdf2_sha256`](../design/stdlib/crypto-advanced.md#pbkdf2-hmac-sha-256)
+provides. Password storage stays in B67 of the [backlog](../backlog.md).
 
 The server chooses the iteration count, and a native derivation cannot yield its
-stage. The operation therefore runs in short steps, between which the handler can
-yield. The client also rejects counts above a configurable limit.
+stage. The operation therefore runs in short steps, between which the handler
+yields. The client also rejects counts above a configurable limit.
 
 MySQL 8's default `caching_sha2_password` sometimes needs the password itself.
 The client sends it only over TLS. Without TLS, the server expects RSA-OAEP

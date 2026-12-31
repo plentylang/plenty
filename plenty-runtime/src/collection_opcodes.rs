@@ -310,8 +310,8 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         188 | 237 | 282 | 425
         // AEAD and HKDF.
         | 308..=311 | 315
-        // Key signing and RSA verification.
-        | 345 | 346
+        // Key signing and RSA verification; the PBKDF2 step.
+        | 345 | 346 | 349
         // Readiness and selectors.
         | 419 | 421 | 422
         // TLS buffer transfers and details; primitive column assignment.
