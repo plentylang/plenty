@@ -2953,6 +2953,10 @@ class PinnedWorker[N, M, E]:
             mut deadline = 0
             with self.shared.directory.lock() as slots:
                 running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
+                # A kill since `take_kill` comes first: once it is accepted,
+                # no turn of its actor may start.
+                if running and slots.kills[self.home] >= 0:
+                    continue
                 if running:
                     if scan:
                         self.blocking_epoch = observed

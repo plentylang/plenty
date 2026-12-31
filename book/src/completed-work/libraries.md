@@ -1552,4 +1552,5 @@ bounds. `verification/tla/actors/worker-kill` covers kills, messages and pauses
 against a worker going to sleep. `verification/tla/actors/pool-handoff` covers
 returns, cancellation, closing and killed borrowers. Each fault put back into a
 model is detected. A worker now checks for all pending work in one place, under
-the lock with which it goes to sleep.
+the lock with which it goes to sleep. It ends a killed actor before it starts
+another turn.

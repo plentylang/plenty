@@ -55,6 +55,7 @@ MODELS = {
         "TicketKept": ("INVARIANT", "TicketsLive"),
         "KillUnflagged": ("PROPERTY", "KillServed"),
         "FlagCleared": ("PROPERTY", "KillServed"),
+        "KillAfterTickets": ("ACTION", "NoKilledStart"),
     }),
     "actors/pool-handoff": ("PoolHandoff", {
         "OnePlace": None,
@@ -152,7 +153,7 @@ def check(jar, model):
         print(f"Checking {model}/{config}.cfg", flush=True)
         # TLC 2.19 reports temporal violations collectively. A temporal negative
         # config ends with its single PROPERTY so another failure cannot pass.
-        if violation and violation[0] == "PROPERTY":
+        if violation and violation[0] in {"PROPERTY", "ACTION"}:
             name = violation[1]
             config_text = (ROOT / model / f"{config}.cfg").read_text()
             lines = [line.strip() for line in config_text.splitlines() if line.strip()]
@@ -183,6 +184,12 @@ def check(jar, model):
                 result.returncode == 13  # TLC liveness violation
                 and "Temporal properties were violated." in result.stdout
                 and "The following behavior constitutes a counter-example:" in result.stdout
+            )
+        elif violation[0] == "ACTION":  # [][A]_v, which TLC checks on each step
+            ok = (
+                result.returncode == 13
+                and f"Error: Action property {violation[1]} is violated." in result.stdout
+                and "Error: The behavior up to this point is:" in result.stdout
             )
         else:
             sys.exit(f"{config}: unknown expected check {violation[0]!r}")
