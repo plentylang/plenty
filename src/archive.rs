@@ -15,7 +15,8 @@ const HEADER_LEN: usize = 60;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// Combine `inputs` into one deterministic archive at `output`.
-/// Supports GNU `ar` archives (Linux ELF) and BSD `ar` archives (macOS).
+/// Supports GNU `ar` archives (Linux ELF), BSD `ar` archives (macOS Mach-O),
+/// and Windows MSVC COFF `.lib` archives.
 pub(crate) fn merge_archives(inputs: &[&Path], output: &Path) -> Result<()> {
     let mut buffers = Vec::with_capacity(inputs.len());
     for path in inputs {
@@ -37,12 +38,32 @@ fn merge_bytes(inputs: &[(std::path::PathBuf, Vec<u8>)]) -> Result<Vec<u8>> {
     if inputs.is_empty() {
         return Ok(MAGIC.to_vec());
     }
-    let bsd = inputs.iter().any(|(_, bytes)| is_bsd_archive(bytes));
-    if bsd {
+    if inputs.iter().any(|(_, bytes)| is_bsd_archive(bytes)) {
         merge_bsd(inputs)
+    } else if inputs.iter().any(|(_, bytes)| is_coff_archive(bytes)) {
+        merge_coff(inputs)
     } else {
         merge_gnu(inputs)
     }
+}
+
+fn is_coff_archive(bytes: &[u8]) -> bool {
+    let Some(first) = bytes.get(MAGIC.len()..MAGIC.len() + HEADER_LEN) else {
+        return false;
+    };
+    if trim_end_spaces(&first[..16]) != b"/" {
+        return false;
+    }
+    let Ok(size) = parse_decimal(&first[48..58]) else {
+        return false;
+    };
+    let Some(second_pos) = (MAGIC.len() + HEADER_LEN).checked_add(padded_len(size)) else {
+        return false;
+    };
+    let Some(second) = bytes.get(second_pos..second_pos + HEADER_LEN) else {
+        return false;
+    };
+    trim_end_spaces(&second[..16]) == b"/"
 }
 
 fn is_bsd_archive(bytes: &[u8]) -> bool {
@@ -217,6 +238,8 @@ fn parse_gnu<'a>(bytes: &'a [u8], out: &mut Vec<Member<'a>>) -> Result<()> {
         } else if trimmed == b"/" && saw_first_slash {
             // COFF second linker member: ignored because the first member already
             // lists every symbol and member offset.
+        } else if trimmed == b"/<ECSYMBOLS>/" {
+            // COFF ARM64EC symbol table: not an object member.
         } else if trimmed == b"//" {
             strtab = Some(data);
         } else {
@@ -294,6 +317,134 @@ fn decode_gnu_name(field: &[u8; 16], strtab: Option<&[u8]>) -> Result<Vec<u8>> {
     Ok(name.to_vec())
 }
 
+fn merge_coff<'a>(inputs: &'a [(std::path::PathBuf, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut members: Vec<Member<'a>> = Vec::new();
+    for (path, bytes) in inputs {
+        parse_gnu(bytes, &mut members)
+            .map_err(|e| format!("parsing COFF archive {}: {e}", path.display()))?;
+    }
+    if members.len() > u16::MAX as usize {
+        return Err("merged COFF archive exceeds 16-bit member index range".into());
+    }
+
+    // COFF longnames table (`//`) uses NUL-terminated paths (no trailing `/\n`).
+    let mut strtab: Vec<u8> = Vec::new();
+    let mut header_names: Vec<[u8; 16]> = Vec::with_capacity(members.len());
+    for member in &members {
+        if member.name.len() <= 15
+            && !member.name.contains(&b'/')
+            && !member.name.contains(&b'\\')
+            && !member.name.contains(&b' ')
+        {
+            let mut field = [b' '; 16];
+            field[..member.name.len()].copy_from_slice(&member.name);
+            field[member.name.len()] = b'/';
+            header_names.push(field);
+        } else {
+            let offset = strtab.len();
+            strtab.extend_from_slice(&member.name);
+            strtab.push(0);
+            let label = format!("/{offset}");
+            let mut field = [b' '; 16];
+            field[..label.len()].copy_from_slice(label.as_bytes());
+            header_names.push(field);
+        }
+    }
+
+    let mut sym_entries: Vec<(Vec<u8>, usize)> = Vec::new();
+    for (idx, member) in members.iter().enumerate() {
+        for sym in &member.symbols {
+            sym_entries.push((sym.clone(), idx));
+        }
+    }
+    let total_symbols = sym_entries.len();
+    let symbol_names_bytes: usize = sym_entries.iter().map(|(s, _)| s.len() + 1).sum();
+
+    // First linker member (`/`): big-endian symbol count, offsets, NUL names.
+    let first_body_len = 4 + 4 * total_symbols + symbol_names_bytes;
+    let first_total = HEADER_LEN + padded_len(first_body_len);
+
+    // Second linker member (`/`): little-endian member count, member offsets,
+    // symbol count, 1-based u16 member indices, and lexically sorted NUL names.
+    let mut sorted_syms = sym_entries.clone();
+    sorted_syms.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let second_body_len = 4 + 4 * members.len() + 4 + 2 * total_symbols + symbol_names_bytes;
+    let second_total = HEADER_LEN + padded_len(second_body_len);
+
+    let strtab_total = if !strtab.is_empty() {
+        HEADER_LEN + padded_len(strtab.len())
+    } else {
+        0
+    };
+
+    let mut offset = MAGIC.len() + first_total + second_total + strtab_total;
+    let mut member_offsets = Vec::with_capacity(members.len());
+    for member in &members {
+        member_offsets.push(offset);
+        offset += HEADER_LEN + padded_len(member.data.len());
+    }
+    if offset > u32::MAX as usize {
+        return Err("merged COFF archive exceeds 32-bit symbol table range".into());
+    }
+
+    let mut out = Vec::with_capacity(offset);
+    out.extend_from_slice(MAGIC);
+
+    // First linker member.
+    let mut sym_name = [b' '; 16];
+    sym_name[0] = b'/';
+    write_header(&mut out, &sym_name, first_body_len);
+    out.extend_from_slice(&(total_symbols as u32).to_be_bytes());
+    for (_, member_idx) in &sym_entries {
+        out.extend_from_slice(&(member_offsets[*member_idx] as u32).to_be_bytes());
+    }
+    for (sym, _) in &sym_entries {
+        out.extend_from_slice(sym);
+        out.push(0);
+    }
+    if !first_body_len.is_multiple_of(2) {
+        out.push(b'\n');
+    }
+
+    // Second linker member (required by MSVC `link.exe`).
+    write_header(&mut out, &sym_name, second_body_len);
+    out.extend_from_slice(&(members.len() as u32).to_le_bytes());
+    for &member_offset in &member_offsets {
+        out.extend_from_slice(&(member_offset as u32).to_le_bytes());
+    }
+    out.extend_from_slice(&(total_symbols as u32).to_le_bytes());
+    for (_, member_idx) in &sorted_syms {
+        out.extend_from_slice(&((*member_idx + 1) as u16).to_le_bytes());
+    }
+    for (sym, _) in &sorted_syms {
+        out.extend_from_slice(sym);
+        out.push(0);
+    }
+    if !second_body_len.is_multiple_of(2) {
+        out.push(b'\n');
+    }
+
+    if !strtab.is_empty() {
+        let mut str_name = [b' '; 16];
+        str_name[..2].copy_from_slice(b"//");
+        write_header(&mut out, &str_name, strtab.len());
+        out.extend_from_slice(&strtab);
+        if !strtab.len().is_multiple_of(2) {
+            out.push(b'\n');
+        }
+    }
+
+    for (member, name_field) in members.iter().zip(&header_names) {
+        write_header(&mut out, name_field, member.data.len());
+        out.extend_from_slice(member.data);
+        if !member.data.len().is_multiple_of(2) {
+            out.push(b'\n');
+        }
+    }
+
+    Ok(out)
+}
+
 fn merge_bsd<'a>(inputs: &'a [(std::path::PathBuf, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut members: Vec<Member<'a>> = Vec::new();
     for (path, bytes) in inputs {
@@ -301,7 +452,8 @@ fn merge_bsd<'a>(inputs: &'a [(std::path::PathBuf, Vec<u8>)]) -> Result<Vec<u8>>
             .map_err(|e| format!("parsing BSD archive {}: {e}", path.display()))?;
     }
 
-    // Build sorted BSD `__.SYMDEF SORTED` symbol table.
+    // Build sorted BSD `__.SYMDEF SORTED` symbol table, padded to 8 bytes so
+    // Darwin 64-bit Mach-O members start on aligned boundaries.
     let mut sym_entries: Vec<(Vec<u8>, usize)> = Vec::new();
     for (idx, member) in members.iter().enumerate() {
         for sym in &member.symbols {
@@ -317,16 +469,18 @@ fn merge_bsd<'a>(inputs: &'a [(std::path::PathBuf, Vec<u8>)]) -> Result<Vec<u8>>
         strtab.extend_from_slice(sym);
         strtab.push(0);
     }
-    while !strtab.len().is_multiple_of(4) {
+    while !strtab.len().is_multiple_of(8) {
         strtab.push(0);
     }
 
-    let symdef_name = b"__.SYMDEF SORTED\0\0\0\0"; // 20 bytes, 4-byte aligned
+    let symdef_name = b"__.SYMDEF SORTED\0\0\0\0"; // 20 bytes; 8 + 60 + 20 = 88 (8-byte aligned)
     let ranlib_bytes = sym_entries.len() * 8;
     let symdef_payload_len = symdef_name.len() + 4 + ranlib_bytes + 4 + strtab.len();
     let symdef_total = HEADER_LEN + padded_len(symdef_payload_len);
 
-    // Encode each regular member using BSD `#1/<len>` when needed.
+    // Encode every regular member with BSD `#1/<len>` NUL-padded so that each
+    // Mach-O object payload starts at an 8-byte-aligned archive offset, as
+    // required by Apple's arm64 `ld64` / `ld_prime`.
     struct Encoded<'a> {
         name_field: [u8; 16],
         ext_name: Vec<u8>,
@@ -337,25 +491,19 @@ fn merge_bsd<'a>(inputs: &'a [(std::path::PathBuf, Vec<u8>)]) -> Result<Vec<u8>>
     let mut member_offsets = Vec::with_capacity(members.len());
     for member in &members {
         member_offsets.push(offset);
-        let (name_field, ext_name) = if member.name.len() <= 16 && !member.name.contains(&b' ') {
-            let mut field = [b' '; 16];
-            field[..member.name.len()].copy_from_slice(&member.name);
-            (field, Vec::new())
-        } else {
-            let mut ext = member.name.clone();
-            while ext.is_empty() || !ext.len().is_multiple_of(4) {
-                ext.push(0);
-            }
-            let label = format!("#1/{}", ext.len());
-            let mut field = [b' '; 16];
-            field[..label.len()].copy_from_slice(label.as_bytes());
-            (field, ext)
-        };
-        let body_len = ext_name.len() + member.data.len();
+        let mut ext = member.name.clone();
+        ext.push(0);
+        while !(offset + HEADER_LEN + ext.len()).is_multiple_of(8) {
+            ext.push(0);
+        }
+        let label = format!("#1/{}", ext.len());
+        let mut name_field = [b' '; 16];
+        name_field[..label.len()].copy_from_slice(label.as_bytes());
+        let body_len = ext.len() + member.data.len();
         offset += HEADER_LEN + padded_len(body_len);
         encoded.push(Encoded {
             name_field,
-            ext_name,
+            ext_name: ext,
             data: member.data,
         });
     }
@@ -434,7 +582,9 @@ fn parse_bsd<'a>(bytes: &'a [u8], out: &mut Vec<Member<'a>>) -> Result<()> {
         };
 
         if name == b"__.SYMDEF" || name == b"__.SYMDEF SORTED" {
-            parse_bsd_symtab(data, &mut sym_by_offset)?;
+            parse_bsd_symtab(data, 4, &mut sym_by_offset)?;
+        } else if name == b"__.SYMDEF_64" || name == b"__.SYMDEF_64 SORTED" {
+            parse_bsd_symtab(data, 8, &mut sym_by_offset)?;
         } else {
             raw_members.push((pos, name, data));
         }
@@ -453,28 +603,39 @@ fn parse_bsd<'a>(bytes: &'a [u8], out: &mut Vec<Member<'a>>) -> Result<()> {
     Ok(())
 }
 
-fn parse_bsd_symtab(data: &[u8], by_offset: &mut HashMap<usize, Vec<Vec<u8>>>) -> Result<()> {
-    if data.len() < 8 {
+fn read_le_word(slice: &[u8]) -> usize {
+    slice
+        .iter()
+        .rev()
+        .fold(0usize, |acc, &b| (acc << 8) | usize::from(b))
+}
+
+fn parse_bsd_symtab(
+    data: &[u8],
+    word: usize,
+    by_offset: &mut HashMap<usize, Vec<Vec<u8>>>,
+) -> Result<()> {
+    if data.len() < 2 * word {
         return Ok(());
     }
-    let ranlib_bytes = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
-    let strtab_len_pos = 4usize
+    let entry_size = 2 * word;
+    let ranlib_bytes = read_le_word(&data[..word]);
+    let strtab_len_pos = word
         .checked_add(ranlib_bytes)
         .ok_or("BSD symtab overflow")?;
-    if !ranlib_bytes.is_multiple_of(8) || strtab_len_pos + 4 > data.len() {
+    if !ranlib_bytes.is_multiple_of(entry_size) || strtab_len_pos + word > data.len() {
         return Err("truncated BSD symbol table".into());
     }
-    let strtab_len =
-        u32::from_le_bytes(data[strtab_len_pos..strtab_len_pos + 4].try_into().unwrap()) as usize;
-    let strtab_start = strtab_len_pos + 4;
+    let strtab_len = read_le_word(&data[strtab_len_pos..strtab_len_pos + word]);
+    let strtab_start = strtab_len_pos + word;
     let strtab = data
         .get(strtab_start..strtab_start + strtab_len)
         .ok_or("truncated BSD symbol string table")?;
-    let count = ranlib_bytes / 8;
+    let count = ranlib_bytes / entry_size;
     for i in 0..count {
-        let entry = &data[4 + i * 8..4 + (i + 1) * 8];
-        let strx = u32::from_le_bytes(entry[..4].try_into().unwrap()) as usize;
-        let member_offset = u32::from_le_bytes(entry[4..8].try_into().unwrap()) as usize;
+        let base = word + i * entry_size;
+        let strx = read_le_word(&data[base..base + word]);
+        let member_offset = read_le_word(&data[base + word..base + entry_size]);
         if strx >= strtab.len() {
             return Err("BSD symbol string offset out of range".into());
         }
@@ -681,11 +842,12 @@ mod tests {
     }
 
     #[test]
-    fn merges_bsd_archives_preserving_sorted_symdef() {
+    fn merges_bsd_archives_preserving_sorted_symdef_and_8_byte_alignment() {
         let mut inputs = Vec::new();
         let first = merge_bsd(&[]).unwrap();
         assert!(first.starts_with(MAGIC));
-        // Build two BSD archives through parse/merge with synthetic members.
+        // Build one 32-bit BSD archive and one 64-bit BSD archive with odd-sized
+        // payloads and both short and long names.
         let bsd_a = {
             let mut out = MAGIC.to_vec();
             let sym_name = b"__.SYMDEF SORTED\0\0\0\0";
@@ -709,35 +871,229 @@ mod tests {
         };
         let bsd_b = {
             let mut out = MAGIC.to_vec();
-            let sym_name = b"__.SYMDEF SORTED\0\0\0\0";
+            let sym_name = b"__.SYMDEF_64 SORTED\0";
             let strtab = b"_beta\0\0\0";
-            let payload_len = sym_name.len() + 4 + 8 + 4 + strtab.len();
+            let payload_len = sym_name.len() + 8 + 16 + 8 + strtab.len();
             let member_off = MAGIC.len() + HEADER_LEN + padded_len(payload_len);
             let mut f = [b' '; 16];
             f[..5].copy_from_slice(b"#1/20");
             write_header(&mut out, &f, payload_len);
             out.extend_from_slice(sym_name);
-            out.extend_from_slice(&8u32.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(member_off as u32).to_le_bytes());
-            out.extend_from_slice(&(strtab.len() as u32).to_le_bytes());
+            out.extend_from_slice(&16u64.to_le_bytes());
+            out.extend_from_slice(&0u64.to_le_bytes());
+            out.extend_from_slice(&(member_off as u64).to_le_bytes());
+            out.extend_from_slice(&(strtab.len() as u64).to_le_bytes());
             out.extend_from_slice(strtab);
+            let long_name = b"very_long_macos_member_name.o\0\0\0";
             let mut mf = [b' '; 16];
-            mf[..3].copy_from_slice(b"b.o");
-            write_header(&mut out, &mf, 4);
-            out.extend_from_slice(b"bbbb");
+            mf[..5].copy_from_slice(b"#1/32");
+            write_header(&mut out, &mf, long_name.len() + 5);
+            out.extend_from_slice(long_name);
+            out.extend_from_slice(b"bbbbb\n");
             out
         };
         inputs.push((PathBuf::from("a.a"), bsd_a));
         inputs.push((PathBuf::from("b.a"), bsd_b));
         let merged = merge_bytes(&inputs).unwrap();
         let archive = object::read::archive::ArchiveFile::parse(&*merged).unwrap();
+        assert_eq!(archive.kind(), object::read::archive::ArchiveKind::Bsd);
+        let mut members = Vec::new();
+        for member in archive.members() {
+            let member = member.unwrap();
+            let (data_offset, _) = member.file_range();
+            assert_eq!(
+                data_offset % 8,
+                0,
+                "BSD member {:?} payload at offset {data_offset} is not 8-byte aligned",
+                String::from_utf8_lossy(member.name())
+            );
+            members.push((
+                String::from_utf8_lossy(member.name()).into_owned(),
+                member.data(&*merged).unwrap().to_vec(),
+            ));
+        }
+        assert_eq!(
+            members,
+            vec![
+                ("a.o".into(), b"aaa".to_vec()),
+                ("very_long_macos_member_name.o".into(), b"bbbbb".to_vec()),
+            ]
+        );
         let syms: Vec<_> = archive
             .symbols()
             .unwrap()
             .unwrap()
-            .map(|s| String::from_utf8_lossy(s.unwrap().name()).into_owned())
+            .map(|s| {
+                let s = s.unwrap();
+                let member = archive.member(s.offset()).unwrap();
+                (
+                    String::from_utf8_lossy(s.name()).into_owned(),
+                    String::from_utf8_lossy(member.name()).into_owned(),
+                )
+            })
             .collect();
-        assert_eq!(syms, vec!["_alpha", "_beta"]);
+        assert_eq!(
+            syms,
+            vec![
+                ("_alpha".into(), "a.o".into()),
+                ("_beta".into(), "very_long_macos_member_name.o".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn merges_coff_archives_preserving_second_linker_member_and_nul_longnames() {
+        let make_coff = |members: &[(&str, &[u8], &[&str])]| -> Vec<u8> {
+            let mut out = MAGIC.to_vec();
+            let mut strtab = Vec::new();
+            let mut names = Vec::new();
+            for &(name, _, _) in members {
+                if name.len() <= 15
+                    && !name.contains('/')
+                    && !name.contains('\\')
+                    && !name.contains(' ')
+                {
+                    let mut f = [b' '; 16];
+                    f[..name.len()].copy_from_slice(name.as_bytes());
+                    f[name.len()] = b'/';
+                    names.push(f);
+                } else {
+                    let off = strtab.len();
+                    strtab.extend_from_slice(name.as_bytes());
+                    strtab.push(0);
+                    let l = format!("/{off}");
+                    let mut f = [b' '; 16];
+                    f[..l.len()].copy_from_slice(l.as_bytes());
+                    names.push(f);
+                }
+            }
+            let mut syms = Vec::new();
+            for (idx, &(_, _, member_syms)) in members.iter().enumerate() {
+                for &s in member_syms {
+                    syms.push((s.as_bytes().to_vec(), idx));
+                }
+            }
+            let str_bytes: usize = syms.iter().map(|(s, _)| s.len() + 1).sum();
+            let first_body = 4 + 4 * syms.len() + str_bytes;
+            let second_body = 4 + 4 * members.len() + 4 + 2 * syms.len() + str_bytes;
+            let mut sorted = syms.clone();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            let mut offset = MAGIC.len()
+                + HEADER_LEN
+                + padded_len(first_body)
+                + HEADER_LEN
+                + padded_len(second_body)
+                + if strtab.is_empty() {
+                    0
+                } else {
+                    HEADER_LEN + padded_len(strtab.len())
+                };
+            let mut offs = Vec::new();
+            for &(_, data, _) in members {
+                offs.push(offset);
+                offset += HEADER_LEN + padded_len(data.len());
+            }
+            let mut slash = [b' '; 16];
+            slash[0] = b'/';
+            write_header(&mut out, &slash, first_body);
+            out.extend_from_slice(&(syms.len() as u32).to_be_bytes());
+            for (_, idx) in &syms {
+                out.extend_from_slice(&(offs[*idx] as u32).to_be_bytes());
+            }
+            for (s, _) in &syms {
+                out.extend_from_slice(s);
+                out.push(0);
+            }
+            if !first_body.is_multiple_of(2) {
+                out.push(b'\n');
+            }
+            write_header(&mut out, &slash, second_body);
+            out.extend_from_slice(&(members.len() as u32).to_le_bytes());
+            for &o in &offs {
+                out.extend_from_slice(&(o as u32).to_le_bytes());
+            }
+            out.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
+            for (_, idx) in &sorted {
+                out.extend_from_slice(&((*idx + 1) as u16).to_le_bytes());
+            }
+            for (s, _) in &sorted {
+                out.extend_from_slice(s);
+                out.push(0);
+            }
+            if !second_body.is_multiple_of(2) {
+                out.push(b'\n');
+            }
+            if !strtab.is_empty() {
+                let mut dbl = [b' '; 16];
+                dbl[..2].copy_from_slice(b"//");
+                write_header(&mut out, &dbl, strtab.len());
+                out.extend_from_slice(&strtab);
+                if !strtab.len().is_multiple_of(2) {
+                    out.push(b'\n');
+                }
+            }
+            for ((_, data, _), f) in members.iter().zip(&names) {
+                write_header(&mut out, f, data.len());
+                out.extend_from_slice(data);
+                if !data.len().is_multiple_of(2) {
+                    out.push(b'\n');
+                }
+            }
+            out
+        };
+
+        let a = make_coff(&[
+            ("short.obj", b"obj1", &["z_sym", "a_sym"]),
+            (
+                "dir\\very_long_sqlite3_object.obj",
+                b"obj2!",
+                &["sqlite3_open"],
+            ),
+        ]);
+        let b = make_coff(&[("brotli.obj", b"obj3", &["BrotliDecoderDecompress"])]);
+        let merged = merge_bytes(&[
+            (PathBuf::from("runtime.a"), a),
+            (PathBuf::from("brotli.lib"), b),
+        ])
+        .unwrap();
+        let archive = object::read::archive::ArchiveFile::parse(&*merged).unwrap();
+        assert_eq!(archive.kind(), object::read::archive::ArchiveKind::Coff);
+        let names: Vec<_> = archive
+            .members()
+            .map(|m| String::from_utf8_lossy(m.unwrap().name()).into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "short.obj",
+                "dir\\very_long_sqlite3_object.obj",
+                "brotli.obj",
+            ]
+        );
+        let syms: Vec<_> = archive
+            .symbols()
+            .unwrap()
+            .unwrap()
+            .map(|s| {
+                let s = s.unwrap();
+                let member = archive.member(s.offset()).unwrap();
+                (
+                    String::from_utf8_lossy(s.name()).into_owned(),
+                    String::from_utf8_lossy(member.name()).into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            syms,
+            vec![
+                ("BrotliDecoderDecompress".into(), "brotli.obj".into()),
+                ("a_sym".into(), "short.obj".into()),
+                (
+                    "sqlite3_open".into(),
+                    "dir\\very_long_sqlite3_object.obj".into()
+                ),
+                ("z_sym".into(), "short.obj".into()),
+            ]
+        );
     }
 }

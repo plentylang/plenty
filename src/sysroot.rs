@@ -66,7 +66,7 @@ pub(crate) const LIBRARY_RUNTIME_LINK_ARGS: &str =
 pub(crate) const PROFILE_RUNTIME_LINK_ARGS: &str =
     include_str!(concat!(env!("OUT_DIR"), "/profile/runtime-link-args.txt"));
 
-const BUILD_MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
+const BUILD_STDLIB_DIR: &str = env!("PLENTY_BUILD_STDLIB_DIR");
 const BUILD_PROFILE_DIR: &str = env!("PLENTY_BUILD_PROFILE_DIR");
 const BUILD_RUNTIME_DIR: &str = env!("PLENTY_BUILD_RUNTIME_DIR");
 
@@ -144,6 +144,9 @@ fn executable_paths() -> Vec<PathBuf> {
 }
 
 fn in_build_profile_dir() -> bool {
+    if BUILD_PROFILE_DIR.is_empty() {
+        return false;
+    }
     let profile = Path::new(BUILD_PROFILE_DIR);
     let canonical_profile = profile.canonicalize().ok();
     executable_paths().iter().any(|exe| {
@@ -154,11 +157,15 @@ fn in_build_profile_dir() -> bool {
     })
 }
 
+fn canonical_dir(path: PathBuf) -> PathBuf {
+    path.canonicalize().unwrap_or(path)
+}
+
 /// Locate the `stdlib/` root containing `std/`.
 pub(crate) fn stdlib_dir() -> Result<PathBuf> {
     if let Some(explicit) = non_empty_env("PLENTY_STDLIB") {
         if explicit.join("std").is_dir() {
-            return Ok(explicit);
+            return Ok(canonical_dir(explicit));
         }
         return Err(format!(
             "PLENTY_STDLIB={} does not contain a `std/` directory",
@@ -169,7 +176,7 @@ pub(crate) fn stdlib_dir() -> Result<PathBuf> {
     if let Some(sysroot) = non_empty_env("PLENTY_SYSROOT") {
         let candidate = sysroot.join("stdlib");
         if candidate.join("std").is_dir() {
-            return Ok(candidate);
+            return Ok(canonical_dir(candidate));
         }
         return Err(format!(
             "PLENTY_SYSROOT={} does not contain `stdlib/std/`",
@@ -183,21 +190,21 @@ pub(crate) fn stdlib_dir() -> Result<PathBuf> {
             if let Some(prefix) = bin_dir.parent() {
                 let candidate = prefix.join("stdlib");
                 if candidate.join("std").is_dir() {
-                    return Ok(candidate);
+                    return Ok(canonical_dir(candidate));
                 }
                 tried.push(candidate);
             }
             let flat = bin_dir.join("stdlib");
             if flat.join("std").is_dir() {
-                return Ok(flat);
+                return Ok(canonical_dir(flat));
             }
             tried.push(flat);
         }
     }
-    if in_build_profile_dir() {
-        let dev = Path::new(BUILD_MANIFEST_DIR).join("stdlib");
+    if in_build_profile_dir() && !BUILD_STDLIB_DIR.is_empty() {
+        let dev = PathBuf::from(BUILD_STDLIB_DIR);
         if dev.join("std").is_dir() {
-            return Ok(dev);
+            return Ok(canonical_dir(dev));
         }
         tried.push(dev);
     }
@@ -217,7 +224,7 @@ pub(crate) fn stdlib_dir() -> Result<PathBuf> {
 pub(crate) fn runtime_dir() -> Result<PathBuf> {
     if let Some(explicit) = non_empty_env("PLENTY_RUNTIME_DIR") {
         if explicit.join(RUNTIME_ARCHIVE_NAME).is_file() {
-            return Ok(explicit);
+            return Ok(canonical_dir(explicit));
         }
         return Err(format!(
             "PLENTY_RUNTIME_DIR={} does not contain `{RUNTIME_ARCHIVE_NAME}`",
@@ -228,7 +235,7 @@ pub(crate) fn runtime_dir() -> Result<PathBuf> {
     if let Some(sysroot) = non_empty_env("PLENTY_SYSROOT") {
         let candidate = sysroot.join("lib").join("plenty");
         if candidate.join(RUNTIME_ARCHIVE_NAME).is_file() {
-            return Ok(candidate);
+            return Ok(canonical_dir(candidate));
         }
         return Err(format!(
             "PLENTY_SYSROOT={} does not contain `lib/plenty/{RUNTIME_ARCHIVE_NAME}`",
@@ -237,28 +244,32 @@ pub(crate) fn runtime_dir() -> Result<PathBuf> {
         .into());
     }
     let mut tried = Vec::new();
+    // In a source-tree Cargo build, prefer this build's own `OUT_DIR/runtime/`
+    // over a possibly stale `target/<profile>/lib/plenty/` staged by an earlier
+    // run. Release builds (`PLENTY_RELEASE_BUILD=1`) leave `BUILD_RUNTIME_DIR`
+    // empty and always resolve beside the executable.
+    if in_build_profile_dir() && !BUILD_RUNTIME_DIR.is_empty() {
+        let dev = PathBuf::from(BUILD_RUNTIME_DIR);
+        if dev.join(RUNTIME_ARCHIVE_NAME).is_file() {
+            return Ok(canonical_dir(dev));
+        }
+        tried.push(dev);
+    }
     for exe in executable_paths() {
         if let Some(bin_dir) = exe.parent() {
             if let Some(prefix) = bin_dir.parent() {
                 let candidate = prefix.join("lib").join("plenty");
                 if candidate.join(RUNTIME_ARCHIVE_NAME).is_file() {
-                    return Ok(candidate);
+                    return Ok(canonical_dir(candidate));
                 }
                 tried.push(candidate);
             }
             let flat = bin_dir.join("lib").join("plenty");
             if flat.join(RUNTIME_ARCHIVE_NAME).is_file() {
-                return Ok(flat);
+                return Ok(canonical_dir(flat));
             }
             tried.push(flat);
         }
-    }
-    if in_build_profile_dir() {
-        let dev = Path::new(BUILD_RUNTIME_DIR);
-        if dev.join(RUNTIME_ARCHIVE_NAME).is_file() {
-            return Ok(dev.to_path_buf());
-        }
-        tried.push(dev.to_path_buf());
     }
     let searched = tried
         .iter()
@@ -272,9 +283,39 @@ pub(crate) fn runtime_dir() -> Result<PathBuf> {
     .into())
 }
 
+#[cfg(unix)]
+type VerifiedKey = (PathBuf, u64, SystemTime, u64, u64, i64, i64, &'static str);
+#[cfg(not(unix))]
 type VerifiedKey = (PathBuf, u64, SystemTime, &'static str);
 
-/// Verified file cache keyed by `(canonical_path, len, mtime, expected_sha256)`.
+fn verified_key(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    expected_sha256: &'static str,
+) -> Option<VerifiedKey> {
+    let mtime = meta.modified().ok()?;
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((
+            canonical,
+            meta.len(),
+            mtime,
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            expected_sha256,
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        Some((canonical, meta.len(), mtime, expected_sha256))
+    }
+}
+
+/// Verified file cache keyed by file identity and expected SHA-256.
 /// Avoids re-hashing ~10 MB on every link within one compiler process while
 /// immediately re-verifying if a file on disk is replaced or modified.
 fn verified_cache() -> &'static Mutex<HashSet<VerifiedKey>> {
@@ -310,14 +351,7 @@ fn verified_file_in(
         )
         .into());
     }
-    let key = meta.modified().ok().map(|mtime| {
-        (
-            path.canonicalize().unwrap_or_else(|_| path.clone()),
-            meta.len(),
-            mtime,
-            expected_sha256,
-        )
-    });
+    let key = verified_key(&path, &meta, expected_sha256);
     if let Some(ref key) = key
         && verified_cache()
             .lock()
@@ -388,11 +422,56 @@ pub(crate) fn profile_runtime_files() -> Result<(PathBuf, Vec<PathBuf>)> {
     Ok((primary, c_archives))
 }
 
+/// Locate the build script's staged `OUT_DIR/runtime/` directory beside a
+/// freshly built release executable (`PLENTY_RELEASE_BUILD=1`, which omits
+/// baked host paths). Matches strictly by `RUNTIME_ARCHIVE_SHA256` so stale
+/// Cargo build directories in the same target directory are ignored.
+fn find_build_stage_runtime() -> Option<PathBuf> {
+    for exe in executable_paths() {
+        let Some(profile_dir) = exe.parent() else {
+            continue;
+        };
+        let build_dir = profile_dir.join("build");
+        let Ok(entries) = std::fs::read_dir(&build_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            // Support both `<profile>/build/plenty-<hash>/out/runtime` and
+            // `<profile>/build/plenty/<hash>/out/runtime`.
+            if name.starts_with("plenty-") {
+                let candidate = path.join("out").join("runtime");
+                if verified_file_in(&candidate, RUNTIME_ARCHIVE_NAME, RUNTIME_ARCHIVE_SHA256)
+                    .is_ok()
+                {
+                    return Some(canonical_dir(candidate));
+                }
+            } else if name == "plenty"
+                && let Ok(hashes) = std::fs::read_dir(&path)
+            {
+                for hash in hashes.flatten() {
+                    let candidate = hash.path().join("out").join("runtime");
+                    if verified_file_in(&candidate, RUNTIME_ARCHIVE_NAME, RUNTIME_ARCHIVE_SHA256)
+                        .is_ok()
+                    {
+                        return Some(canonical_dir(candidate));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Copy all verified runtime artifacts for this compiler build into `directory`.
 /// Used by release packaging and relocated-toolchain tests.
 pub fn stage_runtime(directory: &Path) -> Result<()> {
     crate::validate_target(None)?;
-    let source_dir = runtime_dir()?;
+    let source_dir = runtime_dir().or_else(|err| find_build_stage_runtime().ok_or(err))?;
     std::fs::create_dir_all(directory)?;
     for artifact in all_runtime_artifacts() {
         let src = verified_file_in(&source_dir, artifact.name, artifact.sha256)?;

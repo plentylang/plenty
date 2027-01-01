@@ -5,9 +5,10 @@
 //! The digest covers the name of every regular file and symbolic link (with
 //! its target's name) below each package's source root, so an added module
 //! rebuilds even if it shadows nothing; the package graph, the entry, the
-//! kind of target, the code generation and linker options, and the
-//! compiler's identity. The compiler embeds `std` and the runtime, so its
-//! identity covers both.
+//! kind of target, the code generation and linker options, the compiler's
+//! identity, and (for linked targets) the unbundled runtime archives in
+//! `lib/plenty/`. Standard-library files read from `stdlib/` are recorded in
+//! [`Inputs`](crate::frontend::Inputs).
 //!
 //! It also covers the canonical entry and source roots. A package's source
 //! root must not be a symbolic link. The contents are not hashed here. The
@@ -44,6 +45,25 @@ pub(super) fn digest(
     // nothing.
     let identity = crate::frontend::graph_identity(entry, graph);
     field(&format!("{identity:?}"));
+    // Track unbundled static runtime archives for linked targets so replacing
+    // `lib/plenty/` or pointing `PLENTY_RUNTIME_DIR` elsewhere invalidates
+    // cached build outputs and re-runs SHA-256 verification.
+    if kind != "library" {
+        let runtime_dir = crate::sysroot::runtime_dir().ok();
+        field(&format!("{runtime_dir:?}"));
+        if let Some(dir) = runtime_dir {
+            for artifact in crate::sysroot::all_runtime_artifacts() {
+                let path = dir.join(artifact.name);
+                field(artifact.name);
+                field(&format!(
+                    "{:?}",
+                    std::fs::metadata(path)
+                        .ok()
+                        .map(|m| (m.len(), m.modified().ok()))
+                ));
+            }
+        }
+    }
     // Moving/replacing an optional shared engine changes the RUNPATH of an
     // executable that reaches it. Missing/unused engines never fail fingerprinting.
     for engine in crate::toolchain::ENGINES {

@@ -437,20 +437,14 @@ impl Server {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let this_standard = ide::disk_location_to_standard(&this, 1, Some(&overlay_map));
-        let line_count = document.text.bytes().filter(|&b| b == b'\n').count() as u32 + 1;
         let local_line_of = |file: Option<&File>, line: u32| -> Option<u32> {
             match file {
                 Some(File::Path(p)) if *p == this => Some(line),
                 Some(File::Standard(s)) => {
-                    let (File::Standard(this_s), start) = this_standard.as_ref()? else {
-                        return None;
-                    };
-                    if s == this_s && line >= *start && line < *start + line_count {
-                        Some(line - *start + 1)
-                    } else {
-                        None
-                    }
+                    let (disk_path, local_line) =
+                        ide::standard_location_to_disk(s, line, Some(&overlay_map))?;
+                    let canonical = disk_path.canonicalize().unwrap_or(disk_path);
+                    (canonical == this).then_some(local_line)
                 }
                 _ => None,
             }
@@ -572,11 +566,14 @@ impl Server {
     /// `File::Standard` identity and combined line offset.
     fn document_location(&self, path: &Path, line: u32) -> (File, u32) {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let overlay: crate::hash::HashMap<PathBuf, String> = self.overlay().into_iter().collect();
-        if let Some((std_file, combined_line)) =
-            ide::disk_location_to_standard(&canonical, line, Some(&overlay))
-        {
-            return (std_file, combined_line);
+        if ide::is_standard_path(&canonical) {
+            let overlay: crate::hash::HashMap<PathBuf, String> =
+                self.overlay().into_iter().collect();
+            if let Some((std_file, combined_line)) =
+                ide::disk_location_to_standard(&canonical, line, Some(&overlay))
+            {
+                return (std_file, combined_line);
+            }
         }
         (File::Path(canonical), line)
     }
@@ -587,6 +584,7 @@ impl Server {
         &self,
         analysis: &Analysis,
         location: &Location,
+        overlay: Option<&crate::hash::HashMap<PathBuf, String>>,
     ) -> Option<(PathBuf, Location, String)> {
         match &location.file {
             File::Path(path) => Some((
@@ -595,10 +593,19 @@ impl Server {
                 self.text_of(analysis, &location.file),
             )),
             File::Standard(relative) => {
-                let overlay: crate::hash::HashMap<PathBuf, String> =
-                    self.overlay().into_iter().collect();
+                let owned_overlay;
+                let overlay = match overlay {
+                    Some(map) => map,
+                    None => {
+                        owned_overlay = self.overlay().into_iter().collect();
+                        &owned_overlay
+                    }
+                };
                 let (disk_path, local_line) =
-                    ide::standard_location_to_disk(relative, location.line, Some(&overlay))?;
+                    ide::standard_location_to_disk(relative, location.line, Some(overlay))?;
+                let canonical = disk_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| disk_path.clone());
                 let local_loc = Location {
                     file: File::Path(disk_path.clone()),
                     line: local_line,
@@ -608,11 +615,7 @@ impl Server {
                 let text = self
                     .documents
                     .values()
-                    .find(|d| {
-                        d.open
-                            && d.path.canonicalize().ok().as_ref()
-                                == disk_path.canonicalize().ok().as_ref()
-                    })
+                    .find(|d| d.open && d.path.canonicalize().ok().as_ref() == Some(&canonical))
                     .map(|d| d.text.clone())
                     .or_else(|| std::fs::read_to_string(&disk_path).ok())
                     .unwrap_or_default();
@@ -719,7 +722,7 @@ impl Server {
             return Ok(Value::Null);
         };
         let symbol = &analysis.symbols[reference.symbol];
-        let range = match self.resolve_location(analysis, &reference.location) {
+        let range = match self.resolve_location(analysis, &reference.location, None) {
             Some((_, local_loc, local_text)) => self.range_in(&local_text, &local_loc),
             None => self.range(analysis, &reference.location),
         };
@@ -743,7 +746,8 @@ impl Server {
         let Some(location) = &analysis.symbols[reference.symbol].location else {
             return Ok(Value::Null);
         };
-        let Some((path, local_loc, local_text)) = self.resolve_location(analysis, location) else {
+        let Some((path, local_loc, local_text)) = self.resolve_location(analysis, location, None)
+        else {
             return Ok(Value::Null);
         };
         Ok(json!({"uri": path_uri(&path), "range": self.range_in(&local_text, &local_loc)}))
@@ -837,10 +841,14 @@ impl Server {
             .filter(|(_, d)| d.open)
             .filter_map(|(uri, d)| Some((d.path.canonicalize().ok()?, uri)))
             .collect();
+        let std_overlay: Option<crate::hash::HashMap<PathBuf, String>> = locations
+            .iter()
+            .any(|l| matches!(l.file, File::Standard(_)))
+            .then(|| self.overlay().into_iter().collect());
         let mut found = vec![];
         for location in &locations {
             let Some((disk_path, local_loc, local_text)) =
-                self.resolve_location(analysis, location)
+                self.resolve_location(analysis, location, std_overlay.as_ref())
             else {
                 continue;
             };

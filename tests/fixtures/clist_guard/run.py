@@ -37,9 +37,12 @@ import json, shutil, subprocess, sys
 from pathlib import Path
 out = Path(__file__).parent
 shutil.copyfile(sys.argv[1], out / "scan.o")
-shutil.copyfile(sys.argv[2], out / "runtime.a")
 assert sys.argv[-2] == "-o"
-(out / "link.json").write_text(json.dumps(sys.argv[3:-2]))
+rest = list(sys.argv[2:-2])
+rt_idx = next(i for i, arg in enumerate(rest) if arg.endswith("libplenty_runtime.a"))
+shutil.copyfile(rest[rt_idx], out / "runtime.a")
+rest[rt_idx] = str(out / "harness-runtime.a")
+(out / "link.json").write_text(json.dumps(rest))
 subprocess.run(["cc", "-fuse-ld=bfd", *sys.argv[1:]], check=True)
 ''')
     wrapper.chmod(0o755)
@@ -68,7 +71,7 @@ subprocess.run(["cc", "-fuse-ld=bfd", *sys.argv[1:]], check=True)
     for offset in ([0] if args.verify_only else [0, 16, 32, 48]):
         binary = out / f"scan-{offset}"
         subprocess.run(["cc", "-fuse-ld=bfd", str(out / "harness.o"), str(out / "harness-scan.o"),
-                        str(out / "harness-runtime.a"), *link,
+                        *link,
                         f"-Wl,--section-start=.plenty_scan_text=0x{0x10000000 + offset:x}", "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
         symbols = subprocess.check_output(["nm", "-S", str(binary)], text=True)

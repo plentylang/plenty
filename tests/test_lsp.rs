@@ -3144,5 +3144,48 @@ fn browsing_unbundled_stdlib_files_works_cleanly_in_lsp() {
             .unwrap()
             .contains("def serve_with_parallel")
     );
+
+    // An error on line 1 of a companion part (`internal/actor_http_workers.plenty`)
+    // must be attributed to line 0 of the companion file, never to the end of
+    // part 0 (`std/actor/http/server.plenty`).
+    let server_path = stdlib.join("std/actor/http/server.plenty");
+    let server_text = std::fs::read_to_string(&server_path).unwrap();
+    assert_eq!(client.open(&server_path), json!([]));
+    let worker_uri = uri(worker_path);
+    let server_uri = uri(&server_path);
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": worker_uri, "version": 2},
+            "contentChanges": [{"text": format!("@@@\n{worker_text}")}]
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": worker_uri}}),
+    );
+    let worker_diags = client.published(&worker_uri);
+    assert!(
+        worker_diags
+            .as_array()
+            .is_some_and(|d| !d.is_empty() && d[0]["range"]["start"]["line"] == 0),
+        "{worker_diags:?}"
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": server_uri}}),
+    );
+    let server_diags = client.published(&server_uri);
+    let server_lines = server_text.lines().count() as u64;
+    let server_diags_arr = server_diags.as_array().unwrap();
+    assert!(!server_diags_arr.is_empty(), "{server_diags:?}");
+    for diag in server_diags_arr {
+        assert_ne!(
+            diag["range"]["start"]["line"].as_u64(),
+            Some(server_lines),
+            "companion part line 1 error leaked onto EOF of part 0: {server_diags:?}"
+        );
+        assert_eq!(diag["range"]["start"]["line"].as_u64(), Some(0));
+    }
     client.exit();
 }

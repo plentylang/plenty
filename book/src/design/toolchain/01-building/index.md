@@ -1,8 +1,8 @@
 # Building and running programs
 
 Plenty compiles ahead of time, through Cranelift by default. Checking needs no native linker;
-running and executable builds use a `cc`-compatible driver and the runtime archive
-embedded in the compiler. Program builds invoke neither Cargo nor rustc.
+running and executable builds use a `cc`-compatible driver and the packaged static runtime
+archives in `lib/plenty/`. Program builds invoke neither Cargo nor rustc.
 
 - [Installing a release](installing.md): release archives, requirements, and
   `PATH` setup.

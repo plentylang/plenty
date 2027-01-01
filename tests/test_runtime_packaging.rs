@@ -345,3 +345,121 @@ fn missing_or_corrupted_sysroot_reports_actionable_errors() {
         "{stderr}"
     );
 }
+
+#[test]
+fn project_build_fingerprint_invalidates_when_runtime_archive_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let toolchain = temp.path().join("toolchain");
+    let compiler = support::install_toolchain(Path::new(env!("CARGO_BIN_EXE_plenty")), &toolchain);
+    let project = temp.path().join("pkg");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("plenty.toml"),
+        "manifest-version = 1\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"demo\"\npath = \"src/main.plenty\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main.plenty"),
+        "def main() -> Result[(), IoError]:\n    print(\"ok\")?\n    Ok(())\n",
+    )
+    .unwrap();
+    let cache = temp.path().join("cache");
+    let build = || {
+        Command::new(&compiler)
+            .arg("build")
+            .current_dir(&project)
+            .env("PLENTY_CACHE_DIR", &cache)
+            .env_remove("PLENTY_RUNTIME_DIR")
+            .env_remove("PLENTY_SYSROOT")
+            .output()
+            .unwrap()
+    };
+    let first = build();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = build();
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    // Corrupting an unbundled runtime archive must invalidate the build
+    // fingerprint rather than reusing the previously built executable.
+    std::fs::write(toolchain.join("lib/plenty/libplenty_runtime.a"), b"corrupt").unwrap();
+    let after = build();
+    assert!(!after.status.success());
+    let stderr = String::from_utf8_lossy(&after.stderr);
+    assert!(
+        stderr.contains("does not match this compiler build"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn single_pass_gnu_ld_links_split_runtime_and_c_archives() {
+    if !Command::new("ld.bfd")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let compiler = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &temp.path().join("toolchain"),
+    );
+    let source = temp.path().join("app.plenty");
+    std::fs::write(
+        &source,
+        r#"
+import std.bigint
+import std.bytes
+import std.compress
+import std.crypto
+import std.db.sqlite
+
+def main() -> Result[(), Failure]:
+    data = std.bytes.from_text("bfd")?
+    packed = std.compress.compress(std.compress.Format.Brotli, &data, 4)?
+    digest = std.crypto.sha256(&packed)?
+    big = std.bigint.from_i64(987654321012345678)
+    sq = (&big * &big)?
+    mut db = std.db.sqlite.memory(65536)?
+    db.execute("CREATE TABLE t(n INTEGER)")?
+    print(digest.len(), sq.to_string()?)?
+    Ok(())
+"#,
+    )
+    .unwrap();
+    let exe = temp.path().join("app-bfd");
+    let built = Command::new(&compiler)
+        .args([
+            "--compile",
+            "--no-cache",
+            "--linker",
+            "cc",
+            "--link-arg",
+            "-fuse-ld=bfd",
+        ])
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new(&exe).env_clear().output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

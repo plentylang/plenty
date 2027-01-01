@@ -116,7 +116,7 @@ host="$(rustc -vV | sed -n 's/^host: //p')"
 if [ "$run_tests" = 1 ]; then rustup component add rustfmt clippy; fi
 if [ "$phase" = setup ]; then exit 0; fi
 if [ "$phase" = all ] || [ "$phase" = prepare ]; then
-    cargo build --locked --release --bins
+    PLENTY_RELEASE_BUILD=1 cargo build --locked --release --bins
     "$here/check-elf.sh" "$target_dir/release/plenty" "$target_dir/release/plentyc"
     rm -rf "$target_dir/release/lib/plenty"
     "$target_dir/release/plenty" --stage-runtime "$target_dir/release/lib/plenty"

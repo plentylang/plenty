@@ -91,11 +91,7 @@ root="$stage/$name"
 mkdir -p "$root/bin" "$root/lib/plenty" "$root/stdlib" "$root/licenses/rust"
 
 install -m 0755 "$bin_dir/plenty$exe" "$bin_dir/plentyc$exe" "$root/bin/"
-if [ -d "$bin_dir/lib/plenty" ]; then
-    cp -R "$bin_dir/lib/plenty/." "$root/lib/plenty/"
-else
-    "$bin_dir/plenty$exe" --stage-runtime "$root/lib/plenty"
-fi
+"$bin_dir/plenty$exe" --stage-runtime "$root/lib/plenty"
 cp -R "$repo/stdlib/std" "$repo/stdlib/internal" "$root/stdlib/"
 for engine in ${engines[@]+"${engines[@]}"}; do
     "$python" -B "$here/package-engine.py" "${engine%%=*}" --engine "${engine#*=}" \

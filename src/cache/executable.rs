@@ -94,7 +94,7 @@ impl Executable {
             hash.update(bytes);
         };
         field(b"plenty executable cache 2");
-        field(compiler_identity().as_bytes()); // Includes the embedded runtime.
+        field(compiler_identity().as_bytes()); // Runtime archives are tracked via the depfile.
         field(&std::fs::read(object).ok()?);
         field(identity(&driver)?.as_bytes());
         field(identity(&selected)?.as_bytes());

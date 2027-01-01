@@ -16,7 +16,7 @@ run `just release patch --execute`, create release tags, or push.
 | Package | Version policy |
 |---|---|
 | `plenty` | The language release version. `cargo release` bumps it in `Cargo.toml` and `Cargo.lock` |
-| `plenty-runtime` | Private and embedded in the compiler. Keeps its own version; `plenty-runtime/release.toml` excludes it, so it is never bumped or tagged |
+| `plenty-runtime` | Private and packaged as static archives in `lib/plenty/` beside the compiler. Keeps its own version; `plenty-runtime/release.toml` excludes it, so it is never bumped or tagged |
 | `plenty-dataframe-engine` | Separately built workspace; its crate version is internal. Release archives bundle it under the Plenty version on Linux, macOS ARM64 and Windows x86-64, with the ABI generation in the shared-library filename |
 | `plenty-linalg-engine` | Separately built faer workspace with the same release-version and ABI-generation policy |
 

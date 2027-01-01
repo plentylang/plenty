@@ -381,8 +381,19 @@ pub(crate) fn link(
         driver_args.push(arg.into());
     }
     driver_args.push(object.as_os_str().to_owned());
+    // On ELF, wrap multiple static runtime archives in a linker group so
+    // single-pass linkers (GNU ld.bfd) resolve cross-archive references such
+    // as `libplenty_bigint_dispatch.a` -> `bigint_vector_available` in
+    // `libplenty_runtime.a` regardless of codegen-unit splitting.
+    let group_archives = cfg!(target_os = "linux") && runtime_archives.len() > 1;
+    if group_archives {
+        driver_args.push("-Wl,--start-group".into());
+    }
     for archive in &runtime_archives {
         driver_args.push(archive.as_os_str().to_owned());
+    }
+    if group_archives {
+        driver_args.push("-Wl,--end-group".into());
     }
     driver_args.extend(extra_args.iter().cloned());
     driver_args.extend(options.link_args.iter().cloned());

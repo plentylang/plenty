@@ -347,7 +347,7 @@ fn read_standard_with_files(name: &str) -> Result<StandardSource> {
             let (path, text) = read_standard_part(&root, relative)?;
             files.push((path, text.as_bytes().to_vec()));
             combined.push_str(&text);
-            if !combined.ends_with('\n') && module.files.len() > 1 {
+            if !text.is_empty() && !combined.ends_with('\n') && module.files.len() > 1 {
                 combined.push('\n');
             }
         }
@@ -395,7 +395,7 @@ pub(super) fn standard_location_to_disk(
         return Some((root.join(module.files[0]), line));
     }
     let mut remaining = line;
-    for &relative in module.files {
+    for (index, &relative) in module.files.iter().enumerate() {
         let path = root.join(relative);
         let text = overlay
             .and_then(|map| {
@@ -408,13 +408,13 @@ pub(super) fn standard_location_to_disk(
             .or_else(|| std::fs::read_to_string(&path).ok())?;
         let lines = text.bytes().filter(|&b| b == b'\n').count() as u32
             + u32::from(!text.ends_with('\n') && !text.is_empty());
-        if remaining <= lines {
+        let is_last = index + 1 == module.files.len();
+        if remaining <= lines || is_last {
             return Some((path, remaining.max(1)));
         }
         remaining -= lines;
     }
-    let last = module.files.last()?;
-    Some((root.join(last), remaining.max(1)))
+    None
 }
 
 /// Map a real file path under `stdlib/` and a 1-based local line to its
@@ -5131,5 +5131,41 @@ mod tests {
                 .check()
                 .unwrap_or_else(|error| panic!("eager std IR/ownership check failed: {error}"));
         }
+    }
+
+    #[test]
+    fn multi_part_standard_location_mapping_handles_empty_parts_and_eof() {
+        let root = crate::sysroot::stdlib_dir().unwrap();
+        let part0 = root
+            .join("std/actor/http/server.plenty")
+            .canonicalize()
+            .unwrap();
+        let part1 = root
+            .join("internal/actor_http_workers.plenty")
+            .canonicalize()
+            .unwrap();
+        let std_path = "std/actor/http/server.plenty";
+
+        // Part 0 has 2 lines, Part 1 has 3 lines.
+        let mut overlay = HashMap::default();
+        overlay.insert(part0.clone(), "a\nb\n".to_owned());
+        overlay.insert(part1.clone(), "c\nd\ne\n".to_owned());
+
+        // Line 2 is the end of part 0; line 3 is line 1 of part 1 (never line 3 of part 0).
+        let (p, l) = standard_location_to_disk(std_path, 2, Some(&overlay)).unwrap();
+        assert_eq!((p.canonicalize().unwrap(), l), (part0.clone(), 2));
+        let (p, l) = standard_location_to_disk(std_path, 3, Some(&overlay)).unwrap();
+        assert_eq!((p.canonicalize().unwrap(), l), (part1.clone(), 1));
+        // EOF on the final part (combined line 6) maps to line 4 of part 1, not line 1.
+        let (p, l) = standard_location_to_disk(std_path, 6, Some(&overlay)).unwrap();
+        assert_eq!((p.canonicalize().unwrap(), l), (part1.clone(), 4));
+
+        // An empty part 0 contributes 0 lines in both directions.
+        overlay.insert(part0.clone(), String::new());
+        let (file, combined) = disk_location_to_standard(&part1, 1, Some(&overlay)).unwrap();
+        assert_eq!(file, super::ide::File::Standard(std_path.to_owned()));
+        assert_eq!(combined, 1);
+        let (p, l) = standard_location_to_disk(std_path, 1, Some(&overlay)).unwrap();
+        assert_eq!((p.canonicalize().unwrap(), l), (part1, 1));
     }
 }

@@ -1800,6 +1800,28 @@ fn editing_an_unbundled_stdlib_file_invalidates_the_program_cache() {
         "{warm_err}"
     );
 
+    // Passing `PLENTY_STDLIB` as a relative path from another working directory
+    // still canonicalizes to the same stdlib root and hits the program cache.
+    let subdir = dir.path().join("subdir");
+    std::fs::create_dir_all(&subdir).unwrap();
+    let rel_warm = Command::new(&compiler)
+        .current_dir(&subdir)
+        .args(["--compile", "--cache-stats"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&output)
+        .env_remove("PLENTY_CACHE")
+        .env("PLENTY_CACHE_DIR", &cache)
+        .env("PLENTY_STDLIB", "../toolchain/stdlib")
+        .output()
+        .unwrap();
+    let rel_err = String::from_utf8_lossy(&rel_warm.stderr);
+    assert!(rel_warm.status.success(), "{rel_err}");
+    assert!(
+        rel_err.contains("compile cache: program hit, "),
+        "{rel_err}"
+    );
+
     let math = toolchain.join("stdlib/std/math.plenty");
     let original = std::fs::read_to_string(&math).unwrap();
     let edited = original.replace(

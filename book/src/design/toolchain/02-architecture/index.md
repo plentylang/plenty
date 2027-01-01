@@ -7,7 +7,7 @@ source → lexer/parser → name and alias resolution → signatures → checkin
                                                                   ↓
                                                      Cranelift → object → linker
                                                                            ↑
-                                                           embedded Rust runtime
+                                                            static Rust runtime
 ```
 
 - [Frontend and checking](frontend.md): types, ownership, access CFGs, and IR.

@@ -334,21 +334,37 @@ fn main() {
             runtime_vendor_cache::sha256_file(&fuzz).expect("hash fuzz driver object")
         );
     }
-    // Cargo places binaries in `<profile>/` (and tests in `<profile>/deps/`)
-    // while OUT_DIR lives under `<profile>/build/.../out`.
-    let profile_dir = out
-        .ancestors()
-        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
-        .and_then(Path::parent)
-        .expect("Cargo OUT_DIR must live under <profile>/build/");
-    println!(
-        "cargo:rustc-env=PLENTY_BUILD_PROFILE_DIR={}",
-        profile_dir.display()
-    );
-    println!(
-        "cargo:rustc-env=PLENTY_BUILD_RUNTIME_DIR={}",
-        staged.display()
-    );
+    println!("cargo:rerun-if-env-changed=PLENTY_RELEASE_BUILD");
+    let release_build = std::env::var_os("PLENTY_RELEASE_BUILD").is_some_and(|v| v == "1");
+    if release_build {
+        // Release binaries ship beside `stdlib/` and `lib/plenty/` and must not
+        // bake build-host checkout or target paths into `.rodata`.
+        println!("cargo:rustc-env=PLENTY_BUILD_PROFILE_DIR=");
+        println!("cargo:rustc-env=PLENTY_BUILD_RUNTIME_DIR=");
+        println!("cargo:rustc-env=PLENTY_BUILD_STDLIB_DIR=");
+    } else {
+        // Cargo places binaries in `<profile>/` (and tests in `<profile>/deps/`)
+        // while OUT_DIR lives under `<profile>/build/.../out`.
+        let profile_dir = out
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+            .and_then(Path::parent)
+            .expect("Cargo OUT_DIR must live under <profile>/build/");
+        let stdlib_dir =
+            PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("stdlib");
+        println!(
+            "cargo:rustc-env=PLENTY_BUILD_PROFILE_DIR={}",
+            profile_dir.display()
+        );
+        println!(
+            "cargo:rustc-env=PLENTY_BUILD_RUNTIME_DIR={}",
+            staged.display()
+        );
+        println!(
+            "cargo:rustc-env=PLENTY_BUILD_STDLIB_DIR={}",
+            stdlib_dir.display()
+        );
+    }
 }
 
 fn c_archive_filename(name: &str) -> String {
