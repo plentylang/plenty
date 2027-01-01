@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build, audit, and package a release inside the pinned glibc 2.28 image.
 #
-# Usage: build.sh --out-dir DIR [--test] [--phase all|setup|prepare|engine|package]
+# Usage: build.sh --out-dir DIR [--test] [--phase PHASE] [--shard K/N]
 #                 [--engine NAME] [--engine-dir DIR] [--engine-workspace-targets]
+# PHASE: all (default), setup, prepare, test-build, test-run, engine or package
 #
 # A relative DIR is resolved against the caller's working directory.
 #
@@ -16,6 +17,9 @@
 # --phase setup installs/selects the pinned tools without compiling.
 # prepare builds/tests the compiler; engine builds/validates one --engine;
 # package audits and assembles the compiler plus libraries from --engine-dir.
+# test-build compiles the test suite into DIR/tests/ and runs the doctests;
+# test-run runs the --shard K/N part of DIR/tests/. Together, all N shards
+# run the same tests as --test, but in a process per test.
 # CI runs preparation jobs independently; the default all phase stays serial.
 # --engine-workspace-targets places engines in their own workspace target/
 # directories, outside the compiler target, for non-overlapping CI caches.
@@ -35,11 +39,13 @@ phase=all
 engine=""
 engine_dir=""
 engine_workspace_targets=0
+shard=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --out-dir) out_dir="$2"; shift 2 ;;
         --test) run_tests=1; shift ;;
         --phase) phase="$2"; shift 2 ;;
+        --shard) shard="$2"; shift 2 ;;
         --engine) engine="$2"; shift 2 ;;
         --engine-dir) engine_dir="$2"; shift 2 ;;
         --engine-workspace-targets) engine_workspace_targets=1; shift ;;
@@ -48,8 +54,16 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$out_dir" ] || { echo "usage: build.sh --out-dir DIR [--test]" >&2; exit 2; }
 
+if [ "$phase" = test-run ]; then
+    # Out-of-range shards would select no tests and pass.
+    [[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+        { echo "--phase test-run requires --shard K/N with 1 <= K <= N" >&2; exit 2; }
+    run_tests=1
+else
+    [ -z "$shard" ] || { echo "--shard requires --phase test-run" >&2; exit 2; }
+fi
 case "$phase" in
-    all|setup|prepare)
+    all|setup|prepare|test-build|test-run)
         [ -z "$engine$engine_dir" ] || { echo "--engine/--engine-dir require engine/package phases" >&2; exit 2; } ;;
     engine)
         [ -n "$engine" ] && [ -z "$engine_dir" ] || { echo "--phase engine requires --engine and rejects --engine-dir" >&2; exit 2; }
@@ -115,6 +129,30 @@ host="$(rustc -vV | sed -n 's/^host: //p')"
 # The complete invocation still performs every check when run locally.
 if [ "$run_tests" = 1 ]; then rustup component add rustfmt clippy; fi
 if [ "$phase" = setup ]; then exit 0; fi
+if [ "$phase" = test-build ] || [ "$phase" = test-run ]; then
+    bash "$here/install-nextest.sh" "$target_dir/release-tools/nextest"
+    export PATH="$target_dir/release-tools/nextest:$PATH"
+    # Tests embed the absolute path of the compiler they run, so both phases
+    # use one target directory. The archive names it `target`.
+    export CARGO_TARGET_DIR="$target_dir/shards/target"
+    export PLENTY_CACHE_DIR="$target_dir/plenty-cache"
+    tests="$out_dir/tests"
+    mkdir -p "$tests" "$CARGO_TARGET_DIR"
+    if [ "$phase" = test-build ]; then
+        suite=(--locked --workspace --all-features)
+        cargo nextest archive "${suite[@]}" --cargo-profile ci --archive-file "$tests/tests.tar.zst"
+        # nextest cannot run doctests.
+        cargo test "${suite[@]}" --profile ci --doc
+        # Some tests run Cargo offline on the runtime crate.
+        tar -cf "$tests/registry.tar" -C "$CARGO_HOME" registry/index registry/cache
+    else
+        tar -xf "$tests/registry.tar" -C "$CARGO_HOME"
+        cargo nextest run --profile ci --partition "slice:$shard" \
+            --archive-file "$tests/tests.tar.zst" \
+            --extract-to "$target_dir/shards" --extract-overwrite
+    fi
+    exit 0
+fi
 if [ "$phase" = all ] || [ "$phase" = prepare ]; then
     PLENTY_RELEASE_BUILD=1 cargo build --locked --release --bins
     "$here/check-elf.sh" "$target_dir/release/plenty" "$target_dir/release/plentyc"

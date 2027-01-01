@@ -32,6 +32,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       build_matrix: ${{ steps.pins.outputs.build_matrix }}
+      test_matrix: ${{ steps.pins.outputs.test_matrix }}
       engine_matrix: ${{ steps.pins.outputs.engine_matrix }}
       smoke_matrix: ${{ steps.pins.outputs.smoke_matrix }}
       native_matrix: ${{ steps.pins.outputs.native_matrix }}
@@ -97,15 +98,12 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.build_matrix) }}
     env:
       PLENTY_RELEASE_TARGET: ${{ matrix.target }}
-      PLENTY_SIZE_ARTIFACT_DIR: target/size-evidence
       CARGO_TARGET_DIR: target/release-compiler
     timeout-minutes: 30
     permissions:
       contents: read
     container:
       image: ${{ matrix.image }}
-      # The runner's user, not root: several filesystem tests check that
-      # permission errors are reported, which root bypasses.
       options: --user 1001:1001
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,7 +112,7 @@ jobs:
           persist-credentials: false
       - name: Select pinned release environment
         run: |
-          scripts/release/build.sh --out-dir dist ${{ !inputs.package_only && '--test' || '' }} --phase setup
+          scripts/release/build.sh --out-dir dist --phase setup
           . scripts/release/toolchain.env
           . scripts/release/target.sh
           {
@@ -137,15 +135,7 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
-          scripts/release/build.sh --out-dir dist ${{ !inputs.package_only && '--test' || '' }} --phase prepare
-      - name: Preserve executable-size evidence on failure
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: release-size-evidence-${{ matrix.target }}
-          path: target/size-evidence/
-          if-no-files-found: ignore
-          retention-days: 14
+          scripts/release/build.sh --out-dir dist --phase prepare
       - name: Preserve Linux compiler
         run: tar -cf compiler.tar -C target/release-compiler/release plenty plentyc lib/plenty
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -154,6 +144,96 @@ jobs:
           path: compiler.tar
           if-no-files-found: error
           retention-days: 1
+
+  # Compiling the tests once keeps the shards short.
+  test-build:
+    name: Build tests (${{ matrix.target }}, glibc 2.28)
+    needs: plan
+    if: inputs.package_only != true && needs.plan.outputs.linux == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.build_matrix) }}
+    env:
+      PLENTY_RELEASE_TARGET: ${{ matrix.target }}
+      CARGO_TARGET_DIR: target/release-tests
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    container:
+      image: ${{ matrix.image }}
+      options: --user 1001:1001
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compile tests and run doctests
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          scripts/release/build.sh --out-dir dist --phase test-build
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-linux-tests-${{ matrix.target }}
+          path: dist/tests/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  test-shard:
+    name: Test (${{ matrix.target }}, glibc 2.28, shard ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: [plan, test-build]
+    if: inputs.package_only != true && needs.plan.outputs.linux == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.test_matrix) }}
+    env:
+      PLENTY_RELEASE_TARGET: ${{ matrix.target }}
+      PLENTY_SIZE_ARTIFACT_DIR: target/size-evidence
+      # Must match test-build: the tests embed the compiler's path.
+      CARGO_TARGET_DIR: target/release-tests
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    container:
+      image: ${{ matrix.image }}
+      # The runner's user, not root: several filesystem tests check that
+      # permission errors are reported, which root bypasses.
+      options: --user 1001:1001
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-linux-tests-${{ matrix.target }}
+          path: dist/tests
+      - name: Run tests
+        env:
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          scripts/release/build.sh --out-dir dist --phase test-run --shard "$SHARD"
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-junit-${{ matrix.target }}-shard-${{ matrix.shard }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Preserve executable-size evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-size-evidence-${{ matrix.target }}-shard-${{ matrix.shard }}
+          path: target/size-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
 
   engine:
     name: Prepare ${{ matrix.engine }} (${{ matrix.target }}, glibc 2.28)
@@ -210,8 +290,12 @@ jobs:
 
   package:
     name: Package (${{ matrix.target }}, glibc 2.28)
-    needs: [plan, build, engine]
-    if: needs.plan.outputs.linux == 'true'
+    needs: [plan, build, test-shard, engine]
+    # Releases skip the shards, so the default success() check would skip this.
+    if: >-
+      !cancelled() && needs.plan.outputs.linux == 'true' &&
+      needs.build.result == 'success' && needs.engine.result == 'success' &&
+      (inputs.package_only == true || needs.test-shard.result == 'success')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -493,7 +577,7 @@ jobs:
   timings:
     name: Check timing report
     if: always() && github.event_name == 'workflow_dispatch'
-    needs: [plan, test, build, engine, package, smoke, native-build, native-engine, native-package, native-smoke]
+    needs: [plan, test, build, test-build, test-shard, engine, package, smoke, native-build, native-engine, native-package, native-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

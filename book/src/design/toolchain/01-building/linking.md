@@ -202,8 +202,8 @@ than preventing artifact retention. Set `PLENTY_SIZE_ARTIFACT_DIR` to a dedicate
 directory to retain successful measurements too; each sample gets its own
 subdirectory. CI uploads these samples as `executable-size-ARCH-shard-N`
 artifacts with seven-day retention, so comparisons can use the actual runner
-ELFs. Failed Linux release builds also upload their samples as
-`release-size-evidence-TARGET` artifacts with fourteen-day retention. Local
+ELFs. Failed release test shards also upload their samples as
+`release-size-evidence-TARGET-shard-K` artifacts with fourteen-day retention. Local
 failures and explicitly requested samples remain until removed.
 Tool versions queried during the test describe the current environment;
 ELF producer comments can identify the actual linker (mold and lld record

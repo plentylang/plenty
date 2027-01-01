@@ -33,7 +33,9 @@ pub enum TransportError:
 
 # After an error from the socket or the TLS session, a transport is unusable:
 # its pending input is gone and every later operation returns Closed. Unread,
-# AlreadyEncrypted, NoTlsConfig and TooLarge leave it as it was.
+# AlreadyEncrypted, NoTlsConfig and TooLarge leave it as it was. TimedOut and
+# Cancelled may leave the connection open until the next read, write or
+# `start_tls`, so that a client can cancel its request before that.
 pub protocol Transport:
     # Input received but not consumed.
     def pending(self) -> &[u8]:
@@ -95,7 +97,7 @@ pub def from_tls_error(error: TlsError) -> TransportError:
             TransportError.Tls(other)
 
 # A connection that `TransportState` turns into a `Transport`: it only moves
-# bytes. Nothing is called after `end`, and `encrypt` is not called twice.
+# bytes. Only `end` is called after `end`, and `encrypt` is not called twice.
 pub protocol Carrier:
     # One read into target[start:stop]; 0 at the end of input. A cancelled
     # token fails the call even if input is ready.
@@ -116,8 +118,9 @@ pub protocol Carrier:
     def has_tls_settings(self) -> bool:
         pass
 
-    # Called once, when `error` has made the connection unusable. It may stay
-    # open until the carrier is dropped.
+    # Called when `error` has made the connection unusable, and with Closed by
+    # every later operation. After TimedOut or Cancelled the connection may stay
+    # open; Closed must close it.
     def end(self: &mut Carrier, error: &TransportError) -> ():
         pass
 
@@ -158,9 +161,15 @@ pub class TransportState:
         carrier.end(&error)
         error
 
+    # The answer to an operation after a failure, which closes a connection that
+    # stayed open.
+    def refused[C: Carrier](self, carrier: &mut C) -> TransportError:
+        carrier.end(&TransportError.Closed)
+        TransportError.Closed
+
     pub def fill_before[C: Carrier](self: &mut TransportState, carrier: &mut C, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TransportError]:
         if not self._open:
-            return Err(TransportError.Closed)
+            return Err(self.refused(carrier))
         # Both cursors are ordered offsets in the buffer, and a read returns at
         # most the free space.
         unchecked:
@@ -185,7 +194,7 @@ pub class TransportState:
         if not (0 <= start and start <= stop and stop <= target.len()):
             __trap("read_exact_before: start/stop outside target")
         if not self._open:
-            return Err(TransportError.Closed)
+            return Err(self.refused(carrier))
         # The range check above bounds `at`; every step adds at most the rest.
         unchecked:
             mut at = start
@@ -207,7 +216,7 @@ pub class TransportState:
 
     pub def write_all_before[C: Carrier](self: &mut TransportState, carrier: &mut C, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
         if not self._open:
-            return Err(TransportError.Closed)
+            return Err(self.refused(carrier))
         if len(source) == 0:
             return Ok(())
         match carrier.send(source, deadline, cancel):
@@ -218,7 +227,7 @@ pub class TransportState:
 
     pub def start_tls[C: Carrier](self: &mut TransportState, carrier: &mut C, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TransportError]:
         if not self._open:
-            return Err(TransportError.Closed)
+            return Err(self.refused(carrier))
         if carrier.is_encrypted():
             return Err(TransportError.AlreadyEncrypted)
         if not carrier.has_tls_settings():

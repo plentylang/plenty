@@ -178,7 +178,7 @@ assets are fixed. Ship a new version to add the missing build.
 Unified CI calls `archives.yml` to exercise the full build, test and smoke
 matrix. The release workflow calls it in packaging mode on the tag so the
 executables, engine metadata and archives all carry the new version. That mode
-skips host tests, compiler tests, engine validation suites and smoke jobs.
+skips host tests, glibc 2.28 tests, engine validation suites and smoke jobs.
 It retains binary audits, license generation and archive checks. The table
 covers both modes. Timing reports and test jobs run only during qualification.
 
@@ -189,38 +189,51 @@ own workspace sources and validates the resulting artifacts. Compiler and engine
 target directories do not overlap, so compiler-cache cleanup cannot discard
 engine-only dependencies.
 
-Linux compiler preparation retains the full all-feature workspace suite with
-the existing debug-checked `ci` Cargo profile. Independent engine jobs run each
-engine's formatting, tests and Clippy through `build_native_engine.py --validate`.
-All preparation jobs use the same pinned glibc 2.28 images.
-Shipped executables still use the unchanged `release` profile, CPU baseline and
-glibc 2.28 environment. The native unit checks retain their existing profile.
-Linux package jobs require all build and engine matrices to succeed, then audit
-and assemble same-run validated tar artifacts before unchanged fresh-distribution
-smoke gates.
+In qualification, the full all-feature workspace suite also runs in the pinned
+glibc 2.28 images with the debug-checked `ci` Cargo profile. For each
+architecture, one job compiles the tests into a cargo-nextest archive and runs
+the doctests. Three shards then run the archive in the same image, as the same
+non-root user and with the release CPU flags. `--partition slice:K/3` gives each
+test to one shard; `TEST_SHARDS` in `scripts/release/matrix.py` sets the count.
+nextest starts a process per test, while the host test jobs run the suite in
+one process with `cargo test`.
+
+Independent engine jobs run each engine's formatting, tests and Clippy through
+`build_native_engine.py --validate`. Shipped executables use the `release`
+profile. Linux package jobs require every build, test shard and engine job to
+succeed, then audit and assemble the artifacts of the same run for the smoke
+tests. In packaging mode, they require only the builds and engines.
 
 Linux release caches are separate from ordinary Ubuntu CI because the build
 images and flags differ. Main pushes populate these caches for later runs.
 Hosted cold/warm timings must be compared after these changes run; the
 cache configuration alone is not a measured speedup.
 
-For Linux CI setup, `build.sh --out-dir DIR --test --phase setup` installs and
-checks the pinned tools without compiling or packaging. `--test --phase prepare` builds
-and tests the compiler; `--phase engine --engine NAME` builds and validates one
-engine; `--phase package --engine-dir DIR` audits and assembles the compiler
-plus libraries from DIR, and rejects `--test`. The default all phase stays serial
-for local builds. The complete invocation repeats setup checks and runs every
-phase. `--engine-workspace-targets` places each engine's Cargo output in its own
-workspace `target/`, outside the compiler's `CARGO_TARGET_DIR`; omitting it
-preserves the local output layout.
+CI runs one phase of `build.sh --out-dir DIR --phase PHASE` per job:
+
+| Phase | Work |
+|---|---|
+| `setup` | Install and check the pinned tools |
+| `prepare` | Build and audit the compiler; with `--test`, also run the full suite with `cargo test` |
+| `test-build` | Compile the tests into `DIR/tests/` and run the doctests |
+| `test-run --shard K/N` | Run one shard of `DIR/tests/`, with the same checkout path and `CARGO_TARGET_DIR` as `test-build` |
+| `engine --engine NAME` | Build one engine; with `--test`, also validate it |
+| `package --engine-dir DIR` | Audit and assemble the compiler with the libraries from `DIR`; rejects `--test` |
+
+Every phase repeats the setup checks. Without `--phase`, `build.sh` runs
+`prepare`, both engines and `package` in turn, for local builds.
+`--engine-workspace-targets` places each engine's Cargo output in its own
+workspace `target/`, outside the compiler's `CARGO_TARGET_DIR`.
 
 | Job | Work |
 |---|---|
 | Plan archives | Read the package version and pinned target matrices on the CI commit |
 | Test | The full test suite and release-script tests on native Ubuntu x86-64 and ARM64 runners, with the pinned Rust |
-| Prepare compiler and tests | For each architecture in its pinned glibc 2.28 image: installs the pinned Rust, builds both executables with `--locked`, runs the full test suite with the `ci` profile, and audits the compiler (`build.sh --out-dir dist --test --phase prepare`) |
+| Prepare compiler | For each architecture in its pinned glibc 2.28 image: installs the pinned Rust, builds both executables with `--locked` and audits them (`build.sh --out-dir dist --phase prepare`) |
+| Build tests | For each architecture in the same image: compiles the full test suite with the `ci` profile and runs the doctests (`build.sh --out-dir dist --phase test-build`) |
+| Test (glibc 2.28, shard K/3) | For each architecture in the same image: runs one shard of the compiled suite (`build.sh --out-dir dist --phase test-run --shard K/3`) and uploads its JUnit report |
 | Prepare engine | For each engine (dataframe, linalg) and architecture in the same pinned glibc 2.28 image: builds and validates the engine with the pinned baseline (`build.sh --out-dir dist --test --phase engine --engine NAME --engine-workspace-targets`) |
-| Package | For each architecture, requires build and engine matrices to succeed: assembles same-run validated artifacts, audits and packages them in the compiler archive (`build.sh --out-dir dist --phase package --engine-dir DIR`) |
+| Package | For each architecture, requires the build, test shards and engines to succeed: assembles same-run validated artifacts, audits and packages them in the compiler archive (`build.sh --out-dir dist --phase package --engine-dir DIR`) |
 | Smoke test | For each target and its pinned distribution images: installs only the documented prerequisites, disconnects the network, and exercises all archives, including app-only engine relocation with the compiler/original engine removed (`smoke-in-container.sh`) |
 | Prepare compiler (experimental) | On `macos-15` and `windows-2025` with the pinned Rust: builds both executables and runs platform-boundary and compiler/runtime unit tests (`build-native.sh --test --phase prepare`) |
 | Prepare dataframe (experimental) | Concurrently builds the dataframe engine and runs its formatting, tests and Clippy checks with the pinned baseline |
@@ -294,7 +307,8 @@ it is not a copy of the compiler's dependency inventory.
   digest. They provide AlmaLinux 8 with glibc 2.28 and gcc-toolset, so C/Rust
   objects are built against that baseline. ELF symbol auditing and execution
   in the oldest smoke environment must confirm the result for each target.
-- `RUST_VERSION`, architecture-specific checksummed `rustup-init`, and mold.
+- `RUST_VERSION`, and architecture-specific checksummed `rustup-init`, mold and
+  cargo-nextest.
 - `SMOKE_IMAGES` and `SMOKE_IMAGES_AARCH64`: separate pinned inventories.
   x86 retains its six distributions; ARM uses AlmaLinux 8 and Debian 13.
   A distribution without a matching ARM image is not silently treated as tested.

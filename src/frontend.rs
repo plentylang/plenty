@@ -823,6 +823,8 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__actor_parallel_check"
                 | "__actor_run"
                 | "__actor_forget"
+                | "__actor_own_text"
+                | "__actor_lend"
                 | "__report_write"
                 | "__sqlite_row_text"
                 | "__sqlite_row_bytes"
@@ -3216,6 +3218,8 @@ impl Lower<'_> {
                 name.as_str(),
                 "__actor_run"
                     | "__actor_forget"
+                    | "__actor_own_text"
+                    | "__actor_lend"
                     | "__actor_turn"
                     | "__actor_bound"
                     | "__actor_resident"
@@ -3246,6 +3250,8 @@ impl Lower<'_> {
                 }
                 return (match name.as_str() {
                     "__actor_forget" => self.actor_forget(args, &e.at, ops),
+                    "__actor_own_text" => self.actor_own_text(args, &e.at, ops),
+                    "__actor_lend" => self.actor_lend(args, &e.at),
                     "__actor_resident" | "__actor_resident_bytes" => self.actor_resident(name, args, &e.at, ops),
                     "__actor_frame_bytes" => self.actor_frame_bytes(args, &e.at, ops),
                     "__actor_handoff" => {

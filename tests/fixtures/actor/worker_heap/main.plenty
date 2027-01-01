@@ -1,6 +1,6 @@
 import probe
 import std.bytes
-from std.actor import Address, Context, Mail, heaps_live, heap_bytes_used, heap_bytes_committed, stack_bytes_reserved, stage_with_budget, supported
+from std.actor import Address, Context, Mail, heaps_live, heap_bytes_used, heap_bytes_committed, stack_bytes_reserved, stage_with_budget
 from std.ready import Interest, selector
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
@@ -64,9 +64,8 @@ export def run_stage(role: i64) -> i64 = "probe_stage":
     i64(actors.live())
 
 def main() -> ():
-    if not supported():
-        print("actor reservation failed").unwrap()
-        return
+    # Building a stage reserves the heaps, which native workers need to enter.
+    drop(stage_with_budget[Runner, i64, AllocError](1, 1, 1, 256).unwrap())
     for _ in range(2):
         probe.launch()
         result = run_stage(0)

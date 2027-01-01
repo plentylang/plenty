@@ -865,6 +865,7 @@
 - [Per-module cache investigation](development/module-cache-investigation.md)
 - [HTTP server qualification](development/http/http-qualification.md)
 - [Connection pool qualification](development/connection-pool-qualification.md)
+- [Database client soak](development/database-soak.md)
 - [Actor HTTP qualification](development/http/actor-http-qualification.md)
     - [Multicore HTTP resource pressure](development/http/actor-http-resource-pressure.md)
     - [Fixed-route HTTPS scaling](development/http/actor-http-fixed-routes.md)

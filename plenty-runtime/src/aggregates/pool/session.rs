@@ -20,7 +20,7 @@
 //! the configuration, the store and, during the handshake, a client key. Check
 //! this again when upgrading rustls.
 use super::super::tls::{self, ALLOCATION, PROTOCOL, Socket, TRUNCATED};
-use super::registry::{Secured, Security};
+use super::registry::{Rest, Secured, Security};
 use crate::actor_heap::{Arena, outside, within};
 use rustls::client::{
     ClientSessionStore, Resumption, Tls12ClientSessionValue, Tls12Resumption,
@@ -172,6 +172,9 @@ struct Session {
     unsent: bool,
     /// Plaintext of the current `write` that rustls has encrypted.
     accepted: usize,
+    /// The code of a record that ended the session, for every later call that
+    /// needs more input.
+    failed: Option<i64>,
 }
 
 impl Session {
@@ -198,6 +201,7 @@ impl Session {
             stop: 0,
             unsent: true,
             accepted: 0,
+            failed: None,
         })
     }
 
@@ -251,7 +255,18 @@ impl Session {
 
     /// Processes complete records until one yields plaintext or ends the
     /// peer's output, which it reports.
-    fn advance(&mut self) -> Result<bool, Fault> {
+    fn advance(&mut self) -> Result<Rest, Fault> {
+        if let Some(code) = self.failed {
+            return Err(Fault::Tls(code));
+        }
+        let result = self.process();
+        if let Err(Fault::Tls(code)) = result {
+            self.failed = Some(code);
+        }
+        result
+    }
+
+    fn process(&mut self) -> Result<Rest, Fault> {
         while let Some((size, valid)) = record(&self.input[self.start..self.stop]) {
             let end = self.start + size;
             let input = std::mem::take(&mut self.input);
@@ -272,24 +287,33 @@ impl Session {
             self.start = end;
             // Even a failed call may have queued an alert.
             self.unsent = true;
-            let ready = result?.map_err(Fault::Tls)?;
+            let rest = result?.map_err(Fault::Tls)?;
             if !valid {
                 return Err(Fault::Tls(PROTOCOL));
             }
-            if ready {
-                return Ok(true);
+            if rest != Rest::Nothing {
+                return Ok(rest);
             }
         }
-        Ok(false)
+        Ok(Rest::Nothing)
+    }
+
+    /// Reads decrypted data: 0 after close_notify, `None` without either.
+    fn decrypted(&mut self, target: &mut [u8]) -> Result<Option<usize>, Fault> {
+        self.run(|connection| match connection.reader().read(target) {
+            Ok(count) => Ok(Some(count)),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+            Err(_) => Err(Fault::Tls(PROTOCOL)),
+        })?
     }
 
     fn try_quiet(&mut self, fd: i32) -> Result<bool, Fault> {
-        if self.run(state)?.map_err(Fault::Tls)? {
+        if self.run(state)?.map_err(Fault::Tls)? != Rest::Nothing {
             return Ok(false);
         }
         let mut total = 0;
         loop {
-            if self.advance()? {
+            if self.advance()? != Rest::Nothing {
                 return Ok(false);
             }
             match self.fill(fd) {
@@ -314,11 +338,17 @@ fn would_block() -> io::Error {
 }
 
 /// Whether decrypted data or the end of the peer's output is waiting.
-fn state(connection: &mut ClientConnection) -> Result<bool, i64> {
-    connection
+fn state(connection: &mut ClientConnection) -> Result<Rest, i64> {
+    let state = connection
         .process_new_packets()
-        .map(|state| state.plaintext_bytes_to_read() > 0 || state.peer_has_closed())
-        .map_err(|error| tls::code(&error))
+        .map_err(|error| tls::code(&error))?;
+    Ok(if state.plaintext_bytes_to_read() > 0 {
+        Rest::Data
+    } else if state.peer_has_closed() {
+        Rest::End
+    } else {
+        Rest::Nothing
+    })
 }
 
 /// The size of the first record if all of it is there. An impossible header
@@ -345,10 +375,12 @@ impl Secured for Session {
             }
             match self.fill(fd) {
                 Ok(0) => return Err(Fault::Tls(TRUNCATED)),
-                Ok(_) => self.advance()?,
+                Ok(_) => {
+                    self.advance()?;
+                }
                 Err(error) if blocked(&error) => return Ok(super::WAIT_READ),
                 Err(error) => return Err(error.into()),
-            };
+            }
         }
         // There may be something to send first, and if not the socket is
         // writable at once.
@@ -358,15 +390,20 @@ impl Secured for Session {
     fn read(&mut self, fd: i32, target: &mut [u8]) -> Result<i64, Fault> {
         let mut fills = 0;
         loop {
-            let read = self.run(|connection| match connection.reader().read(target) {
-                Ok(count) => Ok(Some(count as i64)),
-                Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
-                Err(_) => Err(Fault::Tls(PROTOCOL)),
-            })??;
-            if let Some(count) = read {
-                return Ok(count);
+            if let Some(mut count) = self.decrypted(target)? {
+                // As from a plain socket, one read gets all that came in
+                // together, so the borrower can see what follows its last
+                // reply. A failure is left for the next call.
+                while count > 0
+                    && count < target.len()
+                    && matches!(self.advance(), Ok(Rest::Data))
+                    && let Ok(Some(more)) = self.decrypted(&mut target[count..])
+                {
+                    count += more;
+                }
+                return Ok(count as i64);
             }
-            if self.advance()? {
+            if self.advance()? != Rest::Nothing {
                 continue;
             }
             let error = if fills == ATTEMPTS {
@@ -412,11 +449,16 @@ impl Secured for Session {
         self.try_quiet(fd).unwrap_or(false)
     }
 
-    fn unread(&mut self) -> bool {
-        let waiting = self.run(state);
-        // Records that arrived with the last ones the client read. An error
-        // here is found again by the idle check.
-        matches!(waiting, Ok(Ok(true))) || matches!(self.advance(), Ok(true))
+    fn rest(&mut self) -> Rest {
+        let waiting = self
+            .run(state)
+            .and_then(|state| state.map_err(Fault::Tls))
+            .and_then(|rest| match rest {
+                // Records that arrived with the last ones the client read.
+                Rest::Nothing => self.advance(),
+                rest => Ok(rest),
+            });
+        waiting.unwrap_or(Rest::End)
     }
 
     fn finish(&mut self, fd: i32) {
