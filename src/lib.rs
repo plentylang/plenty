@@ -117,7 +117,7 @@ pub mod ide {
     pub use crate::frontend::ide::{
         Analysis, Diagnostic, File, InferredBinding, Location, Reference, Symbol, SymbolKind,
         analyze, disk_location_to_standard, index, is_standard_path, relocate, rename,
-        standard_location_to_disk, standard_modules,
+        standard_file_for_path, standard_location_to_disk, standard_modules,
     };
 }
 

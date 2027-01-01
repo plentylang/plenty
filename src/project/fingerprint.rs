@@ -45,21 +45,24 @@ pub(super) fn digest(
     // nothing.
     let identity = crate::frontend::graph_identity(entry, graph);
     field(&format!("{identity:?}"));
-    // Track unbundled static runtime archives for linked targets so replacing
-    // `lib/plenty/` or pointing `PLENTY_RUNTIME_DIR` elsewhere invalidates
-    // cached build outputs and re-runs SHA-256 verification.
+    // Track the canonical `stdlib/` root for both checked and linked targets
+    // so switching `PLENTY_STDLIB` / `PLENTY_SYSROOT` (including between a
+    // nested root and its parent) invalidates project reuse while equivalent
+    // spellings of the same root keep hitting.
+    field(&format!("{:?}", crate::sysroot::stdlib_dir().ok()));
+    // Track unbundled static runtime archives for linked targets using full
+    // file identity (including Unix dev/ino/ctime) so replacing or editing
+    // `lib/plenty/` in place or pointing `PLENTY_RUNTIME_DIR` elsewhere
+    // invalidates cached build outputs and re-runs SHA-256 verification.
     if kind != "library" {
         let runtime_dir = crate::sysroot::runtime_dir().ok();
         field(&format!("{runtime_dir:?}"));
         if let Some(dir) = runtime_dir {
             for artifact in crate::sysroot::all_runtime_artifacts() {
-                let path = dir.join(artifact.name);
                 field(artifact.name);
                 field(&format!(
                     "{:?}",
-                    std::fs::metadata(path)
-                        .ok()
-                        .map(|m| (m.len(), m.modified().ok()))
+                    crate::sysroot::artifact_identity(&dir, &artifact)
                 ));
             }
         }

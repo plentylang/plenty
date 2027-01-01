@@ -749,6 +749,12 @@ pub fn is_standard_path(path: &Path) -> bool {
     modules::standard_module_for_path(path).is_some()
 }
 
+/// If `path` belongs to the installed standard library, return its
+/// `File::Standard` identity (shared across all parts of a multi-part module).
+pub fn standard_file_for_path(path: &Path) -> Option<File> {
+    modules::standard_file_for_path(path)
+}
+
 fn check(path: &Path, graph: Option<&crate::project::SourceGraph>) -> Result<()> {
     let mut resolved = if let Some((module_name, _)) = modules::standard_module_for_path(path) {
         modules::load_standard_entry(module_name)?

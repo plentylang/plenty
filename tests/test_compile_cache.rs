@@ -1840,6 +1840,170 @@ fn editing_an_unbundled_stdlib_file_invalidates_the_program_cache() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn retargeting_runtime_dir_symlink_invalidates_executable_cache() {
+    use std::os::unix::fs::symlink;
+
+    if !host_supports_executable_cache() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let toolchain = dir.path().join("toolchain");
+    let compiler = support::install_toolchain(Path::new(env!("CARGO_BIN_EXE_plenty")), &toolchain);
+
+    // Two staged runtime directories: `rt_good` intact, `rt_bad` with a
+    // corrupted application archive. `PLENTY_RUNTIME_DIR` stays fixed on the
+    // symlink `rt_link`.
+    let rt_good = dir.path().join("rt_good");
+    let rt_bad = dir.path().join("rt_bad");
+    for dst in [&rt_good, &rt_bad] {
+        let status = Command::new(&compiler)
+            .args(["--stage-runtime"])
+            .arg(dst)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    std::fs::write(rt_bad.join("libplenty_runtime.a"), b"corrupt").unwrap();
+
+    let rt_link = dir.path().join("rt_link");
+    symlink(&rt_good, &rt_link).unwrap();
+
+    let source = dir.path().join("main.plenty");
+    std::fs::write(&source, "def main() -> i32:\n    7i32\n").unwrap();
+    let output = dir.path().join("app");
+    let compile = || {
+        Command::new(&compiler)
+            .args(["--compile", "--cache-stats"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .env_remove("COMPILER_PATH")
+            .env_remove("PLENTY_CACHE")
+            .env("PLENTY_CACHE_DIR", &cache)
+            .env("PLENTY_RUNTIME_DIR", &rt_link)
+            .output()
+            .unwrap()
+    };
+
+    let cold = compile();
+    assert!(
+        cold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+    let warm = compile();
+    let warm_err = String::from_utf8_lossy(&warm.stderr);
+    assert!(warm.status.success(), "{warm_err}");
+    assert!(warm_err.contains("executable cache: hit"), "{warm_err}");
+
+    // Retarget `rt_link` to `rt_bad` while leaving `rt_good` and the env var
+    // string unchanged: lookup must miss and fail SHA-256 verification.
+    std::fs::remove_file(&rt_link).unwrap();
+    symlink(&rt_bad, &rt_link).unwrap();
+    let swapped = compile();
+    assert!(!swapped.status.success());
+    let swapped_err = String::from_utf8_lossy(&swapped.stderr);
+    assert!(
+        swapped_err.contains("does not match this compiler build"),
+        "{swapped_err}"
+    );
+
+    // Retargeting back to `rt_good` hits the executable cache again.
+    std::fs::remove_file(&rt_link).unwrap();
+    symlink(&rt_good, &rt_link).unwrap();
+    let restored = compile();
+    let restored_err = String::from_utf8_lossy(&restored.stderr);
+    assert!(restored.status.success(), "{restored_err}");
+    assert!(
+        restored_err.contains("executable cache: hit"),
+        "{restored_err}"
+    );
+}
+
+#[test]
+fn in_memory_source_with_standard_import_hits_program_cache_and_invalidates_on_edit() {
+    const CHILD_ENV: &str = "PLENTY_TEST_IN_MEMORY_STDLIB_CACHE_CHILD";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let toolchain = dir.path().join("toolchain");
+        support::install_toolchain(Path::new(env!("CARGO_BIN_EXE_plenty")), &toolchain);
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_compile_cache::in_memory_source_with_standard_import_hits_program_cache_and_invalidates_on_edit",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, dir.path())
+            .env("PLENTY_STDLIB", toolchain.join("stdlib"))
+            .env("PLENTY_RUNTIME_DIR", toolchain.join("lib/plenty"))
+            .env_remove("PLENTY_CACHE")
+            .env_remove("PLENTY_SYSROOT")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success(),
+            "child failed:\nstdout: {}\nstderr: {stderr}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        let stats: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("compile cache: program "))
+            .collect();
+        assert_eq!(stats.len(), 4, "{stderr}");
+        assert!(
+            stats[0].starts_with("compile cache: program miss"),
+            "{stats:?}"
+        );
+        assert!(
+            stats[1].starts_with("compile cache: program miss"),
+            "{stats:?}"
+        );
+        assert!(
+            stats[2].starts_with("compile cache: program hit"),
+            "{stats:?}"
+        );
+        assert!(
+            stats[3].starts_with("compile cache: program miss"),
+            "{stats:?}"
+        );
+        return;
+    }
+
+    let root = PathBuf::from(std::env::var_os(CHILD_ENV).unwrap());
+    let cache = root.join("cache");
+    let output = root.join("inmem");
+    let source = "from std.math import gcd\ndef main() -> Result[(), IoError]:\n    print(gcd(12u64, 18u64))?\n    Ok(())\n";
+    let options = plenty::CompileOptions {
+        cache: plenty::cache::CacheMode::Directory(cache),
+        cache_stats: true,
+        ..Default::default()
+    };
+    // Calls 1 & 2 populate the program cache (first-seen gate); call 3 hits.
+    for _ in 0..3 {
+        plenty::compile_source_to_executable_with_options(source, &output, &options).unwrap();
+    }
+    let out = Command::new(&output).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "6\n");
+
+    // Editing the imported standard library file must miss and rebuild.
+    let math = root.join("toolchain/stdlib/std/math.plenty");
+    let original = std::fs::read_to_string(&math).unwrap();
+    let edited = original.replace(
+        "        y = remainder\n    x\n",
+        "        y = remainder\n    drop(x)\n    42u64\n",
+    );
+    assert_ne!(original, edited);
+    std::fs::write(&math, edited).unwrap();
+
+    plenty::compile_source_to_executable_with_options(source, &output, &options).unwrap();
+    let out_after = Command::new(&output).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out_after.stdout), "42\n");
+}
+
 fn walk(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(directory).unwrap().flatten() {

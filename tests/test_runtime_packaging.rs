@@ -386,17 +386,146 @@ fn project_build_fingerprint_invalidates_when_runtime_archive_changes() {
         "{}",
         String::from_utf8_lossy(&second.stderr)
     );
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("Fresh")
+            || String::from_utf8_lossy(&second.stdout).contains("Fresh"),
+        "expected fresh reuse on unchanged build:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
 
-    // Corrupting an unbundled runtime archive must invalidate the build
-    // fingerprint rather than reusing the previously built executable.
-    std::fs::write(toolchain.join("lib/plenty/libplenty_runtime.a"), b"corrupt").unwrap();
-    let after = build();
-    assert!(!after.status.success());
-    let stderr = String::from_utf8_lossy(&after.stderr);
+    // Flipping a single byte in place without changing length and restoring
+    // `mtime` must still invalidate the build fingerprint and trigger SHA-256
+    // verification (Unix `ctime` / non-Unix content hash).
+    let rt_path = toolchain.join("lib/plenty/libplenty_runtime.a");
+    let orig_mtime = std::fs::metadata(&rt_path).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&rt_path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&rt_path, &bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&rt_path)
+        .unwrap()
+        .set_modified(orig_mtime)
+        .unwrap();
+    let after_in_place = build();
+    assert!(
+        !after_in_place.status.success(),
+        "in-place same-length edit with restored mtime must not reuse build"
+    );
+    let stderr = String::from_utf8_lossy(&after_in_place.stderr);
     assert!(
         stderr.contains("does not match this compiler build"),
         "{stderr}"
     );
+}
+
+#[test]
+fn project_build_invalidates_when_switching_nested_stdlib_to_parent() {
+    fn copy_tree(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let target = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let toolchain = temp.path().join("toolchain");
+    let compiler = support::install_toolchain(Path::new(env!("CARGO_BIN_EXE_plenty")), &toolchain);
+
+    // Two stdlib trees: `outer/` (modified `gcd` returning 999) and
+    // `outer/nested/` (original `gcd` returning 6).
+    let outer = temp.path().join("outer");
+    let nested = outer.join("nested");
+    let src_stdlib = toolchain.join("stdlib");
+    copy_tree(&src_stdlib.join("std"), &outer.join("std"));
+    copy_tree(&src_stdlib.join("internal"), &outer.join("internal"));
+    copy_tree(&src_stdlib.join("std"), &nested.join("std"));
+    copy_tree(&src_stdlib.join("internal"), &nested.join("internal"));
+
+    let outer_math = outer.join("std/math.plenty");
+    let orig_math = std::fs::read_to_string(&outer_math).unwrap();
+    let patched_math = orig_math.replace(
+        "        y = remainder\n    x\n",
+        "        y = remainder\n    drop(x)\n    999u64\n",
+    );
+    assert_ne!(orig_math, patched_math);
+    std::fs::write(&outer_math, patched_math).unwrap();
+
+    let project = temp.path().join("pkg");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("plenty.toml"),
+        "manifest-version = 1\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"demo\"\npath = \"src/main.plenty\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main.plenty"),
+        "from std.math import gcd\ndef main() -> Result[(), IoError]:\n    print(gcd(12u64, 18u64))?\n    Ok(())\n",
+    )
+    .unwrap();
+
+    let cache = temp.path().join("cache");
+    let run_build = |stdlib: &Path| {
+        Command::new(&compiler)
+            .arg("build")
+            .current_dir(&project)
+            .env("PLENTY_CACHE_DIR", &cache)
+            .env("PLENTY_STDLIB", stdlib)
+            .env_remove("PLENTY_SYSROOT")
+            .output()
+            .unwrap()
+    };
+    let bin = project.join("target/optimized/demo");
+
+    // 1. Build with nested stdlib -> prints 6.
+    let first = run_build(&nested);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let out1 = Command::new(&bin).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out1.stdout), "6\n");
+
+    // 2. Equivalent spelling of the same nested root reuses the build (`Fresh`).
+    let equiv = nested.join("../nested");
+    let second = run_build(&equiv);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let combined2 = format!(
+        "{}{}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert!(combined2.contains("Fresh"), "{combined2}");
+
+    // 3. Switching from `outer/nested` to its parent `outer` must rebuild and
+    // run the outer stdlib's `gcd` (999), never reusing the nested executable.
+    let third = run_build(&outer);
+    assert!(
+        third.status.success(),
+        "{}",
+        String::from_utf8_lossy(&third.stderr)
+    );
+    let combined3 = format!(
+        "{}{}",
+        String::from_utf8_lossy(&third.stdout),
+        String::from_utf8_lossy(&third.stderr)
+    );
+    assert!(!combined3.contains("Fresh"), "{combined3}");
+    let out3 = Command::new(&bin).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out3.stdout), "999\n");
 }
 
 #[test]

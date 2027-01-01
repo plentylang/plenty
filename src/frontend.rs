@@ -5685,7 +5685,7 @@ impl<'a> Sources<'a> {
         match self {
             #[cfg(feature = "scoped-alloc-spike")]
             Sources::Scoped { .. } => false,
-            Sources::Text(_) => *inputs == Inputs::default(),
+            Sources::Text(_) => inputs.current_text(),
             Sources::Graph { graph, .. } => inputs.current(graph),
         }
     }

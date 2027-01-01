@@ -65,11 +65,12 @@ impl File {
         }
     }
 
-    /// A standard library source or asset file read from `stdlib/`.
-    pub(super) fn standard(path: &Path, data: &[u8]) -> File {
+    /// A standard library source or asset file read from `stdlib/`, recorded
+    /// by its path relative to the `stdlib/` root.
+    pub(super) fn standard(relative: &Path, data: &[u8]) -> File {
         File {
             standard: true,
-            ..File::new(path, 0, data)
+            ..File::new(relative, 0, data)
         }
     }
 
@@ -93,19 +94,51 @@ impl Inputs {
         Inputs { files }
     }
 
+    /// Whether every recorded standard-library file resolves to the same bytes
+    /// below the currently selected `stdlib/` root.
+    fn standard_current(&self) -> bool {
+        let mut stdlib_root: Option<PathBuf> = None;
+        for file in &self.files {
+            if !file.standard {
+                continue;
+            }
+            if file.path.is_absolute() {
+                return false;
+            }
+            let root = match &stdlib_root {
+                Some(root) => root,
+                None => {
+                    let Ok(dir) = crate::sysroot::stdlib_dir() else {
+                        return false;
+                    };
+                    stdlib_root.insert(dir)
+                }
+            };
+            let resolved = root.join(&file.path);
+            if !std::fs::read(&resolved).is_ok_and(|text| *Sha256::digest(text) == file.digest) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether an in-memory (`Sources::Text`) compilation still matches its
+    /// recorded inputs: only standard-library files may be recorded, and each
+    /// must match the currently selected `stdlib/` root.
+    pub(crate) fn current_text(&self) -> bool {
+        self.files.iter().all(|file| file.standard) && self.standard_current()
+    }
+
     /// Whether a build of `graph` now would read the same files with the same
     /// text and resolve every import the same way. Any error is `false`: the
     /// build then runs and reports it.
     pub(crate) fn current(&self, graph: &crate::project::SourceGraph) -> bool {
+        if !self.standard_current() {
+            return false;
+        }
         let Ok(packages) = prepare_packages(graph) else {
             return false;
         };
-        let stdlib_root = self
-            .files
-            .iter()
-            .any(|file| file.standard)
-            .then(|| crate::sysroot::stdlib_dir().ok())
-            .flatten();
         let loader = Loader {
             packages,
             active: vec![],
@@ -121,11 +154,7 @@ impl Inputs {
         };
         self.files.iter().all(|file| {
             if file.standard {
-                return stdlib_root
-                    .as_ref()
-                    .is_some_and(|root| file.path.starts_with(root))
-                    && std::fs::read(&file.path)
-                        .is_ok_and(|text| *Sha256::digest(text) == file.digest);
+                return true;
             }
             (!file.included
                 || included_file(&loader.packages, file.package, &file.path, "").is_ok())

@@ -315,6 +315,44 @@ fn verified_key(
     }
 }
 
+/// Stable file-identity fingerprint for one staged runtime artifact, used by
+/// project build-reuse fingerprinting (`src/project/fingerprint.rs`).
+/// On Unix this captures `(canonical_path, dev, ino, len, mtime, ctime, mode)`
+/// so in-place edits with restored `mtime` or symlink retargets still
+/// invalidate. On non-Unix hosts it falls back to verifying/hashing contents.
+pub(crate) fn artifact_identity(dir: &Path, artifact: &RuntimeArtifact) -> Option<String> {
+    let path = dir.join(artifact.name);
+    let meta = std::fs::metadata(&path).ok()?;
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!(
+            "{:?} {} {} {} {} {} {} {} {}",
+            canonical,
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            meta.mode(),
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let digest = match verified_file_in(dir, artifact.name, artifact.sha256) {
+            Ok(_) => artifact.sha256.to_owned(),
+            Err(_) => {
+                let bytes = std::fs::read(&path).ok()?;
+                crate::hash_hex::encode(&Sha256::digest(&bytes))
+            }
+        };
+        Some(format!("{:?} {} {digest}", canonical, meta.len()))
+    }
+}
+
 /// Verified file cache keyed by file identity and expected SHA-256.
 /// Avoids re-hashing ~10 MB on every link within one compiler process while
 /// immediately re-verifying if a file on disk is replaced or modified.
@@ -422,46 +460,56 @@ pub(crate) fn profile_runtime_files() -> Result<(PathBuf, Vec<PathBuf>)> {
     Ok((primary, c_archives))
 }
 
+fn all_artifacts_verified(dir: &Path) -> bool {
+    all_runtime_artifacts()
+        .iter()
+        .all(|artifact| verified_file_in(dir, artifact.name, artifact.sha256).is_ok())
+}
+
+fn find_build_stage_runtime_in(profile_dir: &Path) -> Option<PathBuf> {
+    let build_dir = profile_dir.join("build");
+    let mut entries: Vec<_> = std::fs::read_dir(&build_dir).ok()?.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        // Support both `<profile>/build/plenty-<hash>/out/runtime` and
+        // `<profile>/build/plenty/<hash>/out/runtime`.
+        if name.starts_with("plenty-") {
+            let candidate = path.join("out").join("runtime");
+            if all_artifacts_verified(&candidate) {
+                return Some(canonical_dir(candidate));
+            }
+        } else if name == "plenty"
+            && let Ok(hashes) = std::fs::read_dir(&path)
+        {
+            let mut hashes: Vec<_> = hashes.flatten().collect();
+            hashes.sort_by_key(|h| h.file_name());
+            for hash in hashes {
+                let candidate = hash.path().join("out").join("runtime");
+                if all_artifacts_verified(&candidate) {
+                    return Some(canonical_dir(candidate));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Locate the build script's staged `OUT_DIR/runtime/` directory beside a
 /// freshly built release executable (`PLENTY_RELEASE_BUILD=1`, which omits
-/// baked host paths). Matches strictly by `RUNTIME_ARCHIVE_SHA256` so stale
-/// Cargo build directories in the same target directory are ignored.
+/// baked host paths). Verifies the full artifact manifest so candidates with a
+/// matching application archive but a stale C archive are skipped.
 fn find_build_stage_runtime() -> Option<PathBuf> {
     for exe in executable_paths() {
         let Some(profile_dir) = exe.parent() else {
             continue;
         };
-        let build_dir = profile_dir.join("build");
-        let Ok(entries) = std::fs::read_dir(&build_dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            // Support both `<profile>/build/plenty-<hash>/out/runtime` and
-            // `<profile>/build/plenty/<hash>/out/runtime`.
-            if name.starts_with("plenty-") {
-                let candidate = path.join("out").join("runtime");
-                if verified_file_in(&candidate, RUNTIME_ARCHIVE_NAME, RUNTIME_ARCHIVE_SHA256)
-                    .is_ok()
-                {
-                    return Some(canonical_dir(candidate));
-                }
-            } else if name == "plenty"
-                && let Ok(hashes) = std::fs::read_dir(&path)
-            {
-                for hash in hashes.flatten() {
-                    let candidate = hash.path().join("out").join("runtime");
-                    if verified_file_in(&candidate, RUNTIME_ARCHIVE_NAME, RUNTIME_ARCHIVE_SHA256)
-                        .is_ok()
-                    {
-                        return Some(canonical_dir(candidate));
-                    }
-                }
-            }
+        if let Some(found) = find_build_stage_runtime_in(profile_dir) {
+            return Some(found);
         }
     }
     None
@@ -488,4 +536,47 @@ pub fn stage_runtime(directory: &Path) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_build_stage_runtime_skips_stale_c_archives_across_both_layouts() {
+        // Test both `<profile>/build/plenty-<hash>/out/runtime` and
+        // `<profile>/build/plenty/<hash>/out/runtime`, placing a candidate with
+        // the right `libplenty_runtime.a` but a corrupt C archive lexically
+        // ahead of a complete valid candidate.
+        let valid_src = runtime_dir().unwrap();
+        let copy_all = |dst: &Path| {
+            std::fs::create_dir_all(dst).unwrap();
+            for artifact in all_runtime_artifacts() {
+                std::fs::copy(valid_src.join(artifact.name), dst.join(artifact.name)).unwrap();
+            }
+        };
+        let first_c = native_c_archives()[0].name;
+
+        for (bad_rel, good_rel) in [
+            (
+                "build/plenty-0000/out/runtime",
+                "build/plenty-1111/out/runtime",
+            ),
+            (
+                "build/plenty/0000/out/runtime",
+                "build/plenty/1111/out/runtime",
+            ),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let bad = profile.path().join(bad_rel);
+            let good = profile.path().join(good_rel);
+            copy_all(&bad);
+            copy_all(&good);
+            // Corrupt only a pure-C archive in the earlier directory while
+            // keeping `libplenty_runtime.a` intact.
+            std::fs::write(bad.join(first_c), b"stale c archive").unwrap();
+            let found = find_build_stage_runtime_in(profile.path()).expect("valid candidate");
+            assert_eq!(found, canonical_dir(good));
+        }
+    }
 }

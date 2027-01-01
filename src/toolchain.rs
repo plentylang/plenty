@@ -353,7 +353,39 @@ pub(crate) fn link(
         }
     }
     let mut executable_cache = if extra_args.is_empty() && trailing_args.is_empty() {
-        crate::cache::Executable::new(options, probe, &key_args, object, &engines)
+        match &runtime {
+            RuntimeInput::Single(archive) => crate::cache::Executable::new(
+                options,
+                probe,
+                &key_args,
+                object,
+                &engines,
+                Some(archive),
+            ),
+            RuntimeInput::Application | RuntimeInput::Library => {
+                crate::sysroot::runtime_dir().ok().and_then(|dir| {
+                    crate::cache::Executable::new(
+                        options,
+                        probe,
+                        &key_args,
+                        object,
+                        &engines,
+                        Some(&dir),
+                    )
+                })
+            }
+            #[cfg(target_os = "linux")]
+            RuntimeInput::Profile => crate::sysroot::runtime_dir().ok().and_then(|dir| {
+                crate::cache::Executable::new(
+                    options,
+                    probe,
+                    &key_args,
+                    object,
+                    &engines,
+                    Some(&dir),
+                )
+            }),
+        }
     } else {
         None
     };

@@ -3189,3 +3189,147 @@ fn browsing_unbundled_stdlib_files_works_cleanly_in_lsp() {
     }
     client.exit();
 }
+
+#[test]
+fn partially_typed_import_in_stdlib_file_returns_diagnostic_without_panicking() {
+    let dir = tempfile::tempdir().unwrap();
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("stdlib");
+    let math = stdlib.join("std/math.plenty");
+    let original = std::fs::read_to_string(&math).unwrap();
+    let math_uri = uri(&math);
+    let mut client = Client::start(&dir.path().join("cache"));
+
+    assert_eq!(client.open(&math), json!([]));
+
+    // Prepending an incomplete non-`std` import while typing must produce a
+    // source-located import diagnostic rather than panicking in the loader.
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": math_uri, "version": 2},
+            "contentChanges": [{"text": format!("import st\n{original}")}]
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": math_uri}}),
+    );
+    let diags = client.published(&math_uri);
+    let list = diags.as_array().unwrap();
+    assert!(!list.is_empty(), "{diags:?}");
+    let message = list[0]["message"].as_str().unwrap_or_default();
+    assert!(
+        !message.contains("internal compiler error"),
+        "expected clean import diagnostic, not ICE: {diags:?}"
+    );
+    assert!(message.contains("std.*"), "{diags:?}");
+    assert_eq!(list[0]["range"]["start"]["line"].as_u64(), Some(0));
+
+    // Completing the import clears the diagnostic without restarting the server.
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": math_uri, "version": 3},
+            "contentChanges": [{"text": format!("import std.order\n{original}")}]
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": math_uri}}),
+    );
+    let cleared = client.published(&math_uri);
+    let errors: Vec<_> = cleared
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == 1)
+        .collect();
+    assert!(errors.is_empty(), "{cleared:?}");
+    client.exit();
+}
+
+#[test]
+fn editing_first_part_of_multipart_stdlib_keeps_companion_navigation_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("stdlib");
+    let server = stdlib.join("std/actor/http/server.plenty");
+    let worker = stdlib.join("internal/actor_http_workers.plenty");
+    let server_text = std::fs::read_to_string(&server).unwrap();
+    let worker_text = std::fs::read_to_string(&worker).unwrap();
+    let server_uri = uri(&server);
+
+    let (call_line, call_text) = worker_text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("serve_with_parallel("))
+        .expect("serve_with_parallel call in actor_http_workers.plenty");
+    let call_col = call_text.find("serve_with_parallel").unwrap() as u32;
+    let (expected_def_line, _) = worker_text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("def serve_with_parallel"))
+        .expect("def serve_with_parallel in actor_http_workers.plenty");
+
+    let mut client = Client::start(&dir.path().join("cache"));
+    assert_eq!(client.open(&server), json!([]));
+    assert_eq!(client.open(&worker), json!([]));
+
+    let check_worker_def = |client: &mut Client| {
+        let (def_file, def_line, _) = client.definition(&worker, call_line as u32, call_col);
+        assert!(
+            def_file.ends_with("/stdlib/internal/actor_http_workers.plenty"),
+            "{def_file}"
+        );
+        assert_eq!(def_line, expected_def_line as u64);
+    };
+
+    check_worker_def(&mut client);
+
+    // Insert a line in part 0 (`server.plenty`) and query untouched part 1
+    // (`actor_http_workers.plenty`) without reopening it.
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": server_uri, "version": 2},
+            "contentChanges": [{"text": format!("# inserted comment\n{server_text}")}]
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": server_uri}}),
+    );
+    assert_eq!(client.published(&server_uri), json!([]));
+    check_worker_def(&mut client);
+
+    // Remove the inserted line in part 0 and query part 1 again.
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": server_uri, "version": 3},
+            "contentChanges": [{"text": server_text.clone()}]
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": server_uri}}),
+    );
+    assert_eq!(client.published(&server_uri), json!([]));
+    check_worker_def(&mut client);
+
+    // Even when part 0 temporarily has a syntax error + extra line, querying
+    // untouched part 1 keeps using the last valid snapshot rather than drifting.
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": server_uri, "version": 4},
+            "contentChanges": [{"text": format!("@@@\n{server_text}")}]
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": server_uri}}),
+    );
+    assert!(!client.published(&server_uri).as_array().unwrap().is_empty());
+    check_worker_def(&mut client);
+    client.exit();
+}

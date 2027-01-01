@@ -335,7 +335,7 @@ fn read_standard_part(root: &Path, relative: &str) -> Result<(PathBuf, String)> 
     Ok((path, text))
 }
 
-type StandardSource = (String, Vec<(PathBuf, Vec<u8>)>);
+type StandardSource = (String, Vec<(&'static str, Vec<u8>)>);
 
 fn read_standard_with_files(name: &str) -> Result<StandardSource> {
     let module = find_standard_module(name).expect("validated standard module");
@@ -344,8 +344,8 @@ fn read_standard_with_files(name: &str) -> Result<StandardSource> {
     if !module.files.is_empty() {
         let root = crate::sysroot::stdlib_dir()?;
         for &relative in module.files {
-            let (path, text) = read_standard_part(&root, relative)?;
-            files.push((path, text.as_bytes().to_vec()));
+            let (_path, text) = read_standard_part(&root, relative)?;
+            files.push((relative, text.as_bytes().to_vec()));
             combined.push_str(&text);
             if !text.is_empty() && !combined.ends_with('\n') && module.files.len() > 1 {
                 combined.push('\n');
@@ -375,6 +375,18 @@ pub(super) fn standard_module_for_path(path: &Path) -> Option<(&'static str, &'s
         }
     }
     None
+}
+
+/// If `path` belongs to a standard library module, return its `File::Standard`
+/// identity (shared across all parts of a multi-part standard module).
+pub(super) fn standard_file_for_path(path: &Path) -> Option<super::ide::File> {
+    let (module_name, _) = standard_module_for_path(path)?;
+    Some(super::ide::File::Standard(
+        ModuleSource::Standard(module_name)
+            .path()
+            .to_string_lossy()
+            .into_owned(),
+    ))
 }
 
 /// Map a 1-based line in a `File::Standard(standard_path)` back to the real
@@ -1704,7 +1716,7 @@ fn parse_imported(source: &ModuleSource, package: usize, name: String) -> Prefet
             let (text, files) = read_standard_with_files(std_name).map_err(sendable)?;
             let std_inputs = files
                 .into_iter()
-                .map(|(path, data)| inputs::File::standard(&path, &data))
+                .map(|(relative, data)| inputs::File::standard(Path::new(relative), &data))
                 .collect();
             (std::borrow::Cow::Owned(text), None, std_inputs)
         }
@@ -1921,7 +1933,8 @@ impl Loader {
                             file.display()
                         ))
                     })?;
-                    self.inputs.push(inputs::File::standard(&file, &data));
+                    self.inputs
+                        .push(inputs::File::standard(Path::new(relative), &data));
                     data
                 }
             };
@@ -2003,8 +2016,9 @@ impl Loader {
                     }
                     ModuleSource::Standard(std_name) => {
                         let (text, files) = read_standard_with_files(std_name)?;
-                        for (path, data) in files {
-                            self.inputs.push(inputs::File::standard(&path, &data));
+                        for (relative, data) in files {
+                            self.inputs
+                                .push(inputs::File::standard(Path::new(relative), &data));
                         }
                         (std::borrow::Cow::Owned(text), None)
                     }
@@ -2172,7 +2186,12 @@ impl Loader {
             return Ok((ModuleSource::Standard(module.name), package));
         }
         let parts: Vec<_> = import.module.split('.').collect();
-        let current = &self.packages[package];
+        let Some(current) = self.packages.get(package) else {
+            return Err(import.at.error(format!(
+                "standard library modules can only import `std.*` modules, not `{}`",
+                import.module
+            )));
+        };
         if let Some(&(_, owner)) = current
             .dependencies
             .iter()

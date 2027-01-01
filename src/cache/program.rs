@@ -23,9 +23,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-/// Changes whenever the entry format or the meaning of the key changes. 3:
-/// standard library files live on disk and are tracked individually in Inputs.
-const SCHEMA: &str = "3";
+/// Changes whenever the entry format or the meaning of the key changes. 4:
+/// standard library inputs are recorded relative to the `stdlib/` root.
+const SCHEMA: &str = "4";
 
 /// The compiler binary's path, size and modification time. The frontend's
 /// output depends on the compiler's whole code, not only on its version, and

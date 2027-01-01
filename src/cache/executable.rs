@@ -42,6 +42,7 @@ impl Executable {
         key_args: &[OsString],
         object: &Path,
         engines: &[OsString],
+        runtime_dir: Option<&Path>,
     ) -> Option<Self> {
         if !cfg!(target_os = "linux")
             || !options.executable_cache
@@ -93,8 +94,14 @@ impl Executable {
             hash.update((bytes.len() as u64).to_le_bytes());
             hash.update(bytes);
         };
-        field(b"plenty executable cache 2");
+        field(b"plenty executable cache 3");
         field(compiler_identity().as_bytes()); // Runtime archives are tracked via the depfile.
+        if let Some(dir) = runtime_dir {
+            let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+            field(resolved.as_os_str().as_encoded_bytes());
+        } else {
+            field(b"");
+        }
         field(&std::fs::read(object).ok()?);
         field(identity(&driver)?.as_bytes());
         field(identity(&selected)?.as_bytes());
