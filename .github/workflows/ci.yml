@@ -277,7 +277,9 @@ jobs:
           paths: target/ci
           key: ${{ steps.build.outputs.key }}
           matched-key: ${{ steps.build.outputs.matched-key }}
-          token: ${{ github.token }}
+      # Without a token the save keeps the old build: a test shard that started
+      # late would find neither while the new one uploads.
+      - *delete-superseded
       - name: Upload compile timings
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

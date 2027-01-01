@@ -133,11 +133,12 @@ recompiles what the other replaced. A tagged release sets `reuse-workspace` to
 false: it reuses dependencies and compiles this repository's crates itself.
 
 GitHub keeps 10 GB of caches for a repository and evicts the least recently
-used beyond that. Each save deletes the build it replaces where the job has
-permission. The book examples job and the **Check timing report** job delete the
-rest: a run keeps the old and the new build for a while, and the total must fit
-then too. Leave about 2 GB free between runs, and check the total after adding a
-role:
+used beyond that. Each save first deletes the build it replaces where the job
+has permission. The `doctests` jobs save first and delete afterwards, because a
+test shard may look for the `ci` build at any moment. The book examples job and
+the **Check timing report** job delete the rest: a run keeps the old and the
+new build for a while, and the total must fit then too. Leave about 2 GB free
+between runs, and check the total after adding a role:
 
 ```sh
 gh api repos/OWNER/REPO/actions/cache/usage
