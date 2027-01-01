@@ -1,4 +1,5 @@
 """Exercise Linux release preparation and packaging without a foreign libc."""
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -8,6 +9,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("release_matrix", ROOT / "scripts/release/matrix.py")
+matrix = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(matrix)
 
 
 def job(workflow, name):
@@ -22,6 +26,7 @@ class LinuxReleasePhases(unittest.TestCase):
         self.release.mkdir(parents=True)
         for name in ("build.sh", "target.sh", "toolchain.env"):
             shutil.copy2(ROOT / "scripts/release" / name, self.release / name)
+        (self.release / "install-nextest.sh").write_text("")
         self.tools = self.root / "tools"
         self.tools.mkdir()
         self.log = self.root / "calls"
@@ -36,6 +41,7 @@ esac
         self.stub("ld", 'echo "GNU ld fixture"\n')
         self.stub("rustup", 'echo "rustup $*" >> "$CALL_LOG"\n')
         self.stub("cargo", '''echo "cargo $*|$RUSTUP_TOOLCHAIN|$RUSTFLAGS|$PLENTY_RUNTIME_RUSTFLAGS|$CFLAGS" >> "$CALL_LOG"
+echo "$CARGO_TARGET_DIR" > "$CALL_LOG.target"
 if [ "${FAIL_STAGE:-}" = "$1" ]; then exit 9; fi
 ''')
         self.stub("python3", '''echo "engine $*" >> "$CALL_LOG"
@@ -73,6 +79,45 @@ if [ "${FAIL_STAGE:-}" = engine ]; then exit 9; fi
         self.assertTrue(calls[2].startswith("check-elf.sh "))
         self.assertIn("cargo test --locked --workspace --all-features --profile ci", calls[3])
         self.assertIn("|-C target-cpu=generic|-C target-cpu=generic|-march=armv8-a -mtune=generic", calls[1])
+
+    def test_test_phases_build_once_and_run_one_shard(self):
+        archive = self.root / "dist/tests/tests.tar.zst"
+        crate = self.root / "cargo/registry/cache/crate"
+        crate.parent.mkdir(parents=True)
+        (self.root / "cargo/registry/index").mkdir()
+        crate.write_text("")
+        flags = "|-C target-cpu=generic|-C target-cpu=generic|-march=armv8-a -mtune=generic"
+        result = self.run_build("--phase", "test-build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("cargo nextest archive --locked --workspace --all-features --cargo-profile ci "
+                      f"--archive-file {archive}", calls[0])
+        self.assertIn("cargo test --locked --workspace --all-features --profile ci --doc", calls[1])
+        self.assertTrue(all(call.endswith(flags) for call in calls), calls)
+        target = Path(Path(f"{self.log}.target").read_text().strip())
+
+        self.log.unlink()
+        crate.unlink()
+        target.rmdir()
+        result = self.run_build("--phase", "test-run", "--shard", "2/3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertEqual(calls[0], "rustup component add rustfmt clippy")
+        self.assertTrue(crate.exists())
+        self.assertIn("cargo nextest run --profile ci --partition slice:2/3 "
+                      f"--archive-file {archive} --extract-to {target.parent}", calls[1])
+        self.assertTrue(calls[1].endswith(flags), calls[1])
+        # nextest does not create the directory it extracts into.
+        self.assertTrue(target.is_dir())
+        # The archive unpacks as `target`, where the tests look for the compiler.
+        self.assertEqual(target.name, "target")
+
+        for args, stage in ((("test-build",), "nextest"), (("test-build",), "test"),
+                            (("test-run", "--shard", "1/1"), "nextest")):
+            with self.subTest(args=args, failure=stage):
+                self.env["FAIL_STAGE"] = stage
+                self.assertEqual(self.run_build("--phase", *args).returncode, 9)
 
     def test_engine_phase_validates_only_selected_engine_without_compiler(self):
         for name in ("dataframe", "linalg"):
@@ -119,7 +164,12 @@ if [ "${FAIL_STAGE:-}" = engine ]; then exit 9; fi
                      ("--phase", "engine", "--engine", "unknown"),
                      ("--phase", "prepare", "--engine", "dataframe"),
                      ("--phase", "package"),
-                     ("--phase", "package", "--engine-dir", ".", "--test")):
+                     ("--phase", "package", "--engine-dir", ".", "--test"),
+                     ("--phase", "test-run"), ("--phase", "test-run", "--shard", "0/3"),
+                     ("--phase", "test-run", "--shard", "4/3"),
+                     ("--phase", "test-run", "--shard", "1"),
+                     ("--phase", "test-build", "--shard", "1/3"),
+                     ("--phase", "prepare", "--test", "--shard", "1/3")):
             with self.subTest(args=args):
                 self.assertEqual(self.run_build(*args).returncode, 2)
                 self.assertEqual(self.calls(), [])
@@ -139,16 +189,50 @@ class LinuxReleaseWorkflow(unittest.TestCase):
             self.assertNotIn("needs: [", body)
             self.assertIn("image: ${{ matrix.image }}", body)
             self.assertIn("options: --user 1001:1001", body)
-            self.assertIn("!inputs.package_only && '--test'", body)
         self.assertIn("--phase prepare", job(workflow, "build"))
         engine = job(workflow, "engine")
+        self.assertIn("!inputs.package_only && '--test'", engine)
         self.assertIn("plenty-${{ matrix.engine }} -> target", engine)
         self.assertIn('--phase engine --engine "$ENGINE"', engine)
         package = job(workflow, "package")
-        self.assertIn("needs: [plan, build, engine]", package)
+        self.assertIn("needs: [plan, build, test-shard, engine]", package)
+        condition = " ".join(re.search(r"^    if: >-\n((?: {6}.*\n)+)", package, re.M).group(1).split())
+        self.assertEqual(condition, "!cancelled() && needs.plan.outputs.linux == 'true' && "
+                         "needs.build.result == 'success' && needs.engine.result == 'success' && "
+                         "(inputs.package_only == true || needs.test-shard.result == 'success')")
         self.assertIn("--phase package --engine-dir artifacts/libraries", package)
         self.assertIn("release-linux-compiler-${{ matrix.target }}", package)
         self.assertIn("release-linux-engine-${{ matrix.target }}-*", package)
         self.assertIn("needs: [plan, package]", job(workflow, "smoke"))
-        self.assertIn("needs: [plan, test, build, engine, package, smoke, native-build, native-engine, native-package, native-smoke]", job(workflow, "timings"))
+        self.assertIn("needs: [plan, test, build, test-build, test-shard, engine, package, smoke, native-build, native-engine, native-package, native-smoke]", job(workflow, "timings"))
         self.assertIn("if: always()", job(workflow, "timings"))
+
+    def test_shards_cover_the_suite_in_the_release_container(self):
+        workflow = (ROOT / ".github/workflows/archives.yml").read_text()
+        build, shard = job(workflow, "test-build"), job(workflow, "test-shard")
+        for body in (build, shard):
+            self.assertIn("inputs.package_only != true && needs.plan.outputs.linux == 'true'", body)
+            self.assertIn("image: ${{ matrix.image }}", body)
+            self.assertIn("options: --user 1001:1001", body)
+            self.assertIn("CARGO_TARGET_DIR: target/release-tests", body)
+            self.assertIn("name: release-linux-tests-${{ matrix.target }}", body)
+        self.assertIn("--phase test-build", build)
+        self.assertIn("needs: [plan, test-build]", shard)
+        self.assertIn("fromJSON(needs.plan.outputs.test_matrix)", shard)
+        self.assertIn("SHARD: ${{ matrix.shard }}/${{ matrix.shards }}", shard)
+        self.assertIn('--phase test-run --shard "$SHARD"', shard)
+        plan = job(workflow, "plan")
+        self.assertIn("test_matrix: ${{ steps.pins.outputs.test_matrix }}", plan)
+
+        for select in ("all", "linux", "required"):
+            matrices = matrix.matrices(select)
+            rows = matrices["test_matrix"]["include"]
+            builds = matrices["build_matrix"]["include"]
+            self.assertEqual(len(builds), 2)
+            for row in builds:
+                shards = [r for r in rows if {k: r[k] for k in row} == row]
+                self.assertEqual([r["shard"] for r in shards],
+                                 list(range(1, shards[0]["shards"] + 1)))
+                self.assertEqual({r["shards"] for r in shards}, {len(shards)})
+        for select in ("native", "macos"):
+            self.assertEqual(matrix.matrices(select)["test_matrix"]["include"], [])

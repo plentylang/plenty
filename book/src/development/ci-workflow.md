@@ -59,7 +59,9 @@ unoptimized compiler.
 Each shard compiles the tests itself. A shared build job with
 `cargo nextest archive` would compile once, but the shards would then wait for
 that job's setup, compilation and upload, so it saves runner time, not wall
-time.
+time. The [glibc 2.28 test shards](releasing.md#what-the-workflow-does) do share
+an archive: they build without caches, and compiling takes about as long as
+running one shard.
 
 Jobs that run tests install mold from Ubuntu's package and fail unless `cc`
 links with `/usr/libexec/mold/ld` (`scripts/ci_check_mold.sh`); see

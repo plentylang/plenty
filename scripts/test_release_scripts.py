@@ -252,6 +252,39 @@ class InstallMold(unittest.TestCase):
         self.assertIn("is missing", result.stdout)
 
 
+class InstallNextest(unittest.TestCase):
+    def test_runs_only_a_download_with_the_pinned_digest(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("install-nextest.sh", "target.sh"):
+            shutil.copy(RELEASE / name, root / name)
+        runner = root / "cargo-nextest"
+        runner.write_text('#!/bin/sh\necho "nextest test"\n')
+        runner.chmod(0o755)
+        archive = root / "nextest.tar.gz"
+        subprocess.run(["tar", "-czf", archive, "-C", root, runner.name], check=True)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        commands = root / "commands"
+        commands.mkdir()
+        curl = commands / "curl"
+        curl.write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\n'
+                        f'echo "$3" > "{root}/url"\ncp "{archive}" "$2"\n')
+        curl.chmod(0o755)
+        for target, pin in (("x86_64-unknown-linux-gnu", "NEXTEST_SHA256"),
+                            ("aarch64-unknown-linux-gnu", "NEXTEST_SHA256_AARCH64")):
+            env = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}",
+                   "PLENTY_RELEASE_TARGET": target}
+            for value, installs in ((digest, True), ("0" * 64, False)):
+                with self.subTest(target=target, installs=installs):
+                    (root / "toolchain.env").write_text(f"NEXTEST_VERSION=1.2.3\n{pin}={value}\n")
+                    destination = root / f"{target} {installs}"
+                    result = run(["bash", root / "install-nextest.sh", destination], env=env)
+                    self.assertEqual(result.returncode == 0, installs, result.stderr)
+                    self.assertEqual("nextest test" in result.stdout, installs)
+                    self.assertEqual(destination.exists(), installs)
+                    self.assertIn(f"/cargo-nextest-1.2.3/cargo-nextest-1.2.3-{target}.tar.gz",
+                                  (root / "url").read_text())
+
+
 class CheckVersion(unittest.TestCase):
     def script_with_version(self, version):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
