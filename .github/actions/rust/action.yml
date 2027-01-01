@@ -1,0 +1,22 @@
+name: Install the release Rust
+description: >-
+  Install and select the Rust version that builds releases, pinned in
+  scripts/release/toolchain.env.
+
+inputs:
+  components:
+    description: Components to add to the minimal profile, separated by spaces
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        . scripts/release/toolchain.env
+        options=(--profile minimal)
+        for component in $COMPONENTS; do options+=(--component "$component"); done
+        rustup toolchain install "$RUST_VERSION" "${options[@]}"
+        echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"

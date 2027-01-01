@@ -8,8 +8,7 @@ Both workspace crates (`plenty` and `plenty-runtime`) use Rust edition 2024.
 The embedded runtime archives built directly by `build.rs` use the same edition;
 vendored third-party crates retain their upstream editions.
 
-Development and release builds disable incremental compilation, except in
-[CI's cached test builds](#build-caches). Workspace
+Development and release builds disable incremental compilation. Workspace
 sources (`plenty` and `plenty-runtime`) retain line tables for backtraces with
 file names and line numbers; third-party dependencies emit no debug information.
 Tests inherit the development settings, and benchmarks inherit the release
@@ -18,8 +17,10 @@ so they take precedence over user-wide Cargo profile settings.
 
 ## CI build caches and timings
 
-The Cargo workflow (`.github/workflows/ci.yml`) runs on stable Rust on pushes
-to `main` except the marked cargo-release version bump. It calls the documentation, native qualification and
+The Cargo workflow (`.github/workflows/ci.yml`) runs on pushes to `main` except
+the marked cargo-release version bump. Its Linux jobs use the Rust version that
+builds releases, `RUST_VERSION` in `scripts/release/toolchain.env`, which
+`.github/actions/rust` installs. It calls the documentation, native qualification and
 [release archive](releasing.md#what-the-workflow-does) workflows in the same
 run. Tags build and publish versioned assets. The Cargo jobs run the all-feature suite, doctests and a
 default-feature build on both `ubuntu-24.04` and `ubuntu-24.04-arm`; function
@@ -64,13 +65,15 @@ Jobs that run tests install the mold version pinned for releases
 (`scripts/ci_check_mold.sh`); see
 [Running tests](workflow.md#running-tests) for why. A weekly workflow,
 `.github/workflows/nightly.yml`, runs the full all-features suite with
-`cargo test` on nightly Rust, also on demand through `workflow_dispatch`.
+`cargo test` on current stable and on nightly Rust, also on demand through
+`workflow_dispatch`. Contributors build with stable, and a failure there shows
+what to fix before raising `RUST_VERSION`.
 
 ### Native OS qualification
 
 Unified CI runs two workflows in parallel on macOS ARM64 and Windows x86-64.
 
-- `portability.yml` builds the compiler and runtime with stable Rust, checks
+- `portability.yml` builds the compiler and runtime with current stable Rust, checks
   native tools and ring crypto sources, and runs unit tests. macOS also runs
   AArch64 stack-probe integration tests. The unit tests run under nextest,
   which gives each test a process, so a crash names its test.
@@ -96,7 +99,7 @@ run, so Cargo compiles only what changed. Three local actions do this:
 |---|---|
 | `.github/actions/cargo-target-restore` | Restores dependency sources and the newest build with the same role, compiler, flags, dependencies and actions |
 | `.github/actions/cargo-target-save` | On `main`, saves the build if Cargo compiled anything, and deletes the one it replaces |
-| `.github/actions/ci-build` | Installs Rust and mold, and restores the `ci` build that the `doctests` job saves |
+| `.github/actions/ci-build` | Installs the release Rust and mold, and restores the `ci` build that the `doctests` job saves |
 
 Cargo decides whether a crate is current from file times, and a checkout makes
 every file new. `scripts/ci_build_cache.py save` records each tracked file's
@@ -104,10 +107,8 @@ digest and time with the build; `restore` gives a file that time back if its
 content is the same. Changed files keep the current time. Cargo therefore
 rebuilds the same crates it would in a checkout that stayed in place.
 
-Only the `release-host` build is incremental. Its job is the longest, and with
-incremental state a changed compiler builds about four times as fast. That
-state nearly triples a cache, so the other jobs, which end well before, do
-without. Incremental state does not slow the compiler that the tests run.
+No saved build is incremental. With incremental state a changed compiler builds
+about four times as fast, but that state nearly triples a cache.
 
 No saved build has debug information, which would double its size, so a
 backtrace from a CI test has function names but no line numbers.
@@ -120,13 +121,13 @@ A role is a set of jobs with the same profile, features and flags:
 | `lint` | Lint | `target/debug` |
 | `engine-*` | Optional engines | The engine's own target directory |
 | `qualification` | Native OS qualification | `target/qualification/debug` |
-| `release-host`, `release-tests` | Host and glibc 2.28 tests of the release archives | Their `ci` profile output |
+| `release-tests` | glibc 2.28 tests of the release archives | Their `ci` profile output |
 | `release-engine-*`, `native-release`, `native-engine` | Linux engines; macOS and Windows compilers and engines | Their release output |
 
 The glibc 2.28 release compiler keeps only its dependencies' sources, and the
-GUI toolkits of the book examples keep nothing. Those jobs, and the ones that
-wait for them, finish well before the longest one, so their builds are not worth
-the space.
+GUI toolkits of the book examples keep nothing. Those jobs finish before the
+longest chain of jobs needs them: the glibc 2.28 test shards, then packaging and
+smoke tests. Their builds are not worth the space.
 
 Add a job to a role only if it runs the same Cargo builds; otherwise each job
 recompiles what the other replaced. A tagged release sets `reuse-workspace` to
@@ -228,17 +229,11 @@ update access times on the runner, `mark` warns and nothing is pruned or
 saved. GitHub removes a cache unused for seven days; the next run is then
 cold, as is the first run after the shard count changes.
 
-The release archives' host test job runs the whole suite in one job, so it keeps
-its function entries in its [build cache](#build-caches) and prunes them the
-same way.
-
 ### Timings
 
 Jobs have `timeout-minutes: 30`, so a hung test fails its job within half an
 hour instead of holding a runner for hours. Keep new jobs within this limit;
-split work across jobs or shards rather than raising it. The release archives'
-host test job has 45 minutes: without a cache it takes over 30, and a job that
-is cancelled saves no cache for the next run.
+split work across jobs or shards rather than raising it.
 
 The Cargo workflow ends with a **Check timing report** job, also after failed
 checks. Its job summary shows jobs ranked by duration and a table of step names
@@ -276,11 +271,11 @@ Test compilation is a separate step from execution. The `cargo-timings-*`
 artifacts retain Cargo's HTML compilation reports for seven days, including
 reports available after a failed run: `cargo-timings-tests` from the first
 shard, `cargo-timings-build` from the default-feature build,
-`cargo-timings-proxy` and `cargo-timings-nightly`.
+`cargo-timings-proxy`, `cargo-timings-stable` and `cargo-timings-nightly`.
 
 Documentation caches only the pinned mdBook executable, keyed by its version,
 Rust version, runner OS, architecture and Ubuntu image. Every run checks its
-version before building. Cache hits skip both Rust setup and `cargo install`.
+version before building. Cache hits skip `cargo install`.
 Main documentation deployments run to completion. Release packaging keeps its isolated, pinned build environment.
 
 Compare the restore, compile, test and cache-save step durations on hosted runs

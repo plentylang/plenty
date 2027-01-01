@@ -63,6 +63,25 @@ class NativeCiWorkflow(unittest.TestCase):
         self.assertNotIn("token:", body)
         self.assertLess(save, body.index("- *delete-superseded"))
 
+    def test_ci_tests_with_the_release_rust(self):
+        actions = ROOT / ".github/actions"
+        self.assertIn(". scripts/release/toolchain.env", (actions / "rust/action.yml").read_text())
+        ci_build = (actions / "ci-build/action.yml").read_text()
+        self.assertIn("- uses: ./.github/actions/rust\n", ci_build)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        for text in (ci_build, ci, (ROOT / ".github/workflows/docs.yml").read_text()):
+            self.assertNotIn("rustup", text)
+        for name in ("test", "doctests", "proxy_tests"):
+            self.assertIn("uses: ./.github/actions/ci-build", job(ci, name))
+        for name in ("lint", "native-engines"):
+            self.assertRegex(job(ci, name), r"actions/rust\n +with:\n +components: rustfmt clippy\n")
+
+    def test_release_scripts_are_tested_on_both_architectures(self):
+        body = job(self.release, "scripts")
+        self.assertIn("inputs.package_only != true && needs.plan.outputs.linux == 'true'", body)
+        self.assertIn("runner: [ubuntu-24.04, ubuntu-24.04-arm]", body)
+        self.assertIn("unittest discover -s scripts -p 'test_*.py'", body)
+
     def test_releases_compile_this_repository_themselves(self):
         for name in ("engine", "native-build", "native-engine"):
             self.assertIn("reuse-workspace: ${{ inputs.package_only != true }}", job(self.release, name))
@@ -78,7 +97,7 @@ class NativeCiWorkflow(unittest.TestCase):
         # Reading the run's timings needs actions: read, which write includes.
         self.assertIn("actions: write", body)
         self.assertIn("- *delete-superseded", body)
-        # The host tests save the largest build; this job ends before them.
+        # This job ends before the last jobs save their builds.
         examples = job(ci, "book-example-builds")
         self.assertIn("&delete-superseded", examples)
         self.assertIn("ci_build_cache.py superseded", examples)

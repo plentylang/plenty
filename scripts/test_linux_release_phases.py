@@ -228,7 +228,7 @@ class LinuxReleaseWorkflow(unittest.TestCase):
         self.assertIn("release-linux-compiler-${{ matrix.target }}", package)
         self.assertIn("release-linux-engine-${{ matrix.target }}-*", package)
         self.assertIn("needs: [plan, package]", job(workflow, "smoke"))
-        self.assertIn("needs: [plan, test, build, test-build, test-shard, engine, package, smoke, native-build, native-engine, native-package, native-smoke]", job(workflow, "timings"))
+        self.assertIn("needs: [plan, scripts, build, test-build, test-shard, engine, package, smoke, native-build, native-engine, native-package, native-smoke]", job(workflow, "timings"))
         self.assertIn("if: always()", job(workflow, "timings"))
 
     def test_shards_cover_the_suite_in_the_release_container(self):

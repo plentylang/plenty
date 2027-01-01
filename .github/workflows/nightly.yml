@@ -1,8 +1,9 @@
-name: Nightly Rust
+name: Stable and nightly Rust
 
-# The full all-features suite on nightly Rust, weekly and on demand (issue
-# #405). Main pushes test stable only, in ci.yml. Nightly updates
-# invalidate compiled dependencies, so this job keeps no build cache.
+# The full all-features suite on current stable and nightly Rust, weekly and on
+# demand (issue #405). Main pushes test the Rust version that releases use, in
+# ci.yml. New Rust versions invalidate compiled dependencies, so these jobs keep
+# no build cache.
 on:
   schedule:
     - cron: "17 3 * * 1"
@@ -16,16 +17,20 @@ env:
 
 jobs:
   test:
-    name: Tests on nightly
+    name: Tests on ${{ matrix.toolchain }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [stable, nightly]
     steps:
       - uses: actions/checkout@v4
       - name: Install mold
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
       - name: Check mold is cc's linker
         run: scripts/ci_check_mold.sh
-      - run: rustup toolchain install nightly --profile minimal && rustup default nightly
+      - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal && rustup default ${{ matrix.toolchain }}
       - name: Compile tests
         run: cargo test --locked --workspace --all-features --no-run --timings
       - name: Run tests and doctests
@@ -34,7 +39,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: cargo-timings-nightly
+          name: cargo-timings-${{ matrix.toolchain }}
           path: target/cargo-timings/*.html
           if-no-files-found: ignore
           retention-days: 7

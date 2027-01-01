@@ -178,7 +178,7 @@ assets are fixed. Ship a new version to add the missing build.
 Unified CI calls `archives.yml` to exercise the full build, test and smoke
 matrix. The release workflow calls it in packaging mode on the tag so the
 executables, engine metadata and archives all carry the new version. That mode
-skips host tests, glibc 2.28 tests, engine validation suites and smoke jobs.
+skips script tests, glibc 2.28 tests, engine validation suites and smoke jobs.
 It retains binary audits, license generation and archive checks. The table
 covers both modes. Timing reports and test jobs run only during qualification.
 
@@ -193,8 +193,8 @@ architecture, one job compiles the tests into a cargo-nextest archive and runs
 the doctests. Three shards then run the archive in the same image, as the same
 non-root user and with the release CPU flags. `--partition slice:K/3` gives each
 test to one shard; `TEST_SHARDS` in `scripts/release/matrix.py` sets the count.
-nextest starts a process per test. The host test jobs run the same suite with
-nextest on current Ubuntu.
+nextest starts a process per test. `ci.yml` runs the same suite with the same
+Rust version [on current Ubuntu](ci-workflow.md#ci-build-caches-and-timings).
 
 Independent engine jobs run each engine's formatting, tests and Clippy through
 `build_native_engine.py --validate`. Shipped executables use the `release`
@@ -221,7 +221,7 @@ workspace `target/`, outside the compiler's `CARGO_TARGET_DIR`.
 | Job | Work |
 |---|---|
 | Plan archives | Read the package version and pinned target matrices on the CI commit |
-| Test | The full test suite and release-script tests on native Ubuntu x86-64 and ARM64 runners, with the pinned Rust |
+| Test release scripts | The tests of `scripts/` on native Ubuntu x86-64 and ARM64 runners |
 | Prepare compiler | For each architecture in its pinned glibc 2.28 image: installs the pinned Rust, builds both executables with `--locked` and audits them (`build.sh --out-dir dist --phase prepare`) |
 | Build tests | For each architecture in the same image: compiles the full test suite with the `ci` profile and runs the doctests (`build.sh --out-dir dist --phase test-build`) |
 | Test (glibc 2.28, shard K/3) | For each architecture in the same image: runs one shard of the compiled suite (`build.sh --out-dir dist --phase test-run --shard K/3`) and uploads its JUnit report |
@@ -301,7 +301,8 @@ it is not a copy of the compiler's dependency inventory.
   objects are built against that baseline. ELF symbol auditing and execution
   in the oldest smoke environment must confirm the result for each target.
 - `RUST_VERSION`, and architecture-specific checksummed `rustup-init`, mold and
-  cargo-nextest.
+  cargo-nextest. CI's Linux jobs also test and lint with `RUST_VERSION`, so fix
+  new compiler and Clippy warnings in the change that raises it.
 - `SMOKE_IMAGES` and `SMOKE_IMAGES_AARCH64`: separate pinned inventories.
   x86 retains its six distributions; ARM uses AlmaLinux 8 and Debian 13.
   A distribution without a matching ARM image is not silently treated as tested.
