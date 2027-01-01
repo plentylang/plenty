@@ -4,7 +4,7 @@ use std::path::Path;
 pub const ARCHIVE: &str = "plenty_sqlite";
 
 pub fn build(native: &Path, out: &Path) {
-    let source = native.join("sqlite-3.54.0");
+    let source = native.join("sqlite-3.55.0");
     println!("cargo:rerun-if-changed={}", source.display());
     let mut build = crate::native_tools::build(out);
     build.file(source.join("sqlite3.c"));

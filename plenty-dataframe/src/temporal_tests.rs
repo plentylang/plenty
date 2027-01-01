@@ -146,9 +146,8 @@ fn date_transfers_preserve_nulls_pre_epoch_empty_and_calendar_endpoints() {
     }
     assert_eq!(date_column(&[], &[]).dtype(), &DataType::Date);
     assert_eq!(date_column(&[i32::MIN, i32::MAX], &[0, 0]).null_count(), 2);
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-    for date in [NaiveDate::MIN, NaiveDate::MAX] {
-        let days = date.signed_duration_since(epoch).num_days() as i32;
+    for date in [Date::MIN, Date::MAX] {
+        let days = days_from_date(date).unwrap();
         assert_eq!(
             date_column(&[days], &[]).date().unwrap().physical().get(0),
             Some(days)
@@ -388,6 +387,23 @@ fn checked_parsing_is_exact_nullable_and_rejects_invalid_calendar_and_leap_secon
             );
         }
     }
+    assert!(parse_datetime("2016-12-31 23:59:60", "%F %T", TimeUnit::Milliseconds).is_none());
+    assert!(
+        parse_datetime(
+            "2016-12-31 23:59:59.600",
+            "%F %T%.f",
+            TimeUnit::Milliseconds
+        )
+        .is_some()
+    );
+    assert!(
+        parse_datetime(
+            "1960-01-01 23:59:59",
+            "%Y-%m-%d %H:%M:%S",
+            TimeUnit::Milliseconds
+        )
+        .is_some()
+    );
     let empty = df!("s" => Vec::<Option<&str>>::new()).unwrap();
     assert_eq!(
         both(empty.lazy().select([parse_expr("%F", Some(1), 1, true)]))
@@ -502,13 +518,36 @@ fn temporal_components_and_unicode_formatting_preserve_naive_and_utc() {
         }
     }
     let date = DataFrame::new(1, vec![date_column(&[0], &[])]).unwrap();
+    let empty_date = DataFrame::new(0, vec![date_column(&[], &[])]).unwrap();
     unsafe {
+        for format in ["%H", "%.f", "%.6f", "%Y-%m-%d%.f", "%Y-%m-%d%.3f"] {
+            for frame_src in [&date, &empty_date] {
+                let mut out = ptr::null_mut();
+                success(pldf_v1_dt_format(
+                    &col("v"),
+                    format.as_ptr(),
+                    format.len(),
+                    &mut out,
+                ));
+                let query = frame_src.clone().lazy().select([*Box::from_raw(out)]);
+                let mut frame = ptr::null_mut();
+                failure(pldf_v1_collect(&query, &mut frame), 2);
+                assert!(frame.is_null());
+            }
+        }
+        let escaped = "%Y-%m-%d%%.f";
         let mut out = ptr::null_mut();
-        success(pldf_v1_dt_format(&col("v"), b"%H".as_ptr(), 2, &mut out));
-        let query = date.lazy().select([*Box::from_raw(out)]);
-        let mut frame = ptr::null_mut();
-        failure(pldf_v1_collect(&query, &mut frame), 2);
-        assert!(frame.is_null());
+        success(pldf_v1_dt_format(
+            &col("v"),
+            escaped.as_ptr(),
+            escaped.len(),
+            &mut out,
+        ));
+        let result = both(date.lazy().select([*Box::from_raw(out)]));
+        assert_eq!(
+            result.column("v").unwrap().str().unwrap().get(0),
+            Some("1970-01-01%.f")
+        );
     }
 }
 
@@ -517,6 +556,7 @@ fn timezone_and_invalid_formats_are_rejected_before_plan_construction() {
     unsafe {
         for format in [
             "",
+            "%J",
             "%Q",
             "%",
             "%F %T %z",
@@ -526,6 +566,10 @@ fn timezone_and_invalid_formats_are_rejected_before_plan_construction() {
             "%+",
         ] {
             let mut out = ptr::null_mut();
+            failure(
+                pldf_v1_str_to_date(&col("s"), format.as_ptr(), format.len(), 1, &mut out),
+                1,
+            );
             failure(
                 pldf_v1_str_to_datetime(
                     &col("s"),
@@ -544,8 +588,39 @@ fn timezone_and_invalid_formats_are_rejected_before_plan_construction() {
             );
             assert!(out.is_null());
         }
+        // Jiff supports locale and quarter specifiers for formatting only;
+        // parsing must reject them upfront instead of failing per row.
+        for format in ["%c", "%q", "%r", "%X", "%x", "%F %X", "%Y-Q%q"] {
+            let mut out = ptr::null_mut();
+            failure(
+                pldf_v1_str_to_date(&col("s"), format.as_ptr(), format.len(), 1, &mut out),
+                1,
+            );
+            failure(
+                pldf_v1_str_to_datetime(
+                    &col("s"),
+                    format.as_ptr(),
+                    format.len(),
+                    1,
+                    0,
+                    1,
+                    &mut out,
+                ),
+                1,
+            );
+            assert!(out.is_null());
+            success(pldf_v1_dt_format(
+                &col("s"),
+                format.as_ptr(),
+                format.len(),
+                &mut out,
+            ));
+            drop(Box::from_raw(out));
+        }
     }
-    assert!(format_string("%F literal%%z").is_ok());
+    assert!(format_string("%F literal%%z", true).is_ok());
+    assert!(format_string("%F literal%%z", false).is_ok());
+    assert!(format_string("%F literal%%x", true).is_ok());
 }
 
 #[test]

@@ -302,13 +302,13 @@ as `Allocation`.
 ## Supply
 
 The runtime compiles the SQLite amalgamation from an unmodified copy under
-`plenty-runtime/native/sqlite-3.54.0`, so building the compiler needs a C
+`plenty-runtime/native/sqlite-3.55.0`, so building the compiler needs a C
 compiler (`cc`, or `CC`) but no network, and an installed compiler needs
 neither the sources nor a system SQLite:
 
 | Library | Version | Licence | Source |
 |---|---|---|---|
-| SQLite | 3.54.0 | Public domain | `sqlite-amalgamation-3540000.zip` from sqlite.org, SHA3-256 `7b670a62fdfbd672b75fef004cb703c8a3e87d3a5cc7d675b4a08337004a2d93` |
+| SQLite | 3.55.0 | Public domain | `sqlite-amalgamation-3550000.zip` from sqlite.org, SHA3-256 `d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214` |
 
 It is built with `SQLITE_THREADSAFE=1`, `SQLITE_DEFAULT_MEMSTATUS=0`,
 `SQLITE_DQS=0` (double-quoted strings are identifiers only),
@@ -339,4 +339,4 @@ A program that uses SQLite includes the database engine and its enabled features
 
 ## Acknowledgements
 
-- Wraps [SQLite](https://sqlite.org/) 3.54.0, vendored as the C amalgamation and compiled into the runtime (public domain).
+- Wraps [SQLite](https://sqlite.org/) 3.55.0, vendored as the C amalgamation and compiled into the runtime (public domain).

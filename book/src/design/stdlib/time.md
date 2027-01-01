@@ -144,7 +144,7 @@ looks up a zone links no zone data. Its API follows Rust's jiff. Add it as a
 
 ```toml
 [dependencies]
-tz = { git = "https://github.com/plentylang/tz.git", tag = "v0.3.0" }
+tz = { git = "https://github.com/plentylang/tz.git", tag = "v0.4.1" }
 ```
 
 A `tz.Zoned` holds a `Timestamp` with its zone. Adding calendar units keeps

@@ -16,6 +16,7 @@
 use super::byte_storage::{Storage, result};
 use crate::memory::{self, AllocError, Header};
 use std::ffi::CStr;
+use std::mem::MaybeUninit;
 use std::ptr;
 use zlib_rs::c_api::z_stream;
 use zlib_rs::deflate::{self, DeflateConfig, DeflateStream};
@@ -70,24 +71,22 @@ unsafe extern "C" fn destroy(pointer: *mut Header) {
 
 /// Frees the codec's own allocations.
 unsafe fn release(state: *mut State) {
-    // SAFETY: `state` is live; `from_stream_mut` rejects an uninitialised stream.
+    // SAFETY: `state` is live and `stream` is initialized; `MaybeUninit<T>`
+    // has identical layout to `T`, and `end` only nulls `stream.state` before
+    // releasing its allocation.
     unsafe {
         if (*state).phase == Phase::Unstarted {
             return;
         }
-        let stream = ptr::addr_of_mut!((*state).stream);
+        let stream = &mut *ptr::addr_of_mut!((*state).stream).cast::<MaybeUninit<z_stream>>();
         match (*state).role {
             Role::Encoder => {
-                if let Some(stream) = DeflateStream::from_stream_mut(stream) {
-                    // `Err` only reports that the stream was mid-way; the
-                    // memory is released either way.
-                    let _ = deflate::end(stream);
-                }
+                // `DataError` only reports that the stream was mid-way; the
+                // memory is released either way.
+                let _ = deflate::end(stream);
             }
             Role::Decoder => {
-                if let Some(stream) = InflateStream::from_stream_mut(stream) {
-                    inflate::end(stream);
-                }
+                let _ = inflate::end(stream);
             }
         }
         (*state).phase = Phase::Unstarted;

@@ -77,7 +77,7 @@ value can be extracted. Generic `get_i64` does not discard datetime metadata.
 | `dt_date()` | Date portion of a Datetime |
 | `dt_format(format)` | String |
 
-Formats use Chrono directives such as `%Y-%m-%d`, `%H:%M:%S` and `%.f`
+Formats use Jiff `strftime` directives such as `%Y-%m-%d`, `%H:%M:%S` and `%.f`
 (optional fractional seconds). Parsing consumes the whole string. Omitted
 clock fields default to zero. Invalid values and out-of-range conversions
 fail with `Query` in strict mode or become null with `strict=False`.
@@ -88,8 +88,8 @@ instant: `-1` nanosecond becomes `-1` millisecond, not zero. Choose nanoseconds
 when that precision matters; their calendar range is much smaller than that
 of milliseconds or microseconds. Nanosecond overflow is checked explicitly.
 
-Invalid formats and timezone directives (`%z`, `%Z`, `%+`, including modified
-forms) are rejected. A literal `Z` is just text; use it only when the data is
+Invalid formats and timezone directives (`%z`, `%Z`, `%Q`, `%+`, including
+modified forms) are rejected. A literal `Z` is just text; use it only when the data is
 explicitly UTC. Date-only values cannot supply time-of-day formatting fields.
 Unicode literals in formats are preserved. Calendar components use the stored
 naive/UTC interpretation and return null for null inputs.
@@ -109,4 +109,4 @@ operations. See the [runnable lesson](../../tutorial/special-purpose/dataframe-d
 
 ## Acknowledgements
 
-- Date parsing, calendar validation and format directives use [Chrono](https://github.com/chronotope/chrono) 0.4.45, built into the dataframe engine (MIT OR Apache-2.0).
+- Date parsing, calendar validation and formatting use [Jiff](https://github.com/BurntSushi/jiff) 1.2.0, built into the dataframe engine (Unlicense OR MIT).

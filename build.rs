@@ -135,7 +135,7 @@ const VENDORED: &[Vendored] = &[
         &["arrayvec", "cfg_if", "constant_time_eq", "cpufeatures"],
     ),
     (
-        "zlib-rs-0.6.9",
+        "zlib-rs-0.6.10",
         "zlib_rs",
         "2021",
         // Cargo's `std` feature implies `rust-allocator`.

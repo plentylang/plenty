@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn scalar_contract_and_pinned_version() {
-        assert_eq!(vendor::tables::UNICODE_VERSION, (17, 0, 0));
+        assert_eq!(vendor::tables::UNICODE_VERSION, (18, 0, 0));
         assert_eq!(call(224, 0x301, 0, 0), 230);
         assert_eq!(call(225, 'é' as u128, 0, 0), 'e' as u128);
         assert_eq!(call(225, 'é' as u128, 0, 1), 0x301);

@@ -81,7 +81,7 @@ print(failed(std.unicode.nfd("é", 1)), failed(std.unicode.nfc("é", 1)))?
 print(std.unicode.nfc("", 0)? == "")?
 print(std.unicode.nfc("a\0é", 4)? == "a\0é")?
 "#),
-        "17.0.0\nTrue True\nTrue True\nTrue\n230 True\nTrue True\nTrue True\nTrue\nTrue"
+        "18.0.0\nTrue True\nTrue True\nTrue\n230 True\nTrue True\nTrue True\nTrue\nTrue"
     );
 }
 
@@ -166,11 +166,11 @@ match result:
 }
 
 #[test]
-fn complete_unicode_17_normalization_conformance() {
+fn complete_unicode_18_normalization_conformance() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = String::new();
     let mut count = 0;
-    for line in include_str!("fixtures/unicode-17/NormalizationTest.txt").lines() {
+    for line in include_str!("fixtures/unicode-18/NormalizationTest.txt").lines() {
         let line = line.split('#').next().unwrap().trim();
         if line.is_empty() || line.starts_with('@') {
             continue;

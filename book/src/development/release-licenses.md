@@ -8,10 +8,10 @@ Plenty is licensed `MIT OR Apache-2.0` (`license` in both manifests). Each relea
 
 | Registry table | Component | Upstream source | License |
 | --- | --- | --- | --- |
-| `VENDORED_SOURCES` | `plenty-runtime/src/unicode/vendor` | `unicode-normalization` 0.1.25 (license files kept beside copy) | MIT OR Apache-2.0 |
+| `VENDORED_SOURCES` | `plenty-runtime/src/unicode/vendor` | `unicode-normalization` 0.1.26 (license files kept beside copy) | MIT OR Apache-2.0 |
 | `EMBEDDED` | `std.markdown` | `commonmark.js` 0.31.2 | BSD-2-Clause |
-| `EMBEDDED` | `std.markdown` tables | Unicode Character Database 16.0.0; WHATWG HTML named character references | Unicode License v3 / BSD-3-Clause (source portions) |
-| `EMBEDDED` | Unicode normalization tables | Unicode Character Database 17.0.0 | Unicode License v3 |
+| `EMBEDDED` | `std.markdown` tables | Unicode Character Database 18.0.0; WHATWG HTML named character references | Unicode License v3 / BSD-3-Clause (source portions) |
+| `EMBEDDED` | Unicode normalization tables | Unicode Character Database 18.0.0 | Unicode License v3 |
 | `EMBEDDED` | `std.diff` (Myers and patience) | `similar` crate 3.2.1 | Apache-2.0 |
 | `EMBEDDED` | `std.plot` font metrics and subset glyph outlines | Liberation Sans 2.1.5 | OFL-1.1 |
 | `EMBEDDED` | `std.plot` palettes | ColorBrewer 2.0 | Apache-2.0 |

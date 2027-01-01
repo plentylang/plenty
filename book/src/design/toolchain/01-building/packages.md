@@ -403,7 +403,7 @@ alone.
 
 ```toml
 [dependencies]
-tz = { git = "https://github.com/plentylang/tz.git", tag = "v0.3.0" }
+tz = { git = "https://github.com/plentylang/tz.git", tag = "v0.4.1" }
 codec = { git = "https://example.com/media.git", rev = "4f2a9c1", subdir = "codec" }
 ```
 
@@ -512,7 +512,7 @@ resolves and locks the graph. If resolution fails, the manifest is restored.
 
 ```text
 plenty add --path ../util
-plenty add tz --git https://github.com/plentylang/tz.git --tag v0.3.0 --version 0.3.0
+plenty add tz --git https://github.com/plentylang/tz.git --tag v0.4.1 --version 0.4.1
 plenty add codec --git https://example.com/media.git --rev 4f2a9c1 --subdir codec
 ```
 
