@@ -584,7 +584,8 @@ def confirming[W](wrapper: W) -> ():
     print("without room", not later(&place.confirmed(a, on[0]).unwrap(), &before)).unwrap()
     print("the other shard", later(&place.confirmed(a, on[1]).unwrap(), &start)).unwrap()
     tries = place.tree.stats().full.wrapping_sub(refused)
-    print("tries", tries > 2 and tries < 30).unwrap()
+    # About 80 ms apart once the pause has grown, and 20 ms if it did not grow.
+    print("tries", tries > 2 and tries < 50).unwrap()
     until = deadline_after(&monotonic_now(), &milliseconds(1500u32)).unwrap()
     while not later(&place.confirmed(a, on[0]).unwrap(), &before) and not until.expired(&monotonic_now()):
         place.turn()
