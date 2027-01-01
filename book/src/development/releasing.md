@@ -182,12 +182,10 @@ skips host tests, glibc 2.28 tests, engine validation suites and smoke jobs.
 It retains binary audits, license generation and archive checks. The table
 covers both modes. Timing reports and test jobs run only during qualification.
 
-Release jobs restore isolated dependency caches. Native compiler and engine
-caches share keys with default-branch qualification jobs, including the pinned
-toolchain, target flags and manifest hashes. Every release still compiles its
-own workspace sources and validates the resulting artifacts. Compiler and engine
-target directories do not overlap, so compiler-cache cleanup cannot discard
-engine-only dependencies.
+Release jobs restore the [builds](ci-workflow.md#build-caches) that qualification
+saved on `main` for the same toolchain and flags. A tagged release reuses only
+third-party dependencies from them: it compiles this repository's own sources
+and validates the resulting artifacts.
 
 In qualification, the full all-feature workspace suite also runs in the pinned
 glibc 2.28 images with the debug-checked `ci` Cargo profile. For each
@@ -195,19 +193,14 @@ architecture, one job compiles the tests into a cargo-nextest archive and runs
 the doctests. Three shards then run the archive in the same image, as the same
 non-root user and with the release CPU flags. `--partition slice:K/3` gives each
 test to one shard; `TEST_SHARDS` in `scripts/release/matrix.py` sets the count.
-nextest starts a process per test, while the host test jobs run the suite in
-one process with `cargo test`.
+nextest starts a process per test. The host test jobs run the same suite with
+nextest on current Ubuntu.
 
 Independent engine jobs run each engine's formatting, tests and Clippy through
 `build_native_engine.py --validate`. Shipped executables use the `release`
 profile. Linux package jobs require every build, test shard and engine job to
 succeed, then audit and assemble the artifacts of the same run for the smoke
 tests. In packaging mode, they require only the builds and engines.
-
-Linux release caches are separate from ordinary Ubuntu CI because the build
-images and flags differ. Main pushes populate these caches for later runs.
-Hosted cold/warm timings must be compared after these changes run; the
-cache configuration alone is not a measured speedup.
 
 CI runs one phase of `build.sh --out-dir DIR --phase PHASE` per job:
 

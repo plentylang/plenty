@@ -26,7 +26,7 @@ class NativeCiWorkflow(unittest.TestCase):
         self.assertIn("rustup toolchain install stable", stable)
         for check in ("native/tools.rs", "native/ring_sources.rs", "platform-tests/Cargo.toml",
                       "cargo build --locked --workspace --timings",
-                      "cargo test --locked --workspace --lib", "test_arm_stack_probes::"):
+                      "cargo nextest run --locked --workspace --lib", "test_arm_stack_probes::"):
             self.assertIn(check, stable)
         self.assertNotIn("--phase prepare", stable)
 
@@ -40,9 +40,26 @@ class NativeCiWorkflow(unittest.TestCase):
     def test_cache_policy_and_valid_cargo_color(self):
         for workflow in (self.native, self.release):
             self.assertIn("\nenv:\n  CARGO_TERM_COLOR: always\n", workflow)
-            # Empty CARGO_TERM_COLOR breaks cargo metadata inside rust-cache.
-            self.assertNotRegex(workflow, r'CARGO_TERM_COLOR:\s*[\'\"]{2}')
-        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", job(self.native, "compiler"))
+        save = (ROOT / ".github/actions/cargo-target-save/action.yml").read_text()
+        self.assertIn("if: github.ref == 'refs/heads/main' &&", save)
+
+    def test_every_restored_build_is_saved_from_the_same_paths(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        uses = re.compile(r"uses: \./\.github/actions/cargo-target-(restore|save)\n((?: {8,}.*\n)+)")
+        for workflow in (self.native, self.release, ci):
+            found = {"restore": [], "save": []}
+            for action, body in uses.findall(workflow):
+                paths = re.search(r"^ {10}paths: (.+(?:\n {12}\S+)*)", body, re.M).group(1)
+                found[action].append(paths)
+            # ci-build restores what the doctests job saves.
+            restored = found["restore"] + (["target/ci"] if workflow is ci else [])
+            self.assertTrue(found["save"])
+            self.assertEqual(sorted(restored), sorted(found["save"]))
+
+    def test_releases_compile_this_repository_themselves(self):
+        for name in ("engine", "native-build", "native-engine"):
+            self.assertIn("reuse-workspace: ${{ inputs.package_only != true }}", job(self.release, name))
+        self.assertNotIn("paths: target/release-compiler", job(self.release, "build"))
 
     def test_unified_report_waits_for_native_and_archive_jobs_even_on_failure(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -51,6 +68,8 @@ class NativeCiWorkflow(unittest.TestCase):
         needs = re.search(r"needs: \[(.+)\]", body).group(1).split(", ")
         self.assertIn("portability", needs)
         self.assertIn("archives", needs)
-        self.assertIn("actions: read", body)
+        # Reading the run's timings needs actions: read, which write includes.
+        self.assertIn("actions: write", body)
+        self.assertIn("ci_build_cache.py superseded", body)
         self.assertIn("scripts/check_timings.py ci", body)
         self.assertIn("retention-days: 30", body)

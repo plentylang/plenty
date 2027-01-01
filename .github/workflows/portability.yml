@@ -27,6 +27,10 @@ jobs:
       PLENTY_RELEASE_TARGET: ${{ matrix.target }}
       PYTHON: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'python' || 'python3' }}
       CARGO_TARGET_DIR: target/qualification
+      # See .github/actions/ci-build.
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "0"
     defaults:
       run:
         shell: bash
@@ -35,13 +39,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Restore qualification dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/cargo-target-restore
+        id: cargo
         with:
-          workspaces: . -> target/qualification
-          key: portability-qualification-v1-${{ matrix.target }}
-          cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          role: qualification
+          target: target/qualification
+          paths: target/qualification/debug
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        with:
+          tool: cargo-nextest@0.9.146
       - name: Verify native compiler host
         env:
           EXPECTED_HOST: ${{ matrix.target }}
@@ -151,10 +157,11 @@ jobs:
           cmp tree/bin/compiler out/tree/bin/compiler
           test ! -e partial
           test -z "$(find . -name '.plenty-extract-*' -print)"
+      # nextest gives each test a process, so a crash names its test.
       - name: Run compiler and runtime unit tests
         run: |
           set -o pipefail
-          cargo test --locked --workspace --lib --no-fail-fast -- --nocapture --test-threads=1 2>&1 | tee artifacts/unit-tests.log
+          cargo nextest run --locked --workspace --lib --no-fail-fast 2>&1 | tee artifacts/unit-tests.log
       # The integration suite is not qualified on macOS yet. Run the
       # stack-overflow tests: their signal-frame handling is Darwin-specific.
       - name: Verify the outbound TCP client used for manager downloads
@@ -174,6 +181,12 @@ jobs:
           "$GITHUB_WORKSPACE/$CARGO_TARGET_DIR/debug/plenty" --compile "$GITHUB_WORKSPACE/tests/native/darwin-dispatch.plenty" -o dispatch
           cp "$GITHUB_WORKSPACE/tests/native/check_lease.py" .
           ./dispatch
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          target: target/qualification
+          paths: target/qualification/debug
+          key: ${{ steps.cargo.outputs.key }}
+          matched-key: ${{ steps.cargo.outputs.matched-key }}
       - name: Preserve diagnostics
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

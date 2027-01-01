@@ -1,0 +1,15 @@
+name: Install mold
+description: Install the pinned mold as the linker of the programs that tests compile.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        bash scripts/release/install-mold.sh "$RUNNER_TEMP/plenty-mold"
+        echo "$RUNNER_TEMP/plenty-mold/bin" >> "$GITHUB_PATH"
+        echo "COMPILER_PATH=$RUNNER_TEMP/plenty-mold/libexec/mold" >> "$GITHUB_ENV"
+    # Without it, test programs silently link with GNU ld.
+    - name: Check mold is cc's linker
+      shell: bash
+      run: scripts/ci_check_mold.sh

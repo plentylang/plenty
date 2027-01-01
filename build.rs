@@ -244,21 +244,36 @@ fn main() {
             &std::fs::read_to_string("Cargo.lock").unwrap_or_default()
         )
     );
-    let vendor = build_vendored(&out);
-    let native = out.join("native");
-    std::fs::create_dir_all(&native).unwrap();
-    timed("SQLite", || {
-        sqlite_build::build(Path::new("plenty-runtime/native"), &native)
+    let sources = Path::new("plenty-runtime/native");
+    // One directory each: cc-rs probes compiler flags with files of fixed names.
+    let [sqlite, brotli, ring, bigint] = ["sqlite", "brotli", "ring", "bigint"].map(|name| {
+        let dir = out.join("native").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     });
-    timed("Brotli", || {
-        brotli_build::build(Path::new("plenty-runtime/native"), &native)
+    let vendor = out.join("vendor");
+    let profile = out.join("profile");
+    // Every job that compiles the compiler waits for this script, so whatever
+    // does not depend on something else runs at the same time.
+    std::thread::scope(|scope| {
+        scope.spawn(|| timed("SQLite", || sqlite_build::build(sources, &sqlite)));
+        scope.spawn(|| timed("Brotli", || brotli_build::build(sources, &brotli)));
+        scope.spawn(|| timed("ring", || build_ring(&ring)));
+        scope.spawn(|| {
+            timed("bigint vector kernel", || {
+                bigint_vector_build::build(sources, &bigint)
+            })
+        });
+        build_vendored(&out, &vendor);
+        scope.spawn(|| build_cached_runtime(&out, &vendor, true, false));
+        scope.spawn(|| build_cached_runtime(&out, &vendor, false, false));
+        // `--profile` needs GNU ld's --wrap; see below.
+        if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
+            // Keep allocator and text counters out of shipped applications.
+            std::fs::create_dir_all(&profile).unwrap();
+            scope.spawn(|| build_cached_runtime(&profile, &vendor, true, true));
+        }
     });
-    timed("ring", || build_ring(&native));
-    timed("bigint vector kernel", || {
-        bigint_vector_build::build(Path::new("plenty-runtime/native"), &native)
-    });
-    build_cached_runtime(&out, &vendor, true, false);
-    build_cached_runtime(&out, &vendor, false, false);
 
     // Stage all unbundled runtime artifacts (Rust runtime staticlibs, native
     // hook objects, and shared pure-C static archives) into OUT_DIR/runtime/.
@@ -279,12 +294,16 @@ fn main() {
 
     // Stage the pure-C static archives once so they are shared across
     // application, library, and profile runtimes without duplication.
-    let mut c_names: Vec<&str> = vec![sqlite_build::ARCHIVE, brotli_build::ARCHIVE, RING_ARCHIVE];
+    let mut c_archives = vec![
+        (&sqlite, sqlite_build::ARCHIVE),
+        (&brotli, brotli_build::ARCHIVE),
+        (&ring, RING_ARCHIVE),
+    ];
     if bigint_vector_build::supported() {
-        c_names.extend(bigint_vector_build::ARCHIVES);
+        c_archives.extend(bigint_vector_build::ARCHIVES.map(|name| (&bigint, name)));
     }
-    let mut c_manifest = Vec::with_capacity(c_names.len());
-    for name in c_names {
+    let mut c_manifest = Vec::with_capacity(c_archives.len());
+    for (native, name) in c_archives {
         let filename = c_archive_filename(name);
         let src = native.join(&filename);
         let dst = staged.join(&filename);
@@ -308,10 +327,6 @@ fn main() {
     // These objects implement GNU ld --wrap interposition; target admission
     // rejects their use on other hosts before linking.
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
-        // Keep allocator and text counters out of shipped applications.
-        let profile = out.join("profile");
-        std::fs::create_dir_all(&profile).unwrap();
-        build_cached_runtime(&profile, &vendor, true, true);
         let profile_archive = staged.join("libplenty_profile_runtime.a");
         std::fs::copy(profile.join("libplenty_runtime.a"), &profile_archive).unwrap();
         println!(
@@ -476,8 +491,13 @@ fn remap(rustc: &mut Command, out: &Path) {
     }
 }
 
+/// The name a crate uses for an extern, and the extern crate's own name.
+fn extern_crate(name: &str) -> (&str, &str) {
+    name.split_once('=').unwrap_or((name, name))
+}
+
 fn extern_arg(dir: &Path, name: &str) -> String {
-    let (alias, name) = name.split_once('=').unwrap_or((name, name));
+    let (alias, name) = extern_crate(name);
     format!(
         "--extern={alias}={}",
         dir.join(format!("lib{name}.rlib")).display()
@@ -500,18 +520,17 @@ fn package_env(rustc: &mut Command, path: &str) {
 }
 
 /// Compile the vendored crates once into rlibs shared by both runtime builds.
-fn build_vendored(out: &Path) -> PathBuf {
+fn build_vendored(out: &Path, dir: &Path) {
     println!("cargo:rerun-if-changed=plenty-runtime/vendor");
     println!("cargo:rerun-if-env-changed=PLENTY_RUNTIME_VENDOR_CACHE");
-    let dir = out.join("vendor");
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir).unwrap();
     // Arbitrary rustc flags may name additional files (a sysroot, extern, or
     // linker script). Their inputs cannot be inferred here, so bypass reuse.
     if std::env::var_os("PLENTY_RUNTIME_RUSTFLAGS").is_some_and(|flags| !flags.is_empty())
         || std::env::var_os("PLENTY_RUNTIME_VENDOR_CACHE").is_some_and(|path| path == "off")
     {
-        compile_vendored(out, &dir);
-        return dir;
+        compile_vendored(out, dir);
+        return;
     }
     let root = std::env::var_os("PLENTY_RUNTIME_VENDOR_CACHE")
         .map(PathBuf::from)
@@ -532,8 +551,8 @@ fn build_vendored(out: &Path) -> PathBuf {
         Ok(key) => key,
         Err(error) => {
             eprintln!("embedded runtime Rust dependency cache bypassed: {error}");
-            compile_vendored(out, &dir);
-            return dir;
+            compile_vendored(out, dir);
+            return;
         }
     };
     let (entry, hit) = runtime_vendor_cache::get_or_build(&root, &key, &files, |staging| {
@@ -550,7 +569,6 @@ fn build_vendored(out: &Path) -> PathBuf {
         if hit { "cache hit" } else { "built" },
         started.elapsed().as_secs_f64()
     );
-    dir
 }
 
 fn vendor_key() -> std::io::Result<String> {
@@ -634,46 +652,105 @@ fn compute_vendor_key() -> std::io::Result<String> {
     Ok(key.finish())
 }
 
+/// Each crate as soon as its externs are ready, several at a time.
 fn compile_vendored(out: &Path, dir: &Path) {
+    #[derive(Default)]
+    struct Progress {
+        started: Vec<&'static str>,
+        finished: Vec<&'static str>,
+        failure: Option<String>,
+    }
+    let jobs = std::env::var("NUM_JOBS")
+        .ok()
+        .and_then(|jobs| jobs.parse().ok())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let progress = std::sync::Mutex::new(Progress::default());
+    let changed = std::sync::Condvar::new();
+    let work = || {
+        let mut state = progress.lock().unwrap();
+        while state.failure.is_none() && state.started.len() < VENDORED.len() {
+            let ready = VENDORED.iter().find(|(_, name, .., externs)| {
+                !state.started.contains(name)
+                    && externs
+                        .iter()
+                        .all(|name| state.finished.contains(&extern_crate(name).1))
+            });
+            let Some(vendored) = ready else {
+                assert!(
+                    state.started.len() > state.finished.len(),
+                    "a vendored crate has an extern that VENDORED does not list"
+                );
+                state = changed.wait(state).unwrap();
+                continue;
+            };
+            state.started.push(vendored.1);
+            drop(state);
+            let result = compile_vendored_crate(out, dir, vendored);
+            state = progress.lock().unwrap();
+            match result {
+                Ok(()) => state.finished.push(vendored.1),
+                Err(error) => state.failure = Some(error),
+            }
+            changed.notify_all();
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(work);
+        }
+    });
+    if let Some(failure) = progress.into_inner().unwrap().failure {
+        panic!("{failure}");
+    }
+}
+
+fn compile_vendored_crate(
+    out: &Path,
+    dir: &Path,
+    (path, name, edition, features, cfgs, externs): &Vendored,
+) -> Result<(), String> {
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    for (path, name, edition, features, cfgs, externs) in VENDORED {
-        let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap());
-        rustc
-            .arg(format!("plenty-runtime/vendor/{path}/src/lib.rs"))
-            .args(["--crate-name", name, "--crate-type", "rlib"])
-            .arg(format!("--edition={edition}"))
-            .args(["--target", &std::env::var("TARGET").unwrap()])
-            .args(["-Copt-level=2", "-Cpanic=abort", "-Ccodegen-units=1"])
-            .arg("-Cembed-bitcode=yes")
-            .arg(format!("-Cmetadata=plenty-runtime-{path}"))
-            .args(["--cap-lints", "allow"])
-            .arg(format!("-Ldependency={}", dir.display()))
-            .arg("--out-dir")
-            .arg(dir);
-        for feature in *features {
-            rustc.args(["--cfg", &format!("feature=\"{feature}\"")]);
-        }
-        let cfgs = match *name {
-            "blake3" if target_arch != "x86_64" => &[],
-            // Match upstream's inline assembly configuration on Plenty's supported architectures.
-            "constant_time_eq" if !matches!(target_arch.as_str(), "x86_64" | "aarch64") => &[],
-            _ => *cfgs,
-        };
-        for cfg in cfgs {
-            rustc.args(["--cfg", cfg]);
-        }
-        for name in *externs {
-            rustc.arg(extern_arg(dir, name));
-        }
-        package_env(&mut rustc, path);
-        remap(&mut rustc, out);
-        let output = rustc.output().expect("invoke rustc for a vendored crate");
-        assert!(
-            output.status.success(),
+    let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap());
+    rustc
+        .arg(format!("plenty-runtime/vendor/{path}/src/lib.rs"))
+        .args(["--crate-name", name, "--crate-type", "rlib"])
+        .arg(format!("--edition={edition}"))
+        .args(["--target", &std::env::var("TARGET").unwrap()])
+        .args(["-Copt-level=2", "-Cpanic=abort", "-Ccodegen-units=1"])
+        .arg("-Cembed-bitcode=yes")
+        .arg(format!("-Cmetadata=plenty-runtime-{path}"))
+        .args(["--cap-lints", "allow"])
+        .arg(format!("-Ldependency={}", dir.display()))
+        .arg("--out-dir")
+        .arg(dir);
+    for feature in *features {
+        rustc.args(["--cfg", &format!("feature=\"{feature}\"")]);
+    }
+    let cfgs = match *name {
+        "blake3" if target_arch != "x86_64" => &[],
+        // Match upstream's inline assembly configuration on Plenty's supported architectures.
+        "constant_time_eq" if !matches!(target_arch.as_str(), "x86_64" | "aarch64") => &[],
+        _ => *cfgs,
+    };
+    for cfg in cfgs {
+        rustc.args(["--cfg", cfg]);
+    }
+    for name in *externs {
+        rustc.arg(extern_arg(dir, name));
+    }
+    package_env(&mut rustc, path);
+    remap(&mut rustc, out);
+    let output = rustc
+        .output()
+        .map_err(|error| format!("invoking rustc for vendored {path} failed: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
             "building vendored {path} failed:\n{}",
             String::from_utf8_lossy(&output.stderr)
-        );
+        ));
     }
+    Ok(())
 }
 
 /// The one global symbol in `archive`'s symbol table named `name`, either

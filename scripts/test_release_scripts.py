@@ -697,11 +697,8 @@ class ReleasePreparation(unittest.TestCase):
         for name in ("test", "smoke", "native-smoke"):
             self.assertIn("inputs.package_only != true", job(name))
         self.assertIn("smoke-native.py", job("native-smoke"))
-        self.assertIn("shared-key: portability-release-", job("native-build"))
-        self.assertIn("shared-key: portability-dataframe-", job("native-engine"))
-        self.assertIn(". -> target/release-compiler", job("build"))
-        self.assertNotIn("plenty-dataframe -> target", job("build"))
-        self.assertIn("plenty-${{ matrix.engine }} -> target", job("engine"))
+        self.assertIn("CARGO_TARGET_DIR: target/release-compiler", job("build"))
+        self.assertIn("target: plenty-${{ matrix.engine }}/target", job("engine"))
         self.assertIn("--engine-workspace-targets", job("engine"))
 
 

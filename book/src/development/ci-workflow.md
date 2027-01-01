@@ -8,7 +8,8 @@ Both workspace crates (`plenty` and `plenty-runtime`) use Rust edition 2024.
 The embedded runtime archives built directly by `build.rs` use the same edition;
 vendored third-party crates retain their upstream editions.
 
-Development and release builds disable incremental compilation. Workspace
+Development and release builds disable incremental compilation, except in
+[CI's cached test builds](#build-caches). Workspace
 sources (`plenty` and `plenty-runtime`) retain line tables for backtraces with
 file names and line numbers; third-party dependencies emit no debug information.
 Tests inherit the development settings, and benchmarks inherit the release
@@ -31,17 +32,15 @@ and exercised independently. Its jobs run in parallel:
   excluded; they run in `proxy_tests`. Each shard uploads its JUnit report
   (`junit-shard-K`) with per-test durations.
 - `doctests`: builds default features once, then runs the doctests, which
-  nextest does not run.
+  nextest does not run. It saves the [build](#build-caches) that the other jobs
+  start from.
 - `lint`: format, clippy and book links.
 - `proxy_tests`: the [reverse-proxy tests](proxy-tests.md).
 
-Optional-engine jobs use `runtime-checks` for both module tests and tutorial
-examples, reusing the compiler, embedded runtime and integration test binary.
-Cargo also builds the CLI for the integration target, so the sales-report
-application uses that binary without a separate compiler build. The linalg jobs
-also run `test_std_numeric::`, whose engine tests return early elsewhere.
-`just ci dataframe linalg` follows the same rule locally. The
-`doctests` job still verifies a default-feature compiler build separately.
+The optional-engine and proxy jobs run their module tests and tutorial examples
+with the shards' build: the same profile and all features. The sales-report
+application uses the compiler from that build. The linalg jobs also run
+`test_std_numeric::`, whose engine tests return early elsewhere.
 
 The shards build with the `ci` Cargo profile, defined in `.cargo/config.toml`:
 the `dev` profile with the `plenty` crate at `opt-level = 1` and dependencies
@@ -51,20 +50,18 @@ run time, and an optimized compiler shortens it by about a third. Building
 takes longer, so the local default stays `dev`, which rebuilds faster after an
 edit. For a local full-suite run, `cargo nextest run --locked --workspace
 --all-features --cargo-profile ci` uses CI's build; its artifacts live in
-`target/ci/`. The `doctests` and `proxy_tests` jobs run few tests per build
-and stay on `dev`. The nightly workflow also stays on `dev`, the profile
-`cargo test` uses locally, so the full suite still runs weekly with an
-unoptimized compiler.
+`target/ci/`. Every Cargo job except `lint` uses this profile, so they share one
+build. The nightly workflow uses `dev`, the profile `cargo test` uses locally,
+so the full suite runs weekly with an unoptimized compiler.
 
-Each shard compiles the tests itself. A shared build job with
-`cargo nextest archive` would compile once, but the shards would then wait for
-that job's setup, compilation and upload, so it saves runner time, not wall
-time. The [glibc 2.28 test shards](releasing.md#what-the-workflow-does) do share
-an archive: they build without caches, and compiling takes about as long as
-running one shard.
+Each job compiles what changed since the build it restores. A shared build job
+would make the shards wait for its setup, compilation and upload. The
+[glibc 2.28 test shards](releasing.md#what-the-workflow-does) do share an
+archive, because installing that container's tools takes each job longer.
 
-Jobs that run tests install mold from Ubuntu's package and fail unless `cc`
-links with `/usr/libexec/mold/ld` (`scripts/ci_check_mold.sh`); see
+Jobs that run tests install the mold version pinned for releases
+(`.github/actions/mold`) and fail unless `cc` links with it
+(`scripts/ci_check_mold.sh`); see
 [Running tests](workflow.md#running-tests) for why. A weekly workflow,
 `.github/workflows/nightly.yml`, runs the full all-features suite with
 `cargo test` on nightly Rust, also on demand through `workflow_dispatch`.
@@ -75,126 +72,138 @@ Unified CI runs two workflows in parallel on macOS ARM64 and Windows x86-64.
 
 - `portability.yml` builds the compiler and runtime with stable Rust, checks
   native tools and ring crypto sources, and runs unit tests. macOS also runs
-  AArch64 stack-probe integration tests. Stable dependencies use a separate
-  cache under `target/qualification/`.
+  AArch64 stack-probe integration tests. The unit tests run under nextest,
+  which gives each test a process, so a crash names its test.
 - [Release archives](releasing.md#what-the-workflow-does) uses the pinned Rust
   toolchain in `archives.yml`. Independent jobs prepare the compiler and
   dataframe engine. Packaging requires both, audits the binaries and adds
   notices. Fresh runners smoke-test the archives, including relocation.
 
 Both workflows disable Git line-ending conversion before checkout so Windows
-hashes the same policy files. Compiler and engine caches include their own
-target policy and build inputs. Tar archives preserve executable modes and
+hashes the same policy files. Tar archives preserve executable modes and
 macOS signatures. The [unified timing report](#timings) covers both workflows.
 See the [native build reuse record](../completed-work/language-and-tooling.md#native-qualification-build-reuse-issue-850)
 for historical measurements.
 
-No new OS is admitted by these checks. Separate cache actions prevent cleanup
-from removing another workspace's dependencies. Cache keys distinguish each
-role, target and Rust/compiler environment; release target policy and engine
-build policy participate. Only successful `main` jobs save caches. Workspace code still rebuilds. The release CPU/runtime
-flags and macOS deployment minimum remain unchanged, and custom
-`PLENTY_RUNTIME_RUSTFLAGS` still bypass embedded-runtime vendor/archive reuse.
+These checks admit no new OS.
 
-### Dependency cache
+### Build caches
 
-Third-party Rust dependencies are cached separately for each job. The key
-includes the compiler, lockfile, manifests, Cargo configuration and compiler
-environment. Only successful `main` runs save caches, and only the first shard
-saves the shards' shared dependency cache. Workspace artifacts and incremental
-state are not retained. The [workspace profiles](#rust-build-profiles) also keep compilation outputs small. The
-nightly workflow keeps no cache: each nightly update invalidates compiled
-dependencies.
+A job restores the target directory that the same job left on the last `main`
+run, so Cargo compiles only what changed. Three local actions do this:
 
-Optional-engine jobs keep compiler dependencies in `target/` and engine
-dependencies in `plenty-dataframe/target/` or `plenty-linalg/target/`. These
-cache paths must not overlap: the cache action cleans each target with its
-workspace's dependency list, so cleaning a parent target would discard nested
-engine-only dependencies. The engine build receives the matching explicit
-`--target-dir`; its installed library still goes to `target/engine/`. The
-`baseline-isolated-v2` engine cache key starts a new cache population; the
-first run is cold, and hosted timings must confirm reuse on later runs.
+| Action | Work |
+|---|---|
+| `.github/actions/cargo-target-restore` | Restores dependency sources and the newest build with the same role, compiler, flags, dependencies and actions |
+| `.github/actions/cargo-target-save` | On `main`, saves the build if Cargo compiled anything, and deletes the one it replaces |
+| `.github/actions/ci-build` | Installs Rust and mold, and restores the `ci` build that the `doctests` job saves |
+
+Cargo decides whether a crate is current from file times, and a checkout makes
+every file new. `scripts/ci_build_cache.py save` records each tracked file's
+digest and time with the build; `restore` gives a file that time back if its
+content is the same. Changed files keep the current time. Cargo therefore
+rebuilds the same crates it would in a checkout that stayed in place.
+
+The `ci`, `lint`, `qualification`, `release-host` and `native-release` builds
+are incremental: a change to one file of the compiler recompiles the parts it
+affects. Incremental state does not slow the compiler
+that the tests run. They contain no debug information, which would double the
+cache, so a backtrace from a CI test has function names but no line numbers.
+
+A role is a set of jobs with the same profile, features and flags:
+
+| Role | Jobs | Contents |
+|---|---|---|
+| `ci` | Test shards, doctests, proxy, engine tests, documentation, book examples | `target/ci` |
+| `lint` | Lint | `target/debug` |
+| `engine-*`, `gui` | Optional engines, book examples | The engine's or GUI toolkits' own target directory |
+| `qualification` | Native OS qualification | `target/qualification/debug` |
+| `release-host`, `release-tests` | Host and glibc 2.28 tests of the release archives | Their `ci` profile output |
+| `release-engine-*`, `native-release`, `native-engine` | Linux engines; macOS and Windows compilers and engines | Their release output |
+
+The glibc 2.28 release compiler keeps only its dependencies' sources. The jobs
+that wait for it finish well before the longest ones, so its build is not worth
+the space.
+
+Add a job to a role only if it runs the same Cargo builds; otherwise each job
+recompiles what the other replaced. A tagged release sets `reuse-workspace` to
+false: it reuses dependencies and compiles this repository's crates itself.
+
+GitHub keeps 10 GB of caches for a repository and evicts the least recently
+used beyond that. Each save deletes the build it replaces where the job has
+permission, and the **Check timing report** job deletes the rest. Check the
+total after adding a role:
+
+```sh
+gh api repos/OWNER/REPO/actions/cache/usage
+```
+
+A change to a third-party dependency, the compiler, `.cargo/config.toml` or
+`.github/actions/` starts a new cache, and the next run is cold. A version bump
+does not. The nightly workflow keeps no cache, since each nightly compiler
+invalidates it.
 
 ### Embedded-runtime Rust dependencies
 
-The test shards also retain the 27 vendored Rust rlibs that `build.rs`
-compiles for both embedded runtimes. They are independent of runtime source,
-Cargo profile and allocation-check mode. A separate cache outside `target/`
-survives workspace-artifact cleanup. Only a successful `main` run's first
-shard saves it; both architectures have separate entries.
+`build.rs` compiles the vendored Rust crates, SQLite, Brotli and ring at the
+same time, then the application, library and profiling runtimes. It uses
+at most eight threads, and no more than Cargo's job count.
 
-The build script validates a SHA-256 key over the vendored source tree,
+It keeps the vendored rlibs for both embedded runtimes in a content-checked
+cache. They are independent of runtime source, Cargo profile and
+allocation-check mode. The key is a SHA-256 over the vendored source tree,
 build logic, lockfile, target, Rust compiler version and target standard-library
-contents. It checks each restored rlib's content before reuse and publishes
-complete entries atomically. Native compilation and finished runtime archives
-use the separate boundaries described under [native and runtime archive reuse](#native-and-runtime-archive-reuse).
+contents. Each restored rlib's content is checked before reuse, and complete
+entries are published atomically.
 Custom `PLENTY_RUNTIME_RUSTFLAGS` bypass reuse because flags may name extra
 files that the key cannot infer. Unreadable or symlinked key inputs also bypass
 reuse; they do not prevent an otherwise valid compiler build.
 
-Locally, entries live under the Cargo profile's
-`plenty-runtime-vendor-cache/` directory and survive runtime-source and
-feature-only rebuilds. `PLENTY_RUNTIME_VENDOR_CACHE=/absolute/path` shares
-entries across profiles or isolated targets; `PLENTY_RUNTIME_VENDOR_CACHE=off`
-disables reuse. Delete the directory to reclaim entries after a dependency or
-toolchain change. Cache status and dependency-stage duration appear in verbose
-Cargo build output; saved Cargo timings still report the whole build script.
-
-A local 2026-11-06 probe reduced this dependency stage from 18.95 seconds to
-0.46 seconds, removing all 27 vendored rustc invocations on a hit. Whole
-build-script samples were 82.16 seconds before caching, 82.23 seconds with a
-cold cache and 108.21 seconds with a warm cache: native/runtime work varied on
-the shared machine. Those samples establish a dependency-stage saving, not an
-end-to-end speedup. Hosted restore/save overhead and CI savings remain to be
-measured. The native and runtime archive stages use separate caches.
+Entries live under the Cargo profile's `plenty-runtime-vendor-cache/` directory
+and survive runtime-source and feature-only rebuilds.
+`PLENTY_RUNTIME_VENDOR_CACHE=/absolute/path` shares entries across profiles or
+isolated targets; `PLENTY_RUNTIME_VENDOR_CACHE=off` disables reuse. Delete the
+directory to reclaim entries after a dependency or toolchain change. Cache
+status and stage durations appear in verbose Cargo build output.
 
 ### Native and runtime archive reuse
 
-Linux test shards install ccache and restore its object cache outside the Cargo
-workspace. Preprocessor mode checks actual source, flags and SDK/system-header
-contents on every invocation, including newly appearing headers. Compiler
-identity uses its contents, with discovered GCC backend, assembler and specs
-contents fingerprinted once per check into a ccache namespace. No global ccache
-configuration or sloppiness is loaded. Native archives are assembled each time with the selected archive
-tool, so its flags and identity do not need a separate archive cache key.
-[The ccache manual](https://ccache.dev/manual/latest.html#_the_preprocessor_mode)
-describes this boundary. Assembly that ccache cannot cache follows the ordinary
-compiler path.
-
-`build.rs` then keys each application/library runtime archive and its link
-metadata on the finished native archives and rlibs, runtime sources and manifest,
-recipe, target, Rust toolchain/standard-library contents and allocation-check
-mode. This avoids guessing native header inputs at the runtime archive boundary.
+`build.rs` keys each application, library and profiling runtime archive and its
+link metadata on the vendored rlibs, runtime sources and manifest, recipe,
+target, Rust toolchain/standard-library contents and allocation-check mode.
 Restored artifacts are content-validated; per-key locks and atomic publication
 protect concurrent builds. Custom `PLENTY_RUNTIME_RUSTFLAGS`, unsupported key
 inputs and `PLENTY_RUNTIME_ARCHIVE_CACHE=off` bypass archive reuse.
 
-Local archive entries live in the profile's `plenty-runtime-archive-cache/`;
+Entries live in the profile's `plenty-runtime-archive-cache/`;
 `PLENTY_RUNTIME_ARCHIVE_CACHE=/absolute/path` can share them across isolated
-targets. Delete the cache to reclaim entries. Hosted shards restore these
-archives separately from workspace cleanup. Only a successful `main` run's
-first shard saves native and runtime entries, independently for each architecture.
-The compiler build's verbose output reports SQLite, Brotli, ring and runtime
-archive durations; ccache statistics are also printed by hosted test shards.
+targets. Delete the cache to reclaim entries.
 
-On Linux, `just test` and `just ci` automatically use an installed ccache, with
-objects under `target/native-ccache/` (or `CCACHE_DIR`). Without ccache (or with an older release lacking namespaces) they use
+On Linux, `just test` and `just ci` automatically use an installed ccache for
+the C sources, with objects under `target/native-ccache/` (or `CCACHE_DIR`).
+Preprocessor mode checks actual source, flags and SDK/system-header
+contents on every invocation, including newly appearing headers. Compiler
+identity uses its contents, with discovered GCC backend, assembler and specs
+contents fingerprinted once per check into a ccache namespace. No global ccache
+configuration or sloppiness is loaded.
+[The ccache manual](https://ccache.dev/manual/latest.html#_the_preprocessor_mode)
+describes this boundary. Assembly that ccache cannot cache follows the ordinary
+compiler path. Without ccache (or with an older release lacking namespaces) they use
 the ordinary compiler. `PLENTY_NATIVE_CACHE=off` disables this automatic setup.
 Explicit compiler selections or wrappers, custom C flags or other ccache settings preserve
 the caller's environment. Only `HOST_CC` is selected automatically; cross-target
-compiler discovery remains with cc-rs. Direct Cargo commands do not configure
-ccache automatically, but do use the runtime archive cache.
+compiler discovery remains with cc-rs. Direct Cargo commands and hosted CI do not
+use ccache.
 
 Measurements and invalidation probes for issue #832 are recorded in the
 [completed-work entry](../completed-work/language-and-tooling.md#native-and-runtime-archive-reuse-issue-832).
-Hosted cache transfer and overall CI savings still need measurement.
 
 ### Compiled-function cache
 
 Each shard also keeps the function entries of the
 [compiled-function cache](../design/toolchain/02-architecture/cache.md),
-`target/plenty-cache/fn`, in its own GitHub Actions cache. The dependency
-cache deletes that directory, so it has its own restore and save steps. Their
+`target/plenty-cache/fn`, in its own GitHub Actions cache, because each shard
+compiles different programs. Entry
 keys depend on the compiler and Cranelift versions and the compiled IR, so
 entries stay valid across commits. Program entries, `target/plenty-cache/program`,
 key on the compiler binary's modification time, never hit in a new CI build,
@@ -212,6 +221,10 @@ cache it replaces, so storage holds about one cache per shard. If reads do not
 update access times on the runner, `mark` warns and nothing is pruned or
 saved. GitHub removes a cache unused for seven days; the next run is then
 cold, as is the first run after the shard count changes.
+
+The release archives' host test job runs the whole suite in one job, so it keeps
+its function entries in its [build cache](#build-caches) and prunes them the
+same way.
 
 ### Timings
 
@@ -263,9 +276,8 @@ Rust version, runner OS, architecture and Ubuntu image. Every run checks its
 version before building. Cache hits skip both Rust setup and `cargo install`.
 Main documentation deployments run to completion. Release packaging keeps its isolated, pinned build environment.
 
-The first run for a compiler or cache key remains cold. Compare the restore,
-compile, test and cache-save step durations on hosted runs before attributing a
-speedup; cached dependencies do not eliminate compiling Plenty itself.
+Compare the restore, compile, test and cache-save step durations on hosted runs
+before attributing a speedup.
 
 ## GitHub source highlighting
 

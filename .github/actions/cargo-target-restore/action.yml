@@ -1,0 +1,98 @@
+name: Restore a Cargo build
+description: >-
+  Restore a target directory from the last run on main, so that Cargo compiles
+  only what changed since. Install the Rust toolchain first. See "Build caches"
+  in book/src/development/ci-workflow.md.
+
+inputs:
+  role:
+    description: Names the build. Jobs with the same role share one cache, so they must build with the same profile, features and flags.
+    default: ""
+  target:
+    description: The Cargo target directory
+    default: target
+  paths:
+    description: The parts of it to keep, one path per line. Without any, only the dependencies' sources are restored.
+    default: ""
+  reuse-workspace:
+    description: Whether this repository's own crates may be reused, or only their dependencies
+    default: "true"
+
+outputs:
+  key:
+    description: The key to save this build under
+    value: ${{ steps.key.outputs.prefix }}${{ github.sha }}
+  matched-key:
+    description: The key of the restored build, or nothing
+    value: ${{ steps.restore.outputs.cache-matched-key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Identify the build
+      id: key
+      shell: bash
+      env:
+        ROLE: ${{ inputs.role }}
+        INPUTS: ${{ hashFiles('.cargo/config.toml', '.github/actions/**') }}
+      run: |
+        hash() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -c 1-16; }
+        flags="$(env | grep -E '^(RUSTFLAGS|CFLAGS|CXXFLAGS|CARGO_PROFILE_[A-Z_]*|CARGO_INCREMENTAL|MACOSX_DEPLOYMENT_TARGET)=' | sort || true)"
+        # $HOME differs between a runner and a container on it.
+        python="$(command -v python3 || command -v python)"
+        locks="$("$python" -B scripts/ci_build_cache.py dependencies Cargo.lock plenty-*/Cargo.lock)"
+        gui_locks="$("$python" -B scripts/ci_build_cache.py dependencies experiments/packages/*/native/Cargo.lock)"
+        digest="$(printf '%s\n' "$(rustc -vV)" "$flags" "$HOME" "$INPUTS" "$locks" "$gui_locks" | hash)"
+        digest_home="$(printf '%s\n' "$HOME" "$locks" | hash)"
+        echo "prefix=cargo-$ROLE-$RUNNER_OS-$RUNNER_ARCH-$digest-" >> "$GITHUB_OUTPUT"
+        echo "home=cargo-home-$RUNNER_OS-$digest_home" >> "$GITHUB_OUTPUT"
+    # One copy of the dependencies' sources, for all builds.
+    - name: Restore dependency sources
+      id: home
+      if: env.CARGO_HOME_RESTORED == ''
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git
+        key: ${{ steps.key.outputs.home }}
+    - name: Download dependency sources
+      if: env.CARGO_HOME_RESTORED == '' && steps.home.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        for manifest in Cargo.toml plenty-*/Cargo.toml; do
+          cargo fetch --locked --manifest-path "$manifest"
+        done
+        python="$(command -v python3 || command -v python)"
+        "$python" -B scripts/ci_build_cache.py slim-home ~/.cargo
+    - name: Save dependency sources
+      if: env.CARGO_HOME_RESTORED == '' && steps.home.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git
+        key: ${{ steps.key.outputs.home }}
+    - shell: bash
+      run: echo CARGO_HOME_RESTORED=1 >> "$GITHUB_ENV"
+    - name: Restore build
+      id: restore
+      if: inputs.paths != ''
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ${{ inputs.paths }}
+          ${{ inputs.target }}/.rustc_info.json
+          ${{ inputs.target }}/ci-build-sources.json
+        key: ${{ steps.key.outputs.prefix }}${{ github.sha }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+    - name: Mark unchanged sources
+      if: inputs.paths != '' && inputs.reuse-workspace == 'true'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        python="$(command -v python3 || command -v python)"
+        "$python" -B scripts/ci_build_cache.py restore "$TARGET"

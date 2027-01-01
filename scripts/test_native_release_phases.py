@@ -25,7 +25,8 @@ class NativeReleasePhases(unittest.TestCase):
     *) echo 'rustc fixture' ;;
 esac
 ''')
-        self.stub("cargo", '''echo "cargo $*|$RUSTUP_TOOLCHAIN|$RUSTFLAGS|$PLENTY_RUNTIME_RUSTFLAGS|${MACOSX_DEPLOYMENT_TARGET:-}" >> "$CALL_LOG"
+        self.stub("cargo", '''if [ "$*" = "nextest --version" ]; then [ -n "${HAVE_NEXTEST:-}" ]; exit; fi
+echo "cargo $*|$RUSTUP_TOOLCHAIN|$RUSTFLAGS|$PLENTY_RUNTIME_RUSTFLAGS|${MACOSX_DEPLOYMENT_TARGET:-}" >> "$CALL_LOG"
 if [ "${FAIL_CARGO:-}" = "$1" ]; then exit 9; fi
 if [ "$1" = build ]; then
     mkdir -p "$CARGO_TARGET_DIR/release"
@@ -70,6 +71,12 @@ fi
         self.assertIn("platform-tests/Cargo.toml", calls[2])
         self.assertIn("--workspace --lib --no-fail-fast -- --test-threads=1", calls[3])
         self.assertIn("|-C target-cpu=apple-m1|-C target-cpu=apple-m1|11.0", calls[0])
+
+    def test_unit_tests_run_in_parallel_where_nextest_is_installed(self):
+        self.env["HAVE_NEXTEST"] = "1"
+        result = self.run_build("--phase", "prepare", "--test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cargo nextest run --locked --workspace --lib --no-fail-fast|", self.calls()[3])
 
     def test_default_still_builds_validates_engine_and_packages(self):
         result = self.run_build("--test")
