@@ -254,11 +254,19 @@ On an AMD Ryzen 7 7840HS with Linux 7.3.8, PostgreSQL 19.0 and Redis 8.12.2:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 10 min, seed 1 | 467,054 | 225,650 | 5,155, 4,624 | 3.0 s | 5.9 s | 1.80 and 1.95 MiB | Passed |
 | 10 min, seed 2 | 461,070 | 222,886 | 3,286, 2,960 | 3.0 s | 5.9 s | 1.80 and 1.94 MiB | Passed |
+| 6 h, seed 1 | 16,257,633 | 7,833,967 | 163,093, 146,306 | 3.0 s | 5.9 s | 1.80 and 1.96 MiB | Passed |
 
-Every fault ran three or four times in each. No request that began after the end
-of a fault failed, so `recovery` was 0. The slowest answers came during
-`silent_database`, then `slow_database` with 2.4 s; the other cycles took 0.2 s
-at most. All but 131 sales of unknown result are those of clients that left
-early. The longest rest is that of the first cycle, which waits for three equal
-samples; the others took 2.4 s at most. The machine did other work meanwhile.
-The run of several hours has not been made.
+Every fault ran three or four times in each short run, and 137 or 138 times in
+the long one, which had 963 cycles. In all runs:
+
+- No request that began after the end of a fault failed, so `recovery` was 0.
+- The slowest answers came during `silent_database`, then `slow_database` with
+  2.4 s. The other cycles took 0.3 s at most.
+- Nearly all sales of unknown result are those of clients that left early: all
+  but 131 in the short runs and 2,250 in the long one.
+- The longest rest is that of the first cycle, which waits for three equal
+  samples. The others took 2.4 s at most in the short runs and 4.0 s in the long
+  one.
+
+In the long run, memory at rest reached 1.96 MiB within 200 cycles and did not
+grow in the second half. The machine did other work during all three.

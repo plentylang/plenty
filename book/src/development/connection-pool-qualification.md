@@ -3,8 +3,8 @@
 The [prototype gates](../proposals/protocol-clients/connection-pool.md#prototype-gates)
 decide whether protocol clients can be built on
 [`std.net.pool`](../design/stdlib/net-pool.md). All six pass on x86-64 Linux.
-On AArch64 Linux the tests pass, but the
-[long stress run](#aarch64) and the cost measurements are outstanding.
+The tests, including the [long stress run](#aarch64), also pass on AArch64
+Linux. The costs have not been measured there.
 
 ## Results
 
@@ -31,8 +31,8 @@ At the end the test requires no loans or waiters, all six places available, the
 initial number of descriptors, no live actor heaps and, in builds with
 `allocation-checks`, the initial number of native bytes.
 
-Seeds 1 to 100 pass in each of the three modes on x86-64. The ordinary suite
-runs seed 1.
+Seeds 1 to 100 pass in each of the three modes on x86-64 and
+[AArch64](#aarch64). The ordinary suite runs seed 1.
 
 To check that the tests detect faults, each of these was put in the pool
 temporarily:
@@ -54,22 +54,23 @@ detects the second and fourth faults, and four others in the queue.
 
 ## AArch64
 
-CI runs the ordinary suite on native AArch64 Linux (`ubuntu-24.04-arm`). In run
-`52983806490`, at revision `7ad9e2b22`, these ran and passed:
+AArch64 orders memory accesses less strictly than x86-64, so it can expose
+faults that x86-64 hides. These passed on native AArch64 Linux
+(`ubuntu-24.04-arm`) at revision `e7972f0f4`:
 
-- all 12 tests in `tests/test_std_net_pool.rs`, with the stress test at seed 1
-  in its three modes
-- the pool's 10 runtime tests
-- the four `kill` tests in `tests/test_std_actor.rs`
+| Tests | Run |
+| --- | --- |
+| The stress test with seeds 1 to 100 in its three modes, in 255 seconds | `53035881716` |
+| The four `kill` tests in `tests/test_std_actor.rs`, 20 times | `53035881716` |
+| All 13 tests in `tests/test_std_net_pool.rs`, with the stress test at seed 1, and the pool's 12 runtime tests | `53035875348` |
 
-Seeds 2 to 100 have not run there. AArch64 orders memory accesses less strictly
-than x86-64, so it can expose faults that x86-64 hides.
+Run `53035881716` had four Neoverse-N2 processors. CI repeats the last row, and
+the `kill` tests once, on every push to `main`.
 
-To run them, start the manual **Native ARM actor qualification** workflow in
-Actions: choose **Run workflow**, a pushed revision and the `pool-stress`
-workload. It runs seeds 1 to 100 in the three modes, then the `kill` tests 20
-times. The logs are in the run's **actor-arm-qualification** artifact. Or, with
-the `gh` command:
+To repeat the long run, start the manual **Native ARM actor qualification**
+workflow in Actions: choose **Run workflow**, a pushed revision and the
+`pool-stress` workload. The logs are in the run's **actor-arm-qualification**
+artifact. Or, with the `gh` command:
 
 ```sh
 gh workflow run actor-arm-qualification.yml --ref main -f measurement=pool-stress
