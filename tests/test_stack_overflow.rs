@@ -141,7 +141,12 @@ fn actor_guard_reports_overflow_after_resuming() {
                 "value = depth(count).unwrap()",
             );
         let (_dir, program) = support::build_file(&source);
+        let start = std::time::Instant::now();
         assert_reported(&execute(&program, None));
+        // Where a program handles core dumps (`core_pattern` starts with `|`)
+        // and reads them whole, as on Ubuntu, this took minutes while retired
+        // heaps made the kernel dump the whole 64 GiB heap reservation.
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
     }
 }
 
