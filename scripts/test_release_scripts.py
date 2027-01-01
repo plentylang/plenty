@@ -694,7 +694,7 @@ class ReleasePreparation(unittest.TestCase):
         self.assertIn("needs: [plan, native-build, native-engine]", job("native-package"))
         self.assertIn("--phase package --engine-dir", job("native-package"))
         self.assertIn("needs: [plan, native-package]", job("native-smoke"))
-        for name in ("test", "smoke", "native-smoke"):
+        for name in ("scripts", "test-build", "test-shard", "smoke", "native-smoke"):
             self.assertIn("inputs.package_only != true", job(name))
         self.assertIn("smoke-native.py", job("native-smoke"))
         self.assertIn("CARGO_TARGET_DIR: target/release-compiler", job("build"))

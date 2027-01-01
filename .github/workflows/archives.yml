@@ -52,8 +52,9 @@ jobs:
         run: |
           python3 -B scripts/release/matrix.py --select "$SELECT" | tee -a "$GITHUB_OUTPUT"
 
-  test:
-    name: Test (${{ matrix.runner }})
+  # The suite runs in the test shards below and, on Ubuntu, in ci.yml.
+  scripts:
+    name: Test release scripts (${{ matrix.runner }})
     needs: plan
     if: inputs.package_only != true && needs.plan.outputs.linux == 'true'
     runs-on: ${{ matrix.runner }}
@@ -61,56 +62,15 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    # Without a cache this takes over 30 minutes. It must finish to save one.
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/mold
-      # See .github/actions/ci-build for the Cargo settings. Only this job, the
-      # longest, keeps incremental state: a changed compiler builds four times
-      # as fast with it.
-      - name: Select pinned test toolchain
-        run: |
-          . scripts/release/toolchain.env
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          {
-            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
-            echo CARGO_INCREMENTAL=1
-            echo CARGO_PROFILE_CI_DEBUG=0
-            echo CARGO_PROFILE_CI_BUILD_OVERRIDE_DEBUG=0
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/cargo-target-restore
-        id: cargo
-        with:
-          role: release-host
-          paths: |
-            target/ci
-            target/plenty-cache/fn
-      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        with:
-          tool: cargo-nextest@0.9.146
-      # Nearly every test compiles a program. See "Compiled-function cache" in
-      # book/src/development/ci-workflow.md.
-      - run: scripts/ci_fn_cache.sh mark target/plenty-cache/fn
-      - run: cargo nextest run --locked --workspace --all-features --cargo-profile ci --profile ci
-      # nextest cannot run doctests.
-      - run: cargo test --locked --workspace --all-features --profile ci --doc
+      - uses: ./.github/actions/rust
       - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
-      - name: Prune compiled-function cache
-        if: github.ref == 'refs/heads/main'
-        run: scripts/ci_fn_cache.sh prune target/plenty-cache/fn unused-key-
-      - uses: ./.github/actions/cargo-target-save
-        with:
-          target: target
-          paths: |
-            target/ci
-            target/plenty-cache/fn
-          key: ${{ steps.cargo.outputs.key }}
-          matched-key: ${{ steps.cargo.outputs.matched-key }}
 
   build:
     name: Prepare compiler (${{ matrix.target }}, glibc 2.28)
@@ -135,8 +95,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/release-environment
-      # Only the dependencies' sources: nothing that decides how long CI takes
-      # waits for this build, and GitHub's cache space is limited.
+      # Only the dependencies' sources: packaging waits longer for the test
+      # shards than for this build, and GitHub's cache space is limited.
       - uses: ./.github/actions/cargo-target-restore
       - name: Build and audit compiler
         run: |
@@ -611,7 +571,7 @@ jobs:
   timings:
     name: Check timing report
     if: always() && github.event_name == 'workflow_dispatch'
-    needs: [plan, test, build, test-build, test-shard, engine, package, smoke, native-build, native-engine, native-package, native-smoke]
+    needs: [plan, scripts, build, test-build, test-shard, engine, package, smoke, native-build, native-engine, native-package, native-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

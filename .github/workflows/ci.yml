@@ -14,8 +14,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# Nightly runs weekly in nightly.yml. See book/src/development/workflow.md
-# ("CI build caches and timings") for the shards and caches below.
+# Linux jobs use the Rust version that releases use. Current stable and nightly
+# run weekly in nightly.yml. See book/src/development/ci-workflow.md for the
+# shards and caches below.
 # cargo-release pushes the version commit and its tag together. A global
 # [skip ci] would also suppress the tag workflow.
 jobs:
@@ -71,8 +72,8 @@ jobs:
       - run: python3 -B scripts/build_book_examples.py --plenty target/ci/plenty
         env:
           CARGO_NET_OFFLINE: "true"
-      # Makes room before the longest job, the archives' host tests, saves its
-      # build. GitHub would otherwise evict builds that are still in use.
+      # Makes room before the last jobs save their builds. GitHub would
+      # otherwise evict builds that are still in use.
       - &delete-superseded
         name: Delete superseded build caches
         if: github.ref == 'refs/heads/main'
@@ -109,7 +110,9 @@ jobs:
           engine=${{ matrix.engine }}
           echo "PLENTY_${engine^^}_TESTS=1" >> "$GITHUB_ENV"
           echo "PLENTY_${engine^^}_ENGINE=$GITHUB_WORKSPACE/target/engine/libplenty_${engine}_v1.so" >> "$GITHUB_ENV"
-      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
+      - uses: ./.github/actions/rust
+        with:
+          components: rustfmt clippy
       - uses: ./.github/actions/cargo-target-restore
         id: engine
         with:
@@ -289,7 +292,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Stable only: new nightly lints would fail unrelated changes.
+  # A pinned Rust: a new version's lints would fail unrelated changes.
   lint:
     if: *check-main
     name: Format, clippy, and book links (${{ matrix.runner }})
@@ -309,7 +312,9 @@ jobs:
       CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
+      - uses: ./.github/actions/rust
+        with:
+          components: rustfmt clippy
       - uses: ./.github/actions/cargo-target-restore
         id: build
         with:

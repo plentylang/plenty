@@ -1,6 +1,6 @@
 name: Restore the CI build
 description: >-
-  Install stable Rust and mold, and restore the workspace as the doctests job
+  Install the release Rust and mold, and restore the workspace as the doctests job
   last built it on main, with default and with all features, in the `ci`
   profile. Use exactly those builds, or Cargo compiles the crates again.
 
@@ -15,14 +15,13 @@ outputs:
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/rust
     - uses: ./.github/actions/mold
     # Debug information would double the size of the cache, and incremental
     # state would nearly triple it.
     - shell: bash
       run: |
-        rustup toolchain install stable --profile minimal
         {
-          echo RUSTUP_TOOLCHAIN=stable
           echo CARGO_PROFILE_CI_DEBUG=0
           echo CARGO_PROFILE_CI_BUILD_OVERRIDE_DEBUG=0
         } >> "$GITHUB_ENV"

@@ -891,7 +891,7 @@ It runs when `regalloc_checker` is set and whenever `cranelift-codegen` is
 built with debug assertions. Cargo's `dev` profile and this repository's `ci`
 profile, which inherits it, keep debug assertions for dependencies, so the
 compiler inside the test binaries of `just test`, of the pull request and
-nightly workflows and of the release workflow's test job checks every
+nightly workflows and of the release workflow's test jobs checks every
 function it compiles. A function taken from the compiled-function cache is
 not compiled and so not checked; the cache key includes the fork revisions,
 and CI's test jobs are the only writers of the cache they restore.
