@@ -10,7 +10,6 @@ use std::ptr;
 type Allocate = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
 type Free = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
-#[link(name = "plenty_brotli", kind = "static")]
 unsafe extern "C" {
     fn BrotliEncoderCreateInstance(
         allocate: Allocate,

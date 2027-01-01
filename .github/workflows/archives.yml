@@ -137,7 +137,7 @@ jobs:
           export SOURCE_DATE_EPOCH
           scripts/release/build.sh --out-dir dist --phase prepare
       - name: Preserve Linux compiler
-        run: tar -cf compiler.tar -C target/release-compiler/release plenty plentyc
+        run: tar -cf compiler.tar -C target/release-compiler/release plenty plentyc lib/plenty
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-linux-compiler-${{ matrix.target }}
@@ -437,7 +437,7 @@ jobs:
       - name: Preserve release compiler
         run: |
           . scripts/release/target.sh
-          tar -cf compiler.tar -C target/native-release/release "plenty$release_exe" "plentyc$release_exe"
+          tar -cf compiler.tar -C target/native-release/release "plenty$release_exe" "plentyc$release_exe" lib/plenty
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-compiler-${{ matrix.target }}

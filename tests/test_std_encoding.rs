@@ -1323,10 +1323,9 @@ fn float_representation_intrinsics_are_reserved_for_std() {
 fn relocated_compiler_keeps_float_encoding_embedded() {
     use std::process::Command;
     let dir = tempfile::tempdir().unwrap();
-    let compiler = dir.path().join("compiler");
-    support::install_executable(
+    let compiler = support::install_toolchain(
         std::path::Path::new(env!("CARGO_BIN_EXE_plenty")),
-        &compiler,
+        &dir.path().join("toolchain"),
     );
     let source = dir.path().join("main.plenty");
     std::fs::write(&source, program(r#"

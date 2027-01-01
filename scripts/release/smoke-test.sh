@@ -7,7 +7,7 @@
 # layout, and permissions; extracts into a fresh directory whose path contains
 # spaces; puts only its bin/ and the system directories on PATH; and, from an
 # unrelated directory, reports the version, compiles and runs programs that
-# import embedded standard-library modules and native-backed facilities
+# import standard-library modules and native-backed facilities
 # (SQLite, SHA-256), runs a project, and checks the missing-linker error. It
 # then moves and renames the installation, installs a second copy side by side,
 # and repeats. The installation must be unchanged afterwards: caches and
@@ -19,7 +19,7 @@ set -euo pipefail
 
 archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 clean=0
-required="bin/plenty bin/plentyc README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md licenses/rust/COPYRIGHT-library.html"
+required="bin/plenty bin/plentyc stdlib/std/math.plenty lib/plenty/libplenty_runtime.a lib/plenty/libplenty_library_runtime.a lib/plenty/libplenty_profile_runtime.a lib/plenty/plenty_test_hooks.o lib/plenty/plenty_fuzz_driver.o lib/plenty/libplenty_sqlite.a lib/plenty/libplenty_brotli.a lib/plenty/libring_core_0_17_14_.a README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md licenses/rust/COPYRIGHT-library.html"
 for option in "${@:2}"; do
     case "$option" in
         --clean-environment) clean=1 ;;
@@ -30,7 +30,10 @@ file="$(basename "$archive")"
 name="${file%.tar.gz}"
 version="${name#plenty-}"
 case "$name" in
-    *-x86_64-unknown-linux-gnu) target=x86_64-unknown-linux-gnu ;;
+    *-x86_64-unknown-linux-gnu)
+        target=x86_64-unknown-linux-gnu
+        required="$required lib/plenty/libplenty_bigint_dispatch.a lib/plenty/libplenty_bigint_vector.a"
+        ;;
     *-aarch64-unknown-linux-gnu) target=aarch64-unknown-linux-gnu ;;
     *) echo "smoke-test: unsupported archive target: $name" >&2; exit 1 ;;
 esac
@@ -53,8 +56,14 @@ done
 for exe in plenty plentyc; do
     grep -Eq "^-rwxr-xr-x 0/0 .* $name/bin/$exe\$" <<<"$listing" || fail "bin/$exe is not 0755 root-owned"
 done
-if grep -Ev "^(-rw-r--r--|-rwxr-xr-x|drwxr-xr-x) 0/0 " <<<"$listing"; then
+if grep -Ev "^(-rw-r--r--|-r--r--r--|-rwxr-xr-x|drwxr-xr-x) 0/0 " <<<"$listing"; then
     fail "entries above have unexpected modes or owners"
+fi
+if grep -E "^-.* $name/stdlib/" <<<"$listing" | grep -Ev "^-r--r--r-- 0/0 "; then
+    fail "stdlib files above are not 0444 root-owned"
+fi
+if grep -E "^-r--r--r-- " <<<"$listing" | grep -Ev " $name/stdlib/"; then
+    fail "non-stdlib files above should not be 0444"
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/plenty smoke.XXXXXX")"
@@ -62,6 +71,11 @@ trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir -p "$work/Downloads/my releases" "$work/home" "$work/tmp" "$work/elsewhere/a project"
 tar -xzf "$archive" -C "$work/Downloads/my releases"
 install="$work/Downloads/my releases/$name"
+stdlib_mode="$(stat -c '%a' "$install/stdlib/std/math.plenty")"
+case "$stdlib_mode" in
+    444|440|400) ;;
+    *) fail "stdlib/std/math.plenty has writable mode $stdlib_mode after extraction" ;;
+esac
 system_path=/usr/local/bin:/usr/bin:/bin
 
 # Run a command as a user with only `$1/bin` added to the system PATH.

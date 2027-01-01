@@ -17,6 +17,7 @@ fn main() {
         println!("cargo:rustc-link-lib=static={}", sqlite_build::ARCHIVE);
     }
     brotli_build::build(&root.join("native"), &out);
+    println!("cargo:rustc-link-lib=static={}", brotli_build::ARCHIVE);
     bigint_vector_build::build(&root.join("native"), &out);
     if bigint_vector_build::supported() {
         for archive in bigint_vector_build::ARCHIVES {

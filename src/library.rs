@@ -6,9 +6,6 @@ use std::process::Command;
 pub(crate) mod publication;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-static RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libplenty_library_runtime.a"));
-const RUNTIME_SHA256: &str = env!("PLENTY_LIBRARY_RUNTIME_ARCHIVE_SHA256");
-const NATIVE_ARGS: &str = include_str!(concat!(env!("OUT_DIR"), "/library-runtime-link-args.txt"));
 
 /// Generate a typed runtime-loading module from the same checked export source
 /// used to build a library. Does not emit, link, load, or execute native code.
@@ -216,9 +213,16 @@ pub fn compile_file_to_library(
     let built = workspace.path().join("library");
     match options.kind {
         LibraryKind::Static => {
-            // Add the entry object to the runtime archive; the archive index lets
-            // the native linker extract only required members, without a main.
-            std::fs::write(&built, RUNTIME)?;
+            // Merge the unbundled library runtime with its shared pure-C archives
+            // and append the entry object so static libraries remain one
+            // self-contained archive without a `main`.
+            let (primary, c_archives) = crate::sysroot::library_runtime_files()?;
+            let mut inputs: Vec<&Path> = Vec::with_capacity(1 + c_archives.len());
+            inputs.push(&primary);
+            for c_archive in &c_archives {
+                inputs.push(c_archive);
+            }
+            crate::archive::merge_archives(&inputs, &built)?;
             let _timer = options.compile.time_phase("archiver");
             let result = Command::new(&options.archiver)
                 .arg("rcsD")
@@ -241,7 +245,6 @@ pub fn compile_file_to_library(
             }
         }
         LibraryKind::Shared => {
-            let runtime = workspace.path().join("runtime.a");
             let script = workspace.path().join("exports.map");
             let symbols = program
                 .exports
@@ -265,17 +268,10 @@ pub fn compile_file_to_library(
                 OsString::from("-Xlinker"),
                 script.into_os_string(),
             ];
-            let cache_dir = options.compile.cache.directory();
             crate::toolchain::link(
                 &object,
-                crate::toolchain::RuntimeInput::bundled(
-                    &runtime,
-                    "libplenty_library_runtime.a",
-                    RUNTIME,
-                    RUNTIME_SHA256,
-                    cache_dir.as_deref(),
-                ),
-                NATIVE_ARGS,
+                crate::toolchain::RuntimeInput::Library,
+                crate::sysroot::LIBRARY_RUNTIME_LINK_ARGS,
                 &built,
                 &options.compile,
                 &[],
@@ -292,7 +288,7 @@ pub fn compile_file_to_library(
             .map(|a| a.to_str().ok_or("static link arguments must be UTF-8"))
             .collect::<std::result::Result<Vec<_>, _>>()?
             .into_iter()
-            .chain(NATIVE_ARGS.split_whitespace())
+            .chain(crate::sysroot::LIBRARY_RUNTIME_LINK_ARGS.split_whitespace())
             .collect::<Vec<_>>()
     } else {
         Vec::new()

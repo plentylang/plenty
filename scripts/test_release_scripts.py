@@ -747,8 +747,10 @@ class Archive(unittest.TestCase):
         stage = self.root / "stage"
         self.name = "plenty-0.4.0-x86_64-pc-windows-msvc"
         (stage / self.name / "bin").mkdir(parents=True)
+        (stage / self.name / "stdlib" / "std").mkdir(parents=True)
         (stage / self.name / "licenses" / "rust").mkdir(parents=True)
         (stage / self.name / "bin" / "plenty.exe").write_bytes(b"MZ exe")
+        (stage / self.name / "stdlib" / "std" / "math.plenty").write_text("pub def id(x: i64) -> i64:\n    x\n")
         (stage / self.name / "README.md").write_text("# Plenty\n")
         (stage / self.name / "licenses" / "rust" / "COPYRIGHT.html").write_text("rust")
         (stage / self.name / "README.md").chmod(0o600)
@@ -784,6 +786,9 @@ class Archive(unittest.TestCase):
                         self.assertTrue(all(m.uid == 0 and m.gid == 0 and m.mtime == 1700000000 for m in members))
                 self.assertEqual(names, sorted(names))
                 self.assertEqual(modes[f"{self.name}/bin/plenty.exe"], 0o755)
+                self.assertEqual(modes[f"{self.name}/stdlib/"], 0o755)
+                self.assertEqual(modes[f"{self.name}/stdlib/std/"], 0o755)
+                self.assertEqual(modes[f"{self.name}/stdlib/std/math.plenty"], 0o444)
                 self.assertEqual(modes[f"{self.name}/README.md"], 0o644)
                 for entry in ("bin/plenty_dataframe_v1.dll", "bin/libplenty_dataframe_v1.dylib",
                               "bin/dataframe-notices/engine.json"):
@@ -967,6 +972,12 @@ esac
         stage = self.root / "stage"
         top = stage / self.name
         (top / "bin").mkdir(parents=True)
+        (top / "stdlib" / "std").mkdir(parents=True)
+        (top / "stdlib" / "std" / "math.plenty").write_text("# fixture std.math\n")
+        (top / "lib" / "plenty").mkdir(parents=True)
+        for archive in ("libplenty_runtime.a", "libplenty_library_runtime.a",
+                        "libplenty_sqlite.a", "libplenty_brotli.a", "libring_core_0_17_14_.a"):
+            (top / "lib" / "plenty" / archive).write_text("!<arch>\n")
         (top / "licenses" / "rust").mkdir(parents=True)
         for entry in self.smoke.REQUIRED:
             (top / entry).write_text(entry)

@@ -5,7 +5,8 @@ Usage: archive.py STAGE NAME OUT
 
 Archives STAGE/NAME as OUT, choosing the format from OUT's suffix. Entries are
 sorted, owned by 0:0 (tar), dated SOURCE_DATE_EPOCH (default 0), and given
-mode 0755 for directories and compiler executables, 0644 otherwise, so the result
+mode 0755 for directories and compiler executables, 0444 for stdlib/ files,
+and 0644 otherwise, so the result
 does not depend on the build host's tar, umask, or file system. Used for the
 macOS and Windows archives; Linux archives keep GNU tar in package.sh.
 """
@@ -28,12 +29,18 @@ def entries(stage, name):
         found.extend(base / f for f in sorted(files))
     executables = {f"{name}/bin/{tool}{suffix}"
                    for tool in ("plenty", "plentyc") for suffix in ("", ".exe")}
+    stdlib_prefix = f"{name}/stdlib/"
     for path in sorted(found, key=lambda p: p.relative_to(stage).as_posix()):
         if path.is_symlink() or not (path.is_dir() or path.is_file()):
             raise SystemExit(f"archive.py: unsupported entry {path}")
         relative = path.relative_to(stage).as_posix()
-        executable = path.is_dir() or relative in executables
-        yield path, relative, 0o755 if executable else 0o644
+        if path.is_dir() or relative in executables:
+            mode = 0o755
+        elif relative.startswith(stdlib_prefix):
+            mode = 0o444
+        else:
+            mode = 0o644
+        yield path, relative, mode
 
 
 def write_tar(stage, name, out, epoch):

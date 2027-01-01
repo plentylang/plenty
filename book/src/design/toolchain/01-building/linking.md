@@ -143,7 +143,7 @@ target with the level; `--fast-compile` keeps the level.
 
 Executables and shared libraries are linked with `-Wl,--strip-all`, which
 drops the symbol table (`.symtab`, `.strtab`) and any `.debug_*` sections.
-Generated code carries no debug information, and on Linux the embedded runtime
+Generated code carries no debug information, and on Linux the packaged runtime
 archives strip Rust standard-library debug sections and embedded LLVM bitcode
 at compiler build time. Stripping leaves the loaded segments unchanged (`size`
 reports the same `text`, `data` and `bss`), so it affects file size, not

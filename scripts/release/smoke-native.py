@@ -106,7 +106,7 @@ def extract(archive, ext, destination):
             package.extractall(destination)
     else:
         with tarfile.open(archive) as package:
-            package.extractall(destination, filter="data")
+            package.extractall(destination, filter="tar")
 
 
 def system_path():
@@ -282,7 +282,16 @@ def main(argv):
         fail("archive has entries outside its top-level directory")
     paths = {path: (mode, is_dir, owner) for path, mode, is_dir, owner in entries}
     executables = [f"{name}/bin/{tool}{exe}" for tool in ("plenty", "plentyc")]
-    required_files = list(REQUIRED)
+    required_files = list(REQUIRED) + [
+        "stdlib/std/math.plenty",
+        "lib/plenty/libplenty_runtime.a",
+        "lib/plenty/libplenty_library_runtime.a",
+    ]
+    c_libs = ("plenty_sqlite", "plenty_brotli", "ring_core_0_17_14_")
+    if target.endswith("-windows-msvc"):
+        required_files += [f"lib/plenty/{lib}.lib" for lib in c_libs]
+    else:
+        required_files += [f"lib/plenty/lib{lib}.a" for lib in c_libs]
     if target in TARGETS:
         required_files += [f"bin/{dataframe_library(target)}", "bin/dataframe-notices/engine.json",
                            "bin/dataframe-notices/THIRD-PARTY-NOTICES.md",
@@ -292,7 +301,12 @@ def main(argv):
         if required not in paths:
             fail(f"missing {required}")
     for path, (mode, is_dir, owner) in paths.items():
-        want = 0o755 if is_dir or path in executables else 0o644
+        if is_dir or path in executables:
+            want = 0o755
+        elif path.startswith(f"{name}/stdlib/"):
+            want = 0o444
+        else:
+            want = 0o644
         if mode != want or owner not in (None, (0, 0)):
             fail(f"{path} has mode {mode:o} owner {owner}")
 
@@ -305,6 +319,8 @@ def main(argv):
         install = work / "Downloads" / "my releases" / name
         if os.name != "nt" and not os.access(install / "bin" / "plenty", os.X_OK):
             fail("bin/plenty is not executable after extraction")
+        if os.name != "nt" and (install / "stdlib" / "std" / "math.plenty").stat().st_mode & 0o777 != 0o444:
+            fail("stdlib/std/math.plenty is not 0444 after extraction")
 
         step("clean environment")
         env = user_env(install, work)

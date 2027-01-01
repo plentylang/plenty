@@ -98,7 +98,7 @@ The entry's name is a SHA-256 of:
 
 - the cache format version, the compiler's and Cranelift's versions, and the
   compiler's identity: its executable's path, size and modification time;
-- a digest of every standard module's text, which the compiler embeds;
+- the resolved `stdlib/` directory path;
 - the target, the optimization level, and whether the build has `plenty test`
   hooks or fuzzing coverage, and the executable reachability policy (temporary
   executable objects omit unreachable user helpers; inspectable objects retain
@@ -111,13 +111,14 @@ The entry's name is a SHA-256 of:
 Unlike a function's stencil, the frontend's output depends on the compiler's
 whole code, so the key names the compiler binary rather than its version. A
 rebuilt compiler has a new modification time, so every build after a compiler
-change, including a change to `std`, misses. The binary is not hashed: that
-would cost about as much as the warm build it saves.
+change misses. The binary is not hashed: that would cost about as much as the
+warm build it saves.
 
 The name does not cover the imported modules, which a build finds only by
-parsing. The entry records them instead: each source file read, with a
-SHA-256 of its text, the package whose root it resolves against, and where
-each of its imports resolved. A file read by
+parsing. The entry records them instead: each source file read (including each
+standard-library file and asset read from `stdlib/`), with a SHA-256 of its
+text, the package whose root it resolves against, and where each of its imports
+resolved. A file read by
 [`include_str` or `include_bytes`](../../language/02-source/modules.md#included-files)
 is recorded the same way, with no imports, and a lookup checks again that the
 package may still include it, so a new nested `plenty.toml` or a retargeted
@@ -199,13 +200,13 @@ A run command always executes the program again; output and runtime data are
 not cached. Streams, working directory, environment and exit status are
 unchanged.
 
-The bundled runtime archive is prepared only when linking runs, after this
-lookup misses or is bypassed. When the cache is enabled, the archive is
-extracted once under `DIR/runtime/`, keyed by its build-time SHA-256, and
-reused across subsequent links without rewriting or paging the embedded archive
-into compiler memory (keeping the 8 newest archives; temporary extraction is
-retained when the cache is off or unwritable). Its bytes are already covered by
-the compiler identity, so a hit needs no runtime extraction. See the
+The packaged static runtime archives in `lib/plenty/` are resolved and
+SHA-256-verified only when linking runs, after this lookup misses or is
+bypassed. A cold link records the linked archives through the linker's
+dependency file, so modifying or replacing `lib/plenty/` invalidates cached
+executables and triggers verification before relinking. `plenty cache stats`
+and `plenty cache clean` still recognize legacy `DIR/runtime/` directories left
+by older compiler versions. See the
 [warm startup measurements](../../../development/script-startup.md) for the
 attributed cost and reproducible comparison (issue #699).
 

@@ -27,6 +27,15 @@ esac
 ''')
         self.stub("cargo", '''echo "cargo $*|$RUSTUP_TOOLCHAIN|$RUSTFLAGS|$PLENTY_RUNTIME_RUSTFLAGS|${MACOSX_DEPLOYMENT_TARGET:-}" >> "$CALL_LOG"
 if [ "${FAIL_CARGO:-}" = "$1" ]; then exit 9; fi
+if [ "$1" = build ]; then
+    mkdir -p "$CARGO_TARGET_DIR/release"
+    cat > "$CARGO_TARGET_DIR/release/plenty" <<'STUB'
+#!/usr/bin/env bash
+echo "plenty $*" >> "$CALL_LOG"
+if [ "${1:-}" = --stage-runtime ]; then mkdir -p "$2"; fi
+STUB
+    chmod +x "$CARGO_TARGET_DIR/release/plenty"
+fi
 ''')
         self.stub("engine-python", 'echo "engine $*" >> "$CALL_LOG"\n')
         self.stub("cc", "echo 'fixture cc'\n")
@@ -55,21 +64,23 @@ if [ "${FAIL_CARGO:-}" = "$1" ]; then exit 9; fi
         result = self.run_build("--phase", "prepare", "--test")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
         self.assertIn("cargo build --locked --release --bins", calls[0])
-        self.assertIn("platform-tests/Cargo.toml", calls[1])
-        self.assertIn("--workspace --lib --no-fail-fast -- --test-threads=1", calls[2])
+        self.assertIn("--stage-runtime", calls[1])
+        self.assertIn("platform-tests/Cargo.toml", calls[2])
+        self.assertIn("--workspace --lib --no-fail-fast -- --test-threads=1", calls[3])
         self.assertIn("|-C target-cpu=apple-m1|-C target-cpu=apple-m1|11.0", calls[0])
 
     def test_default_still_builds_validates_engine_and_packages(self):
         result = self.run_build("--test")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertEqual(len(calls), 5)
-        self.assertIn("scripts/build_native_engine.py dataframe", calls[3])
-        self.assertIn("--validate", calls[3])
-        self.assertTrue(calls[4].startswith("package "))
-        self.assertIn("--engine dataframe=" + str(self.root / "builds/release/libplenty_dataframe_v1.dylib"), calls[4])
+        self.assertEqual(len(calls), 6)
+        self.assertIn("--stage-runtime", calls[1])
+        self.assertIn("scripts/build_native_engine.py dataframe", calls[4])
+        self.assertIn("--validate", calls[4])
+        self.assertTrue(calls[5].startswith("package "))
+        self.assertIn("--engine dataframe=" + str(self.root / "builds/release/libplenty_dataframe_v1.dylib"), calls[5])
 
     def test_package_consumes_relative_engine_path_without_compiling(self):
         (self.root / "engines").mkdir()

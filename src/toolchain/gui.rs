@@ -162,7 +162,7 @@ impl Backend {
         let built = staged.path().join("application");
         super::link(
             object,
-            RuntimeInput::Existing(&archive),
+            RuntimeInput::Single(&archive),
             "",
             &built,
             &options,

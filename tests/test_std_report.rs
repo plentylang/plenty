@@ -389,8 +389,10 @@ def main() -> Result[(), FormatError | IoError]:
 #[test]
 fn relocated_compiler_embeds_report_module() {
     let directory = tempfile::tempdir().unwrap();
-    let compiler = directory.path().join("compiler");
-    support::install_executable(Path::new(env!("CARGO_BIN_EXE_plenty")), &compiler);
+    let compiler = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &directory.path().join("toolchain"),
+    );
     let source = directory.path().join("main.plenty");
     std::fs::write(&source, "import std.fmt
 import std.report\nfrom std.fmt import FormatError\ndef main() -> Result[(), FormatError]:\n    mut out = std.fmt.stderr_formatter(20, 0)?\n    out.integer(42)?\n    Ok(())\n").unwrap();

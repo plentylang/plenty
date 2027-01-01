@@ -76,7 +76,9 @@ if [ "$release_os" = macos ]; then
     cc --version | head -n1
 fi
 if [ "$phase" != package ]; then
-    cargo build --locked --release --bins
+    PLENTY_RELEASE_BUILD=1 cargo build --locked --release --bins
+    rm -rf "$target_dir/release/lib/plenty"
+    "$target_dir/release/plenty$release_exe" --stage-runtime "$target_dir/release/lib/plenty"
     if [ "$run_tests" = 1 ]; then
         cargo test --locked --manifest-path plenty-runtime/platform-tests/Cargo.toml
         PLENTY_CACHE_DIR="$target_dir/plenty-cache" \

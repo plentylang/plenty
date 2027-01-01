@@ -8,40 +8,19 @@
 //! still has its text and every recorded import still resolves where it did:
 //! resolving it again repeats each existence check the loader made, so a new
 //! file that would shadow, conflict with, or replace a module is noticed.
-//! Standard modules are part of the compiler: the cache key covers the
-//! compiler's identity and [`standard_digest`]. A file that a constant reads
-//! with `include_str` or `include_bytes` is recorded like a source file with
-//! no imports, and is current only while the including package may still
-//! include it.
+//! Standard library files live on disk under `stdlib/` and are recorded as
+//! `standard` inputs whenever a build reads them, so editing a standard module
+//! invalidates cached program objects while unchanged builds hash only the
+//! standard files they actually imported. A file that a constant reads with
+//! `include_str` or `include_bytes` is recorded like a source file with no
+//! imports, and is current only while the including package may still include
+//! it.
 use super::{
-    Import, Kind, Loader, ModuleSource, STANDARD_FILES, STANDARD_MODULES, Token, included_file,
-    prepare_packages,
+    Import, Kind, Loader, ModuleSource, STANDARD_MODULES, Token, included_file, prepare_packages,
 };
 use crate::hash::HashMap;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-
-/// A digest of every standard module's name and text, and of the files they
-/// include.
-pub(crate) fn standard_digest() -> &'static [u8; 32] {
-    static DIGEST: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
-    DIGEST.get_or_init(|| {
-        let mut hash = Sha256::new();
-        for (name, text) in STANDARD_MODULES {
-            for part in [name.as_bytes(), text.as_bytes()] {
-                hash.update((part.len() as u64).to_le_bytes());
-                hash.update(part);
-            }
-        }
-        for (name, path, data) in STANDARD_FILES {
-            for part in [name.as_bytes(), path.as_bytes(), data] {
-                hash.update((part.len() as u64).to_le_bytes());
-                hash.update(part);
-            }
-        }
-        hash.finalize().into()
-    })
-}
 
 /// One source file read by a build.
 #[derive(Debug, PartialEq)]
@@ -53,6 +32,8 @@ pub(crate) struct File {
     imports: Vec<Resolution>,
     /// Read by `include_str` or `include_bytes`, as `path` before resolving.
     included: bool,
+    /// Read from the installed `stdlib/` tree.
+    standard: bool,
 }
 
 /// Where one import of a file resolved.
@@ -72,6 +53,7 @@ impl File {
             digest: Sha256::digest(data).into(),
             imports: vec![],
             included: false,
+            standard: false,
         }
     }
 
@@ -80,6 +62,15 @@ impl File {
         File {
             included: true,
             ..File::new(path, package, data)
+        }
+    }
+
+    /// A standard library source or asset file read from `stdlib/`, recorded
+    /// by its path relative to the `stdlib/` root.
+    pub(super) fn standard(relative: &Path, data: &[u8]) -> File {
+        File {
+            standard: true,
+            ..File::new(relative, 0, data)
         }
     }
 
@@ -103,10 +94,48 @@ impl Inputs {
         Inputs { files }
     }
 
+    /// Whether every recorded standard-library file resolves to the same bytes
+    /// below the currently selected `stdlib/` root.
+    fn standard_current(&self) -> bool {
+        let mut stdlib_root: Option<PathBuf> = None;
+        for file in &self.files {
+            if !file.standard {
+                continue;
+            }
+            if file.path.is_absolute() {
+                return false;
+            }
+            let root = match &stdlib_root {
+                Some(root) => root,
+                None => {
+                    let Ok(dir) = crate::sysroot::stdlib_dir() else {
+                        return false;
+                    };
+                    stdlib_root.insert(dir)
+                }
+            };
+            let resolved = root.join(&file.path);
+            if !std::fs::read(&resolved).is_ok_and(|text| *Sha256::digest(text) == file.digest) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether an in-memory (`Sources::Text`) compilation still matches its
+    /// recorded inputs: only standard-library files may be recorded, and each
+    /// must match the currently selected `stdlib/` root.
+    pub(crate) fn current_text(&self) -> bool {
+        self.files.iter().all(|file| file.standard) && self.standard_current()
+    }
+
     /// Whether a build of `graph` now would read the same files with the same
     /// text and resolve every import the same way. Any error is `false`: the
     /// build then runs and reports it.
     pub(crate) fn current(&self, graph: &crate::project::SourceGraph) -> bool {
+        if !self.standard_current() {
+            return false;
+        }
         let Ok(packages) = prepare_packages(graph) else {
             return false;
         };
@@ -124,6 +153,9 @@ impl Inputs {
             namespaces: Default::default(),
         };
         self.files.iter().all(|file| {
+            if file.standard {
+                return true;
+            }
             (!file.included
                 || included_file(&loader.packages, file.package, &file.path, "").is_ok())
                 && std::fs::read(&file.path).is_ok_and(|text| *Sha256::digest(text) == file.digest)
@@ -142,7 +174,7 @@ impl Inputs {
                         binding: String::new(),
                     };
                     loader
-                        .import_path(&probe, file.package)
+                        .import_path(&probe, file.package, false)
                         .is_ok_and(|(source, owner)| {
                             source == import.source && owner == import.owner
                         })
@@ -161,11 +193,12 @@ impl Inputs {
             })
     }
 
-    /// The canonical path of each source file read, excluding included files.
+    /// The canonical path of each user source file read, excluding included and
+    /// standard library files.
     pub(crate) fn sources(&self) -> impl Iterator<Item = &Path> {
         self.files
             .iter()
-            .filter(|file| !file.included)
+            .filter(|file| !file.included && !file.standard)
             .map(|file| file.path.as_path())
     }
 
@@ -177,7 +210,14 @@ impl Inputs {
         for file in &self.files {
             put_text(&mut out, file.path.to_str()?);
             put_count(&mut out, file.package);
-            out.push(file.included.into());
+            let kind = if file.standard {
+                2
+            } else if file.included {
+                1
+            } else {
+                0
+            };
+            out.push(kind);
             out.extend_from_slice(&file.digest);
             put_count(&mut out, file.imports.len());
             for import in &file.imports {
@@ -206,9 +246,10 @@ impl Inputs {
         for _ in 0..reader.count()? {
             let path = PathBuf::from(reader.text()?);
             let package = reader.count()?;
-            let included = match reader.take(1)?[0] {
-                0 => false,
-                1 => true,
+            let (included, standard) = match reader.take(1)?[0] {
+                0 => (false, false),
+                1 => (true, false),
+                2 => (false, true),
                 _ => return None,
             };
             let digest = reader.take(32)?.try_into().ok()?;
@@ -218,8 +259,8 @@ impl Inputs {
                 let source = match reader.take(1)?[0] {
                     0 => {
                         let name = reader.text()?;
-                        let &(name, _) = STANDARD_MODULES.iter().find(|(n, _)| *n == name)?;
-                        ModuleSource::Standard(name)
+                        let standard = STANDARD_MODULES.iter().find(|m| m.name == name)?;
+                        ModuleSource::Standard(standard.name)
                     }
                     1 => ModuleSource::File(PathBuf::from(reader.text()?)),
                     _ => return None,
@@ -237,6 +278,7 @@ impl Inputs {
                 digest,
                 imports,
                 included,
+                standard,
             });
         }
         reader.0.is_empty().then_some(Inputs { files })

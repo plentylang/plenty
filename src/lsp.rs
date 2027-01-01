@@ -150,6 +150,10 @@ struct Server {
     encoding: Encoding,
     documents: HashMap<String, Document>,
     analyses: HashMap<String, Analysis>,
+    /// Standard-library overlay snapshot used to produce each cached entry in
+    /// `analyses`, so position conversions always match that analysis's lines
+    /// even when a previous analysis is retained across a parse error.
+    analysis_overlays: HashMap<String, crate::hash::HashMap<PathBuf, String>>,
     /// Documents edited since their last check.
     dirty: HashSet<String>,
     shutdown: bool,
@@ -258,12 +262,13 @@ impl Server {
                     self.documents.insert(
                         uri.clone(),
                         Document {
-                            path,
+                            path: path.clone(),
                             text,
                             version,
                             open: true,
                         },
                     );
+                    self.invalidate_standard_dependents(&path, Some(&uri));
                     self.check(&uri, output)?;
                 }
                 None
@@ -278,23 +283,30 @@ impl Server {
                 if let (Some(document), Some(text)) = (self.documents.get_mut(uri), text) {
                     document.text = text.to_owned();
                     document.version = params["textDocument"]["version"].as_i64();
+                    let path = document.path.clone();
                     self.dirty.insert(uri.to_owned());
+                    self.invalidate_standard_dependents(&path, Some(uri));
                 }
                 None
             }
             "textDocument/didSave" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
-                if self.documents.contains_key(uri) {
+                if let Some(path) = self.documents.get(uri).map(|d| d.path.clone()) {
                     self.dirty.remove(uri);
+                    self.invalidate_standard_dependents(&path, Some(uri));
                     self.check(&uri.to_owned(), output)?;
                 }
                 None
             }
             "textDocument/didClose" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
-                self.documents.remove(uri);
+                let closed_path = self.documents.remove(uri).map(|d| d.path);
                 self.analyses.remove(uri);
+                self.analysis_overlays.remove(uri);
                 self.dirty.remove(uri);
+                if let Some(path) = closed_path {
+                    self.invalidate_standard_dependents(&path, None);
+                }
                 None
             }
             "textDocument/inlayHint" => Some(self.inlay_hints(params, output)?),
@@ -419,12 +431,15 @@ impl Server {
         }
         let path = document.path.clone();
         let graph = document_graph(&path, &document.text);
-        let mut analysis = ide::analyze(&path, graph.as_ref(), overlay.into_iter().collect());
+        let mut analysis =
+            ide::analyze(&path, graph.as_ref(), overlay.clone().into_iter().collect());
         // A file that does not parse yields no names; keep the last ones so
         // queries away from the edit still work.
+        let mut kept_previous = false;
         if analysis.references.is_empty()
             && let Some(previous) = self.analyses.remove(uri)
         {
+            kept_previous = true;
             analysis.symbols = previous.symbols;
             analysis.references = previous.references;
             for (file, text) in previous.sources {
@@ -432,11 +447,28 @@ impl Server {
             }
         }
         let this = path.canonicalize().unwrap_or(path);
+        let overlay_map: crate::hash::HashMap<PathBuf, String> = overlay
+            .iter()
+            .filter(|(k, _)| ide::is_standard_path(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let local_line_of = |file: Option<&File>, line: u32| -> Option<u32> {
+            match file {
+                Some(File::Path(p)) if *p == this => Some(line),
+                Some(File::Standard(s)) => {
+                    let (disk_path, local_line) =
+                        ide::standard_location_to_disk(s, line, Some(&overlay_map))?;
+                    let canonical = disk_path.canonicalize().unwrap_or(disk_path);
+                    (canonical == this).then_some(local_line)
+                }
+                _ => None,
+            }
+        };
         // A warning elsewhere is published when its own file is checked.
         let warnings = analysis
             .warnings
             .iter()
-            .filter(|(_, d)| matches!(&d.file, Some(File::Path(p)) if *p == this))
+            .filter(|(_, d)| local_line_of(d.file.as_ref(), d.line).is_some())
             .map(|(lint, d)| (Some(*lint), d));
         let diagnostics: Vec<Value> = analysis
             .diagnostics
@@ -444,17 +476,19 @@ impl Server {
             .map(|d| (None, d))
             .chain(warnings)
             .map(|(lint, d): (Option<crate::Lint>, _)| {
-                let here = matches!(&d.file, Some(File::Path(p)) if *p == this);
-                let (line, column, message) = if here {
-                    (d.line, d.column, d.message.clone())
-                } else {
-                    let place = match &d.file {
-                        Some(File::Path(p)) => format!("{}:{}:{}: ", p.display(), d.line, d.column),
-                        Some(File::Standard(s)) => format!("{s}:{}:{}: ", d.line, d.column),
-                        None => String::new(),
+                let (line, column, message) =
+                    if let Some(local_line) = local_line_of(d.file.as_ref(), d.line) {
+                        (local_line, d.column, d.message.clone())
+                    } else {
+                        let place = match &d.file {
+                            Some(File::Path(p)) => {
+                                format!("{}:{}:{}: ", p.display(), d.line, d.column)
+                            }
+                            Some(File::Standard(s)) => format!("{s}:{}:{}: ", d.line, d.column),
+                            None => String::new(),
+                        };
+                        (1, 1, format!("{place}{}", d.message))
                     };
-                    (1, 1, format!("{place}{}", d.message))
-                };
                 // Diagnostics carry a start position; underline the word there.
                 let length = document
                     .text
@@ -475,7 +509,7 @@ impl Server {
                     length,
                 };
                 let mut published = json!({
-                    "range": self.range(&analysis, &location),
+                    "range": self.range_in(&document.text, &location),
                     // LSP severities: 1 is an error, 2 a warning.
                     "severity": if lint.is_some() { 2 } else { 1 },
                     "source": "plenty",
@@ -493,7 +527,35 @@ impl Server {
                 "params": {"uri": uri, "diagnostics": diagnostics}}),
         )?;
         self.analyses.insert(uri.clone(), analysis);
+        if !kept_previous || !self.analysis_overlays.contains_key(uri) {
+            self.analysis_overlays.insert(uri.clone(), overlay_map);
+        }
         Ok(())
+    }
+
+    /// Mark any other open document whose analysis depends on the edited
+    /// standard-library file (including companion parts of multi-part modules
+    /// such as `std.plot` and `std.actor.http.server`) as dirty so its cached
+    /// analysis and line offsets are recomputed on the next request or debounce.
+    fn invalidate_standard_dependents(&mut self, path: &Path, exclude_uri: Option<&str>) {
+        let Some(std_file) = ide::standard_file_for_path(path) else {
+            return;
+        };
+        let to_dirty: Vec<String> = self
+            .documents
+            .iter()
+            .filter(|(uri, doc)| {
+                doc.open
+                    && exclude_uri != Some(uri.as_str())
+                    && (ide::standard_file_for_path(&doc.path).as_ref() == Some(&std_file)
+                        || self
+                            .analyses
+                            .get(uri.as_str())
+                            .is_some_and(|a| a.sources.contains_key(&std_file)))
+            })
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        self.dirty.extend(to_dirty);
     }
 
     /// Reuse the last check, unless the document has changed since then.
@@ -542,12 +604,89 @@ impl Server {
         Ok(Some(uri))
     }
 
+    /// Map an editor document path and 1-based line to the `(File, line)` used
+    /// inside `uri`'s cached [`Analysis`]. Standard library files on disk map
+    /// to their `File::Standard` identity and combined line offset using the
+    /// same overlay snapshot that produced the cached analysis.
+    fn document_location(&self, uri: &str, path: &Path, line: u32) -> (File, u32) {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if ide::is_standard_path(&canonical) {
+            let owned_overlay;
+            let overlay = match self.analysis_overlays.get(uri) {
+                Some(map) => map,
+                None => {
+                    owned_overlay = self.overlay().into_iter().collect();
+                    &owned_overlay
+                }
+            };
+            if let Some((std_file, combined_line)) =
+                ide::disk_location_to_standard(&canonical, line, Some(overlay))
+            {
+                return (std_file, combined_line);
+            }
+        }
+        (File::Path(canonical), line)
+    }
+
+    /// Resolve a `Location` (user file or `File::Standard`) to its real disk
+    /// path, local 1-based `Location`, and file text.
+    fn resolve_location(
+        &self,
+        analysis: &Analysis,
+        location: &Location,
+        overlay: Option<&crate::hash::HashMap<PathBuf, String>>,
+    ) -> Option<(PathBuf, Location, String)> {
+        match &location.file {
+            File::Path(path) => Some((
+                path.clone(),
+                location.clone(),
+                self.text_of(analysis, &location.file),
+            )),
+            File::Standard(relative) => {
+                let owned_overlay;
+                let overlay = match overlay {
+                    Some(map) => map,
+                    None => {
+                        owned_overlay = self.overlay().into_iter().collect();
+                        &owned_overlay
+                    }
+                };
+                let (disk_path, local_line) =
+                    ide::standard_location_to_disk(relative, location.line, Some(overlay))?;
+                let canonical = disk_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| disk_path.clone());
+                let local_loc = Location {
+                    file: File::Path(disk_path.clone()),
+                    line: local_line,
+                    column: location.column,
+                    length: location.length,
+                };
+                let text = overlay
+                    .get(&canonical)
+                    .or_else(|| overlay.get(&disk_path))
+                    .cloned()
+                    .or_else(|| {
+                        self.documents
+                            .values()
+                            .find(|d| {
+                                d.open && d.path.canonicalize().ok().as_ref() == Some(&canonical)
+                            })
+                            .map(|d| d.text.clone())
+                    })
+                    .or_else(|| std::fs::read_to_string(&disk_path).ok())
+                    .unwrap_or_default();
+                Some((disk_path, local_loc, text))
+            }
+        }
+    }
+
     /// Answer a position query from the document's current analysis.
     fn query(
         &mut self,
         params: &Value,
         output: &mut impl Write,
-        answer: fn(&Self, &Analysis, &File, u32, u32, &str) -> Result<Value>,
+        answer: fn(&Self, &str, &Analysis, &File, u32, u32, &str) -> Result<Value>,
     ) -> Result<Value> {
         let Some(uri) = self.analysis_uri(params, output)? else {
             return Ok(Value::Null);
@@ -557,13 +696,16 @@ impl Server {
         let units = params["position"]["character"].as_u64().unwrap_or(0) as u32;
         let text = document.text.lines().nth(line as usize).unwrap_or_default();
         let column = self.column(text, units) + 1;
-        let file = File::Path(
-            document
-                .path
-                .canonicalize()
-                .unwrap_or(document.path.clone()),
-        );
-        answer(self, &self.analyses[&uri], &file, line + 1, column, text)
+        let (file, mapped_line) = self.document_location(&uri, &document.path, line + 1);
+        answer(
+            self,
+            &uri,
+            &self.analyses[&uri],
+            &file,
+            mapped_line,
+            column,
+            text,
+        )
     }
 
     fn inlay_hints(&mut self, params: &Value, output: &mut impl Write) -> Result<Value> {
@@ -586,12 +728,8 @@ impl Server {
             return Ok(Value::Null);
         };
         let document = &self.documents[&uri];
-        let file = File::Path(
-            document
-                .path
-                .canonicalize()
-                .unwrap_or(document.path.clone()),
-        );
+        let (file, first_line) = self.document_location(&uri, &document.path, 1);
+        let line_offset = first_line - 1;
         let analysis = &self.analyses[&uri];
         let lines: Vec<&str> = document.text.lines().collect();
         let clamp = |(line, character): (u32, u32)| {
@@ -604,11 +742,11 @@ impl Server {
         let (start, end) = (clamp(start), clamp(end));
         let mut hints = Vec::new();
         for binding in &analysis.inferred_bindings {
-            if binding.location.file != file {
+            if binding.location.file != file || binding.location.line <= line_offset {
                 continue;
             }
             let location = &binding.location;
-            let line = location.line - 1;
+            let line = location.line - line_offset - 1;
             let Some(text) = lines.get(line as usize) else {
                 continue;
             };
@@ -639,6 +777,7 @@ impl Server {
 
     fn hover(
         &self,
+        uri: &str,
         analysis: &Analysis,
         file: &File,
         line: u32,
@@ -649,14 +788,20 @@ impl Server {
             return Ok(Value::Null);
         };
         let symbol = &analysis.symbols[reference.symbol];
+        let overlay = self.analysis_overlays.get(uri);
+        let range = match self.resolve_location(analysis, &reference.location, overlay) {
+            Some((_, local_loc, local_text)) => self.range_in(&local_text, &local_loc),
+            None => self.range(analysis, &reference.location),
+        };
         Ok(json!({
             "contents": {"kind": "markdown", "value": hover_text(symbol, reference)},
-            "range": self.range(analysis, &reference.location),
+            "range": range,
         }))
     }
 
     fn definition(
         &self,
+        uri: &str,
         analysis: &Analysis,
         file: &File,
         line: u32,
@@ -669,16 +814,13 @@ impl Server {
         let Some(location) = &analysis.symbols[reference.symbol].location else {
             return Ok(Value::Null);
         };
-        let path = match &location.file {
-            File::Path(path) => path.clone(),
-            File::Standard(relative) => {
-                let Some(text) = analysis.sources.get(&location.file) else {
-                    return Ok(Value::Null);
-                };
-                materialize(relative, text)?
-            }
+        let overlay = self.analysis_overlays.get(uri);
+        let Some((path, local_loc, local_text)) =
+            self.resolve_location(analysis, location, overlay)
+        else {
+            return Ok(Value::Null);
         };
-        Ok(json!({"uri": path_uri(&path), "range": self.range(analysis, location)}))
+        Ok(json!({"uri": path_uri(&path), "range": self.range_in(&local_text, &local_loc)}))
     }
 
     /// Every reference to the declaration named at the position: across
@@ -701,9 +843,9 @@ impl Server {
             .path
             .canonicalize()
             .unwrap_or(document.path.clone());
-        let file = File::Path(path.clone());
+        let (file, mapped_line) = self.document_location(&uri, &path, line + 1);
         let analysis = &self.analyses[&uri];
-        let Some(reference) = analysis.reference_at(&file, line + 1, column) else {
+        let Some(reference) = analysis.reference_at(&file, mapped_line, column) else {
             return Ok(Value::Null);
         };
         let symbol = &analysis.symbols[reference.symbol];
@@ -724,6 +866,7 @@ impl Server {
         // unless its callable can be called from another module.
         let mut locations = if symbol.kind == SymbolKind::Local
             || (symbol.kind == SymbolKind::Parameter && !symbol.exported)
+            || matches!(file, File::Standard(_))
             || crate::project::discover(path.parent().unwrap_or(&path)).is_err()
         {
             local()
@@ -762,31 +905,39 @@ impl Server {
             // A declaration in `std` is not a reference the package writes.
             locations.insert(0, declared);
         }
-        let mut texts: HashMap<File, String> = HashMap::new();
         let uris: HashMap<PathBuf, &String> = self
             .documents
             .iter()
             .filter(|(_, d)| d.open)
             .filter_map(|(uri, d)| Some((d.path.canonicalize().ok()?, uri)))
             .collect();
+        let owned_overlay;
+        let std_overlay = if locations
+            .iter()
+            .any(|l| matches!(l.file, File::Standard(_)))
+        {
+            match self.analysis_overlays.get(&uri) {
+                Some(map) => Some(map),
+                None => {
+                    owned_overlay = self.overlay().into_iter().collect();
+                    Some(&owned_overlay)
+                }
+            }
+        } else {
+            None
+        };
         let mut found = vec![];
         for location in &locations {
-            let path = match &location.file {
-                File::Path(path) => path.clone(),
-                File::Standard(relative) => {
-                    let Some(text) = analysis.sources.get(&location.file) else {
-                        continue;
-                    };
-                    materialize(relative, text)?
-                }
+            let Some((disk_path, local_loc, local_text)) =
+                self.resolve_location(analysis, location, std_overlay)
+            else {
+                continue;
             };
-            let text = texts
-                .entry(location.file.clone())
-                .or_insert_with(|| self.text_of(analysis, &location.file));
+            let canonical = disk_path.canonicalize().unwrap_or(disk_path.clone());
             let uri = uris
-                .get(&path)
-                .map_or_else(|| path_uri(&path), |uri| (*uri).clone());
-            found.push(json!({"uri": uri, "range": self.range_in(text, location)}));
+                .get(&canonical)
+                .map_or_else(|| path_uri(&disk_path), |uri| (*uri).clone());
+            found.push(json!({"uri": uri, "range": self.range_in(&local_text, &local_loc)}));
         }
         if let Some(message) = warning {
             write_message(
@@ -822,6 +973,11 @@ impl Server {
             .path
             .canonicalize()
             .unwrap_or(document.path.clone());
+        if ide::is_standard_path(&path) {
+            return Ok(Err(
+                "declarations in the standard library cannot be renamed".into(),
+            ));
+        }
         let analysis = &self.analyses[&uri];
         if prepare {
             return Ok(
@@ -871,6 +1027,7 @@ impl Server {
 
     fn completion(
         &self,
+        _uri: &str,
         analysis: &Analysis,
         file: &File,
         line: u32,
@@ -1372,43 +1529,6 @@ fn source_graph(path: &Path) -> Option<crate::project::SourceGraph> {
     // A test imports its package by name, as `plenty test` checks it.
     let index = packages.into_iter().find(|&i| below(i, "tests"))?;
     Some(project.test_graph(index))
-}
-
-/// A read-only copy of an embedded `std` module, for an editor to open.
-/// Copies live below `$PLENTY_CACHE_DIR`, `$XDG_CACHE_HOME/plenty`, or
-/// `~/.cache/plenty`, in `std-sources/VERSION/`.
-fn materialize(relative: &str, text: &str) -> Result<PathBuf> {
-    let base = std::env::var_os("PLENTY_CACHE_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("XDG_CACHE_HOME")
-                .filter(|v| !v.is_empty())
-                .map(|x| PathBuf::from(x).join("plenty"))
-        })
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".cache").join("plenty"))
-        })
-        .unwrap_or_else(|| std::env::temp_dir().join("plenty"));
-    let path = base
-        .join("std-sources")
-        .join(env!("CARGO_PKG_VERSION"))
-        .join(relative);
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
-        std::fs::create_dir_all(path.parent().ok_or("std module path")?)?;
-        if let Ok(metadata) = std::fs::metadata(&path) {
-            let mut permissions = metadata.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            permissions.set_readonly(false);
-            std::fs::set_permissions(&path, permissions)?;
-        }
-        std::fs::write(&path, text)?;
-        let mut permissions = std::fs::metadata(&path)?.permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&path, permissions)?;
-    }
-    Ok(path)
 }
 
 fn uri_path(uri: &str) -> Option<PathBuf> {

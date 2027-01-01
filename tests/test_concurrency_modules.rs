@@ -346,10 +346,9 @@ pub def cancelled(token: &sync.CancellationToken) -> bool:
 #[test]
 fn relocated_compiler_imports_facilities_offline() {
     let dir = tempfile::tempdir().unwrap();
-    let compiler = dir.path().join("plenty");
-    support::install_executable(
+    let compiler = support::install_toolchain(
         std::path::Path::new(env!("CARGO_BIN_EXE_plenty")),
-        &compiler,
+        &dir.path().join("toolchain"),
     );
     let path = dir.path().join("main.plenty");
     std::fs::write(&path, "from std.thread import spawn as start\nfrom std.sync import CancellationToken as Token\nimport std.channel as ch\nimport std.concurrent as jobs\ndef main() -> Result[(), AllocError | IoError]:\n    token = Token()?\n    token.cancel()\n    print(token.is_cancelled())?\n    Ok(())\n").unwrap();

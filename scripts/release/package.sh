@@ -13,6 +13,8 @@
 #     bin/plenty_dataframe_v1.dll (Windows dataframe engine)
 #     bin/libplenty_dataframe_v1.dylib (macOS dataframe engine)
 #     bin/NAME-notices/         (its engine.json, licenses and notices)
+#     stdlib/                   (unbundled Plenty standard library sources)
+#     lib/plenty/               (prebuilt Rust runtime and shared C static archives)
 #     README.md                 (README.dist.md, or README.dist-OS.md, filled in)
 #     LICENSE-MIT, LICENSE-APACHE  (Plenty is MIT OR Apache-2.0)
 #     THIRD-PARTY-NOTICES.md    (third_party_notices.py)
@@ -84,11 +86,13 @@ name="plenty-$version-$target"
 mkdir -p "$out_dir"
 out_dir="$(cd "$out_dir" && pwd)"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/plenty-package.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
+trap 'chmod -R u+w "$stage" 2>/dev/null || true; rm -rf "$stage"' EXIT
 root="$stage/$name"
-mkdir -p "$root/bin" "$root/licenses/rust"
+mkdir -p "$root/bin" "$root/lib/plenty" "$root/stdlib" "$root/licenses/rust"
 
 install -m 0755 "$bin_dir/plenty$exe" "$bin_dir/plentyc$exe" "$root/bin/"
+"$bin_dir/plenty$exe" --stage-runtime "$root/lib/plenty"
+cp -R "$repo/stdlib/std" "$repo/stdlib/internal" "$root/stdlib/"
 for engine in ${engines[@]+"${engines[@]}"}; do
     "$python" -B "$here/package-engine.py" "${engine%%=*}" --engine "${engine#*=}" \
         --out-dir "$root/bin" --target "$target" --rust-sysroot "$sysroot"
@@ -104,7 +108,8 @@ fi
 install -m 0644 "$rust_docs/COPYRIGHT-library.html" "$rust_docs"/licenses/*.txt "$root/licenses/rust/"
 chmod 0644 "$root/README.md" "$root/THIRD-PARTY-NOTICES.md"
 find "$root" -type d -exec chmod 0755 {} +
-find "$root" -type f ! -path "$root/bin/plenty$exe" ! -path "$root/bin/plentyc$exe" -exec chmod 0644 {} +
+find "$root" -type f ! -path "$root/bin/plenty$exe" ! -path "$root/bin/plentyc$exe" ! -path "$root/stdlib/*" -exec chmod 0644 {} +
+find "$root/stdlib" -type f -exec chmod 0444 {} +
 
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
     SOURCE_DATE_EPOCH="$(git -C "$repo" log -1 --format=%ct 2>/dev/null || echo 0)"

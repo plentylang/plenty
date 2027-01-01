@@ -8,12 +8,11 @@ are engines today; images (issue #476) is another candidate.
 
 ## When a module is an engine
 
-Code in the runtime archive costs nothing to programs that do not reach it:
+Code in the runtime archives costs nothing to programs that do not reach it:
 the linker drops it with `--gc-sections` (see [linking](linking.md#external-build-systems)),
 provided only the module's own entry symbols reach it (issue #501). It still
-grows the compiler, which embeds the archive, and every compiler build
-compiles it. So a native module stays in the runtime archive unless one of
-these holds:
+grows the packaged archives in `lib/plenty/`, and every compiler build compiles
+it. So a native module stays in the runtime archives unless one of these holds:
 
 1. **Size.** A program reaching one ordinary operation of the module grows by
    more than 2 MB, measured as the stripped executable minus the stripped
@@ -30,7 +29,7 @@ Measured on 2026-10-26 with stripped release builds:
 |---|---:|
 | `print("hello")` executable | 789,584 bytes |
 | plus a `std.tls` client configuration | 2,075,096 bytes (+1.3 MB) |
-| runtime archive embedded in the compiler | 15.1 MiB |
+| packaged application runtime archives | 15.1 MiB |
 | Polars dataframe engine, `libplenty_dataframe_v1.so` | 89,553,952 bytes |
 
 `std.tls`, the largest runtime module, stays in the archive; the dataframe

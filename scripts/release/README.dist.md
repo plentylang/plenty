@@ -9,14 +9,19 @@ ahead of time to native code. This archive contains the compiler:
 | `bin/plentyc` | Single-file compiler, without project commands |
 | `bin/libplenty_dataframe_v1.so`, `bin/dataframe-notices/` | Polars engine for `std.dataframe`, with its licenses |
 | `bin/libplenty_linalg_v1.so`, `bin/linalg-notices/` | faer engine for `std.linalg`, with its licenses |
+| `stdlib/` | Plenty standard library source files |
+| `lib/plenty/` | Prebuilt static runtime archives linked into executables and libraries |
 | `LICENSE-MIT`, `LICENSE-APACHE` | Plenty's license: MIT or Apache-2.0, at your option |
 | `THIRD-PARTY-NOTICES.md`, `licenses/` | Licenses of software built into the compiler |
 
-The standard library and runtime are built into `bin/plenty`. You do not need
-Rust, Cargo, or the Plenty source code. The compiler finds the `std.dataframe`
-and `std.linalg` engines beside itself; keep them in `bin/`. Only programs that
-reach an engine's native operations link it; other programs do not depend on
-either engine.
+The standard library sources live in `stdlib/` and the prebuilt static runtime
+archives live in `lib/plenty/` beside `bin/`. Keep the extracted directory
+together when moving or renaming it. You do not need Rust, Cargo, or the Plenty
+source checkout. Compiled Plenty executables still link statically against
+`lib/plenty/` and remain standalone binaries unless they reach `std.dataframe`
+or `std.linalg`. The compiler finds those optional engines beside itself; keep
+them in `bin/`. Only programs that reach an engine's native operations link it;
+other programs do not depend on either engine.
 
 ## Requirements
 

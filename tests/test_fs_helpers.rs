@@ -422,8 +422,10 @@ fn exhausted_allocator_drop_is_best_effort_and_explicit_retry_cleans_up() {
 #[test]
 fn relocated_compiler_keeps_filesystem_helpers_embedded() {
     let installed = tempfile::tempdir().unwrap();
-    let compiler = installed.path().join("plenty");
-    support::install_executable(Path::new(env!("CARGO_BIN_EXE_plenty")), &compiler);
+    let compiler = support::install_toolchain(
+        Path::new(env!("CARGO_BIN_EXE_plenty")),
+        &installed.path().join("toolchain"),
+    );
     let entry = installed.path().join("main.plenty");
     std::fs::write(&entry, "from std.fs import root, glob, FsError\nfrom std.path import from_text\ndef main() -> Result[(), AllocError | IoError | FsError]:\n    path = from_text(\".\")?\n    owner = root(&path)?\n    pattern = from_text(\"no-such-name\")?\n    print(len(glob(&owner, &pattern, 100, 10, 1000)?))?\n    Ok(())\n").unwrap();
     let executable = installed.path().join("program");

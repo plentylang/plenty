@@ -301,11 +301,11 @@ unresolved import, or an invalid class declaration, are published alone;
 while one is present, hover, definition, and completion use the names found by the file's last check
 that got further.
 
-Definitions in an embedded `std` module open as a read-only copy of its
-source, written to `std-sources/VERSION/std/` below `$PLENTY_CACHE_DIR`,
-`$XDG_CACHE_HOME/plenty`, or `~/.cache/plenty`. The copies are ordinary files,
-so any editor can open them, and they are rewritten when the compiler's copy
-differs.
+Definitions in `std` open their source files directly in the installation's
+`stdlib/` directory. Opening a file inside `stdlib/` checks it with its
+standard-library identity so hover, go to definition, inlay hints, and
+completion work while browsing `std`; renaming standard-library declarations
+remains refused.
 
 ## Limits
 

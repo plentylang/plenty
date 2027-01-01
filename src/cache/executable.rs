@@ -42,6 +42,7 @@ impl Executable {
         key_args: &[OsString],
         object: &Path,
         engines: &[OsString],
+        runtime_dir: Option<&Path>,
     ) -> Option<Self> {
         if !cfg!(target_os = "linux")
             || !options.executable_cache
@@ -93,8 +94,14 @@ impl Executable {
             hash.update((bytes.len() as u64).to_le_bytes());
             hash.update(bytes);
         };
-        field(b"plenty executable cache 2");
-        field(compiler_identity().as_bytes()); // Includes the embedded runtime.
+        field(b"plenty executable cache 3");
+        field(compiler_identity().as_bytes()); // Runtime archives are tracked via the depfile.
+        if let Some(dir) = runtime_dir {
+            let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+            field(resolved.as_os_str().as_encoded_bytes());
+        } else {
+            field(b"");
+        }
         field(&std::fs::read(object).ok()?);
         field(identity(&driver)?.as_bytes());
         field(identity(&selected)?.as_bytes());
@@ -180,22 +187,20 @@ impl Executable {
         write_executable(output, executable, temporary_output).is_ok()
     }
 
-    pub(crate) fn store(&self, output: &Path, runtime: &Path) {
-        let _ = self.try_store(output, runtime);
+    pub(crate) fn store(&self, output: &Path) {
+        let _ = self.try_store(output);
     }
 
-    fn try_store(&self, output: &Path, runtime: &Path) -> Option<()> {
+    fn try_store(&self, output: &Path) -> Option<()> {
         let text = std::fs::read_to_string(&self.dependencies).ok()?;
         let mut files = dependencies(&text)?;
         let object_canonical = self.object.canonicalize().ok();
-        let runtime_canonical = runtime.canonicalize().ok();
         files.retain(|file| {
-            if file == &self.object || file == runtime {
+            if file == &self.object {
                 return false;
             }
             if let Ok(resolved) = file.canonicalize()
-                && (object_canonical.as_ref() == Some(&resolved)
-                    || runtime_canonical.as_ref() == Some(&resolved))
+                && object_canonical.as_ref() == Some(&resolved)
             {
                 return false;
             }
@@ -471,7 +476,6 @@ mod tests {
         ))
         .unwrap();
         let object = dir.path().join("program.o");
-        let runtime = dir.path().join("runtime.a");
         let native = dir.path().join("libnative.a");
         let alias = dir.path().join("alias.a");
         let other = dir.path().join("other.a");
@@ -494,27 +498,27 @@ mod tests {
             supports_depfile: Some(true),
         };
         std::fs::write(&exe.dependencies, format!("out: {}\n", alias.display())).unwrap();
-        exe.store(&output, &runtime);
+        exe.store(&output);
         assert!(exe.load(&restored, true));
         assert_eq!(std::fs::read(&restored).unwrap(), b"executable bytes");
         assert_eq!(
             restored.metadata().unwrap().permissions().mode() & 0o777,
             0o700
         );
-        exe.store(&output, &runtime);
+        exe.store(&output);
         std::fs::write(search.join("libnew.a"), b"new").unwrap();
         assert!(
             !exe.load(&restored, true),
             "new search candidate must invalidate"
         );
-        exe.store(&output, &runtime);
+        exe.store(&output);
         std::fs::write(&native, b"changed").unwrap();
         assert!(!exe.load(&restored, true));
-        exe.store(&output, &runtime);
+        exe.store(&output);
         std::fs::remove_file(&alias).unwrap();
         symlink(&other, &alias).unwrap();
         assert!(!exe.load(&restored, true));
-        exe.store(&output, &runtime);
+        exe.store(&output);
         std::fs::remove_file(&other).unwrap();
         assert!(!exe.load(&restored, true));
     }

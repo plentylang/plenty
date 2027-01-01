@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Write the third-party notices shipped in a Plenty release archive.
 
-The compiler executable links its normal Rust dependencies and embeds the
-runtime archives, which contain `plenty-runtime`'s dependencies, the Rust
-standard library, vendored SQLite amalgamation and Brotli codec, and vendored
-sources (VENDORED_SOURCES). It also embeds the standard library modules, some
-derived from third-party code or data (EMBEDDED). The optional dataframe
+The compiler archive links its normal Rust dependencies and ships the static
+runtime archives in `lib/plenty/`, which contain `plenty-runtime`'s dependencies,
+the Rust standard library, vendored SQLite amalgamation and Brotli codec, and
+vendored sources (VENDORED_SOURCES). It also ships the standard library modules
+in `stdlib/`, some derived from third-party code or data (EMBEDDED). The optional dataframe
 component uses its own workspace/lockfile and has neither vendored library.
 A `vendor/` directory that no notice covers fails the compiler build. Build scripts,
 procedural macros, and dev-dependencies do not ship and are not listed.
@@ -193,9 +193,8 @@ def uncovered_vendor_dirs(repo, packages):
     return uncovered
 
 
-# Code and data the compiler embeds that come from neither a Cargo package nor
-# a vendored directory's own license files: std modules are compiled into the
-# compiler executable, and runtime tables can derive from external data.
+# Code and data shipped in `stdlib/` or runtime tables that come from neither a
+# Cargo package nor a vendored directory's own license files.
 # Each entry names a reviewed license text in LICENSE_DIR; update the entry and
 # the text together when the upstream version changes.
 EMBEDDED = (

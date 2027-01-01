@@ -12,82 +12,85 @@ pub use help::standard_declarations;
 pub(crate) mod inputs;
 pub(super) mod scoped;
 
-/// Toolchain sources have stable identities and never participate in filesystem
-/// search. Keeping them in the compiler also makes installation relocatable.
+/// Toolchain sources have stable identities and resolve strictly below the
+/// installed `stdlib/` root rather than user search paths.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ModuleSource {
     File(PathBuf),
     Standard(&'static str),
 }
 
-/// Every importable standard module, with its embedded source. Concurrency
-/// modules are compiler-provided and have no Plenty source. Order is the order
-/// the unknown-module diagnostic lists them.
-const STANDARD_MODULES: &[(&str, &str)] = &[
-    (
-        "std.gui.retained.iced.shader",
-        include_str!("../../stdlib/std/gui/retained/iced/shader.plentyi"),
-    ),
-    (
-        "std.gui.retained.iced",
-        include_str!("../../stdlib/std/gui/retained/iced.plentyi"),
-    ),
-    (
-        "std.gui.immediate.egui",
-        include_str!("../../stdlib/std/gui/immediate/egui.plentyi"),
-    ),
-    (
-        "std.linalg",
-        include_str!("../../stdlib/std/linalg.plentyi"),
-    ),
-    (
-        "std.dataframe",
-        include_str!("../../stdlib/std/dataframe.plentyi"),
-    ),
-    (
-        "std.bigint",
-        include_str!("../../stdlib/std/bigint.plentyi"),
-    ),
-    ("std.math", include_str!("../../stdlib/std/math.plenty")),
-    (
-        "std.complex",
-        include_str!("../../stdlib/std/complex.plenty"),
-    ),
-    (
-        "std.decimal",
-        include_str!("../../stdlib/std/decimal.plenty"),
-    ),
-    ("std.units", include_str!("../../stdlib/std/units.plenty")),
-    (
-        "std.units.catalogue",
-        include_str!("../../stdlib/std/units/catalogue.plenty"),
-    ),
-    (
-        "std.plot",
-        concat!(
-            include_str!("../../stdlib/std/plot.plenty"),
-            include_str!("../../stdlib/internal/plot_records.plenty"),
-            include_str!("../../stdlib/internal/plot_colours.plenty"),
-            include_str!("../../stdlib/internal/plot_metrics.plenty"),
-            include_str!("../../stdlib/internal/plot_stats.plenty"),
-            include_str!("../../stdlib/internal/plot_themes.plenty"),
-            include_str!("../../stdlib/internal/plot_font_data.plenty"),
-            include_str!("../../stdlib/internal/plot_font.plenty"),
-            include_str!("../../stdlib/internal/plot_raster.plenty"),
-            include_str!("../../stdlib/internal/plot_prepare_m2.plenty"),
-            include_str!("../../stdlib/internal/plot_render.plenty"),
-            include_str!("../../stdlib/internal/plot_render_png.plenty")
-        ),
-    ),
-    (
-        "std.plot.dataframe",
-        include_str!("../../stdlib/std/plot/dataframe.plenty"),
-    ),
+struct StandardModule {
+    name: &'static str,
+    /// Relative paths below `stdlib/`, in concatenation order. Empty for
+    /// compiler-provided concurrency modules (`std.thread`, `std.channel`,
+    /// `std.concurrent`).
+    files: &'static [&'static str],
+    /// Test-only source appended (or used when `files` is empty) in `#[cfg(test)]`.
     #[cfg(test)]
-    (
+    test_append: &'static str,
+}
+
+macro_rules! std_mod {
+    ($name:literal, [$($file:literal),* $(,)?]) => {
+        StandardModule {
+            name: $name,
+            files: &[$($file),*],
+            #[cfg(test)]
+            test_append: "",
+        }
+    };
+    ($name:literal, [$($file:literal),* $(,)?], test_append: $extra:expr) => {
+        StandardModule {
+            name: $name,
+            files: &[$($file),*],
+            #[cfg(test)]
+            test_append: $extra,
+        }
+    };
+}
+
+/// Every importable standard module, with its unbundled source path(s) below
+/// `stdlib/`. Concurrency modules are compiler-provided and have no Plenty
+/// source. Order is the order the unknown-module diagnostic lists them.
+const STANDARD_MODULES: &[StandardModule] = &[
+    std_mod!(
+        "std.gui.retained.iced.shader",
+        ["std/gui/retained/iced/shader.plentyi"]
+    ),
+    std_mod!("std.gui.retained.iced", ["std/gui/retained/iced.plentyi"]),
+    std_mod!("std.gui.immediate.egui", ["std/gui/immediate/egui.plentyi"]),
+    std_mod!("std.linalg", ["std/linalg.plentyi"]),
+    std_mod!("std.dataframe", ["std/dataframe.plentyi"]),
+    std_mod!("std.bigint", ["std/bigint.plentyi"]),
+    std_mod!("std.math", ["std/math.plenty"]),
+    std_mod!("std.complex", ["std/complex.plenty"]),
+    std_mod!("std.decimal", ["std/decimal.plenty"]),
+    std_mod!("std.units", ["std/units.plenty"]),
+    std_mod!("std.units.catalogue", ["std/units/catalogue.plenty"]),
+    std_mod!(
+        "std.plot",
+        [
+            "std/plot.plenty",
+            "internal/plot_records.plenty",
+            "internal/plot_colours.plenty",
+            "internal/plot_metrics.plenty",
+            "internal/plot_stats.plenty",
+            "internal/plot_themes.plenty",
+            "internal/plot_font_data.plenty",
+            "internal/plot_font.plenty",
+            "internal/plot_raster.plenty",
+            "internal/plot_prepare_m2.plenty",
+            "internal/plot_render.plenty",
+            "internal/plot_render_png.plenty",
+        ]
+    ),
+    std_mod!("std.plot.dataframe", ["std/plot/dataframe.plenty"]),
+    #[cfg(test)]
+    std_mod!(
         "std.actor",
-        concat!(
-            include_str!("../../stdlib/std/actor.plenty"),
+        ["std/actor.plenty"],
+        test_append: concat!(
             include_str!("../../tests/fixtures/actor/blocking_worker/private.plenty"),
             include_str!("../../tests/fixtures/actor/stage_control/private.plenty"),
             include_str!("../../tests/fixtures/actor/stage_control/run_barrier.plenty"),
@@ -107,363 +110,194 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
             include_str!("../../tests/fixtures/actor/tcp_write_pressure/private.plenty"),
             include_str!("../../tests/fixtures/actor/counter_publication/private.plenty"),
             include_str!("../../tests/fixtures/actor/parallel_controller/private.plenty")
-        ),
+        )
     ),
     #[cfg(not(test))]
-    ("std.actor", include_str!("../../stdlib/std/actor.plenty")),
-    (
-        "std.actor.net",
-        include_str!("../../stdlib/std/actor/net.plenty"),
-    ),
-    (
-        "std.actor.pubsub",
-        include_str!("../../stdlib/std/actor/pubsub.plenty"),
-    ),
-    (
-        "std.actor.tls",
-        include_str!("../../stdlib/std/actor/tls.plenty"),
-    ),
-    (
-        "std.actor.webapp",
-        include_str!("../../stdlib/std/actor/webapp.plenty"),
-    ),
-    (
-        "std.actor.webapp.live",
-        include_str!("../../stdlib/std/actor/webapp/live.plenty"),
-    ),
-    (
+    std_mod!("std.actor", ["std/actor.plenty"]),
+    std_mod!("std.actor.net", ["std/actor/net.plenty"]),
+    std_mod!("std.actor.pubsub", ["std/actor/pubsub.plenty"]),
+    std_mod!("std.actor.tls", ["std/actor/tls.plenty"]),
+    std_mod!("std.actor.webapp", ["std/actor/webapp.plenty"]),
+    std_mod!("std.actor.webapp.live", ["std/actor/webapp/live.plenty"]),
+    std_mod!(
         "std.actor.webapp.origin",
-        include_str!("../../stdlib/std/actor/webapp/origin.plenty"),
+        ["std/actor/webapp/origin.plenty"]
     ),
-    (
-        "std.actor.webapp.page",
-        include_str!("../../stdlib/std/actor/webapp/page.plenty"),
-    ),
-    (
+    std_mod!("std.actor.webapp.page", ["std/actor/webapp/page.plenty"]),
+    std_mod!(
         "std.actor.webapp.presence",
-        include_str!("../../stdlib/std/actor/webapp/presence.plenty"),
+        ["std/actor/webapp/presence.plenty"]
     ),
-    (
-        "std.actor.webapp.reply",
-        include_str!("../../stdlib/std/actor/webapp/reply.plenty"),
-    ),
-    (
-        "std.actor.webapp.site",
-        include_str!("../../stdlib/std/actor/webapp/site.plenty"),
-    ),
-    (
+    std_mod!("std.actor.webapp.reply", ["std/actor/webapp/reply.plenty"]),
+    std_mod!("std.actor.webapp.site", ["std/actor/webapp/site.plenty"]),
+    std_mod!(
         "std.actor.webapp.session",
-        include_str!("../../stdlib/std/actor/webapp/session.plenty"),
+        ["std/actor/webapp/session.plenty"]
     ),
-    (
-        "std.actor.webapp.token",
-        include_str!("../../stdlib/std/actor/webapp/token.plenty"),
-    ),
+    std_mod!("std.actor.webapp.token", ["std/actor/webapp/token.plenty"]),
     #[cfg(test)]
-    (
+    std_mod!(
         "std.actor.http.server",
-        concat!(
-            include_str!("../../stdlib/std/actor/http/server.plenty"),
-            include_str!("../../stdlib/internal/actor_http_workers.plenty"),
-            include_str!("../../tests/fixtures/actor/http_parallel/driver.plenty")
-        ),
+        ["std/actor/http/server.plenty", "internal/actor_http_workers.plenty"],
+        test_append: include_str!("../../tests/fixtures/actor/http_parallel/driver.plenty")
     ),
     #[cfg(not(test))]
-    (
+    std_mod!(
         "std.actor.http.server",
-        concat!(
-            include_str!("../../stdlib/std/actor/http/server.plenty"),
-            include_str!("../../stdlib/internal/actor_http_workers.plenty")
-        ),
+        [
+            "std/actor/http/server.plenty",
+            "internal/actor_http_workers.plenty"
+        ]
     ),
-    (
+    std_mod!(
         "std.actor.webapp.assets",
-        include_str!("../../stdlib/std/actor/webapp/assets.plenty"),
+        ["std/actor/webapp/assets.plenty"]
     ),
-    (
-        "std.actor.blocking",
-        include_str!("../../stdlib/std/actor/blocking.plentyi"),
-    ),
-    (
+    std_mod!("std.actor.blocking", ["std/actor/blocking.plentyi"]),
+    std_mod!(
         "std.actor.webapp.operator",
-        include_str!("../../stdlib/std/actor/webapp/operator.plenty"),
+        ["std/actor/webapp/operator.plenty"]
     ),
-    (
+    std_mod!(
         "std.actor.webapp.stderr",
-        include_str!("../../stdlib/std/actor/webapp/stderr.plentyi"),
+        ["std/actor/webapp/stderr.plentyi"]
     ),
-    (
-        "std.actor.webapp.wire",
-        include_str!("../../stdlib/std/actor/webapp/wire.plenty"),
-    ),
-    ("std.simd", include_str!("../../stdlib/std/simd.plenty")),
-    (
-        "std.fs.lock",
-        include_str!("../../stdlib/std/fs/lock.plenty"),
-    ),
-    ("std.fs", include_str!("../../stdlib/std/fs.plenty")),
-    (
-        "std.fs.dirs",
-        include_str!("../../stdlib/std/fs/dirs.plenty"),
-    ),
-    (
-        "std.fs.watch",
-        include_str!("../../stdlib/std/fs/watch.plenty"),
-    ),
-    ("std.path", include_str!("../../stdlib/std/path.plenty")),
-    ("std.deque", include_str!("../../stdlib/std/deque.plenty")),
-    ("std.alloc", include_str!("../../stdlib/std/alloc.plentyi")),
-    (
-        "std.experimental.alloc",
-        include_str!("../../stdlib/std/experimental/alloc.plentyi"),
-    ),
-    (
-        "std.cache.lru",
-        include_str!("../../stdlib/std/cache/lru.plenty"),
-    ),
-    ("std.error", include_str!("../../stdlib/std/error.plenty")),
-    ("std.bytes", include_str!("../../stdlib/std/bytes.plenty")),
-    ("std.time", include_str!("../../stdlib/std/time.plenty")),
-    ("std.cli", include_str!("../../stdlib/std/cli.plenty")),
-    (
-        "std.cli.ansi",
-        include_str!("../../stdlib/std/cli/ansi.plenty"),
-    ),
-    (
-        "std.cli.fileinput",
-        include_str!("../../stdlib/std/cli/fileinput.plenty"),
-    ),
-    (
-        "std.cli.progress",
-        include_str!("../../stdlib/std/cli/progress.plenty"),
-    ),
-    ("std.text", include_str!("../../stdlib/std/text.plenty")),
-    (
-        "std.template",
-        include_str!("../../stdlib/std/template.plenty"),
-    ),
-    ("std.diff", include_str!("../../stdlib/std/diff.plenty")),
-    ("std.fmt", include_str!("../../stdlib/std/fmt.plenty")),
-    ("std.report", include_str!("../../stdlib/std/report.plenty")),
-    (
-        "std.unicode",
-        include_str!("../../stdlib/std/unicode.plenty"),
-    ),
-    ("std.thread", ""),
-    ("std.channel", ""),
-    ("std.concurrent", ""),
-    ("std.sync", include_str!("../../stdlib/std/sync.plenty")),
-    ("std.atomic", include_str!("../../stdlib/std/atomic.plenty")),
-    ("std.io", include_str!("../../stdlib/std/io.plenty")),
-    (
-        "std.io.typed",
-        include_str!("../../stdlib/std/io/typed.plenty"),
-    ),
-    (
-        "std.encoding",
-        include_str!("../../stdlib/std/encoding.plenty"),
-    ),
-    (
-        "std.collections",
-        include_str!("../../stdlib/std/collections.plenty"),
-    ),
-    ("std.url", include_str!("../../stdlib/std/url.plenty")),
-    ("std.uuid", include_str!("../../stdlib/std/uuid.plenty")),
-    ("std.mime", include_str!("../../stdlib/std/mime.plenty")),
-    ("std.sketch", include_str!("../../stdlib/std/sketch.plenty")),
-    (
-        "std.sketch.xor",
-        include_str!("../../stdlib/std/sketch/xor.plenty"),
-    ),
-    (
-        "std.sketch.cuckoo",
-        include_str!("../../stdlib/std/sketch/cuckoo.plenty"),
-    ),
-    ("std.csv", include_str!("../../stdlib/std/csv.plenty")),
-    ("std.random", include_str!("../../stdlib/std/random.plenty")),
-    ("std.stat", include_str!("../../stdlib/std/stat.plenty")),
-    (
-        "std.numeric",
-        include_str!("../../stdlib/std/numeric.plenty"),
-    ),
-    (
-        "std.numeric.special",
-        include_str!("../../stdlib/std/numeric/special.plenty"),
-    ),
-    (
-        "std.numeric.optimize",
-        include_str!("../../stdlib/std/numeric/optimize.plenty"),
-    ),
-    (
-        "std.numeric.integrate",
-        include_str!("../../stdlib/std/numeric/integrate.plenty"),
-    ),
-    (
+    std_mod!("std.actor.webapp.wire", ["std/actor/webapp/wire.plenty"]),
+    std_mod!("std.simd", ["std/simd.plenty"]),
+    std_mod!("std.fs.lock", ["std/fs/lock.plenty"]),
+    std_mod!("std.fs", ["std/fs.plenty"]),
+    std_mod!("std.fs.dirs", ["std/fs/dirs.plenty"]),
+    std_mod!("std.fs.watch", ["std/fs/watch.plenty"]),
+    std_mod!("std.path", ["std/path.plenty"]),
+    std_mod!("std.deque", ["std/deque.plenty"]),
+    std_mod!("std.alloc", ["std/alloc.plentyi"]),
+    std_mod!("std.experimental.alloc", ["std/experimental/alloc.plentyi"]),
+    std_mod!("std.cache.lru", ["std/cache/lru.plenty"]),
+    std_mod!("std.error", ["std/error.plenty"]),
+    std_mod!("std.bytes", ["std/bytes.plenty"]),
+    std_mod!("std.time", ["std/time.plenty"]),
+    std_mod!("std.cli", ["std/cli.plenty"]),
+    std_mod!("std.cli.ansi", ["std/cli/ansi.plenty"]),
+    std_mod!("std.cli.fileinput", ["std/cli/fileinput.plenty"]),
+    std_mod!("std.cli.progress", ["std/cli/progress.plenty"]),
+    std_mod!("std.text", ["std/text.plenty"]),
+    std_mod!("std.template", ["std/template.plenty"]),
+    std_mod!("std.diff", ["std/diff.plenty"]),
+    std_mod!("std.fmt", ["std/fmt.plenty"]),
+    std_mod!("std.report", ["std/report.plenty"]),
+    std_mod!("std.unicode", ["std/unicode.plenty"]),
+    std_mod!("std.thread", []),
+    std_mod!("std.channel", []),
+    std_mod!("std.concurrent", []),
+    std_mod!("std.sync", ["std/sync.plenty"]),
+    std_mod!("std.atomic", ["std/atomic.plenty"]),
+    std_mod!("std.io", ["std/io.plenty"]),
+    std_mod!("std.io.typed", ["std/io/typed.plenty"]),
+    std_mod!("std.encoding", ["std/encoding.plenty"]),
+    std_mod!("std.collections", ["std/collections.plenty"]),
+    std_mod!("std.url", ["std/url.plenty"]),
+    std_mod!("std.uuid", ["std/uuid.plenty"]),
+    std_mod!("std.mime", ["std/mime.plenty"]),
+    std_mod!("std.sketch", ["std/sketch.plenty"]),
+    std_mod!("std.sketch.xor", ["std/sketch/xor.plenty"]),
+    std_mod!("std.sketch.cuckoo", ["std/sketch/cuckoo.plenty"]),
+    std_mod!("std.csv", ["std/csv.plenty"]),
+    std_mod!("std.random", ["std/random.plenty"]),
+    std_mod!("std.stat", ["std/stat.plenty"]),
+    std_mod!("std.numeric", ["std/numeric.plenty"]),
+    std_mod!("std.numeric.special", ["std/numeric/special.plenty"]),
+    std_mod!("std.numeric.optimize", ["std/numeric/optimize.plenty"]),
+    std_mod!("std.numeric.integrate", ["std/numeric/integrate.plenty"]),
+    std_mod!(
         "std.numeric.differentiate",
-        include_str!("../../stdlib/std/numeric/differentiate.plenty"),
+        ["std/numeric/differentiate.plenty"]
     ),
-    (
+    std_mod!(
         "std.numeric.interpolate",
-        include_str!("../../stdlib/std/numeric/interpolate.plenty"),
+        ["std/numeric/interpolate.plenty"]
     ),
-    (
-        "std.numeric.fft",
-        include_str!("../../stdlib/std/numeric/fft.plenty"),
-    ),
-    ("std.graph", include_str!("../../stdlib/std/graph.plenty")),
-    (
-        "std.secrets",
-        include_str!("../../stdlib/std/secrets.plenty"),
-    ),
-    ("std.crypto", include_str!("../../stdlib/std/crypto.plenty")),
-    (
-        "std.compress",
-        include_str!("../../stdlib/std/compress.plenty"),
-    ),
-    (
-        "std.archive",
-        include_str!("../../stdlib/std/archive.plenty"),
-    ),
-    ("std.image", include_str!("../../stdlib/std/image.plenty")),
-    ("std.regex", include_str!("../../stdlib/std/regex.plenty")),
-    ("std.serial", include_str!("../../stdlib/std/serial.plenty")),
-    ("std.json", include_str!("../../stdlib/std/json.plenty")),
-    ("std.jwt", include_str!("../../stdlib/std/jwt.plenty")),
-    ("std.log", include_str!("../../stdlib/std/log.plenty")),
-    ("std.xml", include_str!("../../stdlib/std/xml.plenty")),
-    ("std.toml", include_str!("../../stdlib/std/toml.plenty")),
-    (
-        "std.markdown",
-        include_str!("../../stdlib/std/markdown.plenty"),
-    ),
-    ("std.env", include_str!("../../stdlib/std/env.plenty")),
-    (
-        "std.process",
-        include_str!("../../stdlib/std/process.plenty"),
-    ),
-    ("std.signal", include_str!("../../stdlib/std/signal.plenty")),
-    ("std.order", include_str!("../../stdlib/std/order.plenty")),
-    ("std.shlex", include_str!("../../stdlib/std/shlex.plenty")),
-    ("std.system", include_str!("../../stdlib/std/system.plenty")),
-    ("std.ready", include_str!("../../stdlib/std/ready.plenty")),
-    ("std.net", include_str!("../../stdlib/std/net.plenty")),
+    std_mod!("std.numeric.fft", ["std/numeric/fft.plenty"]),
+    std_mod!("std.graph", ["std/graph.plenty"]),
+    std_mod!("std.secrets", ["std/secrets.plenty"]),
+    std_mod!("std.crypto", ["std/crypto.plenty"]),
+    std_mod!("std.compress", ["std/compress.plenty"]),
+    std_mod!("std.archive", ["std/archive.plenty"]),
+    std_mod!("std.image", ["std/image.plenty"]),
+    std_mod!("std.regex", ["std/regex.plenty"]),
+    std_mod!("std.serial", ["std/serial.plenty"]),
+    std_mod!("std.json", ["std/json.plenty"]),
+    std_mod!("std.jwt", ["std/jwt.plenty"]),
+    std_mod!("std.log", ["std/log.plenty"]),
+    std_mod!("std.xml", ["std/xml.plenty"]),
+    std_mod!("std.toml", ["std/toml.plenty"]),
+    std_mod!("std.markdown", ["std/markdown.plenty"]),
+    std_mod!("std.env", ["std/env.plenty"]),
+    std_mod!("std.process", ["std/process.plenty"]),
+    std_mod!("std.signal", ["std/signal.plenty"]),
+    std_mod!("std.order", ["std/order.plenty"]),
+    std_mod!("std.shlex", ["std/shlex.plenty"]),
+    std_mod!("std.system", ["std/system.plenty"]),
+    std_mod!("std.ready", ["std/ready.plenty"]),
+    std_mod!("std.net", ["std/net.plenty"]),
     #[cfg(test)]
-    (
+    std_mod!(
         "std.net.pool",
-        concat!(
-            include_str!("../../stdlib/std/net/pool.plenty"),
-            include_str!("../../tests/fixtures/pool/arena/private.plenty")
-        ),
+        ["std/net/pool.plenty"],
+        test_append: include_str!("../../tests/fixtures/pool/arena/private.plenty")
     ),
     #[cfg(not(test))]
-    (
-        "std.net.pool",
-        include_str!("../../stdlib/std/net/pool.plenty"),
-    ),
-    (
-        "std.net.transport",
-        include_str!("../../stdlib/std/net/transport.plenty"),
-    ),
-    ("std.tls", include_str!("../../stdlib/std/tls.plenty")),
-    ("std.http", include_str!("../../stdlib/std/http.plenty")),
-    (
-        "std.http.decoder",
-        include_str!("../../stdlib/std/http/decoder.plenty"),
-    ),
-    (
-        "std.http.server",
-        include_str!("../../stdlib/std/http/server.plenty"),
-    ),
-    (
-        "std.http.tls",
-        include_str!("../../stdlib/std/http/tls.plenty"),
-    ),
-    (
-        "std.http.body",
-        include_str!("../../stdlib/std/http/body.plenty"),
-    ),
-    (
-        "std.http.typed",
-        include_str!("../../stdlib/std/http/typed.plenty"),
-    ),
-    (
-        "std.http.cookie",
-        include_str!("../../stdlib/std/http/cookie.plenty"),
-    ),
-    (
-        "std.http.routes",
-        include_str!("../../stdlib/std/http/routes.plenty"),
-    ),
-    (
-        "std.http.proxy",
-        include_str!("../../stdlib/std/http/proxy.plenty"),
-    ),
-    (
-        "std.http.files",
-        include_str!("../../stdlib/std/http/files.plenty"),
-    ),
-    (
-        "std.http.client",
-        include_str!("../../stdlib/std/http/client.plenty"),
-    ),
-    (
-        "std.http.https",
-        include_str!("../../stdlib/std/http/https.plenty"),
-    ),
-    (
+    std_mod!("std.net.pool", ["std/net/pool.plenty"]),
+    std_mod!("std.net.transport", ["std/net/transport.plenty"]),
+    std_mod!("std.tls", ["std/tls.plenty"]),
+    std_mod!("std.http", ["std/http.plenty"]),
+    std_mod!("std.http.decoder", ["std/http/decoder.plenty"]),
+    std_mod!("std.http.server", ["std/http/server.plenty"]),
+    std_mod!("std.http.tls", ["std/http/tls.plenty"]),
+    std_mod!("std.http.body", ["std/http/body.plenty"]),
+    std_mod!("std.http.typed", ["std/http/typed.plenty"]),
+    std_mod!("std.http.cookie", ["std/http/cookie.plenty"]),
+    std_mod!("std.http.routes", ["std/http/routes.plenty"]),
+    std_mod!("std.http.proxy", ["std/http/proxy.plenty"]),
+    std_mod!("std.http.files", ["std/http/files.plenty"]),
+    std_mod!("std.http.client", ["std/http/client.plenty"]),
+    std_mod!("std.http.https", ["std/http/https.plenty"]),
+    std_mod!(
         "std.http.websocket.session",
-        include_str!("../../stdlib/std/http/websocket/session.plenty"),
+        ["std/http/websocket/session.plenty"]
     ),
-    (
-        "std.http.websocket",
-        include_str!("../../stdlib/std/http/websocket.plenty"),
-    ),
-    (
-        "std.http.sse",
-        include_str!("../../stdlib/std/http/sse.plenty"),
-    ),
-    (
-        "std.http.wss",
-        include_str!("../../stdlib/std/http/wss.plenty"),
-    ),
-    (
-        "std.db.sqlite",
-        include_str!("../../stdlib/std/db/sqlite.plenty"),
-    ),
-    (
-        "std.db.sqlite.rows",
-        include_str!("../../stdlib/std/db/sqlite/rows.plenty"),
-    ),
-    ("std.db.kv", include_str!("../../stdlib/std/db/kv.plenty")),
-    ("std.test", include_str!("../../stdlib/std/test.plenty")),
+    std_mod!("std.http.websocket", ["std/http/websocket.plenty"]),
+    std_mod!("std.http.sse", ["std/http/sse.plenty"]),
+    std_mod!("std.http.wss", ["std/http/wss.plenty"]),
+    std_mod!("std.db.sqlite", ["std/db/sqlite.plenty"]),
+    std_mod!("std.db.sqlite.rows", ["std/db/sqlite/rows.plenty"]),
+    std_mod!("std.db.kv", ["std/db/kv.plenty"]),
+    std_mod!("std.test", ["std/test.plenty"]),
     #[cfg(test)]
-    (
+    std_mod!(
         "std.test.arithmetic",
-        include_str!("checked/test_arithmetic.plenty"),
+        [],
+        test_append: include_str!("checked/test_arithmetic.plenty")
     ),
-    (
-        "std.tempfile",
-        include_str!("../../stdlib/std/tempfile.plenty"),
-    ),
+    std_mod!("std.tempfile", ["std/tempfile.plenty"]),
 ];
 
-/// Files that `include_str` and `include_bytes` read in standard modules:
-/// the module, the path as it writes it, and the contents.
-const STANDARD_FILES: &[(&str, &str, &[u8])] = &[
+/// Files that `include_str` and `include_bytes` may read in standard modules:
+/// the module, the path as it writes it, and the path relative to `stdlib/`.
+const STANDARD_FILES: &[(&str, &str, &str)] = &[
     (
         "std.actor.webapp.assets",
         "assets/phoenix.min.js",
-        include_bytes!("../../stdlib/std/actor/webapp/assets/phoenix.min.js"),
+        "std/actor/webapp/assets/phoenix.min.js",
     ),
     (
         "std.actor.webapp.assets",
         "assets/phoenix-LICENSE.md",
-        include_bytes!("../../stdlib/std/actor/webapp/assets/phoenix-LICENSE.md"),
+        "std/actor/webapp/assets/phoenix-LICENSE.md",
     ),
     (
         "std.actor.webapp.assets",
         "assets/live.js",
-        include_bytes!("../../stdlib/std/actor/webapp/assets/live.js"),
+        "std/actor/webapp/assets/live.js",
     ),
 ];
 
@@ -476,8 +310,185 @@ const INTERNAL_MODULES: &[&str] = &["std.actor.webapp.operator", "std.actor.weba
 fn public_modules() -> impl Iterator<Item = &'static str> {
     STANDARD_MODULES
         .iter()
-        .map(|&(name, _)| name)
+        .map(|module| module.name)
         .filter(|name| !INTERNAL_MODULES.contains(name))
+}
+
+fn find_standard_module(name: &str) -> Option<&'static StandardModule> {
+    STANDARD_MODULES.iter().find(|module| module.name == name)
+}
+
+fn read_standard_part(root: &Path, relative: &str) -> Result<(PathBuf, String)> {
+    let path = root.join(relative);
+    if super::ide::active() {
+        let overlay = path
+            .canonicalize()
+            .ok()
+            .and_then(|canonical| super::ide::overlay(&canonical))
+            .or_else(|| super::ide::overlay(&path));
+        if let Some(text) = overlay {
+            return Ok((path, text));
+        }
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("reading standard library file {}: {e}", path.display()))?;
+    Ok((path, text))
+}
+
+type StandardSource = (String, Vec<(&'static str, Vec<u8>)>);
+
+fn read_standard_with_files(name: &str) -> Result<StandardSource> {
+    let module = find_standard_module(name).expect("validated standard module");
+    let mut combined = String::new();
+    let mut files = Vec::with_capacity(module.files.len());
+    if !module.files.is_empty() {
+        let root = crate::sysroot::stdlib_dir()?;
+        for &relative in module.files {
+            let (_path, text) = read_standard_part(&root, relative)?;
+            files.push((relative, text.as_bytes().to_vec()));
+            combined.push_str(&text);
+            if !text.is_empty() && !combined.ends_with('\n') && module.files.len() > 1 {
+                combined.push('\n');
+            }
+        }
+    }
+    #[cfg(test)]
+    if !module.test_append.is_empty() {
+        combined.push_str(module.test_append);
+    }
+    Ok((combined, files))
+}
+
+/// If `path` is a file belonging to the installed standard library, return its
+/// standard module name and its path relative to `stdlib/`.
+pub(super) fn standard_module_for_path(path: &Path) -> Option<(&'static str, &'static str)> {
+    let root = crate::sysroot::stdlib_dir().ok()?;
+    let canonical_root = root.canonicalize().unwrap_or(root);
+    let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let relative = canonical_path.strip_prefix(&canonical_root).ok()?;
+    let relative = relative.to_string_lossy().replace('\\', "/");
+    for module in STANDARD_MODULES {
+        for &file in module.files {
+            if file == relative {
+                return Some((module.name, file));
+            }
+        }
+    }
+    None
+}
+
+/// If `path` belongs to a standard library module, return its `File::Standard`
+/// identity (shared across all parts of a multi-part standard module).
+pub(super) fn standard_file_for_path(path: &Path) -> Option<super::ide::File> {
+    let (module_name, _) = standard_module_for_path(path)?;
+    Some(super::ide::File::Standard(
+        ModuleSource::Standard(module_name)
+            .path()
+            .to_string_lossy()
+            .into_owned(),
+    ))
+}
+
+/// Map a 1-based line in a `File::Standard(standard_path)` back to the real
+/// file on disk under `stdlib/` and its 1-based local line.
+pub(super) fn standard_location_to_disk(
+    standard_path: &str,
+    line: u32,
+    overlay: Option<&HashMap<PathBuf, String>>,
+) -> Option<(PathBuf, u32)> {
+    let root = crate::sysroot::stdlib_dir().ok()?;
+    let module = STANDARD_MODULES
+        .iter()
+        .find(|m| ModuleSource::Standard(m.name).path().to_string_lossy() == standard_path)?;
+    if module.files.is_empty() {
+        return None;
+    }
+    if module.files.len() == 1 {
+        return Some((root.join(module.files[0]), line));
+    }
+    let mut remaining = line;
+    for (index, &relative) in module.files.iter().enumerate() {
+        let path = root.join(relative);
+        let text = overlay
+            .and_then(|map| {
+                path.canonicalize()
+                    .ok()
+                    .and_then(|c| map.get(&c))
+                    .or_else(|| map.get(&path))
+                    .cloned()
+            })
+            .or_else(|| std::fs::read_to_string(&path).ok())?;
+        let lines = text.bytes().filter(|&b| b == b'\n').count() as u32
+            + u32::from(!text.ends_with('\n') && !text.is_empty());
+        let is_last = index + 1 == module.files.len();
+        if remaining <= lines || is_last {
+            return Some((path, remaining.max(1)));
+        }
+        remaining -= lines;
+    }
+    None
+}
+
+/// Map a real file path under `stdlib/` and a 1-based local line to its
+/// `File::Standard` identity and combined 1-based line.
+pub(super) fn disk_location_to_standard(
+    path: &Path,
+    local_line: u32,
+    overlay: Option<&HashMap<PathBuf, String>>,
+) -> Option<(super::ide::File, u32)> {
+    let (module_name, target_rel) = standard_module_for_path(path)?;
+    let module = find_standard_module(module_name)?;
+    let standard_file = super::ide::File::Standard(
+        ModuleSource::Standard(module_name)
+            .path()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    if module.files.len() <= 1 {
+        return Some((standard_file, local_line));
+    }
+    let root = crate::sysroot::stdlib_dir().ok()?;
+    let mut offset = 0u32;
+    for &relative in module.files {
+        if relative == target_rel {
+            return Some((standard_file, offset + local_line));
+        }
+        let part_path = root.join(relative);
+        let text = overlay
+            .and_then(|map| {
+                part_path
+                    .canonicalize()
+                    .ok()
+                    .and_then(|c| map.get(&c))
+                    .or_else(|| map.get(&part_path))
+                    .cloned()
+            })
+            .or_else(|| std::fs::read_to_string(&part_path).ok())?;
+        offset += text.bytes().filter(|&b| b == b'\n').count() as u32
+            + u32::from(!text.ends_with('\n') && !text.is_empty());
+    }
+    None
+}
+
+/// Load a standard module as an editor check entry, preserving full standard
+/// library identity, `.plentyi` trust, `include_bytes!` assets, and multi-part
+/// internal files.
+pub(super) fn load_standard_entry(name: &'static str) -> Result<Resolved> {
+    let mut loader = Loader {
+        packages: vec![],
+        active: vec![],
+        loaded: HashMap::default(),
+        prefetched: HashMap::default(),
+        modules: vec![],
+        dependencies: vec![],
+        owners: vec![],
+        appendix: None,
+        inputs: vec![],
+        script: false,
+        namespaces: Default::default(),
+    };
+    let (_, at) = loader.file(ModuleSource::Standard(name), 0, name.to_owned())?;
+    scoped::resolve(loader, at, false, false, true)
 }
 
 impl ModuleSource {
@@ -506,17 +517,9 @@ impl ModuleSource {
         }
     }
 
-    fn standard_source(name: &str) -> &'static str {
-        STANDARD_MODULES
-            .iter()
-            .find(|(standard, _)| *standard == name)
-            .map(|(_, text)| *text)
-            .expect("validated standard module")
-    }
-
     fn read(&self) -> Result<std::borrow::Cow<'static, str>> {
         match self {
-            Self::Standard(name) => Ok(std::borrow::Cow::Borrowed(Self::standard_source(name))),
+            Self::Standard(name) => Ok(std::borrow::Cow::Owned(read_standard_with_files(name)?.0)),
             Self::File(path) if super::ide::active() => match super::ide::overlay(path) {
                 Some(text) => Ok(std::borrow::Cow::Owned(text)),
                 None => std::fs::read_to_string(path)
@@ -529,11 +532,22 @@ impl ModuleSource {
         }
     }
 
-    /// Static source length for scheduling large standard modules first; file
-    /// modules use zero so no extra filesystem stat is needed.
+    /// Rough source length hint for scheduling large standard modules first in
+    /// parallel prefetch waves without adding extra filesystem stats.
     fn known_len(&self) -> usize {
         match self {
-            Self::Standard(name) => Self::standard_source(name).len(),
+            Self::Standard(
+                "std.plot"
+                | "std.actor"
+                | "std.markdown"
+                | "std.template"
+                | "std.bigint"
+                | "std.regex"
+                | "std.toml"
+                | "std.json"
+                | "std.actor.http.server",
+            ) => 100_000,
+            Self::Standard(_) => 10_000,
             Self::File(_) => 0,
         }
     }
@@ -1468,7 +1482,7 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
         script: false,
         namespaces: Default::default(),
     };
-    loader.prefetch_from(&module.imports, 0);
+    loader.prefetch_from(&module.imports, 0, true);
     let entry = loader.standard_imports(&module)?;
     loader.modules.push(module);
     loader.dependencies.push(entry);
@@ -1662,6 +1676,7 @@ struct ParsedModule {
     module: Module,
     at: Token,
     input: Option<inputs::File>,
+    standard_inputs: Vec<inputs::File>,
 }
 
 type PrefetchedResult = std::result::Result<ParsedModule, Box<dyn Error + Send + Sync>>;
@@ -1691,10 +1706,20 @@ fn parse_source(source: &ModuleSource, text: &str, name: String) -> Result<(Modu
 }
 
 fn parse_imported(source: &ModuleSource, package: usize, name: String) -> PrefetchedResult {
-    let text = source.read().map_err(sendable)?;
-    let input = match source {
-        ModuleSource::File(path) => Some(inputs::File::new(path, package, text.as_bytes())),
-        ModuleSource::Standard(_) => None,
+    let (text, input, standard_inputs) = match source {
+        ModuleSource::File(path) => {
+            let text = source.read().map_err(sendable)?;
+            let input = inputs::File::new(path, package, text.as_bytes());
+            (text, Some(input), Vec::new())
+        }
+        ModuleSource::Standard(std_name) => {
+            let (text, files) = read_standard_with_files(std_name).map_err(sendable)?;
+            let std_inputs = files
+                .into_iter()
+                .map(|(relative, data)| inputs::File::standard(Path::new(relative), &data))
+                .collect();
+            (std::borrow::Cow::Owned(text), None, std_inputs)
+        }
     };
     if let ModuleSource::File(path) = source {
         let header = crate::script::header(&text, &path.display().to_string()).map_err(sendable)?;
@@ -1709,7 +1734,12 @@ fn parse_imported(source: &ModuleSource, package: usize, name: String) -> Prefet
         }
     }
     let (module, at) = parse_source(source, &text, name).map_err(sendable)?;
-    Ok(ParsedModule { module, at, input })
+    Ok(ParsedModule {
+        module,
+        at,
+        input,
+        standard_inputs,
+    })
 }
 
 pub(super) struct Loader {
@@ -1759,6 +1789,7 @@ impl Loader {
         &self,
         imports: &[Import],
         package: usize,
+        standard_importer: bool,
         seen: &mut HashSet<(ModuleSource, usize)>,
         budget: &mut usize,
         wave: &mut Vec<(ModuleSource, usize, String)>,
@@ -1767,7 +1798,8 @@ impl Loader {
             if *budget == 0 {
                 break;
             }
-            let Ok((dependency, owner)) = self.import_path(import, package) else {
+            let Ok((dependency, owner)) = self.import_path(import, package, standard_importer)
+            else {
                 // Stop scanning this module's imports so DFS reaches the same
                 // resolution error without doing wasted work past it.
                 break;
@@ -1788,7 +1820,7 @@ impl Loader {
     /// Reads and parses reachable imported modules in breadth-first waves on
     /// worker threads so the subsequent DFS walk consumes pre-parsed ASTs in
     /// exact source order.
-    fn prefetch_from(&mut self, imports: &[Import], package: usize) {
+    fn prefetch_from(&mut self, imports: &[Import], package: usize, standard_importer: bool) {
         if super::ide::active() || imports.is_empty() {
             return;
         }
@@ -1801,7 +1833,14 @@ impl Loader {
         let max_waves = 128usize.saturating_sub(self.active.len());
         let mut seen = HashSet::default();
         let mut wave = Vec::new();
-        self.collect_wave(imports, package, &mut seen, &mut budget, &mut wave);
+        self.collect_wave(
+            imports,
+            package,
+            standard_importer,
+            &mut seen,
+            &mut budget,
+            &mut wave,
+        );
         let mut depth = 0usize;
         while !wave.is_empty() && depth < max_waves {
             depth += 1;
@@ -1834,6 +1873,7 @@ impl Loader {
                     self.collect_wave(
                         &parsed.module.imports,
                         owner,
+                        matches!(source, ModuleSource::Standard(_)),
                         &mut seen,
                         &mut budget,
                         &mut next_wave,
@@ -1848,7 +1888,7 @@ impl Loader {
     fn standard_imports(&mut self, module: &Module) -> Result<Vec<usize>> {
         let mut deps = vec![];
         for import in &module.imports {
-            let (dependency, _) = self.import_path(import, 0)?;
+            let (dependency, _) = self.import_path(import, 0, true)?;
             let index = match self.loaded.get(&dependency) {
                 Some(&index) => index,
                 None => {
@@ -1884,16 +1924,29 @@ impl Loader {
         for embed in std::mem::take(&mut module.embeds) {
             let data = match source {
                 ModuleSource::File(path) => self.included(path, package, &embed)?,
-                ModuleSource::Standard(name) => STANDARD_FILES
-                    .iter()
-                    .find(|(module, path, _)| module == name && *path == embed.path)
-                    .map(|(_, _, data)| data.to_vec())
-                    .ok_or_else(|| {
+                ModuleSource::Standard(name) => {
+                    let (_, _, relative) = STANDARD_FILES
+                        .iter()
+                        .find(|(module, path, _)| module == name && *path == embed.path)
+                        .ok_or_else(|| {
+                            embed.at.error(format!(
+                                "`{}` is not packaged with the standard library",
+                                embed.path
+                            ))
+                        })?;
+                    let file = crate::sysroot::stdlib_dir()
+                        .map_err(|e| embed.at.error(e.to_string()))?
+                        .join(relative);
+                    let data = std::fs::read(&file).map_err(|e| {
                         embed.at.error(format!(
-                            "`{}` is not embedded with the standard library",
-                            embed.path
+                            "reading standard library asset `{}`: {e}",
+                            file.display()
                         ))
-                    })?,
+                    })?;
+                    self.inputs
+                        .push(inputs::File::standard(Path::new(relative), &data));
+                    data
+                }
             };
             let kind = if embed.text {
                 Expression::Text(String::from_utf8(data).map_err(|e| {
@@ -1957,20 +2010,28 @@ impl Loader {
         let (mut module, at, input, from_prefetch) =
             if let Some(prefetched) = self.prefetched.remove(&prefetch_key(&source, package)) {
                 let parsed = prefetched.map_err(|e| e as Box<dyn Error>)?;
+                self.inputs.extend(parsed.standard_inputs);
                 let input = parsed.input.map(|file| {
                     self.inputs.push(file);
                     self.inputs.len() - 1
                 });
                 (parsed.module, parsed.at, input, true)
             } else {
-                let mut text = source.read()?;
-                let input = match &source {
+                let (mut text, input) = match &source {
                     ModuleSource::File(path) => {
+                        let text = source.read()?;
                         self.inputs
                             .push(inputs::File::new(path, package, text.as_bytes()));
-                        Some(self.inputs.len() - 1)
+                        (text, Some(self.inputs.len() - 1))
                     }
-                    ModuleSource::Standard(_) => None,
+                    ModuleSource::Standard(std_name) => {
+                        let (text, files) = read_standard_with_files(std_name)?;
+                        for (relative, data) in files {
+                            self.inputs
+                                .push(inputs::File::standard(Path::new(relative), &data));
+                        }
+                        (std::borrow::Cow::Owned(text), None)
+                    }
                 };
                 if let ModuleSource::File(path) = &source {
                     let header = crate::script::header(&text, &path.display().to_string())?;
@@ -2014,12 +2075,13 @@ impl Loader {
                 (module, at, input, false)
             };
         self.embed(&source, package, &mut module)?;
+        let standard_importer = matches!(source, ModuleSource::Standard(_));
         if !from_prefetch {
-            self.prefetch_from(&module.imports, package);
+            self.prefetch_from(&module.imports, package, standard_importer);
         }
         let mut deps = Vec::new();
         for import in &module.imports {
-            let (dependency, owner) = self.import_path(import, package)?;
+            let (dependency, owner) = self.import_path(import, package, standard_importer)?;
             if let Some(input) = input {
                 self.inputs[input].import(&import.module, &dependency, owner);
             }
@@ -2096,15 +2158,28 @@ impl Loader {
         Ok(())
     }
 
-    fn import_path(&self, import: &Import, package: usize) -> Result<(ModuleSource, usize)> {
-        self.module_source(import, package)
-            .map_err(|e| self.module_import_error(import, package).unwrap_or(e))
+    fn import_path(
+        &self,
+        import: &Import,
+        package: usize,
+        standard_importer: bool,
+    ) -> Result<(ModuleSource, usize)> {
+        self.module_source(import, package, standard_importer)
+            .map_err(|e| {
+                self.module_import_error(import, package, standard_importer)
+                    .unwrap_or(e)
+            })
     }
 
     /// For `from p import sub` where `p.sub` is a module: `from` imports
     /// declarations only, since imports do not re-export (issue #587). Called
     /// only after an import fails, so ordinary imports probe nothing.
-    fn module_import_error(&self, import: &Import, package: usize) -> Option<Box<dyn Error>> {
+    fn module_import_error(
+        &self,
+        import: &Import,
+        package: usize,
+        standard_importer: bool,
+    ) -> Option<Box<dyn Error>> {
         let item = import.item.as_ref()?;
         let module = Import {
             at: import.at.clone(),
@@ -2113,7 +2188,8 @@ impl Loader {
             item: None,
             binding: String::new(),
         };
-        self.module_source(&module, package).ok()?;
+        self.module_source(&module, package, standard_importer)
+            .ok()?;
         Some(
             import
                 .at
@@ -2121,13 +2197,15 @@ impl Loader {
         )
     }
 
-    fn module_source(&self, import: &Import, package: usize) -> Result<(ModuleSource, usize)> {
+    fn module_source(
+        &self,
+        import: &Import,
+        package: usize,
+        standard_importer: bool,
+    ) -> Result<(ModuleSource, usize)> {
         let first = import.module.split('.').next().unwrap();
         if first == "std" {
-            let Some(&(name, _)) = STANDARD_MODULES
-                .iter()
-                .find(|(name, _)| *name == import.module)
-            else {
+            let Some(module) = find_standard_module(&import.module) else {
                 let available: Vec<_> = public_modules().collect();
                 return Err(import.at.error(format!(
                     "unknown standard library module `{}`; available modules: {}",
@@ -2135,10 +2213,21 @@ impl Loader {
                     available.join(", ")
                 )));
             };
-            return Ok((ModuleSource::Standard(name), package));
+            return Ok((ModuleSource::Standard(module.name), package));
+        }
+        if standard_importer {
+            return Err(import.at.error(format!(
+                "standard library modules can only import `std.*` modules, not `{}`",
+                import.module
+            )));
         }
         let parts: Vec<_> = import.module.split('.').collect();
-        let current = &self.packages[package];
+        let Some(current) = self.packages.get(package) else {
+            return Err(import.at.error(format!(
+                "standard library modules can only import `std.*` modules, not `{}`",
+                import.module
+            )));
+        };
         if let Some(&(_, owner)) = current
             .dependencies
             .iter()
@@ -2328,8 +2417,13 @@ fn resolve_graph(mut loader: Loader, at: Token, options: Resolution) -> Result<R
     let inputs = inputs::Inputs::new(std::mem::take(&mut loader.inputs));
     let modules = std::mem::take(&mut loader.modules);
     let dependencies = std::mem::take(&mut loader.dependencies);
+    let standard_indices: HashSet<usize> = loader
+        .loaded
+        .iter()
+        .filter_map(|(source, &index)| matches!(source, ModuleSource::Standard(_)).then_some(index))
+        .collect();
     let mut result = resolve(modules, dependencies, at, options, &|i, import| {
-        loader.module_import_error(import, loader.owners[i])
+        loader.module_import_error(import, loader.owners[i], standard_indices.contains(&i))
     })?;
     result.inputs = inputs;
     result
@@ -5082,7 +5176,7 @@ mod tests {
         // them in one program.
         let (alloc_modules, other_modules): (Vec<_>, Vec<_>) = STANDARD_MODULES
             .iter()
-            .map(|(name, _)| *name)
+            .map(|module| module.name)
             .partition(|name| *name == "std.alloc" || *name == "std.experimental.alloc");
         for group in [&alloc_modules, &other_modules] {
             let mut source = String::new();
@@ -5097,5 +5191,41 @@ mod tests {
                 .check()
                 .unwrap_or_else(|error| panic!("eager std IR/ownership check failed: {error}"));
         }
+    }
+
+    #[test]
+    fn multi_part_standard_location_mapping_handles_empty_parts_and_eof() {
+        let root = crate::sysroot::stdlib_dir().unwrap();
+        let part0 = root
+            .join("std/actor/http/server.plenty")
+            .canonicalize()
+            .unwrap();
+        let part1 = root
+            .join("internal/actor_http_workers.plenty")
+            .canonicalize()
+            .unwrap();
+        let std_path = "std/actor/http/server.plenty";
+
+        // Part 0 has 2 lines, Part 1 has 3 lines.
+        let mut overlay = HashMap::default();
+        overlay.insert(part0.clone(), "a\nb\n".to_owned());
+        overlay.insert(part1.clone(), "c\nd\ne\n".to_owned());
+
+        // Line 2 is the end of part 0; line 3 is line 1 of part 1 (never line 3 of part 0).
+        let (p, l) = standard_location_to_disk(std_path, 2, Some(&overlay)).unwrap();
+        assert_eq!((p.canonicalize().unwrap(), l), (part0.clone(), 2));
+        let (p, l) = standard_location_to_disk(std_path, 3, Some(&overlay)).unwrap();
+        assert_eq!((p.canonicalize().unwrap(), l), (part1.clone(), 1));
+        // EOF on the final part (combined line 6) maps to line 4 of part 1, not line 1.
+        let (p, l) = standard_location_to_disk(std_path, 6, Some(&overlay)).unwrap();
+        assert_eq!((p.canonicalize().unwrap(), l), (part1.clone(), 4));
+
+        // An empty part 0 contributes 0 lines in both directions.
+        overlay.insert(part0.clone(), String::new());
+        let (file, combined) = disk_location_to_standard(&part1, 1, Some(&overlay)).unwrap();
+        assert_eq!(file, super::ide::File::Standard(std_path.to_owned()));
+        assert_eq!(combined, 1);
+        let (p, l) = standard_location_to_disk(std_path, 1, Some(&overlay)).unwrap();
+        assert_eq!((p.canonicalize().unwrap(), l), (part1, 1));
     }
 }

@@ -16,7 +16,7 @@ run `just release patch --execute`, create release tags, or push.
 | Package | Version policy |
 |---|---|
 | `plenty` | The language release version. `cargo release` bumps it in `Cargo.toml` and `Cargo.lock` |
-| `plenty-runtime` | Private and embedded in the compiler. Keeps its own version; `plenty-runtime/release.toml` excludes it, so it is never bumped or tagged |
+| `plenty-runtime` | Private and packaged as static archives in `lib/plenty/` beside the compiler. Keeps its own version; `plenty-runtime/release.toml` excludes it, so it is never bumped or tagged |
 | `plenty-dataframe-engine` | Separately built workspace; its crate version is internal. Release archives bundle it under the Plenty version on Linux, macOS ARM64 and Windows x86-64, with the ABI generation in the shared-library filename |
 | `plenty-linalg-engine` | Separately built faer workspace with the same release-version and ABI-generation policy |
 
@@ -290,7 +290,7 @@ bundled engines:
 
 - **Linux (x86-64 and AArch64):** Bundles both ELF engines as `bin/libplenty_NAME_v1.so` beside the compiler, plus `bin/NAME-notices/` (licenses, notices, and `engine.json` recording release/source, target, and checksum). `build.sh` builds each engine and `package.sh --engine NAME=LIBRARY` installs it via `package-engine.py`, which rejects wrong SONAMEs, embedded search paths, unsupported dependencies/symbol versions, and missing stdlib facade symbols. See the [ARM harness](linux-aarch64.md) for pre-native-runner emulated evidence.
 - **macOS and Windows (experimental):** `build-native.sh` natively builds and validates the dataframe dylib (macOS 11+ minimum, `@rpath/libplenty_dataframe_v1.dylib`, system-only dependencies, linker ad-hoc signatures) or DLL (audited x86-64 PE headers, dynamic MSVC runtime via Build Tools, all facade exports). Native archives are unsigned/unnotarized beyond ad-hoc macOS signatures and marked experimental in release notes; clean smoke tests verify Parquet queries, compiler/`--dist` relocation, and missing-engine errors.
-- **Reproducible packaging:** `archive.py` writes sorted entries with fixed owners, modes (`0755` compiler binaries, `0644` libraries/notices), and `SOURCE_DATE_EPOCH` timestamps. The archive README covers using and shipping the engines.
+- **Reproducible packaging:** `archive.py` writes sorted entries with fixed owners, modes (`0755` directories and compiler binaries, `0444` `stdlib/` files, `0644` libraries/notices), and `SOURCE_DATE_EPOCH` timestamps. The archive README covers using and shipping the engines.
 
 Normal compiler builds remain independent of Polars and faer, and the compiler
 links neither; programs load an engine only when they reach it.

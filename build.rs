@@ -245,28 +245,66 @@ fn main() {
         )
     );
     let vendor = build_vendored(&out);
+    let native = out.join("native");
+    std::fs::create_dir_all(&native).unwrap();
     timed("SQLite", || {
-        sqlite_build::build(Path::new("plenty-runtime/native"), &vendor)
+        sqlite_build::build(Path::new("plenty-runtime/native"), &native)
     });
     timed("Brotli", || {
-        brotli_build::build(Path::new("plenty-runtime/native"), &vendor)
+        brotli_build::build(Path::new("plenty-runtime/native"), &native)
     });
-    timed("ring", || build_ring(&vendor));
+    timed("ring", || build_ring(&native));
     timed("bigint vector kernel", || {
-        bigint_vector_build::build(Path::new("plenty-runtime/native"), &vendor)
+        bigint_vector_build::build(Path::new("plenty-runtime/native"), &native)
     });
     build_cached_runtime(&out, &vendor, true, false);
     build_cached_runtime(&out, &vendor, false, false);
+
+    // Stage all unbundled runtime artifacts (Rust runtime staticlibs, native
+    // hook objects, and shared pure-C static archives) into OUT_DIR/runtime/.
+    let staged = out.join("runtime");
+    std::fs::create_dir_all(&staged).unwrap();
+    let app_archive = staged.join("libplenty_runtime.a");
+    std::fs::copy(out.join("libplenty_runtime.a"), &app_archive).unwrap();
+    let lib_archive = staged.join("libplenty_library_runtime.a");
+    std::fs::copy(out.join("libplenty_library_runtime.a"), &lib_archive).unwrap();
     println!(
         "cargo:rustc-env=PLENTY_RUNTIME_ARCHIVE_SHA256={}",
-        runtime_vendor_cache::sha256_file(&out.join("libplenty_runtime.a"))
-            .expect("hash embedded application runtime archive")
+        runtime_vendor_cache::sha256_file(&app_archive).expect("hash application runtime archive")
     );
     println!(
         "cargo:rustc-env=PLENTY_LIBRARY_RUNTIME_ARCHIVE_SHA256={}",
-        runtime_vendor_cache::sha256_file(&out.join("libplenty_library_runtime.a"))
-            .expect("hash embedded library runtime archive")
+        runtime_vendor_cache::sha256_file(&lib_archive).expect("hash library runtime archive")
     );
+
+    // Stage the pure-C static archives once so they are shared across
+    // application, library, and profile runtimes without duplication.
+    let mut c_names: Vec<&str> = vec![sqlite_build::ARCHIVE, brotli_build::ARCHIVE, RING_ARCHIVE];
+    if bigint_vector_build::supported() {
+        c_names.extend(bigint_vector_build::ARCHIVES);
+    }
+    let mut c_manifest = Vec::with_capacity(c_names.len());
+    for name in c_names {
+        let filename = c_archive_filename(name);
+        let src = native.join(&filename);
+        let dst = staged.join(&filename);
+        std::fs::copy(&src, &dst).unwrap_or_else(|e| {
+            panic!(
+                "staging C archive {} -> {}: {e}",
+                src.display(),
+                dst.display()
+            )
+        });
+        strip_runtime_archive(&dst);
+        let digest = runtime_vendor_cache::sha256_file(&dst)
+            .unwrap_or_else(|e| panic!("hash staged C archive {}: {e}", dst.display()));
+        c_manifest.push(format!("{filename}={digest}"));
+    }
+    println!(
+        "cargo:rustc-env=PLENTY_NATIVE_C_ARCHIVES={}",
+        c_manifest.join(";")
+    );
+
     // These objects implement GNU ld --wrap interposition; target admission
     // rejects their use on other hosts before linking.
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
@@ -274,8 +312,68 @@ fn main() {
         let profile = out.join("profile");
         std::fs::create_dir_all(&profile).unwrap();
         build_cached_runtime(&profile, &vendor, true, true);
+        let profile_archive = staged.join("libplenty_profile_runtime.a");
+        std::fs::copy(profile.join("libplenty_runtime.a"), &profile_archive).unwrap();
+        println!(
+            "cargo:rustc-env=PLENTY_PROFILE_RUNTIME_ARCHIVE_SHA256={}",
+            runtime_vendor_cache::sha256_file(&profile_archive)
+                .expect("hash profile runtime archive")
+        );
         build_native_object(&out, TEST_HOOKS, "plenty_test_hooks.o");
         build_native_object(&out, FUZZ_DRIVER, "plenty_fuzz_driver.o");
+        let hooks = staged.join("plenty_test_hooks.o");
+        let fuzz = staged.join("plenty_fuzz_driver.o");
+        std::fs::copy(out.join("plenty_test_hooks.o"), &hooks).unwrap();
+        std::fs::copy(out.join("plenty_fuzz_driver.o"), &fuzz).unwrap();
+        println!(
+            "cargo:rustc-env=PLENTY_TEST_HOOKS_SHA256={}",
+            runtime_vendor_cache::sha256_file(&hooks).expect("hash test hooks object")
+        );
+        println!(
+            "cargo:rustc-env=PLENTY_FUZZ_DRIVER_SHA256={}",
+            runtime_vendor_cache::sha256_file(&fuzz).expect("hash fuzz driver object")
+        );
+    }
+    println!("cargo:rerun-if-env-changed=PLENTY_RELEASE_BUILD");
+    let release_build = std::env::var_os("PLENTY_RELEASE_BUILD").is_some_and(|v| v == "1");
+    if release_build {
+        // Release binaries ship beside `stdlib/` and `lib/plenty/` and must not
+        // bake build-host checkout or target paths into `.rodata`.
+        println!("cargo:rustc-env=PLENTY_BUILD_PROFILE_DIR=");
+        println!("cargo:rustc-env=PLENTY_BUILD_RUNTIME_DIR=");
+        println!("cargo:rustc-env=PLENTY_BUILD_STDLIB_DIR=");
+    } else {
+        // Cargo places binaries in `<profile>/` (and tests in `<profile>/deps/`)
+        // while OUT_DIR lives under `<profile>/build/.../out`.
+        let profile_dir = out
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+            .and_then(Path::parent)
+            .expect("Cargo OUT_DIR must live under <profile>/build/");
+        let stdlib_dir =
+            PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("stdlib");
+        println!(
+            "cargo:rustc-env=PLENTY_BUILD_PROFILE_DIR={}",
+            profile_dir.display()
+        );
+        println!(
+            "cargo:rustc-env=PLENTY_BUILD_RUNTIME_DIR={}",
+            staged.display()
+        );
+        println!(
+            "cargo:rustc-env=PLENTY_BUILD_STDLIB_DIR={}",
+            stdlib_dir.display()
+        );
+    }
+}
+
+fn c_archive_filename(name: &str) -> String {
+    let is_msvc = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if is_msvc {
+        format!("{name}.lib")
+    } else {
+        format!("lib{name}.a")
     }
 }
 
@@ -731,15 +829,7 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool, profile: bool) {
         "-o",
     ]);
     rustc.arg(&archive);
-    rustc.arg(format!("-lstatic={}", sqlite_build::ARCHIVE));
-    rustc.arg(format!("-lstatic={RING_ARCHIVE}"));
-    if bigint_vector_build::supported() {
-        for archive in bigint_vector_build::ARCHIVES {
-            rustc.arg(format!("-lstatic={archive}"));
-        }
-    }
     rustc.arg(format!("-Ldependency={}", vendor.display()));
-    rustc.arg(format!("-Lnative={}", vendor.display()));
     for name in RUNTIME_EXTERNS {
         rustc.arg(extern_arg(vendor, name));
     }

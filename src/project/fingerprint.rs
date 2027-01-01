@@ -5,9 +5,10 @@
 //! The digest covers the name of every regular file and symbolic link (with
 //! its target's name) below each package's source root, so an added module
 //! rebuilds even if it shadows nothing; the package graph, the entry, the
-//! kind of target, the code generation and linker options, and the
-//! compiler's identity. The compiler embeds `std` and the runtime, so its
-//! identity covers both.
+//! kind of target, the code generation and linker options, the compiler's
+//! identity, and (for linked targets) the unbundled runtime archives in
+//! `lib/plenty/`. Standard-library files read from `stdlib/` are recorded in
+//! [`Inputs`](crate::frontend::Inputs).
 //!
 //! It also covers the canonical entry and source roots. A package's source
 //! root must not be a symbolic link. The contents are not hashed here. The
@@ -44,6 +45,28 @@ pub(super) fn digest(
     // nothing.
     let identity = crate::frontend::graph_identity(entry, graph);
     field(&format!("{identity:?}"));
+    // Track the canonical `stdlib/` root for both checked and linked targets
+    // so switching `PLENTY_STDLIB` / `PLENTY_SYSROOT` (including between a
+    // nested root and its parent) invalidates project reuse while equivalent
+    // spellings of the same root keep hitting.
+    field(&format!("{:?}", crate::sysroot::stdlib_dir().ok()));
+    // Track unbundled static runtime archives for linked targets using full
+    // file identity (including Unix dev/ino/ctime) so replacing or editing
+    // `lib/plenty/` in place or pointing `PLENTY_RUNTIME_DIR` elsewhere
+    // invalidates cached build outputs and re-runs SHA-256 verification.
+    if kind != "library" {
+        let runtime_dir = crate::sysroot::runtime_dir().ok();
+        field(&format!("{runtime_dir:?}"));
+        if let Some(dir) = runtime_dir {
+            for artifact in crate::sysroot::all_runtime_artifacts() {
+                field(artifact.name);
+                field(&format!(
+                    "{:?}",
+                    crate::sysroot::artifact_identity(&dir, &artifact)
+                ));
+            }
+        }
+    }
     // Moving/replacing an optional shared engine changes the RUNPATH of an
     // executable that reaches it. Missing/unused engines never fail fingerprinting.
     for engine in crate::toolchain::ENGINES {

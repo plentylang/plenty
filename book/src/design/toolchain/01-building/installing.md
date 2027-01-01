@@ -15,6 +15,8 @@ plenty-VERSION-x86_64-unknown-linux-gnu/
   bin/dataframe-notices/      its manifest and licenses
   bin/libplenty_linalg_v1.so  faer engine for std.linalg
   bin/linalg-notices/         its manifest and licenses
+  stdlib/                     Plenty standard library source files
+  lib/plenty/                 prebuilt static runtime and C archives
   README.md                   requirements and installation
   LICENSE-MIT                 Plenty's license: MIT or Apache-2.0,
   LICENSE-APACHE                at your option
@@ -22,9 +24,13 @@ plenty-VERSION-x86_64-unknown-linux-gnu/
   licenses/rust/              the Rust standard library's notices
 ```
 
-The executables embed the standard library and ordinary runtime. On Linux,
-keep both shared engines beside the compiler. Programs depend on an engine
-only if they reach its native operations. See [application deployment](../../stdlib/dataframe-deployment.md)
+The standard library sources live in `stdlib/` and the prebuilt static runtime
+archives live in `lib/plenty/` beside `bin/`; keep the extracted directory
+together when moving or renaming it. Compiled programs link statically against
+`lib/plenty/` and remain standalone executables unless they reach an optional
+shared engine (`std.dataframe` or `std.linalg`). On Linux, keep both shared
+engines beside the compiler. Programs depend on an engine only if they reach
+its native operations. See [application deployment](../../stdlib/dataframe-deployment.md)
 to ship the required libraries.
 
 ## Requirements
@@ -45,7 +51,7 @@ musl distributions such as Alpine are outside the native target set; see
 [native linking and targets](linking.md).
 
 Plenty generates machine code itself and runs `cc` only to link it with the
-embedded runtime and the system C library, as described in
+packaged static runtime in `lib/plenty/` and the system C library, as described in
 [native linking](linking.md). It is not a self-contained toolchain. Install the
 linking prerequisites:
 
@@ -81,8 +87,8 @@ and for 64-bit Windows:
 | `plenty-VERSION-aarch64-apple-darwin.tar.gz` | macOS 11 or later on Apple silicon; the Xcode Command Line Tools (`xcode-select --install`) for linking |
 | `plenty-VERSION-x86_64-pc-windows-msvc.zip` | Windows 10, Windows Server 2016, or later on x86-64; Visual Studio Build Tools with the "Desktop development with C++" workload and the Windows SDK, which also supply the MSVC runtime the compiler uses |
 
-Both contain `bin/plenty`, `bin/plentyc` (`.exe` on Windows), the README,
-licenses and notices. Both include the dataframe engine and
+Both contain `bin/plenty`, `bin/plentyc` (`.exe` on Windows), `stdlib/`,
+`lib/plenty/`, the README, licenses and notices. Both include the dataframe engine and
 `bin/dataframe-notices/`: `bin/libplenty_dataframe_v1.dylib` on macOS,
 `bin/plenty_dataframe_v1.dll` on Windows. Linear algebra remains unavailable
 on these two platforms. The release
