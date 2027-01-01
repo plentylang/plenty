@@ -879,22 +879,24 @@ def settle[P, W](desk: &mut Desk[P], client: &mut Client[Post[P], W], services: 
                 done = False
             case Err(cause):
                 return Err(broken(cause))
-    if len(desk.tasks) > 0:
+    # To try, the newest first. Tasks that waited before come before new ones,
+    # and stay where they are unless they are to be tried again.
+    mut queue = kept(list[Waiting[P]]())?
+    while len(desk.tasks) > 0 and (again or desk.tasks[-1].since.is_none()):
+        if Some(entry) = desk.tasks.pop():
+            kept(queue.append(entry))?
+    if len(queue) > 0:
         now = std.time.monotonic_now()
-        mut queue = replace(desk.tasks, kept(list[Waiting[P]]())?)
-        queue.reverse()
-        # Where the first task for each receiver without room is.
-        mut stuck = kept(list[i64]())?
         while Some(entry) = queue.pop():
             since = entry.since
             mut task = entry.task
             mut is_behind = False
             mut is_refused = False
-            for index in &stuck:
-                if same_receiver(&desk.tasks[*index].task, &task):
+            for earlier in &desk.tasks:
+                if same_receiver(&earlier.task, &task):
                     is_behind = True
                     break
-            if not is_behind and (again or since.is_none()):
+            if not is_behind:
                 match attempt(desk, client, services, task, context)?:
                     case Some(returned):
                         task = returned
@@ -910,8 +912,6 @@ def settle[P, W](desk: &mut Desk[P], client: &mut Client[Post[P], W], services: 
             if is_refused and now.saturating_duration_since(&first) >= seconds(1u32):
                 kept(desk.dropped.append((author(&task), is_disconnect(&task))))?
                 continue
-            if not is_behind:
-                kept(stuck.append(len(desk.tasks)))?
             kept(desk.tasks.append(Waiting[P](task, Some(first))))?
     if again:
         # At most last_pause before.
