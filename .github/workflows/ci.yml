@@ -56,7 +56,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      # Deletes the superseded build cache on main.
+      # Deletes superseded build caches on main.
       actions: write
     steps:
       - uses: actions/checkout@v4
@@ -68,22 +68,24 @@ jobs:
           for toolkit in iced egui; do
             cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path experiments/packages/$toolkit/native/Cargo.toml
           done
-      - uses: ./.github/actions/cargo-target-restore
-        id: gui
-        with:
-          role: gui
-          target: target/std-gui
-          paths: target/std-gui
       - run: python3 -B scripts/build_book_examples.py --plenty target/ci/plenty
         env:
           CARGO_NET_OFFLINE: "true"
-      - uses: ./.github/actions/cargo-target-save
-        with:
-          target: target/std-gui
-          paths: target/std-gui
-          key: ${{ steps.gui.outputs.key }}
-          matched-key: ${{ steps.gui.outputs.matched-key }}
-          token: ${{ github.token }}
+      # Makes room before the longest job, the archives' host tests, saves its
+      # build. GitHub would otherwise evict builds that are still in use.
+      - &delete-superseded
+        name: Delete superseded build caches
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[]' | jq -s . > caches.json
+          for id in $(python3 -B scripts/ci_build_cache.py superseded caches.json); do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" ||
+              echo "::warning::could not delete cache $id"
+          done
+
   native-engines:
     if: *check-main
     name: Optional ${{ matrix.engine }} engine (${{ matrix.runner }})
@@ -301,7 +303,6 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     # See .github/actions/ci-build.
     env:
-      CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "0"
     steps:
@@ -371,15 +372,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # For the jobs that could not delete their own.
-      - name: Delete superseded build caches
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[]' | jq -s . > caches.json
-          for id in $(python3 -B scripts/ci_build_cache.py superseded caches.json); do
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
-          done
+      - *delete-superseded
       - name: Summarize job and step durations
         env:
           GH_TOKEN: ${{ github.token }}

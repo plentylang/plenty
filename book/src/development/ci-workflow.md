@@ -104,11 +104,13 @@ digest and time with the build; `restore` gives a file that time back if its
 content is the same. Changed files keep the current time. Cargo therefore
 rebuilds the same crates it would in a checkout that stayed in place.
 
-The `ci`, `lint`, `qualification`, `release-host` and `native-release` builds
-are incremental: a change to one file of the compiler recompiles the parts it
-affects. Incremental state does not slow the compiler
-that the tests run. They contain no debug information, which would double the
-cache, so a backtrace from a CI test has function names but no line numbers.
+Only the `release-host` build is incremental. Its job is the longest, and with
+incremental state a changed compiler builds about four times as fast. That
+state nearly triples a cache, so the other jobs, which end well before, do
+without. Incremental state does not slow the compiler that the tests run.
+
+No saved build has debug information, which would double its size, so a
+backtrace from a CI test has function names but no line numbers.
 
 A role is a set of jobs with the same profile, features and flags:
 
@@ -116,13 +118,14 @@ A role is a set of jobs with the same profile, features and flags:
 |---|---|---|
 | `ci` | Test shards, doctests, proxy, engine tests, documentation, book examples | `target/ci` |
 | `lint` | Lint | `target/debug` |
-| `engine-*`, `gui` | Optional engines, book examples | The engine's or GUI toolkits' own target directory |
+| `engine-*` | Optional engines | The engine's own target directory |
 | `qualification` | Native OS qualification | `target/qualification/debug` |
 | `release-host`, `release-tests` | Host and glibc 2.28 tests of the release archives | Their `ci` profile output |
 | `release-engine-*`, `native-release`, `native-engine` | Linux engines; macOS and Windows compilers and engines | Their release output |
 
-The glibc 2.28 release compiler keeps only its dependencies' sources. The jobs
-that wait for it finish well before the longest ones, so its build is not worth
+The glibc 2.28 release compiler keeps only its dependencies' sources, and the
+GUI toolkits of the book examples keep nothing. Those jobs, and the ones that
+wait for them, finish well before the longest one, so their builds are not worth
 the space.
 
 Add a job to a role only if it runs the same Cargo builds; otherwise each job
@@ -131,8 +134,10 @@ false: it reuses dependencies and compiles this repository's crates itself.
 
 GitHub keeps 10 GB of caches for a repository and evicts the least recently
 used beyond that. Each save deletes the build it replaces where the job has
-permission, and the **Check timing report** job deletes the rest. Check the
-total after adding a role:
+permission. The book examples job and the **Check timing report** job delete the
+rest: a run keeps the old and the new build for a while, and the total must fit
+then too. Leave about 2 GB free between runs, and check the total after adding a
+role:
 
 ```sh
 gh api repos/OWNER/REPO/actions/cache/usage
@@ -228,10 +233,11 @@ same way.
 
 ### Timings
 
-Every job in every workflow has `timeout-minutes: 30`. The slowest jobs finish
-in about 25 minutes, so a hung test fails its job within half an hour instead of
-holding a runner for hours. Keep new jobs within this limit; split work across
-jobs or shards rather than raising it.
+Jobs have `timeout-minutes: 30`, so a hung test fails its job within half an
+hour instead of holding a runner for hours. Keep new jobs within this limit;
+split work across jobs or shards rather than raising it. The release archives'
+host test job has 45 minutes: without a cache it takes over 30, and a job that
+is cancelled saves no cache for the next run.
 
 The Cargo workflow ends with a **Check timing report** job, also after failed
 checks. Its job summary shows jobs ranked by duration and a table of step names

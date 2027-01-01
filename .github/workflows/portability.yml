@@ -28,7 +28,6 @@ jobs:
       PYTHON: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'python' || 'python3' }}
       CARGO_TARGET_DIR: target/qualification
       # See .github/actions/ci-build.
-      CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "0"
     defaults:
