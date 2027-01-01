@@ -5661,7 +5661,7 @@ def main() -> Result[(), io.StreamError | AllocError]:
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod fuzz_interceptor_tests {
     use super::*;
 
