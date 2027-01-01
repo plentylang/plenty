@@ -17,6 +17,8 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 LINUX = (("x86_64-unknown-linux-gnu", "ubuntu-24.04"),
          ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"))
+# Each Linux target's suite runs in this many test jobs, from one build.
+TEST_SHARDS = 3
 # Same runners as .github/workflows/portability.yml.
 MACOS = (("aarch64-apple-darwin", "macos-15"),)
 WINDOWS = (("x86_64-pc-windows-msvc", "windows-2025"),)
@@ -37,12 +39,15 @@ def facts(target):
 
 def matrices(select="all"):
     chosen = {target for target, _ in SELECTIONS[select]}
-    builds, engines, smokes, native = [], [], [], []
+    builds, tests, engines, smokes, native = [], [], [], [], []
     for target, runner in LINUX:
         if target not in chosen:
             continue
         _, image, smoke = facts(target)
         builds.append({"target": target, "runner": runner, "image": image})
+        tests.extend({"target": target, "runner": runner, "image": image,
+                      "shard": shard, "shards": TEST_SHARDS}
+                     for shard in range(1, TEST_SHARDS + 1))
         engines.extend({"target": target, "runner": runner, "image": image, "engine": name}
                        for name in ("dataframe", "linalg"))
         smokes.extend({"target": target, "runner": runner, "image": item} for item in smoke)
@@ -54,6 +59,7 @@ def matrices(select="all"):
     targets = [target for target, _ in LINUX + NATIVE if target in chosen]
     return {
         "build_matrix": {"include": builds},
+        "test_matrix": {"include": tests},
         "engine_matrix": {"include": engines},
         "smoke_matrix": {"include": smokes},
         "native_matrix": {"include": native},

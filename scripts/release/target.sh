@@ -42,6 +42,7 @@ case "$PLENTY_RELEASE_TARGET" in
         SMOKE_IMAGES="${SMOKE_IMAGES_AARCH64:-}"
         RUSTUP_INIT_SHA256="${RUSTUP_INIT_SHA256_AARCH64:-}"
         MOLD_SHA256="${MOLD_SHA256_AARCH64:-}"
+        NEXTEST_SHA256="${NEXTEST_SHA256_AARCH64:-}"
         ;;
     aarch64-apple-darwin)
         release_os=macos
