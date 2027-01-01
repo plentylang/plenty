@@ -24,11 +24,13 @@ def watch(finished: CancellationToken) -> bool:
     finished.cancel()
     seen
 
+# Starts without a list: one made by `main` lives outside the actor's heap, and
+# would leak if the stage closed while `started` was suspended (issue #1204).
 pub class Busy:
-    held: list[i64]
+    held: Option[list[i64]]
 
     pub def started(self: &mut Busy, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
-        self.held = [0 for _ in range(1024)]?
+        self.held = Some([0 for _ in range(1024)]?)
         drop(context.every(&milliseconds(1), 0).unwrap())
         Ok(())
 
@@ -48,7 +50,7 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
     mut actors = stage[Busy, i64, AllocError](3, 4, 4)?
     actors.add_timers(3)?
     for _ in range(3):
-        actors.start(Busy([]?), 65536).unwrap()
+        actors.start(Busy(Nothing), 65536).unwrap()
     finished = CancellationToken()?
     with spawn(watch, finished.share()).unwrap() as watcher:
         print(actors.run(&deadline_after(&monotonic_now(), &seconds(20)).unwrap(), &finished).is_err())?

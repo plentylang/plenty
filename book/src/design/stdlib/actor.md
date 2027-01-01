@@ -763,7 +763,10 @@ A trap in a handler, including an allocation failure that cannot be returned:
   Closing a watched socket also removes it from the stage's selector;
 - gives the parent `Exit.Trapped(kind)`;
 - does not run destructors for the trapped actor's node or the handler's
-  locals, since they lived in the discarded heap.
+  locals. Memory on the actor's heap is returned with it, but what the node
+  received from outside leaks: in `start(Worker([1, 2]?), 65536)`, the list
+  belongs to the caller's allocator. Start the node with empty options and
+  fill them in `started` to avoid this.
 
 `kind` is a `TrapKind`:
 
