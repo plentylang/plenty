@@ -106,7 +106,7 @@ def extract(archive, ext, destination):
             package.extractall(destination)
     else:
         with tarfile.open(archive) as package:
-            package.extractall(destination, filter="data")
+            package.extractall(destination, filter="tar")
 
 
 def system_path():
@@ -301,7 +301,12 @@ def main(argv):
         if required not in paths:
             fail(f"missing {required}")
     for path, (mode, is_dir, owner) in paths.items():
-        want = 0o755 if is_dir or path in executables else 0o644
+        if is_dir or path in executables:
+            want = 0o755
+        elif path.startswith(f"{name}/stdlib/"):
+            want = 0o444
+        else:
+            want = 0o644
         if mode != want or owner not in (None, (0, 0)):
             fail(f"{path} has mode {mode:o} owner {owner}")
 
@@ -314,6 +319,8 @@ def main(argv):
         install = work / "Downloads" / "my releases" / name
         if os.name != "nt" and not os.access(install / "bin" / "plenty", os.X_OK):
             fail("bin/plenty is not executable after extraction")
+        if os.name != "nt" and (install / "stdlib" / "std" / "math.plenty").stat().st_mode & 0o777 != 0o444:
+            fail("stdlib/std/math.plenty is not 0444 after extraction")
 
         step("clean environment")
         env = user_env(install, work)

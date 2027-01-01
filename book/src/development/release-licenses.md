@@ -4,7 +4,7 @@ Plenty is licensed `MIT OR Apache-2.0` (`license` in both manifests). Each relea
 
 ## Compiler and runtime notices
 
-`THIRD-PARTY-NOTICES.md` covers every normal dependency linked into the compiler or its embedded runtime (build scripts and proc macros do not ship), vendored C libraries (SQLite amalgamation, Brotli codec), Rust standard library notices from the build toolchain's `share/doc/rust`, and embedded third-party code or data:
+`THIRD-PARTY-NOTICES.md` covers every normal dependency linked into the compiler or its packaged runtime in `lib/plenty/` (build scripts and proc macros do not ship), vendored C libraries (SQLite amalgamation, Brotli codec), Rust standard library notices from the build toolchain's `share/doc/rust`, and third-party code or data shipped in `stdlib/` or runtime tables:
 
 | Registry table | Component | Upstream source | License |
 | --- | --- | --- | --- |

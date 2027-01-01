@@ -290,7 +290,7 @@ bundled engines:
 
 - **Linux (x86-64 and AArch64):** Bundles both ELF engines as `bin/libplenty_NAME_v1.so` beside the compiler, plus `bin/NAME-notices/` (licenses, notices, and `engine.json` recording release/source, target, and checksum). `build.sh` builds each engine and `package.sh --engine NAME=LIBRARY` installs it via `package-engine.py`, which rejects wrong SONAMEs, embedded search paths, unsupported dependencies/symbol versions, and missing stdlib facade symbols. See the [ARM harness](linux-aarch64.md) for pre-native-runner emulated evidence.
 - **macOS and Windows (experimental):** `build-native.sh` natively builds and validates the dataframe dylib (macOS 11+ minimum, `@rpath/libplenty_dataframe_v1.dylib`, system-only dependencies, linker ad-hoc signatures) or DLL (audited x86-64 PE headers, dynamic MSVC runtime via Build Tools, all facade exports). Native archives are unsigned/unnotarized beyond ad-hoc macOS signatures and marked experimental in release notes; clean smoke tests verify Parquet queries, compiler/`--dist` relocation, and missing-engine errors.
-- **Reproducible packaging:** `archive.py` writes sorted entries with fixed owners, modes (`0755` compiler binaries, `0644` libraries/notices), and `SOURCE_DATE_EPOCH` timestamps. The archive README covers using and shipping the engines.
+- **Reproducible packaging:** `archive.py` writes sorted entries with fixed owners, modes (`0755` directories and compiler binaries, `0444` `stdlib/` files, `0644` libraries/notices), and `SOURCE_DATE_EPOCH` timestamps. The archive README covers using and shipping the engines.
 
 Normal compiler builds remain independent of Polars and faer, and the compiler
 links neither; programs load an engine only when they reach it.

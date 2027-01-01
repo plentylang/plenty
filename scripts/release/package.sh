@@ -86,7 +86,7 @@ name="plenty-$version-$target"
 mkdir -p "$out_dir"
 out_dir="$(cd "$out_dir" && pwd)"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/plenty-package.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
+trap 'chmod -R u+w "$stage" 2>/dev/null || true; rm -rf "$stage"' EXIT
 root="$stage/$name"
 mkdir -p "$root/bin" "$root/lib/plenty" "$root/stdlib" "$root/licenses/rust"
 
@@ -108,7 +108,8 @@ fi
 install -m 0644 "$rust_docs/COPYRIGHT-library.html" "$rust_docs"/licenses/*.txt "$root/licenses/rust/"
 chmod 0644 "$root/README.md" "$root/THIRD-PARTY-NOTICES.md"
 find "$root" -type d -exec chmod 0755 {} +
-find "$root" -type f ! -path "$root/bin/plenty$exe" ! -path "$root/bin/plentyc$exe" -exec chmod 0644 {} +
+find "$root" -type f ! -path "$root/bin/plenty$exe" ! -path "$root/bin/plentyc$exe" ! -path "$root/stdlib/*" -exec chmod 0644 {} +
+find "$root/stdlib" -type f -exec chmod 0444 {} +
 
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
     SOURCE_DATE_EPOCH="$(git -C "$repo" log -1 --format=%ct 2>/dev/null || echo 0)"

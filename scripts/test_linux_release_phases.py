@@ -43,14 +43,23 @@ esac
         self.stub("cargo", '''echo "cargo $*|$RUSTUP_TOOLCHAIN|$RUSTFLAGS|$PLENTY_RUNTIME_RUSTFLAGS|$CFLAGS" >> "$CALL_LOG"
 echo "$CARGO_TARGET_DIR" > "$CALL_LOG.target"
 if [ "${FAIL_STAGE:-}" = "$1" ]; then exit 9; fi
-if [ "$1" = build ]; then
-    mkdir -p "$CARGO_TARGET_DIR/release"
-    cat > "$CARGO_TARGET_DIR/release/plenty" <<'STUB'
+install_plenty_stub() {
+    mkdir -p "$1"
+    cat > "$1/plenty" <<'STUB'
 #!/usr/bin/env bash
 echo "plenty $*" >> "$CALL_LOG"
-if [ "${1:-}" = --stage-runtime ]; then mkdir -p "$2"; fi
+if [ "${FAIL_STAGE:-}" = stage-runtime ]; then exit 9; fi
+if [ "${1:-}" = --stage-runtime ]; then
+    mkdir -p "$2"
+    echo "staged-runtime" > "$2/libplenty_runtime.a"
+fi
 STUB
-    chmod +x "$CARGO_TARGET_DIR/release/plenty"
+    chmod +x "$1/plenty"
+}
+if [ "$1" = build ]; then
+    install_plenty_stub "$CARGO_TARGET_DIR/release"
+elif [ "$1" = nextest ] && [ "${2:-}" = archive ]; then
+    install_plenty_stub "$CARGO_TARGET_DIR/ci"
 fi
 ''')
         self.stub("python3", '''echo "engine $*" >> "$CALL_LOG"
@@ -100,21 +109,24 @@ if [ "${FAIL_STAGE:-}" = engine ]; then exit 9; fi
         result = self.run_build("--phase", "test-build")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("cargo nextest archive --locked --workspace --all-features --cargo-profile ci "
                       f"--archive-file {archive}", calls[0])
-        self.assertIn("cargo test --locked --workspace --all-features --profile ci --doc", calls[1])
-        self.assertTrue(all(call.endswith(flags) for call in calls), calls)
+        self.assertEqual(calls[1], f"plenty --stage-runtime {self.root / 'dist/tests/lib/plenty'}")
+        self.assertIn("cargo test --locked --workspace --all-features --profile ci --doc", calls[2])
+        self.assertTrue(all(call.endswith(flags) for call in (calls[0], calls[2])), calls)
+        self.assertTrue((self.root / "dist/tests/lib/plenty/libplenty_runtime.a").is_file())
         target = Path(Path(f"{self.log}.target").read_text().strip())
 
         self.log.unlink()
         crate.unlink()
-        target.rmdir()
+        shutil.rmtree(target)
         result = self.run_build("--phase", "test-run", "--shard", "2/3")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
         self.assertEqual(calls[0], "rustup component add rustfmt clippy")
         self.assertTrue(crate.exists())
+        self.assertEqual((target / "ci/lib/plenty/libplenty_runtime.a").read_text().strip(), "staged-runtime")
         self.assertIn("cargo nextest run --profile ci --partition slice:2/3 "
                       f"--archive-file {archive} --extract-to {target.parent}", calls[1])
         self.assertTrue(calls[1].endswith(flags), calls[1])
@@ -123,8 +135,8 @@ if [ "${FAIL_STAGE:-}" = engine ]; then exit 9; fi
         # The archive unpacks as `target`, where the tests look for the compiler.
         self.assertEqual(target.name, "target")
 
-        for args, stage in ((("test-build",), "nextest"), (("test-build",), "test"),
-                            (("test-run", "--shard", "1/1"), "nextest")):
+        for args, stage in ((("test-build",), "nextest"), (("test-build",), "stage-runtime"),
+                            (("test-build",), "test"), (("test-run", "--shard", "1/1"), "nextest")):
             with self.subTest(args=args, failure=stage):
                 self.env["FAIL_STAGE"] = stage
                 self.assertEqual(self.run_build("--phase", *args).returncode, 9)

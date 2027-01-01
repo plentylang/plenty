@@ -141,12 +141,19 @@ if [ "$phase" = test-build ] || [ "$phase" = test-run ]; then
     if [ "$phase" = test-build ]; then
         suite=(--locked --workspace --all-features)
         cargo nextest archive "${suite[@]}" --cargo-profile ci --archive-file "$tests/tests.tar.zst"
+        # Stage the build's verified runtime archives for the separate shard
+        # runners (nextest archives omit Cargo's OUT_DIR/runtime/).
+        rm -rf "$tests/lib/plenty"
+        "$CARGO_TARGET_DIR/ci/plenty" --stage-runtime "$tests/lib/plenty"
         # nextest cannot run doctests.
         cargo test "${suite[@]}" --profile ci --doc
         # Some tests run Cargo offline on the runtime crate.
         tar -cf "$tests/registry.tar" -C "$CARGO_HOME" registry/index registry/cache
     else
         tar -xf "$tests/registry.tar" -C "$CARGO_HOME"
+        rm -rf "$CARGO_TARGET_DIR/ci/lib/plenty"
+        mkdir -p "$CARGO_TARGET_DIR/ci/lib"
+        cp -R "$tests/lib/plenty" "$CARGO_TARGET_DIR/ci/lib/plenty"
         cargo nextest run --profile ci --partition "slice:$shard" \
             --archive-file "$tests/tests.tar.zst" \
             --extract-to "$target_dir/shards" --extract-overwrite

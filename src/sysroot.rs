@@ -249,14 +249,25 @@ pub(crate) fn runtime_dir() -> Result<PathBuf> {
     let mut tried = Vec::new();
     // In a source-tree Cargo build, prefer this build's own `OUT_DIR/runtime/`
     // over a possibly stale `target/<profile>/lib/plenty/` staged by an earlier
-    // run. Release builds (`PLENTY_RELEASE_BUILD=1`) leave `BUILD_RUNTIME_DIR`
+    // run. When `OUT_DIR/runtime/` is absent (for example in a sharded
+    // `cargo-nextest` archive extracted onto another runner), fall back to
+    // `<profile>/lib/plenty/` so both `<profile>/plenty` and deeply nested
+    // Cargo test binaries resolve the staged runtime. Release builds
+    // (`PLENTY_RELEASE_BUILD=1`) leave `BUILD_PROFILE_DIR` / `BUILD_RUNTIME_DIR`
     // empty and always resolve beside the executable.
-    if in_build_profile_dir() && !BUILD_RUNTIME_DIR.is_empty() {
-        let dev = PathBuf::from(BUILD_RUNTIME_DIR);
-        if dev.join(RUNTIME_ARCHIVE_NAME).is_file() {
-            return Ok(canonical_dir(dev));
+    if in_build_profile_dir() {
+        if !BUILD_RUNTIME_DIR.is_empty() {
+            let dev = PathBuf::from(BUILD_RUNTIME_DIR);
+            if dev.join(RUNTIME_ARCHIVE_NAME).is_file() {
+                return Ok(canonical_dir(dev));
+            }
+            tried.push(dev);
         }
-        tried.push(dev);
+        let staged = Path::new(BUILD_PROFILE_DIR).join("lib").join("plenty");
+        if staged.join(RUNTIME_ARCHIVE_NAME).is_file() {
+            return Ok(canonical_dir(staged));
+        }
+        tried.push(staged);
     }
     for exe in executable_paths() {
         if let Some(bin_dir) = exe.parent() {
