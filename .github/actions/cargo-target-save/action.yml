@@ -1,0 +1,57 @@
+name: Save a Cargo build
+description: >-
+  Save what cargo-target-restore restored, if this job compiled anything and
+  runs on main. Use it after the build and with the same target and paths.
+
+inputs:
+  target:
+    description: The Cargo target directory
+    default: target
+  paths:
+    description: The parts of it to keep, one path per line
+    required: true
+  key:
+    description: The restore step's key output
+    required: true
+  matched-key:
+    description: The restore step's matched-key output
+    required: true
+  token:
+    description: A token that may delete the entry this one replaces. Without it, the workflow must prune the caches itself.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Record sources
+      id: record
+      if: github.ref == 'refs/heads/main' && inputs.key != inputs.matched-key
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        python="$(command -v python3 || command -v python)"
+        "$python" -B scripts/ci_build_cache.py save "$TARGET"
+    # Deleting first keeps the total below GitHub's 10 GB limit, where it
+    # would evict other jobs' caches.
+    - name: Delete superseded build
+      if: steps.record.outputs.changed == 'true' && inputs.token != '' && inputs.matched-key != ''
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        OLD_KEY: ${{ inputs.matched-key }}
+      run: |
+        curl -sSf -o /dev/null -X DELETE -H "Authorization: Bearer $TOKEN" \
+          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?key=$OLD_KEY" ||
+          echo "::warning::could not delete $OLD_KEY"
+    - name: Save build
+      if: steps.record.outputs.changed == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      env:
+        ZSTD_CLEVEL: "9"
+      with:
+        path: |
+          ${{ inputs.paths }}
+          ${{ inputs.target }}/.rustc_info.json
+          ${{ inputs.target }}/ci-build-sources.json
+        key: ${{ inputs.key }}

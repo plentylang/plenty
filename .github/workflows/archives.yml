@@ -68,25 +68,46 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pinned mold
-        run: |
-          bash scripts/release/install-mold.sh "$RUNNER_TEMP/plenty-mold"
-          echo "$RUNNER_TEMP/plenty-mold/bin" >> "$GITHUB_PATH"
-          echo "COMPILER_PATH=$RUNNER_TEMP/plenty-mold/libexec/mold" >> "$GITHUB_ENV"
-      - name: Check mold is cc's linker
-        run: scripts/ci_check_mold.sh
+      - uses: ./.github/actions/mold
+      # See .github/actions/ci-build for the Cargo settings.
       - name: Select pinned test toolchain
         run: |
           . scripts/release/toolchain.env
           rustup toolchain install "$RUST_VERSION" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
-      - name: Restore host test dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+          {
+            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
+            echo CARGO_INCREMENTAL=1
+            echo CARGO_PROFILE_CI_DEBUG=0
+            echo CARGO_PROFILE_CI_BUILD_OVERRIDE_DEBUG=0
+          } >> "$GITHUB_ENV"
+      - uses: ./.github/actions/cargo-target-restore
+        id: cargo
         with:
-          key: release-host-tests-v1-${{ matrix.runner }}
-          cache-bin: "false"
-      - run: cargo test --locked --workspace --all-features --profile ci
+          role: release-host
+          paths: |
+            target/ci
+            target/plenty-cache/fn
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        with:
+          tool: cargo-nextest@0.9.146
+      # Nearly every test compiles a program. See "Compiled-function cache" in
+      # book/src/development/ci-workflow.md.
+      - run: scripts/ci_fn_cache.sh mark target/plenty-cache/fn
+      - run: cargo nextest run --locked --workspace --all-features --cargo-profile ci --profile ci
+      # nextest cannot run doctests.
+      - run: cargo test --locked --workspace --all-features --profile ci --doc
       - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+      - name: Prune compiled-function cache
+        if: github.ref == 'refs/heads/main'
+        run: scripts/ci_fn_cache.sh prune target/plenty-cache/fn unused-key-
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          target: target
+          paths: |
+            target/ci
+            target/plenty-cache/fn
+          key: ${{ steps.cargo.outputs.key }}
+          matched-key: ${{ steps.cargo.outputs.matched-key }}
 
   build:
     name: Prepare compiler (${{ matrix.target }}, glibc 2.28)
@@ -110,29 +131,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select pinned release environment
-        run: |
-          scripts/release/build.sh --out-dir dist --phase setup
-          . scripts/release/toolchain.env
-          . scripts/release/target.sh
-          {
-            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
-            echo "RUSTFLAGS=-C target-cpu=$release_cpu"
-            echo "PLENTY_RUNTIME_RUSTFLAGS=-C target-cpu=$release_cpu"
-            echo "CFLAGS=$release_cflags"
-            echo "CXXFLAGS=$release_cflags"
-          } >> "$GITHUB_ENV"
-      # Compiler cleanup never traverses either independent engine target.
-      - name: Restore glibc 2.28 dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: |
-            . -> target/release-compiler
-          key: release-glibc-compiler-v2-${{ matrix.target }}-${{ hashFiles('scripts/release/toolchain.env', 'scripts/release/target.sh') }}
-          cache-bin: "false"
+      - uses: ./.github/actions/release-environment
+      # Only the dependencies' sources: nothing that decides how long CI takes
+      # waits for this build, and GitHub's cache space is limited.
+      - uses: ./.github/actions/cargo-target-restore
       - name: Build and audit compiler
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
           scripts/release/build.sh --out-dir dist --phase prepare
@@ -157,6 +161,11 @@ jobs:
     env:
       PLENTY_RELEASE_TARGET: ${{ matrix.target }}
       CARGO_TARGET_DIR: target/release-tests
+      # See .github/actions/ci-build. Incremental state would more than double
+      # this cache.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_CI_DEBUG: "0"
+      CARGO_PROFILE_CI_BUILD_OVERRIDE_DEBUG: "0"
     timeout-minutes: 30
     permissions:
       contents: read
@@ -168,10 +177,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: ./.github/actions/release-environment
+      - uses: ./.github/actions/cargo-target-restore
+        id: cargo
+        with:
+          role: release-tests
+          target: target/release-tests/shards/target
+          paths: target/release-tests/shards/target/ci
       - name: Compile tests and run doctests
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          scripts/release/build.sh --out-dir dist --phase test-build
+        run: scripts/release/build.sh --out-dir dist --phase test-build
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-linux-tests-${{ matrix.target }}
@@ -179,6 +193,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          target: target/release-tests/shards/target
+          paths: target/release-tests/shards/target/ci
+          key: ${{ steps.cargo.outputs.key }}
+          matched-key: ${{ steps.cargo.outputs.matched-key }}
 
   test-shard:
     name: Test (${{ matrix.target }}, glibc 2.28, shard ${{ matrix.shard }}/${{ matrix.shards }})
@@ -257,24 +277,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select pinned release environment
-        run: |
-          scripts/release/build.sh --out-dir dist ${{ !inputs.package_only && '--test' || '' }} --phase setup
-          . scripts/release/toolchain.env
-          . scripts/release/target.sh
-          {
-            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
-            echo "RUSTFLAGS=-C target-cpu=$release_cpu"
-            echo "PLENTY_RUNTIME_RUSTFLAGS=-C target-cpu=$release_cpu"
-            echo "CFLAGS=$release_cflags"
-            echo "CXXFLAGS=$release_cflags"
-          } >> "$GITHUB_ENV"
-      - name: Restore glibc 2.28 engine dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/release-environment
         with:
-          workspaces: plenty-${{ matrix.engine }} -> target
-          key: release-glibc-engine-v2-${{ matrix.target }}-${{ matrix.engine }}-${{ hashFiles('scripts/release/toolchain.env', 'scripts/release/target.sh', 'scripts/build_native_engine.py') }}
-          cache-bin: "false"
+          lint: ${{ inputs.package_only != true }}
+      - uses: ./.github/actions/cargo-target-restore
+        id: cargo
+        with:
+          role: release-engine-${{ matrix.engine }}
+          target: plenty-${{ matrix.engine }}/target
+          paths: plenty-${{ matrix.engine }}/target
+          # A release compiles all of this repository's code itself.
+          reuse-workspace: ${{ inputs.package_only != true }}
       - name: Build Linux engine
         env:
           ENGINE: ${{ matrix.engine }}
@@ -287,6 +300,12 @@ jobs:
           path: engine.tar
           if-no-files-found: error
           retention-days: 1
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          target: plenty-${{ matrix.engine }}/target
+          paths: plenty-${{ matrix.engine }}/target
+          key: ${{ steps.cargo.outputs.key }}
+          matched-key: ${{ steps.cargo.outputs.matched-key }}
 
   package:
     name: Package (${{ matrix.target }}, glibc 2.28)
@@ -314,18 +333,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select pinned release environment
-        run: |
-          scripts/release/build.sh --out-dir dist --phase setup
-          . scripts/release/toolchain.env
-          . scripts/release/target.sh
-          {
-            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
-            echo "RUSTFLAGS=-C target-cpu=$release_cpu"
-            echo "PLENTY_RUNTIME_RUSTFLAGS=-C target-cpu=$release_cpu"
-            echo "CFLAGS=$release_cflags"
-            echo "CXXFLAGS=$release_cflags"
-          } >> "$GITHUB_ENV"
+      - uses: ./.github/actions/release-environment
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: release-linux-compiler-${{ matrix.target }}
@@ -336,7 +344,6 @@ jobs:
           path: artifacts/engines
       - name: Assemble, audit and package Linux release
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           mkdir -p target/release-compiler/release artifacts/libraries
           tar -xf artifacts/compiler.tar -C target/release-compiler/release
           . scripts/release/target.sh
@@ -392,6 +399,10 @@ jobs:
     env:
       PLENTY_RELEASE_TARGET: ${{ matrix.target }}
       CARGO_TARGET_DIR: target/native-release
+      # See .github/actions/ci-build. Only the unit tests use this profile.
+      CARGO_PROFILE_DEV_INCREMENTAL: "true"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "0"
     timeout-minutes: 30
     permissions:
       contents: read
@@ -420,13 +431,20 @@ jobs:
             echo "PLENTY_RUNTIME_RUSTFLAGS=-C target-cpu=$release_cpu"
             if [ "$release_os" = macos ]; then echo "MACOSX_DEPLOYMENT_TARGET=$release_macos_min"; fi
           } >> "$GITHUB_ENV"
-      # Reuse compatible default-branch qualification caches on tag releases.
-      - name: Restore release compiler dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/cargo-target-restore
+        id: cargo
         with:
-          workspaces: . -> target/native-release
-          shared-key: portability-release-v2-${{ matrix.target }}-${{ hashFiles('scripts/release/target.sh') }}
-          cache-bin: "false"
+          role: native-release
+          target: target/native-release
+          paths: |
+            target/native-release/release
+            target/native-release/debug
+          # A release compiles all of this repository's code itself.
+          reuse-workspace: ${{ inputs.package_only != true }}
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        if: inputs.package_only != true
+        with:
+          tool: cargo-nextest@0.9.146
       - name: Build compiler
         env:
           PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
@@ -444,6 +462,14 @@ jobs:
           path: compiler.tar
           retention-days: 1
           if-no-files-found: error
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          target: target/native-release
+          paths: |
+            target/native-release/release
+            target/native-release/debug
+          key: ${{ steps.cargo.outputs.key }}
+          matched-key: ${{ steps.cargo.outputs.matched-key }}
 
   native-engine:
     name: Prepare dataframe (${{ matrix.target }}, experimental)
@@ -469,12 +495,14 @@ jobs:
           . scripts/release/toolchain.env
           rustup toolchain install "$RUST_VERSION" --profile minimal ${{ !inputs.package_only && '--component rustfmt --component clippy' || '' }}
           echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
-      - name: Restore engine dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/cargo-target-restore
+        id: cargo
         with:
-          workspaces: plenty-dataframe -> target
-          shared-key: portability-dataframe-v2-${{ matrix.target }}-${{ hashFiles('scripts/build_native_engine.py') }}
-          cache-bin: "false"
+          role: native-engine
+          target: plenty-dataframe/target
+          paths: plenty-dataframe/target
+          # A release compiles all of this repository's code itself.
+          reuse-workspace: ${{ inputs.package_only != true }}
       - name: Build dataframe engine
         env:
           PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
@@ -487,6 +515,12 @@ jobs:
           path: artifacts/engine.tar
           retention-days: 1
           if-no-files-found: error
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          target: plenty-dataframe/target
+          paths: plenty-dataframe/target
+          key: ${{ steps.cargo.outputs.key }}
+          matched-key: ${{ steps.cargo.outputs.matched-key }}
 
   native-package:
     name: Package (${{ matrix.target }}, experimental)

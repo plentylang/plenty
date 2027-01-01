@@ -54,19 +54,36 @@ jobs:
     name: Link build-only book examples
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      # Deletes the superseded build cache on main.
+      actions: write
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq mold libx11-dev libxkbcommon-x11-dev libegl1-mesa-dev
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo build --locked --bin plenty --target-dir target
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libx11-dev libxkbcommon-x11-dev libegl1-mesa-dev
+      - uses: ./.github/actions/ci-build
+      - run: cargo build --locked --workspace --profile ci
       - name: Provision locked GUI dependencies
         run: |
           for toolkit in iced egui; do
             cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path experiments/packages/$toolkit/native/Cargo.toml
           done
-      - run: python3 -B scripts/build_book_examples.py --plenty target/debug/plenty
+      - uses: ./.github/actions/cargo-target-restore
+        id: gui
+        with:
+          role: gui
+          target: target/std-gui
+          paths: target/std-gui
+      - run: python3 -B scripts/build_book_examples.py --plenty target/ci/plenty
         env:
           CARGO_NET_OFFLINE: "true"
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          target: target/std-gui
+          paths: target/std-gui
+          key: ${{ steps.gui.outputs.key }}
+          matched-key: ${{ steps.gui.outputs.matched-key }}
+          token: ${{ github.token }}
   native-engines:
     if: *check-main
     name: Optional ${{ matrix.engine }} engine (${{ matrix.runner }})
@@ -77,6 +94,10 @@ jobs:
       matrix:
         engine: [dataframe, linalg]
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    permissions:
+      contents: read
+      # Deletes the superseded build cache on main.
+      actions: write
     env:
       POLARS_MAX_THREADS: "2"
     steps:
@@ -87,28 +108,32 @@ jobs:
           echo "PLENTY_${engine^^}_TESTS=1" >> "$GITHUB_ENV"
           echo "PLENTY_${engine^^}_ENGINE=$GITHUB_WORKSPACE/target/engine/libplenty_${engine}_v1.so" >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/cargo-target-restore
+        id: engine
         with:
-          workspaces: |
-            . -> target
-            plenty-${{ matrix.engine }} -> target
-          # Nested targets are cleaned with the compiler's dependency set,
-          # which drops engine-only crates such as Polars (issue #827).
-          key: ${{ matrix.engine }}-${{ runner.arch }}-baseline-isolated-v2
-          cache-bin: "false"
-      - run: python3 -B scripts/build_native_engine.py ${{ matrix.engine }} --out target/engine --target-dir plenty-${{ matrix.engine }}/target --jobs 2 --validate
-      - run: "cargo test --locked --features runtime-checks --test integration test_std_${{ matrix.engine }}::"
+          role: engine-${{ matrix.engine }}
+          target: plenty-${{ matrix.engine }}/target
+          paths: plenty-${{ matrix.engine }}/target
+      - run: python3 -B scripts/build_native_engine.py ${{ matrix.engine }} --out target/engine --target-dir plenty-${{ matrix.engine }}/target --jobs 3 --validate
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          target: plenty-${{ matrix.engine }}/target
+          paths: plenty-${{ matrix.engine }}/target
+          key: ${{ steps.engine.outputs.key }}
+          matched-key: ${{ steps.engine.outputs.matched-key }}
+          token: ${{ github.token }}
+      - uses: ./.github/actions/ci-build
+      - run: "cargo test --locked --workspace --all-features --profile ci --test integration test_std_${{ matrix.engine }}::"
       - name: Test the numeric functions that use the engine
         if: matrix.engine == 'linalg'
-        run: "cargo test --locked --features runtime-checks --test integration test_std_numeric::"
-      - run: cargo test --locked --features runtime-checks --test integration test_tutorial::${{ matrix.engine }}_examples_with_optional_engine
+        run: "cargo test --locked --workspace --all-features --profile ci --test integration test_std_numeric::"
+      - run: cargo test --locked --workspace --all-features --profile ci --test integration test_tutorial::${{ matrix.engine }}_examples_with_optional_engine
       - name: Check the sales report application
         if: matrix.engine == 'dataframe'
-        run: python3 -B examples/sales_report/check.py --plenty target/debug/plenty -v
+        run: python3 -B examples/sales_report/check.py --plenty target/ci/plenty -v
   # The full all-features suite under cargo-nextest, split across runners.
-  # Each shard compiles the tests itself: a shared build job plus
-  # `cargo nextest archive` would add a dependent job's setup to the critical
-  # path and save no wall time. SHARDS must match the matrix.
+  # Each shard compiles what changed since the build it restores: waiting for
+  # a shared build job would take longer. SHARDS must match the matrix.
   test:
     if: *check-main
     name: Tests (${{ matrix.runner }}, shard ${{ matrix.shard }}/4)
@@ -125,12 +150,6 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     env:
       SHARDS: 4
-      HOST_CC: ccache cc
-      CCACHE_CONFIGPATH: /dev/null
-      CCACHE_COMPILERCHECK: content
-      CCACHE_NODIRECT: "true"
-      CCACHE_NODEPEND: "true"
-      CCACHE_SLOPPINESS: ""
       FN_CACHE: target/plenty-cache/fn
       FN_CACHE_PREFIX: plenty-fn-Linux-${{ matrix.runner }}-shard-${{ matrix.shard }}-of-4-
     steps:
@@ -140,54 +159,7 @@ jobs:
         run: |
           echo "Architecture: $(uname -m)"
           echo "Page size (bytes): $(getconf PAGESIZE)"
-      - name: Install mold and ccache
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold ccache
-      # .cargo/config.toml points COMPILER_PATH at /usr/libexec/mold; without
-      # it, test programs silently link with GNU ld.
-      - name: Check mold is cc's linker
-        run: scripts/ci_check_mold.sh
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: stable-${{ runner.arch }}
-          cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
-      # Swatinem removes workspace build-script outputs. Restore fixed Rust
-      # dependencies, native objects and runtime archives separately.
-      - name: Identify runtime dependency toolchain
-        id: runtime-toolchain
-        run: |
-          echo "digest=$(rustc -vV | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          native_namespace=$(python3 -B -c 'import sys; sys.path.insert(0, "scripts"); from native_cache import compiler_namespace; print(compiler_namespace())')
-          {
-            echo "PLENTY_RUNTIME_VENDOR_CACHE=$RUNNER_TEMP/plenty-runtime-vendor-cache"
-            echo "PLENTY_RUNTIME_ARCHIVE_CACHE=$RUNNER_TEMP/plenty-runtime-archive-cache"
-            echo "CCACHE_DIR=$RUNNER_TEMP/plenty-native-ccache"
-            echo "CCACHE_NAMESPACE=$native_namespace"
-          } >> "$GITHUB_ENV"
-          echo "native=$(cc --version | sha256sum | cut -d ' ' -f 1)-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - name: Restore runtime Rust dependencies
-        id: runtime-vendor
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.PLENTY_RUNTIME_VENDOR_CACHE }}
-          key: runtime-vendor-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime-toolchain.outputs.digest }}-${{ hashFiles('build.rs', 'plenty-runtime/native/vendor_cache.rs', 'Cargo.lock', 'plenty-runtime/vendor/**') }}
-      - name: Restore native compiler cache
-        id: native-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime-toolchain.outputs.native }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/native_cache.py', 'plenty-runtime/native/**', 'plenty-runtime/vendor/ring-*/**') }}
-          restore-keys: |
-            native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime-toolchain.outputs.native }}-
-      - name: Restore prebuilt runtime archives
-        id: runtime-archive
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.PLENTY_RUNTIME_ARCHIVE_CACHE }}
-          key: runtime-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime-toolchain.outputs.digest }}-${{ steps.runtime-toolchain.outputs.native }}-${{ hashFiles('.github/workflows/ci.yml', 'build.rs', 'plenty-runtime/**', 'Cargo.lock') }}
-          restore-keys: |
-            runtime-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime-toolchain.outputs.digest }}-${{ steps.runtime-toolchain.outputs.native }}-
+      - uses: ./.github/actions/ci-build
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
         with:
           tool: cargo-nextest@0.9.146
@@ -198,9 +170,8 @@ jobs:
       # tests run, which costs build time and saves more test time.
       - name: Compile tests
         run: cargo test --locked --workspace --all-features --profile ci --no-run --timings
-      # Swatinem/rust-cache deletes target/plenty-cache, so the compiled
-      # functions are cached on their own. Program entries (program/) key on
-      # the compiler binary's modification time and never hit in a new run.
+      # Program entries (program/) key on the compiler binary's modification
+      # time, so only the compiled functions are worth keeping.
       - name: Restore compiled-function cache
         id: fn-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -272,55 +243,39 @@ jobs:
           OLD_KEY: ${{ steps.fn-cache.outputs.cache-matched-key }}
         run: gh cache delete "$OLD_KEY" || echo "::warning::could not delete $OLD_KEY"
 
-      - name: Native compiler cache statistics
-        if: always() && steps.runtime-toolchain.outcome == 'success'
-        run: ccache --show-stats
-      - name: Save native compiler cache
-        if: success() && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.native-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.native-cache.outputs.cache-primary-key }}
-      - name: Save prebuilt runtime archives
-        if: success() && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.runtime-archive.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.PLENTY_RUNTIME_ARCHIVE_CACHE }}
-          key: ${{ steps.runtime-archive.outputs.cache-primary-key }}
-      - name: Save runtime Rust dependencies
-        if: github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.runtime-vendor.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.PLENTY_RUNTIME_VENDOR_CACHE }}
-          key: ${{ steps.runtime-vendor.outputs.cache-primary-key }}
-
   # nextest does not run doctests. Default-feature linking is checked once,
-  # here; the shards build with all features. This job and proxy_tests run
-  # few tests, so they keep the faster-building dev profile.
+  # here; the shards build with all features. This job builds everything that
+  # the jobs using ci-build need and saves it for the next run, so that no
+  # shard has to.
   doctests:
     if: *check-main
     name: Doctests and default-feature build (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    permissions:
+      contents: read
+      # Deletes the superseded build cache on main.
+      actions: write
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
-      - name: Install mold
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
-      - name: Check mold is cc's linker
-        run: scripts/ci_check_mold.sh
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/ci-build
+        id: build
       - name: Build default features
-        run: cargo build --locked --workspace --timings
+        run: cargo build --locked --workspace --profile ci --timings
+      - name: Build the tests with all features
+        run: cargo test --locked --workspace --all-features --profile ci --no-run
       - name: Run doctests
-        run: cargo test --locked --workspace --all-features --doc
+        run: cargo test --locked --workspace --all-features --profile ci --doc
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          paths: target/ci
+          key: ${{ steps.build.outputs.key }}
+          matched-key: ${{ steps.build.outputs.matched-key }}
+          token: ${{ github.token }}
       - name: Upload compile timings
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -336,17 +291,27 @@ jobs:
     name: Format, clippy, and book links (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    permissions:
+      contents: read
+      # Deletes the superseded build cache on main.
+      actions: write
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    # See .github/actions/ci-build.
+    env:
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/cargo-target-restore
+        id: build
         with:
-          cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          role: lint
+          paths: target/debug
       - run: cargo fmt --all -- --check
       - name: Check native build tools
         run: |
@@ -354,6 +319,12 @@ jobs:
           rustc --edition 2024 --test plenty-runtime/native/tools.rs -o target/native-tools/tests
           target/native-tools/tests --nocapture
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - uses: ./.github/actions/cargo-target-save
+        with:
+          paths: target/debug
+          key: ${{ steps.build.outputs.key }}
+          matched-key: ${{ steps.build.outputs.matched-key }}
+          token: ${{ github.token }}
       - run: python3 -B scripts/check_links.py book/src
 
   # std.http.server behind nginx and Caddy (tests/test_std_http_server_proxy.rs).
@@ -370,21 +341,12 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
-      - name: Install mold
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
-      - name: Check mold is cc's linker
-        run: scripts/ci_check_mold.sh
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: proxy-${{ runner.arch }}
-          cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/ci-build
       - run: docker version && curl --version
       - run: docker pull nginx:1.30.6-alpine3.24 && docker pull caddy:2.11.7-alpine
       - name: Compile proxy tests
-        run: cargo test --locked --test integration --no-run --timings
-      - run: "cargo test --locked --test integration test_std_http_server_proxy::"
+        run: cargo test --locked --workspace --all-features --profile ci --no-run --timings
+      - run: "cargo test --locked --workspace --all-features --profile ci --test integration test_std_http_server_proxy::"
         env:
           PLENTY_DOCKER_TESTS: "1"
       - name: Upload compile timings
@@ -404,9 +366,20 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      actions: read
+      # Deletes superseded build caches on main.
+      actions: write
     steps:
       - uses: actions/checkout@v4
+      # For the jobs that could not delete their own.
+      - name: Delete superseded build caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[]' | jq -s . > caches.json
+          for id in $(python3 -B scripts/ci_build_cache.py superseded caches.json); do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
+          done
       - name: Summarize job and step durations
         env:
           GH_TOKEN: ${{ github.token }}

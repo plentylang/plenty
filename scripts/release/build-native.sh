@@ -81,8 +81,13 @@ if [ "$phase" != package ]; then
     "$target_dir/release/plenty$release_exe" --stage-runtime "$target_dir/release/lib/plenty"
     if [ "$run_tests" = 1 ]; then
         cargo test --locked --manifest-path plenty-runtime/platform-tests/Cargo.toml
-        PLENTY_CACHE_DIR="$target_dir/plenty-cache" \
-            cargo test --locked --workspace --lib --no-fail-fast -- --test-threads=1
+        # Either way, a crash names its test.
+        if cargo nextest --version >/dev/null 2>&1; then
+            unit=(cargo nextest run --locked --workspace --lib --no-fail-fast)
+        else
+            unit=(cargo test --locked --workspace --lib --no-fail-fast -- --test-threads=1)
+        fi
+        PLENTY_CACHE_DIR="$target_dir/plenty-cache" "${unit[@]}"
     fi
 fi
 if [ "$phase" = prepare ]; then exit 0; fi

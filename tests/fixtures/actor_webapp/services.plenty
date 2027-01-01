@@ -259,6 +259,8 @@ def main() -> ():
     settings.add_service("tally").unwrap()
     settings.add_service("mirror").unwrap()
     settings.shards = 2
+    # Most tests stop the server while their clients are still connected.
+    settings.server.drain_timeout = std.time.seconds(1u32)
     # SETTINGS
     stop = CancellationToken().unwrap()
     with spawn(cancel_from_stdin, stop.share()).unwrap() as task:

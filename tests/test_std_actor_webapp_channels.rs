@@ -23,6 +23,10 @@ const OPEN: &str = "settings.allow_anonymous(\"\").unwrap()";
 /// A slow machine may not read in time for the default write timeout.
 const PATIENT: &str = "settings.server.write_timeout = std.time.seconds(120u32)";
 
+/// For tests of the stop itself. The fixtures drain for a second, which a slow
+/// machine may need for a client that does answer.
+const GRACEFUL: &str = "settings.server.drain_timeout = std.time.seconds(5u32)";
+
 type Client = BufReader<TcpStream>;
 
 fn program(settings: &[&str]) -> String {
@@ -313,7 +317,7 @@ fn channels_talk_through_topics() {
 
 #[test]
 fn channels_talk_across_workers_and_shards() {
-    let source = program(&[OPEN, "settings.shards = 3"])
+    let source = program(&[OPEN, GRACEFUL, "settings.shards = 3"])
         .replace("const workers: i64 = 0", "const workers: i64 = 3");
     let server = Server::start_program(&source);
     talk(&server);
@@ -871,7 +875,7 @@ fn a_client_that_stops_reading_is_closed_after_the_default_write_timeout() {
 
 #[test]
 fn stopping_closes_every_socket() {
-    let server = start(&[OPEN]);
+    let server = start(&[OPEN, GRACEFUL]);
     let clients: Vec<_> = (0..4)
         .map(|_| {
             let mut client = connect(&server);
@@ -1457,7 +1461,7 @@ fn presence_follows_who_is_there() {
 
 #[test]
 fn presence_spans_workers_and_shards() {
-    let source = program(&[OPEN, "settings.shards = 3"])
+    let source = program(&[OPEN, GRACEFUL, "settings.shards = 3"])
         .replace("const workers: i64 = 0", "const workers: i64 = 3");
     let server = Server::start_program(&source);
     attend(&server);
@@ -1696,7 +1700,7 @@ fn lines_for_the_operator_can_be_turned_off() {
 /// The server serves and stops in good time although nobody can read what it
 /// writes to standard error, which the shell sets up in `before`.
 fn serve_unread(before: &str, stderr: Option<std::io::PipeWriter>) {
-    let server = Server::start_command(&program(&[OPEN]), |executable, file| {
+    let server = Server::start_command(&program(&[OPEN, GRACEFUL]), |executable, file| {
         let mut command = std::process::Command::new("sh");
         command
             .arg("-c")
@@ -3314,7 +3318,7 @@ fn secured(source: &str, workers: usize) -> String {
 #[test]
 fn channels_talk_over_tls() {
     for workers in [0, 3] {
-        let source = secured(&program(&[OPEN, "settings.shards = 2"]), workers);
+        let source = secured(&program(&[OPEN, GRACEFUL, "settings.shards = 2"]), workers);
         let mut server = Server::start_program(&source);
         let tunnel = Tunnel::open(&mut server);
         talk(&server);
