@@ -70,6 +70,10 @@ class NativeCiWorkflow(unittest.TestCase):
         self.assertIn("archives", needs)
         # Reading the run's timings needs actions: read, which write includes.
         self.assertIn("actions: write", body)
-        self.assertIn("ci_build_cache.py superseded", body)
+        self.assertIn("- *delete-superseded", body)
+        # The host tests save the largest build; this job ends before them.
+        examples = job(ci, "book-example-builds")
+        self.assertIn("&delete-superseded", examples)
+        self.assertIn("ci_build_cache.py superseded", examples)
         self.assertIn("scripts/check_timings.py ci", body)
         self.assertIn("retention-days: 30", body)

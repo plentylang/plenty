@@ -16,14 +16,13 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/mold
-    # Debug information would double the size of the cache. Incremental
-    # compilation makes a change to one file of the compiler cost seconds.
+    # Debug information would double the size of the cache, and incremental
+    # state would nearly triple it.
     - shell: bash
       run: |
         rustup toolchain install stable --profile minimal
         {
           echo RUSTUP_TOOLCHAIN=stable
-          echo CARGO_INCREMENTAL=1
           echo CARGO_PROFILE_CI_DEBUG=0
           echo CARGO_PROFILE_CI_BUILD_OVERRIDE_DEBUG=0
         } >> "$GITHUB_ENV"

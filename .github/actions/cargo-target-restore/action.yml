@@ -41,8 +41,7 @@ runs:
         # $HOME differs between a runner and a container on it.
         python="$(command -v python3 || command -v python)"
         locks="$("$python" -B scripts/ci_build_cache.py dependencies Cargo.lock plenty-*/Cargo.lock)"
-        gui_locks="$("$python" -B scripts/ci_build_cache.py dependencies experiments/packages/*/native/Cargo.lock)"
-        digest="$(printf '%s\n' "$(rustc -vV)" "$flags" "$HOME" "$INPUTS" "$locks" "$gui_locks" | hash)"
+        digest="$(printf '%s\n' "$(rustc -vV)" "$flags" "$HOME" "$INPUTS" "$locks" | hash)"
         digest_home="$(printf '%s\n' "$HOME" "$locks" | hash)"
         echo "prefix=cargo-$ROLE-$RUNNER_OS-$RUNNER_ARCH-$digest-" >> "$GITHUB_OUTPUT"
         echo "home=cargo-home-$RUNNER_OS-$digest_home" >> "$GITHUB_OUTPUT"

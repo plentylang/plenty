@@ -61,7 +61,8 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    timeout-minutes: 30
+    # Without a cache this takes over 30 minutes. It must finish to save one.
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -69,7 +70,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mold
-      # See .github/actions/ci-build for the Cargo settings.
+      # See .github/actions/ci-build for the Cargo settings. Only this job, the
+      # longest, keeps incremental state: a changed compiler builds four times
+      # as fast with it.
       - name: Select pinned test toolchain
         run: |
           . scripts/release/toolchain.env
@@ -161,9 +164,7 @@ jobs:
     env:
       PLENTY_RELEASE_TARGET: ${{ matrix.target }}
       CARGO_TARGET_DIR: target/release-tests
-      # See .github/actions/ci-build. Incremental state would more than double
-      # this cache.
-      CARGO_INCREMENTAL: "0"
+      # See .github/actions/ci-build.
       CARGO_PROFILE_CI_DEBUG: "0"
       CARGO_PROFILE_CI_BUILD_OVERRIDE_DEBUG: "0"
     timeout-minutes: 30
@@ -400,7 +401,6 @@ jobs:
       PLENTY_RELEASE_TARGET: ${{ matrix.target }}
       CARGO_TARGET_DIR: target/native-release
       # See .github/actions/ci-build. Only the unit tests use this profile.
-      CARGO_PROFILE_DEV_INCREMENTAL: "true"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "0"
     timeout-minutes: 30
