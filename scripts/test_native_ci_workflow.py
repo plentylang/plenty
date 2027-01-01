@@ -56,6 +56,13 @@ class NativeCiWorkflow(unittest.TestCase):
             self.assertTrue(found["save"])
             self.assertEqual(sorted(restored), sorted(found["save"]))
 
+    def test_test_shards_always_find_a_ci_build(self):
+        body = job((ROOT / ".github/workflows/ci.yml").read_text(), "doctests")
+        save = body.index("uses: ./.github/actions/cargo-target-save")
+        # With a token, the save would delete the old build before uploading.
+        self.assertNotIn("token:", body)
+        self.assertLess(save, body.index("- *delete-superseded"))
+
     def test_releases_compile_this_repository_themselves(self):
         for name in ("engine", "native-build", "native-engine"):
             self.assertIn("reuse-workspace: ${{ inputs.package_only != true }}", job(self.release, name))
