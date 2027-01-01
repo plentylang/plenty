@@ -179,6 +179,7 @@ mod native {
     const PROT_NONE: i32 = 0;
     const PROT_READ_WRITE: i32 = 3;
     const MAP_PRIVATE_ANONYMOUS_NORESERVE: i32 = 0x02 | 0x20 | 0x4000;
+    const MAP_FIXED: i32 = 0x10;
     const MADV_DONTNEED: i32 = 4;
 
     unsafe extern "C" {
@@ -1313,6 +1314,35 @@ mod native {
         0
     }
 
+    /// Returns a heap's pages to the OS and makes them inaccessible again.
+    ///
+    /// Fresh pages replace the used ones. Protecting the used ones instead
+    /// would merge them with the rest of the reservation, which the kernel
+    /// then counts as written: a core dump would hold all 64 GiB, and a crash
+    /// would wait while a piped `core_pattern` handler reads it.
+    ///
+    /// # Safety
+    /// The range is committed memory of a slot that only this thread uses,
+    /// and no reference into it remains.
+    unsafe fn retire(start: *mut u8, bytes: usize) {
+        // SAFETY: the caller owns the range, which lies in the reservation.
+        unsafe {
+            let fresh = mmap(
+                start,
+                bytes,
+                PROT_NONE,
+                MAP_PRIVATE_ANONYMOUS_NORESERVE | MAP_FIXED,
+                -1,
+                0,
+            );
+            // Out of mappings: a failed call leaves the old pages in place.
+            if fresh != start {
+                madvise(start, bytes, MADV_DONTNEED);
+                mprotect(start, bytes, PROT_NONE);
+            }
+        }
+    }
+
     pub(super) fn create(limit: i64) -> i64 {
         let Some(limit) = usize::try_from(limit)
             .ok()
@@ -1396,8 +1426,7 @@ mod native {
             crate::aggregates::pool::reclaim(index + 1);
             let heap = &mut *target.heap.get();
             if heap.committed > 0 {
-                madvise(slot(index), heap.committed, MADV_DONTNEED);
-                mprotect(slot(index), heap.committed, PROT_NONE);
+                retire(slot(index), heap.committed);
             }
             *heap = EMPTY_HEAP;
         }
