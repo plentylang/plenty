@@ -199,7 +199,7 @@ Pass every packet to `receive` and every timer to `timer`. A client that does
 not see its timers loses its subscriptions.
 
 A subscription made while its shard has no room is kept and sent again after 10
-to 30 ms. While the shard stays full, the pause grows to at most a second.
+to 30 ms. While the shard stays full, the pause grows to at most 120 ms.
 `unsubscribe` likewise: until the shard has been told, the ended subscription
 counts towards `per_client`.
 
