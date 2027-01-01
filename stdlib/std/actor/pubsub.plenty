@@ -1221,18 +1221,20 @@ pub class Client[P, W]:
         (span // 2u64).wrapping_add(extra)
 
     # The timer runs until the next check, or sooner for a shard without room.
-    # The pause starts at 10 to 30 ms, doubles after every second try and stays
-    # below a second, so that many clients do not add to a full shard's load.
+    # The pause starts at 10 to 30 ms and doubles after every second try, so that
+    # many clients do not add to a full shard's load. It ends at 40 to 120 ms:
+    # every place that the shard frees goes to whoever asks next, so a client
+    # that asks much less often than the others waits without a limit.
     def arm[M, E](self: &mut Client[P, W], hurried: bool, context: &mut Context[M, E]) -> Result[(), PubSubError]:
         time = now()
         mut delay = self._due.wrapping_sub(time) if self._due > time else 0u64
         if hurried:
-            # At most 640 ms.
+            # At most 80 ms.
             span = unchecked:
                 20000000u64 << self._refusals // 2u64
             pause = self.spread(span)
             delay = pause if pause < delay else delay
-            if self._refusals < 11u64:
+            if self._refusals < 5u64:
                 self._refusals = self._refusals.wrapping_add(1u64)
         self._timer = Some(context.after(&nanoseconds(delay), 0).map_error(PubSubError.Timer)?)
         self._hurried = hurried
