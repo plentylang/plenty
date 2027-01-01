@@ -24,10 +24,13 @@
 //! checkout's `stdlib/` and the build script's staged `OUT_DIR/runtime/`.
 //! Relocated binaries outside the build tree never fall back to checkout paths.
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::collections::HashSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::{Mutex, OnceLock};
+#[cfg(unix)]
 use std::time::SystemTime;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -285,48 +288,52 @@ pub(crate) fn runtime_dir() -> Result<PathBuf> {
 
 #[cfg(unix)]
 type VerifiedKey = (PathBuf, u64, SystemTime, u64, u64, i64, i64, &'static str);
-#[cfg(not(unix))]
-type VerifiedKey = (PathBuf, u64, SystemTime, &'static str);
 
+#[cfg(unix)]
 fn verified_key(
     path: &Path,
     meta: &std::fs::Metadata,
     expected_sha256: &'static str,
 ) -> Option<VerifiedKey> {
+    use std::os::unix::fs::MetadataExt;
     let mtime = meta.modified().ok()?;
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((
-            canonical,
-            meta.len(),
-            mtime,
-            meta.dev(),
-            meta.ino(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-            expected_sha256,
-        ))
-    }
-    #[cfg(not(unix))]
-    {
-        Some((canonical, meta.len(), mtime, expected_sha256))
-    }
+    Some((
+        canonical,
+        meta.len(),
+        mtime,
+        meta.dev(),
+        meta.ino(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+        expected_sha256,
+    ))
+}
+
+/// Content-based identity for platforms without reliable kernel-enforced change
+/// metadata (`ctime`/`ino`). Always hashes current bytes without consulting
+/// any in-memory verification cache.
+#[cfg(any(not(unix), test))]
+fn hash_artifact_identity(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let bytes = std::fs::read(path).ok()?;
+    let digest = crate::hash_hex::encode(&Sha256::digest(&bytes));
+    Some(format!("{:?} {} {digest}", canonical, meta.len()))
 }
 
 /// Stable file-identity fingerprint for one staged runtime artifact, used by
 /// project build-reuse fingerprinting (`src/project/fingerprint.rs`).
 /// On Unix this captures `(canonical_path, dev, ino, len, mtime, ctime, mode)`
 /// so in-place edits with restored `mtime` or symlink retargets still
-/// invalidate. On non-Unix hosts it falls back to verifying/hashing contents.
+/// invalidate. On non-Unix hosts it always hashes the current file bytes.
 pub(crate) fn artifact_identity(dir: &Path, artifact: &RuntimeArtifact) -> Option<String> {
     let path = dir.join(artifact.name);
-    let meta = std::fs::metadata(&path).ok()?;
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&path).ok()?;
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
         Some(format!(
             "{:?} {} {} {} {} {} {} {} {}",
             canonical,
@@ -342,20 +349,16 @@ pub(crate) fn artifact_identity(dir: &Path, artifact: &RuntimeArtifact) -> Optio
     }
     #[cfg(not(unix))]
     {
-        let digest = match verified_file_in(dir, artifact.name, artifact.sha256) {
-            Ok(_) => artifact.sha256.to_owned(),
-            Err(_) => {
-                let bytes = std::fs::read(&path).ok()?;
-                crate::hash_hex::encode(&Sha256::digest(&bytes))
-            }
-        };
-        Some(format!("{:?} {} {digest}", canonical, meta.len()))
+        hash_artifact_identity(&path)
     }
 }
 
-/// Verified file cache keyed by file identity and expected SHA-256.
-/// Avoids re-hashing ~10 MB on every link within one compiler process while
-/// immediately re-verifying if a file on disk is replaced or modified.
+/// Verified file cache keyed by Unix file identity (`dev`/`ino`/`ctime`) and
+/// expected SHA-256. Avoids re-hashing ~10 MB on every link within one
+/// compiler process while immediately re-verifying if a file on disk is
+/// replaced or modified in place. Non-Unix platforms lack reliable change-time
+/// metadata and always hash current bytes directly.
+#[cfg(unix)]
 fn verified_cache() -> &'static Mutex<HashSet<VerifiedKey>> {
     static VERIFIED: OnceLock<Mutex<HashSet<VerifiedKey>>> = OnceLock::new();
     VERIFIED.get_or_init(|| Mutex::new(HashSet::new()))
@@ -389,7 +392,9 @@ fn verified_file_in(
         )
         .into());
     }
+    #[cfg(unix)]
     let key = verified_key(&path, &meta, expected_sha256);
+    #[cfg(unix)]
     if let Some(ref key) = key
         && verified_cache()
             .lock()
@@ -410,6 +415,7 @@ fn verified_file_in(
         )
         .into());
     }
+    #[cfg(unix)]
     if let Some(key) = key {
         verified_cache()
             .lock()
@@ -578,5 +584,48 @@ mod tests {
             let found = find_build_stage_runtime_in(profile.path()).expect("valid candidate");
             assert_eq!(found, canonical_dir(good));
         }
+    }
+
+    #[test]
+    fn same_process_identity_and_verification_detect_restored_mtime_edit() {
+        let valid_src = runtime_dir().unwrap();
+        let artifact = RuntimeArtifact {
+            name: RUNTIME_ARCHIVE_NAME,
+            sha256: RUNTIME_ARCHIVE_SHA256,
+        };
+        let staged = tempfile::tempdir().unwrap();
+        let path = staged.path().join(artifact.name);
+        std::fs::copy(valid_src.join(artifact.name), &path).unwrap();
+
+        // Warm verification and record both platform and content-hash identities.
+        verified_file_in(staged.path(), artifact.name, artifact.sha256).unwrap();
+        let before_id = artifact_identity(staged.path(), &artifact).unwrap();
+        let before_hash = hash_artifact_identity(&path).unwrap();
+
+        // Flip one byte in place, preserving length and restoring `mtime`.
+        // Wait past one coarse kernel timestamp tick (4 ms on Linux < 6.13) so
+        // Unix `ctime` strictly advances even on fast tmpfs + SHA-NI hosts.
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let orig_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(orig_mtime)
+            .unwrap();
+
+        assert_ne!(
+            artifact_identity(staged.path(), &artifact).unwrap(),
+            before_id
+        );
+        assert_ne!(hash_artifact_identity(&path).unwrap(), before_hash);
+        let err = verified_file_in(staged.path(), artifact.name, artifact.sha256)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not match this compiler build"), "{err}");
     }
 }

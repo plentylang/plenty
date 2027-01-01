@@ -2004,6 +2004,63 @@ fn in_memory_source_with_standard_import_hits_program_cache_and_invalidates_on_e
     assert_eq!(String::from_utf8_lossy(&out_after.stdout), "42\n");
 }
 
+#[test]
+fn standard_module_cannot_import_application_modules_cached_or_uncached() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let toolchain = dir.path().join("toolchain");
+    let compiler = support::install_toolchain(Path::new(env!("CARGO_BIN_EXE_plenty")), &toolchain);
+
+    // Edit `std/math.plenty` to try importing a local application module `util`.
+    let math = toolchain.join("stdlib/std/math.plenty");
+    let original = std::fs::read_to_string(&math).unwrap();
+    let edited = format!(
+        "import util\n{}",
+        original.replace(
+            "        y = remainder\n    x\n",
+            "        y = remainder\n    drop(x)\n    util.value()\n",
+        )
+    );
+    assert_ne!(original, edited);
+    std::fs::write(&math, edited).unwrap();
+
+    // Place a matching local module `util.plenty` beside the application entry.
+    std::fs::write(
+        dir.path().join("util.plenty"),
+        "pub def value() -> u64:\n    123u64\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.plenty");
+    std::fs::write(
+        &main,
+        "from std.math import gcd\ndef main() -> Result[(), IoError]:\n    print(gcd(12u64, 18u64))?\n    Ok(())\n",
+    )
+    .unwrap();
+    let output = dir.path().join("app");
+
+    for extra in [&[][..], &["--no-cache"][..]] {
+        let result = Command::new(&compiler)
+            .arg("--compile")
+            .args(extra)
+            .arg(&main)
+            .arg("-o")
+            .arg(&output)
+            .env_remove("PLENTY_CACHE")
+            .env("PLENTY_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        assert!(
+            !result.status.success(),
+            "standard module must not import application module ({extra:?})"
+        );
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("standard library modules can only import `std.*` modules"),
+            "{stderr}"
+        );
+    }
+}
+
 fn walk(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(directory).unwrap().flatten() {

@@ -1482,7 +1482,7 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
         script: false,
         namespaces: Default::default(),
     };
-    loader.prefetch_from(&module.imports, 0);
+    loader.prefetch_from(&module.imports, 0, true);
     let entry = loader.standard_imports(&module)?;
     loader.modules.push(module);
     loader.dependencies.push(entry);
@@ -1789,6 +1789,7 @@ impl Loader {
         &self,
         imports: &[Import],
         package: usize,
+        standard_importer: bool,
         seen: &mut HashSet<(ModuleSource, usize)>,
         budget: &mut usize,
         wave: &mut Vec<(ModuleSource, usize, String)>,
@@ -1797,7 +1798,8 @@ impl Loader {
             if *budget == 0 {
                 break;
             }
-            let Ok((dependency, owner)) = self.import_path(import, package) else {
+            let Ok((dependency, owner)) = self.import_path(import, package, standard_importer)
+            else {
                 // Stop scanning this module's imports so DFS reaches the same
                 // resolution error without doing wasted work past it.
                 break;
@@ -1818,7 +1820,7 @@ impl Loader {
     /// Reads and parses reachable imported modules in breadth-first waves on
     /// worker threads so the subsequent DFS walk consumes pre-parsed ASTs in
     /// exact source order.
-    fn prefetch_from(&mut self, imports: &[Import], package: usize) {
+    fn prefetch_from(&mut self, imports: &[Import], package: usize, standard_importer: bool) {
         if super::ide::active() || imports.is_empty() {
             return;
         }
@@ -1831,7 +1833,14 @@ impl Loader {
         let max_waves = 128usize.saturating_sub(self.active.len());
         let mut seen = HashSet::default();
         let mut wave = Vec::new();
-        self.collect_wave(imports, package, &mut seen, &mut budget, &mut wave);
+        self.collect_wave(
+            imports,
+            package,
+            standard_importer,
+            &mut seen,
+            &mut budget,
+            &mut wave,
+        );
         let mut depth = 0usize;
         while !wave.is_empty() && depth < max_waves {
             depth += 1;
@@ -1864,6 +1873,7 @@ impl Loader {
                     self.collect_wave(
                         &parsed.module.imports,
                         owner,
+                        matches!(source, ModuleSource::Standard(_)),
                         &mut seen,
                         &mut budget,
                         &mut next_wave,
@@ -1878,7 +1888,7 @@ impl Loader {
     fn standard_imports(&mut self, module: &Module) -> Result<Vec<usize>> {
         let mut deps = vec![];
         for import in &module.imports {
-            let (dependency, _) = self.import_path(import, 0)?;
+            let (dependency, _) = self.import_path(import, 0, true)?;
             let index = match self.loaded.get(&dependency) {
                 Some(&index) => index,
                 None => {
@@ -2065,12 +2075,13 @@ impl Loader {
                 (module, at, input, false)
             };
         self.embed(&source, package, &mut module)?;
+        let standard_importer = matches!(source, ModuleSource::Standard(_));
         if !from_prefetch {
-            self.prefetch_from(&module.imports, package);
+            self.prefetch_from(&module.imports, package, standard_importer);
         }
         let mut deps = Vec::new();
         for import in &module.imports {
-            let (dependency, owner) = self.import_path(import, package)?;
+            let (dependency, owner) = self.import_path(import, package, standard_importer)?;
             if let Some(input) = input {
                 self.inputs[input].import(&import.module, &dependency, owner);
             }
@@ -2147,15 +2158,28 @@ impl Loader {
         Ok(())
     }
 
-    fn import_path(&self, import: &Import, package: usize) -> Result<(ModuleSource, usize)> {
-        self.module_source(import, package)
-            .map_err(|e| self.module_import_error(import, package).unwrap_or(e))
+    fn import_path(
+        &self,
+        import: &Import,
+        package: usize,
+        standard_importer: bool,
+    ) -> Result<(ModuleSource, usize)> {
+        self.module_source(import, package, standard_importer)
+            .map_err(|e| {
+                self.module_import_error(import, package, standard_importer)
+                    .unwrap_or(e)
+            })
     }
 
     /// For `from p import sub` where `p.sub` is a module: `from` imports
     /// declarations only, since imports do not re-export (issue #587). Called
     /// only after an import fails, so ordinary imports probe nothing.
-    fn module_import_error(&self, import: &Import, package: usize) -> Option<Box<dyn Error>> {
+    fn module_import_error(
+        &self,
+        import: &Import,
+        package: usize,
+        standard_importer: bool,
+    ) -> Option<Box<dyn Error>> {
         let item = import.item.as_ref()?;
         let module = Import {
             at: import.at.clone(),
@@ -2164,7 +2188,8 @@ impl Loader {
             item: None,
             binding: String::new(),
         };
-        self.module_source(&module, package).ok()?;
+        self.module_source(&module, package, standard_importer)
+            .ok()?;
         Some(
             import
                 .at
@@ -2172,7 +2197,12 @@ impl Loader {
         )
     }
 
-    fn module_source(&self, import: &Import, package: usize) -> Result<(ModuleSource, usize)> {
+    fn module_source(
+        &self,
+        import: &Import,
+        package: usize,
+        standard_importer: bool,
+    ) -> Result<(ModuleSource, usize)> {
         let first = import.module.split('.').next().unwrap();
         if first == "std" {
             let Some(module) = find_standard_module(&import.module) else {
@@ -2184,6 +2214,12 @@ impl Loader {
                 )));
             };
             return Ok((ModuleSource::Standard(module.name), package));
+        }
+        if standard_importer {
+            return Err(import.at.error(format!(
+                "standard library modules can only import `std.*` modules, not `{}`",
+                import.module
+            )));
         }
         let parts: Vec<_> = import.module.split('.').collect();
         let Some(current) = self.packages.get(package) else {
@@ -2381,8 +2417,13 @@ fn resolve_graph(mut loader: Loader, at: Token, options: Resolution) -> Result<R
     let inputs = inputs::Inputs::new(std::mem::take(&mut loader.inputs));
     let modules = std::mem::take(&mut loader.modules);
     let dependencies = std::mem::take(&mut loader.dependencies);
+    let standard_indices: HashSet<usize> = loader
+        .loaded
+        .iter()
+        .filter_map(|(source, &index)| matches!(source, ModuleSource::Standard(_)).then_some(index))
+        .collect();
     let mut result = resolve(modules, dependencies, at, options, &|i, import| {
-        loader.module_import_error(import, loader.owners[i])
+        loader.module_import_error(import, loader.owners[i], standard_indices.contains(&i))
     })?;
     result.inputs = inputs;
     result

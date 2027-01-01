@@ -174,7 +174,7 @@ impl Inputs {
                         binding: String::new(),
                     };
                     loader
-                        .import_path(&probe, file.package)
+                        .import_path(&probe, file.package, false)
                         .is_ok_and(|(source, owner)| {
                             source == import.source && owner == import.owner
                         })
