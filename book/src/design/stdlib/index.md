@@ -13,6 +13,8 @@ toolchain and locked native dependencies.
 
 ## Modules
 
+<div class="text-comparison text-comparison-table" role="region" aria-label="Standard library modules" tabindex="0">
+
 | Module | Contents | Error type |
 |---|---|---|
 | [`std.actor`](actor.md) | Supervised serial and parallel actors with isolated heaps, bounded mailboxes, timers, request-reply and restart | `ParallelStageError`, `ParallelStartError[N]`, `StartError`, `Undelivered[M]`, `TimerError`, `RequestError[M]` |
@@ -139,6 +141,8 @@ toolchain and locked native dependencies.
 | [`std.url`](url.md) | Strict RFC 3986 absolute URL parsing and formatting without normalization, component-aware percent encoding, and query pairs | `UrlError` |
 | [`std.uuid`](uuid.md) | UUID values, canonical text and network bytes, random v4 and timestamp-prefixed v7 generation | `ParseError`, `BytesError`, `SecretsError`, `RangeError` |
 | [`std.xml`](xml.md) | Bounded UTF-8 XML event readers and validating stream writers, without DTDs or external entities | `XmlError` |
+
+</div>
 
 [Standard library conventions](conventions.md) states the naming, error,
 parameter and type rules public modules follow, and where modules still differ.
