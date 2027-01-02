@@ -235,8 +235,8 @@ such as `python3 -B scripts/check_links.py book/src proposals`.
 Install the pinned tools and preview the book locally:
 
 ```sh
-rustup toolchain install 1.99.0 --profile minimal
-cargo +1.99.0 install mdbook --version 0.5.4 --locked
+rustup toolchain install 1.101.0 --profile minimal
+cargo +1.101.0 install mdbook --version 0.5.4 --locked
 mdbook serve book --open
 ```
 

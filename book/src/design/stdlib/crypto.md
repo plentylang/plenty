@@ -196,10 +196,10 @@ installed compiler needs neither the sources nor a Rust toolchain:
 | `sha1` | 0.11.0 | MIT or Apache-2.0 |
 | `hmac` | 0.13.0 | MIT or Apache-2.0 |
 | `subtle` | 2.6.1 | BSD-3-Clause |
-| `digest`, `block-buffer`, `crypto-common` | 0.11.3, 0.12.1, 0.2.2 | MIT or Apache-2.0 |
+| `digest`, `block-buffer`, `crypto-common` | 0.11.3, 0.12.2, 0.2.2 | MIT or Apache-2.0 |
 | `hybrid-array`, `typenum` | 0.4.15, 1.20.1 | MIT or Apache-2.0 |
-| `ctutils`, `cmov` | 0.4.7, 0.5.4 | MIT or Apache-2.0 |
-| `cpufeatures`, `cfg-if` | 0.3.1, 1.0.4 | MIT or Apache-2.0 |
+| `ctutils`, `cmov` | 0.4.9, 0.5.4 | MIT or Apache-2.0 |
+| `cpufeatures`, `cfg-if` | 0.3.1, 1.0.5 | MIT or Apache-2.0 |
 
 <!-- contributors-only -->
 Each crate's licence file is kept with its sources. The same versions are
@@ -241,7 +241,7 @@ invalid offset traps.
 
 - Includes RustCrypto [`hybrid-array`](https://github.com/RustCrypto/hybrid-array) 0.4.15 for fixed-size arrays (MIT OR Apache-2.0).
 
-- Includes RustCrypto [`ctutils`](https://github.com/RustCrypto/utils) 0.4.7 for constant-time HMAC verification (MIT OR Apache-2.0).
+- Includes RustCrypto [`ctutils`](https://github.com/RustCrypto/utils) 0.4.9 for constant-time HMAC verification (MIT OR Apache-2.0).
 
 - Includes RustCrypto [`cmov`](https://github.com/RustCrypto/utils) 0.5.4 for constant-time operations used by `ctutils` (MIT OR Apache-2.0).
 

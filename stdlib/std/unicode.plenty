@@ -2,7 +2,7 @@ import std.text
 from std.text import TextError
 
 pub def version() -> str:
-    return "17.0.0"
+    return "18.0.0"
 
 # All public classification accepts exactly one scalar, not an arbitrary string.
 pub def combining_class(scalar: &strview) -> Option[u32]:

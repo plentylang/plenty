@@ -1,6 +1,9 @@
 //! Checked physical transfers and calendar expressions for Date and Datetime.
 use super::*;
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::fmt::strtime::BrokenDownTime;
+use jiff::tz::Offset;
 
 fn flag(value: u8) -> Result<bool> {
     match value {
@@ -54,32 +57,36 @@ pub(super) fn dtype_descriptor(dtype: &DataType) -> String {
         _ => format!("{dtype:?}"),
     }
 }
-fn valid_date(days: i32) -> bool {
-    days.checked_add(
-        NaiveDate::from_ymd_opt(1970, 1, 1)
-            .unwrap()
-            .num_days_from_ce(),
-    )
-    .and_then(NaiveDate::from_num_days_from_ce_opt)
-    .is_some()
+const EPOCH_DATE: Date = jiff::civil::date(1970, 1, 1);
+
+fn days_from_date(date: Date) -> Option<i32> {
+    date.since(EPOCH_DATE).ok().map(|span| span.get_days())
 }
-fn valid_datetime(ticks: i64, unit: TimeUnit) -> bool {
+fn date_from_days(days: i32) -> Option<Date> {
+    EPOCH_DATE
+        .checked_add(jiff::Span::new().try_days(days).ok()?)
+        .ok()
+}
+fn valid_date(days: i32) -> bool {
+    date_from_days(days).is_some()
+}
+fn timestamp_from_ticks(ticks: i64, unit: TimeUnit) -> Option<Timestamp> {
     let scale = match unit {
         TimeUnit::Milliseconds => 1_000i64,
         TimeUnit::Microseconds => 1_000_000,
         TimeUnit::Nanoseconds => 1_000_000_000,
     };
-    DateTime::<Utc>::from_timestamp(
+    Timestamp::new(
         ticks.div_euclid(scale),
-        (ticks.rem_euclid(scale) * (1_000_000_000 / scale)) as u32,
+        (ticks.rem_euclid(scale) * (1_000_000_000 / scale)) as i32,
     )
-    .is_some()
+    .ok()
+}
+fn valid_datetime(ticks: i64, unit: TimeUnit) -> bool {
+    timestamp_from_ticks(ticks, unit).is_some()
 }
 fn invalid_calendar() -> NativeError {
-    NativeError::new(
-        1,
-        "temporal value is outside the supported Chrono calendar range",
-    )
+    NativeError::new(1, "temporal value is outside the supported calendar range")
 }
 unsafe fn input<T: Copy>(
     data: *const u8,
@@ -219,24 +226,9 @@ export!(pldf_v1_values_datetime(frame: *const DataFrame, name: *const u8, name_l
     output(&values, nullable, data, len, stride, valid, valid_len, valid_stride)
 });
 
-fn checked_temporal(expr: Expr, format: Option<String>) -> Expr {
+fn checked_temporal(expr: Expr) -> Expr {
     expr.map_with_fmt_str(
         move |column| {
-            if column.dtype() == &DataType::Date
-                && let Some(format) = &format
-            {
-                // Date has no time-of-day fields. Chrono formatting reports
-                // fmt::Error for such directives; do not invoke to_string,
-                // which would panic on that formatting error.
-                let date = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
-                if std::fmt::write(&mut String::new(), format_args!("{}", date.format(format)))
-                    .is_err()
-                {
-                    return Err(PolarsError::InvalidOperation(
-                        "format requires fields unavailable on Date".into(),
-                    ));
-                }
-            }
             let valid = match column.dtype() {
                 DataType::Date => column.date()?.physical().iter().flatten().all(valid_date),
                 DataType::Datetime(unit, tz)
@@ -267,13 +259,55 @@ fn checked_temporal(expr: Expr, format: Option<String>) -> Expr {
     )
 }
 
-fn format_string(format: &str) -> Result<()> {
-    if format.is_empty()
-        || chrono::format::StrftimeItems::new(format)
-            .any(|item| matches!(item, chrono::format::Item::Error))
-    {
+fn format_string(format: &str, for_parse: bool) -> Result<()> {
+    if format.is_empty() {
         return Err(NativeError::new(1, "invalid or empty temporal format"));
     }
+    let mut chars = format.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            continue;
+        }
+        let Some(mut code) = chars.next() else {
+            return Err(NativeError::new(1, "invalid or empty temporal format"));
+        };
+        if code == '%' {
+            continue;
+        }
+        let mut saw_dot = false;
+        while matches!(code, '-' | '_' | '0' | '^' | '#' | ':' | '.') || code.is_ascii_digit() {
+            if code == '.' {
+                saw_dot = true;
+            }
+            let Some(next) = chars.next() else {
+                return Err(NativeError::new(1, "invalid or empty temporal format"));
+            };
+            code = next;
+        }
+        if matches!(code, 'z' | 'Z' | 'Q' | '+') {
+            return Err(NativeError::new(
+                1,
+                "timezone-bearing formats are not supported; select naive or UTC explicitly",
+            ));
+        }
+        // Jiff supports locale/quarter specifiers only when formatting;
+        // reject them upfront when constructing a parse expression.
+        if for_parse && !saw_dot && matches!(code, 'c' | 'q' | 'r' | 'X' | 'x') {
+            return Err(NativeError::new(1, "invalid or empty temporal format"));
+        }
+    }
+    let sample = jiff::civil::date(2000, 1, 1).at(12, 34, 56, 123_456_789);
+    let mut tm = BrokenDownTime::from(sample);
+    tm.set_timestamp(Some(Offset::UTC.to_timestamp(sample).unwrap()));
+    if tm.to_string(format).is_err() {
+        return Err(NativeError::new(1, "invalid or empty temporal format"));
+    }
+    Ok(())
+}
+
+/// Jiff's `%.f` silently omits itself when subseconds are absent (such as on
+/// `Date`), whereas Plenty rejects time-of-day formatting directives on `Date`.
+fn has_dot_fractional(format: &str) -> bool {
     let mut chars = format.chars();
     while let Some(ch) = chars.next() {
         if ch != '%' {
@@ -285,59 +319,145 @@ fn format_string(format: &str) -> Result<()> {
         if code == '%' {
             continue;
         }
-        while matches!(code, '-' | '_' | '0' | '#' | ':' | '.') || code.is_ascii_digit() {
+        let mut saw_dot = false;
+        while matches!(code, '-' | '_' | '0' | '^' | '#' | ':' | '.') || code.is_ascii_digit() {
+            if code == '.' {
+                saw_dot = true;
+            }
             let Some(next) = chars.next() else {
-                break;
+                return false;
             };
             code = next;
         }
-        if matches!(code, 'z' | 'Z' | '+') {
-            return Err(NativeError::new(
-                1,
-                "timezone-bearing formats are not supported; select naive or UTC explicitly",
-            ));
+        if saw_dot && code == 'f' {
+            return true;
         }
     }
-    Ok(())
+    false
 }
 
-fn parsed(value: &str, format: &str) -> Option<chrono::format::Parsed> {
-    let mut parsed = chrono::format::Parsed::new();
-    chrono::format::parse(
-        &mut parsed,
-        value,
-        chrono::format::StrftimeItems::new(format),
-    )
-    .ok()?;
-    // Arrow epoch ticks cannot represent leap seconds distinctly.
-    if parsed.second() == Some(60) {
+/// Jiff constrains parsed leap seconds (`60`) to `59`; reject them explicitly
+/// because Arrow epoch ticks cannot represent leap seconds distinctly.
+fn has_leap_second(format: &str, value: &str) -> bool {
+    let bytes = format.as_bytes();
+    let input = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        let percent = i;
+        i += 1;
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'%' {
+            i += 1;
+            continue;
+        }
+        let mut space_pad = false;
+        while i < bytes.len() && matches!(bytes[i], b'-' | b'_' | b'0' | b'^' | b'#') {
+            if bytes[i] == b'_' {
+                space_pad = true;
+            }
+            i += 1;
+        }
+        let width_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let width = if width_start < i {
+            std::str::from_utf8(&bytes[width_start..i])
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+        } else {
+            None
+        };
+        while i < bytes.len() && bytes[i] == b':' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let code = bytes[i];
+        i += 1;
+        match code {
+            b'S' => {
+                let Ok((_, consumed)) = BrokenDownTime::parse_prefix(&bytes[..percent], input)
+                else {
+                    continue;
+                };
+                let mut rest = &input[consumed..];
+                let max_bytes = width.unwrap_or(2).max(2);
+                let mut used = 0;
+                if space_pad {
+                    while used < max_bytes && rest.first() == Some(&b' ') {
+                        rest = &rest[1..];
+                        used += 1;
+                    }
+                }
+                let mut parsed = 0u32;
+                let mut digits = 0;
+                while used < max_bytes && rest.first().is_some_and(u8::is_ascii_digit) {
+                    parsed = parsed
+                        .saturating_mul(10)
+                        .saturating_add(u32::from(rest[0] - b'0'));
+                    rest = &rest[1..];
+                    used += 1;
+                    digits += 1;
+                }
+                if digits > 0 && parsed == 60 {
+                    return true;
+                }
+            }
+            b'T' => {
+                let mut prefix = Vec::with_capacity(percent + 6);
+                prefix.extend_from_slice(&bytes[..percent]);
+                prefix.extend_from_slice(b"%H:%M:");
+                let Ok((_, consumed)) = BrokenDownTime::parse_prefix(&prefix, input) else {
+                    continue;
+                };
+                if input[consumed..].starts_with(b"60") {
+                    return true;
+                }
+            }
+            b'.' => {
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn parsed(value: &str, format: &str) -> Option<BrokenDownTime> {
+    let tm = BrokenDownTime::parse(format, value).ok()?;
+    if tm.second() == Some(59) && has_leap_second(format, value) {
         return None;
     }
-    Some(parsed)
+    Some(tm)
 }
 fn parse_date(value: &str, format: &str) -> Option<i32> {
-    let date = parsed(value, format)?.to_naive_date().ok()?;
-    date.num_days_from_ce()
-        .checked_sub(NaiveDate::from_ymd_opt(1970, 1, 1)?.num_days_from_ce())
+    days_from_date(parsed(value, format)?.to_date().ok()?)
 }
 fn parse_datetime(value: &str, format: &str, unit: TimeUnit) -> Option<i64> {
-    let mut parsed = parsed(value, format)?;
-    if parsed.timestamp().is_none() {
-        if parsed.hour_div_12().is_none() && parsed.hour_mod_12().is_none() {
-            parsed.set_hour(0).ok()?;
-        }
-        if parsed.minute().is_none() {
-            parsed.set_minute(0).ok()?;
-        }
-        if parsed.second().is_none() {
-            parsed.set_second(0).ok()?;
-        }
-    }
-    let datetime = parsed.to_naive_datetime_with_offset(0).ok()?.and_utc();
+    let tm = parsed(value, format)?;
+    let ts = if let Some(ts) = tm.timestamp() {
+        ts
+    } else {
+        Offset::UTC.to_timestamp(tm.to_datetime().ok()?).ok()?
+    };
+    let nanos = ts.as_nanosecond();
     match unit {
-        TimeUnit::Milliseconds => Some(datetime.timestamp_millis()),
-        TimeUnit::Microseconds => Some(datetime.timestamp_micros()),
-        TimeUnit::Nanoseconds => datetime.timestamp_nanos_opt(),
+        TimeUnit::Milliseconds => i64::try_from(nanos.div_euclid(1_000_000)).ok(),
+        TimeUnit::Microseconds => i64::try_from(nanos.div_euclid(1_000)).ok(),
+        TimeUnit::Nanoseconds => i64::try_from(nanos).ok(),
     }
 }
 fn parse_expression(expr: Expr, format: &str, dtype: DataType, strict: bool) -> Expr {
@@ -345,7 +465,7 @@ fn parse_expression(expr: Expr, format: &str, dtype: DataType, strict: bool) -> 
     let schema_dtype = dtype.clone();
     // One native column expression, never a Plenty callback/per-cell FFI call.
     // Polars 0.55.2's native nanosecond parser multiplies signed timestamps
-    // unchecked; the checked Chrono path also makes leap-second rejection and
+    // unchecked; the checked Jiff path also makes leap-second rejection and
     // strict/non-strict errors consistent across all units and Date.
     expr.map_with_fmt_str(
         move |column| {
@@ -386,18 +506,105 @@ fn parse_expression(expr: Expr, format: &str, dtype: DataType, strict: bool) -> 
         "checked temporal parsing",
     )
 }
+fn format_expression(expr: Expr, format: &str) -> Expr {
+    let format = format.to_owned();
+    expr.map_with_fmt_str(
+        move |column| {
+            let values: Vec<Option<String>> = match column.dtype() {
+                DataType::Date => {
+                    // Date has no time-of-day fields; reject such directives
+                    // even when the column is empty.
+                    if has_dot_fractional(&format)
+                        || BrokenDownTime::from(jiff::civil::date(2000, 1, 1))
+                            .to_string(&format)
+                            .is_err()
+                    {
+                        return Err(PolarsError::InvalidOperation(
+                            "format requires fields unavailable on Date".into(),
+                        ));
+                    }
+                    column
+                        .date()?
+                        .physical()
+                        .iter()
+                        .map(|opt| {
+                            opt.map(|days| {
+                                let date = date_from_days(days).ok_or_else(|| {
+                                    PolarsError::InvalidOperation(
+                                        "temporal value is outside supported calendar range".into(),
+                                    )
+                                })?;
+                                BrokenDownTime::from(date).to_string(&format).map_err(|_| {
+                                    PolarsError::InvalidOperation(
+                                        "format requires fields unavailable on Date".into(),
+                                    )
+                                })
+                            })
+                            .transpose()
+                        })
+                        .collect::<PolarsResult<_>>()?
+                }
+                DataType::Datetime(unit, tz)
+                    if tz.is_none() || tz.as_ref() == Some(&TimeZone::UTC) =>
+                {
+                    column
+                        .datetime()?
+                        .physical()
+                        .iter()
+                        .map(|opt| {
+                            opt.map(|ticks| {
+                                let ts = timestamp_from_ticks(ticks, *unit).ok_or_else(|| {
+                                    PolarsError::InvalidOperation(
+                                        "temporal value is outside supported calendar range".into(),
+                                    )
+                                })?;
+                                let dt = Offset::UTC.to_datetime(ts);
+                                let mut tm = BrokenDownTime::from(dt);
+                                tm.set_timestamp(Some(ts));
+                                tm.to_string(&format).map_err(|err| {
+                                    PolarsError::InvalidOperation(err.to_string().into())
+                                })
+                            })
+                            .transpose()
+                        })
+                        .collect::<PolarsResult<_>>()?
+                }
+                _ => {
+                    return Err(PolarsError::InvalidOperation(
+                        "temporal operation requires Date or naive/UTC Datetime".into(),
+                    ));
+                }
+            };
+            Ok(Series::new(column.name().clone(), values).into())
+        },
+        |_, field| {
+            match field.dtype() {
+                DataType::Date => {}
+                DataType::Datetime(_, tz)
+                    if tz.is_none() || tz.as_ref() == Some(&TimeZone::UTC) => {}
+                _ => {
+                    return Err(PolarsError::InvalidOperation(
+                        "temporal operation requires Date or naive/UTC Datetime".into(),
+                    ));
+                }
+            }
+            Ok(Field::new(field.name().clone(), DataType::String))
+        },
+        "checked temporal formatting",
+    )
+}
 export!(pldf_v1_str_to_date(expr: *const Expr, format: *const u8, len: usize, strict: u8, out: *mut *mut Expr) {
     let format = text(format, len)?;
-    format_string(format)?;
+    format_string(format, true)?;
     put(out, parse_expression(get(expr)?.clone(), format, DataType::Date, flag(strict)?))
 });
 export!(pldf_v1_str_to_datetime(expr: *const Expr, format: *const u8, len: usize, unit_code: i32, utc: u8, strict: u8, out: *mut *mut Expr) {
     let format = text(format, len)?;
-    format_string(format)?;
+    format_string(format, true)?;
     put(out, parse_expression(get(expr)?.clone(), format, datetime_dtype(unit_code, utc)?, flag(strict)?))
 });
 export!(pldf_v1_dt_component(expr: *const Expr, kind: i32, out: *mut *mut Expr) {
-    let expr = checked_temporal(get(expr)?.clone(), None).dt();
+    let expr = checked_temporal(get(expr)?.clone()).dt();
     let result = match kind {
         0 => expr.year().cast(DataType::Int64), 1 => expr.month().cast(DataType::Int64), 2 => expr.day().cast(DataType::Int64),
         3 => expr.hour().cast(DataType::Int64), 4 => expr.minute().cast(DataType::Int64), 5 => expr.second().cast(DataType::Int64),
@@ -407,8 +614,8 @@ export!(pldf_v1_dt_component(expr: *const Expr, kind: i32, out: *mut *mut Expr) 
 });
 export!(pldf_v1_dt_format(expr: *const Expr, format: *const u8, len: usize, out: *mut *mut Expr) {
     let format = text(format, len)?;
-    format_string(format)?;
-    put(out, checked_temporal(get(expr)?.clone(), Some(format.to_owned())).dt().strftime(format))
+    format_string(format, false)?;
+    put(out, format_expression(get(expr)?.clone(), format))
 });
 
 #[cfg(test)]

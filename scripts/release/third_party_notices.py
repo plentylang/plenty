@@ -104,7 +104,7 @@ for _name in ("objc2-core-foundation", "objc2-io-kit"):
 
 # Vendored C code that is not a Cargo package; see build.rs.
 VENDORED = """\
-## SQLite 3.54.0 (vendored C amalgamation, plenty-runtime/native/sqlite-3.54.0)
+## SQLite 3.55.0 (vendored C amalgamation, plenty-runtime/native/sqlite-3.55.0)
 
 License: public domain
 
@@ -121,7 +121,7 @@ See https://sqlite.org/copyright.html.
 # Vendored native libraries rendered above; recorded so the vendor coverage
 # check below knows their directories are covered.
 NATIVE_DIRS = (
-    "plenty-runtime/native/sqlite-3.54.0",
+    "plenty-runtime/native/sqlite-3.55.0",
     "plenty-runtime/native/brotli-1.2.1",
 )
 
@@ -130,12 +130,12 @@ NATIVE_DIRS = (
 # copy: (heading, license, use, source, directory, license files).
 VENDORED_SOURCES = (
     (
-        "unicode-normalization 0.1.25 (std.unicode normalization)",
+        "unicode-normalization 0.1.26 (std.unicode normalization)",
         "MIT OR Apache-2.0",
         "plenty-runtime/src/unicode/vendor contains unmodified lookups.rs, "
         "normalize.rs, perfect_hash.rs and tables.rs from this crates.io release.",
         "https://github.com/unicode-rs/unicode-normalization/tree/"
-        "5a69b3bafb625caccdec7871a42bed0d9a6604d1",
+        "16c9597b73ec5b6b8ed55f4249a5ac854892544c",
         "plenty-runtime/src/unicode/vendor",
         ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"),
     ),
@@ -232,7 +232,7 @@ EMBEDDED = (
         "commonmark.js-0.31.2-LICENSE.txt",
     ),
     (
-        "Unicode Character Database 16.0.0 (std.markdown punctuation table)",
+        "Unicode Character Database 18.0.0 (std.markdown punctuation table)",
         "Unicode-3.0",
         "stdlib/std/markdown.plenty contains punctuation ranges derived from "
         "the Unicode Character Database by scripts/gen_markdown_tables.py.",
@@ -240,11 +240,11 @@ EMBEDDED = (
         "unicode-license-v3.txt",
     ),
     (
-        "Unicode Character Database 17.0.0 (std.unicode normalization tables)",
+        "Unicode Character Database 18.0.0 (std.unicode normalization tables)",
         "Unicode-3.0",
         "plenty-runtime/src/unicode/vendor/tables.rs contains decomposition, "
         "composition and canonical combining class tables that unicode-normalization "
-        "0.1.25 generated from the Unicode Character Database.",
+        "0.1.26 generated from the Unicode Character Database.",
         "https://www.unicode.org/license.txt",
         "unicode-license-v3.txt",
     ),

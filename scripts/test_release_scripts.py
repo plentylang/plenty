@@ -60,7 +60,7 @@ class ThirdPartyNotices(unittest.TestCase):
         self.assertEqual(self.notices.COMPONENTS["gpui"], (
             "experiments/packages/gpui/native/Cargo.toml", ("plenty-gpui",)))
         output = self.notices.render([self.package], "gpui")
-        self.assertNotIn("SQLite 3.54.0", output)
+        self.assertNotIn("SQLite 3.55.0", output)
         self.assertNotIn("vendored reference C codec", output)
         self.package.update(name="missing-gpui-dependency", version="1.0.0", license="MIT")
         with self.assertRaisesRegex(SystemExit, "no license file in shipped packages"):
@@ -72,7 +72,7 @@ class ThirdPartyNotices(unittest.TestCase):
                 f"experiments/packages/{name}/native/Cargo.toml", (f"plenty-{name}",)))
             output = self.notices.render([self.package], name)
             self.assertIn("not a qualified GUI redistribution bundle", output)
-            self.assertIn("SQLite 3.54.0", output)  # application archive contains the runtime
+            self.assertIn("SQLite 3.55.0", output)  # application archive contains the runtime
             with self.assertRaisesRegex(SystemExit, "no license file"):
                 self.notices.render([{**self.package, "name": "unreviewed"}], name)
 
@@ -121,11 +121,11 @@ class ThirdPartyNotices(unittest.TestCase):
     def test_compiler_notices_include_vendored_unicode_normalization(self):
         output = self.notices.render([self.package])
         vendor = REPO / "plenty-runtime/src/unicode/vendor"
-        self.assertIn("## unicode-normalization 0.1.25", output)
-        self.assertIn("## Unicode Character Database 17.0.0", output)
+        self.assertIn("## unicode-normalization 0.1.26", output)
+        self.assertIn("## Unicode Character Database 18.0.0", output)
         for name in ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"):
             self.assertIn((vendor / name).read_text().rstrip(), output)
-        self.assertIn("UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0)", (vendor / "tables.rs").read_text())
+        self.assertIn("UNICODE_VERSION: (u8, u8, u8) = (18, 0, 0)", (vendor / "tables.rs").read_text())
         self.assertNotIn("unicode-normalization", self.notices.render([self.package], "dataframe"))
 
     def test_compiler_notices_include_the_phoenix_client(self):

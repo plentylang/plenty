@@ -47,7 +47,7 @@ GROUPS = {
     "crypto-tls": "hmac sha1 sha2 subtle rustls rustls-webpki rustls-pki-types ring blake3 siphasher",
     "compression": "zlib-rs brotli",
     "sqlite": "sqlite",
-    "dataframe": "polars chrono",
+    "dataframe": "polars jiff chrono",
     "linalg": "faer dyn-stack",
     "data": "unicode tz",
     "toolchain": "mdbook rust",

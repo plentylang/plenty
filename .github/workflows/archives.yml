@@ -404,7 +404,7 @@ jobs:
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
         if: inputs.package_only != true
         with:
-          tool: cargo-nextest@0.9.146
+          tool: cargo-nextest@0.9.155
       - name: Build compiler
         env:
           PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}

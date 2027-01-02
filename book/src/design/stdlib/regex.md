@@ -397,7 +397,7 @@ range into a new `str`, which can fail with an allocation error.
 `Alphabetic`, `Lowercase`, `Uppercase`, `White_Space`, `Numeric`, `Control`,
 and case mappings use the Unicode version in the Rust compiler that builds
 Plenty (`char::UNICODE_VERSION`). Their results may change when that toolchain
-is upgraded. `Mark` uses the independently pinned Unicode 17.0.0 tables in
+is upgraded. `Mark` uses the independently pinned Unicode 18.0.0 tables in
 [`std.unicode`](unicode.md), as does that module's normalization. The two
 data versions need not match; ASCII classes and byte-offset rules are unchanged
 by Unicode table upgrades.

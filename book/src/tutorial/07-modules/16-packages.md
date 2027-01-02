@@ -90,14 +90,14 @@ Dependencies can come from a Git tag or commit (for example, the official
 
 ```toml
 [dependencies]
-tz = { git = "https://github.com/plentylang/tz.git", tag = "v0.3.0", version = "0.3.0" }
+tz = { git = "https://github.com/plentylang/tz.git", tag = "v0.4.1", version = "0.4.1" }
 ```
 
 Or add dependencies with the CLI, which updates `plenty.toml` and `plenty.lock`:
 
 ```text
 plenty add geometry --path ../shapes
-plenty add tz --git https://github.com/plentylang/tz.git --tag v0.3.0
+plenty add tz --git https://github.com/plentylang/tz.git --tag v0.4.1
 ```
 
 Git dependencies are fetched into `.pkg/` and pinned by commit in `plenty.lock`

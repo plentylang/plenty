@@ -23,7 +23,7 @@ renders the HTML that the specification's examples show. It reads
 | Line endings | `\n`, `\r\n`, and `\r` all end a line |
 | `NUL` | Replaced by U+FFFD, as the specification requires |
 | Raw HTML | HTML blocks and inline tags pass through unchanged as `Html` and `InlineHtml` events |
-| Unicode | Punctuation and whitespace classes for emphasis come from Unicode 16.0.0; link labels match after Unicode case folding by lowering then raising |
+| Unicode | Punctuation and whitespace classes for emphasis come from Unicode 18.0.0; link labels match after Unicode case folding by lowering then raising |
 | Entities | All HTML5 named character references, and decimal and hexadecimal references |
 
 Raw HTML is not sanitized. For untrusted input, drop or escape `Html` and
@@ -235,8 +235,9 @@ See the runnable [Markdown lesson](../../tutorial/07-modules/21-standard-markdow
 ## Implementation notes
 
 The Unicode punctuation ranges and the HTML5 entity table are generated into
-the module by `scripts/gen_markdown_tables.py` from Python's `unicodedata` and
-`html.entities`; rerun it to move to a newer Unicode version.
+the module by `scripts/gen_markdown_tables.py` from the Unicode Character
+Database (`--unicode-data UnicodeData.txt --unicode-version 18.0.0`, or Python's
+`unicodedata`) and `html.entities`; rerun it to move to a newer Unicode version.
 
 The parser and renderer are derived from commonmark.js 0.31.2, Copyright (c)
 2014 John MacFarlane, under the BSD-2-Clause license. The punctuation table
@@ -247,7 +248,7 @@ Release archives include these notices in `THIRD-PARTY-NOTICES.md`.
 ## Acknowledgements
 
 - Parser and renderer ported from [commonmark.js](https://github.com/commonmark/commonmark.js) 0.31.2 (BSD-2-Clause).
-- Punctuation table generated from the [Unicode Character Database](https://www.unicode.org/ucd/) 16.0.0 (Unicode-3.0).
+- Punctuation table generated from the [Unicode Character Database](https://www.unicode.org/ucd/) 18.0.0 (Unicode-3.0).
 - Entity table generated from the [WHATWG HTML Standard named character references](https://html.spec.whatwg.org/multipage/named-characters.html) (BSD-3-Clause).
 - The link parenthesis nesting limit follows [cmark](https://github.com/commonmark/cmark).
 - The event API takes [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) as a design reference; no code is taken from it.

@@ -1,8 +1,8 @@
 # Unicode scalar primitives
 
 `lookups.rs`, `normalize.rs`, `perfect_hash.rs`, and `tables.rs` are unmodified
-sources from the crates.io release **unicode-normalization 0.1.25**, Unicode
-**17.0.0**, upstream https://github.com/unicode-rs/unicode-normalization.
+sources from the crates.io release **unicode-normalization 0.1.26**, Unicode
+**18.0.0**, upstream https://github.com/unicode-rs/unicode-normalization.
 The adjacent COPYRIGHT and MIT/Apache licenses are copied from that release.
 `tables.rs::UNICODE_VERSION` is the authoritative data version.
 
@@ -18,9 +18,9 @@ three license/copyright files unchanged, inspect API/version changes, update
 the unicode-normalization and Unicode Character Database entries in
 `scripts/release/third_party_notices.py`,
 `stdlib/std/unicode.plenty` and the reference version, and replace
-`tests/fixtures/unicode-17/NormalizationTest.txt` with the matching official UCD
+`tests/fixtures/unicode-18/NormalizationTest.txt` with the matching official UCD
 fixture (renaming the fixture directory and test include when appropriate).
-The fixture source is https://www.unicode.org/Public/17.0.0/ucd/NormalizationTest.txt;
+The fixture source is https://www.unicode.org/Public/18.0.0/ucd/NormalizationTest.txt;
 its Unicode license is stored beside it. Run `cargo test --locked --features
 runtime-checks --test integration test_std_text_unicode::`, tutorial and
 runtime-packaging tests, and strict workspace Clippy. Review changed

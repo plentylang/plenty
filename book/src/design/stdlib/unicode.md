@@ -1,8 +1,8 @@
 # `std.unicode`
 
 Normalization and a deliberately small classification surface, pinned to
-Unicode **17.0.0** independently of the host Rust compiler. `version()` returns the
-string `"17.0.0"`.
+Unicode **18.0.0** independently of the host Rust compiler. `version()` returns the
+string `"18.0.0"`.
 
 | Function | Result |
 |---|---|
@@ -57,7 +57,7 @@ hashing, paths, decoding, or text builders.
 Stable canonical ordering and blocked composition follow
 [UAX #15](https://www.unicode.org/reports/tr15/), including Hangul and composition
 exclusions. Checked Plenty performs the algorithms; allocation-free scalar
-lookups reuse bundled `unicode-normalization` 0.1.25 tables and primitives.
+lookups reuse bundled `unicode-normalization` 0.1.26 tables and primitives.
 Canonical ordering uses stable insertion: O(n²) worst-case time for adversarial
 descending combining runs, O(n) otherwise, where n is decomposed scalar count.
 Storage is O(n), with two scalar lists and bounded UTF-8 construction; allocation
@@ -65,7 +65,7 @@ failure is recoverable. Choose a suitably small limit for untrusted input.
 No hidden global state or thread affinity is introduced; ordinary ownership
 and worker-effect checking still apply.
 
-The complete Unicode 17 `NormalizationTest.txt` fixture checks all twenty
+The complete Unicode 18 `NormalizationTest.txt` fixture checks all twenty
 normalization equalities for each row through one compiled Plenty harness.
 Unicode upgrades are deliberate source changes: replace the pinned upstream
 sources, update the version function, fixture and licenses together, and rerun
@@ -83,4 +83,4 @@ Normalization returns owned text.
 
 ## Acknowledgements
 
-- Normalization uses tables and lookups from [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) 0.1.25, vendored in the runtime (MIT OR Apache-2.0), with data from the [Unicode Character Database](https://www.unicode.org/ucd/) 17.0.0 (Unicode-3.0).
+- Normalization uses tables and lookups from [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) 0.1.26, vendored in the runtime (MIT OR Apache-2.0), with data from the [Unicode Character Database](https://www.unicode.org/ucd/) 18.0.0 (Unicode-3.0).

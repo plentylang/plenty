@@ -72,13 +72,13 @@ the field text. Lookups allocate nothing. See the [split fields lesson](../../tu
 The official [`unicode_text`](https://github.com/plentylang/unicode-text)
 package provides [UAX #29](https://www.unicode.org/reports/tr29/) grapheme
 cluster, word and sentence boundaries, and terminal display width following the
-Rust `unicode-width` crate, with Unicode 17.0.0 data matching
-[`std.unicode`](unicode.md). It is plain Plenty; add it as a
+Rust `unicode-width` crate, with Unicode 17.0.0 data (versioned separately from
+[`std.unicode`](unicode.md)'s 18.0.0 tables). It is plain Plenty; add it as a
 [git dependency](../toolchain/01-building/packages.md#adding-dependencies):
 
 ```toml
 [dependencies]
-unicode_text = { git = "https://github.com/plentylang/unicode-text.git", tag = "v0.1.0" }
+unicode_text = { git = "https://github.com/plentylang/unicode-text.git", tag = "v0.2.0" }
 ```
 
 ```plenty fragment

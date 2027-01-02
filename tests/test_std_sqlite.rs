@@ -1445,13 +1445,13 @@ def main() -> Result[(), AllocError | IoError | std.db.sqlite.DbError | SpawnErr
 fn the_vendored_sources_are_the_documented_release() {
     let root = env!("CARGO_MANIFEST_DIR");
     let header = std::fs::read_to_string(format!(
-        "{root}/plenty-runtime/native/sqlite-3.54.0/sqlite3.h"
+        "{root}/plenty-runtime/native/sqlite-3.55.0/sqlite3.h"
     ))
     .unwrap();
-    assert!(header.contains("#define SQLITE_VERSION        \"3.54.0\""));
+    assert!(header.contains("#define SQLITE_VERSION        \"3.55.0\""));
     let reference =
         std::fs::read_to_string(format!("{root}/book/src/design/stdlib/sqlite.md")).unwrap();
-    assert!(reference.contains("3.54.0"));
+    assert!(reference.contains("3.55.0"));
     native(
         r#"
 mut db = std.db.sqlite.memory(4096)?
@@ -1459,7 +1459,7 @@ mut query = db.prepare("SELECT sqlite_version()")?
 query.step()?
 print(query.text(0)?)?
 "#,
-        "3.54.0",
+        "3.55.0",
     );
 }
 
