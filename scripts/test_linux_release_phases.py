@@ -204,7 +204,7 @@ if [ "${FAIL_STAGE:-}" = engine ]; then exit 9; fi
 
 
 class LinuxReleaseWorkflow(unittest.TestCase):
-    def test_preparations_are_independent_and_packaging_is_a_hard_gate(self):
+    def test_packaging_needs_only_the_jobs_it_packages(self):
         workflow = (ROOT / ".github/workflows/archives.yml").read_text()
         for name in ("build", "engine"):
             body = job(workflow, name)
@@ -219,11 +219,11 @@ class LinuxReleaseWorkflow(unittest.TestCase):
         self.assertIn("target: plenty-${{ matrix.engine }}/target", engine)
         self.assertIn('--phase engine --engine "$ENGINE"', engine)
         package = job(workflow, "package")
-        self.assertIn("needs: [plan, build, test-shard, engine]", package)
-        condition = " ".join(re.search(r"^    if: >-\n((?: {6}.*\n)+)", package, re.M).group(1).split())
-        self.assertEqual(condition, "!cancelled() && needs.plan.outputs.linux == 'true' && "
-                         "needs.build.result == 'success' && needs.engine.result == 'success' && "
-                         "(inputs.package_only == true || needs.test-shard.result == 'success')")
+        self.assertIn("needs: [plan, build, engine]\n", package)
+        # Without a status function, a failed or skipped need skips the job.
+        self.assertIn("    if: needs.plan.outputs.linux == 'true'\n", package)
+        self.assertLess(package.index("uses: ./.github/actions/release-environment"),
+                        package.index("uses: ./.github/actions/cargo-target-restore"))
         self.assertIn("--phase package --engine-dir artifacts/libraries", package)
         self.assertIn("release-linux-compiler-${{ matrix.target }}", package)
         self.assertIn("release-linux-engine-${{ matrix.target }}-*", package)

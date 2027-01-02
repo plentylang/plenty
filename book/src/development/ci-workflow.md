@@ -124,10 +124,10 @@ A role is a set of jobs with the same profile, features and flags:
 | `release-tests` | glibc 2.28 tests of the release archives | Their `ci` profile output |
 | `release-engine-*`, `native-release`, `native-engine` | Linux engines; macOS and Windows compilers and engines | Their release output |
 
-The glibc 2.28 release compiler keeps only its dependencies' sources, and the
-GUI toolkits of the book examples keep nothing. Those jobs finish before the
-longest chain of jobs needs them: the glibc 2.28 test shards, then packaging and
-smoke tests. Their builds are not worth the space.
+The glibc 2.28 release compiler keeps only its dependencies' sources. Most of
+its build is the `plenty` crate, which changes in nearly every push. The GUI
+toolkits of the book examples keep nothing, because no build or test job waits
+for them.
 
 Add a job to a role only if it runs the same Cargo builds; otherwise each job
 recompiles what the other replaced. A tagged release sets `reuse-workspace` to
