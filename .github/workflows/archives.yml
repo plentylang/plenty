@@ -95,8 +95,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/release-environment
-      # Only the dependencies' sources: packaging waits longer for the test
-      # shards than for this build, and GitHub's cache space is limited.
+      # Only the dependencies' sources: most of this build is the plenty crate,
+      # which changes in nearly every push, and GitHub's cache space is limited.
       - uses: ./.github/actions/cargo-target-restore
       - name: Build and audit compiler
         run: |
@@ -270,12 +270,10 @@ jobs:
 
   package:
     name: Package (${{ matrix.target }}, glibc 2.28)
-    needs: [plan, build, test-shard, engine]
-    # Releases skip the shards, so the default success() check would skip this.
-    if: >-
-      !cancelled() && needs.plan.outputs.linux == 'true' &&
-      needs.build.result == 'success' && needs.engine.result == 'success' &&
-      (inputs.package_only == true || needs.test-shard.result == 'success')
+    # Not the test shards, which run meanwhile: a failed shard fails the run,
+    # which blocks a release.
+    needs: [plan, build, engine]
+    if: needs.plan.outputs.linux == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -295,6 +293,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/release-environment
+      # The license notices read every dependency's sources.
+      - uses: ./.github/actions/cargo-target-restore
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: release-linux-compiler-${{ matrix.target }}
@@ -318,13 +318,13 @@ jobs:
         run: |
           test -f "dist/plenty-${{ needs.plan.outputs.version }}-${{ matrix.target }}.tar.gz"
           test "$(find dist -type f | wc -l | tr -d " ")" = 2
+      # A candidate is only as good as its run, whose tests may still fail.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: release-archive-${{ matrix.target }}
+          name: ${{ inputs.package_only && 'release' || 'candidate' }}-archive-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
-
 
   smoke:
     name: Smoke test (${{ matrix.target }}, ${{ matrix.image }})
@@ -343,7 +343,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: release-archive-${{ matrix.target }}
+          name: candidate-archive-${{ matrix.target }}
           path: dist
       - run: >-
           scripts/release/smoke-in-container.sh "${{ matrix.image }}"
@@ -533,7 +533,7 @@ jobs:
           test "$(find dist -type f | wc -l | tr -d " ")" = 2
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: release-archive-${{ matrix.target }}
+          name: ${{ inputs.package_only && 'release' || 'candidate' }}-archive-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
@@ -560,7 +560,7 @@ jobs:
           sparse-checkout: scripts/release
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: release-archive-${{ matrix.target }}
+          name: candidate-archive-${{ matrix.target }}
           path: dist
       - env:
           PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}

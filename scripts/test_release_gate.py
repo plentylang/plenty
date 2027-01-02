@@ -139,6 +139,14 @@ class RunnerShortage(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     release.qualified("org/repo", "abc")
 
+    def test_failed_test_shard_blocks_despite_smoke_tests(self):
+        shard = dict(name="archives / Test (x86_64-unknown-linux-gnu, glibc 2.28, shard 2/3)",
+                     run_attempt=1, conclusion="failure")
+        for mac in ([], [self.mac]):
+            self.api.side_effect = [{"workflow_runs": [self.run]}, {"jobs": [*self.required, shard, *mac]}, self.annotations]
+            with self.subTest(mac=bool(mac)), self.assertRaisesRegex(SystemExit, "Release blocked by .*shard 2/3"):
+                release.qualified("org/repo", "abc")
+
     def check_attempts(self, history, allowed):
         latest = max(job["run_attempt"] for job in history)
 

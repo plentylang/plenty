@@ -198,9 +198,10 @@ Rust version [on current Ubuntu](ci-workflow.md#ci-build-caches-and-timings).
 
 Independent engine jobs run each engine's formatting, tests and Clippy through
 `build_native_engine.py --validate`. Shipped executables use the `release`
-profile. Linux package jobs require every build, test shard and engine job to
+profile. Linux package jobs require every compiler build and engine job to
 succeed, then audit and assemble the artifacts of the same run for the smoke
-tests. In packaging mode, they require only the builds and engines.
+tests. The test shards run at the same time. A failed shard fails the run, which
+blocks a release even if the smoke tests passed.
 
 CI runs one phase of `build.sh --out-dir DIR --phase PHASE` per job:
 
@@ -226,7 +227,7 @@ workspace `target/`, outside the compiler's `CARGO_TARGET_DIR`.
 | Build tests | For each architecture in the same image: compiles the full test suite with the `ci` profile and runs the doctests (`build.sh --out-dir dist --phase test-build`) |
 | Test (glibc 2.28, shard K/3) | For each architecture in the same image: runs one shard of the compiled suite (`build.sh --out-dir dist --phase test-run --shard K/3`) and uploads its JUnit report |
 | Prepare engine | For each engine (dataframe, linalg) and architecture in the same pinned glibc 2.28 image: builds and validates the engine with the pinned baseline (`build.sh --out-dir dist --test --phase engine --engine NAME --engine-workspace-targets`) |
-| Package | For each architecture, requires the build, test shards and engines to succeed: assembles same-run validated artifacts, audits and packages them in the compiler archive (`build.sh --out-dir dist --phase package --engine-dir DIR`) |
+| Package | For each architecture, requires the compiler builds and engines to succeed: assembles same-run validated artifacts, audits and packages them in the compiler archive (`build.sh --out-dir dist --phase package --engine-dir DIR`) |
 | Smoke test | For each target and its pinned distribution images: installs only the documented prerequisites, disconnects the network, and exercises all archives, including app-only engine relocation with the compiler/original engine removed (`smoke-in-container.sh`) |
 | Prepare compiler (experimental) | On `macos-15` and `windows-2025` with the pinned Rust: builds both executables and runs platform-boundary and compiler/runtime unit tests (`build-native.sh --test --phase prepare`) |
 | Prepare dataframe (experimental) | Concurrently builds the dataframe engine and runs its formatting, tests and Clippy checks with the pinned baseline |
@@ -340,7 +341,10 @@ gh run watch
 ```
 
 Or use **Actions → Release archives → Run workflow** in the GitHub interface. The
-built archives remain downloadable from the run's artifacts for 30 days.
+built archives remain downloadable from the run's artifacts for 30 days, named
+`candidate-archive-TARGET`. An archive can exist although the run's tests
+failed, so use one only if the whole run passed. Only a tag's run uploads
+`release-archive-TARGET`, the name that the publish job downloads.
 
 ## Checking locally
 

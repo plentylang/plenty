@@ -634,6 +634,12 @@ class ReleaseMatrices(unittest.TestCase):
             self.assertIn("targets: macos", caller)
         self.assertIn("needs.plan.outputs.targets", workflow)
         self.assertIn("workflow_dispatch:", archives)
+        # Archives of runs whose tests may still fail never match the publish pattern.
+        self.assertIn("pattern: release-archive-*", workflow)
+        self.assertNotIn("name: release-archive-", archives)
+        for name, count in [("${{ inputs.package_only && 'release' || 'candidate' }}-archive-${{ matrix.target }}", 2),
+                            ("candidate-archive-${{ matrix.target }}", 2)]:
+            self.assertEqual(archives.count(f"          name: {name}\n"), count, name)
         for uses in re.findall(r"uses: (?![.]/)(\S+)", workflow + archives):
             self.assertRegex(uses, r"@[0-9a-f]{40}$", uses)
 

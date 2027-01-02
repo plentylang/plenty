@@ -116,8 +116,9 @@ if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
 fi
 archive="$name.$release_archive_ext"
 if [ "$release_os" = linux ]; then
+    # Level 9 takes three times as long as 7 and saves 0.6%.
     tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-        --format=gnu -C "$stage" -cf - "$name" | gzip -n -9 > "$out_dir/$archive"
+        --format=gnu -C "$stage" -cf - "$name" | gzip -n -7 > "$out_dir/$archive"
 else
     SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" "$python" -B "$here/archive.py" "$stage" "$name" "$out_dir/$archive"
 fi
